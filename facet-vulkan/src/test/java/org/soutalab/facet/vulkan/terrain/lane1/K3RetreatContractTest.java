@@ -164,7 +164,7 @@ class K3RetreatContractTest {
                 "the resolution reads the selected device's type from the context");
         assertTrue(frontend.contains("ShaderPackRuntime.builtInPackActive()"),
                 "the resolution reads the pack-active axis from the published pack state");
-        assertTrue(frontend.contains("context.deviceType(), packActive);"),
+        assertTrue(frontend.contains("context.deviceType(), context.vendorId(), packActive);"),
                 "both switches resolve with the same pack-active snapshot, so the Hi-Z default tracks gpuCull");
         assertFalse(frontend.contains("System.getProperty(\"facet.lane1.gpuCull\", \"true\")"),
                 "the pre-retreat unconditional-on static default is gone");
@@ -315,6 +315,108 @@ class K3RetreatContractTest {
         boolean[] second = Lane1TerrainFrontend.facet$resolvePackDefaults(
                 null, null, VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, false);
         assertTrue(second[0], "mutating a returned pair does not leak into the next resolution");
+    }
+
+    // ------------------------------------------------------------------
+    // #2098: the integrated leaf splits on vendor. The retreat's only
+    // measurement is Intel UHD 630; issue #2098 measured an AMD RDNA2
+    // integrated GPU with the cull forced on and found a large win, so
+    // AMD integrated defaults on while Intel - and every vendor with no
+    // measurement, including an unreported vendor - keeps the retreat.
+    // ------------------------------------------------------------------
+
+    private static final int VENDOR_AMD = 0x1002;
+    private static final int VENDOR_INTEL = 0x8086;
+    private static final int VENDOR_NVIDIA = 0x10DE;
+    private static final int VENDOR_UNREPORTED = 0;
+
+    /** Every vendor class the narrowed resolution distinguishes. */
+    private static final int[] VENDORS = {VENDOR_AMD, VENDOR_INTEL, VENDOR_NVIDIA, VENDOR_UNREPORTED, -1};
+
+    /**
+     * The full narrowed matrix (device type x vendor x pack active x
+     * explicit), restated independently: an explicit property wins in both
+     * directions; without one, an integrated GPU is off unless it is AMD;
+     * every other device class is on in both pack states.
+     */
+    @Test
+    void vendorResolutionMatrixIsFullyPinned() {
+        String[] explicits = {null, "true", "false"};
+        for (int deviceType : DEVICE_TYPES) {
+            for (int vendorId : VENDORS) {
+                for (boolean packActive : new boolean[]{false, true}) {
+                    for (String explicit : explicits) {
+                        boolean expected = explicit != null
+                                ? Boolean.parseBoolean(explicit)
+                                : deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+                                        || vendorId == VENDOR_AMD;
+                        boolean actual = Lane1TerrainFrontend.facet$gpuFeatureDefault(
+                                explicit, deviceType, vendorId, packActive);
+                        if (expected) {
+                            assertTrue(actual, "deviceType=" + deviceType + " vendorId=" + vendorId
+                                    + " packActive=" + packActive + " explicit=" + explicit);
+                        } else {
+                            assertFalse(actual, "deviceType=" + deviceType + " vendorId=" + vendorId
+                                    + " packActive=" + packActive + " explicit=" + explicit);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    void amdIntegratedDefaultsOnAndIntelIntegratedStaysOff() {
+        for (boolean packActive : new boolean[]{false, true}) {
+            assertTrue(Lane1TerrainFrontend.facet$gpuFeatureDefault(
+                            null, VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, VENDOR_AMD, packActive),
+                    "#2098: an AMD integrated GPU defaults the GPU cull / Hi-Z on, packActive=" + packActive);
+            assertFalse(Lane1TerrainFrontend.facet$gpuFeatureDefault(
+                            null, VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, VENDOR_INTEL, packActive),
+                    "the K3 retreat stands on Intel integrated (the UHD 630 measurement), packActive=" + packActive);
+            assertFalse(Lane1TerrainFrontend.facet$gpuFeatureDefault(
+                            null, VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, VENDOR_UNREPORTED, packActive),
+                    "an unreported vendor has no #2098 measurement and keeps the retreat");
+            assertFalse(Lane1TerrainFrontend.facet$gpuFeatureDefault(
+                            null, VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, VENDOR_NVIDIA, packActive),
+                    "a vendor with no integrated measurement keeps the retreat");
+        }
+        assertTrue(Lane1TerrainFrontend.AMD_VENDOR_ID == VENDOR_AMD,
+                "the AMD leaf keys on the PCI vendor ID 0x1002");
+    }
+
+    @Test
+    void vendorPairResolvesAndFollowsPackTransitions() {
+        for (boolean packActive : new boolean[]{false, true}) {
+            boolean[] amd = Lane1TerrainFrontend.facet$resolvePackDefaults(null, null,
+                    VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, VENDOR_AMD, packActive);
+            assertTrue(amd[0], "AMD integrated gpuCull stays on across pack transitions");
+            assertTrue(amd[1], "AMD integrated hiZ stays on across pack transitions");
+            boolean[] intel = Lane1TerrainFrontend.facet$resolvePackDefaults(null, null,
+                    VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, VENDOR_INTEL, packActive);
+            assertFalse(intel[0], "Intel integrated gpuCull retreat holds at re-resolution");
+            assertFalse(intel[1], "Intel integrated hiZ retreat holds at re-resolution");
+            boolean[] amdExplicitOff = Lane1TerrainFrontend.facet$resolvePackDefaults(null, "false",
+                    VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, VENDOR_AMD, packActive);
+            assertTrue(amdExplicitOff[0], "unspecified gpuCull defaults on on AMD integrated");
+            assertFalse(amdExplicitOff[1], "an explicit hiZ off still wins on AMD integrated");
+        }
+    }
+
+    @Test
+    void vendorIdReachesTheResolutionSeat() throws IOException {
+        String frontend = read(FRONTEND);
+        assertTrue(frontend.contains("context.vendorId()"),
+                "the resolution reads the selected device's vendor from the context (#2098)");
+        assertTrue(frontend.contains("resolutionVendorId"),
+                "the vendor is captured for re-resolution on pack transitions, like the device type");
+        String context = read(CONTEXT);
+        assertTrue(context.contains("public int vendorId()"),
+                "the context exposes the vendor ID the resolution reads");
+        assertTrue(context.contains("public boolean isAmdGpu()"),
+                "the context exposes the AMD classification alongside Intel / NVIDIA");
+        assertTrue(context.contains("deviceProperties.vendorID() == 0x1002"),
+                "the AMD classification is read from the device properties vendorID");
     }
 
     @Test

@@ -6346,6 +6346,10 @@ public final class VulkanContext {
     private boolean intelGpu;
     /** Whether this device is an NVIDIA GPU ({@code vendorID == 0x10DE}). */
     private boolean nvidiaGpu;
+    /** Whether this device is an AMD GPU ({@code vendorID == 0x1002}). */
+    private boolean amdGpu;
+    /** The selected device's PCI vendor ID (0 until the device properties are read). */
+    private int vendorId;
     /** Whether subgroupSizeControl (Vulkan 1.3 core) was reported and enabled on the device. */
     private boolean subgroupSizeControlSupported;
     private int minSubgroupSize;
@@ -6392,6 +6396,16 @@ public final class VulkanContext {
     /** {@return whether this device is an NVIDIA GPU ({@code vendorID == 0x10DE})}. */
     public boolean isNvidiaGpu() {
         return nvidiaGpu;
+    }
+
+    /** {@return whether this device is an AMD GPU ({@code vendorID == 0x1002})}. */
+    public boolean isAmdGpu() {
+        return amdGpu;
+    }
+
+    /** {@return the selected device's PCI vendor ID (0 if not yet read)}. */
+    public int vendorId() {
+        return vendorId;
     }
 
     /** {@return whether Vulkan 1.3 subgroupSizeControl is enabled on this device}. */
@@ -7416,8 +7430,10 @@ public final class VulkanContext {
                     throw new IllegalStateException("The selected Vulkan device (" + this.deviceName
                             + ") does not support Vulkan 1.3 dynamicRendering, which Facet requires.");
                 }
+                this.vendorId = deviceProperties.vendorID();
                 this.intelGpu = deviceProperties.vendorID() == 0x8086;
                 this.nvidiaGpu = deviceProperties.vendorID() == 0x10DE;
+                this.amdGpu = deviceProperties.vendorID() == 0x1002;
                 this.intelFragmentSimd16Preferred = probeIntelFragmentSimd16();
                 if (this.dynamicRenderingSupported || this.synchronization2Supported
                         || this.subgroupSizeControlSupported) {
