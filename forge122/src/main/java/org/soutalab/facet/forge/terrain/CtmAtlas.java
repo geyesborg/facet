@@ -234,6 +234,9 @@ public final class CtmAtlas {
         for (DedupedTile earlier : bucket) {
             if (sameFrames(earlier.framePixels(), framePixels)) {
                 dedupedTileFrames += framePixels.size();
+                // The texture's reservation counted this tile before composing (#2105);
+                // aliasing pins no new frame bytes, so its share returns to the budget.
+                refundComposed(framePixels.size(), size);
                 return earlier.tile();
             }
         }
@@ -652,6 +655,9 @@ public final class CtmAtlas {
      * 28 MiB. Past it a texture stays with the CTM mod (or a pack rule is dropped) instead of
      * each texture passing the per-texture guard while the total grows without bound. Scope
      * flagged for Souta in the PR: level-0 frame bytes only, mip pyramid and atlas area extra.
+     * Reservations count a texture's tiles gross, before composing; a tile dedup aliases to
+     * an identical one refunds its share ({@link #refundComposed}), so what stays reserved
+     * is the unique tiles actually pinned.
      */
     private static final long MAX_AGGREGATE_COMPOSED_BYTES = 28L * 1024 * 1024;
 
@@ -682,6 +688,17 @@ public final class CtmAtlas {
         }
         composedBytesReserved += bytes;
         return true;
+    }
+
+    /**
+     * Returns one aliased tile's share of its texture's reservation: the reservation counted
+     * every composed tile before dedup could alias duplicates (#2108), and an aliased tile
+     * registers no sprite, so the aggregate budget should count unique tiles only. Clamped at
+     * zero so a tile registered without a reservation (contract tests) cannot drive the
+     * budget negative and admit more than the cap later.
+     */
+    static void refundComposed(long tileFrames, int size) {
+        composedBytesReserved = Math.max(0, composedBytesReserved - tileFrames * 4L * size * size);
     }
 
     /**
