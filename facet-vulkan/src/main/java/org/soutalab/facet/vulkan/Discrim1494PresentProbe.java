@@ -724,6 +724,14 @@ public final class Discrim1494PresentProbe {
     // content-sized draw discarded content. -1 = not recorded (legacy seats).
     private static final int[] k14InitialLayouts = new int[K13_LEDGER_CAP];
     private static final int[] k14StoreOps = new int[K13_LEDGER_CAP];
+    // K16 (facet-1494k16instr-1218, PREREG in facet-1494k15seat-1218/PREREG-K16.md):
+    // each ledger window also carries the target image handle its colour
+    // attachment named at window begin, so the audit line can split the
+    // interval's windows by whether they opened on the image this present
+    // actually presented (the K13 ledger carried no image identity, which is
+    // where the K15 static separation stopped). 0 = not recorded (legacy
+    // seats); an unrecorded window counts as neither on- nor off-presented.
+    private static final long[] k16Images = new long[K13_LEDGER_CAP];
     private static final long[] k13Snapshots = new long[K13_LEDGER_CAP];
     private static int k13LedgerCount;
     private static int k13NextSeq;
@@ -788,6 +796,31 @@ public final class Discrim1494PresentProbe {
                 + ":" + layoutName(initialLayout) + ":" + storeOpName(storeOp);
     }
 
+    /** Pure: a K16 window image handle's text form (0 = not recorded). */
+    static String k16ImageText(long image) {
+        return "0x" + Long.toHexString(image);
+    }
+
+    /**
+     * Pure: the K16 entry form — the K14 entry text with the window's target
+     * image handle appended after the K14 fields.
+     */
+    static String k13EntryText(int seq, int seat, int loadOp, long draws,
+            int initialLayout, int storeOp, long image) {
+        return k13EntryText(seq, seat, loadOp, draws, initialLayout, storeOp)
+                + ":" + k16ImageText(image);
+    }
+
+    /** Pure: whether a recorded window image is the presented image (K16). */
+    static boolean k16WindowOnPresented(long image, long presented) {
+        return image != 0L && presented != 0L && image == presented;
+    }
+
+    /** Pure: whether a recorded window image is a different image than the presented one (K16). */
+    static boolean k16WindowOffPresented(long image, long presented) {
+        return image != 0L && image != presented;
+    }
+
     /**
      * K13a: a borrow pass begin with the rendering info's real colour loadOp.
      * Delegates to the boolean form (CLEAR == clearTarget) and appends the
@@ -804,6 +837,16 @@ public final class Discrim1494PresentProbe {
      */
     public static synchronized void noteBorrowPassBeginLoadOp(int vkLoadOp, int seat, long cbHandle,
             int initialLayout, int storeOp) {
+        noteBorrowPassBeginLoadOp(vkLoadOp, seat, cbHandle, initialLayout, storeOp, 0L);
+    }
+
+    /**
+     * K16: as {@link #noteBorrowPassBeginLoadOp(int, int, long, int, int)},
+     * with the window's target image handle (the colour attachment's image at
+     * window begin) recorded alongside in the same ledger window.
+     */
+    public static synchronized void noteBorrowPassBeginLoadOp(int vkLoadOp, int seat, long cbHandle,
+            int initialLayout, int storeOp, long image) {
         noteBorrowPassBegin(vkLoadOp == LOADOP_CLEAR, seat, cbHandle);
         if (!enabled()) return;
         int idx;
@@ -816,6 +859,7 @@ public final class Discrim1494PresentProbe {
             System.arraycopy(k13LoadOps, 1, k13LoadOps, 0, K13_LEDGER_CAP - 1);
             System.arraycopy(k14InitialLayouts, 1, k14InitialLayouts, 0, K13_LEDGER_CAP - 1);
             System.arraycopy(k14StoreOps, 1, k14StoreOps, 0, K13_LEDGER_CAP - 1);
+            System.arraycopy(k16Images, 1, k16Images, 0, K13_LEDGER_CAP - 1);
             System.arraycopy(k13Snapshots, 1, k13Snapshots, 0, K13_LEDGER_CAP - 1);
             idx = K13_LEDGER_CAP - 1;
             k13LedgerOverflow = true;
@@ -825,6 +869,7 @@ public final class Discrim1494PresentProbe {
         k13LoadOps[idx] = vkLoadOp;
         k14InitialLayouts[idx] = initialLayout;
         k14StoreOps[idx] = storeOp;
+        k16Images[idx] = image;
         k13Snapshots[idx] = DrawCounters.recordedDraws();
     }
 
@@ -833,18 +878,32 @@ public final class Discrim1494PresentProbe {
             return "k13Windows=none k13LastLoadOp=NONE k13LastDraws=0"
                     + " k13Band=" + k13Band(false, LOADOP_LOAD, 0L)
                     + " k13LedgerOverflow=" + k13LedgerOverflow
-                    + " k14BorrowPassClearOnly=" + borrowPassClearOnly;
+                    + " k14BorrowPassClearOnly=" + borrowPassClearOnly
+                    + " k16WindowsOnPresented=0 k16WindowsOffPresented=0"
+                    + " k16ContentWindowsOffPresented=0";
         }
         StringBuilder windows = new StringBuilder();
         long now = DrawCounters.recordedDraws();
         long lastDraws = 0L;
+        // K16: split the interval's windows by target image identity against
+        // the image this present presents (the live borrow at present time).
+        // A content window is one with at least one recorded draw behind it.
+        long presented = currentBorrowImage;
+        int k16On = 0;
+        int k16Off = 0;
+        int k16ContentOff = 0;
         for (int i = 0; i < k13LedgerCount; i++) {
             long end = i + 1 < k13LedgerCount ? k13Snapshots[i + 1] : now;
             long draws = Math.max(0L, end - k13Snapshots[i]);
             if (i == k13LedgerCount - 1) lastDraws = draws;
+            if (k16WindowOnPresented(k16Images[i], presented)) k16On++;
+            if (k16WindowOffPresented(k16Images[i], presented)) {
+                k16Off++;
+                if (draws >= 1L) k16ContentOff++;
+            }
             if (i > 0) windows.append(',');
             windows.append(k13EntryText(k13Seqs[i], k13Seats[i], k13LoadOps[i], draws,
-                    k14InitialLayouts[i], k14StoreOps[i]));
+                    k14InitialLayouts[i], k14StoreOps[i], k16Images[i]));
         }
         int lastLoadOp = k13LoadOps[k13LedgerCount - 1];
         return "k13Windows=" + windows
@@ -856,7 +915,12 @@ public final class Discrim1494PresentProbe {
                 // text the BLACK_AUDIT line appends (via the audit snapshot),
                 // so the revised LAST_LOAD_EMPTY band can be read off the
                 // BLACK_AUDIT line itself, not only the INSTR line.
-                + " k14BorrowPassClearOnly=" + borrowPassClearOnly;
+                + " k14BorrowPassClearOnly=" + borrowPassClearOnly
+                // K16: the on/off-presented split rides on the same text, so
+                // the PREREG K16 bands A/B read off the BLACK_AUDIT line.
+                + " k16WindowsOnPresented=" + k16On
+                + " k16WindowsOffPresented=" + k16Off
+                + " k16ContentWindowsOffPresented=" + k16ContentOff;
     }
 
     /** K7-K9: the audit snapshot a BLACK_AUDIT line appends (via foldSummary). */

@@ -593,6 +593,17 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
                 && target.colorView() == colorViewHandle;
     }
 
+    /** #1494 K16: the live borrowed present image handle, or 0 when no borrow is live. */
+    public static long facet$borrowedColorImage() {
+        FrameCoordinator authority = packWindowAuthority;
+        if (authority == null || authority.funnel == null
+                || !(authority.funnel.frameTarget instanceof GllessFrameTarget target)
+                || target.borrowedPresentImage() == null) {
+            return 0L;
+        }
+        return target.borrowedPresentImage().image();
+    }
+
     static boolean needsBorrowAcquire(boolean borrowed, int layout) {
         return borrowed && layout != GllessFrameTarget.COLOR_RENDER_LAYOUT;
     }

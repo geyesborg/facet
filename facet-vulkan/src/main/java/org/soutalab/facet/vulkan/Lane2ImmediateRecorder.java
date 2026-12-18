@@ -21149,7 +21149,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     begin.pColorAttachments().get(0).loadOp(),
                     Discrim1494PresentProbe.SEAT_LANE2, this.frame.commandBuffer.address(),
                     begin.pColorAttachments().get(0).imageLayout(),
-                    begin.pColorAttachments().get(0).storeOp());
+                    begin.pColorAttachments().get(0).storeOp(),
+                    this.frameTarget.borrowedPresentImage().image());
             // #1494 K11: this window begin does not pass through the shared
             // funnel, so it enters the CB attribution table here, with the
             // borrowed image and view it attaches.
