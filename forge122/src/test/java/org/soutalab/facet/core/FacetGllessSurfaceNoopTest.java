@@ -1267,7 +1267,8 @@ class FacetGllessSurfaceNoopTest {
                 "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/backend/DirectGlProgramStore.java"));
         assertTrue(store.contains("public void programUniform1f(int program, int location, float v0)"),
                 "the store seats program-addressed writes on the named program");
-        assertTrue(store.contains("putSamplerOrInts(this.programs.get(program), location, new int[] {v0});"),
+        assertTrue(store.contains("putSamplerOrInts(this.programs.get(program), location,"
+                        + " fillScalarIntScratch(this.scalarIntScratch, v0, 0, 0, 0), 1);"),
                 "a program-addressed 1i seats sampler units on the named program");
     }
 
