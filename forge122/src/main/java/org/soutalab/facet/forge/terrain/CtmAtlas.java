@@ -547,8 +547,10 @@ public final class CtmAtlas {
     }
 
     /**
-     * A joined texture: the 16-pixel base sprite plus a 32-pixel sheet whose quarters are the
-     * compact sources. Null when either picture is missing or another size.
+     * A joined texture: the base sprite plus a sheet whose quarters are the compact sources. The
+     * CTM mod samples both by fraction of the sprite, so their sizes need not match: the tiles are
+     * built at {@link #joinedTileSize}, the smaller picture enlarged pixel for pixel. Null when
+     * either picture is missing or the sizes do not fit.
      */
     private static ModCtmTexture joinedTexture(TextureMap atlas, IResourceManager resources, BufferedImage image,
                                                String png, String sprite, String sheet, String set, int mipLevels)
@@ -557,16 +559,25 @@ public final class CtmAtlas {
         ResourceLocation sheetPng = new ResourceLocation(sheetName.getNamespace(),
                 "textures/" + sheetName.getPath() + ".png");
         BufferedImage joined = readImage(resources, sheetPng);
-        if (image == null || joined == null || image.getWidth() != 16 || image.getHeight() != 16
-                || joined.getWidth() != 32 || joined.getHeight() != 32) {
+        if (image == null || joined == null) {
+            return null;
+        }
+        int size = joinedTileSize(image.getWidth(), image.getHeight(), joined.getWidth(), joined.getHeight());
+        if (size == 0) {
             return null;
         }
         var tiles = new ArrayList<TileRef>(5);
-        tiles.add(TileRef.sprite(png));
-        atlas.setTextureEntry(new PackSprite(location(png), mipLevels));
+        if (image.getWidth() == size) {
+            tiles.add(TileRef.sprite(png));
+            atlas.setTextureEntry(new PackSprite(location(png), mipLevels));
+        } else {
+            tiles.add(cellSprite(atlas, image, 0, 0, image.getWidth(), size, set, "base"));
+        }
         // The sheet's quarters, in compact source order: joined, vertical, horizontal, inner corner.
+        int quarter = joined.getWidth() / 2;
         for (int q = 0; q < 4; q++) {
-            tiles.add(cellSprite(atlas, joined, (q & 1) * 16, (q >> 1) * 16, set, "source" + q));
+            tiles.add(cellSprite(atlas, joined, (q & 1) * quarter, (q >> 1) * quarter, quarter, size, set,
+                    "source" + q));
         }
         return new ModCtmTexture(ModCtmTexture.Type.CTM, sprite, 1, 1, tiles);
     }
@@ -879,10 +890,15 @@ public final class CtmAtlas {
 
     /** One 16-pixel cell of an image, registered as its own sprite. */
     private static TileRef cellSprite(TextureMap atlas, BufferedImage image, int x, int y, String set, String cell) {
-        int[] pixels = new int[16 * 16];
-        image.getRGB(x, y, 16, 16, pixels, 0, 16);
-        var tile = TileRef.sprite("assets/facet/ctm_mod/" + set + "/" + cell + ".png");
-        atlas.setTextureEntry(new CompactSprite(spriteName(location(tile.path())), 16, pixels));
+        return cellSprite(atlas, image, x, y, 16, 16, set, cell);
+    }
+
+    /** One {@code cell}-pixel square of an image, enlarged to {@code size} pixels and registered as its own sprite. */
+    private static TileRef cellSprite(TextureMap atlas, BufferedImage image, int x, int y, int cell, int size,
+                                      String set, String name) {
+        var tile = TileRef.sprite("assets/facet/ctm_mod/" + set + "/" + name + ".png");
+        atlas.setTextureEntry(new CompactSprite(spriteName(location(tile.path())), size,
+                enlargedCell(image, x, y, cell, size)));
         return tile;
     }
 
@@ -904,7 +920,49 @@ public final class CtmAtlas {
                 }
             }
         }
-        return composeImages(atlas, texture.tiles(), images, 16, set);
+        // The sources are all the tile size (joinedTexture enlarged the smaller ones).
+        int size = images.get(0).getWidth();
+        for (BufferedImage image : images) {
+            if (image.getWidth() != size || image.getHeight() != size) {
+                throw new IllegalStateException("CTM sources of different sizes in set " + set + ".");
+            }
+        }
+        return composeImages(atlas, texture.tiles(), images, size, set);
+    }
+
+    /**
+     * The pixel size of a joined texture's tiles: the larger of the square base and a quarter of
+     * the square sheet, when both enlarge to it by a whole factor and it splits into quarters; 0
+     * otherwise. 16 and 32 give 16; Twilight Forest's castle door rune, a 32 base with a 32 sheet,
+     * gives 32.
+     */
+    static int joinedTileSize(int baseWidth, int baseHeight, int sheetWidth, int sheetHeight) {
+        if (baseWidth <= 0 || baseWidth != baseHeight || sheetWidth != sheetHeight || sheetWidth % 2 != 0) {
+            return 0;
+        }
+        int quarter = sheetWidth / 2;
+        int size = Math.max(baseWidth, quarter);
+        return quarter > 0 && size % 2 == 0 && size % baseWidth == 0 && size % quarter == 0 ? size : 0;
+    }
+
+    /**
+     * The {@code cell}-pixel square of {@code image} at {@code (x, y)}, enlarged pixel for pixel to
+     * {@code size} pixels ({@code size} a whole multiple of {@code cell}), as ARGB rows.
+     */
+    static int[] enlargedCell(BufferedImage image, int x, int y, int cell, int size) {
+        int[] source = new int[cell * cell];
+        image.getRGB(x, y, cell, cell, source, 0, cell);
+        if (cell == size) {
+            return source;
+        }
+        int scale = size / cell;
+        int[] pixels = new int[size * size];
+        for (int row = 0; row < size; row++) {
+            for (int column = 0; column < size; column++) {
+                pixels[row * size + column] = source[(row / scale) * cell + column / scale];
+            }
+        }
+        return pixels;
     }
 
     /**
