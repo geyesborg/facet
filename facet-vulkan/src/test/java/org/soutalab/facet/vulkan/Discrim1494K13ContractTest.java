@@ -58,10 +58,16 @@ class Discrim1494K13ContractTest {
 
     @Test
     void k13LedgerEntryCarriesSeqSeatLoadOpAndDraws() {
-        assertEquals("7:LANE2:CLEAR:0", Discrim1494PresentProbe.k13EntryText(
-                7, Discrim1494PresentProbe.SEAT_LANE2, Discrim1494PresentProbe.LOADOP_CLEAR, 0L));
-        assertEquals("3:OTHER:LOAD:128", Discrim1494PresentProbe.k13EntryText(
-                3, Discrim1494PresentProbe.SEAT_OTHER, Discrim1494PresentProbe.LOADOP_LOAD, 128L));
+        // K14 appended initialLayout and storeOp after the K13 prefix
+        // (pinned by Discrim1494K14ContractTest); legacy seats record -1.
+        assertEquals("7:LANE2:CLEAR:0:NOT_RECORDED:NOT_RECORDED",
+                Discrim1494PresentProbe.k13EntryText(
+                        7, Discrim1494PresentProbe.SEAT_LANE2,
+                        Discrim1494PresentProbe.LOADOP_CLEAR, 0L, -1, -1));
+        assertEquals("3:OTHER:LOAD:128:NOT_RECORDED:NOT_RECORDED",
+                Discrim1494PresentProbe.k13EntryText(
+                        3, Discrim1494PresentProbe.SEAT_OTHER,
+                        Discrim1494PresentProbe.LOADOP_LOAD, 128L, -1, -1));
     }
 
     @Test

@@ -716,6 +716,14 @@ public final class Discrim1494PresentProbe {
     private static final int[] k13Seqs = new int[K13_LEDGER_CAP];
     private static final int[] k13Seats = new int[K13_LEDGER_CAP];
     private static final int[] k13LoadOps = new int[K13_LEDGER_CAP];
+    // K14 (facet-1494k14-1218, PREREG in facet-1494k13follow-1218/RESULT.md):
+    // each ledger window also carries the attachment's initialLayout and
+    // storeOp, so seat G (empty LOAD windows that leave only a layout
+    // transition behind) can be judged on whether the added windows'
+    // initialLayout was UNDEFINED and whether a transition after the last
+    // content-sized draw discarded content. -1 = not recorded (legacy seats).
+    private static final int[] k14InitialLayouts = new int[K13_LEDGER_CAP];
+    private static final int[] k14StoreOps = new int[K13_LEDGER_CAP];
     private static final long[] k13Snapshots = new long[K13_LEDGER_CAP];
     private static int k13LedgerCount;
     private static int k13NextSeq;
@@ -741,9 +749,43 @@ public final class Discrim1494PresentProbe {
         return "INDETERMINATE";
     }
 
-    /** Pure: one ledger entry's text form (sequence, seat, loadOp, draws). */
-    static String k13EntryText(int seq, int seat, int loadOp, long draws) {
-        return seq + ":" + seatName(seat) + ":" + loadOpName(loadOp) + ":" + draws;
+    /** Pure: names a VkImageLayout value (K14 initialLayout field). */
+    static String layoutName(int vkLayout) {
+        switch (vkLayout) {
+            case -1: return "NOT_RECORDED";
+            case 0: return "UNDEFINED";
+            case 1: return "GENERAL";
+            case 2: return "COLOR_ATTACHMENT_OPTIMAL";
+            case 3: return "DEPTH_STENCIL_ATTACHMENT_OPTIMAL";
+            case 4: return "DEPTH_STENCIL_READ_ONLY_OPTIMAL";
+            case 5: return "SHADER_READ_ONLY_OPTIMAL";
+            case 6: return "TRANSFER_SRC_OPTIMAL";
+            case 7: return "TRANSFER_DST_OPTIMAL";
+            case 8: return "PREINITIALIZED";
+            case 1000001002: return "PRESENT_SRC_KHR";
+            default: return "UNKNOWN(" + vkLayout + ")";
+        }
+    }
+
+    /** Pure: names a VkAttachmentStoreOp value (K14 storeOp field). */
+    static String storeOpName(int vkStoreOp) {
+        switch (vkStoreOp) {
+            case -1: return "NOT_RECORDED";
+            case 0: return "STORE";
+            case 1: return "DONT_CARE";
+            case 1000161000: return "NONE";
+            default: return "UNKNOWN(" + vkStoreOp + ")";
+        }
+    }
+
+    /**
+     * Pure: one ledger entry's text form (sequence, seat, loadOp, draws, then
+     * the K14 fields initialLayout and storeOp appended after the K13 prefix).
+     */
+    static String k13EntryText(int seq, int seat, int loadOp, long draws,
+            int initialLayout, int storeOp) {
+        return seq + ":" + seatName(seat) + ":" + loadOpName(loadOp) + ":" + draws
+                + ":" + layoutName(initialLayout) + ":" + storeOpName(storeOp);
     }
 
     /**
@@ -752,6 +794,16 @@ public final class Discrim1494PresentProbe {
      * window to the interval ledger.
      */
     public static synchronized void noteBorrowPassBeginLoadOp(int vkLoadOp, int seat, long cbHandle) {
+        noteBorrowPassBeginLoadOp(vkLoadOp, seat, cbHandle, -1, -1);
+    }
+
+    /**
+     * K14: as {@link #noteBorrowPassBeginLoadOp(int, int, long)}, with the
+     * attachment's initialLayout (the rendering info's imageLayout) and
+     * storeOp recorded alongside the loadOp in the same ledger window.
+     */
+    public static synchronized void noteBorrowPassBeginLoadOp(int vkLoadOp, int seat, long cbHandle,
+            int initialLayout, int storeOp) {
         noteBorrowPassBegin(vkLoadOp == LOADOP_CLEAR, seat, cbHandle);
         if (!enabled()) return;
         int idx;
@@ -762,6 +814,8 @@ public final class Discrim1494PresentProbe {
             System.arraycopy(k13Seqs, 1, k13Seqs, 0, K13_LEDGER_CAP - 1);
             System.arraycopy(k13Seats, 1, k13Seats, 0, K13_LEDGER_CAP - 1);
             System.arraycopy(k13LoadOps, 1, k13LoadOps, 0, K13_LEDGER_CAP - 1);
+            System.arraycopy(k14InitialLayouts, 1, k14InitialLayouts, 0, K13_LEDGER_CAP - 1);
+            System.arraycopy(k14StoreOps, 1, k14StoreOps, 0, K13_LEDGER_CAP - 1);
             System.arraycopy(k13Snapshots, 1, k13Snapshots, 0, K13_LEDGER_CAP - 1);
             idx = K13_LEDGER_CAP - 1;
             k13LedgerOverflow = true;
@@ -769,6 +823,8 @@ public final class Discrim1494PresentProbe {
         k13Seqs[idx] = k13NextSeq++;
         k13Seats[idx] = seat >= 0 && seat < SEAT_COUNT ? seat : SEAT_OTHER;
         k13LoadOps[idx] = vkLoadOp;
+        k14InitialLayouts[idx] = initialLayout;
+        k14StoreOps[idx] = storeOp;
         k13Snapshots[idx] = DrawCounters.recordedDraws();
     }
 
@@ -776,7 +832,8 @@ public final class Discrim1494PresentProbe {
         if (k13LedgerCount <= 0) {
             return "k13Windows=none k13LastLoadOp=NONE k13LastDraws=0"
                     + " k13Band=" + k13Band(false, LOADOP_LOAD, 0L)
-                    + " k13LedgerOverflow=" + k13LedgerOverflow;
+                    + " k13LedgerOverflow=" + k13LedgerOverflow
+                    + " k14BorrowPassClearOnly=" + borrowPassClearOnly;
         }
         StringBuilder windows = new StringBuilder();
         long now = DrawCounters.recordedDraws();
@@ -786,14 +843,20 @@ public final class Discrim1494PresentProbe {
             long draws = Math.max(0L, end - k13Snapshots[i]);
             if (i == k13LedgerCount - 1) lastDraws = draws;
             if (i > 0) windows.append(',');
-            windows.append(k13EntryText(k13Seqs[i], k13Seats[i], k13LoadOps[i], draws));
+            windows.append(k13EntryText(k13Seqs[i], k13Seats[i], k13LoadOps[i], draws,
+                    k14InitialLayouts[i], k14StoreOps[i]));
         }
         int lastLoadOp = k13LoadOps[k13LedgerCount - 1];
         return "k13Windows=" + windows
                 + " k13LastLoadOp=" + loadOpName(lastLoadOp)
                 + " k13LastDraws=" + lastDraws
                 + " k13Band=" + k13Band(true, lastLoadOp, lastDraws)
-                + " k13LedgerOverflow=" + k13LedgerOverflow;
+                + " k13LedgerOverflow=" + k13LedgerOverflow
+                // K14: the interval-total CLEAR-begin count rides on the same
+                // text the BLACK_AUDIT line appends (via the audit snapshot),
+                // so the revised LAST_LOAD_EMPTY band can be read off the
+                // BLACK_AUDIT line itself, not only the INSTR line.
+                + " k14BorrowPassClearOnly=" + borrowPassClearOnly;
     }
 
     /** K7-K9: the audit snapshot a BLACK_AUDIT line appends (via foldSummary). */
