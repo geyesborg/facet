@@ -349,7 +349,10 @@ final class TerrainCtm {
                 pattern[0], pattern[1], linked[0], linked[1], linked[2],
                 patternOpposite[0], patternOpposite[1]);
         return rules.resolve(query, rule -> neighbours(snapshot, data, rule, i, dir, state, original, joins),
-                        rule -> rule.metadata().isEmpty() || rule.metadata().contains(blockMetadata.applyAsInt(state)),
+                        rule -> (rule.metadata().isEmpty()
+                                || rule.metadata().contains(blockMetadata.applyAsInt(state)))
+                                && rule.blockPropertiesMatch(blockNames.apply(state),
+                                        property -> properties.value(state, property)),
                         ref -> ref.kind() == TileRef.Kind.DEFAULT || tileFor(ref) != null)
                 .map(result -> result.useDefaultTexture() ? DEFAULT_TILE : tileFor(result.tile()))
                 .orElse(null);

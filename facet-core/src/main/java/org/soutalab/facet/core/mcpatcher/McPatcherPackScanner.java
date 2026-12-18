@@ -104,6 +104,13 @@ public final class McPatcherPackScanner {
                     skipped.add(path);
                     continue;
                 }
+                // A fixed-count method with the wrong tile count renders
+                // partially (slots past the list fall back, missing slots
+                // never draw) instead of refusing; skip it like repeat.
+                if (!tileCountMatches(parsed.method(), tiles.size())) {
+                    skipped.add(path);
+                    continue;
+                }
                 ctm.add(new ScannedCtmRule(
                         parsed,
                         tiles,
@@ -123,6 +130,28 @@ public final class McPatcherPackScanner {
         return new Result(new McPatcherPackIndex(
                 List.copyOf(ctm), List.copyOf(cit), List.copyOf(scanned), colors),
                 List.copyOf(skipped));
+    }
+
+    /**
+     * Whether a rule's tile count is the count its method selects from:
+     * 47 for ctm/overlay_ctm, 17 for overlay, 4 for horizontal/vertical,
+     * 8 for horizontal+vertical, 1 for top/all/sides/fixed, 5 (or the
+     * precomposed 47) for ctm_compact, any positive count for random.
+     * Repeat is checked against its dimensions by the caller; an unknown
+     * method never selects a tile and is refused here.
+     */
+    static boolean tileCountMatches(CtmRule.Method method, int tiles) {
+        return switch (method) {
+            case CTM, OVERLAY_CTM -> tiles == 47;
+            case OVERLAY -> tiles == 17;
+            case HORIZONTAL, VERTICAL -> tiles == 4;
+            case HORIZONTAL_VERTICAL -> tiles == 8;
+            case TOP, ALL, SIDES, FIXED -> tiles == 1;
+            case CTM_COMPACT -> tiles == 5 || tiles == 47;
+            case RANDOM -> tiles >= 1;
+            case REPEAT -> tiles >= 1;
+            case UNKNOWN -> false;
+        };
     }
 
     private static boolean hasMcpatcherTwin(List<String> candidates, Layout optifineLayout) {

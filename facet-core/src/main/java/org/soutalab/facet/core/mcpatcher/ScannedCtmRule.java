@@ -74,11 +74,83 @@ public record ScannedCtmRule(
         }
         String candidate = namespaced(blockName);
         for (String entry : effectiveMatchBlocks()) {
-            if (namespaced(entry).equals(candidate)) {
+            if (namespaced(blockEntryName(entry)).equals(candidate)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * Whether the {@code matchBlocks} property restrictions for this block
+     * hold: an entry may carry state properties
+     * ({@code minecraft:wool:color=white,red:half=bottom}), and at least
+     * one entry naming the block must have every property satisfied (a
+     * plain entry always satisfies). True when no entry names the block
+     * with properties, so tile-matched rules are unaffected. The lookup
+     * gives a property's value by name, or null when the state has none.
+     */
+    public boolean blockPropertiesMatch(String blockName,
+                                        java.util.function.Function<String, String> propertyValue) {
+        if (blockName == null) {
+            return true;
+        }
+        String candidate = namespaced(blockName);
+        boolean restricted = false;
+        for (String entry : effectiveMatchBlocks()) {
+            if (!namespaced(blockEntryName(entry)).equals(candidate)) {
+                continue;
+            }
+            var properties = blockEntryProperties(entry);
+            if (properties.isEmpty()) {
+                return true;
+            }
+            restricted = true;
+            boolean all = true;
+            for (var property : properties.entrySet()) {
+                String value = propertyValue.apply(property.getKey());
+                if (value == null || !property.getValue().contains(value)) {
+                    all = false;
+                    break;
+                }
+            }
+            if (all) {
+                return true;
+            }
+        }
+        return !restricted;
+    }
+
+    /** The block name of a {@code matchBlocks} entry, without its property restrictions. */
+    static String blockEntryName(String entry) {
+        String[] seg = entry.split(":");
+        if (seg.length >= 2 && !seg[1].contains("=")) {
+            return seg[0] + ":" + seg[1];
+        }
+        return seg[0];
+    }
+
+    /** The property restrictions of a {@code matchBlocks} entry: property to allowed values. */
+    static java.util.Map<String, java.util.Set<String>> blockEntryProperties(String entry) {
+        String[] seg = entry.split(":");
+        int first = seg.length >= 2 && !seg[1].contains("=") ? 2 : 1;
+        var properties = new java.util.LinkedHashMap<String, java.util.Set<String>>();
+        for (int i = first; i < seg.length; i++) {
+            int eq = seg[i].indexOf('=');
+            if (eq <= 0) {
+                continue;
+            }
+            var values = new java.util.LinkedHashSet<String>();
+            for (String value : seg[i].substring(eq + 1).split(",")) {
+                if (!value.isEmpty()) {
+                    values.add(value);
+                }
+            }
+            if (!values.isEmpty()) {
+                properties.put(seg[i].substring(0, eq), java.util.Set.copyOf(values));
+            }
+        }
+        return properties;
     }
 
     private static String namespaced(String name) {

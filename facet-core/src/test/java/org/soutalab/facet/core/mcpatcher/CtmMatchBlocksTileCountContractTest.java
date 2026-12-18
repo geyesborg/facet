@@ -1,0 +1,81 @@
+package org.soutalab.facet.core.mcpatcher;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+
+/**
+ * {@code matchBlocks} entries may restrict state properties
+ * ({@code minecraft:wool:color=white,red}); the name alone matched
+ * nothing before, so such rules silently never applied. A fixed-count
+ * method with the wrong tile count is refused at scan instead of
+ * rendering partially.
+ */
+class CtmMatchBlocksTileCountContractTest {
+
+    private static McPatcherPackScanner.Result scan(Map<String, String> files) throws IOException {
+        var pack = new HashMap<String, byte[]>();
+        files.forEach((name, text) -> pack.put("assets/minecraft/mcpatcher/ctm/" + name,
+                text.getBytes(StandardCharsets.UTF_8)));
+        return McPatcherPackScanner.scan(PackResourceSource.ofMap(pack));
+    }
+
+    private static ScannedCtmRule onlyRule(String properties) throws IOException {
+        var result = scan(Map.of("rule.properties", properties));
+        assertEquals(1, result.index().ctmRules().size(), result.skipped().toString());
+        return result.index().ctmRules().get(0);
+    }
+
+    @Test
+    void propertyEntriesMatchByNameAndRestrictByValue() throws IOException {
+        ScannedCtmRule rule = onlyRule(
+                "method=fixed\ntiles=x\nmatchBlocks=minecraft:wool:color=white,red\n");
+        assertTrue(rule.matchesBlock("minecraft:wool"));
+        assertTrue(rule.blockPropertiesMatch("minecraft:wool", p -> "white"));
+        assertTrue(rule.blockPropertiesMatch("minecraft:wool", p -> "red"));
+        assertFalse(rule.blockPropertiesMatch("minecraft:wool", p -> "blue"));
+        assertFalse(rule.blockPropertiesMatch("minecraft:wool", p -> null),
+                "a state without the property does not satisfy the restriction");
+    }
+
+    @Test
+    void bareNameAndMultiplePropertiesParse() throws IOException {
+        ScannedCtmRule rule = onlyRule(
+                "method=fixed\ntiles=x\nmatchBlocks=stone_slab:half=bottom:variant=stone\n");
+        assertTrue(rule.matchesBlock("minecraft:stone_slab"));
+        assertTrue(rule.blockPropertiesMatch("minecraft:stone_slab",
+                p -> p.equals("half") ? "bottom" : "stone"));
+        assertFalse(rule.blockPropertiesMatch("minecraft:stone_slab",
+                p -> p.equals("half") ? "top" : "stone"));
+    }
+
+    @Test
+    void aPlainEntryBesideARestrictedOneAlwaysSatisfies() throws IOException {
+        ScannedCtmRule rule = onlyRule(
+                "method=fixed\ntiles=x\nmatchBlocks=minecraft:wool:color=white minecraft:wool\n");
+        assertTrue(rule.blockPropertiesMatch("minecraft:wool", p -> "blue"));
+        assertTrue(rule.blockPropertiesMatch("minecraft:stone", p -> null),
+                "entries for other blocks do not restrict this one");
+    }
+
+    @Test
+    void wrongTileCountsAreRefusedAtScan() throws IOException {
+        var result = scan(Map.of(
+                "short-ctm.properties", "method=ctm\ntiles=0-45\nmatchBlocks=stone\n",
+                "long-horizontal.properties", "method=horizontal\ntiles=0-4\nmatchBlocks=stone\n",
+                "empty-fixed.properties", "method=fixed\nmatchBlocks=stone\n",
+                "unknown.properties", "method=overlay_random\ntiles=0-3\nmatchBlocks=stone\n",
+                "ok-ctm.properties", "method=ctm\ntiles=0-46\nmatchBlocks=stone\n",
+                "ok-compact.properties", "method=ctm_compact\ntiles=0-4\nmatchBlocks=stone\n",
+                "ok-random.properties", "method=random\ntiles=0-2\nmatchBlocks=stone\n"));
+        assertEquals(3, result.index().ctmRules().size());
+        assertEquals(4, result.skipped().size(), result.skipped().toString());
+    }
+}
