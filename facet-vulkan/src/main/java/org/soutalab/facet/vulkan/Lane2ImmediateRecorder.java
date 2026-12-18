@@ -1729,6 +1729,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         || Lane2ImmediateRecorder.this.immediateState.matrixVersion()
                                 != Lane2ImmediateRecorder.this.capturedMatrixVersion;
             }
+            @Override public void refreshMatrices() {
+                // The same capture the accept path performs at its matrix seat, offered to the font run so a
+                // segment appended right after a matrix change (the splash's shadow pass, issue #1724) joins
+                // the run under the live matrices instead of being diverted to a direct submission.
+                Lane2ImmediateRecorder.this.facet$refreshMatricesIfDirty();
+            }
             @Override public boolean mainTarget() { return Lane2ImmediateRecorder.this.targetRegistry.currentIsMain(); }
             @Override public long targetIdentity() { return Lane2ImmediateRecorder.this.targetRegistry.currentIdentity(); }
             @Override public boolean texture2dEnabled() { return Lane2ImmediateRecorder.this.immediateState.texture2dEnabled(); }
@@ -11787,9 +11793,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * {@link #submitImmediateBatch}, at every group/pass/frame boundary, and when one of the cheap state witnesses
      * changes - so a held quad is always appended before later content, never after it. The witnesses are the values
      * that can differ between two glyphs of a string without a matrix change: the bound texture, the current colour,
-     * the alpha test and its reference, the format/stride/mode. A matrix change is not batched at all: the normal path
-     * captures the matrices and the next glyph starts a new run, which keeps the run's state identical to what the
-     * first quad of the run would have been submitted with.
+     * the alpha test and its reference, the format/stride/mode. A matrix change closes the open run (the matrix
+     * witness in the run key), and a segment appended while the mirror is still dirty refreshes the matrices
+     * first - the capture the normal path performs at its own entry - so it starts its run under the live
+     * matrices rather than being diverted to a direct submission (issue #1724).
      *
      * @return whether the quad was appended; false means the caller must submit it through the normal path
      */

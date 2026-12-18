@@ -54,6 +54,19 @@ public final class FontBatch {
         /** Matrices are dirty in the mirror: the run's matrices would not be the ones it was appended under. */
         boolean matricesDirty();
 
+        /**
+         * Brings the mirrored matrices current, the same capture the normal (direct) submission path performs at
+         * its own entry when the matrices are dirty. {@link #facet$fontAppend} calls this before it refuses a
+         * segment for dirty matrices, so a segment offered right after a matrix change - the splash's shadow pass
+         * is the measured case (issue #1724): the first string drawn under the pulsating transform, whose
+         * foreground twin is appended only after the direct path's capture has already refreshed the mirror -
+         * joins the coalesced run under the freshly captured matrices instead of falling out of the run onto the
+         * direct path, where its group carries a transform captured at a different seat. A view that cannot
+         * refresh keeps the default, and the append then refuses exactly as it did before.
+         */
+        default void refreshMatrices() {
+        }
+
         /** Whether the main framebuffer is the current render target. */
         boolean mainTarget();
 
@@ -544,10 +557,22 @@ public final class FontBatch {
             if (view == null || this.sink == null) {
                 return false;
             }
-            if (view.stalled() || view.matricesDirty() || !view.mainTarget()) {
-                // The normal path owns the capture (matrices, stall handling, target routing); a run is only started
+            if (view.stalled() || !view.mainTarget()) {
+                // The normal path owns the capture (stall handling, target routing); a run is only started
                 // from a state that has already been captured.
                 return false;
+            }
+            if (view.matricesDirty()) {
+                // Issue #1724: refresh before refusing, as the normal path does at its own entry. The refusal
+                // existed so a run never joins under stale matrices; refreshing first keeps that invariant -
+                // the segment joins under the matrices live at this append - and keeps the two passes of a
+                // shadowed string on the one coalesced route instead of splitting the first pass after every
+                // matrix change onto the direct path. Still dirty after the refresh means the view could not
+                // capture, and the segment falls back exactly as before.
+                view.refreshMatrices();
+                if (view.matricesDirty()) {
+                    return false;
+                }
             }
             int texture = view.texture2dEnabled() ? view.boundTextureName() : view.whiteTextureId();
             // QUEUE 631: a segment bound with a font page that lives in the facet atlas is keyed by the atlas
