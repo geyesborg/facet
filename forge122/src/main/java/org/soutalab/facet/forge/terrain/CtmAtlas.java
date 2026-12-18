@@ -30,6 +30,8 @@ import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.renderer.texture.TextureMap;
 import net.minecraft.client.resources.AbstractResourcePack;
 import net.minecraft.client.resources.IResourceManager;
+import net.minecraft.client.resources.data.AnimationFrame;
+import net.minecraft.client.resources.data.AnimationMetadataSection;
 import net.minecraft.util.EnumFacing;
 import net.minecraft.util.ResourceLocation;
 import net.minecraftforge.fml.common.Loader;
@@ -167,34 +169,204 @@ public final class CtmAtlas {
         return org.soutalab.facet.forge.util.MipmapHelper.CTM_TILE_PREFIX + png.getNamespace() + "/" + png.getPath();
     }
 
+    /**
+     * One source picture with its animation, if any: the strip frames of an animated sprite
+     * (each square, as vanilla slices them: the frame height is the picture width) and the
+     * animation section with its frame sequence made explicit, or one frame and no section
+     * for a still picture.
+     */
+    record SourceImage(List<BufferedImage> frames, AnimationMetadataSection animation) {
+        int width() {
+            return frames.get(0).getWidth();
+        }
+
+        int height() {
+            return frames.get(0).getHeight();
+        }
+
+        /** The strip frame a timeline step shows; a still picture shows its one frame throughout. */
+        BufferedImage frameFor(int stripFrame) {
+            return animation == null ? frames.get(0) : frames.get(stripFrame);
+        }
+    }
+
+    /**
+     * A picture and its {@code animation} section as a {@link SourceImage}, or null when they do
+     * not fit vanilla's strip shape (the height a whole number of square frames, every named
+     * frame in the strip) - the texture then stays with whoever drew it before.
+     */
+    static SourceImage parseSourceImage(BufferedImage image, AnimationMetadataSection animation) {
+        if (image == null) {
+            return null;
+        }
+        if (animation == null) {
+            return new SourceImage(List.of(image), null);
+        }
+        int width = image.getWidth();
+        if (width <= 0 || image.getHeight() % width != 0) {
+            return null;
+        }
+        int strip = image.getHeight() / width;
+        var sequence = new ArrayList<AnimationFrame>();
+        if (animation.getFrameCount() == 0) {
+            // No frame list: vanilla plays the whole strip in order at the section's frame time.
+            for (int frame = 0; frame < strip; frame++) {
+                sequence.add(new AnimationFrame(frame, -1));
+            }
+        } else {
+            for (int step = 0; step < animation.getFrameCount(); step++) {
+                int frame = animation.getFrameIndex(step);
+                if (frame < 0 || frame >= strip) {
+                    return null;
+                }
+                sequence.add(new AnimationFrame(frame,
+                        animation.frameHasTime(step) ? animation.getFrameTimeSingle(step) : -1));
+            }
+        }
+        var frames = new ArrayList<BufferedImage>(strip);
+        for (int frame = 0; frame < strip; frame++) {
+            frames.add(image.getSubimage(0, frame * width, width, width));
+        }
+        return new SourceImage(List.copyOf(frames), new AnimationMetadataSection(sequence, width, width,
+                animation.getFrameTime(), animation.isInterpolate()));
+    }
+
+    /** The picture at {@code png} with its animation, or null when it cannot be read or does not fit. */
+    private static SourceImage readSourceImage(IResourceManager resources, ResourceLocation png)
+            throws IOException {
+        try (var resource = resources.getResource(png)) {
+            return parseSourceImage(ImageIO.read(resource.getInputStream()),
+                    resource.getMetadata("animation"));
+        }
+    }
+
+    /** The one animation timeline a set of sources shares; {@code conflict} when they differ. */
+    record Timeline(AnimationMetadataSection animation, boolean conflict) {
+    }
+
+    /**
+     * The timeline tiles composed from {@code sources} animate on: a still source shows the same
+     * frame throughout, so one animated source sets the timeline, and several must agree on it
+     * exactly (frame sequence, times, interpolation) - composed tiles carry one animation
+     * section, so sources on different timelines cannot be composed faithfully and stay with
+     * the CTM mod.
+     */
+    static Timeline commonTimeline(List<SourceImage> sources) {
+        AnimationMetadataSection found = null;
+        for (var source : sources) {
+            if (source.animation() == null) {
+                continue;
+            }
+            if (found == null) {
+                found = source.animation();
+            } else if (!sameTimeline(found, source.animation())) {
+                return new Timeline(null, true);
+            }
+        }
+        return new Timeline(found, false);
+    }
+
+    private static boolean sameTimeline(AnimationMetadataSection one, AnimationMetadataSection other) {
+        if (one.getFrameTime() != other.getFrameTime() || one.isInterpolate() != other.isInterpolate()
+                || one.getFrameCount() != other.getFrameCount()) {
+            return false;
+        }
+        for (int step = 0; step < one.getFrameCount(); step++) {
+            if (one.getFrameIndex(step) != other.getFrameIndex(step)
+                    || one.getFrameTimeSingle(step) != other.getFrameTimeSingle(step)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * A timeline as a composed tile carries it: the section rewritten for the tile's size, its
+     * frame indices remapped onto just the strip frames the sequence uses (in first-use order),
+     * so no composed frame is composed for nothing and none is a hole. {@code stripFrames} is
+     * that remap backwards: the source strip frame each composed frame is built from.
+     */
+    record ComposedAnimation(AnimationMetadataSection metadata, List<Integer> stripFrames) {
+    }
+
+    static ComposedAnimation composedAnimation(AnimationMetadataSection timeline, int tileSize) {
+        if (timeline == null) {
+            return null;
+        }
+        var remap = new java.util.LinkedHashMap<Integer, Integer>();
+        var sequence = new ArrayList<AnimationFrame>(timeline.getFrameCount());
+        for (int step = 0; step < timeline.getFrameCount(); step++) {
+            int stripFrame = timeline.getFrameIndex(step);
+            int composed = remap.computeIfAbsent(stripFrame, unused -> remap.size());
+            sequence.add(new AnimationFrame(composed,
+                    timeline.frameHasTime(step) ? timeline.getFrameTimeSingle(step) : -1));
+        }
+        return new ComposedAnimation(new AnimationMetadataSection(sequence, tileSize, tileSize,
+                timeline.getFrameTime(), timeline.isInterpolate()), List.copyOf(remap.keySet()));
+    }
+
+    /** How many frames tiles on {@code timeline} are composed for; 1 when still. */
+    private static int composedFrameCount(Timeline timeline) {
+        return timeline.animation() == null ? 1
+                : (int) timeline.animation().getFrameIndexSet().size();
+    }
+
+    /**
+     * The level-0 frame bytes one texture's composed tiles may hold. Animation multiplies a
+     * tile set's frame data by its frame count (47 joined tiles of 16 pixels at 32 frames is
+     * about 1.5 MB, four times that at 32 pixels, plus the mip pyramid); past this the texture
+     * stays with the CTM mod rather than pinning the memory for the session.
+     */
+    private static final long MAX_COMPOSED_FRAME_BYTES = 64L * 1024 * 1024;
+
+    /**
+     * Whether a composed tile can carry animation metadata at all ({@link CompactSprite} sets
+     * the sprite's private section field, found by type so the mapping name does not matter).
+     * Without it an animated texture stays with the CTM mod instead of freezing on frame one.
+     */
+    static boolean animatedTilesSupported() {
+        return CompactSprite.ANIMATION_METADATA != null;
+    }
+
+    static boolean composedFits(int tiles, int frames, int size) {
+        return tiles > 0 && frames > 0 && size > 0
+                && (long) tiles * frames <= MAX_COMPOSED_FRAME_BYTES / 4L / size / size;
+    }
+
     private static List<TileRef> composeCompact(TextureMap atlas, IResourceManager resources,
                                                 List<TileRef> sources, int set) {
         if (sources.stream().anyMatch(tile -> tile.kind() != TileRef.Kind.SPRITE)) {
             return sources;
         }
-        var images = new ArrayList<BufferedImage>(5);
+        var images = new ArrayList<SourceImage>(5);
         int size = 0;
         for (var tile : sources) {
-            try (var resource = resources.getResource(location(tile.path()))) {
-                BufferedImage image = ImageIO.read(resource.getInputStream());
-                if (image == null || resource.getMetadata("animation") != null
-                        || image.getWidth() != image.getHeight() || image.getWidth() % 2 != 0
-                        || (size != 0 && size != image.getWidth())) {
+            try {
+                SourceImage image = readSourceImage(resources, location(tile.path()));
+                if (image == null || image.width() != image.height() || image.width() % 2 != 0
+                        || (size != 0 && size != image.width())) {
                     return sources;
                 }
-                size = image.getWidth();
+                size = image.width();
                 images.add(image);
             } catch (IOException | RuntimeException e) {
                 LOGGER.debug("Cannot compose compact CTM source {}", tile.path(), e);
                 return sources;
             }
         }
+        Timeline timeline = commonTimeline(images);
+        if (timeline.conflict() || (timeline.animation() != null && !animatedTilesSupported())
+                || !composedFits(47, composedFrameCount(timeline), size)) {
+            return sources;
+        }
         return composeImages(atlas, sources, images, size, String.valueOf(set));
     }
 
     /** The 47 {@code method=ctm} tiles composed from five compact sources (see CtmNeighbourhood). */
     private static List<TileRef> composeImages(TextureMap atlas, List<TileRef> sources,
-                                               List<BufferedImage> images, int size, String set) {
+                                               List<SourceImage> images, int size, String set) {
+        Timeline timeline = commonTimeline(images);
+        ComposedAnimation composed = composedAnimation(timeline.animation(), size);
         var tiles = new ArrayList<TileRef>(47);
         int half = size / 2;
         for (int slot = 0; slot < CtmNeighbourhood.distinctTiles(); slot++) {
@@ -205,15 +377,31 @@ public final class CtmAtlas {
                 tiles.add(sources.get(first));
                 continue;
             }
-            int[] pixels = new int[size * size];
-            for (int q = 0; q < 4; q++) {
-                int x = (q & 1) * half;
-                int y = (q >> 1) * half;
-                images.get(CtmNeighbourhood.compactTile(slot, q))
-                        .getRGB(x, y, half, half, pixels, y * size + x, size);
-            }
             var tile = TileRef.sprite("assets/facet/ctm_generated/" + set + "/" + slot + ".png");
-            atlas.setTextureEntry(new CompactSprite(spriteName(location(tile.path())), size, pixels));
+            if (composed == null) {
+                int[] pixels = new int[size * size];
+                for (int q = 0; q < 4; q++) {
+                    int x = (q & 1) * half;
+                    int y = (q >> 1) * half;
+                    images.get(CtmNeighbourhood.compactTile(slot, q)).frameFor(0)
+                            .getRGB(x, y, half, half, pixels, y * size + x, size);
+                }
+                atlas.setTextureEntry(new CompactSprite(spriteName(location(tile.path())), size, pixels));
+            } else {
+                var framePixels = new ArrayList<int[]>(composed.stripFrames().size());
+                for (int stripFrame : composed.stripFrames()) {
+                    int[] pixels = new int[size * size];
+                    for (int q = 0; q < 4; q++) {
+                        int x = (q & 1) * half;
+                        int y = (q >> 1) * half;
+                        images.get(CtmNeighbourhood.compactTile(slot, q)).frameFor(stripFrame)
+                                .getRGB(x, y, half, half, pixels, y * size + x, size);
+                    }
+                    framePixels.add(pixels);
+                }
+                atlas.setTextureEntry(new CompactSprite(spriteName(location(tile.path())), size,
+                        framePixels, composed, timeline));
+            }
             tiles.add(tile);
         }
         return List.copyOf(tiles);
@@ -341,13 +529,18 @@ public final class CtmAtlas {
             String png = "assets/" + baseName.getNamespace() + "/textures/" + baseName.getPath() + ".png";
             String set = "pair" + pairDrawn.size();
             try {
-                // A base with its own .mcmeta (animated, or a CTM texture of its own) stays with the mod.
+                // A base with a CTM texture of its own, or metadata beyond animation, stays with
+                // the mod; an animated base composes per frame like any other source.
+                if (known.containsKey(base)) {
+                    continue;
+                }
                 try (var picture = resources.getResource(location(png))) {
-                    if (picture.hasMetadata()) {
+                    if (picture.hasMetadata() && !animationOnlyMetadata(resources, png)) {
                         continue;
                     }
                 }
-                ModCtmTexture texture = joinedTexture(atlas, resources, readImage(resources, location(png)), png,
+                ModCtmTexture texture = joinedTexture(atlas, resources,
+                        readSourceImage(resources, location(png)), png,
                         base, entry.getValue()[1], set, mipLevels, ModCtmTexture.Type.CTM);
                 if (texture == null) {
                     continue;
@@ -400,8 +593,7 @@ public final class CtmAtlas {
         if (unknownKeys || (ctm.has("layer") && layerOf(ctm) == null)) {
             return null;
         }
-        ModCtmTexture.Type supported = ModCtmTexture.supportedType(type, textures.size(), extraKeys,
-                root.has("animation"));
+        ModCtmTexture.Type supported = ModCtmTexture.supportedType(type, textures.size(), extraKeys);
         if (supported == null) {
             return null;
         }
@@ -411,7 +603,7 @@ public final class CtmAtlas {
         if (extra.has("light") && !lightValue(extra.get("light"))) {
             return null;
         }
-        BufferedImage image = readImage(resources, location(png));
+        SourceImage image = readSourceImage(resources, location(png));
         if (supported == ModCtmTexture.Type.CTM || supported == ModCtmTexture.Type.PILLAR) {
             // A pillar reads no join options: its extra keys were already held to light
             // alone, and anything else left it with the mod in supportedType.
@@ -425,7 +617,8 @@ public final class CtmAtlas {
             return joined == null ? null : new ModCtmTexture(joined.type(), joined.sprite(), joined.width(),
                     joined.height(), joined.tiles(), joins);
         }
-        // ar, ctmh and sctm draw quarters of a 2x2 texture.
+        // ar, ctmh and sctm draw quarters of a 2x2 texture; an animated one composes
+        // each quarter per frame on its timeline, like a grid cell.
         boolean quartered = supported == ModCtmTexture.Type.ALTERNATE || supported == ModCtmTexture.Type.HORIZONTAL
                 || supported == ModCtmTexture.Type.SIMPLE;
         ModCtmTexture.Joins joins = ModCtmTexture.Joins.DEFAULT;
@@ -439,14 +632,17 @@ public final class CtmAtlas {
                 : extra.has("size") ? extra.get("size").getAsInt() : 0;
         int height = quartered ? 2 : extra.has("height") ? extra.get("height").getAsInt()
                 : extra.has("size") ? extra.get("size").getAsInt() : 0;
-        int cell = image == null ? 0 : gridCellSize(image.getWidth(), image.getHeight(), width, height);
-        if (cell == 0) {
+        int cell = image == null ? 0 : gridCellSize(image.width(), image.height(), width, height);
+        Timeline timeline = image == null ? null : commonTimeline(List.of(image));
+        if (cell == 0 || (timeline.animation() != null && !animatedTilesSupported())
+                || !composedFits(width * height, composedFrameCount(timeline), cell)) {
             return null;
         }
         var tiles = new ArrayList<TileRef>(width * height);
         for (int row = 0; row < height; row++) {
             for (int column = 0; column < width; column++) {
-                tiles.add(cellSprite(atlas, image, column * cell, row * cell, cell, cell, set, row + "_" + column));
+                tiles.add(cellSprite(atlas, image, column * cell, row * cell, cell, cell, set,
+                        row + "_" + column, timeline));
             }
         }
         return new ModCtmTexture(supported, sprite, width, height, tiles, joins);
@@ -584,12 +780,15 @@ public final class CtmAtlas {
         return new ModCtmTexture.ConnectTo(block, properties);
     }
 
-    private static BufferedImage readImage(IResourceManager resources, ResourceLocation png) throws IOException {
-        try (var resource = resources.getResource(png)) {
-            if (resource.getMetadata("animation") != null) {
-                return null;
-            }
-            return ImageIO.read(resource.getInputStream());
+    /** Whether the {@code .mcmeta} beside {@code png} carries an {@code animation} section only. */
+    private static boolean animationOnlyMetadata(IResourceManager resources, String png) {
+        try (var resource = resources.getResource(location(png + ".mcmeta"));
+             var reader = new InputStreamReader(resource.getInputStream(), StandardCharsets.UTF_8)) {
+            var parsed = new JsonParser().parse(reader);
+            return parsed.isJsonObject() && parsed.getAsJsonObject().entrySet().stream()
+                    .allMatch(entry -> entry.getKey().equals("animation"));
+        } catch (IOException | RuntimeException e) {
+            return false;
         }
     }
 
@@ -600,34 +799,44 @@ public final class CtmAtlas {
      * the smaller picture enlarged pixel for pixel. Null when either picture is missing or the
      * sizes do not fit, which leaves the texture with the CTM mod.
      */
-    private static ModCtmTexture joinedTexture(TextureMap atlas, IResourceManager resources, BufferedImage image,
+    private static ModCtmTexture joinedTexture(TextureMap atlas, IResourceManager resources, SourceImage image,
                                                String png, String sprite, String sheet, String set, int mipLevels,
                                                ModCtmTexture.Type type)
             throws IOException {
         ResourceLocation sheetName = new ResourceLocation(sheet);
         ResourceLocation sheetPng = new ResourceLocation(sheetName.getNamespace(),
                 "textures/" + sheetName.getPath() + ".png");
-        BufferedImage joined = readImage(resources, sheetPng);
+        SourceImage joined = readSourceImage(resources, sheetPng);
         if (image == null || joined == null) {
             return null;
         }
-        int size = joinedTileSize(image.getWidth(), image.getHeight(), joined.getWidth(), joined.getHeight());
-        if (size == 0) {
+        int size = joinedTileSize(image.width(), image.height(), joined.width(), joined.height());
+        Timeline timeline = commonTimeline(List.of(image, joined));
+        // A joined texture composes 47 tiles from its sources; a pillar draws its five
+        // sources directly, so its frame budget is the five.
+        int composedTiles = type == ModCtmTexture.Type.PILLAR ? 5 : 47;
+        if (size == 0 || timeline.conflict()
+                || (timeline.animation() != null && !animatedTilesSupported())
+                || !composedFits(composedTiles, composedFrameCount(timeline), size)) {
             return null;
         }
         var tiles = new ArrayList<TileRef>(5);
-        if (image.getWidth() == size) {
+        if (image.width() == size) {
+            // The base sprite itself, which animates on the shared timeline when it is the
+            // animated source, and stays still when only the sheet animates.
             tiles.add(TileRef.sprite(png));
             atlas.setTextureEntry(new PackSprite(location(png), mipLevels));
         } else {
-            tiles.add(cellSprite(atlas, image, 0, 0, image.getWidth(), size, set, "base"));
+            tiles.add(cellSprite(atlas, image, 0, 0, image.width(), size, set, "base", timeline));
         }
         // The sheet's quarters in row-major order: for a joined texture the compact sources
-        // (joined, vertical, horizontal, inner corner), for a pillar its four quarters.
-        int quarter = joined.getWidth() / 2;
+        // (joined, vertical, horizontal, inner corner), for a pillar its four quarters. Each
+        // quarter is composed per frame on the shared timeline, so an animated sheet (or an
+        // animated cap/base beside a still sheet) animates its tiles in place.
+        int quarter = joined.width() / 2;
         for (int q = 0; q < 4; q++) {
             tiles.add(cellSprite(atlas, joined, (q & 1) * quarter, (q >> 1) * quarter, quarter, size, set,
-                    "source" + q));
+                    "source" + q, timeline));
         }
         return new ModCtmTexture(type, sprite, 1, 1, tiles);
     }
@@ -938,44 +1147,61 @@ public final class CtmAtlas {
         return names;
     }
 
-    /** One 16-pixel cell of an image, registered as its own sprite. */
-    private static TileRef cellSprite(TextureMap atlas, BufferedImage image, int x, int y, String set, String cell) {
-        return cellSprite(atlas, image, x, y, 16, 16, set, cell);
-    }
-
-    /** One {@code cell}-pixel square of an image, enlarged to {@code size} pixels and registered as its own sprite. */
-    private static TileRef cellSprite(TextureMap atlas, BufferedImage image, int x, int y, int cell, int size,
-                                      String set, String name) {
+    /**
+     * One {@code cell}-pixel square of a source, enlarged to {@code size} pixels and registered
+     * as its own sprite - animated on {@code timeline} when there is one, composed per frame, so
+     * vanilla's animation pass and the atlas mirror animate it in place and the visible-only
+     * gate's ledger (which keys on the sampled texture index) covers it like any animated sprite.
+     */
+    private static TileRef cellSprite(TextureMap atlas, SourceImage image, int x, int y, int cell, int size,
+                                      String set, String name, Timeline timeline) {
         var tile = TileRef.sprite("assets/facet/ctm_mod/" + set + "/" + name + ".png");
-        atlas.setTextureEntry(new CompactSprite(spriteName(location(tile.path())), size,
-                enlargedCell(image, x, y, cell, size)));
+        ComposedAnimation composed = composedAnimation(timeline.animation(), size);
+        if (composed == null) {
+            atlas.setTextureEntry(new CompactSprite(spriteName(location(tile.path())), size,
+                    enlargedCell(image.frameFor(0), x, y, cell, size)));
+        } else {
+            var framePixels = new ArrayList<int[]>(composed.stripFrames().size());
+            for (int stripFrame : composed.stripFrames()) {
+                framePixels.add(enlargedCell(image.frameFor(stripFrame), x, y, cell, size));
+            }
+            atlas.setTextureEntry(new CompactSprite(spriteName(location(tile.path())), size,
+                    framePixels, composed, timeline));
+        }
         return tile;
     }
 
     private static List<TileRef> composeModSources(TextureMap atlas, IResourceManager resources,
                                                    ModCtmTexture texture, String set) {
-        var images = new ArrayList<BufferedImage>(5);
+        var images = new ArrayList<SourceImage>(5);
         for (TileRef tile : texture.tiles()) {
             TextureAtlasSprite source = null;
             if (tile.path().startsWith("assets/facet/ctm_mod/")) {
                 source = atlas.getTextureExtry(spriteName(location(tile.path())));
             }
             if (source instanceof CompactSprite compact) {
-                images.add(compact.image());
+                images.add(compact.sourceImage());
             } else {
                 try {
-                    images.add(readImage(resources, location(tile.path())));
+                    SourceImage image = readSourceImage(resources, location(tile.path()));
+                    if (image == null) {
+                        throw new IllegalStateException("Unreadable CTM source " + tile.path() + ".");
+                    }
+                    images.add(image);
                 } catch (IOException e) {
                     throw new UncheckedIOException(e);
                 }
             }
         }
         // The sources are all the tile size (joinedTexture enlarged the smaller ones).
-        int size = images.get(0).getWidth();
-        for (BufferedImage image : images) {
-            if (image.getWidth() != size || image.getHeight() != size) {
+        int size = images.get(0).width();
+        for (SourceImage image : images) {
+            if (image.width() != size || image.height() != size) {
                 throw new IllegalStateException("CTM sources of different sizes in set " + set + ".");
             }
+        }
+        if (commonTimeline(images).conflict()) {
+            throw new IllegalStateException("CTM sources on different animation timelines in set " + set + ".");
         }
         return composeImages(atlas, texture.tiles(), images, size, set);
     }
@@ -1497,17 +1723,65 @@ public final class CtmAtlas {
         }
     }
 
-    private static final class CompactSprite extends TextureAtlasSprite {
+    static final class CompactSprite extends TextureAtlasSprite {
         private final int size;
-        private final int[] pixels;
+        private final List<int[]> framePixels;
+        /** The source timeline this tile animates on, and the strip frame each composed frame came from. */
+        private final AnimationMetadataSection timeline;
+        private final List<Integer> stripFrames;
 
         CompactSprite(String name, int size, int[] pixels) {
             super(name);
             this.size = size;
-            this.pixels = pixels.clone();
+            this.framePixels = List.of(pixels.clone());
+            this.timeline = null;
+            this.stripFrames = List.of(0);
             setIconWidth(size);
             setIconHeight(size);
             setFramesTextureData(new ArrayList<>(List.<int[][]>of(new int[][]{pixels})));
+        }
+
+        /** The sprite's private animation section, by type; null leaves animated textures to the mod. */
+        static final java.lang.reflect.Field ANIMATION_METADATA = animationMetadataField();
+
+        private static java.lang.reflect.Field animationMetadataField() {
+            for (var field : TextureAtlasSprite.class.getDeclaredFields()) {
+                if (field.getType() == AnimationMetadataSection.class) {
+                    field.setAccessible(true);
+                    return field;
+                }
+            }
+            return null;
+        }
+
+        /**
+         * An animated composed tile: its frames, and the rewritten animation section in the
+         * sprite's own metadata field, so the stitch lists it among the animated sprites,
+         * vanilla's {@code updateAnimation} advances it with the source's frame times and
+         * interpolation, and the atlas mirror patches each frame in place. The mesher and the
+         * merge key never see animation - the tile's texture index and cell are unchanged.
+         * (Not {@code loadSpriteFrames}: that reads a strip picture back through
+         * {@code TextureUtil}, whose class initialisation needs a GL context.)
+         */
+        CompactSprite(String name, int size, List<int[]> framePixels, ComposedAnimation composed,
+                      Timeline timeline) {
+            super(name);
+            this.size = size;
+            this.framePixels = framePixels.stream().map(int[]::clone).toList();
+            this.timeline = timeline.animation();
+            this.stripFrames = composed.stripFrames();
+            setIconWidth(size);
+            setIconHeight(size);
+            var frames = new ArrayList<int[][]>(this.framePixels.size());
+            for (int[] pixels : this.framePixels) {
+                frames.add(new int[][]{pixels});
+            }
+            setFramesTextureData(frames);
+            try {
+                ANIMATION_METADATA.set(this, composed.metadata());
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                throw new IllegalStateException("Composed animated CTM tile " + name, e);
+            }
         }
 
         @Override
@@ -1515,9 +1789,29 @@ public final class CtmAtlas {
             return true;
         }
 
-        BufferedImage image() {
+        /**
+         * This tile as a composition source again, on its original timeline: frames back at their
+         * strip positions (positions the sequence never uses hold the first frame and are never
+         * read), so a joined texture's cells and its base agree on one timeline.
+         */
+        SourceImage sourceImage() {
+            if (timeline == null) {
+                return new SourceImage(List.of(frameImage(0)), null);
+            }
+            int strip = stripFrames.stream().mapToInt(Integer::intValue).max().orElse(0) + 1;
+            var frames = new ArrayList<BufferedImage>(strip);
+            for (int frame = 0; frame < strip; frame++) {
+                frames.add(frameImage(0));
+            }
+            for (int composed = 0; composed < stripFrames.size(); composed++) {
+                frames.set(stripFrames.get(composed), frameImage(composed));
+            }
+            return new SourceImage(List.copyOf(frames), timeline);
+        }
+
+        private BufferedImage frameImage(int frame) {
             var image = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
-            image.setRGB(0, 0, size, size, pixels, 0, size);
+            image.setRGB(0, 0, size, size, framePixels.get(frame), 0, size);
             return image;
         }
 
