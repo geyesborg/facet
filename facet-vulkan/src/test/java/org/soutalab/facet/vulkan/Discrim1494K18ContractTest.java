@@ -108,4 +108,21 @@ class Discrim1494K18ContractTest {
         assertTrue(s.contains("noteK18WindowDrawState"),
                 "the Lane2 window begin seat reports its draw state to K18c");
     }
+
+    @Test
+    void bandBFunnelBeginEstablishesViewportScissorAndReportsIt() throws IOException {
+        // Source-shape contract (see the class header): the funnel begin only
+        // exists inside device-bound recording, so its shape is the contract.
+        // The K18 leg's content window was a funnel window (seat OTHER): the
+        // funnel must establish the full-area viewport/scissor at its begin
+        // and report that area to K18c, or a funnel content draw can again
+        // rasterize under a zero-area rectangle inherited in the buffer.
+        String s = sourceOf("hal/VulkanDynamicRendering.java");
+        assertTrue(s.contains("vkCmdSetViewport"),
+                "the funnel begin establishes a viewport for its window");
+        assertTrue(s.contains("vkCmdSetScissor"),
+                "the funnel begin establishes a scissor for its window");
+        assertTrue(s.contains("noteK18WindowDrawState"),
+                "the funnel begin reports its draw state to K18c");
+    }
 }
