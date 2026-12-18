@@ -67,8 +67,6 @@ public final class CtmAtlas {
     /** Per state Facet draws: which sprite shows which pair, for {@link TerrainCtm#bindStatePairs}. */
     private static final java.util.concurrent.ConcurrentHashMap<IBlockState, Map<String, String>> statePairs =
             new java.util.concurrent.ConcurrentHashMap<>();
-    /** The render layer of each drawn CTM mod texture that names one. */
-    private static Map<String, net.minecraft.util.BlockRenderLayer> modLayers = Map.of();
 
     private CtmAtlas() {}
 
@@ -77,7 +75,6 @@ public final class CtmAtlas {
         modDrawn = Map.of();
         modRules = Map.of();
         modTextures = Map.of();
-        modLayers = Map.of();
         modPairDrawn = Map.of();
         modPairRules = Map.of();
         boundPairs = Set.of();
@@ -272,7 +269,6 @@ public final class CtmAtlas {
         var drawn = new HashMap<String, ModCtmTexture>();
         var rules = new HashMap<String, ScannedCtmRule>();
         var known = new HashMap<String, Boolean>();
-        var textureLayers = new HashMap<String, net.minecraft.util.BlockRenderLayer>();
         for (String path : metadata) {
             String png = path.substring(0, path.length() - ".mcmeta".length());
             ResourceLocation pngLocation = location(png);
@@ -308,10 +304,6 @@ public final class CtmAtlas {
                 LOGGER.debug("Leaving CTM texture {} to the CTM mod", sprite, e);
             }
             known.put(sprite, texture != null);
-            var layer = layerOf(root.getAsJsonObject("ctm"));
-            if (texture != null && layer != null) {
-                textureLayers.put(sprite, layer);
-            }
             if (texture == null) {
                 continue;
             }
@@ -370,7 +362,6 @@ public final class CtmAtlas {
         modDrawn = Map.copyOf(drawn);
         modRules = Map.copyOf(rules);
         modTextures = Map.copyOf(known);
-        modLayers = Map.copyOf(textureLayers);
         LOGGER.info("CTM mod textures: {} drawn by Facet ({} with tiles), {} left to the CTM mod; "
                         + "{} joined textures set by models",
                 known.values().stream().filter(Boolean::booleanValue).count(), rules.size(),
@@ -412,9 +403,19 @@ public final class CtmAtlas {
         if (supported == ModCtmTexture.Type.PLAIN) {
             return new ModCtmTexture(supported, sprite, 1, 1, List.of());
         }
+        if (extra.has("light") && !lightValue(extra.get("light"))) {
+            return null;
+        }
         BufferedImage image = readImage(resources, location(png));
         if (supported == ModCtmTexture.Type.CTM) {
-            return joinedTexture(atlas, resources, image, png, sprite, textures.get(0).getAsString(), set, mipLevels);
+            ModCtmTexture.Joins joins = joinsOf(extra);
+            if (joins == null) {
+                return null;
+            }
+            ModCtmTexture joined = joinedTexture(atlas, resources, image, png, sprite, textures.get(0).getAsString(),
+                    set, mipLevels);
+            return joined == null ? null : new ModCtmTexture(joined.type(), joined.sprite(), joined.width(),
+                    joined.height(), joined.tiles(), joins);
         }
         boolean alternate = supported == ModCtmTexture.Type.ALTERNATE;
         int width = alternate ? 2 : extra.has("width") ? extra.get("width").getAsInt()
@@ -432,6 +433,108 @@ public final class CtmAtlas {
             }
         }
         return new ModCtmTexture(supported, sprite, width, height, tiles);
+    }
+
+    /**
+     * Whether {@code light} has a form CTM 1.0.2.31 reads ({@code AbstractTexture.parseLightValue}):
+     * a number, or an object of {@code block} and {@code sky} numbers. The level itself is read from
+     * the mod's own texture when a state is taken, so Facet lights a quad exactly as the mod does.
+     */
+    static boolean lightValue(com.google.gson.JsonElement light) {
+        if (light.isJsonPrimitive()) {
+            return light.getAsJsonPrimitive().isNumber();
+        }
+        if (!light.isJsonObject()) {
+            return false;
+        }
+        for (var entry : light.getAsJsonObject().entrySet()) {
+            if (!Set.of("block", "sky").contains(entry.getKey()) || !entry.getValue().isJsonPrimitive()
+                    || !entry.getValue().getAsJsonPrimitive().isNumber()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The join options of a {@code ctm} texture ({@code TextureCTM}'s {@code extra} keys), or null
+     * when they use a form Facet does not draw: {@code use_actual_state} (Facet compares the stored
+     * states), or a {@code connect_to} entry beyond a block and a property predicate.
+     */
+    static ModCtmTexture.Joins joinsOf(JsonObject extra) {
+        try {
+            if (extra.has("use_actual_state") && extra.get("use_actual_state").getAsBoolean()) {
+                return null;
+            }
+            boolean ignoreStates = extra.has("ignore_states") && extra.get("ignore_states").getAsBoolean();
+            Boolean connectInside = extra.has("connect_inside") ? extra.get("connect_inside").getAsBoolean() : null;
+            var connectTo = new ArrayList<ModCtmTexture.ConnectTo>();
+            if (extra.has("connect_to")) {
+                var value = extra.get("connect_to");
+                var entries = new ArrayList<com.google.gson.JsonElement>();
+                if (value.isJsonArray()) {
+                    value.getAsJsonArray().forEach(entries::add);
+                } else {
+                    entries.add(value);
+                }
+                for (var element : entries) {
+                    ModCtmTexture.ConnectTo entry = connectToOf(element);
+                    if (entry == null) {
+                        return null;
+                    }
+                    connectTo.add(entry);
+                }
+                if (connectTo.isEmpty()) {
+                    return null;
+                }
+            }
+            return new ModCtmTexture.Joins(ignoreStates, connectInside, connectTo);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** One {@code connect_to} entry: {@code {"block": name}} with an optional {@code "predicate"}. */
+    private static ModCtmTexture.ConnectTo connectToOf(com.google.gson.JsonElement element) {
+        if (!element.isJsonObject()) {
+            return null;
+        }
+        JsonObject object = element.getAsJsonObject();
+        if (!object.has("block") || object.entrySet().stream()
+                .anyMatch(entry -> !Set.of("block", "predicate").contains(entry.getKey()))) {
+            return null;
+        }
+        String block = new ResourceLocation(object.get("block").getAsString()).toString();
+        var properties = new HashMap<String, Set<String>>();
+        if (object.has("predicate")) {
+            // Facet matches one property against a list of values. A comparison ("compare_func"), a
+            // deferred or default value, or several properties (CTM's BlockstatePredicateParser)
+            // stay with the mod.
+            if (!object.get("predicate").isJsonObject()
+                    || object.getAsJsonObject("predicate").entrySet().size() != 1
+                    || object.getAsJsonObject("predicate").entrySet().stream().anyMatch(entry ->
+                            Set.of("compare_func", "defer", "default").contains(entry.getKey()))) {
+                return null;
+            }
+            for (var property : object.getAsJsonObject("predicate").entrySet()) {
+                var values = new HashSet<String>();
+                var value = property.getValue();
+                if (value.isJsonArray()) {
+                    for (var each : value.getAsJsonArray()) {
+                        if (!each.isJsonPrimitive()) {
+                            return null;
+                        }
+                        values.add(each.getAsString());
+                    }
+                } else if (value.isJsonPrimitive()) {
+                    values.add(value.getAsString());
+                } else {
+                    return null;
+                }
+                properties.put(property.getKey(), Set.copyOf(values));
+            }
+        }
+        return new ModCtmTexture.ConnectTo(block, properties);
     }
 
     private static BufferedImage readImage(IResourceManager resources, ResourceLocation png) throws IOException {
@@ -829,20 +932,16 @@ public final class CtmAtlas {
             Set<String> pairs = boundPairs;
             var bySprite = new HashMap<String, String>();
             var unpaired = new HashSet<String>();
+            // The CTM mod draws a quad in its texture's layer; Facet draws every quad of a state in
+            // the one layer it gives the state, on the dynamic route as on the static one, so a
+            // texture's layer changes nothing here. Its light does: the mod bakes it into the quad.
+            var lights = new HashMap<String, Integer>();
             var overrideTexture = ctmModel.getClass().getMethod("getOverrideTexture", int.class, String.class);
-            // The CTM mod draws a quad in its texture's layer, or, for a texture without one, in
-            // every layer the block renders in (ModelBakedCTM). The static route draws a state in
-            // one layer, so it takes only a state that renders in exactly one layer whose every
-            // quad belongs there.
-            net.minecraft.util.BlockRenderLayer only = onlyLayer(state);
-            if (only == null) {
-                return null;
-            }
             var handled = ctmModel.getClass().getMethod("getTexture", String.class);
             boolean anyCtm = false;
             for (int f = 0; f <= EnumFacing.VALUES.length; f++) {
                 EnumFacing facing = f == EnumFacing.VALUES.length ? null : EnumFacing.VALUES[f];
-                for (BakedQuad quad : plain.getQuads(state, facing, 0L)) {
+                for (BakedQuad quad : everyVariantQuads(plain, state, facing)) {
                     if (quad.getSprite() == null) {
                         return null;
                     }
@@ -852,7 +951,8 @@ public final class CtmAtlas {
                     if (override != null) {
                         String pair = pairOf(override);
                         if (pair == null || !pairs.contains(pair) || !pair.startsWith(name + "|")
-                                || !pair.equals(bySprite.getOrDefault(name, pair))) {
+                                || !pair.equals(bySprite.getOrDefault(name, pair))
+                                || !sameLight(lights, name, lightOf(override))) {
                             return null;
                         }
                         bySprite.put(name, pair);
@@ -860,14 +960,15 @@ public final class CtmAtlas {
                         continue;
                     }
                     unpaired.add(name);
-                    // The CTM model names the textures it handles itself; every one of them, and
-                    // every texture with a CTM section, must be one Facet draws.
-                    boolean ctm = handled.invoke(ctmModel, name) != null || known.containsKey(name);
-                    if (ctm && !Boolean.TRUE.equals(known.get(name))) {
+                    // The CTM model keeps a texture for every sprite, a plain one it draws unchanged
+                    // for a sprite without a CTM section; every sprite with a section must be one
+                    // Facet draws.
+                    Object texture = handled.invoke(ctmModel, name);
+                    boolean ctm = known.containsKey(name);
+                    if (ctm ? !known.get(name) : texture != null && !isPlainTexture(texture)) {
                         return null;
                     }
-                    var layer = modLayers.get(name);
-                    if (layer != null && layer != only) {
+                    if (texture != null && !sameLight(lights, name, lightOf(texture))) {
                         return null;
                     }
                     anyCtm |= ctm;
@@ -883,24 +984,67 @@ public final class CtmAtlas {
             } else {
                 statePairs.put(state, Map.copyOf(bySprite));
             }
-            return plain;
+            lights.values().removeIf(light -> light == 0);
+            return lights.isEmpty() ? plain : lit(plain, Map.copyOf(lights));
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             return null;
         }
     }
 
-    /** The one layer a state renders in, as the CTM mod answers {@code canRenderInLayer}; null otherwise. */
-    static net.minecraft.util.BlockRenderLayer onlyLayer(IBlockState state) {
-        net.minecraft.util.BlockRenderLayer only = null;
-        for (var layer : net.minecraft.util.BlockRenderLayer.values()) {
-            if (state.getBlock().canRenderInLayer(state, layer)) {
-                if (only != null) {
-                    return null;
-                }
-                only = layer;
+    /**
+     * The light the CTM mod bakes into a quad drawn with {@code texture} ({@code AbstractTexture.makeQuad}
+     * sets it when the texture has a {@code light}), as a {@link BlockFaceData#packBakedLight} pair; 0 for none.
+     */
+    /**
+     * The quads of every variant a position can pick: each weighted variant, inside every part of a
+     * multipart model that applies to the state. A quad of one variant only is still drawn there.
+     */
+    private static List<BakedQuad> everyVariantQuads(IBakedModel model, IBlockState state, EnumFacing facing) {
+        if (model instanceof net.minecraft.client.renderer.block.model.WeightedBakedModel weighted) {
+            var quads = new ArrayList<BakedQuad>();
+            for (var variant : weighted.models) {
+                quads.addAll(everyVariantQuads(variant.model, state, facing));
             }
+            return quads;
         }
-        return only;
+        if (model instanceof net.minecraft.client.renderer.block.model.MultipartBakedModel multipart) {
+            var quads = new ArrayList<BakedQuad>();
+            for (var selector : multipart.selectors.entrySet()) {
+                if (selector.getKey().apply(state)) {
+                    quads.addAll(everyVariantQuads(selector.getValue(), state, facing));
+                }
+            }
+            return quads;
+        }
+        return model.getQuads(state, facing, 0L);
+    }
+
+    /** Whether a CTM mod texture is its {@code normal} type, which draws the sprite as it is. */
+    private static boolean isPlainTexture(Object texture) {
+        return texture.getClass().getName().equals("team.chisel.ctm.client.texture.render.TextureNormal");
+    }
+
+    private static int lightOf(Object texture) throws ReflectiveOperationException {
+        Class<?> type = texture.getClass();
+        while (type != null && !type.getName().equals("team.chisel.ctm.client.texture.render.AbstractTexture")) {
+            type = type.getSuperclass();
+        }
+        if (type == null) {
+            return 0;
+        }
+        var hasLight = type.getDeclaredField("hasLight");
+        var block = type.getDeclaredField("blocklight");
+        var sky = type.getDeclaredField("skylight");
+        hasLight.setAccessible(true);
+        block.setAccessible(true);
+        sky.setAccessible(true);
+        return hasLight.getBoolean(texture) ? BlockFaceData.packBakedLight(block.getInt(texture), sky.getInt(texture)) : 0;
+    }
+
+    /** Records a sprite's light; false when another quad drew the same sprite with a different light. */
+    private static boolean sameLight(Map<String, Integer> lights, String sprite, int light) {
+        Integer known = lights.putIfAbsent(sprite, light);
+        return known == null || known == light;
     }
 
     private static boolean extendsClass(Class<?> type, String name) {
@@ -1034,7 +1178,7 @@ public final class CtmAtlas {
                     TextureAtlasSprite sprite = sprites.spriteAt(i);
                     return sprite == null ? null : sprite.getIconName();
                 }, data::ctmBlockName, data::ctmMetadata, data::ctmMaterial, tiles, mods, pairs, modTiles,
-                modSettings == null ? TerrainCtm.ModSettings.DEFAULT : modSettings);
+                modSettings == null ? TerrainCtm.ModSettings.DEFAULT : modSettings, data::ctmProperty);
     }
 
     /** A CTM mod texture with every tile's sprite found (added to {@code found}); null otherwise. */
@@ -1081,6 +1225,122 @@ public final class CtmAtlas {
             LOGGER.warn("Unable to read the CTM mod's settings; leaving its textures to it", e);
             return null;
         }
+    }
+
+    /**
+     * A CTM model's plain model with the light the CTM mod bakes into its glowing textures' quads
+     * ({@code Quad.setLight}), so the static route lights them as the dynamic route lit the mod's
+     * own quads (the brighter of it and the world light, {@link ForgeBlockFaceData#bakedLight}).
+     */
+    /**
+     * A weighted variant's weight: the one instance int field of {@code WeightedRandom.Item}, in any
+     * mapping; null if there is none, which leaves weighted glowing models to the CTM mod.
+     */
+    private static final java.lang.reflect.Field ITEM_WEIGHT = itemWeight();
+
+    private static java.lang.reflect.Field itemWeight() {
+        for (var field : net.minecraft.util.WeightedRandom.Item.class.getDeclaredFields()) {
+            if (field.getType() == int.class && !java.lang.reflect.Modifier.isStatic(field.getModifiers())) {
+                field.setAccessible(true);
+                return field;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The plain model with the CTM mod's light baked into the quads of its glowing sprites. A
+     * weighted or multipart model keeps its kind, with the light added inside each part, so the
+     * mesher still picks a weighted variant per position (ForgeBlockFaceData#variantCount).
+     */
+    static IBakedModel lit(IBakedModel plain, Map<String, Integer> lights) throws ReflectiveOperationException {
+        if (plain instanceof net.minecraft.client.renderer.block.model.WeightedBakedModel weighted) {
+            if (ITEM_WEIGHT == null) {
+                throw new NoSuchFieldException("WeightedRandom.Item has no weight field.");
+            }
+            var builder = new net.minecraft.client.renderer.block.model.WeightedBakedModel.Builder();
+            for (var variant : weighted.models) {
+                builder.add(lit(variant.model, lights), ITEM_WEIGHT.getInt(variant));
+            }
+            return builder.build();
+        }
+        if (plain instanceof net.minecraft.client.renderer.block.model.MultipartBakedModel multipart) {
+            var builder = new net.minecraft.client.renderer.block.model.MultipartBakedModel.Builder();
+            for (var selector : multipart.selectors.entrySet()) {
+                builder.putModel(selector.getKey(), lit(selector.getValue(), lights));
+            }
+            return builder.makeMultipartModel();
+        }
+        return new LitModel(plain, lights);
+    }
+
+    static final class LitModel extends net.minecraftforge.client.model.BakedModelWrapper<IBakedModel> {
+        private final Map<String, Integer> lights;
+
+        LitModel(IBakedModel plain, Map<String, Integer> lights) {
+            super(plain);
+            this.lights = lights;
+        }
+
+        @Override
+        public List<BakedQuad> getQuads(IBlockState state, EnumFacing side, long rand) {
+            List<BakedQuad> quads = originalModel.getQuads(state, side, rand);
+            var lit = new ArrayList<BakedQuad>(quads.size());
+            for (BakedQuad quad : quads) {
+                Integer light = quad.getSprite() == null ? null : lights.get(quad.getSprite().getIconName());
+                lit.add(light == null ? quad : withLight(quad, light));
+            }
+            return lit;
+        }
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<net.minecraft.client.renderer.vertex.VertexFormat,
+            net.minecraft.client.renderer.vertex.VertexFormat> LIT_FORMATS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * {@code quad} with a {@link BlockFaceData#packBakedLight} pair in its lightmap element, as CTM's
+     * {@code Quad.rebake} writes it: block and sky level times {@code 32 / 65535}, packed as Forge packs
+     * a SHORT, the same at all four corners. A format without the element gets it appended
+     * ({@code DefaultVertexFormats.TEX_2S}), as the mod appends it. Package-private for the contract test.
+     */
+    static BakedQuad withLight(BakedQuad quad, int light) {
+        var format = quad.getFormat();
+        int[] data = quad.getVertexData();
+        int strideInts = format.getIntegerSize();
+        int lightInt = -1;
+        int offsetBytes = 0;
+        for (var element : format.getElements()) {
+            if (element.getUsage() == net.minecraft.client.renderer.vertex.VertexFormatElement.EnumUsage.UV
+                    && element.getIndex() == 1) {
+                if (element.getType() != net.minecraft.client.renderer.vertex.VertexFormatElement.EnumType.SHORT
+                        || element.getElementCount() != 2 || (offsetBytes & 3) != 0) {
+                    return quad;
+                }
+                lightInt = offsetBytes / 4;
+            }
+            offsetBytes += element.getSize();
+        }
+        var litFormat = format;
+        int litStride = strideInts;
+        if (lightInt < 0) {
+            litFormat = LIT_FORMATS.computeIfAbsent(format, unused -> new net.minecraft.client.renderer.vertex.VertexFormat(format)
+                    .addElement(net.minecraft.client.renderer.vertex.DefaultVertexFormats.TEX_2S));
+            litStride = strideInts + 1;
+            lightInt = strideInts;
+        }
+        int packed = lightShort(BlockFaceData.bakedBlockLight(light)) | (lightShort(BlockFaceData.bakedSkyLight(light)) << 16);
+        int[] lit = new int[litStride * 4];
+        for (int corner = 0; corner < 4; corner++) {
+            System.arraycopy(data, corner * strideInts, lit, corner * litStride, strideInts);
+            lit[corner * litStride + lightInt] = packed;
+        }
+        return new BakedQuad(lit, quad.getTintIndex(), quad.getFace(), quad.getSprite(),
+                quad.shouldApplyDiffuseLighting(), litFormat);
+    }
+
+    /** One light level as Forge's {@code LightUtil.pack} writes the lightmap float {@code level * 32 / 65535}. */
+    private static int lightShort(int level) {
+        return (int) (level * 32.0f / 65535.0f * 32767.0f) & 0xFFFF;
     }
 
     private static final class PackSprite extends TextureAtlasSprite {
