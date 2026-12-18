@@ -634,6 +634,14 @@ public final class Discrim1494PresentProbe {
         if (!enabled() || borrowPassBegins <= 0 || kind < 0 || kind >= CLEAR_KIND_COUNT) return;
         postBeginClears[kind]++;
         lastPostBeginClearSeat = seat + "/" + clearKindName(kind);
+        // K17b: every caller of this seat already gates on the borrowed
+        // (presented) image, so the recording is presented-image-only; it is
+        // a post-content overwrite only once content was recorded on that
+        // image earlier in this interval (recording order, via live draws).
+        if (k17AnyContentOnPresented(k17LedgerDraws(), k16Images, k13LedgerCount, currentBorrowImage)) {
+            if (kind == UNDEFINED_BARRIER) k17PostContentUndefined++;
+            else k17PostContentClears++;
+        }
     }
 
     /** K9: closes the open borrow pass (funnel endRendering seat) and accumulates its draws. */
@@ -738,6 +746,129 @@ public final class Discrim1494PresentProbe {
     private static boolean k13LedgerOverflow;
     private static String auditK13Text = "k13Windows=none k13LastLoadOp=NONE k13LastDraws=0"
             + " k13Band=NO_WINDOWS k13LedgerOverflow=false";
+
+    // --- #1494 K17 instruments (facet-1494k17impl-1218, design in
+    // facet-1494k17design-1218/K17-DESIGN.md, verdict bands pre-registered in
+    // PREREG-K17.md and unchanged here) ---
+    // K17a: each ledger window also carries the handle of the CB it was
+    // recorded into, so the audit text can name the submission batch of the
+    // interval's content window (the last window with at least one recorded
+    // draw whose target is the presented image) and that batch's timeline
+    // value / GPU-completed value read just after its present returned (the
+    // K10 registry and present-return table, joined exactly as K10 joins the
+    // fold batch). A batch of 0 means the content window's CB was never
+    // submitted (or the window predates the registries).
+    private static final long[] k17CbHandles = new long[K13_LEDGER_CAP];
+    // K17b: presented-image-only post-content overwrite census. The K8 seats
+    // that feed notePostBeginClear already gate on the borrowed (presented)
+    // image; a seat's recording counts here only once a content window on
+    // that same image has recorded draws, i.e. in recording order after the
+    // content. A LOAD_OP_CLEAR window begin on the presented image after
+    // content counts the same way at its begin seat. Counters, not ledger
+    // entries, so windows beyond the ledger's last 8 are still counted.
+    private static int k17PostContentClears;
+    private static int k17PostContentUndefined;
+    private static String auditK17Text = "k17ContentBatch=0 k17ContentTimelineDone=0/-1"
+            + " k17PostContentClearOnPresented=0 k17PostContentUndefinedOnPresented=0";
+    // RB-A: the present-number window the leg fixes before the run (PREREG:
+    // computed from the pause-open transition tick). Carried as key=value
+    // tokens inside the same probes property as the arming token, so no new
+    // direct property exists. No window armed means RB-A never fires.
+    private static boolean k17WindowChecked;
+    private static int k17WindowFrom;
+    private static int k17WindowTo;
+    private static int k17RbaLines;
+    private static final int K17_RBA_LIMIT = 64;
+
+    /** Pure: whether {@code present} is inside the leg-fixed RB-A window (K17). */
+    static boolean k17InWindow(int present, int from, int to) {
+        if (from <= 0 && to <= 0) return false;
+        if (from > 0 && present < from) return false;
+        if (to > 0 && present > to) return false;
+        return true;
+    }
+
+    /** Pure: how many of {@code pixels} are pure black (RGB all zero), the BLACK_AUDIT definition (K17). */
+    static long k17CountBlackPixels(int[] pixels) {
+        if (pixels == null) return 0L;
+        long black = 0L;
+        for (int pixel : pixels) {
+            if ((pixel & 0x00FFFFFF) == 0) black++;
+        }
+        return black;
+    }
+
+    /** Pure: one RB-A readback line's text form (K17). */
+    static String k17RbaText(int present, long frameId, long image, long blackPixels, long totalPixels) {
+        return "FACET_K17_RBA present=" + present + " frame=" + frameId
+                + " image=0x" + Long.toHexString(image)
+                + " blackPixels=" + blackPixels + "/" + totalPixels;
+    }
+
+    /** Pure: index of the interval's content window (last, draws >= 1, on the presented image), or -1 (K17a). */
+    static int k17ContentWindowIndex(long[] draws, long[] images, int count, long presented) {
+        for (int i = count - 1; i >= 0; i--) {
+            if (draws[i] >= 1L && k16WindowOnPresented(images[i], presented)) return i;
+        }
+        return -1;
+    }
+
+    /** Pure: whether any ledger window recorded content (draws >= 1) on the presented image (K17b gate). */
+    static boolean k17AnyContentOnPresented(long[] draws, long[] images, int count, long presented) {
+        return k17ContentWindowIndex(draws, images, count, presented) >= 0;
+    }
+
+    private static void k17LoadWindow() {
+        if (!k17WindowChecked) {
+            k17WindowFrom = FacetDebugFlags.probeInt("k17PresentFrom", 0);
+            k17WindowTo = FacetDebugFlags.probeInt("k17PresentTo", 0);
+            k17WindowChecked = true;
+        }
+    }
+
+    /** RB-A gate: armed, inside the leg-fixed present window, and under the line bound. */
+    public static synchronized boolean k17ShouldReadback(int present) {
+        if (!enabled()) return false;
+        k17LoadWindow();
+        return k17InWindow(present, k17WindowFrom, k17WindowTo) && k17RbaLines < K17_RBA_LIMIT;
+    }
+
+    /**
+     * RB-A: emits the pre-present readback census of the image a direct
+     * present is about to serve. Called from the direct-present seat in
+     * PresentSwapchain only, after {@link #k17ShouldReadback(int)} passed.
+     */
+    public static synchronized void logK17Readback(int present, long frameId, long image, int[] pixels) {
+        if (!enabled() || pixels == null || k17RbaLines >= K17_RBA_LIMIT) return;
+        k17RbaLines++;
+        System.out.println("[Facet] " + k17RbaText(present, frameId, image,
+                k17CountBlackPixels(pixels), pixels.length));
+    }
+
+    /** Live per-window draws of the current ledger (delta to the next window's snapshot). */
+    private static long[] k17LedgerDraws() {
+        long[] draws = new long[Math.max(0, k13LedgerCount)];
+        long now = DrawCounters.recordedDraws();
+        for (int i = 0; i < k13LedgerCount; i++) {
+            long end = i + 1 < k13LedgerCount ? k13Snapshots[i + 1] : now;
+            draws[i] = Math.max(0L, end - k13Snapshots[i]);
+        }
+        return draws;
+    }
+
+    private static String computeK17Text() {
+        long[] draws = k17LedgerDraws();
+        int content = k17ContentWindowIndex(draws, k16Images, k13LedgerCount, currentBorrowImage);
+        long batch = content >= 0 ? submittedBatchFor(submittedCbHandles, submittedCbBatches,
+                submittedCbCount, k17CbHandles[content]) : 0L;
+        return "k17ContentBatch=" + batch
+                + " k17ContentTimelineDone=" + timelineValueForSerial(submittedBatchSerials,
+                        submittedBatchTimelineValues, submittedBatchCount, batch)
+                + "/" + presentCompletedForSerial(presentReturnSerials,
+                        presentReturnCompletedValues, presentReturnCount, batch)
+                + " k17PostContentClearOnPresented=" + k17PostContentClears
+                + " k17PostContentUndefinedOnPresented=" + k17PostContentUndefined;
+    }
 
     /** Pure: names a VkAttachmentLoadOp value. */
     static String loadOpName(int vkLoadOp) {
@@ -849,6 +980,13 @@ public final class Discrim1494PresentProbe {
             int initialLayout, int storeOp, long image) {
         noteBorrowPassBegin(vkLoadOp == LOADOP_CLEAR, seat, cbHandle);
         if (!enabled()) return;
+        // K17b: a LOAD_OP_CLEAR window opening on the presented image after
+        // content was recorded on it in this interval discards that content.
+        if (vkLoadOp == LOADOP_CLEAR && image != 0L && image == currentBorrowImage
+                && k17AnyContentOnPresented(k17LedgerDraws(), k16Images, k13LedgerCount,
+                        currentBorrowImage)) {
+            k17PostContentClears++;
+        }
         int idx;
         if (k13LedgerCount < K13_LEDGER_CAP) {
             idx = k13LedgerCount++;
@@ -860,6 +998,7 @@ public final class Discrim1494PresentProbe {
             System.arraycopy(k14InitialLayouts, 1, k14InitialLayouts, 0, K13_LEDGER_CAP - 1);
             System.arraycopy(k14StoreOps, 1, k14StoreOps, 0, K13_LEDGER_CAP - 1);
             System.arraycopy(k16Images, 1, k16Images, 0, K13_LEDGER_CAP - 1);
+            System.arraycopy(k17CbHandles, 1, k17CbHandles, 0, K13_LEDGER_CAP - 1);
             System.arraycopy(k13Snapshots, 1, k13Snapshots, 0, K13_LEDGER_CAP - 1);
             idx = K13_LEDGER_CAP - 1;
             k13LedgerOverflow = true;
@@ -870,6 +1009,7 @@ public final class Discrim1494PresentProbe {
         k14InitialLayouts[idx] = initialLayout;
         k14StoreOps[idx] = storeOp;
         k16Images[idx] = image;
+        k17CbHandles[idx] = cbHandle;
         k13Snapshots[idx] = DrawCounters.recordedDraws();
     }
 
@@ -926,7 +1066,8 @@ public final class Discrim1494PresentProbe {
     /** K7-K9: the audit snapshot a BLACK_AUDIT line appends (via foldSummary). */
     public static synchronized String k789Summary() {
         return auditK7Text + " " + auditK8Text + " " + auditK9Text + " " + auditK10Text
-                + " " + auditK11Text + " " + auditK12Text + " " + auditK13Text;
+                + " " + auditK11Text + " " + auditK12Text + " " + auditK13Text
+                + " " + auditK17Text;
     }
 
     /** Pure: whether a folded entry's recording generation is the presented frame's (K4 verdict). */
@@ -1203,6 +1344,7 @@ public final class Discrim1494PresentProbe {
                     + " " + computeK9bText() + " " + computeK10Text()
                     + " " + computeK11Text() + " " + computeK12Text()
                     + " " + computeK13Text()
+                    + " " + computeK17Text()
                     + " restingLayout=" + restingLayout);
         }
         auditK7Text = computeK7Text();
@@ -1212,6 +1354,9 @@ public final class Discrim1494PresentProbe {
         auditK11Text = computeK11Text();
         auditK12Text = computeK12Text();
         auditK13Text = computeK13Text();
+        auditK17Text = computeK17Text();
+        k17PostContentClears = 0;
+        k17PostContentUndefined = 0;
         k13LedgerCount = 0;
         k13NextSeq = 0;
         k13LedgerOverflow = false;
