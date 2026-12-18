@@ -1765,12 +1765,25 @@ final class CopyReadSide {
      * needs GL 4.5 or {@code ARB_direct_state_access}, and there is no context to ask anyway.
      */
     static int[] textureSize(int texture) {
+        return textureSizeInto(texture, new int[2]);
+    }
+
+    /**
+     * The into-form of {@link #textureSize}: fills {@code out[0]} and {@code out[1]} with the
+     * texture's level-0 extent and returns {@code out}, so a caller that reads the extent
+     * synchronously and retains nothing can pass a scratch it owns instead of taking a fresh
+     * array on every call (#1822 next57). Both components are written unconditionally - the
+     * texture-0 path included - so a refill never leaves a previous extent behind.
+     */
+    static int[] textureSizeInto(int texture, int[] out) {
         if (texture == 0) {
-            return new int[] { 0, 0 };
+            out[0] = 0;
+            out[1] = 0;
+            return out;
         }
         // Native GL bind/query entry points may be replaced; the named allocation owns this texture's extent.
-        return new int[] {
-                VulkanTextureRegistry.captureStore().textureLevelParameter(texture, 0, 0x1000),
-                VulkanTextureRegistry.captureStore().textureLevelParameter(texture, 0, 0x1001) };
+        out[0] = VulkanTextureRegistry.captureStore().textureLevelParameter(texture, 0, 0x1000);
+        out[1] = VulkanTextureRegistry.captureStore().textureLevelParameter(texture, 0, 0x1001);
+        return out;
     }
 }
