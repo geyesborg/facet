@@ -849,7 +849,7 @@ final class DirectGlDrawAssembler {
      * slot the writer packed. The canonical arrangement keeps the tight
      * {@link #layoutOf} - it describes the guest's own bytes, which are not padded.
      */
-    private static DirectGlVulkanSink.AttribDesc[] paddedLayoutOf(java.util.List<ResolvedAttrib> attribs,
+    static DirectGlVulkanSink.AttribDesc[] paddedLayoutOf(java.util.List<ResolvedAttrib> attribs,
             java.util.Map<Integer, String> declaredTypes) {
         DirectGlVulkanSink.AttribDesc[] layout = new DirectGlVulkanSink.AttribDesc[attribs.size()];
         for (int i = 0; i < attribs.size(); i++) {
@@ -879,7 +879,7 @@ final class DirectGlDrawAssembler {
     }
 
     /** One enabled attribute, resolved against its binding; divisor &gt; 0 marks a per-instance attribute. */
-    private record ResolvedAttrib(int index, int buffer, int size, int type, boolean normalized,
+    record ResolvedAttrib(int index, int buffer, int size, int type, boolean normalized,
                                   boolean integer, int stride, long offset, boolean generic,
                                   int divisor) {
         int byteSize() {
@@ -924,6 +924,15 @@ final class DirectGlDrawAssembler {
     private DirectGlVulkanSink.AttribDesc[] cachedLayout;
     private java.util.List<ResolvedAttrib> cachedLayoutAttribs;
     private DirectGlRecords.Program cachedLayoutProgram;
+    // The padded-layout cache (#1822 next80): paddedLayoutOf is a pure function of
+    // the resolved list and the declared types, and the declared types are a pure
+    // function of the compiled program, so (list identity, compiled identity) is a
+    // sound key - the same discipline as the generic-column cache above. Without
+    // it, every repack draw rebuilt the padded layout array and its AttribDesc
+    // records while the canonical arrangement's layout was already cached.
+    private DirectGlVulkanSink.AttribDesc[] cachedPaddedLayout;
+    private java.util.List<ResolvedAttrib> cachedPaddedLayoutAttribs;
+    private DirectGlShaderCompiler.CompiledProgram cachedPaddedLayoutCompiled;
 
     /** Whether the bound vertex array carries an enabled instanced (divisor &gt; 0) attribute. */
     private boolean hasDivisorAttrib() {
@@ -974,6 +983,9 @@ final class DirectGlDrawAssembler {
         this.cachedLayout = null;
         this.cachedLayoutAttribs = null;
         this.cachedLayoutProgram = null;
+        this.cachedPaddedLayout = null;
+        this.cachedPaddedLayoutAttribs = null;
+        this.cachedPaddedLayoutCompiled = null;
         return out;
     }
 
@@ -989,6 +1001,33 @@ final class DirectGlDrawAssembler {
             this.cachedLayout = layout;
             this.cachedLayoutAttribs = attribs;
             this.cachedLayoutProgram = program;
+        }
+        return layout;
+    }
+
+    /**
+     * {@link #paddedLayoutOf} through the padded-layout identity cache: the
+     * padded layout is a pure function of the resolved list and the declared
+     * types, and the declared types are a pure function of the compiled program
+     * (see {@link #declaredTypesOf}), so the pair of identities is a sound key.
+     * Only the identity-stable lists (the resolved-attribute cache and the
+     * generic-column merge result) are memoised, mirroring {@link #layoutFor};
+     * any other list is rebuilt on every call, exactly as before. The cached
+     * array is handed to the span under the same read-only discipline as the
+     * canonical arrangement's cached layout.
+     */
+    private DirectGlVulkanSink.AttribDesc[] paddedLayoutFor(java.util.List<ResolvedAttrib> attribs,
+            java.util.Map<Integer, String> declaredTypes, DirectGlRecords.Program program) {
+        DirectGlShaderCompiler.CompiledProgram compiled = program == null ? null : program.compiled;
+        if (compiled != null && attribs == this.cachedPaddedLayoutAttribs
+                && compiled == this.cachedPaddedLayoutCompiled && this.cachedPaddedLayout != null) {
+            return this.cachedPaddedLayout;
+        }
+        DirectGlVulkanSink.AttribDesc[] layout = paddedLayoutOf(attribs, declaredTypes);
+        if (compiled != null && (attribs == this.cachedAttribs || attribs == this.cachedGenericResult)) {
+            this.cachedPaddedLayout = layout;
+            this.cachedPaddedLayoutAttribs = attribs;
+            this.cachedPaddedLayoutCompiled = compiled;
         }
         return layout;
     }
@@ -1452,7 +1491,7 @@ final class DirectGlDrawAssembler {
             // baseVertex != 0 draw (every live fp2 indirect command carries its
             // slot's vertex base) the GPU addressed span positions the copy had
             // never written. Unindexed draws have baseVertex 0 and are unchanged.
-            span = repack(attribs, rangeStart + baseVertex, rangeCount, declaredTypes, firstInstance);
+            span = repack(attribs, rangeStart + baseVertex, rangeCount, declaredTypes, firstInstance, program);
             if (span == null) {
                 if (indirectOriginated) {
                     // The bounds check itself is unchanged - the range is still
@@ -2040,7 +2079,7 @@ final class DirectGlDrawAssembler {
     private VertexBindingSpan repack(java.util.List<ResolvedAttrib> attribs,
                                      int rangeStart, int rangeCount,
                                      java.util.Map<Integer, String> declaredTypes,
-                                     int firstInstance) {
+                                     int firstInstance, DirectGlRecords.Program program) {
         this.lastRepackAttribIndex = -1;
         this.lastRepackAttribBuffer = -1;
         this.lastRepackOffset = -1L;
@@ -2163,7 +2202,7 @@ final class DirectGlDrawAssembler {
         this.shell.sink().bufferOps().writeBuffer(slice.bufferId(), slice.offsetBytes(),
                 MemorySegment.ofBuffer(stream).asSlice(0L, needed));
         return new VertexBindingSpan(slice.bufferId(), slice.offsetBytes(), packedStride,
-                rangeCount, paddedLayoutOf(attribs, declaredTypes));
+                rangeCount, paddedLayoutFor(attribs, declaredTypes, program));
     }
 
     /** One claimed region of a stream ring: the sink buffer and the offset the upload lands at. */
