@@ -6873,10 +6873,93 @@ public final class PackFrameExecutor implements AutoCloseable {
         long cursor;
     }
 
-    /** Where one draw's vertex bytes land in a slot's staging chain. */
-    record StagingPlacement(int bufferIndex, long offset, long appendSize,
-                            int nextCurrent, long nextCursor) {
+    /**
+     * Where one draw's vertex bytes land in a slot's staging chain. A reusable
+     * scratch, not a per-draw record (#1822 next71): {@code stageWindowVertices}
+     * refills the executor's single slot through
+     * {@link #facet$placeWindowStagingIntoScratch} on every window draw, and its
+     * only production consumer reads the five values synchronously inside that
+     * one call and never stores the placement, so the next refill cannot disturb
+     * a live reader. Equivalence-only: the values are read by value only, and a
+     * refilled scratch carries exactly the values a fresh record would have
+     * carried. {@link #placeWindowStaging} keeps the allocating form for
+     * device-free callers that hold placements across calls.
+     */
+    static final class StagingPlacement {
+        private int bufferIndex;
+        private long offset;
+        private long appendSize;
+        private int nextCurrent;
+        private long nextCursor;
+
+        int bufferIndex() {
+            return this.bufferIndex;
+        }
+
+        long offset() {
+            return this.offset;
+        }
+
+        long appendSize() {
+            return this.appendSize;
+        }
+
+        int nextCurrent() {
+            return this.nextCurrent;
+        }
+
+        long nextCursor() {
+            return this.nextCursor;
+        }
     }
+
+    /**
+     * The refill half of the staging placement scratch (#1822 next71): an
+     * existing scratch is refilled in place and returned, and only a null
+     * scratch allocates. Static and pure apart from the refill itself, so the
+     * rule is pinned without a device.
+     */
+    static StagingPlacement facet$placeWindowStagingIntoScratch(StagingPlacement prev,
+            List<Long> bufferSizes, int current, long cursor, long dataLength) {
+        StagingPlacement target = prev != null ? prev : new StagingPlacement();
+        if (bufferSizes.isEmpty()) {
+            target.bufferIndex = 0;
+            target.offset = 0L;
+            target.appendSize = Math.max(WINDOW_STAGING_BYTES, dataLength);
+            target.nextCurrent = 0;
+            target.nextCursor = dataLength;
+            return target;
+        }
+        long aligned = (cursor + 15L) & ~15L;
+        if (aligned + dataLength <= bufferSizes.get(current)) {
+            target.bufferIndex = current;
+            target.offset = aligned;
+            target.appendSize = 0L;
+            target.nextCurrent = current;
+            target.nextCursor = aligned + dataLength;
+            return target;
+        }
+        for (int candidate = current + 1; candidate < bufferSizes.size(); candidate++) {
+            if (dataLength <= bufferSizes.get(candidate)) {
+                target.bufferIndex = candidate;
+                target.offset = 0L;
+                target.appendSize = 0L;
+                target.nextCurrent = candidate;
+                target.nextCursor = dataLength;
+                return target;
+            }
+        }
+        int appended = bufferSizes.size();
+        target.bufferIndex = appended;
+        target.offset = 0L;
+        target.appendSize = Math.max(WINDOW_STAGING_BYTES, dataLength);
+        target.nextCurrent = appended;
+        target.nextCursor = dataLength;
+        return target;
+    }
+
+    /** The single staging placement scratch (#1822 next71), refilled per window draw. */
+    private StagingPlacement windowStagingPlacementScratch;
 
     /**
      * The placement of one draw's vertex bytes in a slot's staging chain: the
@@ -6892,22 +6975,7 @@ public final class PackFrameExecutor implements AutoCloseable {
      */
     static StagingPlacement placeWindowStaging(List<Long> bufferSizes, int current,
                                                long cursor, long dataLength) {
-        if (bufferSizes.isEmpty()) {
-            return new StagingPlacement(0, 0L,
-                    Math.max(WINDOW_STAGING_BYTES, dataLength), 0, dataLength);
-        }
-        long aligned = (cursor + 15L) & ~15L;
-        if (aligned + dataLength <= bufferSizes.get(current)) {
-            return new StagingPlacement(current, aligned, 0L, current, aligned + dataLength);
-        }
-        for (int candidate = current + 1; candidate < bufferSizes.size(); candidate++) {
-            if (dataLength <= bufferSizes.get(candidate)) {
-                return new StagingPlacement(candidate, 0L, 0L, candidate, dataLength);
-            }
-        }
-        int appended = bufferSizes.size();
-        return new StagingPlacement(appended, 0L,
-                Math.max(WINDOW_STAGING_BYTES, dataLength), appended, dataLength);
+        return facet$placeWindowStagingIntoScratch(null, bufferSizes, current, cursor, dataLength);
     }
 
     /**
@@ -7194,8 +7262,9 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
         }
         WindowStaging staging = windowStaging[index];
-        StagingPlacement placement = placeWindowStaging(
-                staging.sizes, staging.current, staging.cursor, byteSize);
+        StagingPlacement placement = this.windowStagingPlacementScratch =
+                facet$placeWindowStagingIntoScratch(this.windowStagingPlacementScratch,
+                        staging.sizes, staging.current, staging.cursor, byteSize);
         if (placement.appendSize() > 0L) {
             staging.buffers.add(new PackGpuBuffer(context.physicalDevice(), context.device(),
                     placement.appendSize(), PackGpuBuffer.USAGE_VERTEX));
