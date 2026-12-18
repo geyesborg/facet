@@ -2159,16 +2159,30 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     // This frontend owns one device. Keep only the last generic stream handle.
     private VkCommandBuffer foreignCommandBuffer;
-    // D-6: same last-handle cache pattern for raw command-buffer handles.
-    private VkCommandBuffer rawCommandBuffer;
+    // D-6: raw command-buffer handle cache. The old single-entry cache
+    // missed on consecutive frames: FrameCoordinator cycles one command
+    // buffer per frame slot (FRAME_SLOTS slots), so the handle rotates
+    // every frame and the wrapper was re-allocated per frame (#1822).
+    // One entry per slot covers the whole rotation; the scan is over at
+    // most FRAME_SLOTS entries and the wrapper is only a
+    // VkCommandBuffer(address, device) view, so reuse is exact.
+    private final long[] rawCommandBufferHandles = new long[FRAME_SLOTS];
+    private final VkCommandBuffer[] rawCommandBuffers = new VkCommandBuffer[FRAME_SLOTS];
+    private int rawCommandBufferCursor;
 
     private VkCommandBuffer wrapRawCommandBuffer(long handle) {
-        VkCommandBuffer cached = rawCommandBuffer;
-        if (cached != null && cached.address() == handle) {
-            return cached;
+        for (int i = 0; i < rawCommandBuffers.length; i++) {
+            VkCommandBuffer cached = rawCommandBuffers[i];
+            if (cached != null && rawCommandBufferHandles[i] == handle) {
+                return cached;
+            }
         }
-        rawCommandBuffer = new VkCommandBuffer(handle, context.device());
-        return rawCommandBuffer;
+        int slot = rawCommandBufferCursor;
+        rawCommandBufferCursor = (slot + 1) % rawCommandBuffers.length;
+        VkCommandBuffer created = new VkCommandBuffer(handle, context.device());
+        rawCommandBufferHandles[slot] = handle;
+        rawCommandBuffers[slot] = created;
+        return created;
     }
 
     private final ThreadLocal<VkCommandBuffer> foreignCommandBufferTls = new ThreadLocal<>();

@@ -1638,7 +1638,11 @@ final class PackAttachments implements AutoCloseable {
         String depthName = null;
         int width = 0;
         int height = 0;
-        for (String name : outputNames) {
+        // Indexed loop: this runs per pass/stage build (~7-12/frame) and the
+        // enhanced-for iterator over the caller's output list was a per-call
+        // allocation (#1822). The loop never mutates outputNames.
+        for (int nameIdx = 0; nameIdx < outputNames.size(); nameIdx++) {
+            String name = outputNames.get(nameIdx);
             Target target = targets.get(name);
             if (target == null) {
                 continue;
@@ -2580,6 +2584,28 @@ final class PackAttachments implements AutoCloseable {
         TransientAttachmentSlab.Allocation allocation;
         int layout = VK_IMAGE_LAYOUT_UNDEFINED;
 
+        /**
+         * Cached DONT_CARE/STORE attachment view of this scratch (#1822): the
+         * view is a pure value of (view handle, format) with load DONT_CARE and
+         * store STORE fixed, and the handle changes only when the scratch image
+         * is (re)created or destroyed, so keying the cache on the handle (and
+         * format) is exact - a stale entry can never be hit, mirroring
+         * TargetImage.attachmentView.
+         */
+        private ActiveRenderTargets.RenderTargetView cachedHalfResView;
+
+        ActiveRenderTargets.RenderTargetView halfResView() {
+            ActiveRenderTargets.RenderTargetView cached = cachedHalfResView;
+            if (cached == null || cached.imageViewHandle() != view || cached.format() != format) {
+                cached = new ActiveRenderTargets.RenderTargetView(
+                        view, format,
+                        ActiveRenderTargets.LoadOp.DONT_CARE,
+                        ActiveRenderTargets.StoreOp.STORE);
+                cachedHalfResView = cached;
+            }
+            return cached;
+        }
+
         HalfResScratch(int format, int width, int height) {
             this.format = format;
             this.width = width;
@@ -2710,10 +2736,7 @@ final class PackAttachments implements AutoCloseable {
         // iterator was a per-call allocation on the half-res pass path (#1822).
         for (int sIdx = 0; sIdx < scratches.size(); sIdx++) {
             HalfResScratch s = scratches.get(sIdx);
-            colors[i++] = new ActiveRenderTargets.RenderTargetView(
-                    s.view, s.format,
-                    ActiveRenderTargets.LoadOp.DONT_CARE,
-                    ActiveRenderTargets.StoreOp.STORE);
+            colors[i++] = s.halfResView();
             w = s.width;
             h = s.height;
         }
