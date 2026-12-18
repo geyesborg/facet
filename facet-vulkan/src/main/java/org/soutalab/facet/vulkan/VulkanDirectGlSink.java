@@ -810,6 +810,25 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         }
     }
 
+    /**
+     * The compare-and-keep half of {@link #resolveSamplers}' scratch reuse (#1822 next68):
+     * the record the scratch seat already holds survives when every component equals the
+     * value this call resolved, and only a changed component pays for a fresh record.
+     * Equivalence-only: the record is immutable and every consumer
+     * ({@link #allocateSamplerSet}, {@code SamplerSetKey.copyOf}, the census lines) reads
+     * components and never identity, so a kept record is indistinguishable from a fresh
+     * one carrying the same values. Static and pure so the rule is pinned without a device.
+     */
+    static ResolvedSampler facet$reuseResolvedSampler(ResolvedSampler prev, long image, long imageView,
+            long sampler, int imageLayout, VulkanGlTexture externalTexture) {
+        if (prev != null && prev.image() == image && prev.imageView() == imageView
+                && prev.sampler() == sampler && prev.imageLayout() == imageLayout
+                && prev.externalTexture() == externalTexture) {
+            return prev;
+        }
+        return new ResolvedSampler(image, imageView, sampler, imageLayout, externalTexture);
+    }
+
     private ResolvedSampler[] resolveSamplers(VkCommandBuffer cmd, ProgramRec program, FboRec fbo) {
         if (program.samplerCount > MAX_SAMPLERS || program.samplerTextures == null) {
             refuseDraw(SAMPLER_UNBOUND, "sampler bindings are missing or exceed the available layout");
@@ -820,6 +839,9 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         // the values into its key (SamplerSetKey.copyOf) and never retains the array,
         // and no nested resolveSamplers call intervenes. A refusal returns null with the
         // scratch partially filled; the next call refills every seat before any use.
+        // The seats themselves are refilled through facet$reuseResolvedSampler
+        // (#1822 next68): a seat whose resolved values are unchanged since the last
+        // call keeps its record instead of allocating a fresh one per draw.
         ResolvedSampler[] resolved = program.resolvedSamplersScratch;
         if (resolved == null || resolved.length != program.samplerCount) {
             resolved = new ResolvedSampler[program.samplerCount];
@@ -848,8 +870,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     refuseDraw(FEEDBACK, "sampler " + i + " aliases the draw attachment");
                     return null;
                 }
-                resolved[i] = new ResolvedSampler(image, rec.sampled.view(), samplerFor(rec),
-                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                resolved[i] = facet$reuseResolvedSampler(resolved[i], image, rec.sampled.view(),
+                        samplerFor(rec), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, null);
                 continue;
             }
             VulkanGlTexture texture = id == 0 ? null : this.textures.existingExternal((int) id);
@@ -939,8 +961,9 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 return null;
             }
             texture.facet$issueQueuedUploads();
-            resolved[i] = new ResolvedSampler(image, texture.view(), texture.sampler(),
-                    texture.samplingLayout(), texture.isExternal() ? texture : null);
+            resolved[i] = facet$reuseResolvedSampler(resolved[i], image, texture.view(),
+                    texture.sampler(), texture.samplingLayout(),
+                    texture.isExternal() ? texture : null);
             if (i == 1 && org.soutalab.facet.core.DebugProps.bool("facet.debug.samplerResolve")
                     && SAMPLER1_IMAGE_LINES++ < 64) {
                 System.out.println("[Facet] FACET_SAMPLER1_IMAGE id=" + id + " image=" + image
