@@ -2595,6 +2595,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     VK10.vkCmdDrawIndexedIndirect(cmd, indirectBuffers[slot].buffer(),
                             (long) (base + submitted) * COMMAND_STRIDE, batch, COMMAND_STRIDE);
                     DrawCounters.noteLane1Draw(cmd.address());
+                    // #1494 K19a: identity of this Lane 1 draw (bindless terrain:
+                    // no per-draw sampled image or pipeline handle at this seat).
+                    org.soutalab.facet.vulkan.Discrim1494PresentProbe.noteK19Draw(cmd.address(),
+                            0L, 0L, 0L, 0L, 1L,
+                            org.soutalab.facet.vulkan.Discrim1494PresentProbe.K19_CLASS_LANE1, 0, 0);
                     submitted += batch;
                     if (sinkTrace) {
                         traceDrawIndirectCalls++;
@@ -2620,6 +2625,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     VK10.vkCmdDrawIndexed(cmd, packed[command], 1, 0, packed[command + 1] * 4,
                             packed[command + 2]);
                     DrawCounters.noteLane1Draw(cmd.address());
+                    org.soutalab.facet.vulkan.Discrim1494PresentProbe.noteK19Draw(cmd.address(),
+                            0L, 0L, 0L, packed[command], 1L,
+                            org.soutalab.facet.vulkan.Discrim1494PresentProbe.K19_CLASS_LANE1, 0, 0);
                 }
                 if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkIssue");
                 if (sinkTrace) {
@@ -4332,6 +4340,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     drawBase = 4 * MAX_AXIS_RUNS_PER_SECTION + 2;
                 }
                 DrawCounters.noteLane1Draw(cmd.address());
+                org.soutalab.facet.vulkan.Discrim1494PresentProbe.noteK19Draw(cmd.address(),
+                        0L, 0L, 0L, 0L, 1L,
+                        org.soutalab.facet.vulkan.Discrim1494PresentProbe.K19_CLASS_LANE1, 0, 0);
                 VK12.vkCmdDrawIndexedIndirectCount(cmd, cmds.buffer(),
                         (long) drawBase * MAX_SECTIONS * COMMAND_STRIDE, ctrs.buffer(),
                         (long) drawRegion * Integer.BYTES, maxDraws, COMMAND_STRIDE);

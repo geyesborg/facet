@@ -1023,6 +1023,171 @@ public final class Discrim1494PresentProbe {
                 + " k18ContentMask=NA";
     }
 
+    // --- #1494 K19 instruments (facet-1494k19impl-1219, PREREG in
+    // facet-1494k19leg-1219/PREREG-K19.md, posted as issue #1494 comment
+    // 7847159893; verdict bands fixed there and unchanged here) ---
+    // K19a: every recorded draw (the DrawCounters Lane 1 / Lane 2 / pack
+    // issuance seats) also leaves an identity entry: the pipeline bound for
+    // it, the sampled image/view its descriptor set samples (0 when the seat
+    // cannot name one), its vertex/index and instance counts, its writer
+    // class, and the sampled image's extent (for K19c). Entries carry the
+    // recorded-draw census ordinal the draw was counted under, so the audit
+    // picks the entry inside the content window's census range on the
+    // content window's own CB - the K17/K18 content windows each held
+    // exactly one recorded draw, unnamed until now.
+    public static final int K19_CLASS_NONE = 0;
+    public static final int K19_CLASS_LANE1 = 1;
+    public static final int K19_CLASS_LANE2 = 2;
+    public static final int K19_CLASS_PACK = 3;
+    private static final int K19_DRAW_CAP = 256;
+    private static final long[] k19Ordinals = new long[K19_DRAW_CAP];
+    private static final long[] k19Cbs = new long[K19_DRAW_CAP];
+    private static final long[] k19Pipelines = new long[K19_DRAW_CAP];
+    private static final long[] k19SampledImages = new long[K19_DRAW_CAP];
+    private static final long[] k19SampledViews = new long[K19_DRAW_CAP];
+    private static final long[] k19Vertices = new long[K19_DRAW_CAP];
+    private static final long[] k19Instances = new long[K19_DRAW_CAP];
+    private static final int[] k19Classes = new int[K19_DRAW_CAP];
+    private static final int[] k19SampledWidths = new int[K19_DRAW_CAP];
+    private static final int[] k19SampledHeights = new int[K19_DRAW_CAP];
+    private static int k19DrawCount;
+    private static boolean k19DrawOverflow;
+    // K19b/K19c: readbacks taken at the direct-present seat (PresentSwapchain,
+    // immediately before the K17 RB-A readback, under the same arming) and
+    // stored here for the audit snapshot. The PREREG's primary seat (the
+    // first window begin after the content window) is a recording-time seat
+    // where no synchronous readback can execute - the frame's command buffer
+    // is still open there - so K19b executes at the PREREG's declared
+    // fallback seat (at present, before RB-A) and the audit line discloses
+    // via k19bFollowedByWindow whether a later window began after the
+    // content window in this interval (that window's own draws and the
+    // K17b/K18a post-content censuses ride on the same audit line).
+    // -1 = not taken this interval.
+    private static long k19PostContentBlack = -1L;
+    private static long k19PostContentTotal;
+    private static long k19SourceBlack = -1L;
+    private static long k19SourceTotal;
+    private static String auditK19Text = "k19DrawPipeline=0x0 k19DrawSampledImage=0x0"
+            + " k19DrawSampledView=0x0 k19DrawVertices=0 k19DrawInstances=0 k19DrawClass=NONE"
+            + " k19DrawOverflow=false k19PostContentBlackPixels=-1 k19SourceBlackPixels=NA"
+            + " k19bFollowedByWindow=false";
+
+    /** Pure: a K19 draw class code's name. */
+    static String k19ClassName(int cls) {
+        switch (cls) {
+            case K19_CLASS_LANE1: return "LANE1";
+            case K19_CLASS_LANE2: return "LANE2";
+            case K19_CLASS_PACK: return "PACK";
+            default: return "NONE";
+        }
+    }
+
+    /**
+     * Pure: index of the first identity entry for a draw recorded into
+     * {@code cb} whose census ordinal lies in {@code (beginOrdinal, endOrdinal]},
+     * or -1 (the K19a content-draw join).
+     */
+    static int k19DrawIndexInWindow(long[] ordinals, long[] cbs, int count, long cb,
+            long beginOrdinal, long endOrdinal) {
+        if (cb == 0L) return -1;
+        for (int i = 0; i < count; i++) {
+            if (cbs[i] == cb && ordinals[i] > beginOrdinal && ordinals[i] <= endOrdinal) return i;
+        }
+        return -1;
+    }
+
+    /** K19a seat: one recorded draw's identity, called immediately after its DrawCounters note. */
+    public static synchronized void noteK19Draw(long cb, long pipeline, long sampledImage,
+            long sampledView, long vertices, long instances, int cls, int sampledWidth,
+            int sampledHeight) {
+        if (!enabled()) return;
+        if (k19DrawCount < K19_DRAW_CAP) {
+            int i = k19DrawCount++;
+            k19Ordinals[i] = DrawCounters.recordedDraws();
+            k19Cbs[i] = cb;
+            k19Pipelines[i] = pipeline;
+            k19SampledImages[i] = sampledImage;
+            k19SampledViews[i] = sampledView;
+            k19Vertices[i] = vertices;
+            k19Instances[i] = instances;
+            k19Classes[i] = cls;
+            k19SampledWidths[i] = sampledWidth;
+            k19SampledHeights[i] = sampledHeight;
+        } else {
+            k19DrawOverflow = true;
+        }
+    }
+
+    /** Index of this interval's content draw identity entry, or -1 (live ledger state). */
+    private static int k19ContentDrawIndex() {
+        long[] draws = k17LedgerDraws();
+        int content = k17ContentWindowIndex(draws, k16Images, k13LedgerCount, currentBorrowImage);
+        if (content < 0) return -1;
+        long begin = k13Snapshots[content];
+        long end = content + 1 < k13LedgerCount ? k13Snapshots[content + 1]
+                : DrawCounters.recordedDraws();
+        return k19DrawIndexInWindow(k19Ordinals, k19Cbs, k19DrawCount,
+                k17CbHandles[content], begin, end);
+    }
+
+    /** K19b gate: this interval has a content window whose draw was identified. */
+    public static synchronized boolean k19bDue() {
+        return enabled() && k19ContentDrawIndex() >= 0;
+    }
+
+    /** The content draw's sampled image, or 0 (read by the present seat for K19c). */
+    public static synchronized long k19SampledImage() {
+        int i = k19ContentDrawIndex();
+        return i >= 0 ? k19SampledImages[i] : 0L;
+    }
+
+    /** The content draw's sampled image width, or 0 when unnamed. */
+    public static synchronized int k19SampledWidth() {
+        int i = k19ContentDrawIndex();
+        return i >= 0 ? k19SampledWidths[i] : 0;
+    }
+
+    /** The content draw's sampled image height, or 0 when unnamed. */
+    public static synchronized int k19SampledHeight() {
+        int i = k19ContentDrawIndex();
+        return i >= 0 ? k19SampledHeights[i] : 0;
+    }
+
+    /** K19b: the post-content readback of the presented image, taken at the present seat. */
+    public static synchronized void logK19PostContentReadback(int[] pixels) {
+        if (!enabled() || pixels == null) return;
+        k19PostContentBlack = k17CountBlackPixels(pixels);
+        k19PostContentTotal = pixels.length;
+    }
+
+    /** K19c: the audit-time census of the content draw's sampled source image. */
+    public static synchronized void logK19SourceCensus(int[] pixels) {
+        if (!enabled() || pixels == null) return;
+        k19SourceBlack = k17CountBlackPixels(pixels);
+        k19SourceTotal = pixels.length;
+    }
+
+    private static String computeK19Text() {
+        int i = k19ContentDrawIndex();
+        long[] draws = k17LedgerDraws();
+        int content = k17ContentWindowIndex(draws, k16Images, k13LedgerCount, currentBorrowImage);
+        boolean followed = content >= 0 && content + 1 < k13LedgerCount;
+        return "k19DrawPipeline=" + (i >= 0 ? "0x" + Long.toHexString(k19Pipelines[i]) : "0x0")
+                + " k19DrawSampledImage=" + (i >= 0
+                        ? "0x" + Long.toHexString(k19SampledImages[i]) : "0x0")
+                + " k19DrawSampledView=" + (i >= 0
+                        ? "0x" + Long.toHexString(k19SampledViews[i]) : "0x0")
+                + " k19DrawVertices=" + (i >= 0 ? k19Vertices[i] : 0L)
+                + " k19DrawInstances=" + (i >= 0 ? k19Instances[i] : 0L)
+                + " k19DrawClass=" + (i >= 0 ? k19ClassName(k19Classes[i]) : "NONE")
+                + " k19DrawOverflow=" + k19DrawOverflow
+                + " k19PostContentBlackPixels=" + (k19PostContentBlack >= 0L
+                        ? k19PostContentBlack + "/" + k19PostContentTotal : "-1")
+                + " k19SourceBlackPixels=" + (k19SourceBlack >= 0L
+                        ? k19SourceBlack + "/" + k19SourceTotal : "NA")
+                + " k19bFollowedByWindow=" + followed;
+    }
+
     /** Pure: names a VkAttachmentLoadOp value. */
     static String loadOpName(int vkLoadOp) {
         switch (vkLoadOp) {
@@ -1224,7 +1389,7 @@ public final class Discrim1494PresentProbe {
     public static synchronized String k789Summary() {
         return auditK7Text + " " + auditK8Text + " " + auditK9Text + " " + auditK10Text
                 + " " + auditK11Text + " " + auditK12Text + " " + auditK13Text
-                + " " + auditK17Text + " " + auditK18Text;
+                + " " + auditK17Text + " " + auditK18Text + " " + auditK19Text;
     }
 
     /** Pure: whether a folded entry's recording generation is the presented frame's (K4 verdict). */
@@ -1514,6 +1679,13 @@ public final class Discrim1494PresentProbe {
         auditK13Text = computeK13Text();
         auditK17Text = computeK17Text();
         auditK18Text = computeK18Text();
+        auditK19Text = computeK19Text();
+        k19DrawCount = 0;
+        k19DrawOverflow = false;
+        k19PostContentBlack = -1L;
+        k19PostContentTotal = 0L;
+        k19SourceBlack = -1L;
+        k19SourceTotal = 0L;
         k18TouchCount = 0;
         k18TouchOverflow = false;
         k18CensusCount = 0;

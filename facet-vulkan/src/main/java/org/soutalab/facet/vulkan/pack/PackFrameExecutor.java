@@ -5008,6 +5008,10 @@ public final class PackFrameExecutor implements AutoCloseable {
                 // S4 final form: VBO-less fullscreen triangle synthesized from gl_VertexIndex.
                 vkCmdDraw(cmd, 3, 1, 0, 0);
                 DrawCounters.notePackDraw(cmd.address());
+                // #1494 K19a: identity of this pack fullscreen draw.
+                org.soutalab.facet.vulkan.Discrim1494PresentProbe.noteK19Draw(cmd.address(),
+                        pipeline, 0L, 0L, 3L, 1L,
+                        org.soutalab.facet.vulkan.Discrim1494PresentProbe.K19_CLASS_PACK, 0, 0);
             } finally {
                 endRendering(cmd);
             }
@@ -5121,6 +5125,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                         PackStageSlice.FULLSCREEN);
                 vkCmdDraw(cmd, 3, 1, 0, 0);
                 DrawCounters.notePackDraw(cmd.address());
+                org.soutalab.facet.vulkan.Discrim1494PresentProbe.noteK19Draw(cmd.address(),
+                        pipeline, 0L, 0L, 3L, 1L,
+                        org.soutalab.facet.vulkan.Discrim1494PresentProbe.K19_CLASS_PACK, 0, 0);
             } finally {
                 endRendering(cmd);
             }

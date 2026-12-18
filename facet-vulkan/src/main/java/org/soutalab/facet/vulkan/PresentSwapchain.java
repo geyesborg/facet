@@ -1343,6 +1343,28 @@ final class PresentSwapchain {
                             ? presentTarget.facet$ownedColorImage() : 0L,
                     funnel.frameTarget instanceof GllessFrameTarget borrowTarget
                             && borrowTarget.hasLivePresentBorrow());
+            // #1494 K19b/K19c: the post-content readback of the presented image
+            // and the census of the content draw's sampled source, taken at
+            // this same pre-present seat immediately before RB-A (the
+            // PREREG-K19 fallback seat; the primary seat is a recording-time
+            // window begin, where no synchronous readback can execute). Only
+            // an interval whose content window's draw was identified pays the
+            // readbacks, and only inside the K17 present window.
+            if (presentedCandidateBorrowed
+                    && Discrim1494PresentProbe.k17ShouldReadback(seatOwner.framePresentedFromVulkan + 1)
+                    && Discrim1494PresentProbe.k19bDue()) {
+                int[] k19Pixels = seatOwner.facet$readImageRectangle(presentedCandidateImage, 0, 0,
+                        funnel.targetWidth, funnel.targetHeight, funnel.frameTarget.colorImageLayout());
+                Discrim1494PresentProbe.logK19PostContentReadback(k19Pixels);
+                long k19SourceImage = Discrim1494PresentProbe.k19SampledImage();
+                int k19SourceWidth = Discrim1494PresentProbe.k19SampledWidth();
+                int k19SourceHeight = Discrim1494PresentProbe.k19SampledHeight();
+                if (k19SourceImage != 0L && k19SourceWidth > 0 && k19SourceHeight > 0) {
+                    int[] k19SourcePixels = seatOwner.facet$readImageRectangle(k19SourceImage, 0, 0,
+                            k19SourceWidth, k19SourceHeight);
+                    Discrim1494PresentProbe.logK19SourceCensus(k19SourcePixels);
+                }
+            }
             // #1494 K17 RB-A: the pre-present readback census of the image this
             // direct present is about to serve, taken at the last seat before
             // presentDirect transitions it to PRESENT_SRC. Direct presents
