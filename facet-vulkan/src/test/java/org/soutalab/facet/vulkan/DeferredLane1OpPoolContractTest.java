@@ -136,9 +136,9 @@ class DeferredLane1OpPoolContractTest {
     private static String readAdapterSource() throws Exception {
         Path direct = Path.of("src/main/java/org/soutalab/facet/vulkan/VulkanBackendAdapter.java");
         if (Files.exists(direct)) {
-            return Files.readString(direct);
+            return Files.readString(direct).replace("\r\n", "\n");
         }
-        return Files.readString(Path.of("facet-vulkan").resolve(direct));
+        return Files.readString(Path.of("facet-vulkan").resolve(direct)).replace("\r\n", "\n");
     }
 
     @Test
