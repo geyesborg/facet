@@ -56,6 +56,14 @@ class CtmModelStaticRouteContractTest {
         var field = CtmAtlas.class.getDeclaredField("modTextures");
         field.setAccessible(true);
         field.set(null, known);
+        boundMods(known.entrySet().stream().filter(Map.Entry::getValue)
+                .map(Map.Entry::getKey).collect(java.util.stream.Collectors.toSet()));
+    }
+
+    private static void boundMods(java.util.Set<String> bound) throws ReflectiveOperationException {
+        var field = CtmAtlas.class.getDeclaredField("boundMods");
+        field.setAccessible(true);
+        field.set(null, bound);
     }
 
     private static BakedQuad quad(String sprite) {
@@ -142,6 +150,16 @@ class CtmModelStaticRouteContractTest {
     void aTextureFacetLeavesToTheModKeepsTheModel() throws ReflectiveOperationException {
         modTextures(Map.of(RUNE, false));
         var ctm = new ModelCTM().texture(BRICK, new TextureNormal()).texture(RUNE, new TextureNormal(15, 15));
+        assertNull(CtmAtlas.staticCtmParent(new AbstractCTMBakedModel(ctm, twoLayers()), state()));
+    }
+
+    @Test
+    void aTextureBindDroppedKeepsTheModelWithTheMod() throws ReflectiveOperationException {
+        // Known-drawn at registration, but bind found a missing sprite and
+        // dropped it: the state must keep the CTM mod's quads (#2099).
+        modTextures(Map.of(RUNE, true));
+        boundMods(java.util.Set.of());
+        var ctm = new ModelCTM().texture(BRICK, new TextureNormal()).texture(RUNE, new TextureNormal());
         assertNull(CtmAtlas.staticCtmParent(new AbstractCTMBakedModel(ctm, twoLayers()), state()));
     }
 
