@@ -672,6 +672,7 @@ public final class CtmAtlas {
         var drawn = new HashMap<String, ModCtmTexture>();
         var rules = new HashMap<String, ScannedCtmRule>();
         var known = new HashMap<String, Boolean>();
+        var proxies = new HashMap<String, String>();
         for (String path : metadata) {
             String png = path.substring(0, path.length() - ".mcmeta".length());
             ResourceLocation pngLocation = location(png);
@@ -698,6 +699,15 @@ public final class CtmAtlas {
                 continue;
             }
             if (!root.has("ctm") || !root.get("ctm").isJsonObject()) {
+                continue;
+            }
+            if (root.getAsJsonObject("ctm").has("proxy")) {
+                // Resolved after the scan: the target may sort after this sprite.
+                String target = proxyTarget(root);
+                if (target != null) {
+                    proxies.put(sprite, target);
+                }
+                known.put(sprite, false);
                 continue;
             }
             ModCtmTexture texture = null;
@@ -728,6 +738,7 @@ public final class CtmAtlas {
                 rules.put(sprite, texture.rule(composed));
             }
         }
+        resolveProxies(atlas, resources, proxies, drawn, rules, known, mipLevels);
         var pairDrawn = new HashMap<String, ModCtmTexture>();
         var pairRules = new HashMap<String, ScannedCtmRule>();
         long scanStart = System.nanoTime();
@@ -779,6 +790,83 @@ public final class CtmAtlas {
                         + "{} joined textures set by models",
                 known.values().stream().filter(Boolean::booleanValue).count(), rules.size(),
                 known.values().stream().filter(ok -> !ok).count(), pairDrawn.size());
+    }
+
+    /**
+     * The sprite a proxy section names ({@code "proxy": "mekanism:blocks/..."}),
+     * or null when the section is not a proxy section in the form the CTM mod
+     * reads: the {@code proxy} key with nothing else beside
+     * {@code ctm_version}, naming one texture.
+     */
+    static String proxyTarget(JsonObject root) {
+        JsonObject ctm = root.getAsJsonObject("ctm");
+        var keys = new HashSet<String>();
+        ctm.entrySet().forEach(entry -> keys.add(entry.getKey()));
+        if (!ModCtmTexture.proxySection(keys)
+                || !ctm.get("proxy").isJsonPrimitive()
+                || !ctm.get("proxy").getAsJsonPrimitive().isString()) {
+            return null;
+        }
+        try {
+            return new ResourceLocation(ctm.get("proxy").getAsString()).toString();
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Draws the proxy sprites whose target Facet draws or can swap in
+     * ({@link ModCtmTexture#resolveProxy}): an alias of a drawn texture
+     * reuses its tiles and rule under the proxy sprite's name, and a plain
+     * target is registered as the one tile the face swaps to. The rest stay
+     * known-but-not-drawn, so their blocks keep the dynamic route.
+     */
+    private static void resolveProxies(TextureMap atlas, IResourceManager resources,
+                                       Map<String, String> proxies,
+                                       Map<String, ModCtmTexture> drawn,
+                                       Map<String, ScannedCtmRule> rules,
+                                       Map<String, Boolean> known, int mipLevels) {
+        var registered = new HashSet<String>();
+        for (String sprite : proxies.keySet()) {
+            var resolution = ModCtmTexture.resolveProxy(sprite, proxies, drawn.keySet(), known);
+            String target = resolution.target();
+            switch (resolution.outcome()) {
+                case DRAWN -> {
+                    ModCtmTexture drawnTarget = drawn.get(target);
+                    var alias = new ModCtmTexture(drawnTarget.type(), sprite, drawnTarget.width(),
+                            drawnTarget.height(), drawnTarget.tiles(), drawnTarget.joins());
+                    drawn.put(sprite, alias);
+                    rules.put(sprite, alias.rule(rules.get(target).tiles()));
+                    known.put(sprite, true);
+                }
+                case PLAIN -> {
+                    ResourceLocation targetName = new ResourceLocation(target);
+                    String png = "assets/" + targetName.getNamespace() + "/textures/"
+                            + targetName.getPath() + ".png";
+                    try (var picture = resources.getResource(location(png))) {
+                        // Metadata beyond animation is a section Facet does not
+                        // carry for the swapped sprite; leave it with the mod.
+                        if (picture.hasMetadata() && !animationOnlyMetadata(resources, png)) {
+                            continue;
+                        }
+                    } catch (IOException | RuntimeException e) {
+                        continue;
+                    }
+                    if (registered.add(png)) {
+                        atlas.setTextureEntry(new PackSprite(location(png), mipLevels));
+                    }
+                    var tile = TileRef.sprite(png);
+                    var proxy = new ModCtmTexture(ModCtmTexture.Type.PROXY, sprite, 1, 1,
+                            List.of(tile));
+                    drawn.put(sprite, proxy);
+                    rules.put(sprite, proxy.rule(List.of(tile)));
+                    known.put(sprite, true);
+                }
+                case REFUSED -> {
+                    // known stays false: the block keeps the CTM mod's quads.
+                }
+            }
+        }
     }
 
     /** The render layer a {@code "ctm"} section names, or null when it names none or an unknown one. */

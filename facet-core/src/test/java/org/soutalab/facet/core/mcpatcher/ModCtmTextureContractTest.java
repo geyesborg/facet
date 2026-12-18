@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import java.util.Map;
 import java.util.Set;
 
 import org.junit.jupiter.api.Test;
@@ -378,5 +379,55 @@ class ModCtmTextureContractTest {
         assertEquals(3, texture.gridTile(SOUTH, 1, 1, 0, 0L));
         assertEquals(-1, new ModCtmTexture(ModCtmTexture.Type.CTM, "chisel:blocks/x", 1, 1, List.of())
                 .gridTile(SOUTH, 0, 0, 0, 0L));
+    }
+
+    @Test
+    void proxySectionsAndResolution() {
+        // A proxy section is the proxy key and nothing else beside ctm_version.
+        assertTrue(ModCtmTexture.proxySection(Set.of("ctm_version", "proxy")));
+        assertTrue(ModCtmTexture.proxySection(Set.of("proxy")));
+        assertFalse(ModCtmTexture.proxySection(Set.of("proxy", "type")));
+        assertFalse(ModCtmTexture.proxySection(Set.of("proxy", "layer")));
+        assertFalse(ModCtmTexture.proxySection(Set.of("type")));
+        assertNull(ModCtmTexture.supportedType("proxy", 0, Set.of()), "proxy is a key, not a type");
+
+        var proxies = Map.of(
+                "mekanism:blocks/side", "mekanism:blocks/ctm/side",
+                "a:chain", "mekanism:blocks/side",
+                "a:plain", "a:plain_target",
+                "a:to_plain_section", "a:normal",
+                "a:to_refused", "a:edges",
+                "a:cycle1", "a:cycle2",
+                "a:cycle2", "a:cycle1",
+                "a:self", "a:self");
+        var drawn = Set.of("mekanism:blocks/ctm/side");
+        var known = Map.of("mekanism:blocks/ctm/side", true, "a:normal", true, "a:edges", false);
+
+        // Drawn target, also through a chain: the alias reuses its tiles.
+        assertEquals(new ModCtmTexture.ProxyResolution(
+                        ModCtmTexture.ProxyOutcome.DRAWN, "mekanism:blocks/ctm/side"),
+                ModCtmTexture.resolveProxy("mekanism:blocks/side", proxies, drawn, known));
+        assertEquals(ModCtmTexture.ProxyOutcome.DRAWN,
+                ModCtmTexture.resolveProxy("a:chain", proxies, drawn, known).outcome());
+        // No ctm section, or a plain one: swap the sprite in.
+        assertEquals(ModCtmTexture.ProxyOutcome.PLAIN,
+                ModCtmTexture.resolveProxy("a:plain", proxies, drawn, known).outcome());
+        assertEquals(ModCtmTexture.ProxyOutcome.PLAIN,
+                ModCtmTexture.resolveProxy("a:to_plain_section", proxies, drawn, known).outcome());
+        // A target left with the mod, and cycles, stay with the mod.
+        assertEquals(ModCtmTexture.ProxyOutcome.REFUSED,
+                ModCtmTexture.resolveProxy("a:to_refused", proxies, drawn, known).outcome());
+        assertEquals(ModCtmTexture.ProxyOutcome.REFUSED,
+                ModCtmTexture.resolveProxy("a:cycle1", proxies, drawn, known).outcome());
+        assertEquals(ModCtmTexture.ProxyOutcome.REFUSED,
+                ModCtmTexture.resolveProxy("a:self", proxies, drawn, known).outcome());
+
+        // The swapped sprite is the proxy texture's one tile, on every face.
+        var proxy = new ModCtmTexture(ModCtmTexture.Type.PROXY, "a:plain", 1, 1,
+                List.of(TileRef.sprite("assets/a/textures/plain_target.png")));
+        for (int face = 0; face < 6; face++) {
+            assertEquals(0, proxy.gridTile(face, 3, 64, 3, 0L));
+        }
+        assertFalse(proxy.isJoined());
     }
 }
