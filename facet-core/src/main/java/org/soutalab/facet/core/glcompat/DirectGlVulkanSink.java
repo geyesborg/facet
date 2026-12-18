@@ -286,6 +286,23 @@ public interface DirectGlVulkanSink {
         void clearFramebuffer(long framebufferId, ClearSpec spec);
 
         void blitFramebuffer(long srcFramebufferId, long dstFramebufferId, BlitRegion region);
+
+        /**
+         * The primitive form of {@link #blitFramebuffer(long, long, BlitRegion)} (#1822
+         * next76): the same ten region values carried as parameters, for callers on the
+         * per-frame path. The default materialises the record and delegates, so an
+         * implementation that only knows the record form serves both; an implementation
+         * whose blit consumes the region synchronously overrides this form and never
+         * materialises the record at all.
+         */
+        default void blitFramebuffer(long srcFramebufferId, long dstFramebufferId,
+                                     int srcX0, int srcY0, int srcX1, int srcY1,
+                                     int dstX0, int dstY0, int dstX1, int dstY1,
+                                     int aspectMask, boolean linearFilter) {
+            blitFramebuffer(srcFramebufferId, dstFramebufferId, new BlitRegion(
+                    srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1,
+                    aspectMask, linearFilter));
+        }
     }
 
     /** Shader operations: conversion output (SPIR-V bundles) becomes sink-owned programs. */

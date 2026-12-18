@@ -3531,6 +3531,17 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.FRAMEBUFFER);
             recordFramebufferBlit(srcFramebufferId, dstFramebufferId, region);
         }
+
+        @Override
+        public void blitFramebuffer(long srcFramebufferId, long dstFramebufferId,
+                                    int srcX0, int srcY0, int srcX1, int srcY1,
+                                    int dstX0, int dstY0, int dstX1, int dstY1,
+                                    int aspectMask, boolean linearFilter) {
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.FRAMEBUFFER);
+            recordFramebufferBlit(srcFramebufferId, dstFramebufferId,
+                    srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1,
+                    aspectMask, linearFilter);
+        }
     };
 
     @Override
@@ -3696,6 +3707,16 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     }
 
     private void recordFramebufferBlit(long srcId, long dstId, BlitRegion requested) {
+        recordFramebufferBlit(srcId, dstId, requested.srcX0(), requested.srcY0(),
+                requested.srcX1(), requested.srcY1(), requested.dstX0(), requested.dstY0(),
+                requested.dstX1(), requested.dstY1(), requested.aspectMask(),
+                requested.linearFilter());
+    }
+
+    private void recordFramebufferBlit(long srcId, long dstId,
+                                       int srcX0, int srcY0, int srcX1, int srcY1,
+                                       int dstX0, int dstY0, int dstX1, int dstY1,
+                                       int aspectMask, boolean linearFilter) {
         VkCommandBuffer cmd = DirectGlFrameBridge.commandBuffer();
         if (cmd == null) {
             return;
@@ -3708,7 +3729,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         }
         BlitRegionScratch region = this.blitRegionScratch;
         if (!facet$clipBlitRegionInto(region, this.blitAxisXScratch, this.blitAxisYScratch,
-                requested, src.targets, dst.targets)) {
+                srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1,
+                aspectMask, linearFilter, src.targets, dst.targets)) {
             return;
         }
         // P21: exactly one side borrowed (FBO 0 over a live borrow) means the two images
@@ -3770,15 +3792,33 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     static boolean facet$clipBlitRegionInto(BlitRegionScratch target, BlitAxis xScratch, BlitAxis yScratch,
                                             BlitRegion region, ActiveRenderTargets source,
                                             ActiveRenderTargets destination) {
-        if (!facet$clipAxisInto(xScratch, region.srcX0(), region.srcX1(), source.width(),
-                region.dstX0(), region.dstX1(), destination.width())
-                || !facet$clipAxisInto(yScratch, region.srcY0(), region.srcY1(), source.height(),
-                region.dstY0(), region.dstY1(), destination.height())) {
+        return facet$clipBlitRegionInto(target, xScratch, yScratch,
+                region.srcX0(), region.srcY0(), region.srcX1(), region.srcY1(),
+                region.dstX0(), region.dstY0(), region.dstX1(), region.dstY1(),
+                region.aspectMask(), region.linearFilter(), source, destination);
+    }
+
+    /**
+     * The primitive form of the clip (#1822 next76): the requested region arrives as
+     * the ten values the caller-side primitive blit form carried, so no
+     * {@link BlitRegion} record is materialised anywhere on the production blit path.
+     * The clip arithmetic, order, and write point are the record form's own.
+     */
+    static boolean facet$clipBlitRegionInto(BlitRegionScratch target, BlitAxis xScratch, BlitAxis yScratch,
+                                            int srcX0, int srcY0, int srcX1, int srcY1,
+                                            int dstX0, int dstY0, int dstX1, int dstY1,
+                                            int aspectMask, boolean linearFilter,
+                                            ActiveRenderTargets source,
+                                            ActiveRenderTargets destination) {
+        if (!facet$clipAxisInto(xScratch, srcX0, srcX1, source.width(),
+                dstX0, dstX1, destination.width())
+                || !facet$clipAxisInto(yScratch, srcY0, srcY1, source.height(),
+                dstY0, dstY1, destination.height())) {
             return false;
         }
         facet$refillBlitRegion(target, xScratch.src0(), yScratch.src0(), xScratch.src1(), yScratch.src1(),
                 xScratch.dst0(), yScratch.dst0(), xScratch.dst1(), yScratch.dst1(),
-                region.aspectMask(), region.linearFilter());
+                aspectMask, linearFilter);
         return true;
     }
 
