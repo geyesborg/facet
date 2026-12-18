@@ -61,6 +61,27 @@ public final class DirectGlStateTracker {
     private final float[] excursionModelView = new float[16];
     private final float[] excursionProjection = new float[16];
 
+    // Excursion seed / write-back matrix scratch (#1822 next79): syncFromRegister
+    // hands matrices to GLSMMatrices, whose setters copy into the context's own
+    // matrices before returning, and syncToRegister's texture write-back hands a
+    // float[16] to Lane2ImmediateState.setTextureMatrix, which arraycopies it
+    // into the unit stack (directly or through RenderStateTable). No consumer
+    // retains either scratch, so one pair per tracker replaces the per-entry
+    // Matrix4f / float[16] temporaries both sync directions used to allocate.
+    private final float[] syncMatrixScratch = new float[16];
+    private final Matrix4f syncMatrix4Scratch = new Matrix4f();
+
+    /**
+     * Refills the shared seed {@link Matrix4f} from sixteen values, the shape
+     * every {@code GLSMMatrices} seed in {@code syncFromRegister} takes: the
+     * caller hands the result straight to a setter that copies out of it before
+     * the next refill. Package-visible so the contract test can execute the
+     * production refill instead of re-implementing it.
+     */
+    static Matrix4f facet$refillSeedMatrix(Matrix4f scratch, float[] values) {
+        return scratch.set(values);
+    }
+
     // Primitive enable sets: stateKey() and pushExtendedState() probe enabledCaps
     // on every direct-GL draw, and the GL capability constants sit outside the
     // Integer cache, so the boxed HashSet these replaced allocated a key object
@@ -282,9 +303,9 @@ public final class DirectGlStateTracker {
             // identity where the game set its perspective (the glprobe seat-C
             // legs measured both tracked stacks identity on all 64 dump lines).
             Lane2ImmediateState immediate = mirror.immediate();
-            GLSMMatrices.setModelViewMatrix(new Matrix4f().set(
+            GLSMMatrices.setModelViewMatrix(facet$refillSeedMatrix(this.syncMatrix4Scratch,
                     immediate.matrix(Lane2ImmediateState.MATRIX_MODE_MODELVIEW)));
-            GLSMMatrices.setProjectionMatrix(new Matrix4f().set(
+            GLSMMatrices.setProjectionMatrix(facet$refillSeedMatrix(this.syncMatrix4Scratch,
                     immediate.matrix(Lane2ImmediateState.MATRIX_MODE_PROJECTION)));
             // The texture matrices cross the same bridge (item 29(b)): vanilla
             // enableLightmap writes unit 1's matrix through raw GL11 every frame
@@ -302,7 +323,8 @@ public final class DirectGlStateTracker {
             for (int unit = 0; unit < 2; unit++) {
                 float[] householdMatrix = immediate.peekTextureMatrix(unit);
                 if (!textureMatrixEquals(unit, householdMatrix)) {
-                    GLSMMatrices.setTextureMatrix(unit, new Matrix4f().set(householdMatrix));
+                    GLSMMatrices.setTextureMatrix(unit,
+                            facet$refillSeedMatrix(this.syncMatrix4Scratch, householdMatrix));
                 }
             }
             // The extended fixed state the key cannot carry (seam census C-7). The
@@ -380,9 +402,9 @@ public final class DirectGlStateTracker {
                     immediate.colorRed(), immediate.colorGreen(),
                     immediate.colorBlue(), immediate.colorAlpha());
         } else {
-            float[] matrix = new float[16];
+            float[] matrix = this.syncMatrixScratch;
             register.currentMatrix(matrix);
-            GLSMMatrices.setModelViewMatrix(new Matrix4f().set(matrix));
+            GLSMMatrices.setModelViewMatrix(facet$refillSeedMatrix(this.syncMatrix4Scratch, matrix));
         }
     }
 
@@ -609,7 +631,7 @@ public final class DirectGlStateTracker {
             for (int unit = 0; unit < 2; unit++) {
                 float[] householdMatrix = immediate.peekTextureMatrix(unit);
                 if (!textureMatrixEquals(unit, householdMatrix)) {
-                    float[] outcome = new float[16];
+                    float[] outcome = this.syncMatrixScratch;
                     GLStateManager.getTextures().getTextureUnitMatrix(unit).get(outcome);
                     immediate.setTextureMatrix(unit, outcome);
                 }
