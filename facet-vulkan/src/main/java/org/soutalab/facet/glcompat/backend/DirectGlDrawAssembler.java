@@ -2129,8 +2129,7 @@ final class DirectGlDrawAssembler {
                 continue;
             }
             if (broadcastSrc == null) {
-                broadcastSrc = new long[attribs.size()];
-                java.util.Arrays.fill(broadcastSrc, -1L);
+                broadcastSrc = prepareRepackBroadcastSrc(attribs.size());
             }
             DirectGlRecords.Buffer buffer = this.repackBufferScratch[a];
             long element = divisorElementIndex(firstInstance & 0xFFFFFFFFL, 0L, attrib.divisor());
@@ -2633,6 +2632,24 @@ final class DirectGlDrawAssembler {
     // the whole call. Generic attributes resolve to null entries: both
     // consumers (the divisor broadcast scan and the vertex loop) skip them
     // before touching the scratch.
+    // The repack divisor-broadcast source offsets (#1822 next83): one source
+    // offset per attribute, written by the broadcast scan and read by the
+    // vertex loop within the same repack call. The scan used to allocate a
+    // fresh long[attribs] on every repack call that carried a divisor
+    // attribute; the array never escapes repack, no write path runs during
+    // assembly, and assembly is single-threaded with no re-entry, so one
+    // scratch refilled with -1 per call serves every repack.
+    private long[] repackBroadcastSrcScratch = new long[0];
+
+    /** Grows and -1-fills {@link #repackBroadcastSrcScratch} for one repack call. */
+    long[] prepareRepackBroadcastSrc(int size) {
+        if (this.repackBroadcastSrcScratch.length < size) {
+            this.repackBroadcastSrcScratch = new long[size];
+        }
+        java.util.Arrays.fill(this.repackBroadcastSrcScratch, 0, size, -1L);
+        return this.repackBroadcastSrcScratch;
+    }
+
     private DirectGlRecords.Buffer[] repackBufferScratch = new DirectGlRecords.Buffer[0];
     private ByteBuffer[] repackShadowScratch = new ByteBuffer[0];
 
