@@ -2285,17 +2285,40 @@ public final class GllessFrameTarget implements FrameImageTarget {
      * CB/DCC cache flushes or invalidations (issue #422 (a)).
      */
     static int[] layoutBarrierAccessMasks(boolean release, boolean firstAcquire, boolean depth) {
-        int attachmentAccess = depth
+        return new int[] {
+                layoutBarrierSrcAccessMask(release, firstAcquire, depth),
+                layoutBarrierDstAccessMask(release, firstAcquire, depth) };
+    }
+
+    private static int layoutBarrierAttachmentAccess(boolean depth) {
+        return depth
                 ? (VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)
                 : (VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-        int generalAccess = attachmentAccess | VK_ACCESS_SHADER_READ_BIT
+    }
+
+    private static int layoutBarrierGeneralAccess(boolean depth) {
+        return layoutBarrierAttachmentAccess(depth) | VK_ACCESS_SHADER_READ_BIT
                 | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    }
+
+    /**
+     * {@return the source access mask of the {@link #layoutBarrierAccessMasks} pair}, computed
+     * without allocating the pair: {@link #recordLayoutBarriers} runs on every frame's acquire
+     * and release and reads the two masks as scalars only (#1822 next52).
+     */
+    static int layoutBarrierSrcAccessMask(boolean release, boolean firstAcquire, boolean depth) {
         if (release) {
-            return new int[] { attachmentAccess | VK_ACCESS_TRANSFER_WRITE_BIT, generalAccess };
+            return layoutBarrierAttachmentAccess(depth) | VK_ACCESS_TRANSFER_WRITE_BIT;
         }
-        int src = firstAcquire ? 0 : generalAccess;
-        int dst = attachmentAccess | VK_ACCESS_TRANSFER_WRITE_BIT;
-        return new int[] { src, dst };
+        return firstAcquire ? 0 : layoutBarrierGeneralAccess(depth);
+    }
+
+    /** {@return the destination access mask of the {@link #layoutBarrierAccessMasks} pair}. */
+    static int layoutBarrierDstAccessMask(boolean release, boolean firstAcquire, boolean depth) {
+        if (release) {
+            return layoutBarrierGeneralAccess(depth);
+        }
+        return layoutBarrierAttachmentAccess(depth) | VK_ACCESS_TRANSFER_WRITE_BIT;
     }
 
     /** {@return the layout the main depth image rests in}, for a readback that must name it. */
@@ -2433,20 +2456,25 @@ public final class GllessFrameTarget implements FrameImageTarget {
             // at least as strong, at the same stages, and skips the per-image transition bookkeeping the
             // driver records for each image barrier. The queue families are this queue on both sides of the
             // image form, which a memory barrier leaves untouched either way.
-            int[] masks = selfTransitionBarrierMasks(release, first);
+            int selfSrcMask = layoutBarrierSrcAccessMask(release, first, false)
+                    | layoutBarrierSrcAccessMask(release, first, true);
+            int selfDstMask = layoutBarrierDstAccessMask(release, first, false)
+                    | layoutBarrierDstAccessMask(release, first, true);
             try (MemoryStack stack = stackPush()) {
                 VkMemoryBarrier.Buffer memoryBarrier = VkMemoryBarrier.calloc(1, stack);
                 memoryBarrier.get(0).sType$Default()
-                        .srcAccessMask(masks[0])
-                        .dstAccessMask(masks[1]);
+                        .srcAccessMask(selfSrcMask)
+                        .dstAccessMask(selfDstMask);
                 BackendCallCounters.noteBarrier();
                 vkCmdPipelineBarrier(command, srcStage, dstStage,
                         0, memoryBarrier, null, null);
             }
             return;
         }
-        int[] colorMasks = layoutBarrierAccessMasks(release, first, false);
-        int[] depthMasks = layoutBarrierAccessMasks(release, first, true);
+        int colorSrcMask = layoutBarrierSrcAccessMask(release, first, false);
+        int colorDstMask = layoutBarrierDstAccessMask(release, first, false);
+        int depthSrcMask = layoutBarrierSrcAccessMask(release, first, true);
+        int depthDstMask = layoutBarrierDstAccessMask(release, first, true);
         int queueFamily = this.context.queueFamilyIndex();
         try (MemoryStack stack = stackPush()) {
             VkImageMemoryBarrier.Buffer barriers = VkImageMemoryBarrier.calloc(2, stack);
@@ -2464,9 +2492,9 @@ public final class GllessFrameTarget implements FrameImageTarget {
                     .oldLayout(colorOldLayout)
                     .newLayout(colorNewLayout)
                     .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
-                    .srcAccessMask(colorMasks[0])
+                    .srcAccessMask(colorSrcMask)
                     // Acquire can be followed by a game transfer clear before the attachment pass.
-                    .dstAccessMask(colorMasks[1]);
+                    .dstAccessMask(colorDstMask);
             colorBarrier.subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
 
             VkImageMemoryBarrier depthBarrier = barriers.get(1);
@@ -2475,8 +2503,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
                     .oldLayout(depthOldLayout)
                     .newLayout(DEPTH_RENDER_LAYOUT)
                     .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
-                    .srcAccessMask(depthMasks[0])
-                    .dstAccessMask(depthMasks[1]);
+                    .srcAccessMask(depthSrcMask)
+                    .dstAccessMask(depthDstMask);
             depthBarrier.subresourceRange().set(depthAspectMask(), 0, 1, 0, 1);
 
             BackendCallCounters.noteBarrier();
@@ -2517,9 +2545,11 @@ public final class GllessFrameTarget implements FrameImageTarget {
      * issue #422 (a) full-mask rule.
      */
     static int[] selfTransitionBarrierMasks(boolean release, boolean firstAcquire) {
-        int[] color = layoutBarrierAccessMasks(release, firstAcquire, false);
-        int[] depth = layoutBarrierAccessMasks(release, firstAcquire, true);
-        return new int[] { color[0] | depth[0], color[1] | depth[1] };
+        return new int[] {
+                layoutBarrierSrcAccessMask(release, firstAcquire, false)
+                        | layoutBarrierSrcAccessMask(release, firstAcquire, true),
+                layoutBarrierDstAccessMask(release, firstAcquire, false)
+                        | layoutBarrierDstAccessMask(release, firstAcquire, true) };
     }
 
     /**
