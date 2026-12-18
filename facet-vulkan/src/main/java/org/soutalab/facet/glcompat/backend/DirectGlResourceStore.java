@@ -21,7 +21,6 @@ import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
 import org.soutalab.facet.core.glcompat.ComputeProgramHandle;
 import org.soutalab.facet.core.glcompat.DirectGlDrawState;
-import org.soutalab.facet.core.glcompat.DirectGlVulkanSink.BlitRegion;
 import org.soutalab.facet.core.glcompat.DirectGlVulkanSink.ClearSpec;
 import org.soutalab.facet.core.glcompat.DirectGlVulkanSink.SamplerParams;
 import org.soutalab.facet.core.glcompat.DirectGlVulkanSink.TextureDim;
@@ -1278,9 +1277,9 @@ final class DirectGlResourceStore {
             return;
         }
         try {
-            this.shell.sink().framebufferOps().blitFramebuffer(source, wrap, new BlitRegion(
+            this.shell.sink().framebufferOps().blitFramebuffer(source, wrap,
                     x, y, x + width, y + height, xoffset, yoffset, xoffset + width,
-                    yoffset + height, DirectGlVulkanSink.COLOR_ASPECT, false));
+                    yoffset + height, DirectGlVulkanSink.COLOR_ASPECT, false);
         } finally {
             this.shell.sink().framebufferOps().destroyFramebuffer(wrap);
         }

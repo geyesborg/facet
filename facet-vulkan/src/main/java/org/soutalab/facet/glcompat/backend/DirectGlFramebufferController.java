@@ -18,7 +18,6 @@ import org.joml.Matrix4f;
 import org.soutalab.facet.core.glcompat.ComputeProgramHandle;
 import org.soutalab.facet.core.glcompat.DirectGlDrawState;
 import org.soutalab.facet.core.glcompat.DirectGlVulkanSink;
-import org.soutalab.facet.core.glcompat.DirectGlVulkanSink.BlitRegion;
 import org.soutalab.facet.core.glcompat.DirectGlVulkanSink.ClearSpec;
 import org.soutalab.facet.core.glcompat.DrawCommand;
 import org.soutalab.facet.core.glcompat.IndexSpan;
@@ -576,8 +575,8 @@ final class DirectGlFramebufferController {
         long source = ensureSinkFramebuffer(readFramebuffer);
         long destination = ensureSinkFramebuffer(drawFramebuffer);
         if ((readFramebuffer == 0 || source != 0) && (drawFramebuffer == 0 || destination != 0)) {
-            this.shell.sink().framebufferOps().blitFramebuffer(source, destination, new BlitRegion(
-                    srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, aspects, filter == 0x2601));
+            this.shell.sink().framebufferOps().blitFramebuffer(source, destination,
+                    srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, aspects, filter == 0x2601);
         }
     }
 
