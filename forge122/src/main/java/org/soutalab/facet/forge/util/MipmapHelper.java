@@ -29,16 +29,27 @@ public class MipmapHelper {
     public static final String CTM_TILE_PREFIX = "facet:ctm/";
 
     /**
+     * The sprite-name prefix of the block-entity sprites {@code StaticBeBaker} stitches into the
+     * block atlas (beds, chests, shulkers, skulls and the other baked block entities). They are
+     * mipmapped with the atlas like block textures, so they take the same rewrite; entity
+     * textures outside the bake keep the historical exclusion for non-block textures.
+     */
+    public static final String BAKED_ENTITY_SPRITE_PREFIX = "minecraft:entity/";
+
+    /**
      * Whether a sprite's fully transparent pixels take the average colour of its other pixels
      * before mipmapping ({@code TextureAtlasSpriteMixin}): block textures, Facet's connected-texture
-     * tiles among them, except leaves. Without it, filtering blends the colour those pixels happen
-     * to hold - often white - into the edges of a cutout texture.
+     * tiles and the block-entity sprites baked into the block atlas among them, except leaves.
+     * Without it, filtering blends the colour those pixels happen to hold - often white, as in
+     * the vanilla bed sprites - into the edges of a cutout texture.
      */
     public static boolean rewritesTransparentColors(String iconName) {
         if (iconName == null || iconName.contains("leaves")) {
             return false;
         }
-        return iconName.startsWith("block", iconName.indexOf(':') + 1) || iconName.startsWith(CTM_TILE_PREFIX);
+        return iconName.startsWith("block", iconName.indexOf(':') + 1)
+                || iconName.startsWith(CTM_TILE_PREFIX)
+                || iconName.startsWith(BAKED_ENTITY_SPRITE_PREFIX);
     }
 
     public static int weightedAverageColor(int one, int two) {
