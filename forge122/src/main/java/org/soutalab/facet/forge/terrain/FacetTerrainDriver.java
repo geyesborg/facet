@@ -950,6 +950,7 @@ public final class FacetTerrainDriver {
             return;
         }
         printWorldSetCensus();
+        WorldJoinStateCensus.onWorldSet(world);
         FacetBackend backend = FacetBackends.current();
         updateDynamicLightService(backend, world != null);
         if (backend != null) {
@@ -1286,6 +1287,7 @@ public final class FacetTerrainDriver {
         if (world == null) {
             return;
         }
+        WorldJoinStateCensus.poll(world);
         long censusNow = System.currentTimeMillis();
         if (TERRAIN_CENSUS_ENABLED && censusNow - lastTerrainCensusPrintMillis >= 1000L) {
             lastTerrainCensusPrintMillis = censusNow;

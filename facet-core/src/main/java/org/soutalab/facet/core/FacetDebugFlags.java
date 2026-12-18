@@ -88,6 +88,7 @@ public final class FacetDebugFlags {
             PROBES_PROPERTY,
             // Operational & user-facing switches
             "facet.allowCompetitors",
+            "facet.1878.worldStateCensus",
             "facet.early.gpuDevice",
             "facet.dynamicLights",
             "facet.luxColoredLights",
