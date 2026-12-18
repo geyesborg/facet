@@ -40,6 +40,21 @@ import java.io.PrintWriter;
  * Both staging files (relauncher args and validation-command.json) must carry the same
  * {@code facet.debug.probes} value, per the leg protocol. Off unless armed: the only
  * cost on the append path is one boolean read.
+ * <p>
+ * Issue #1724 second-generation extensions (facet-1724verdict-1218 PREREG): the first
+ * two-pass leg could not decide the seat because (a) the shared capture limit let the
+ * FONT_RUN route consume every slot before any DIRECT record, (b) no record carried the
+ * glyph colour, so a captured quad could not be attributed to the yellow foreground or
+ * the dark shadow pass, (c) every leg appended to one fixed file, so rows from an older
+ * probe generation leaked into the evidence, and (d) no record carried a frame or tick,
+ * so captures could not be placed inside the splash pulse cycle. Accordingly: the limit
+ * now applies <em>per route</em>, every record carries {@code color=} (the run colour on
+ * the FONT_RUN route, the capture's current colour on the DIRECT route) and
+ * {@code tickMs=} (monotonic milliseconds since the probe class loaded), and the output
+ * file is unique per JVM run — {@code font-glyph-probe-<runId>.tsv}, where {@code runId}
+ * is the {@code facet.fontGlyphProbe.runId=<id>} token when staged and the probe class's
+ * load time in epoch milliseconds otherwise. The unique file is created (truncating any
+ * same-named leftover) by the first capture of the run, never appended to blindly.
  */
 public final class FontGlyphProbe {
 
@@ -95,14 +110,46 @@ public final class FontGlyphProbe {
             org.soutalab.facet.core.FacetDebugFlags.probeString("facet.fontGlyphProbe.fb"));
     private static final int[] ATLAS = parseSize(
             org.soutalab.facet.core.FacetDebugFlags.probeString("facet.fontGlyphProbe.atlas"));
+    private static final String RUN_ID = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.fontGlyphProbe.runId");
+    private static final long LOAD_MILLIS = System.currentTimeMillis();
+    private static final long LOAD_NANOS = System.nanoTime();
 
+    /** Captures taken per route; the limit applies per route so neither pass can starve the other. */
+    private static final int[] CAPTURED_BY_ROUTE = new int[Route.values().length];
     private static int captured;
+    /** Whether this run's unique output file has been created (truncated) by a first capture. */
+    private static boolean fileStarted;
 
     private FontGlyphProbe() {
     }
 
     public static boolean armed() {
         return ARMED;
+    }
+
+    /**
+     * The output file name for one probe run: unique per run so a later leg can never
+     * append into an earlier leg's evidence. A staged {@code runId} wins; otherwise the
+     * probe class's load time keeps two JVM runs apart.
+     */
+    static String outputFileName(String runId, long loadMillis) {
+        String id = runId == null || runId.trim().isEmpty() ? Long.toString(loadMillis) : runId.trim();
+        return "font-glyph-probe-" + id + ".tsv";
+    }
+
+    /** Whether a route that already holds {@code routeCaptured} records may take one more under {@code limit}. */
+    static boolean withinRouteLimit(int routeCaptured, int limit) {
+        return routeCaptured < limit;
+    }
+
+    /** The {@code color=} field value: the quad's RGBA in submission order, components in [0, 1]. */
+    static String formatColor(float red, float green, float blue, float alpha) {
+        return red + "," + green + "," + blue + "," + alpha;
+    }
+
+    /** Monotonic milliseconds since the probe class loaded — the tick a leg phases captures by. */
+    static long tickMillis() {
+        return (System.nanoTime() - LOAD_NANOS) / 1_000_000L;
     }
 
     /** Parses a {@code WxH} size token, or returns {@code null} when absent/malformed. */
@@ -208,7 +255,8 @@ public final class FontGlyphProbe {
     public static synchronized void capture(int atlasTexture, int pageTexture, float[] positions, float[] uvPre,
                                             float[] uvPost, int vertexCount, float[] projection, float[] modelView) {
         capture(Route.FONT_RUN, currentGlyphPath(), atlasTexture, pageTexture, positions, uvPre, uvPost,
-                vertexCount, projection, modelView);
+                vertexCount, projection, modelView,
+                Float.NaN, Float.NaN, Float.NaN, Float.NaN);
     }
 
     /**
@@ -220,14 +268,33 @@ public final class FontGlyphProbe {
     public static synchronized void capture(Route route, GlyphPath glyphPath, int atlasTexture, int pageTexture,
                                             float[] positions, float[] uvPre, float[] uvPost, int vertexCount,
                                             float[] projection, float[] modelView) {
-        if (!ARMED || captured >= LIMIT || vertexCount <= 0) {
+        capture(route, glyphPath, atlasTexture, pageTexture, positions, uvPre, uvPost, vertexCount,
+                projection, modelView, Float.NaN, Float.NaN, Float.NaN, Float.NaN);
+    }
+
+    /**
+     * The full record: as {@link #capture(Route, GlyphPath, int, int, float[], float[], float[], int, float[], float[])},
+     * plus the quad's submitted colour ({@code red}/{@code green}/{@code blue}/{@code alpha}
+     * in [0, 1]; NaN when the call site has no colour, printed verbatim) so a leg can tell
+     * the splash's yellow foreground from its dark shadow, and a {@code tickMs} stamp so
+     * records can be ordered inside the pulse cycle. The capture limit applies per route.
+     * Never throws.
+     */
+    public static synchronized void capture(Route route, GlyphPath glyphPath, int atlasTexture, int pageTexture,
+                                            float[] positions, float[] uvPre, float[] uvPost, int vertexCount,
+                                            float[] projection, float[] modelView,
+                                            float red, float green, float blue, float alpha) {
+        if (!ARMED || vertexCount <= 0 || !withinRouteLimit(CAPTURED_BY_ROUTE[route.ordinal()], LIMIT)) {
             return;
         }
+        CAPTURED_BY_ROUTE[route.ordinal()]++;
         captured++;
         try {
             StringBuilder line = new StringBuilder(512);
             line.append("quad=").append(captured)
                     .append("\troute=").append(route)
+                    .append("\ttickMs=").append(tickMillis())
+                    .append("\tcolor=").append(formatColor(red, green, blue, alpha))
                     .append("\tglyphPath=").append(glyphPath)
                     .append("\tatlasTexture=").append(atlasTexture)
                     .append("\tpageTexture=").append(pageTexture);
@@ -254,9 +321,15 @@ public final class FontGlyphProbe {
             File dir = new File(DIR);
             //noinspection ResultOfMethodCallIgnored
             dir.mkdirs();
-            try (PrintWriter out = new PrintWriter(new FileWriter(new File(dir, "font-glyph-probe.tsv"), true))) {
+            // First capture of the run creates this run's unique file (truncating a
+            // same-named leftover); later captures append to it. A fixed shared name is
+            // never used: the 2158 leg's evidence was polluted by an older generation's
+            // rows precisely because every run appended to one file.
+            File file = new File(dir, outputFileName(RUN_ID, LOAD_MILLIS));
+            try (PrintWriter out = new PrintWriter(new FileWriter(file, fileStarted))) {
                 out.println(line);
             }
+            fileStarted = true;
             System.out.println("[Facet] FACET_FONT_GLYPH_PROBE " + line);
         } catch (IOException | RuntimeException ignored) {
             // A diagnostic must not break the frame it measures.
