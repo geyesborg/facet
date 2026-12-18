@@ -1025,13 +1025,16 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
                 // guarantees endPass, so a throw here cannot strand the tracker in RENDER_PASS.
                 statsQuery = this.frameCoordinator.beginTerrainStatistics(statsPass);
                 // Neon §3-2 (ii): this pass always attaches the frame's main target, so its flip
-                // predicate is the main target's own live present borrow - the same source the
-                // terrain frontend's front-face seat reads (mainTargetBorrowedAny) - not
+                // predicate is the main target's own present borrow - not
                 // facet$currentTargetFlipped(), whose activeImmediateTarget can still name a
-                // preceding window's target at this seat.
+                // preceding window's target at this seat. #2087: the value is the frame's
+                // latched flip (FrameCoordinator.mainTargetFlipLatched), resolved once per
+                // frame at the first flip seat and shared with the terrain frontend's
+                // front-face seat, so the viewport flip and the winding flip cannot split
+                // when a borrow is installed or released mid-frame.
                 if (!useTerrainWorker) {
                     this.funnel.setViewportAndScissor(stack, this.funnel.targetWidth, this.funnel.targetHeight,
-                            facet$mainTargetPresentBorrowLive());
+                            this.frameCoordinator.mainTargetFlipLatched());
                 }
                 FramePassTimings.end("terrainBegin");
                 terrainBeginOpen = false;
@@ -1068,7 +1071,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
                                 fogColor[0], fogColor[1], fogColor[2],
                                 this.funnel.fog.getFogStart(), this.funnel.fog.getFogEnd(),
                                 this.funnel.fog.getFogDensity(), terrainFogMode(this.funnel.fog.enabled()),
-                                facet$mainTargetPresentBorrowLive(), this.frameCoordinator.frameId);
+                                this.frameCoordinator.mainTargetFlipLatched(), this.frameCoordinator.frameId);
                     }
                     // Atlas basis (BH14-2, as ruled at the landing train): per-axis.
                     // The frontend derives atlasCellsU from this width and atlasCellsV
@@ -1420,7 +1423,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
                 statsQuery = this.frameCoordinator.beginTerrainStatistics(statsPass);
                 if (!useTerrainWorker) {
                     this.funnel.setViewportAndScissor(stack, op.targetWidth, op.targetHeight,
-                            facet$mainTargetPresentBorrowLive());
+                            this.frameCoordinator.mainTargetFlipLatched());
                 }
                 this.lane1RecordPasses++;
                 if (this.lane1LayerRecordPasses == null) {
