@@ -2500,12 +2500,13 @@ public final class TerrainSectionStore {
     }
 
     private static void reduceRawAxis(int[] axisWords, int axisCount, float[] centroids, PlaneTracker plane) {
-        if (axisCount > 0) {
-            MemorySegment words = MemorySegment.ofArray(axisWords);
-            for (int i = 0; i < axisCount; i++) {
-                axisCentroid(PackedAxisQuad.readFrom(words,
-                        (long) i * PackedAxisQuad.BYTE_SIZE), centroids, i * 3, plane);
-            }
+        // #1822: decode word0/word1 straight out of the array. The previous form
+        // materialised one PackedAxisQuad record per quad (plus a MemorySegment
+        // wrapper per call) on the per-build worker path; the centroid derivation
+        // reads only the min corner, the axis and the two extents, all of which
+        // live in word0/word1, so the record was pure transient churn.
+        for (int i = 0; i < axisCount; i++) {
+            axisCentroid(axisWords[i * 4], axisWords[i * 4 + 1], centroids, i * 3, plane);
         }
     }
 
@@ -2519,27 +2520,41 @@ public final class TerrainSectionStore {
      */
     private static void axisCentroid(PackedAxisQuad quad, float[] centroids, int base,
                                      PlaneTracker plane) {
-        double halfU = quad.extentU() / 2.0;
-        double halfV = quad.extentV() / 2.0;
-        switch (quad.axis()) {
+        axisCentroid(quad.word0(), quad.word1(), centroids, base, plane);
+    }
+
+    /**
+     * The word form of {@link #axisCentroid(PackedAxisQuad, float[], int, PlaneTracker)}:
+     * the field decodes are {@link PackedAxisQuad}'s own (min corner and axis in
+     * word 0, extents in word 1), so the values are identical by construction.
+     */
+    private static void axisCentroid(int word0, int word1, float[] centroids, int base,
+                                     PlaneTracker plane) {
+        int minX = word0 & 0x3F;
+        int minY = (word0 >>> 6) & 0x3F;
+        int minZ = (word0 >>> 12) & 0x3F;
+        int axis = (word0 >>> 18) & 0x3;
+        double halfU = ((word1 & 0xF) + 1) / 2.0;
+        double halfV = (((word1 >>> 6) & 0xF) + 1) / 2.0;
+        switch (axis) {
             case 0 -> {
-                centroids[base] = quad.minX();
-                centroids[base + 1] = (float) (quad.minY() + halfV);
-                centroids[base + 2] = (float) (quad.minZ() + halfU);
+                centroids[base] = minX;
+                centroids[base + 1] = (float) (minY + halfV);
+                centroids[base + 2] = (float) (minZ + halfU);
             }
             case 1 -> {
-                centroids[base] = (float) (quad.minX() + halfU);
-                centroids[base + 1] = quad.minY();
-                centroids[base + 2] = (float) (quad.minZ() + halfV);
+                centroids[base] = (float) (minX + halfU);
+                centroids[base + 1] = minY;
+                centroids[base + 2] = (float) (minZ + halfV);
             }
             default -> {
-                centroids[base] = (float) (quad.minX() + halfU);
-                centroids[base + 1] = (float) (quad.minY() + halfV);
-                centroids[base + 2] = quad.minZ();
+                centroids[base] = (float) (minX + halfU);
+                centroids[base + 1] = (float) (minY + halfV);
+                centroids[base + 2] = minZ;
             }
         }
-        plane.add(quad.axis(),
-                quad.axis() == 0 ? quad.minX() : quad.axis() == 1 ? quad.minY() : quad.minZ(),
+        plane.add(axis,
+                axis == 0 ? minX : axis == 1 ? minY : minZ,
                 true);
     }
 
