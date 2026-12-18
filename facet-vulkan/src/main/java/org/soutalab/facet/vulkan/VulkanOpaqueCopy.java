@@ -267,6 +267,12 @@ final class VulkanOpaqueCopy {
         copy.get(0).dstOffset().set(dx, dy, 0);
         copy.get(0).extent().set(width, height, 1);
         vkCmdCopyImage(command, s.image, VK_IMAGE_LAYOUT_GENERAL, destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copy);
+        // #1494 K18a: a transfer into {@code destination} on this CB; the probe
+        // gates it on the presented image and the content batch at audit time.
+        if (Discrim1494PresentProbe.enabled()) {
+            Discrim1494PresentProbe.noteK18TransferTouch(
+                    Discrim1494PresentProbe.K18_TOUCH_COPY, command.address(), destination);
+        }
     }
 
     /** Called only after the backend has confirmed that its GPU work has completed. */

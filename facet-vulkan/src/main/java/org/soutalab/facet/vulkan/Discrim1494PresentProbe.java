@@ -870,6 +870,159 @@ public final class Discrim1494PresentProbe {
                 + " k17PostContentUndefinedOnPresented=" + k17PostContentUndefined;
     }
 
+    // --- #1494 K18 instruments (facet-1494k18impl-1218, design in
+    // facet-1494k18trace-1218/RESULT.md, verdict bands pre-registered in
+    // PREREG-K18 on issue #1494 and unchanged here) ---
+    // K18a: post-content touch census. K17b counted only the K8 clear seats;
+    // a transfer (copy/blit/resolve/buffer-to-image) into the presented image
+    // recorded by a batch submitted after the content window's batch was
+    // invisible. Touch seats store (kind, CB handle, destination image); the
+    // CB -> batch join and the presented-image gate are resolved at audit
+    // time, exactly as K17 resolves its content batch.
+    public static final int K18_TOUCH_COPY = 1;
+    public static final int K18_TOUCH_BLIT = 2;
+    public static final int K18_TOUCH_RESOLVE = 3;
+    public static final int K18_TOUCH_BUFFER_TO_IMAGE = 4;
+    private static final int K18_TOUCH_CAP = 64;
+    private static final long[] k18TouchCbs = new long[K18_TOUCH_CAP];
+    private static final long[] k18TouchDsts = new long[K18_TOUCH_CAP];
+    private static final int[] k18TouchKinds = new int[K18_TOUCH_CAP];
+    private static int k18TouchCount;
+    private static boolean k18TouchOverflow;
+    // K18b: per-batch entry census ring, fed by VulkanContext.submitBatch at
+    // the K7 seat (the #1878 submit detail's counts, kept per serial so the
+    // audit can print the batch that followed the content batch).
+    private static final int K18_CENSUS_CAP = 32;
+    private static final long[] k18CensusSerials = new long[K18_CENSUS_CAP];
+    private static final int[] k18CensusEntries = new int[K18_CENSUS_CAP];
+    private static final int[] k18CensusFrame = new int[K18_CENSUS_CAP];
+    private static final int[] k18CensusExternal = new int[K18_CENSUS_CAP];
+    private static final int[] k18CensusDeferred = new int[K18_CENSUS_CAP];
+    private static int k18CensusCount;
+    // K18c: per-ledger-window draw state recorded at the Lane2 window begin
+    // seat (viewport area and scissor/render area), aligned with the ledger
+    // arrays and shifted with them. The colour write mask is pipeline-static
+    // and not observable at this seat; it is reported as NA (see PREREG-K18).
+    private static final long[] k18ViewportAreas = new long[K13_LEDGER_CAP];
+    private static final long[] k18ScissorAreas = new long[K13_LEDGER_CAP];
+    private static String auditK18Text = "k18PostContentTouches=0 k18NextBatch=0 k18NextCensus=NA"
+            + " k18ContentArea=0 k18ContentScissor=0";
+
+    /** K18a seat: one transfer recorded into {@code dstImage} on {@code cbHandle}. */
+    public static synchronized void noteK18TransferTouch(int kind, long cbHandle, long dstImage) {
+        if (!enabled()) return;
+        if (k18TouchCount < K18_TOUCH_CAP) {
+            k18TouchCbs[k18TouchCount] = cbHandle;
+            k18TouchDsts[k18TouchCount] = dstImage;
+            k18TouchKinds[k18TouchCount] = kind;
+            k18TouchCount++;
+        } else {
+            k18TouchOverflow = true;
+        }
+    }
+
+    /** K18b seat: the entry census of one batch about to reach the queue. */
+    public static synchronized void noteK18BatchCensus(long serial, int entries, int frameEntries,
+            int externalEntries, int deferredEntries) {
+        if (!enabled()) return;
+        int idx;
+        if (k18CensusCount < K18_CENSUS_CAP) {
+            idx = k18CensusCount++;
+        } else {
+            System.arraycopy(k18CensusSerials, 1, k18CensusSerials, 0, K18_CENSUS_CAP - 1);
+            System.arraycopy(k18CensusEntries, 1, k18CensusEntries, 0, K18_CENSUS_CAP - 1);
+            System.arraycopy(k18CensusFrame, 1, k18CensusFrame, 0, K18_CENSUS_CAP - 1);
+            System.arraycopy(k18CensusExternal, 1, k18CensusExternal, 0, K18_CENSUS_CAP - 1);
+            System.arraycopy(k18CensusDeferred, 1, k18CensusDeferred, 0, K18_CENSUS_CAP - 1);
+            idx = K18_CENSUS_CAP - 1;
+        }
+        k18CensusSerials[idx] = serial;
+        k18CensusEntries[idx] = entries;
+        k18CensusFrame[idx] = frameEntries;
+        k18CensusExternal[idx] = externalEntries;
+        k18CensusDeferred[idx] = deferredEntries;
+    }
+
+    /** K18c seat: draw state of the ledger window recorded on {@code cbHandle}. */
+    public static synchronized void noteK18WindowDrawState(long cbHandle, long viewportArea,
+            long scissorArea) {
+        if (!enabled()) return;
+        for (int i = k13LedgerCount - 1; i >= 0; i--) {
+            if (k17CbHandles[i] == cbHandle) {
+                k18ViewportAreas[i] = viewportArea;
+                k18ScissorAreas[i] = scissorArea;
+                return;
+            }
+        }
+    }
+
+    /** Pure: whether a touch lands on the presented image in a batch after the content batch (K18a). */
+    static boolean k18IsPostContentTouch(long touchBatch, long dst, long presented, long contentBatch) {
+        return contentBatch > 0L && touchBatch > contentBatch
+                && dst != 0L && presented != 0L && dst == presented;
+    }
+
+    /** Pure: a K18a touch kind's name. */
+    static String k18KindName(int kind) {
+        switch (kind) {
+            case K18_TOUCH_COPY: return "copy";
+            case K18_TOUCH_BLIT: return "blit";
+            case K18_TOUCH_RESOLVE: return "resolve";
+            case K18_TOUCH_BUFFER_TO_IMAGE: return "bufToImg";
+            default: return "unknown(" + kind + ")";
+        }
+    }
+
+    /** Pure: one serial's K18b census text, or NA when the ring does not hold it. */
+    static String k18CensusText(long[] serials, int[] entries, int[] frame, int[] external,
+            int[] deferred, int count, long serial) {
+        for (int i = 0; i < count; i++) {
+            if (serials[i] == serial) {
+                return "entries:" + entries[i] + ",frame:" + frame[i]
+                        + ",external:" + external[i] + ",deferred:" + deferred[i];
+            }
+        }
+        return "NA";
+    }
+
+    /** Pure: a window's effective draw area (scissor clips the viewport when both are known, K18c). */
+    static long k18EffectiveArea(long viewportArea, long scissorArea) {
+        if (viewportArea > 0L && scissorArea > 0L) return Math.min(viewportArea, scissorArea);
+        return Math.max(viewportArea, scissorArea);
+    }
+
+    private static String computeK18Text() {
+        long[] draws = k17LedgerDraws();
+        int content = k17ContentWindowIndex(draws, k16Images, k13LedgerCount, currentBorrowImage);
+        long batch = content >= 0 ? submittedBatchFor(submittedCbHandles, submittedCbBatches,
+                submittedCbCount, k17CbHandles[content]) : 0L;
+        int total = 0;
+        int[] perKind = new int[5];
+        for (int i = 0; i < k18TouchCount; i++) {
+            long touchBatch = submittedBatchFor(submittedCbHandles, submittedCbBatches,
+                    submittedCbCount, k18TouchCbs[i]);
+            if (k18IsPostContentTouch(touchBatch, k18TouchDsts[i], currentBorrowImage, batch)) {
+                total++;
+                if (k18TouchKinds[i] >= 1 && k18TouchKinds[i] <= 4) perKind[k18TouchKinds[i]]++;
+            }
+        }
+        long next = batch > 0L ? batch + 1L : 0L;
+        return "k18PostContentTouches=" + total
+                + " k18TouchCopy=" + perKind[K18_TOUCH_COPY]
+                + " k18TouchBlit=" + perKind[K18_TOUCH_BLIT]
+                + " k18TouchResolve=" + perKind[K18_TOUCH_RESOLVE]
+                + " k18TouchBufToImg=" + perKind[K18_TOUCH_BUFFER_TO_IMAGE]
+                + " k18TouchOverflow=" + k18TouchOverflow
+                + " k18NextBatch=" + next
+                + " k18NextCensus=" + k18CensusText(k18CensusSerials, k18CensusEntries,
+                        k18CensusFrame, k18CensusExternal, k18CensusDeferred, k18CensusCount, next)
+                + " k18ContentArea=" + (content >= 0 ? k18EffectiveArea(k18ViewportAreas[content],
+                        k18ScissorAreas[content]) : 0L)
+                + " k18ContentViewport=" + (content >= 0 ? k18ViewportAreas[content] : 0L)
+                + " k18ContentScissor=" + (content >= 0 ? k18ScissorAreas[content] : 0L)
+                + " k18ContentMask=NA";
+    }
+
     /** Pure: names a VkAttachmentLoadOp value. */
     static String loadOpName(int vkLoadOp) {
         switch (vkLoadOp) {
@@ -999,6 +1152,8 @@ public final class Discrim1494PresentProbe {
             System.arraycopy(k14StoreOps, 1, k14StoreOps, 0, K13_LEDGER_CAP - 1);
             System.arraycopy(k16Images, 1, k16Images, 0, K13_LEDGER_CAP - 1);
             System.arraycopy(k17CbHandles, 1, k17CbHandles, 0, K13_LEDGER_CAP - 1);
+            System.arraycopy(k18ViewportAreas, 1, k18ViewportAreas, 0, K13_LEDGER_CAP - 1);
+            System.arraycopy(k18ScissorAreas, 1, k18ScissorAreas, 0, K13_LEDGER_CAP - 1);
             System.arraycopy(k13Snapshots, 1, k13Snapshots, 0, K13_LEDGER_CAP - 1);
             idx = K13_LEDGER_CAP - 1;
             k13LedgerOverflow = true;
@@ -1010,6 +1165,8 @@ public final class Discrim1494PresentProbe {
         k14StoreOps[idx] = storeOp;
         k16Images[idx] = image;
         k17CbHandles[idx] = cbHandle;
+        k18ViewportAreas[idx] = 0L;
+        k18ScissorAreas[idx] = 0L;
         k13Snapshots[idx] = DrawCounters.recordedDraws();
     }
 
@@ -1067,7 +1224,7 @@ public final class Discrim1494PresentProbe {
     public static synchronized String k789Summary() {
         return auditK7Text + " " + auditK8Text + " " + auditK9Text + " " + auditK10Text
                 + " " + auditK11Text + " " + auditK12Text + " " + auditK13Text
-                + " " + auditK17Text;
+                + " " + auditK17Text + " " + auditK18Text;
     }
 
     /** Pure: whether a folded entry's recording generation is the presented frame's (K4 verdict). */
@@ -1345,6 +1502,7 @@ public final class Discrim1494PresentProbe {
                     + " " + computeK11Text() + " " + computeK12Text()
                     + " " + computeK13Text()
                     + " " + computeK17Text()
+                    + " " + computeK18Text()
                     + " restingLayout=" + restingLayout);
         }
         auditK7Text = computeK7Text();
@@ -1355,6 +1513,12 @@ public final class Discrim1494PresentProbe {
         auditK12Text = computeK12Text();
         auditK13Text = computeK13Text();
         auditK17Text = computeK17Text();
+        auditK18Text = computeK18Text();
+        k18TouchCount = 0;
+        k18TouchOverflow = false;
+        k18CensusCount = 0;
+        java.util.Arrays.fill(k18ViewportAreas, 0L);
+        java.util.Arrays.fill(k18ScissorAreas, 0L);
         k17PostContentClears = 0;
         k17PostContentUndefined = 0;
         k13LedgerCount = 0;
