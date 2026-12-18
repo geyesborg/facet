@@ -9434,14 +9434,23 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * image while a present borrow is live, the owned image otherwise).
      */
     private void facet$captureHudCompositeDstIdentity() {
-        if (this.hudFrontFaceReadbackPostFrame != this.frame.frameId || this.frameTarget == null) {
+        if (this.frameTarget == null) {
+            return;
+        }
+        // #1494 K12: this capture runs at every successful HUD composite seat,
+        // so it doubles as the composite's writer-attribution event. The K12
+        // note must NOT sit behind the #1608 readback's per-frame arming
+        // gate below: in the K12 leg the readback was not armed, so the one
+        // HUD composite of the black-frame interval (K11 Hud=1) produced no
+        // K12 event at all and its target stayed unattributed. The probe
+        // itself is default-OFF and bounded, so noting unconditionally at
+        // this seat costs one gate evaluation when disabled.
+        Discrim1494PresentProbe.noteK12HudComposite(this.frame.commandBuffer.address(),
+                this.frameTarget.colorImage());
+        if (this.hudFrontFaceReadbackPostFrame != this.frame.frameId) {
             return;
         }
         this.hudFrontFaceReadbackDstImage = this.frameTarget.colorImage();
-        // #1494 K12: this capture runs at every successful HUD composite seat,
-        // so it doubles as the composite's writer-attribution event.
-        Discrim1494PresentProbe.noteK12HudComposite(this.frame.commandBuffer.address(),
-                this.hudFrontFaceReadbackDstImage);
         this.hudFrontFaceReadbackDstLayout = this.frameTarget.colorImageLayout();
         this.hudFrontFaceReadbackDstBorrowed = false;
         this.hudFrontFaceReadbackDstIndex = -1;

@@ -137,8 +137,9 @@ class DirectGlMainTargetBracketContractTest {
     void theEnsureIsTheOnlyOpenerAndStandsOnTheResumeConstruction() throws IOException {
         String source = sinkSource();
         String ensure = methodBody(source, "private void ensureMainRendering(", "\n    }");
-        assertTrue(ensure.contains("this.openMainCmd == cmd && this.openMainTarget == main"),
-                "the join is keyed by the recording's buffer and published targets");
+        assertTrue(ensure.contains("this.openMainCmd == cmd && this.openMainTarget == main")
+                        && ensure.contains("this.openMainGeneration == DirectGlFrameBridge.frameGeneration()"),
+                "the join is keyed by the recording's buffer, published targets and frame generation");
         assertTrue(ensure.contains("beginMainRendering(cmd, stack, main)"),
                 "a miss opens through the one opener");
         String opener = methodBody(source, "private void beginMainRendering(", "\n    }");
@@ -186,8 +187,10 @@ class DirectGlMainTargetBracketContractTest {
     void theHeldBracketIsForgottenOrClosedOnAKeyMismatchNeverJoined() throws IOException {
         String source = sinkSource();
         String close = methodBody(source, "private void endHeldMainRendering(", "\n    }");
-        assertTrue(close.contains("if (this.openMainCmd == cmd && this.openMainTarget != null)"),
-                "an end is recorded only into the buffer the instance was opened on");
+        assertTrue(close.contains("if (this.openMainCmd == cmd && this.openMainTarget != null")
+                        && close.contains("this.openMainGeneration == DirectGlFrameBridge.frameGeneration()"),
+                "an end is recorded only into the buffer the instance was opened on,"
+                        + " in the frame generation that opened it");
         assertTrue(close.contains("VulkanDynamicRendering.endRendering(cmd)"),
                 "the matching close records the end");
         assertTrue(close.contains("this.openMainCmd = null") && close.contains("this.openMainTarget = null"),

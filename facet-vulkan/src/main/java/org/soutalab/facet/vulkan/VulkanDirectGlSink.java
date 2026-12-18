@@ -1359,6 +1359,24 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private ActiveRenderTargets openMainTarget;
 
     /**
+     * The bridge frame generation the held main instance was opened in (#1494).
+     * The bridge withdraws and republishes the frame at every frame boundary
+     * and bumps the generation on every bind / rebind, while this sink gets no
+     * frame-end signal: a held instance left open by one frame's last main
+     * entrance is therefore only joinable inside the generation that opened
+     * it. Without the generation in the key, a recycled command buffer and a
+     * republished targets object let the next frame's first main draw join
+     * the stale instance and record into the previous frame's recording -
+     * whose colour image, over a live present borrow, is the borrowed
+     * swapchain image that frame's fold already submitted for presentation,
+     * so the draw lands on the presented image instead of the new frame's
+     * own target (the K12 leg's Lane 3 writer shape: 1010 sink draws joined
+     * to the black frame's fold batch, none of them the presented frame's
+     * own recording).
+     */
+    private long openMainGeneration;
+
+    /**
      * Joins the main instance already held open on {@code cmd} for the published {@code main}
      * targets, or opens it - the resume construction - when none is held for this recording.
      * Callers reach here only with a non-null main (the target resolution above refuses or
@@ -1370,7 +1388,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             return;
         }
         FrameCoordinator.applyWaitingMainClearAny(cmd);
-        if (this.openMainCmd == cmd && this.openMainTarget == main) {
+        if (this.openMainCmd == cmd && this.openMainTarget == main
+                && this.openMainGeneration == DirectGlFrameBridge.frameGeneration()) {
             applyDeferredMainDepthClearIfAny(cmd, stack, main);
             return;
         }
@@ -1379,6 +1398,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         this.dynamicStateLedger.invalidate();
         this.openMainCmd = cmd;
         this.openMainTarget = main;
+        this.openMainGeneration = DirectGlFrameBridge.frameGeneration();
         applyDeferredMainDepthClearIfAny(cmd, stack, main);
     }
 
@@ -1541,11 +1561,13 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
      * recording never opened, so that state is dropped silently.
      */
     private void endHeldMainRendering(VkCommandBuffer cmd) {
-        if (this.openMainCmd == cmd && this.openMainTarget != null) {
+        if (this.openMainCmd == cmd && this.openMainTarget != null
+                && this.openMainGeneration == DirectGlFrameBridge.frameGeneration()) {
             VulkanDynamicRendering.endRendering(cmd);
         }
         this.openMainCmd = null;
         this.openMainTarget = null;
+        this.openMainGeneration = 0L;
     }
 
     /**
