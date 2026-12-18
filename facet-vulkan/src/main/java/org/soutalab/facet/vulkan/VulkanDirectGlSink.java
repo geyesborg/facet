@@ -323,6 +323,18 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private final float[] maskedClearColourScratch = new float[4];
 
     /**
+     * The two blit-axis scratches (#1822 next72): {@link #clipBlitRegion} fills the
+     * X axis into one and the Y axis into the other on every framebuffer blit, and
+     * reads both synchronously as scalars to build the clipped region before
+     * returning - neither axis is retained, and no call between a fill and its last
+     * read can re-enter the clip, so two fixed slots replace the two per-blit
+     * {@link BlitAxis} allocations. Two slots are required, not one: both axes are
+     * live at once while the clipped region is assembled.
+     */
+    private final BlitAxis blitAxisXScratch = new BlitAxis();
+    private final BlitAxis blitAxisYScratch = new BlitAxis();
+
+    /**
      * Refills {@code scratch} with the attachment formats of {@code attachments} in
      * order, returning the scratch (a fresh exact-size array only when the scratch is
      * absent or the attachment count changed). Equivalence-only: the returned array
@@ -3721,23 +3733,66 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         return target;
     }
 
-    private static BlitRegion clipBlitRegion(BlitRegion region, ActiveRenderTargets source, ActiveRenderTargets destination) {
-        BlitAxis x = clipAxis(region.srcX0(), region.srcX1(), source.width(),
-                region.dstX0(), region.dstX1(), destination.width());
-        BlitAxis y = clipAxis(region.srcY0(), region.srcY1(), source.height(),
-                region.dstY0(), region.dstY1(), destination.height());
-        return x == null || y == null ? null : new BlitRegion(x.src0(), y.src0(), x.src1(), y.src1(),
+    private BlitRegion clipBlitRegion(BlitRegion region, ActiveRenderTargets source, ActiveRenderTargets destination) {
+        if (!facet$clipAxisInto(this.blitAxisXScratch, region.srcX0(), region.srcX1(), source.width(),
+                region.dstX0(), region.dstX1(), destination.width())
+                || !facet$clipAxisInto(this.blitAxisYScratch, region.srcY0(), region.srcY1(), source.height(),
+                region.dstY0(), region.dstY1(), destination.height())) {
+            return null;
+        }
+        BlitAxis x = this.blitAxisXScratch;
+        BlitAxis y = this.blitAxisYScratch;
+        return new BlitRegion(x.src0(), y.src0(), x.src1(), y.src1(),
                 x.dst0(), y.dst0(), x.dst1(), y.dst1(), region.aspectMask(), region.linearFilter());
     }
 
-    private record BlitAxis(int src0, int src1, int dst0, int dst1) {
+    /**
+     * One clipped blit axis as a reusable scratch (#1822 next72): the four texel
+     * edges {@link #facet$clipAxisInto} last filled, read by value only. The sole
+     * production consumer is {@link #clipBlitRegion}, which reads the edges
+     * synchronously while assembling the clipped region and never stores the
+     * axis, so the next refill cannot disturb a live reader. Equivalence-only:
+     * a refilled scratch carries exactly the values a fresh record would have
+     * carried.
+     */
+    static final class BlitAxis {
+        private int src0;
+        private int src1;
+        private int dst0;
+        private int dst1;
+
+        int src0() {
+            return this.src0;
+        }
+
+        int src1() {
+            return this.src1;
+        }
+
+        int dst0() {
+            return this.dst0;
+        }
+
+        int dst1() {
+            return this.dst1;
+        }
     }
 
-    private static BlitAxis clipAxis(int src0, int src1, int srcLimit, int dst0, int dst1, int dstLimit) {
+    /**
+     * The refill form of the blit-axis clip (#1822 next72): computes the same
+     * clipped edges the allocating form produced and, only when the axis
+     * survives clipping, writes all four into {@code target} and returns true.
+     * A rejected axis (zero extent, empty intersection, or a fractional texel
+     * edge) returns false and leaves {@code target} untouched, matching the
+     * allocating form's null. Static and pure apart from the refill itself, so
+     * the rule is pinned without a device.
+     */
+    static boolean facet$clipAxisInto(BlitAxis target, int src0, int src1, int srcLimit,
+                                      int dst0, int dst1, int dstLimit) {
         double srcDelta = (double) src1 - src0;
         double dstDelta = (double) dst1 - dst0;
         if (srcDelta == 0 || dstDelta == 0) {
-            return null;
+            return false;
         }
         double srcAtZero = -(double) src0 / srcDelta;
         double srcAtLimit = (srcLimit - (double) src0) / srcDelta;
@@ -3746,7 +3801,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         double start = Math.max(0, Math.max(Math.min(srcAtZero, srcAtLimit), Math.min(dstAtZero, dstAtLimit)));
         double end = Math.min(1, Math.min(Math.max(srcAtZero, srcAtLimit), Math.max(dstAtZero, dstAtLimit)));
         if (start >= end) {
-            return null;
+            return false;
         }
         double startSrc = Math.fma(start, srcDelta, src0);
         double endSrc = Math.fma(end, srcDelta, src0);
@@ -3754,10 +3809,13 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         double endDst = Math.fma(end, dstDelta, dst0);
         // VkImageBlit describes integer texel edges. Fractional intersections would change the GL scale if rounded.
         if (!isTexelEdge(startSrc) || !isTexelEdge(endSrc) || !isTexelEdge(startDst) || !isTexelEdge(endDst)) {
-            return null;
+            return false;
         }
-        return new BlitAxis((int) Math.round(startSrc), (int) Math.round(endSrc),
-                (int) Math.round(startDst), (int) Math.round(endDst));
+        target.src0 = (int) Math.round(startSrc);
+        target.src1 = (int) Math.round(endSrc);
+        target.dst0 = (int) Math.round(startDst);
+        target.dst1 = (int) Math.round(endDst);
+        return true;
     }
 
     private static boolean isTexelEdge(double value) {
