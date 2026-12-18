@@ -116,6 +116,17 @@ public final class VulkanDynamicRendering {
             }
         }
         VK13.vkCmdBeginRendering(cmd, rendering);
+        // #1494 K2: a real pass begin on the borrowed image through this shared funnel
+        // (Lane 1 stream and pack executor stages) counts under the caller's seat hint,
+        // extending the Lane 2-only begin count the discrimination leg reads.
+        if (!targets.colorAttachments().isEmpty()
+                && org.soutalab.facet.vulkan.Discrim1494PresentProbe.enabled()
+                && org.soutalab.facet.vulkan.FrameCoordinator.facet$isBorrowedColorView(
+                        targets.colorAttachments().get(0).imageViewHandle())) {
+            org.soutalab.facet.vulkan.Discrim1494PresentProbe.noteBorrowPassBegin(
+                    targets.colorAttachments().get(0).loadOp() == ActiveRenderTargets.LoadOp.CLEAR,
+                    org.soutalab.facet.vulkan.Discrim1494PresentProbe.declareSeatHint());
+        }
     }
 
     public static VkPipelineRenderingCreateInfo pipelineRenderingInfo(MemoryStack stack, int colorFormat,

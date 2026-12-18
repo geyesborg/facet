@@ -2629,6 +2629,10 @@ public final class VulkanSwapchain {
                     .swapchainCount(1)
                     .pSwapchains(stack.longs(this.swapchain))
                     .pImageIndices(index);
+            // #1494 K3: the composed path never folds a present signal; say so on its audit lines.
+            if (Discrim1494PresentProbe.enabled()) {
+                Discrim1494PresentProbe.noteFoldOutcome(false, -1);
+            }
             facet$presentDiagnostics(image, index.get(0), acquire, renderFinished, "composed", sourceImage);
             long queueStartedNanos = System.nanoTime();
             int presented = this.context.queueAccess().present(this.context.queue(), present);
@@ -3014,6 +3018,10 @@ public final class VulkanSwapchain {
             boolean foldedIntoFrame = restingLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
                     && unconsumedAcquire == VK_NULL_HANDLE
                     && this.context.facet$attachPresentSignalToLastPending(renderFinished);
+            // #1494 K3: join this present's fold outcome to the BLACK_AUDIT lines below.
+            if (Discrim1494PresentProbe.enabled()) {
+                Discrim1494PresentProbe.noteFoldOutcome(foldedIntoFrame, this.context.directGlFrameSlot());
+            }
             VkCommandBuffer transition = null;
             if (!foldedIntoFrame) {
                 transition = preRecordedPresentTransitionBuffer(imageIndex, restingLayout);
@@ -3443,6 +3451,7 @@ public final class VulkanSwapchain {
                                 + " imageIndex=" + imageIndex
                                 + " image=0x" + Long.toHexString(image)
                                 + " path=" + presentPath
+                                + " " + Discrim1494PresentProbe.foldSummary()
                                 + " blackPixels=" + pixels.length + "/" + pixels.length);
                     }
                 } else {
@@ -3479,6 +3488,7 @@ public final class VulkanSwapchain {
                                 + " imageIndex=" + imageIndex
                                 + " image=0x" + Long.toHexString(image)
                                 + " path=" + presentPath
+                                + " " + Discrim1494PresentProbe.foldSummary()
                                 + " blackPixels=" + count + "/" + count);
                     }
                     if (FLICKER_DUMP && changed > this.flickerWorstChanged) {

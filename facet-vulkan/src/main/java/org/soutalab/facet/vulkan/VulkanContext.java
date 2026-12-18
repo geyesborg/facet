@@ -3167,7 +3167,8 @@ public final class VulkanContext {
         if (Discrim1494PresentProbe.enabled()) {
             Discrim1494PresentProbe.logFoldedSignal(Discrim1494PresentProbe.entryKind(
                     last.frameSlot >= 0, last.externalBuffer, last.deferredCommandBatch != null),
-                    this.pendingBatchedSubmits.size() - 1, this.pendingBatchedSubmits.size());
+                    this.pendingBatchedSubmits.size() - 1, this.pendingBatchedSubmits.size(),
+                    last.frameSlot, this.directGlFrameSlot());
         }
         if (last.signalSemaphores == null || last.signalSemaphores.length == 0) {
             last.signalSemaphores = new long[] {signalSemaphore};
