@@ -389,6 +389,136 @@ class SectionMesherTest {
         org.junit.jupiter.api.Assertions.assertArrayEquals(CtmFaceUvRewriter.carryLocal(uv), model.uvPacked());
     }
 
+
+    /** A pillar texture over {@code sprite}: cap tile 400, sheet quarters 401-404. */
+    private static TerrainCtm pillarCtm(int sprite) {
+        var tiles = new java.util.HashMap<TileRef, TerrainCtm.Tile>();
+        var refs = new ArrayList<TileRef>();
+        for (int tile = 0; tile < 5; tile++) {
+            var ref = TileRef.sprite("assets/facet/ctm_mod/mod3/" + tile + ".png");
+            refs.add(ref);
+            tiles.put(ref, new TerrainCtm.Tile(400 + tile, tile));
+        }
+        var texture = new org.soutalab.facet.core.mcpatcher.ModCtmTexture(
+                org.soutalab.facet.core.mcpatcher.ModCtmTexture.Type.PILLAR,
+                "chisel:blocks/marblepillar/wideplain-top", 1, 1, refs);
+        return new TerrainCtm(
+                new org.soutalab.facet.core.mcpatcher.McPatcherPackIndex(List.of(), List.of(), List.of()),
+                i -> i == sprite ? "chisel:blocks/marblepillar/wideplain-top" : null,
+                i -> "chisel:marblepillar", i -> 0, i -> null, java.util.Map.of(),
+                java.util.Map.of(sprite, new TerrainCtm.ModTexture(texture, refs, null, null)),
+                java.util.Map.of(), tiles::get, TerrainCtm.ModSettings.DEFAULT);
+    }
+
+    @Test
+    void eastWestPillarFacesCarryTheirRotationAndDoNotMerge() {
+        Stub stub = new Stub();
+        stub.ctm = pillarCtm(stub.rows[STONE].texture);
+        // The cap cell is the face cell, so the variant class still applies to caps and
+        // the pillar rotation composes over its pick.
+        stub.rows[STONE].variantClass = 1;
+        WorldSectionSnapshot snap = snapshot();
+        int east = 1 << TerrainDirs.EAST;
+        int west = 1 << TerrainDirs.WEST;
+        for (int x = 6; x <= 9; x++) {
+            set(snap, x, 8, 8, STONE);
+        }
+        snap.setPillarMask(WorldSectionSnapshot.index(7, 9, 9), east);
+        snap.setPillarMask(WorldSectionSnapshot.index(8, 9, 9), east | west);
+        snap.setPillarMask(WorldSectionSnapshot.index(9, 9, 9), west | east);
+        snap.setPillarMask(WorldSectionSnapshot.index(10, 9, 9), west);
+        MeshBuffers out = mesh(snap, stub, MesherOptions.PACK_OFF);
+        int solid = TerrainLayer.SOLID.ordinal();
+        // South faces: end quarters and two middles. The middles share tile, light and
+        // orientation 6 (SWAP|FLIP_V) yet stay single-block quads, as only a single
+        // face can carry its own orientation.
+        var southMiddle = quadsWithTexture(out, solid, 403).stream()
+                .filter(q -> q.axis() == 2 && !q.negativeFacing()).toList();
+        assertEquals(2, southMiddle.size());
+        for (PackedAxisQuad q : southMiddle) {
+            assertEquals(1, q.extentU());
+            assertEquals(1, q.extentV());
+            assertEquals(6, q.orientation());
+        }
+        var northMiddle = quadsWithTexture(out, solid, 403).stream()
+                .filter(q -> q.axis() == 2 && q.negativeFacing()).toList();
+        assertEquals(2, northMiddle.size());
+        for (PackedAxisQuad q : northMiddle) {
+            assertEquals(5, q.orientation(), "north rotation 3 is SWAP|FLIP_U");
+        }
+        // End caps: east turned half a turn (3 = FLIP_U|FLIP_V) composed over the
+        // variant pick, west unturned.
+        var caps = quadsWithTexture(out, solid, 400);
+        assertEquals(2, caps.size());
+        for (PackedAxisQuad q : caps) {
+            assertEquals(0, q.axis());
+            if (q.negativeFacing()) {
+                int pick = FaceVariants.positionPick(6, 8, 8) % FaceVariants.variants(1);
+                assertEquals(FaceVariants.orientation(1, TerrainDirs.WEST, pick), q.orientation());
+            } else {
+                int pick = FaceVariants.positionPick(9, 8, 8) % FaceVariants.variants(1);
+                assertEquals(FaceVariants.compose(3,
+                        FaceVariants.orientation(1, TerrainDirs.EAST, pick)), q.orientation());
+            }
+        }
+    }
+
+    @Test
+    void verticalPillarSidesMergeLikePlainFaces() {
+        Stub stub = new Stub();
+        stub.ctm = pillarCtm(stub.rows[STONE].texture);
+        WorldSectionSnapshot snap = snapshot();
+        int up = 1 << TerrainDirs.UP;
+        int down = 1 << TerrainDirs.DOWN;
+        for (int y = 6; y <= 9; y++) {
+            set(snap, 8, y, 8, STONE);
+        }
+        snap.setPillarMask(WorldSectionSnapshot.index(9, 7, 9), up);
+        snap.setPillarMask(WorldSectionSnapshot.index(9, 8, 9), up | down);
+        snap.setPillarMask(WorldSectionSnapshot.index(9, 9, 9), up | down);
+        snap.setPillarMask(WorldSectionSnapshot.index(9, 10, 9), down);
+        MeshBuffers out = mesh(snap, stub, MesherOptions.PACK_OFF);
+        int solid = TerrainLayer.SOLID.ordinal();
+        // The two middle sides share the bottom-left quarter at orientation 0, so they
+        // greedy-merge into one 1x2 quad; the ends keep their own quarters.
+        var middle = quadsWithTexture(out, solid, 403).stream()
+                .filter(q -> q.axis() == 2 && !q.negativeFacing()).toList();
+        assertEquals(1, middle.size());
+        assertEquals(1, middle.getFirst().extentU());
+        assertEquals(2, middle.getFirst().extentV());
+        assertEquals(0, middle.getFirst().orientation());
+        assertEquals(1, quadsWithTexture(out, solid, 404).stream()
+                .filter(q -> q.axis() == 2 && !q.negativeFacing()).count());
+        assertEquals(1, quadsWithTexture(out, solid, 402).stream()
+                .filter(q -> q.axis() == 2 && !q.negativeFacing()).count());
+        // Caps above and below.
+        assertEquals(2, quadsWithTexture(out, solid, 400).size());
+    }
+
+    @Test
+    void generalPillarQuadUvsTurnWithThePillar() {
+        Stub stub = new Stub();
+        stub.rows[MODEL].quadTexture = stub.rows[STONE].texture;
+        stub.rows[MODEL].quadCullFaces = new int[]{TerrainDirs.SOUTH};
+        stub.rows[MODEL].quadUvs = new int[]{GeneralQuad.packUv(0.25f, 0.5f),
+                GeneralQuad.packUv(0.75f, 0.5f), GeneralQuad.packUv(0.75f, 1.0f),
+                GeneralQuad.packUv(0.25f, 1.0f)};
+        stub.ctm = pillarCtm(stub.rows[STONE].texture);
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 8, 8, 8, MODEL);
+        snap.setPillarMask(WorldSectionSnapshot.index(9, 9, 9),
+                (1 << TerrainDirs.EAST) | (1 << TerrainDirs.WEST));
+        MeshBuffers out = mesh(snap, stub, MesherOptions.PACK_OFF);
+        var general = out.generalLayerList(TerrainLayer.SOLID.ordinal());
+        assertEquals(1, general.size());
+        assertEquals(403, general.getFirst().textureIndex());
+        // South face of an east-west pillar turns once: (u, v) -> (v, 1 - u).
+        org.junit.jupiter.api.Assertions.assertArrayEquals(new int[]{
+                GeneralQuad.packUv(0.5f, 0.75f), GeneralQuad.packUv(0.5f, 0.25f),
+                GeneralQuad.packUv(1.0f, 0.25f), GeneralQuad.packUv(1.0f, 0.75f)},
+                general.getFirst().uvPacked());
+    }
+
     @Test
     void overlayCtmAddsCutoutAfterTheSolidBase() throws java.io.IOException {
         Stub stub = new Stub();

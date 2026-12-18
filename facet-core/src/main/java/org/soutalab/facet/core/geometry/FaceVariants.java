@@ -185,6 +185,22 @@ public final class FaceVariants {
         return Math.abs(h >> 16);
     }
 
+    /**
+     * The orientation that applies {@code second} first and then {@code first}:
+     * {@code orient(compose(first, second), u, v)} is
+     * {@code orient(first, orient(second, u, v))}. A face that carries two turns - a
+     * variant's and a connected texture's - carries their composition.
+     */
+    public static int compose(int first, int second) {
+        boolean swapFirst = (first & SWAP) != 0;
+        boolean swap = swapFirst != ((second & SWAP) != 0);
+        int flipU = swapFirst ? (first & FLIP_U) ^ ((second & FLIP_V) >> 1)
+                : (first & FLIP_U) ^ (second & FLIP_U);
+        int flipV = swapFirst ? (first & FLIP_V) ^ ((second & FLIP_U) << 1)
+                : (first & FLIP_V) ^ (second & FLIP_V);
+        return (swap ? SWAP : 0) | flipU | flipV;
+    }
+
     /** Applies an orientation to a sprite-local UV, writing the result into {@code out}. */
     public static void orient(int orientation, float u, float v, float[] out) {
         float a = (orientation & SWAP) != 0 ? v : u;

@@ -65,6 +65,11 @@ public final class CtmNeighbourhood {
         return TILE_INDEX[reduce(mask)];
     }
 
+    /** The reduced 8-neighbour mask of one tile slot (0..46): the inverse of {@link #tileIndex47}. */
+    public static int slotMask(int slot) {
+        return MASK_BY_SLOT[slot];
+    }
+
     public static int distinctTiles() {
         return MASK_BY_SLOT.length;
     }

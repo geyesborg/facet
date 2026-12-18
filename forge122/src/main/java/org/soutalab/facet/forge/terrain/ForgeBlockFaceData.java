@@ -156,6 +156,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private long blockColorRegistration;
     private int blockColorMapSize; // handler-map size the array above was computed against; -1 = map unread
     private final boolean[] dynamicModel;  // per state: model reads the extended state (R-143)
+    private final boolean[] pillarState;   // per state: shows a CTM mod pillar texture (#2006)
     private final boolean[] positionOffset; // per state: the block shifts its model by position
     private final int[] boardFlags;        // precomputed packed SectionMesher.buildBoards flags per state
     private final Tables tables;
@@ -290,6 +291,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.blockColorMapSize = tables.blockColorMapSize;
         this.blockColorRegistration = tables.blockColorRegistration;
         this.dynamicModel = tables.dynamicModel;
+        this.pillarState = tables.pillarState;
         this.positionOffset = tables.positionOffset;
         this.boardFlags = precomputeBoardFlags(tables);
         this.terrainCtm = CtmAtlas.bind(sprites, this);
@@ -783,6 +785,29 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         }
         if (!rowNeedsCorrection.isEmpty()) {
             correctMisdeclaredSprites(sprites, rowMeta, rowUvs, rowAtlasUvs, rowNeedsCorrection);
+        }
+        // A state showing a pillar texture on any face, variant look or general quad
+        // needs its connection mask recorded by the scanner; its tiles are numbered
+        // here, on the population thread, like a face texture's.
+        tables.pillarState[id] = false;
+        if (terrainCtm != null && terrainCtm.hasPillars) {
+            for (int dir = 0; dir < 6 && !tables.pillarState[id]; dir++) {
+                tables.pillarState[id] = terrainCtm.isPillarSprite(tables.faceTexture[id * 6 + dir]);
+                FaceLook[] looks = tables.faceLooks[id * 6 + dir];
+                for (int look = 0; looks != null && look < looks.length && !tables.pillarState[id]; look++) {
+                    tables.pillarState[id] = terrainCtm.isPillarSprite(looks[look].texture());
+                    if (tables.pillarState[id]) {
+                        terrainCtm.prepareModTiles(looks[look].texture());
+                    }
+                }
+            }
+            for (int q = 0; q < rowMeta.size() / 4; q++) {
+                int texture = rowMeta.getInt(q * 4);
+                if (terrainCtm.isPillarSprite(texture)) {
+                    tables.pillarState[id] = true;
+                    terrainCtm.prepareModTiles(texture);
+                }
+            }
         }
 
         int quadCount = tables.generalCount[id];
@@ -3186,6 +3211,11 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         return terrainCtm;
     }
 
+    @Override
+    public boolean isPillarState(int state) {
+        return pillarState != null && state >= 0 && state < stateCount && pillarState[state];
+    }
+
     String ctmBlockName(int id) {
         var name = states.get(id).getBlock().getRegistryName();
         return name == null ? "" : name.toString();
@@ -4172,6 +4202,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         int blockColorMapSize;
         long blockColorRegistration;
         boolean[] dynamicModel;
+        boolean[] pillarState;
         boolean[] positionOffset;
         boolean[] modelAo;
         int[] generalOffset;
@@ -4228,6 +4259,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             tintIndices = new int[size][];
             neighborBrightness = new boolean[size];
             dynamicModel = new boolean[size];
+            pillarState = new boolean[size];
             positionOffset = new boolean[size];
             modelAo = new boolean[size];
             java.util.Arrays.fill(modelAo, true);

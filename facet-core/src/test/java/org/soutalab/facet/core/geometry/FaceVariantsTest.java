@@ -67,6 +67,26 @@ class FaceVariantsTest {
     }
 
     @Test
+    void composeAppliesTheSecondOrientationThenTheFirst() {
+        // Dyadic UVs, so every flip/swap is exact in float arithmetic.
+        float[][] uvs = {{0.25f, 0.75f}, {0.0f, 0.0f}, {1.0f, 0.5f}, {0.125f, 0.375f}};
+        float[] inner = new float[2];
+        float[] expected = new float[2];
+        float[] actual = new float[2];
+        for (int first = 0; first < 8; first++) {
+            for (int second = 0; second < 8; second++) {
+                for (float[] uv : uvs) {
+                    FaceVariants.orient(second, uv[0], uv[1], inner);
+                    FaceVariants.orient(first, inner[0], inner[1], expected);
+                    FaceVariants.orient(FaceVariants.compose(first, second), uv[0], uv[1], actual);
+                    assertEquals(expected[0], actual[0], first + " after " + second);
+                    assertEquals(expected[1], actual[1], first + " after " + second);
+                }
+            }
+        }
+    }
+
+    @Test
     void otherListsKeepTheFirstVariant() {
         assertEquals(FaceVariants.NONE, FaceVariants.classify(1, new int[]{0, 0, 0, 0}));
         assertEquals(FaceVariants.NONE, FaceVariants.classify(2, new int[]{0, 5, 3, 6}));
