@@ -3727,6 +3727,17 @@ public final class VulkanContext {
     private int[] submitDetailContentFlags = new int[SUBMIT_CHUNK];
 
     /**
+     * Issue #1878 instrument: the always-on burst-window census over the
+     * batches this context submits, fed from the same per-entry content
+     * flags the loop beside it already computes for
+     * {@link #lastSubmitDetail} - counters only, no per-submit formatting,
+     * so the census adds no timing-class work of its own to the path it
+     * observes. Access follows the same single-submitter discipline as
+     * {@link #lastSubmitDetail}.
+     */
+    private final BurstSubmitCensus burstSubmitCensus = new BurstSubmitCensus();
+
+    /**
      * Per-entry content flags for the #1878 bisect instrument, rendered as the
      * {@code /k=} suffix by {@link #formatBatchSubmitDetail}: what a plain
      * "deferred" entry actually carries, which the kind/cb/w/s form cannot
@@ -4063,10 +4074,12 @@ public final class VulkanContext {
         // The value rides the last chunk's last submit info. On a timeline device it is the batch's only
         // confirmation - the batch carries no fence (R-56); on the fallback path the shared fence the last
         // chunk arms confirms the same batch beside it.
+        boolean burstTimelineAllocated = false;
         if (this.frameTimeline != null && !entries.isEmpty() && batch.timelineValue == 0L) {
             synchronized (this.timelineValueLock) {
                 batch.timelineValue = this.frameTimeline.nextValue();
             }
+            burstTimelineAllocated = true;
         }
         // #1494 K7: report this batch's CB handles to the probe, after the
         // deferred-batch expansion above has resolved every entry's buffer,
@@ -4125,6 +4138,48 @@ public final class VulkanContext {
                     batch.waitTimelineSemaphore, batch.waitTimelineValue, batch.waitTimelineStageMask,
                     batch.hasDeferredCommandBatches, frameSlots, externalFlags,
                     commandBufferAddresses, waitCounts, signalCounts, contentFlags, count);
+            // Issue #1878 instrument: fold this batch into the burst-window census from the
+            // flags just computed - counters only, no formatting on this path; the census
+            // hands back a closed window's line at most once per 30 s window, and printing
+            // that one line is the only output the census ever causes here.
+            int burstFrameEntries = 0;
+            int burstExternalEntries = 0;
+            int burstTexture = 0;
+            int burstUpload = 0;
+            int burstResolver = 0;
+            int burstGeneration = 0;
+            int burstUnflagged = 0;
+            for (int i = 0; i < count; i++) {
+                if (frameSlots[i] >= 0) {
+                    burstFrameEntries++;
+                } else if (externalFlags[i]) {
+                    burstExternalEntries++;
+                }
+                int flags = contentFlags[i];
+                if (flags == 0) {
+                    burstUnflagged++;
+                } else {
+                    if ((flags & SUBMIT_CONTENT_TEXTURE_STAGING) != 0) {
+                        burstTexture++;
+                    }
+                    if ((flags & SUBMIT_CONTENT_UPLOAD_RING) != 0) {
+                        burstUpload++;
+                    }
+                    if ((flags & SUBMIT_CONTENT_RESOLVER) != 0) {
+                        burstResolver++;
+                    }
+                    if ((flags & SUBMIT_CONTENT_FRAME_GENERATION) != 0) {
+                        burstGeneration++;
+                    }
+                }
+            }
+            String burstClosedLine = this.burstSubmitCensus.noteBatch(System.nanoTime(), count,
+                    burstFrameEntries, count - burstFrameEntries - burstExternalEntries,
+                    VulkanContext.rawPresentSubmits, burstTimelineAllocated, batch.timelineValue,
+                    burstTexture, burstUpload, burstResolver, burstGeneration, burstUnflagged);
+            if (burstClosedLine != null) {
+                System.err.println("[Facet] " + burstClosedLine);
+            }
         }
         long waitTimelineSemaphore = batch.waitTimelineSemaphore;
         long waitTimelineValue = batch.waitTimelineValue;
@@ -4239,6 +4294,14 @@ public final class VulkanContext {
         }
         System.err.println("[Facet] FACET_VULKAN_DEVICE_LOST: quarantined "
                 + entries.size() + " deferred entries without calling the native driver.");
+        // Issue #1878 instrument: the burst window the loss landed in goes on record here,
+        // on the one path every failed batched submit passes, so the census survives a loss
+        // that no failure detail line describes (PREREG Band B).
+        String burstLostLine = this.burstSubmitCensus.noteDeviceLost(System.nanoTime(),
+                VulkanContext.rawPresentSubmits);
+        if (burstLostLine != null) {
+            System.err.println("[Facet] " + burstLostLine);
+        }
     }
 
 
