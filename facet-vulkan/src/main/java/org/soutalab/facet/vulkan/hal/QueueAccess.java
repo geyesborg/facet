@@ -22,6 +22,22 @@ import java.util.concurrent.locks.ReentrantLock;
 public final class QueueAccess {
     private static final long WINDOW_PUMP_NANOS = 1_000_000L;
 
+    /**
+     * {@code vkQueuePresentKHR} calls issued through any {@code QueueAccess}
+     * instance - the single choke point every present in the tree passes
+     * (issue #1878 census v2: the burst census reads its window delta, so
+     * {@code presents} counts actual presents, not present-accompanying
+     * submits). Static because present engines hold their own instances.
+     * Written under the queue lock on the presenting thread; read as a
+     * snapshot by the submit path, so no extra synchronisation is taken.
+     */
+    private static long presentsIssued;
+
+    /** {@return the total number of {@code vkQueuePresentKHR} calls issued so far}. */
+    public static long presentsIssued() {
+        return presentsIssued;
+    }
+
     private final ReentrantLock lock = new ReentrantLock();
     private final Runnable pumpWindow;
     private volatile Thread windowThread;
@@ -84,6 +100,7 @@ public final class QueueAccess {
     public int present(VkQueue queue, VkPresentInfoKHR present) {
         lock();
         try {
+            presentsIssued++;
             return KHRSwapchain.vkQueuePresentKHR(queue, present);
         } finally {
             unlock();

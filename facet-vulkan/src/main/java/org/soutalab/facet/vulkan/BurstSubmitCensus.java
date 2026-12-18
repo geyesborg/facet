@@ -26,6 +26,31 @@ package org.soutalab.facet.vulkan;
  * formatting is one of the two timing-class deltas the #1878 re-plan left
  * standing, so this census must not add another one.
  *
+ * <p><b>Census v2 semantics (2026-12-18 adjudication of leg q-facet-v040-2238).</b>
+ * The v1 readings of {@code presents} and {@code timelineAllocations} were
+ * counter-definition artefacts, not measurements: {@code presents} was the
+ * window delta of {@code VulkanContext.rawPresentSubmits}, a counter of
+ * present-<i>accompanying submits</i> incremented at only three submit sites,
+ * so a run whose frames presented through another route read
+ * {@code presents=0} while frames demonstrably flowed; and
+ * {@code timelineAllocations} counted only batches {@code submitBatch}
+ * itself allocated a timeline value for, missing the two pre-allocation
+ * routes, so it understated allocations by orders of magnitude. V2 counts
+ * both quantities at their real seats:
+ * <ul>
+ *   <li>{@code presents} is the window delta of
+ *   {@code QueueAccess.presentsIssued()} - every actual
+ *   {@code vkQueuePresentKHR} call passes that single choke point.</li>
+ *   <li>{@code timelineAllocations} is the window delta of the frame
+ *   timeline's {@code lastAllocatedValue()}, which advances at every
+ *   allocation site, including batches pre-valued before
+ *   {@code submitBatch} runs.</li>
+ * </ul>
+ * The v1 PREREG match bands (M2/M4) are <b>not</b> re-scored against these
+ * definitions: readings under v2 are judged only by a PREREG re-registered
+ * against the v2 definitions before any further leg fires (measurement
+ * honesty - no retroactive re-scoring).
+ *
  * <p>Device-free and clock-injected so the window arithmetic and the line
  * format stay unit-testable. Access follows the single-submitter discipline
  * of the submit path it rides: every call happens inside
@@ -46,7 +71,8 @@ final class BurstSubmitCensus {
     private long deferredEntries;
     private long presentsAtWindowStart;
     private long presentsAtLastNote;
-    private long timelineAllocations;
+    private long timelineAtWindowStart;
+    private long timelineAtLastNote;
     private long lastTimelineValue;
     private long textureStaging;
     private long uploadRing;
@@ -55,12 +81,18 @@ final class BurstSubmitCensus {
     private long unflagged;
 
     /**
-     * Notes one batch about to reach the queue. {@code presentSubmitsTotal}
-     * is the caller's snapshot of the raw present-submit counter the
-     * present seats keep ({@code VulkanContext.rawPresentSubmits}):
-     * presents are not a submit-batch event, so the window's present count
-     * is the counter's delta across the window, taken from these snapshots.
-     * The flag counts are per-entry incidences of the content flags
+     * Notes one batch about to reach the queue. {@code presentsTotal} is the
+     * caller's snapshot of the actual-present counter
+     * ({@code QueueAccess.presentsIssued()}): presents are not a
+     * submit-batch event, so the window's present count is that counter's
+     * delta across the window, taken from these snapshots.
+     * {@code timelineAllocatedTotal} is the caller's snapshot of the frame
+     * timeline's {@code lastAllocatedValue()}: the window's
+     * {@code timelineAllocations} is its delta across the window, which
+     * covers every allocation site, including batches pre-valued before
+     * {@code submitBatch}. Each window's start anchor is the previous
+     * window's last-note snapshot (the first window anchors at its first
+     * note). The flag counts are per-entry incidences of the content flags
      * {@code submitBatch} already computed (an entry carrying two flags
      * counts under both); {@code unflagged} counts the entries carrying
      * none. {@return the closed previous window's census line when this
@@ -69,7 +101,7 @@ final class BurstSubmitCensus {
      * window this batch joins is still open}
      */
     String noteBatch(long nowNanos, int entryCount, int frameCount, int deferredCount,
-            long presentSubmitsTotal, boolean timelineAllocated, long timelineValue,
+            long presentsTotal, long timelineAllocatedTotal, long timelineValue,
             int textureCount, int uploadCount, int resolverCount, int generationCount,
             int unflaggedCount) {
         String closed = null;
@@ -81,16 +113,15 @@ final class BurstSubmitCensus {
         if (!this.windowOpen) {
             this.windowOpen = true;
             this.windowStartNanos = nowNanos;
-            this.presentsAtWindowStart = presentSubmitsTotal;
+            this.presentsAtWindowStart = presentsTotal;
+            this.timelineAtWindowStart = timelineAllocatedTotal;
         }
-        this.presentsAtLastNote = presentSubmitsTotal;
+        this.presentsAtLastNote = presentsTotal;
+        this.timelineAtLastNote = timelineAllocatedTotal;
         this.batches++;
         this.entries += entryCount;
         this.frameEntries += frameCount;
         this.deferredEntries += deferredCount;
-        if (timelineAllocated) {
-            this.timelineAllocations++;
-        }
         if (timelineValue != 0L) {
             this.lastTimelineValue = timelineValue;
         }
@@ -110,11 +141,12 @@ final class BurstSubmitCensus {
      * one instead of resurrecting the lost window's counters.
      * {@return the line, or null when no window is open}
      */
-    String noteDeviceLost(long nowNanos, long presentSubmitsTotal) {
+    String noteDeviceLost(long nowNanos, long presentsTotal, long timelineAllocatedTotal) {
         if (!this.windowOpen) {
             return null;
         }
-        this.presentsAtLastNote = presentSubmitsTotal;
+        this.presentsAtLastNote = presentsTotal;
+        this.timelineAtLastNote = timelineAllocatedTotal;
         String line = format("deviceLost", nowNanos);
         resetWindow();
         this.windowOpen = false;
@@ -128,7 +160,7 @@ final class BurstSubmitCensus {
         this.frameEntries = 0L;
         this.deferredEntries = 0L;
         this.presentsAtWindowStart = this.presentsAtLastNote;
-        this.timelineAllocations = 0L;
+        this.timelineAtWindowStart = this.timelineAtLastNote;
         this.lastTimelineValue = 0L;
         this.textureStaging = 0L;
         this.uploadRing = 0L;
@@ -141,7 +173,7 @@ final class BurstSubmitCensus {
         return formatCensus(this.windowIndex, (nowNanos - this.windowStartNanos) / 1_000_000L,
                 closedBy, this.batches, this.entries, this.frameEntries, this.deferredEntries,
                 this.presentsAtLastNote - this.presentsAtWindowStart,
-                this.timelineAllocations, this.lastTimelineValue,
+                this.timelineAtLastNote - this.timelineAtWindowStart, this.lastTimelineValue,
                 this.textureStaging, this.uploadRing, this.resolver, this.frameGeneration,
                 this.unflagged);
     }
