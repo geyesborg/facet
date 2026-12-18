@@ -104,6 +104,70 @@ public final class DrawCounters {
         PACK_DRAWS++;
     }
 
+    // #1494 K11: per-command-buffer attribution of the recorded-draw census.
+    // K9b's windows snapshot the global recordedDraws() total, so a window's
+    // delta mixes in draws recorded into every other CB that was open at the
+    // same time. The K11 variants of the seat notes additionally credit the
+    // draw to the CB it was recorded into (bounded table, overflow flagged
+    // rather than evicting), so the probe can sum draws per begin CB.
+    private static final int CB_DRAW_CAP = 64;
+    private static final long[] CB_DRAW_HANDLES = new long[CB_DRAW_CAP];
+    private static final long[] CB_DRAW_COUNTS = new long[CB_DRAW_CAP];
+    private static int cbDrawCount;
+    private static boolean cbDrawOverflow;
+
+    /** One Lane 1 terrain draw command was issued into {@code cb}. */
+    public static void noteLane1Draw(long cb) {
+        LANE1_DRAWS++;
+        noteCbDraw(cb);
+    }
+
+    /** One Lane 2 immediate draw command was issued into {@code cb}. */
+    public static void noteLane2Draw(long cb) {
+        LANE2_DRAWS++;
+        noteCbDraw(cb);
+    }
+
+    /** One pack executor draw command was issued into {@code cb}. */
+    public static void notePackDraw(long cb) {
+        PACK_DRAWS++;
+        noteCbDraw(cb);
+    }
+
+    private static void noteCbDraw(long cb) {
+        if (cb == 0L) return;
+        int idx = cbIndexOf(CB_DRAW_HANDLES, cbDrawCount, cb);
+        if (idx >= 0) {
+            CB_DRAW_COUNTS[idx]++;
+        } else if (cbDrawCount < CB_DRAW_CAP) {
+            CB_DRAW_HANDLES[cbDrawCount] = cb;
+            CB_DRAW_COUNTS[cbDrawCount] = 1L;
+            cbDrawCount++;
+        } else {
+            cbDrawOverflow = true;
+        }
+    }
+
+    /** Pure: the index of {@code handle} in {@code handles[0..count)}, or -1 (a zero handle never matches). */
+    static int cbIndexOf(long[] handles, int count, long handle) {
+        if (handle == 0L) return -1;
+        for (int i = 0; i < count; i++) {
+            if (handles[i] == handle) return i;
+        }
+        return -1;
+    }
+
+    /** {@return the recorded draws credited to {@code cb} so far (0 when the CB was never credited)}. */
+    public static long recordedDrawsForCb(long cb) {
+        int idx = cbIndexOf(CB_DRAW_HANDLES, cbDrawCount, cb);
+        return idx >= 0 ? CB_DRAW_COUNTS[idx] : 0L;
+    }
+
+    /** {@return whether the per-CB table ever filled (attribution past the cap is lost, never evicted)}. */
+    public static boolean cbDrawOverflow() {
+        return cbDrawOverflow;
+    }
+
     /** {@return the K9b recorded-draw total: Lane 1 + Lane 2 + pack issuance seats summed}. */
     public static long recordedDraws() {
         return LANE1_DRAWS + LANE2_DRAWS + PACK_DRAWS;

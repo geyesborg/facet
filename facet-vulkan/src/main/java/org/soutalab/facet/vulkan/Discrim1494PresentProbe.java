@@ -159,6 +159,7 @@ public final class Discrim1494PresentProbe {
     private static long borrowAcquireSequence;
     private static long currentBorrowAcquireSerial;
     private static long currentBorrowImage;
+    private static long currentBorrowView;
     private static final int BEGIN_GENERATION_CAP = 8;
     private static final long[] beginAcquireSerials = new long[BEGIN_GENERATION_CAP];
     private static int beginAcquireSerialCount;
@@ -240,6 +241,126 @@ public final class Discrim1494PresentProbe {
     private static int presentReturnCount;
     private static String auditK10Text = "foldTimelineValue=0 presentCompletedValue=-1"
             + " beginCbRegistered=0 beginCbMatched=0 beginCbCrossCheckDiff=0";
+
+    // --- #1494 K11 instrument (facet-1494k11-1218, PREREG in
+    // facet-1494nextseat2-1218/RESULT.md) ---
+    // K9b counts the draws recorded while a borrow window was open, with no
+    // target or submission filter; K7 joins only the begin CBs. K11 keeps a
+    // per-begin table (begin CB x attachment image/view x per-CB draw count,
+    // the draw side fed by DrawCounters' CB attribution) and joins each
+    // target CB against the K7 submission registry at present time, splitting
+    // the interval's draws into submitted-by-fold / not-submitted / late /
+    // other-target, plus the writers K9b cannot see at all (Lane 3 sink,
+    // HUD composite, vanilla post chain) as interval deltas of their own
+    // counters.
+    private static final int K11_BEGIN_CAP = 32;
+    private static final long[] k11BeginCbs = new long[K11_BEGIN_CAP];
+    private static final long[] k11BeginImages = new long[K11_BEGIN_CAP];
+    private static final long[] k11BeginViews = new long[K11_BEGIN_CAP];
+    private static final long[] k11BeginSnapshots = new long[K11_BEGIN_CAP];
+    private static int k11BeginCount;
+    private static boolean k11BeginOverflow;
+    private static long k11PrevRecordedDraws = -1L;
+    private static long k11PrevLane3Draws = -1L;
+    private static long k11PrevHudComposites = -1L;
+    private static long k11PrevVanillaPostPasses = -1L;
+    private static String auditK11Text = "k11TargetDrawsSubmittedByFold=0 k11TargetDrawsNotSubmitted=0"
+            + " k11OtherTargetDraws=0 k11LateDraws=0 k11UncountedWriterDraws=0 k11Band=INSTRUMENT_FAIL";
+
+    /** Pure: K11 submission class of a CB's batch against the fold batch (0 submitted, 1 never, 2 late). */
+    static int classifyK11Batch(long batch, long foldBatch) {
+        if (batch <= 0L) return 1;
+        if (foldBatch > 0L && batch > foldBatch) return 2;
+        return 0;
+    }
+
+    /**
+     * Pure: the PREREG verdict band for one interval's K11 sums. All-zero is
+     * an instrument failure (the leg must not judge); a submitted target draw
+     * rejects the record/submit/target gap only when no uncounted writer
+     * fired in the same interval.
+     */
+    static String k11Band(long submitted, long notSubmitted, long other, long late, long uncounted) {
+        if (submitted + notSubmitted + other + late == 0L) return "INSTRUMENT_FAIL";
+        if (submitted >= 1L) {
+            return uncounted == 0L ? "RESIDUAL_REJECTED" : "SUBMITTED_WITH_UNCOUNTED_WRITERS";
+        }
+        if (other >= 1L && notSubmitted + late == 0L) return "OTHER_TARGET";
+        if (notSubmitted + late >= 1L && other == 0L) return "NOT_SUBMITTED";
+        return "MIXED_TARGET_AND_SUBMISSION_GAP";
+    }
+
+    /**
+     * K11: records one pass begin (any target) into the attribution table:
+     * the CB, its first colour attachment image/view, and the CB's per-CB
+     * recorded-draw count at begin time. A repeat begin on a CB already in
+     * the table keeps the first entry. An image of 0 is resolved against the
+     * live borrow when the view is the borrowed view.
+     */
+    public static synchronized void noteK11Begin(long cbHandle, long image, long view) {
+        if (!enabled()) return;
+        if (cbHandle == 0L) return;
+        if (windowIndexOf(k11BeginCbs, k11BeginCount, cbHandle) >= 0) return;
+        if (image == 0L && view != 0L && view == currentBorrowView) image = currentBorrowImage;
+        if (k11BeginCount < K11_BEGIN_CAP) {
+            k11BeginCbs[k11BeginCount] = cbHandle;
+            k11BeginImages[k11BeginCount] = image;
+            k11BeginViews[k11BeginCount] = view;
+            k11BeginSnapshots[k11BeginCount] = DrawCounters.recordedDrawsForCb(cbHandle);
+            k11BeginCount++;
+        } else {
+            k11BeginOverflow = true;
+        }
+    }
+
+    private static long k11Delta(long now, long prev) {
+        return prev < 0L ? 0L : Math.max(0L, now - prev);
+    }
+
+    private static String computeK11Text() {
+        long submitted = 0L;
+        long notSubmitted = 0L;
+        long other = 0L;
+        long late = 0L;
+        long accounted = 0L;
+        for (int i = 0; i < k11BeginCount; i++) {
+            long delta = Math.max(0L,
+                    DrawCounters.recordedDrawsForCb(k11BeginCbs[i]) - k11BeginSnapshots[i]);
+            accounted += delta;
+            boolean target = (currentBorrowView != 0L && k11BeginViews[i] == currentBorrowView)
+                    || (currentBorrowImage != 0L && k11BeginImages[i] == currentBorrowImage);
+            if (!target) {
+                other += delta;
+                continue;
+            }
+            long batch = submittedBatchFor(submittedCbHandles, submittedCbBatches,
+                    submittedCbCount, k11BeginCbs[i]);
+            int cls = classifyK11Batch(batch, lastFoldBatchSerial);
+            if (cls == 0) submitted += delta;
+            else if (cls == 1) notSubmitted += delta;
+            else late += delta;
+        }
+        // Recorded draws no begun CB in this interval accounts for cannot be
+        // shown to target the presented image; they join the other-target sum.
+        long intervalRecorded = k11Delta(DrawCounters.recordedDraws(), k11PrevRecordedDraws);
+        other += Math.max(0L, intervalRecorded - accounted);
+        long lane3 = k11Delta(BackendCallCounters.lane3Draws(), k11PrevLane3Draws);
+        long hud = k11Delta(org.soutalab.facet.vulkan.hud.HudCacheRuntime.compositesRecorded(),
+                k11PrevHudComposites);
+        long post = k11Delta(VanillaPostExecutor.totalPassesExecuted(), k11PrevVanillaPostPasses);
+        long uncounted = lane3 + hud + post;
+        return "k11TargetDrawsSubmittedByFold=" + submitted
+                + " k11TargetDrawsNotSubmitted=" + notSubmitted
+                + " k11OtherTargetDraws=" + other
+                + " k11LateDraws=" + late
+                + " k11UncountedWriterDraws=" + uncounted
+                + " k11Lane3Draws=" + lane3
+                + " k11HudComposites=" + hud
+                + " k11VanillaPostPasses=" + post
+                + " k11BeginOverflow=" + k11BeginOverflow
+                + " k11CbDrawOverflow=" + DrawCounters.cbDrawOverflow()
+                + " k11Band=" + k11Band(submitted, notSubmitted, other, late, uncounted);
+    }
 
     static String clearKindName(int kind) {
         switch (kind) {
@@ -473,7 +594,8 @@ public final class Discrim1494PresentProbe {
 
     /** K7-K9: the audit snapshot a BLACK_AUDIT line appends (via foldSummary). */
     public static synchronized String k789Summary() {
-        return auditK7Text + " " + auditK8Text + " " + auditK9Text + " " + auditK10Text;
+        return auditK7Text + " " + auditK8Text + " " + auditK9Text + " " + auditK10Text
+                + " " + auditK11Text;
     }
 
     /** Pure: whether a folded entry's recording generation is the presented frame's (K4 verdict). */
@@ -511,9 +633,15 @@ public final class Discrim1494PresentProbe {
      * (a speculative pre-acquire is not a borrow until it is installed).
      */
     public static synchronized void noteBorrowAcquired(long image) {
+        noteBorrowAcquired(image, 0L);
+    }
+
+    /** K11: as {@link #noteBorrowAcquired(long)}, also naming the borrowed image's view. */
+    public static synchronized void noteBorrowAcquired(long image, long view) {
         if (!enabled()) return;
         currentBorrowAcquireSerial = ++borrowAcquireSequence;
         currentBorrowImage = image;
+        currentBorrowView = view;
     }
 
     /** K4/K6: the audit context a BLACK_AUDIT line appends, sampled at audit time. */
@@ -742,12 +870,20 @@ public final class Discrim1494PresentProbe {
                             beginAcquireSerialOverflow, currentBorrowAcquireSerial)
                     + " " + computeK7Text() + " " + computeK8Text() + " " + computeK9Text()
                     + " " + computeK9bText() + " " + computeK10Text()
+                    + " " + computeK11Text()
                     + " restingLayout=" + restingLayout);
         }
         auditK7Text = computeK7Text();
         auditK8Text = computeK8Text();
         auditK9Text = computeK9Text() + " " + computeK9bText();
         auditK10Text = computeK10Text();
+        auditK11Text = computeK11Text();
+        k11BeginCount = 0;
+        k11BeginOverflow = false;
+        k11PrevRecordedDraws = DrawCounters.recordedDraws();
+        k11PrevLane3Draws = BackendCallCounters.lane3Draws();
+        k11PrevHudComposites = org.soutalab.facet.vulkan.hud.HudCacheRuntime.compositesRecorded();
+        k11PrevVanillaPostPasses = VanillaPostExecutor.totalPassesExecuted();
         beginCbCount = 0;
         beginCbOverflow = false;
         java.util.Arrays.fill(postBeginClears, 0);

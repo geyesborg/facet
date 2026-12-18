@@ -4999,7 +4999,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                         PackStageSlice.FULLSCREEN);
                 // S4 final form: VBO-less fullscreen triangle synthesized from gl_VertexIndex.
                 vkCmdDraw(cmd, 3, 1, 0, 0);
-                DrawCounters.notePackDraw();
+                DrawCounters.notePackDraw(cmd.address());
             } finally {
                 endRendering(cmd);
             }
@@ -5112,7 +5112,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, key, slot, env,
                         PackStageSlice.FULLSCREEN);
                 vkCmdDraw(cmd, 3, 1, 0, 0);
-                DrawCounters.notePackDraw();
+                DrawCounters.notePackDraw(cmd.address());
             } finally {
                 endRendering(cmd);
             }

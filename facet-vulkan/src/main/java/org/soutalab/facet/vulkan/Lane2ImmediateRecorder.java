@@ -21132,6 +21132,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 && this.passAttachedColorImage == this.frameTarget.borrowedPresentImage().image()) {
             Discrim1494PresentProbe.noteBorrowPassBegin(hudCacheClear,
                     Discrim1494PresentProbe.SEAT_LANE2, this.frame.commandBuffer.address());
+            // #1494 K11: this window begin does not pass through the shared
+            // funnel, so it enters the CB attribution table here, with the
+            // borrowed image and view it attaches.
+            Discrim1494PresentProbe.noteK11Begin(this.frame.commandBuffer.address(),
+                    this.frameTarget.borrowedPresentImage().image(),
+                    this.frameTarget.borrowedPresentImage().view());
         }
         this.openPassColorFormat = passColorFormat;
         this.openPassColorCount = passColorCount;
@@ -26851,11 +26857,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         VK_INDEX_TYPE_UINT32);
                 org.lwjgl.vulkan.VK10.vkCmdDrawIndexed(this.frame.commandBuffer, emission.indexCount,
                         1, 0, 0, recordIndex);
-                DrawCounters.noteLane2Draw();
+                DrawCounters.noteLane2Draw(this.frame.commandBuffer.address());
             } else {
                 org.lwjgl.vulkan.VK10.vkCmdDraw(this.frame.commandBuffer, emission.vertexCount, 1, 0,
                         recordIndex);
-                DrawCounters.noteLane2Draw();
+                DrawCounters.noteLane2Draw(this.frame.commandBuffer.address());
             }
         }
         // The emitter drew this group itself: the direct-draw delegations above return before this
@@ -27331,12 +27337,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             if (count == 1) {
                 vkCmdDrawIndexed(cmd, this.singleIndexCount, this.singleInstanceCount,
                         this.singleFirstIndex, this.singleVertexOffset, this.singleFirstInstance);
-                DrawCounters.noteLane2Draw();
+                DrawCounters.noteLane2Draw(cmd.address());
                 batchSingleDraws++;
             } else {
                 org.lwjgl.vulkan.VK10.vkCmdDrawIndexedIndirect(cmd, this.indirectBufHandle,
                         (long) this.runStartSlot * BATCH_MDI_CMD_BYTES, count, BATCH_MDI_CMD_BYTES);
-                DrawCounters.noteLane2Draw();
+                DrawCounters.noteLane2Draw(cmd.address());
                 batchMdiCalls++;
                 batchMdiDraws += count;
             }
@@ -27560,7 +27566,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 this.lastPushedLayout = this.twin.layout;
             }
             vkCmdDrawIndexed(Lane2ImmediateRecorder.this.frame.commandBuffer, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
-            DrawCounters.noteLane2Draw();
+            DrawCounters.noteLane2Draw(Lane2ImmediateRecorder.this.frame.commandBuffer.address());
             batchSingleDraws++;
             return true;
         }
