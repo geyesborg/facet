@@ -34,6 +34,9 @@ class TerrainCtmModTextureContractTest {
     private static final int PATTERN_SPRITE = 8;
     private static final int RANDOM_SPRITE = 9;
     private static final int ALTERNATE_SPRITE = 10;
+    /** A plain sprite that a CTM model's override joins on one state only. */
+    private static final int OVERRIDE_SPRITE = 11;
+    private static final String JOINED_PAIR = "chisel:blocks/base|chisel:blocks/base-ctm";
     private static final int SOUTH = 3;
 
     private static final class FakeData implements BlockFaceData {
@@ -110,9 +113,9 @@ class TerrainCtmModTextureContractTest {
             }
         };
         return new TerrainCtm(new McPatcherPackIndex(List.of(), List.of(), List.of()),
-                i -> i == JOINED_SPRITE ? "chisel:blocks/factory/dots" : "minecraft:blocks/stone",
+                i -> i == JOINED_SPRITE || i == OVERRIDE_SPRITE ? "chisel:blocks/factory/dots" : "minecraft:blocks/stone",
                 i -> i == CHISEL ? "chisel:factory" : "minecraft:stone",
-                i -> 0, i -> null, Map.of(), mods, ref -> {
+                i -> 0, i -> null, Map.of(), mods, Map.of(JOINED_PAIR, mods.get(JOINED_SPRITE)), ref -> {
                     numbered.add(ref);
                     return tiles.get(ref);
                 }, settings);
@@ -208,6 +211,24 @@ class TerrainCtmModTextureContractTest {
         assertEquals(4, numbered.size(), "the pattern's four cells");
         ctm.prepareModTiles(JOINED_SPRITE);
         assertEquals(4 + CtmNeighbourhood.distinctTiles(), numbered.size(), "and the joined texture's tiles");
+    }
+
+    @Test
+    void anOverrideJoinsOnlyTheStateItIsBoundTo() {
+        WorldSectionSnapshot snap = row();
+        int middle = WorldSectionSnapshot.index(6, 6, 6);
+        TerrainCtm ctm = ctm();
+        assertNull(ctm.replacement(snap, new FakeData(), middle, SOUTH, OVERRIDE_SPRITE), "unbound: plain");
+        assertEquals(false, ctm.bindStatePair(CHISEL, OVERRIDE_SPRITE, "unknown|pair"));
+        ctm.bindStatePairs(CHISEL, OVERRIDE_SPRITE, Map.of("minecraft:blocks/stone", JOINED_PAIR));
+        assertNull(ctm.replacement(snap, new FakeData(), middle, SOUTH, OVERRIDE_SPRITE), "another sprite's pair");
+        ctm.bindStatePairs(CHISEL, OVERRIDE_SPRITE, Map.of("chisel:blocks/factory/dots", JOINED_PAIR));
+        int eastAndWest = (1 << 2) | (1 << 6);
+        assertEquals(new TerrainCtm.Tile(100 + CtmNeighbourhood.tileIndex47(eastAndWest),
+                        CtmNeighbourhood.tileIndex47(eastAndWest)),
+                ctm.replacement(snap, new FakeData(), middle, SOUTH, OVERRIDE_SPRITE));
+        snap.states()[middle] = STONE;
+        assertNull(ctm.replacement(snap, new FakeData(), middle, SOUTH, OVERRIDE_SPRITE), "another state: plain");
     }
 
     @Test

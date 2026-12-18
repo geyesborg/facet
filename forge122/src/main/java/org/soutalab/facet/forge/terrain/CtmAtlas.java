@@ -56,6 +56,17 @@ public final class CtmAtlas {
     private static Map<String, ScannedCtmRule> modRules = Map.of();
     /** Every sprite with a CTM mod {@code "ctm"} section, and whether Facet draws it itself. */
     private static Map<String, Boolean> modTextures = Map.of();
+    /**
+     * Joined textures set by a CTM model's {@code ctm_overrides} rather than a texture's
+     * {@code .mcmeta} (Chisel's {@code cube_ctm}), by {@code base|sheet}.
+     */
+    private static Map<String, ModCtmTexture> modPairDrawn = Map.of();
+    private static Map<String, ScannedCtmRule> modPairRules = Map.of();
+    /** The pairs {@link #bind} found every tile of; a state is drawn by Facet only with these. */
+    private static volatile Set<String> boundPairs = Set.of();
+    /** Per state Facet draws: which sprite shows which pair, for {@link TerrainCtm#bindStatePairs}. */
+    private static final java.util.concurrent.ConcurrentHashMap<IBlockState, Map<String, String>> statePairs =
+            new java.util.concurrent.ConcurrentHashMap<>();
     /** The render layer of each drawn CTM mod texture that names one. */
     private static Map<String, net.minecraft.util.BlockRenderLayer> modLayers = Map.of();
 
@@ -67,6 +78,10 @@ public final class CtmAtlas {
         modRules = Map.of();
         modTextures = Map.of();
         modLayers = Map.of();
+        modPairDrawn = Map.of();
+        modPairRules = Map.of();
+        boundPairs = Set.of();
+        statePairs.clear();
         org.soutalab.facet.forge.mcpatcher.McPatcherRuntime.clear();
         org.soutalab.facet.forge.mcpatcher.FacetCustomSky.clear();
         org.soutalab.facet.forge.mcpatcher.FacetCem.clear();
@@ -231,6 +246,8 @@ public final class CtmAtlas {
             }
         }
         var metadata = new TreeSet<String>();
+        var models = new TreeSet<String>();
+        var blockstates = new TreeSet<String>();
         for (Path file : files) {
             try {
                 var source = Files.isDirectory(file)
@@ -239,6 +256,13 @@ public final class CtmAtlas {
                     if (path.startsWith("assets/") && path.endsWith(".png.mcmeta")
                             && path.indexOf("/textures/") == path.indexOf('/', "assets/".length())) {
                         metadata.add(path);
+                    } else if (path.startsWith("assets/") && path.endsWith(".json")) {
+                        int folder = path.indexOf('/', "assets/".length());
+                        if (path.startsWith("/models/block", folder)) {
+                            models.add(path);
+                        } else if (path.startsWith("/blockstates/", folder)) {
+                            blockstates.add(path);
+                        }
                     }
                 }
             } catch (UncheckedIOException e) {
@@ -304,13 +328,53 @@ public final class CtmAtlas {
                 rules.put(sprite, texture.rule(composed));
             }
         }
+        var pairDrawn = new HashMap<String, ModCtmTexture>();
+        var pairRules = new HashMap<String, ScannedCtmRule>();
+        long scanStart = System.nanoTime();
+        var scanned = new HashMap<String, String[]>();
+        var refusedPairs = new HashSet<String>();
+        scanModelFiles(resources, models, blockstates, scanned, refusedPairs);
+        scanModelOverrides().forEach(scanned::putIfAbsent);
+        scanned.keySet().removeAll(refusedPairs);
+        LOGGER.info("Read CTM model overrides from {} models and {} blockstates in {} ms", models.size(),
+                blockstates.size(), (System.nanoTime() - scanStart) / 1_000_000);
+        for (var entry : scanned.entrySet()) {
+            String base = entry.getValue()[0];
+            ResourceLocation baseName = new ResourceLocation(base);
+            String png = "assets/" + baseName.getNamespace() + "/textures/" + baseName.getPath() + ".png";
+            String set = "pair" + pairDrawn.size();
+            try {
+                // A base with its own .mcmeta (animated, or a CTM texture of its own) stays with the mod.
+                try (var picture = resources.getResource(location(png))) {
+                    if (picture.hasMetadata()) {
+                        continue;
+                    }
+                }
+                ModCtmTexture texture = joinedTexture(atlas, resources, readImage(resources, location(png)), png,
+                        base, entry.getValue()[1], set, mipLevels);
+                if (texture == null) {
+                    continue;
+                }
+                var composed = composeModSources(atlas, resources, texture, set);
+                for (TileRef tile : composed) {
+                    atlas.setTextureEntry(new PackSprite(location(tile.path()), mipLevels));
+                }
+                pairDrawn.put(entry.getKey(), texture);
+                pairRules.put(entry.getKey(), texture.rule(composed));
+            } catch (IOException | RuntimeException e) {
+                LOGGER.debug("Leaving CTM model override {} to the CTM mod", entry.getKey(), e);
+            }
+        }
+        modPairDrawn = Map.copyOf(pairDrawn);
+        modPairRules = Map.copyOf(pairRules);
         modDrawn = Map.copyOf(drawn);
         modRules = Map.copyOf(rules);
         modTextures = Map.copyOf(known);
         modLayers = Map.copyOf(textureLayers);
-        LOGGER.info("CTM mod textures: {} drawn by Facet ({} with tiles), {} left to the CTM mod",
+        LOGGER.info("CTM mod textures: {} drawn by Facet ({} with tiles), {} left to the CTM mod; "
+                        + "{} joined textures set by models",
                 known.values().stream().filter(Boolean::booleanValue).count(), rules.size(),
-                known.values().stream().filter(ok -> !ok).count());
+                known.values().stream().filter(ok -> !ok).count(), pairDrawn.size());
     }
 
     /** The render layer a {@code "ctm"} section names, or null when it names none or an unknown one. */
@@ -350,23 +414,7 @@ public final class CtmAtlas {
         }
         BufferedImage image = readImage(resources, location(png));
         if (supported == ModCtmTexture.Type.CTM) {
-            String sheet = textures.get(0).getAsString();
-            ResourceLocation sheetName = new ResourceLocation(sheet);
-            ResourceLocation sheetPng = new ResourceLocation(sheetName.getNamespace(),
-                    "textures/" + sheetName.getPath() + ".png");
-            BufferedImage joined = readImage(resources, sheetPng);
-            if (image == null || joined == null || image.getWidth() != 16 || image.getHeight() != 16
-                    || joined.getWidth() != 32 || joined.getHeight() != 32) {
-                return null;
-            }
-            var tiles = new ArrayList<TileRef>(5);
-            tiles.add(TileRef.sprite(png));
-            atlas.setTextureEntry(new PackSprite(location(png), mipLevels));
-            // The sheet's quarters, in compact source order: joined, vertical, horizontal, inner corner.
-            for (int q = 0; q < 4; q++) {
-                tiles.add(cellSprite(atlas, joined, (q & 1) * 16, (q >> 1) * 16, set, "source" + q));
-            }
-            return new ModCtmTexture(supported, sprite, 1, 1, tiles);
+            return joinedTexture(atlas, resources, image, png, sprite, textures.get(0).getAsString(), set, mipLevels);
         }
         boolean alternate = supported == ModCtmTexture.Type.ALTERNATE;
         int width = alternate ? 2 : extra.has("width") ? extra.get("width").getAsInt()
@@ -393,6 +441,337 @@ public final class CtmAtlas {
             }
             return ImageIO.read(resource.getInputStream());
         }
+    }
+
+    /**
+     * A joined texture: the 16-pixel base sprite plus a 32-pixel sheet whose quarters are the
+     * compact sources. Null when either picture is missing or another size.
+     */
+    private static ModCtmTexture joinedTexture(TextureMap atlas, IResourceManager resources, BufferedImage image,
+                                               String png, String sprite, String sheet, String set, int mipLevels)
+            throws IOException {
+        ResourceLocation sheetName = new ResourceLocation(sheet);
+        ResourceLocation sheetPng = new ResourceLocation(sheetName.getNamespace(),
+                "textures/" + sheetName.getPath() + ".png");
+        BufferedImage joined = readImage(resources, sheetPng);
+        if (image == null || joined == null || image.getWidth() != 16 || image.getHeight() != 16
+                || joined.getWidth() != 32 || joined.getHeight() != 32) {
+            return null;
+        }
+        var tiles = new ArrayList<TileRef>(5);
+        tiles.add(TileRef.sprite(png));
+        atlas.setTextureEntry(new PackSprite(location(png), mipLevels));
+        // The sheet's quarters, in compact source order: joined, vertical, horizontal, inner corner.
+        for (int q = 0; q < 4; q++) {
+            tiles.add(cellSprite(atlas, joined, (q & 1) * 16, (q >> 1) * 16, set, "source" + q));
+        }
+        return new ModCtmTexture(ModCtmTexture.Type.CTM, sprite, 1, 1, tiles);
+    }
+
+    /**
+     * The joined pairs ({@code base|sheet}) that loaded CTM models set through
+     * {@code ctm_overrides}, read from Forge's model cache before the atlas stitches. A pair any
+     * model uses with more than a plain {@code ctm} type (a layer, extra options, a replaced
+     * sprite) is left out, as is everything when the models cannot be read: states that use
+     * such a pair stay on the dynamic route.
+     */
+    private static Map<String, String[]> scanModelOverrides() {
+        var pairs = new HashMap<String, String[]>();
+        var refused = new HashSet<String>();
+        try {
+            ClassLoader loader = CtmAtlas.class.getClassLoader();
+            Class<?> ctmClass = Class.forName("team.chisel.ctm.client.model.ModelCTM", false, loader);
+            Class<?> metaClass = Class.forName("team.chisel.ctm.client.texture.IMetadataSectionCTM", false, loader);
+            var getType = metaClass.getMethod("getType");
+            var getLayer = metaClass.getMethod("getLayer");
+            var getAdditional = metaClass.getMethod("getAdditionalTextures");
+            var getExtra = metaClass.getMethod("getExtraData");
+            var metaField = ctmClass.getDeclaredField("metaOverrides");
+            var rawField = ctmClass.getDeclaredField("overrides");
+            var infoField = ctmClass.getDeclaredField("modelinfo");
+            Class<?> weighted = Class.forName("net.minecraftforge.client.model.ModelLoader$WeightedRandomModel",
+                    false, loader);
+            var modelsField = weighted.getDeclaredField("models");
+            var cacheField = net.minecraftforge.client.model.ModelLoaderRegistry.class.getDeclaredField("cache");
+            for (var field : List.of(metaField, rawField, infoField, modelsField, cacheField)) {
+                field.setAccessible(true);
+            }
+            var todo = new java.util.ArrayDeque<Object>(((Map<?, ?>) cacheField.get(null)).values());
+            var seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+            while (!todo.isEmpty()) {
+                Object model = todo.pop();
+                if (!seen.add(model)) {
+                    continue;
+                }
+                if (weighted.isInstance(model)) {
+                    for (Object inner : (List<?>) modelsField.get(model)) {
+                        if (inner != null) {
+                            todo.push(inner);
+                        }
+                    }
+                    continue;
+                }
+                if (!ctmClass.isInstance(model)) {
+                    continue;
+                }
+                var metas = (Map<?, ?>) metaField.get(model);
+                if (metas == null || metas.isEmpty()) {
+                    continue;
+                }
+                var raw = (Map<?, ?>) rawField.get(model);
+                var info = (net.minecraft.client.renderer.block.model.ModelBlock) infoField.get(model);
+                Function<String, String> resolve = info::resolveTextureName;
+                var faces = new ArrayList<net.minecraft.client.renderer.block.model.BlockPartFace>();
+                for (var part : info.getElements()) {
+                    faces.addAll(part.mapFaces.values());
+                }
+                for (var entry : metas.entrySet()) {
+                    int tint = ((Number) entry.getKey()).intValue();
+                    Object meta = entry.getValue();
+                    Object type = getType.invoke(meta);
+                    var extra = (JsonObject) getExtra.invoke(meta);
+                    var more = (ResourceLocation[]) getAdditional.invoke(meta);
+                    Object json = raw == null ? null : raw.get(tint);
+                    String sheet = more != null && more.length == 1 ? textureName(resolve, more[0].getPath().startsWith("#")
+                            ? more[0].getPath() : more[0].toString()) : null;
+                    boolean plain = sheet != null && type != null
+                            && type.getClass().getName().equals("team.chisel.ctm.client.texture.type.TextureTypeCTM")
+                            && getLayer.invoke(meta) == null && (extra == null || extra.entrySet().isEmpty())
+                            && !(json instanceof JsonObject object && object.has("texture"));
+                    for (String base : tintTextures(faces, resolve, tint)) {
+                        String key = base + "|" + sheet;
+                        if (plain) {
+                            pairs.putIfAbsent(key, new String[] {base, sheet});
+                        } else {
+                            refused.add(key);
+                        }
+                    }
+                }
+            }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            LOGGER.warn("Unable to read the CTM mod's model overrides; the blocks that use them stay with the CTM mod", e);
+            return Map.of();
+        }
+        pairs.keySet().removeAll(refused);
+        return pairs;
+    }
+
+    /** One {@code ctm_overrides} entry of a model file: the tinted face's texture and the sheet, either may be a variable. */
+    record OverrideRef(String base, String sheet, boolean plain) {
+    }
+
+    /** A model file's joined overrides and its own {@code textures}. */
+    record ModelOverrides(List<OverrideRef> refs, JsonObject textures) {
+    }
+
+    /** One place a blockstate file uses a model, with the {@code textures} it gives it. */
+    record ModelUse(String model, JsonObject textures) {
+    }
+
+    /**
+     * The joined pairs that model files set through {@code ctm_overrides}, read from the files
+     * themselves: models load lazily under some mods (VintageFix), after the atlas stitches, so
+     * the loaded models cannot be asked. Each blockstate use of such a model fills the model's
+     * texture variables; each state is still checked against its baked model before Facet draws
+     * it, so a pair no block turns out to use only costs atlas space.
+     */
+    private static void scanModelFiles(IResourceManager resources, Set<String> models, Set<String> blockstates,
+                                       Map<String, String[]> pairs, Set<String> refused) {
+        var overrides = new HashMap<String, ModelOverrides>();
+        for (String path : models) {
+            JsonObject model = readJson(resources, path, "ctm_overrides");
+            var refs = model == null ? List.<OverrideRef>of() : overrideRefs(model);
+            if (!refs.isEmpty()) {
+                // assets/<namespace>/models/<path>.json
+                int folder = path.indexOf('/', "assets/".length());
+                String name = path.substring("assets/".length(), folder) + ":"
+                        + path.substring(folder + "/models/".length(), path.length() - ".json".length());
+                overrides.put(name, new ModelOverrides(refs,
+                        model.get("textures") instanceof JsonObject own ? own : new JsonObject()));
+            }
+        }
+        if (overrides.isEmpty()) {
+            return;
+        }
+        var uses = new ArrayList<ModelUse>();
+        for (String path : blockstates) {
+            JsonObject state = readJson(resources, path, "model");
+            if (state != null) {
+                modelUses(state, uses);
+            }
+        }
+        overridePairs(overrides, uses, pairs, refused);
+    }
+
+    /** Pairs each blockstate use of a model with joined overrides, filling the model's variables. */
+    static void overridePairs(Map<String, ModelOverrides> overrides, List<ModelUse> uses,
+                              Map<String, String[]> pairs, Set<String> refused) {
+        for (ModelUse use : uses) {
+            ModelOverrides model = overrides.get(blockModelName(use.model()));
+            if (model == null) {
+                continue;
+            }
+            var textures = new JsonObject();
+            model.textures().entrySet().forEach(entry -> textures.add(entry.getKey(), entry.getValue()));
+            use.textures().entrySet().forEach(entry -> textures.add(entry.getKey(), entry.getValue()));
+            for (OverrideRef ref : model.refs()) {
+                String base = fillVariable(textures, ref.base());
+                String sheet = fillVariable(textures, ref.sheet());
+                if (base == null || sheet == null) {
+                    continue;
+                }
+                String key = base + "|" + sheet;
+                if (ref.plain()) {
+                    pairs.putIfAbsent(key, new String[] {base, sheet});
+                } else {
+                    refused.add(key);
+                }
+            }
+        }
+    }
+
+    /**
+     * A blockstate's model name as a model file name: Forge's format names block models without
+     * the {@code block/} folder ({@code chisel:cube_ctm}), vanilla's with it.
+     */
+    static String blockModelName(String model) {
+        var location = new ResourceLocation(model);
+        String path = location.getPath().startsWith("block/") ? location.getPath() : "block/" + location.getPath();
+        return location.getNamespace() + ":" + path;
+    }
+
+    private static JsonObject readJson(IResourceManager resources, String path, String mustContain) {
+        try (var resource = resources.getResource(location(path))) {
+            String text = new String(resource.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            if (!text.contains(mustContain)) {
+                return null;
+            }
+            var parsed = new JsonParser().parse(text);
+            return parsed.isJsonObject() ? parsed.getAsJsonObject() : null;
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** The joined {@code ctm_overrides} of one model file, by the texture of each face with the override's tint. */
+    static List<OverrideRef> overrideRefs(JsonObject model) {
+        var out = new ArrayList<OverrideRef>();
+        if (!(model.get("ctm_overrides") instanceof JsonObject overrides)
+                || !(model.get("elements") instanceof JsonArray elements)) {
+            return out;
+        }
+        for (var entry : overrides.entrySet()) {
+            int tint;
+            try {
+                tint = Integer.parseInt(entry.getKey());
+            } catch (NumberFormatException e) {
+                continue;
+            }
+            if (!(entry.getValue() instanceof JsonObject override) || !override.has("type")
+                    || !"ctm".equalsIgnoreCase(override.get("type").getAsString())
+                    || !(override.get("textures") instanceof JsonArray textures) || textures.size() == 0) {
+                continue;
+            }
+            boolean plain = textures.size() == 1 && override.entrySet().stream()
+                    .allMatch(key -> Set.of("ctm_version", "type", "textures").contains(key.getKey()));
+            String sheet = textures.get(0).getAsString();
+            for (var element : elements) {
+                if (!(element instanceof JsonObject part) || !(part.get("faces") instanceof JsonObject faces)) {
+                    continue;
+                }
+                for (var face : faces.entrySet()) {
+                    if (face.getValue() instanceof JsonObject f && f.has("texture") && f.has("tintindex")
+                            && f.get("tintindex").getAsInt() == tint) {
+                        out.add(new OverrideRef(f.get("texture").getAsString(), sheet, plain));
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Every model a blockstate file uses, with the textures it gives it: Forge's {@code defaults}
+     * apply to every variant, and a nested variant adds to what encloses it.
+     */
+    static void modelUses(JsonObject state, List<ModelUse> uses) {
+        JsonObject defaults = state.get("defaults") instanceof JsonObject d ? d : new JsonObject();
+        String model = defaults.get("model") instanceof com.google.gson.JsonPrimitive m ? m.getAsString() : null;
+        JsonObject textures = defaults.get("textures") instanceof JsonObject t ? t : new JsonObject();
+        for (String key : List.of("variants", "multipart")) {
+            if (state.has(key)) {
+                walkModelUses(state.get(key), model, textures, uses);
+            }
+        }
+    }
+
+    private static void walkModelUses(com.google.gson.JsonElement element, String model, JsonObject textures,
+                                      List<ModelUse> uses) {
+        if (element instanceof JsonArray array) {
+            for (var item : array) {
+                walkModelUses(item, model, textures, uses);
+            }
+            return;
+        }
+        if (!(element instanceof JsonObject object)) {
+            return;
+        }
+        String own = object.get("model") instanceof com.google.gson.JsonPrimitive m ? m.getAsString() : model;
+        JsonObject merged = textures;
+        if (object.get("textures") instanceof JsonObject more) {
+            merged = new JsonObject();
+            for (var entry : textures.entrySet()) {
+                merged.add(entry.getKey(), entry.getValue());
+            }
+            for (var entry : more.entrySet()) {
+                merged.add(entry.getKey(), entry.getValue());
+            }
+        }
+        if (own != null && (object.has("model") || object.has("textures"))) {
+            uses.add(new ModelUse(own, merged));
+        }
+        for (var entry : object.entrySet()) {
+            if (!entry.getKey().equals("textures") && !entry.getKey().equals("model")) {
+                walkModelUses(entry.getValue(), own, merged, uses);
+            }
+        }
+    }
+
+    /** A texture reference filled from a blockstate's {@code textures}; null when a variable stays unfilled. */
+    static String fillVariable(JsonObject textures, String ref) {
+        if (!ref.startsWith("#")) {
+            return new ResourceLocation(ref).toString();
+        }
+        var value = textures.get(ref.substring(1));
+        if (value == null || !value.isJsonPrimitive() || value.getAsString().startsWith("#")) {
+            return null;
+        }
+        return new ResourceLocation(value.getAsString()).toString();
+    }
+
+    /**
+     * The sprite a model's texture reference names, or null when it resolves to nothing.
+     * {@code resolve} is the model's {@code ModelBlock.resolveTextureName}.
+     */
+    static String textureName(Function<String, String> resolve, String name) {
+        String resolved = name.startsWith("#") ? resolve.apply(name.substring(1)) : name;
+        return resolved == null || resolved.startsWith("#") || resolved.equals("missingno")
+                ? null : new ResourceLocation(resolved).toString();
+    }
+
+    /** The sprites of a model's faces with a tint index. */
+    static Set<String> tintTextures(java.util.Collection<net.minecraft.client.renderer.block.model.BlockPartFace> faces,
+                                    Function<String, String> resolve, int tint) {
+        var names = new LinkedHashSet<String>();
+        for (var face : faces) {
+            if (face.tintIndex == tint) {
+                String name = textureName(resolve, face.texture);
+                if (name != null) {
+                    names.add(name);
+                }
+            }
+        }
+        return names;
     }
 
     /** One 16-pixel cell of an image, registered as its own sprite. */
@@ -429,12 +808,14 @@ public final class CtmAtlas {
      * The plain model under a CTM mod model when Facet draws every texture of it itself
      * ({@link ModCtmTexture}), so the state can bake on the static route and Facet's CTM engine
      * picks the tiles at mesh time. Null keeps the state on the dynamic route: a model that is
-     * not the CTM mod's own baked model, model-level CTM overrides, or any quad whose sprite has
-     * a CTM section Facet does not draw.
+     * not the CTM mod's own baked model, a model override Facet has not composed (or one that
+     * replaces a sprite), a sprite drawn both with and without an override, or any quad whose
+     * sprite has a CTM section Facet does not draw. A state taken with overrides records which
+     * sprite shows which pair ({@link #statePairs}).
      */
     static IBakedModel staticCtmParent(IBakedModel model, IBlockState state) {
         Map<String, Boolean> known = modTextures;
-        if (known.isEmpty() || model == null || !extendsClass(model.getClass(),
+        if ((known.isEmpty() && modPairDrawn.isEmpty()) || model == null || !extendsClass(model.getClass(),
                 "team.chisel.ctm.client.model.AbstractCTMBakedModel")) {
             return null;
         }
@@ -442,9 +823,13 @@ public final class CtmAtlas {
             Object parent = model.getClass().getMethod("getParent").invoke(model);
             Object ctmModel = model.getClass().getMethod("getModel").invoke(model);
             if (!(parent instanceof IBakedModel plain) || ForgeBlockFaceData.isCtmContextModel(plain)
-                    || hasModelOverrides(ctmModel)) {
+                    || replacesSprites(ctmModel)) {
                 return null;
             }
+            Set<String> pairs = boundPairs;
+            var bySprite = new HashMap<String, String>();
+            var unpaired = new HashSet<String>();
+            var overrideTexture = ctmModel.getClass().getMethod("getOverrideTexture", int.class, String.class);
             // The CTM mod draws a quad in its texture's layer, or, for a texture without one, in
             // every layer the block renders in (ModelBakedCTM). The static route draws a state in
             // one layer, so it takes only a state that renders in exactly one layer whose every
@@ -462,6 +847,19 @@ public final class CtmAtlas {
                         return null;
                     }
                     String name = quad.getSprite().getIconName();
+                    // A model override wins over the sprite's own texture for a quad of its tint.
+                    Object override = overrideTexture.invoke(ctmModel, quad.getTintIndex(), name);
+                    if (override != null) {
+                        String pair = pairOf(override);
+                        if (pair == null || !pairs.contains(pair) || !pair.startsWith(name + "|")
+                                || !pair.equals(bySprite.getOrDefault(name, pair))) {
+                            return null;
+                        }
+                        bySprite.put(name, pair);
+                        anyCtm = true;
+                        continue;
+                    }
+                    unpaired.add(name);
                     // The CTM model names the textures it handles itself; every one of them, and
                     // every texture with a CTM section, must be one Facet draws.
                     boolean ctm = handled.invoke(ctmModel, name) != null || known.containsKey(name);
@@ -475,7 +873,17 @@ public final class CtmAtlas {
                     anyCtm |= ctm;
                 }
             }
-            return anyCtm ? plain : null;
+            // Facet picks tiles per sprite and state, so a sprite one quad draws joined and
+            // another draws plain stays with the mod.
+            if (!anyCtm || !java.util.Collections.disjoint(bySprite.keySet(), unpaired)) {
+                return null;
+            }
+            if (bySprite.isEmpty()) {
+                statePairs.remove(state);
+            } else {
+                statePairs.put(state, Map.copyOf(bySprite));
+            }
+            return plain;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             return null;
         }
@@ -504,8 +912,11 @@ public final class CtmAtlas {
         return false;
     }
 
-    /** Whether a CTM {@code ModelCTM} carries model-level overrides; true for anything unrecognised. */
-    private static boolean hasModelOverrides(Object ctmModel) throws ReflectiveOperationException {
+    /**
+     * Whether a CTM {@code ModelCTM} replaces a quad's sprite through an override's
+     * {@code texture}; true for anything unrecognised.
+     */
+    private static boolean replacesSprites(Object ctmModel) throws ReflectiveOperationException {
         if (ctmModel == null || !extendsClass(ctmModel.getClass(), "team.chisel.ctm.client.model.ModelCTM")) {
             return true;
         }
@@ -513,15 +924,30 @@ public final class CtmAtlas {
         while (!type.getName().equals("team.chisel.ctm.client.model.ModelCTM")) {
             type = type.getSuperclass();
         }
-        for (String name : List.of("overrides", "metaOverrides", "spriteOverrides", "textureOverrides")) {
-            var field = type.getDeclaredField(name);
-            field.setAccessible(true);
-            Object value = field.get(ctmModel);
-            if (value instanceof Map<?, ?> map ? !map.isEmpty() : value != null) {
-                return true;
-            }
+        var field = type.getDeclaredField("spriteOverrides");
+        field.setAccessible(true);
+        return field.get(ctmModel) instanceof Map<?, ?> map && !map.isEmpty();
+    }
+
+    /** {@code base|sheet} of a plain joined CTM mod texture; null for any other kind. */
+    private static String pairOf(Object texture) throws ReflectiveOperationException {
+        if (!texture.getClass().getName().equals("team.chisel.ctm.client.texture.render.TextureCTM")) {
+            return null;
         }
-        return false;
+        Class<?> api = Class.forName("team.chisel.ctm.api.texture.ICTMTexture", false, CtmAtlas.class.getClassLoader());
+        Object type = api.getMethod("getType").invoke(texture);
+        var textures = (java.util.Collection<?>) api.getMethod("getTextures").invoke(texture);
+        if (type == null || !type.getClass().getName().equals("team.chisel.ctm.client.texture.type.TextureTypeCTM")
+                || api.getMethod("getLayer").invoke(texture) != null || textures.size() != 2) {
+            return null;
+        }
+        var names = textures.iterator();
+        return names.next() + "|" + names.next();
+    }
+
+    /** Which sprite shows which joined pair on a state Facet draws, or null for none. */
+    static Map<String, String> statePairs(IBlockState state) {
+        return statePairs.isEmpty() ? null : statePairs.get(state);
     }
 
     /** Axis shaders sample a single 16-pixel, cell-aligned region. */
@@ -556,7 +982,7 @@ public final class CtmAtlas {
     }
 
     static TerrainCtm bind(AtlasSpriteIndex sprites, ForgeBlockFaceData data) {
-        if (stitchedRules.isEmpty() && modRules.isEmpty()) {
+        if (stitchedRules.isEmpty() && modRules.isEmpty() && modPairRules.isEmpty()) {
             return null;
         }
         TextureMap atlas = Minecraft.getMinecraft().getTextureMapBlocks();
@@ -579,28 +1005,21 @@ public final class CtmAtlas {
         Map<Integer, TerrainCtm.ModTexture> mods = new HashMap<>();
         for (var entry : modRules.entrySet()) {
             TextureAtlasSprite original = atlas.getAtlasSprite(entry.getKey());
-            ScannedCtmRule rule = entry.getValue();
-            var found = new HashMap<TileRef, TextureAtlasSprite>();
-            for (var tile : rule.tiles()) {
-                TextureAtlasSprite sprite = tile.kind() == TileRef.Kind.SPRITE
-                        ? atlas.getAtlasSprite(spriteName(location(tile.path()))) : atlas.getMissingSprite();
-                if (sprite == atlas.getMissingSprite()) {
-                    break;
-                }
-                found.put(tile, sprite);
+            var mod = original == atlas.getMissingSprite() ? null
+                    : modTexture(atlas, entry.getValue(), modDrawn.get(entry.getKey()), modSprites);
+            if (mod != null) {
+                mods.put(sprites.indexFor(original), mod);
             }
-            if (original == atlas.getMissingSprite() || found.size() != new HashSet<>(rule.tiles()).size()) {
-                continue;
-            }
-            modSprites.putAll(found);
-            ModCtmTexture texture = modDrawn.get(entry.getKey());
-            boolean joined = rule.rule().method() == CtmRule.Method.CTM_COMPACT;
-            mods.put(sprites.indexFor(original), new TerrainCtm.ModTexture(texture, rule.tiles(),
-                    joined ? new CtmResolver(new McPatcherPackIndex(List.of(rule), List.of(), List.of())) : null,
-                    joined ? new CtmResolver(new McPatcherPackIndex(List.of(texture.rule(rule.tiles(), true)),
-                            List.of(), List.of())) : null));
         }
-        if (tiles.isEmpty() && mods.isEmpty()) {
+        Map<String, TerrainCtm.ModTexture> pairs = new HashMap<>();
+        for (var entry : modPairRules.entrySet()) {
+            var mod = modTexture(atlas, entry.getValue(), modPairDrawn.get(entry.getKey()), modSprites);
+            if (mod != null) {
+                pairs.put(entry.getKey(), mod);
+            }
+        }
+        boundPairs = Set.copyOf(pairs.keySet());
+        if (tiles.isEmpty() && mods.isEmpty() && pairs.isEmpty()) {
             return null;
         }
         var numbered = new java.util.concurrent.ConcurrentHashMap<TileRef, TerrainCtm.Tile>();
@@ -614,8 +1033,28 @@ public final class CtmAtlas {
                 i -> {
                     TextureAtlasSprite sprite = sprites.spriteAt(i);
                     return sprite == null ? null : sprite.getIconName();
-                }, data::ctmBlockName, data::ctmMetadata, data::ctmMaterial, tiles, mods, modTiles,
+                }, data::ctmBlockName, data::ctmMetadata, data::ctmMaterial, tiles, mods, pairs, modTiles,
                 modSettings == null ? TerrainCtm.ModSettings.DEFAULT : modSettings);
+    }
+
+    /** A CTM mod texture with every tile's sprite found (added to {@code found}); null otherwise. */
+    private static TerrainCtm.ModTexture modTexture(TextureMap atlas, ScannedCtmRule rule, ModCtmTexture texture,
+                                                    Map<TileRef, TextureAtlasSprite> modSprites) {
+        var found = new HashMap<TileRef, TextureAtlasSprite>();
+        for (var tile : rule.tiles()) {
+            TextureAtlasSprite sprite = tile.kind() == TileRef.Kind.SPRITE
+                    ? atlas.getAtlasSprite(spriteName(location(tile.path()))) : atlas.getMissingSprite();
+            if (sprite == atlas.getMissingSprite()) {
+                return null;
+            }
+            found.put(tile, sprite);
+        }
+        modSprites.putAll(found);
+        boolean joined = rule.rule().method() == CtmRule.Method.CTM_COMPACT;
+        return new TerrainCtm.ModTexture(texture, rule.tiles(),
+                joined ? new CtmResolver(new McPatcherPackIndex(List.of(rule), List.of(), List.of())) : null,
+                joined ? new CtmResolver(new McPatcherPackIndex(List.of(texture.rule(rule.tiles(), true)),
+                        List.of(), List.of())) : null);
     }
 
     /** The CTM mod's live settings; null (nothing drawn for it) when they cannot be read. */

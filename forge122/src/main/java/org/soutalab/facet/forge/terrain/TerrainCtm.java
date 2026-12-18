@@ -76,6 +76,15 @@ final class TerrainCtm {
     /** CTM mod textures by original sprite index, looked up directly rather than walked as rules. */
     private final Map<Integer, ModTexture> mods;
     /**
+     * Joined textures a CTM model sets for some of its quads ({@code ctm_overrides}), by
+     * {@code base|sheet}. The base sprite may be plain on other blocks, so these are bound per
+     * state ({@link #bindStatePair}) rather than per sprite.
+     */
+    private final Map<String, ModTexture> pairs;
+    /** {@link #pairs} bound to (state, original sprite), filled on the client thread at population. */
+    private final java.util.concurrent.ConcurrentHashMap<Long, ModTexture> stateMods =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    /**
      * Tiles of the CTM mod textures, numbered in the sprite index the first time a face draws
      * them: numbering every composed tile up front (about 47 per joined texture) made the index
      * several times larger, and its whole-index searches slower, for tiles no block in view uses.
@@ -88,14 +97,14 @@ final class TerrainCtm {
     TerrainCtm(McPatcherPackIndex rules, IntFunction<String> spriteNames,
                IntFunction<String> blockNames, IntUnaryOperator blockMetadata,
                IntFunction<?> materials, Map<TileRef, Tile> tiles) {
-        this(rules, spriteNames, blockNames, blockMetadata, materials, tiles, Map.of(), ref -> null,
+        this(rules, spriteNames, blockNames, blockMetadata, materials, tiles, Map.of(), Map.of(), ref -> null,
                 ModSettings.DEFAULT);
     }
 
     TerrainCtm(McPatcherPackIndex rules, IntFunction<String> spriteNames,
                IntFunction<String> blockNames, IntUnaryOperator blockMetadata,
                IntFunction<?> materials, Map<TileRef, Tile> tiles, Map<Integer, ModTexture> mods,
-               Function<TileRef, Tile> modTiles, ModSettings modSettings) {
+               Map<String, ModTexture> pairs, Function<TileRef, Tile> modTiles, ModSettings modSettings) {
         var overlayRules = rules.ctmRules().stream()
                 .filter(rule -> rule.rule().method() == CtmRule.Method.OVERLAY_CTM && rule.cutoutOverlay()).toList();
         overlays = overlayRules.isEmpty() ? null
@@ -109,6 +118,7 @@ final class TerrainCtm {
         this.materials = materials;
         this.tiles = Map.copyOf(tiles);
         this.mods = Map.copyOf(mods);
+        this.pairs = Map.copyOf(pairs);
         this.modTiles = modTiles;
         this.modSettings = modSettings;
         this.packRules = rules.ctmRules().stream().anyMatch(rule -> rule.rule().method() != CtmRule.Method.OVERLAY_CTM);
@@ -116,11 +126,15 @@ final class TerrainCtm {
     }
 
     Tile replacement(WorldSectionSnapshot snapshot, BlockFaceData data, int i, int dir, int original) {
-        Tile tile = packRules || mods.isEmpty() ? resolve(resolver, snapshot, data, i, dir, original) : null;
-        if (tile != null || mods.isEmpty()) {
+        boolean anyMod = !mods.isEmpty() || !pairs.isEmpty();
+        Tile tile = packRules || !anyMod ? resolve(resolver, snapshot, data, i, dir, original) : null;
+        if (tile != null || !anyMod) {
             return tile;
         }
-        ModTexture mod = mods.get(original);
+        ModTexture mod = stateMods.isEmpty() ? null : stateMods.get(stateKey(snapshot.stateAt(i), original));
+        if (mod == null) {
+            mod = mods.get(original);
+        }
         if (mod == null) {
             return null;
         }
@@ -156,7 +170,38 @@ final class TerrainCtm {
      * the sprite index and its GPU tables grow where they always have.
      */
     void prepareModTiles(int original) {
-        ModTexture mod = mods.isEmpty() ? null : mods.get(original);
+        prepare(mods.isEmpty() ? null : mods.get(original));
+    }
+
+    /**
+     * Binds the joined texture {@code pair} (see {@link #pairs}) to one state's faces showing
+     * {@code original}, and numbers its tiles. Called on the client thread when the state is
+     * populated, before any mesh can draw it; false when Facet has no such texture.
+     */
+    boolean bindStatePair(int state, int original, String pair) {
+        ModTexture mod = pairs.get(pair);
+        if (mod == null) {
+            return false;
+        }
+        stateMods.put(stateKey(state, original), mod);
+        prepare(mod);
+        return true;
+    }
+
+    /** Binds the pair, if any, that {@code bySprite} gives the sprite {@code original} on one state. */
+    void bindStatePairs(int state, int original, Map<String, String> bySprite) {
+        String name = original < 0 ? null : spriteNames.apply(original);
+        String pair = name == null ? null : bySprite.get(name);
+        if (pair != null) {
+            bindStatePair(state, original, pair);
+        }
+    }
+
+    private static long stateKey(int state, int original) {
+        return ((long) state << 32) | (original & 0xFFFF_FFFFL);
+    }
+
+    private void prepare(ModTexture mod) {
         if (mod != null) {
             for (TileRef ref : mod.tiles()) {
                 modTiles.apply(ref);

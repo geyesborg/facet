@@ -766,6 +766,13 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             for (int dir = 0; dir < 6; dir++) {
                 terrainCtm.prepareModTiles(tables.faceTexture[id * 6 + dir]);
             }
+            // Joined textures a CTM model sets for this state's quads (CtmAtlas.staticCtmParent).
+            Map<String, String> pairs = CtmAtlas.statePairs(state);
+            if (pairs != null) {
+                for (int dir = 0; dir < 6; dir++) {
+                    terrainCtm.bindStatePairs(id, tables.faceTexture[id * 6 + dir], pairs);
+                }
+            }
         }
         if (!rowNeedsCorrection.isEmpty()) {
             correctMisdeclaredSprites(sprites, rowMeta, rowUvs, rowAtlasUvs, rowNeedsCorrection);
