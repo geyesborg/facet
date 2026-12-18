@@ -762,6 +762,11 @@ public final class ForgeBlockFaceData implements BlockFaceData {
 
         fillRow(tables, sprites, id, state, rowPositions, rowMeta, rowUvs, rowAtlasUvs,
                 rowNeedsCorrection, rowCullFaces, rowLayerFaces, packSettings);
+        if (terrainCtm != null && tables.faceTexture != null) {
+            for (int dir = 0; dir < 6; dir++) {
+                terrainCtm.prepareModTiles(tables.faceTexture[id * 6 + dir]);
+            }
+        }
         if (!rowNeedsCorrection.isEmpty()) {
             correctMisdeclaredSprites(sprites, rowMeta, rowUvs, rowAtlasUvs, rowNeedsCorrection);
         }
@@ -1705,6 +1710,13 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         }
         boolean opaqueCube = opaque && fullBox;
         IBakedModel model = modelFor(state);
+        // A CTM mod model whose textures Facet's CTM engine draws itself bakes from its plain
+        // model instead: the mesher picks the joined, pattern and random tiles per face, so the
+        // state needs no per-cell capture on the main thread (see CtmAtlas.staticCtmParent).
+        IBakedModel plainCtm = CtmAtlas.staticCtmParent(model, state);
+        if (plainCtm != null) {
+            model = plainCtm;
+        }
         // The mesher draws a state with a fluid height itself and never reads its model, so
         // the state needs no per-cell capture even when its container has unlisted properties
         // (every Forge fluid; vanilla water and lava under the Fluidlogged API). Marked dynamic,

@@ -2,18 +2,53 @@ package org.soutalab.facet.forge.terrain;
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.function.IntUnaryOperator;
+import net.minecraft.util.math.MathHelper;
 
 import org.soutalab.facet.core.mcpatcher.CtmResolver;
 import org.soutalab.facet.core.mcpatcher.CtmRule;
 import org.soutalab.facet.core.mcpatcher.McPatcherPackIndex;
+import org.soutalab.facet.core.mcpatcher.ModCtmTexture;
 import org.soutalab.facet.core.mcpatcher.ScannedCtmRule;
 import org.soutalab.facet.core.mcpatcher.TileRef;
 
 /** Resolves faces against the original section snapshot and one block-atlas numbering. */
 final class TerrainCtm {
     record Tile(int texture, int cell) {}
+
+    /**
+     * A CTM mod texture Facet draws itself, and for {@code ctm} the one-rule resolvers that join
+     * it, with and without the covered-face check (a grid picks its cell from the position
+     * instead). Its tiles are numbered by {@link #prepareModTiles} when a state that shows it
+     * is populated.
+     */
+    record ModTexture(ModCtmTexture texture, List<TileRef> tiles, CtmResolver joined, CtmResolver joinedInside) {}
+
+    /**
+     * The CTM mod's own settings, read on every face because the mod applies a change at once
+     * (it reloads the renderers): {@code disableCTM} draws a {@code ctm} texture as its base
+     * sprite while pattern and random textures still apply, and {@code connectInsideCTM} joins
+     * across covered faces.
+     */
+    interface ModSettings {
+        ModSettings DEFAULT = new ModSettings() {
+            @Override
+            public boolean disabled() {
+                return false;
+            }
+
+            @Override
+            public boolean connectInside() {
+                return false;
+            }
+        };
+
+        boolean disabled();
+
+        boolean connectInside();
+    }
 
     private static final String[] FACES = {"down", "up", "north", "south", "west", "east"};
     static String faceName(int dir) {
@@ -38,11 +73,29 @@ final class TerrainCtm {
     private final IntUnaryOperator blockMetadata;
     private final IntFunction<?> materials;
     private final Map<TileRef, Tile> tiles;
+    /** CTM mod textures by original sprite index, looked up directly rather than walked as rules. */
+    private final Map<Integer, ModTexture> mods;
+    /**
+     * Tiles of the CTM mod textures, numbered in the sprite index the first time a face draws
+     * them: numbering every composed tile up front (about 47 per joined texture) made the index
+     * several times larger, and its whole-index searches slower, for tiles no block in view uses.
+     */
+    private final Function<TileRef, Tile> modTiles;
+    private final ModSettings modSettings;
+    private final boolean packRules;
     final boolean usesBiomes;
 
     TerrainCtm(McPatcherPackIndex rules, IntFunction<String> spriteNames,
                IntFunction<String> blockNames, IntUnaryOperator blockMetadata,
                IntFunction<?> materials, Map<TileRef, Tile> tiles) {
+        this(rules, spriteNames, blockNames, blockMetadata, materials, tiles, Map.of(), ref -> null,
+                ModSettings.DEFAULT);
+    }
+
+    TerrainCtm(McPatcherPackIndex rules, IntFunction<String> spriteNames,
+               IntFunction<String> blockNames, IntUnaryOperator blockMetadata,
+               IntFunction<?> materials, Map<TileRef, Tile> tiles, Map<Integer, ModTexture> mods,
+               Function<TileRef, Tile> modTiles, ModSettings modSettings) {
         var overlayRules = rules.ctmRules().stream()
                 .filter(rule -> rule.rule().method() == CtmRule.Method.OVERLAY_CTM && rule.cutoutOverlay()).toList();
         overlays = overlayRules.isEmpty() ? null
@@ -55,11 +108,65 @@ final class TerrainCtm {
         this.blockMetadata = blockMetadata;
         this.materials = materials;
         this.tiles = Map.copyOf(tiles);
+        this.mods = Map.copyOf(mods);
+        this.modTiles = modTiles;
+        this.modSettings = modSettings;
+        this.packRules = rules.ctmRules().stream().anyMatch(rule -> rule.rule().method() != CtmRule.Method.OVERLAY_CTM);
         usesBiomes = rules.ctmRules().stream().anyMatch(rule -> !rule.rule().biomes().isEmpty());
     }
 
     Tile replacement(WorldSectionSnapshot snapshot, BlockFaceData data, int i, int dir, int original) {
-        return resolve(resolver, snapshot, data, i, dir, original);
+        Tile tile = packRules || mods.isEmpty() ? resolve(resolver, snapshot, data, i, dir, original) : null;
+        if (tile != null || mods.isEmpty()) {
+            return tile;
+        }
+        ModTexture mod = mods.get(original);
+        if (mod == null) {
+            return null;
+        }
+        if (mod.joined() == null) {
+            return gridTile(mod, snapshot, i, dir);
+        }
+        if (modSettings.disabled()) {
+            return null;
+        }
+        return resolve(modSettings.connectInside() ? mod.joinedInside() : mod.joined(),
+                snapshot, data, i, dir, original);
+    }
+
+    /** The cell a CTM mod {@code pattern} or {@code random} texture draws on one face (ModCtmTexture). */
+    private Tile gridTile(ModTexture grid, WorldSectionSnapshot snapshot, int i, int dir) {
+        if (dir < 0 || dir >= TerrainDirs.COUNT) {
+            return null;
+        }
+        int size = WorldSectionSnapshot.SIZE;
+        int x = snapshot.sectionX() * 16 + i % size - 1;
+        int y = snapshot.sectionY() * 16 + i / (size * size) - 1;
+        int z = snapshot.sectionZ() * 16 + i / size % size - 1;
+        long positionRandom = grid.texture().type() == ModCtmTexture.Type.PATTERN
+                ? 0L : MathHelper.getCoordinateRandom(x, y, z);
+        int cell = grid.texture().gridTile(dir, x, y, z, positionRandom);
+        List<TileRef> cells = grid.texture().tiles();
+        return cell < 0 || cell >= cells.size() ? null : tileFor(cells.get(cell));
+    }
+
+    /**
+     * Numbers the tiles of the CTM mod texture drawn over {@code original}, if any. Called on
+     * the client thread when a state's face row is populated, before any mesh can draw it, so
+     * the sprite index and its GPU tables grow where they always have.
+     */
+    void prepareModTiles(int original) {
+        ModTexture mod = mods.isEmpty() ? null : mods.get(original);
+        if (mod != null) {
+            for (TileRef ref : mod.tiles()) {
+                modTiles.apply(ref);
+            }
+        }
+    }
+
+    private Tile tileFor(TileRef ref) {
+        Tile tile = tiles.get(ref);
+        return tile != null ? tile : modTiles.apply(ref);
     }
 
     Tile overlay(WorldSectionSnapshot snapshot, BlockFaceData data, int i, int dir, int original) {
@@ -85,8 +192,8 @@ final class TerrainCtm {
                 patternOpposite[0], patternOpposite[1]);
         return rules.resolve(query, rule -> neighbours(snapshot, data, rule, i, dir, state, original),
                         rule -> rule.metadata().isEmpty() || rule.metadata().contains(blockMetadata.applyAsInt(state)),
-                        ref -> ref.kind() == TileRef.Kind.DEFAULT || tiles.containsKey(ref))
-                .map(result -> tiles.get(result.tile())).orElse(null);
+                        ref -> ref.kind() == TileRef.Kind.DEFAULT || tileFor(ref) != null)
+                .map(result -> tileFor(result.tile())).orElse(null);
     }
 
     /** Face-plane pattern coordinates of one face direction (the repeat method's grid axes). */
