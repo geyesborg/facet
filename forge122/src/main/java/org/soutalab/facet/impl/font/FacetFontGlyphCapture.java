@@ -449,6 +449,8 @@ public final class FacetFontGlyphCapture {
             org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.beginFontWindow();
         }
         windowUnicode = unicode;
+        org.soutalab.facet.vulkan.FontGlyphProbe.noteGlyphPath(
+                org.soutalab.facet.vulkan.FontGlyphProbe.GlyphPath.WINDOW);
         if (GLYPH_DEBUG && unicode && openLogged < 60) {
             openLogged++;
             System.out.println("[Facet] FACET_OPENGLYPH color=" + colorRed + "," + colorGreen + ","
@@ -552,6 +554,8 @@ public final class FacetFontGlyphCapture {
         fastGlyphs++;
         armed = true;
         windowUnicode = false;
+        org.soutalab.facet.vulkan.FontGlyphProbe.noteGlyphPath(
+                org.soutalab.facet.vulkan.FontGlyphProbe.GlyphPath.SHEET);
         mode = GL_TRIANGLE_STRIP;
         vertexCount = MAX_VERTICES;
         texCoordCount = MAX_VERTICES;
@@ -708,6 +712,8 @@ public final class FacetFontGlyphCapture {
         fastGlyphs++;
         armed = true;
         windowUnicode = true;
+        org.soutalab.facet.vulkan.FontGlyphProbe.noteGlyphPath(
+                org.soutalab.facet.vulkan.FontGlyphProbe.GlyphPath.UNICODE);
         mode = GL_TRIANGLE_STRIP;
         vertexCount = MAX_VERTICES;
         texCoordCount = MAX_VERTICES;
@@ -839,6 +845,8 @@ public final class FacetFontGlyphCapture {
         fastGlyphs++;
         armed = true;
         windowUnicode = unicodePath;
+        org.soutalab.facet.vulkan.FontGlyphProbe.noteGlyphPath(
+                org.soutalab.facet.vulkan.FontGlyphProbe.GlyphPath.ATLAS);
         mode = GL_TRIANGLE_STRIP;
         vertexCount = MAX_VERTICES;
         texCoordCount = MAX_VERTICES;
@@ -1377,6 +1385,29 @@ public final class FacetFontGlyphCapture {
             matrixProbeLines++;
             System.out.println("[Facet] FACET_FONT_GLYPH_MATRIX submitted=" + submitted + " quad=(" + positionX[0]
                     + "," + positionY[0] + ")-(" + positionX[2] + "," + positionY[2] + ") " + matrices());
+        }
+        // Issue #1724 two-pass probe: the same FontGlyphProbe capture the coalesced FontBatch
+        // run records at append time, placed on this per-glyph (direct) submission branch, so a
+        // leg can pair the shadow pass's DIRECT records with the foreground's FONT_RUN records
+        // per glyph. Armed only via the facet.fontGlyphProbe probes token; the guard is one
+        // boolean read when not armed and nothing here changes what is submitted.
+        if (org.soutalab.facet.vulkan.FontGlyphProbe.armed()
+                && backend instanceof org.soutalab.facet.vulkan.VulkanBackendAdapter probeBackend) {
+            float[] probePositions = new float[MAX_VERTICES * 3];
+            float[] probeUv = new float[MAX_VERTICES * 2];
+            for (int i = 0; i < MAX_VERTICES; i++) {
+                probePositions[i * 3] = positionX[i];
+                probePositions[i * 3 + 1] = positionY[i];
+                probePositions[i * 3 + 2] = positionZ[i];
+                probeUv[i * 2] = textureU[i];
+                probeUv[i * 2 + 1] = textureV[i];
+            }
+            org.soutalab.facet.vulkan.FontGlyphProbe.capture(
+                    org.soutalab.facet.vulkan.FontGlyphProbe.Route.DIRECT,
+                    org.soutalab.facet.vulkan.FontGlyphProbe.currentGlyphPath(),
+                    boundTextureName(), boundTextureName(), probePositions, probeUv, probeUv,
+                    MAX_VERTICES, probeBackend.facet$mirroredProjection(),
+                    probeBackend.facet$mirroredModelView());
         }
         boolean taken;
         long submitStarted = TIMINGS ? System.nanoTime() : 0L;
