@@ -71,6 +71,28 @@ public final class CtmAtlas {
     /** Per state Facet draws: which sprite shows which pair, for {@link TerrainCtm#bindStatePairs}. */
     private static final java.util.concurrent.ConcurrentHashMap<IBlockState, Map<String, String>> statePairs =
             new java.util.concurrent.ConcurrentHashMap<>();
+    /**
+     * Composed tiles already registered this atlas registration, by exact content: a tile whose
+     * frames (and, animated, timeline) are byte-identical to an earlier one aliases that tile's
+     * sprite instead of registering a second copy in the stitch. Registration is
+     * single-threaded (atlas stitch), so no synchronisation. Cleared when registration ends;
+     * the sprites themselves stay in the atlas.
+     */
+    private static final Map<DedupKey, List<DedupedTile>> dedupedTiles = new HashMap<>();
+    /** Every composed sprite this registration created, for {@link #releaseComposedSources}. */
+    private static final List<CompactSprite> composedSprites = new ArrayList<>();
+    private static long dedupedTileFrames;
+
+    private record DedupKey(int size, long hash, String timeline) {
+    }
+
+    private record DedupedTile(TileRef tile, List<int[]> framePixels) {
+    }
+
+    /** Composed tile frames this registration aliased instead of registering again. */
+    static long dedupedTileFrames() {
+        return dedupedTileFrames;
+    }
 
     private CtmAtlas() {}
 
@@ -85,6 +107,9 @@ public final class CtmAtlas {
         boundMods = Set.of();
         statePairs.clear();
         resetComposedBudget();
+        dedupedTiles.clear();
+        composedSprites.clear();
+        dedupedTileFrames = 0;
         org.soutalab.facet.forge.mcpatcher.McPatcherRuntime.clear();
         org.soutalab.facet.forge.mcpatcher.FacetCustomSky.clear();
         org.soutalab.facet.forge.mcpatcher.FacetCem.clear();
@@ -110,6 +135,7 @@ public final class CtmAtlas {
         // The CTM mod's own textures come after the pack rules: a pack rule for the same sprite wins.
         registerModTextures(atlas, resources, packs, mipLevels);
         if (paths.isEmpty()) {
+            releaseComposedSources();
             return;
         }
 
@@ -162,6 +188,108 @@ public final class CtmAtlas {
         } catch (IOException e) {
             LOGGER.warn("Unable to read CTM properties during atlas reload", e);
         }
+        releaseComposedSources();
+    }
+
+    /**
+     * Ends a registration's composed-tile bookkeeping: every composed sprite drops the source
+     * pixels it kept for {@link CompactSprite#sourceImage()} (only composition during
+     * registration reads them; a reload recomposes), and the dedup registry lets go of its
+     * references. The sprites' frame data - what the stitch, mip generation and animation
+     * read - is untouched, so a later frame release can actually free a static tile's pixels
+     * instead of the source copy pinning them.
+     */
+    static void releaseComposedSources() {
+        for (CompactSprite sprite : composedSprites) {
+            sprite.releaseSourcePixels();
+        }
+        composedSprites.clear();
+        dedupedTiles.clear();
+        if (dedupedTileFrames > 0) {
+            LOGGER.info("CTM composed tiles: {} duplicate tile frames aliased to an identical tile",
+                    dedupedTileFrames);
+            dedupedTileFrames = 0;
+        }
+    }
+
+    /**
+     * Registers one composed tile, or aliases it to an identical tile already registered this
+     * registration (same size, byte-identical frames, and animated the same timeline and strip
+     * positions, so {@link CompactSprite#sourceImage()} would read back the same source).
+     * Returns the tile faces should name: the canonical tile on a hit, {@code tile} otherwise.
+     * Exact bytes decide - the hash only buckets, every hit is verified frame by frame, alpha
+     * included - so an aliased tile draws pixel-identically.
+     */
+    static TileRef registerComposed(TextureMap atlas, TileRef tile, int size,
+                                    List<int[]> framePixels, ComposedAnimation composed) {
+        return dedupComposed(tile, size, framePixels, composed, atlas::setTextureEntry);
+    }
+
+    /** {@link #registerComposed} with the atlas entry made by {@code register} (contract test). */
+    static TileRef dedupComposed(TileRef tile, int size, List<int[]> framePixels,
+                                 ComposedAnimation composed,
+                                 java.util.function.Consumer<CompactSprite> register) {
+        var key = new DedupKey(size, contentHash(framePixels), timelineKey(composed));
+        var bucket = dedupedTiles.computeIfAbsent(key, unused -> new ArrayList<>());
+        for (DedupedTile earlier : bucket) {
+            if (sameFrames(earlier.framePixels(), framePixels)) {
+                dedupedTileFrames += framePixels.size();
+                return earlier.tile();
+            }
+        }
+        var sprite = composed == null
+                ? new CompactSprite(spriteName(location(tile.path())), size, framePixels.get(0))
+                : new CompactSprite(spriteName(location(tile.path())), size, framePixels, composed);
+        register.accept(sprite);
+        composedSprites.add(sprite);
+        bucket.add(new DedupedTile(tile, framePixels));
+        return tile;
+    }
+
+    private static boolean sameFrames(List<int[]> one, List<int[]> other) {
+        if (one.size() != other.size()) {
+            return false;
+        }
+        for (int frame = 0; frame < one.size(); frame++) {
+            if (!java.util.Arrays.equals(one.get(frame), other.get(frame))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** A content hash over every frame's pixels; collisions only cost an exact comparison. */
+    static long contentHash(List<int[]> framePixels) {
+        long hash = 0xcbf29ce484222325L;
+        for (int[] frame : framePixels) {
+            hash = (hash ^ frame.length) * 0x100000001b3L;
+            for (int pixel : frame) {
+                hash = (hash ^ (pixel & 0xffffffffL)) * 0x100000001b3L;
+            }
+        }
+        return hash;
+    }
+
+    /** The animation identity a deduped tile must share, beyond its frame pixels. */
+    private static String timelineKey(ComposedAnimation composed) {
+        if (composed == null) {
+            return "";
+        }
+        return sectionKey(composed.metadata()) + "|" + sectionKey(composed.sourceTimeline())
+                + "|" + composed.stripFrames();
+    }
+
+    private static String sectionKey(AnimationMetadataSection section) {
+        if (section == null) {
+            return "-";
+        }
+        var key = new StringBuilder();
+        key.append(section.getFrameTime()).append(section.isInterpolate() ? 'i' : 's');
+        for (int step = 0; step < section.getFrameCount(); step++) {
+            key.append(',').append(section.getFrameIndex(step))
+                    .append(':').append(section.getFrameTimeSingle(step));
+        }
+        return key.toString();
     }
 
     private static ResourceLocation location(String path) {
@@ -627,7 +755,7 @@ public final class CtmAtlas {
                     images.get(CtmNeighbourhood.compactTile(slot, q)).frameFor(0)
                             .getRGB(x, y, half, half, pixels, y * size + x, size);
                 }
-                atlas.setTextureEntry(new CompactSprite(spriteName(location(tile.path())), size, pixels));
+                tile = registerComposed(atlas, tile, size, List.of(pixels), null);
             } else {
                 var framePixels = new ArrayList<int[]>(composed.frameCount());
                 for (var frame : composed.frames()) {
@@ -656,8 +784,7 @@ public final class CtmAtlas {
                     }
                     framePixels.add(pixels);
                 }
-                atlas.setTextureEntry(new CompactSprite(spriteName(location(tile.path())), size,
-                        framePixels, composed));
+                tile = registerComposed(atlas, tile, size, framePixels, composed);
             }
             tiles.add(tile);
         }
@@ -1525,8 +1652,8 @@ public final class CtmAtlas {
         var tile = TileRef.sprite("assets/facet/ctm_mod/" + set + "/" + name + ".png");
         ComposedAnimation composed = animationPlan(List.of(image), size).composed();
         if (composed == null) {
-            atlas.setTextureEntry(new CompactSprite(spriteName(location(tile.path())), size,
-                    enlargedCell(image.frameFor(0), x, y, cell, size)));
+            return registerComposed(atlas, tile, size,
+                    List.of(enlargedCell(image.frameFor(0), x, y, cell, size)), null);
         } else {
             var framePixels = new ArrayList<int[]>(composed.frameCount());
             for (var frame : composed.frames()) {
@@ -1539,10 +1666,8 @@ public final class CtmAtlas {
                 }
                 framePixels.add(pixels);
             }
-            atlas.setTextureEntry(new CompactSprite(spriteName(location(tile.path())), size,
-                    framePixels, composed));
+            return registerComposed(atlas, tile, size, framePixels, composed);
         }
-        return tile;
     }
 
     private static List<TileRef> composeModSources(TextureMap atlas, IResourceManager resources,
@@ -1550,7 +1675,9 @@ public final class CtmAtlas {
         var images = new ArrayList<SourceImage>(5);
         for (TileRef tile : texture.tiles()) {
             TextureAtlasSprite source = null;
-            if (tile.path().startsWith("assets/facet/ctm_mod/")) {
+            // A deduped source may alias a composed tile from either generated tree.
+            if (tile.path().startsWith("assets/facet/ctm_mod/")
+                    || tile.path().startsWith("assets/facet/ctm_generated/")) {
                 source = atlas.getTextureExtry(spriteName(location(tile.path())));
             }
             if (source instanceof CompactSprite compact) {
@@ -2108,7 +2235,13 @@ public final class CtmAtlas {
 
     static final class CompactSprite extends TextureAtlasSprite {
         private final int size;
-        private final List<int[]> framePixels;
+        /**
+         * The composed frames, shared with the sprite's frame data - never cloned. Kept only
+         * so registration can read the tile back as a composition source
+         * ({@link #sourceImage()}); {@link #releaseSourcePixels()} drops this reference when
+         * registration ends, leaving the frame data as the one retained copy.
+         */
+        private List<int[]> framePixels;
         /** The source timeline this tile animates on, and the strip frame each composed frame came from. */
         private final AnimationMetadataSection timeline;
         private final List<Integer> stripFrames;
@@ -2116,7 +2249,7 @@ public final class CtmAtlas {
         CompactSprite(String name, int size, int[] pixels) {
             super(name);
             this.size = size;
-            this.framePixels = List.of(pixels.clone());
+            this.framePixels = List.of(pixels);
             this.timeline = null;
             this.stripFrames = List.of(0);
             setIconWidth(size);
@@ -2149,7 +2282,7 @@ public final class CtmAtlas {
         CompactSprite(String name, int size, List<int[]> framePixels, ComposedAnimation composed) {
             super(name);
             this.size = size;
-            this.framePixels = framePixels.stream().map(int[]::clone).toList();
+            this.framePixels = List.copyOf(framePixels);
             this.timeline = composed.sourceTimeline();
             this.stripFrames = composed.stripFrames();
             setIconWidth(size);
@@ -2169,6 +2302,16 @@ public final class CtmAtlas {
         @Override
         public boolean hasCustomLoader(IResourceManager manager, ResourceLocation location) {
             return true;
+        }
+
+        /** Drops the source-pixel reference; the frame data the stitch reads stays. */
+        void releaseSourcePixels() {
+            framePixels = List.of();
+        }
+
+        /** Whether the source pixels are still held (registration has not ended). */
+        boolean holdsSourcePixels() {
+            return !framePixels.isEmpty();
         }
 
         /**
