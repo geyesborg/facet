@@ -183,7 +183,12 @@ public final class Discrim1494PresentProbe {
     private static final long[] beginCbHandles = new long[BEGIN_CB_CAP];
     private static int beginCbCount;
     private static boolean beginCbOverflow;
-    private static final int SUBMIT_CB_CAP = 128;
+    // K7 registry cap: 128 in the leg2180 run, where the registry filled and
+    // submitCbOverflow made already-submitted CBs read as unsubmitted (seat F'
+    // left undecided for exactly that reason). 8192 entries cover a full leg's
+    // submits (leg2180: 465 batches) with wide headroom; overflow past it still
+    // flags rather than silently evicting.
+    private static final int SUBMIT_CB_CAP = 8192;
     private static final long[] submittedCbHandles = new long[SUBMIT_CB_CAP];
     private static final long[] submittedCbBatches = new long[SUBMIT_CB_CAP];
     private static int submittedCbCount;
