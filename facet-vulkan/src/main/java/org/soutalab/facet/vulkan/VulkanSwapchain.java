@@ -2993,6 +2993,9 @@ public final class VulkanSwapchain {
             System.out.println("[Facet] FACET_PRESENT_IDENTITY imageIndex=" + imageIndex
                     + " presentedImage=0x" + Long.toHexString(image)
                     + " restingLayout=" + restingLayout);
+            // #1494 instr: join attach-declaration / real pass-begin / clear facts with
+            // the gate reading above (no-op unless the discrim1494present probe is on).
+            Discrim1494PresentProbe.logPresentInstr(imageIndex, borrowedWritten, restingLayout);
             if (facet$borrowPresentUntouched(true, unconsumedAcquire, borrowedWritten)) {
                 // #1494 gate: no frame submission waited the borrow's acquire, so this frame never
                 // touched the borrowed image - presenting it would put a freshly acquired image's
