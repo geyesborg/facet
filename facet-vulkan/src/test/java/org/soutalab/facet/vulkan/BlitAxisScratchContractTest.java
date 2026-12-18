@@ -30,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * untouched, matching the allocating form's null, and callers must not read a
  * scratch whose fill returned false. The execution tests drive the production
  * helper directly. One assertion set is a source pin, and says so per
- * AGENTS.md: that {@code clipBlitRegion} itself routes through the two scratch
+ * AGENTS.md: that the clip itself routes through the two scratch
  * fields is a wiring shape no device-free execution can observe (the entry
  * point needs a live device), so the shape itself is the contract there.
  */
@@ -111,17 +111,20 @@ class BlitAxisScratchContractTest {
     }
 
     @Test
-    void clipBlitRegionFillsItsTwoScratchFieldsThroughTheIntoForm() throws IOException {
+    void theBlitRecordingFillsItsTwoScratchFieldsThroughTheIntoForm() throws IOException {
+        // #1822 next74 reshaped the clip itself into facet$clipBlitRegionInto,
+        // which takes the two axis scratches as parameters; the wiring pin now
+        // sits on the recording entry point that passes the sink's fields in.
         String sink = source("org/soutalab/facet/vulkan/VulkanDirectGlSink.java");
-        int clipAt = sink.indexOf("private BlitRegion clipBlitRegion(");
-        int clipEnd = sink.indexOf("static final class BlitAxis", clipAt);
-        assertTrue(clipAt >= 0 && clipEnd > clipAt, "the clip method must be found");
-        String clip = sink.substring(clipAt, clipEnd);
-        assertTrue(clip.contains("facet$clipAxisInto(this.blitAxisXScratch"),
+        int blitAt = sink.indexOf("private void recordFramebufferBlit(");
+        int blitEnd = sink.indexOf("private static FboRec mainFramebuffer(", blitAt);
+        assertTrue(blitAt >= 0 && blitEnd > blitAt, "the blit recording method must be found");
+        String blit = sink.substring(blitAt, blitEnd);
+        assertTrue(blit.contains("facet$clipBlitRegionInto(region, this.blitAxisXScratch, this.blitAxisYScratch"),
                 "the X axis must fill the sink's X scratch");
-        assertTrue(clip.contains("facet$clipAxisInto(this.blitAxisYScratch"),
+        assertTrue(blit.contains("this.blitAxisYScratch"),
                 "the Y axis must fill the sink's Y scratch");
-        assertFalse(clip.contains("new BlitAxis"),
+        assertFalse(blit.contains("new BlitAxis"),
                 "the clip must not allocate a fresh axis per blit");
     }
 }

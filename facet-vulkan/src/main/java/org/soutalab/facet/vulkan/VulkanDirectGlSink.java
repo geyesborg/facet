@@ -323,7 +323,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private final float[] maskedClearColourScratch = new float[4];
 
     /**
-     * The two blit-axis scratches (#1822 next72): {@link #clipBlitRegion} fills the
+     * The two blit-axis scratches (#1822 next72): {@code facet$clipBlitRegionInto} fills the
      * X axis into one and the Y axis into the other on every framebuffer blit, and
      * reads both synchronously as scalars to build the clipped region before
      * returning - neither axis is retained, and no call between a fill and its last
@@ -344,6 +344,18 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
      */
     private final BlitTransfer blitColorScratch = new BlitTransfer();
     private final BlitTransfer blitDepthStencilScratch = new BlitTransfer();
+
+    /**
+     * The clipped blit region's scratch (#1822 next74): {@code recordFramebufferBlit}
+     * clipped the requested region into a fresh {@link BlitRegion} record on every
+     * blit - and, on the borrowed-side path, flipped that into a second fresh record -
+     * only for the transfer conversion and recording to read the ten values
+     * synchronously and discard them. The clip (and the flip, when it applies) now
+     * refills this one scratch in place; the requested record at the framebuffer-ops
+     * boundary is untouched. One slot is enough: exactly one clipped region is live
+     * at a time inside the recording call, and nothing retains it.
+     */
+    private final BlitRegionScratch blitRegionScratch = new BlitRegionScratch();
 
     /**
      * Refills {@code scratch} with the attachment formats of {@code attachments} in
@@ -3683,7 +3695,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         return mask;
     }
 
-    private void recordFramebufferBlit(long srcId, long dstId, BlitRegion region) {
+    private void recordFramebufferBlit(long srcId, long dstId, BlitRegion requested) {
         VkCommandBuffer cmd = DirectGlFrameBridge.commandBuffer();
         if (cmd == null) {
             return;
@@ -3694,8 +3706,9 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         if (src == null || dst == null) {
             return;
         }
-        region = clipBlitRegion(region, src.targets, dst.targets);
-        if (region == null) {
+        BlitRegionScratch region = this.blitRegionScratch;
+        if (!facet$clipBlitRegionInto(region, this.blitAxisXScratch, this.blitAxisYScratch,
+                requested, src.targets, dst.targets)) {
             return;
         }
         // P21: exactly one side borrowed (FBO 0 over a live borrow) means the two images
@@ -3707,7 +3720,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         boolean dstBorrowed = dstId == 0 && FrameCoordinator.mainTargetBorrowedAny();
         boolean forceBlit = srcBorrowed != dstBorrowed;
         if (forceBlit) {
-            region = facet$flipBlitRegionY(region, srcBorrowed, dstBorrowed,
+            facet$flipBlitRegionYInto(region, srcBorrowed, dstBorrowed,
                     src.targets.height(), dst.targets.height());
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -3744,23 +3757,119 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         return target;
     }
 
-    private BlitRegion clipBlitRegion(BlitRegion region, ActiveRenderTargets source, ActiveRenderTargets destination) {
-        if (!facet$clipAxisInto(this.blitAxisXScratch, region.srcX0(), region.srcX1(), source.width(),
+    /**
+     * The refill form of the blit-region clip (#1822 next74): runs the same two
+     * axis clips the allocating form ran, in the same order, and only when both
+     * axes survive writes all ten values into {@code target} through
+     * {@link #facet$refillBlitRegion} and returns true. A rejected axis returns
+     * false and leaves {@code target} untouched, matching the allocating form's
+     * null; callers must not read a scratch whose fill returned false. Static
+     * and pure apart from the refills themselves (the axis scratches are passed
+     * in), so the rule is pinned without a device.
+     */
+    static boolean facet$clipBlitRegionInto(BlitRegionScratch target, BlitAxis xScratch, BlitAxis yScratch,
+                                            BlitRegion region, ActiveRenderTargets source,
+                                            ActiveRenderTargets destination) {
+        if (!facet$clipAxisInto(xScratch, region.srcX0(), region.srcX1(), source.width(),
                 region.dstX0(), region.dstX1(), destination.width())
-                || !facet$clipAxisInto(this.blitAxisYScratch, region.srcY0(), region.srcY1(), source.height(),
+                || !facet$clipAxisInto(yScratch, region.srcY0(), region.srcY1(), source.height(),
                 region.dstY0(), region.dstY1(), destination.height())) {
-            return null;
+            return false;
         }
-        BlitAxis x = this.blitAxisXScratch;
-        BlitAxis y = this.blitAxisYScratch;
-        return new BlitRegion(x.src0(), y.src0(), x.src1(), y.src1(),
-                x.dst0(), y.dst0(), x.dst1(), y.dst1(), region.aspectMask(), region.linearFilter());
+        facet$refillBlitRegion(target, xScratch.src0(), yScratch.src0(), xScratch.src1(), yScratch.src1(),
+                xScratch.dst0(), yScratch.dst0(), xScratch.dst1(), yScratch.dst1(),
+                region.aspectMask(), region.linearFilter());
+        return true;
+    }
+
+    /**
+     * One clipped blit region as a reusable scratch (#1822 next74): the ten
+     * values {@link #facet$clipBlitRegionInto} last filled, read by value only,
+     * with the {@link BlitRegion} record's accessor names. The sole production
+     * consumer is {@code recordFramebufferBlit}, which reads the values
+     * synchronously through the transfer conversion and recording and never
+     * stores the scratch, so the next refill cannot disturb a live reader.
+     * Equivalence-only: a refilled scratch carries exactly the values a fresh
+     * record would have carried.
+     */
+    static final class BlitRegionScratch {
+        private int srcX0;
+        private int srcY0;
+        private int srcX1;
+        private int srcY1;
+        private int dstX0;
+        private int dstY0;
+        private int dstX1;
+        private int dstY1;
+        private int aspectMask;
+        private boolean linearFilter;
+
+        int srcX0() {
+            return this.srcX0;
+        }
+
+        int srcY0() {
+            return this.srcY0;
+        }
+
+        int srcX1() {
+            return this.srcX1;
+        }
+
+        int srcY1() {
+            return this.srcY1;
+        }
+
+        int dstX0() {
+            return this.dstX0;
+        }
+
+        int dstY0() {
+            return this.dstY0;
+        }
+
+        int dstX1() {
+            return this.dstX1;
+        }
+
+        int dstY1() {
+            return this.dstY1;
+        }
+
+        int aspectMask() {
+            return this.aspectMask;
+        }
+
+        boolean linearFilter() {
+            return this.linearFilter;
+        }
+    }
+
+    /**
+     * Writes all ten region values into {@code target} at once. The single
+     * write point behind {@link #facet$clipBlitRegionInto}: a refill overwrites
+     * every component, so no stale edge, aspect, or filter survives from the
+     * previous blit.
+     */
+    static void facet$refillBlitRegion(BlitRegionScratch target, int srcX0, int srcY0, int srcX1, int srcY1,
+                                       int dstX0, int dstY0, int dstX1, int dstY1,
+                                       int aspectMask, boolean linearFilter) {
+        target.srcX0 = srcX0;
+        target.srcY0 = srcY0;
+        target.srcX1 = srcX1;
+        target.srcY1 = srcY1;
+        target.dstX0 = dstX0;
+        target.dstY0 = dstY0;
+        target.dstX1 = dstX1;
+        target.dstY1 = dstY1;
+        target.aspectMask = aspectMask;
+        target.linearFilter = linearFilter;
     }
 
     /**
      * One clipped blit axis as a reusable scratch (#1822 next72): the four texel
      * edges {@link #facet$clipAxisInto} last filled, read by value only. The sole
-     * production consumer is {@link #clipBlitRegion}, which reads the edges
+     * production consumer is {@code facet$clipBlitRegionInto}, which reads the edges
      * synchronously while assembling the clipped region and never stores the
      * axis, so the next refill cannot disturb a live reader. Equivalence-only:
      * a refilled scratch carries exactly the values a fresh record would have
@@ -3907,23 +4016,40 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
      */
     static BlitRegion facet$flipBlitRegionY(BlitRegion region, boolean srcBorrowed, boolean dstBorrowed,
                                             int srcHeight, int dstHeight) {
-        int srcY0 = region.srcY0();
-        int srcY1 = region.srcY1();
-        int dstY0 = region.dstY0();
-        int dstY1 = region.dstY1();
+        BlitRegionScratch scratch = new BlitRegionScratch();
+        facet$refillBlitRegion(scratch, region.srcX0(), region.srcY0(), region.srcX1(), region.srcY1(),
+                region.dstX0(), region.dstY0(), region.dstX1(), region.dstY1(),
+                region.aspectMask(), region.linearFilter());
+        facet$flipBlitRegionYInto(scratch, srcBorrowed, dstBorrowed, srcHeight, dstHeight);
+        return new BlitRegion(scratch.srcX0(), scratch.srcY0(), scratch.srcX1(), scratch.srcY1(),
+                scratch.dstX0(), scratch.dstY0(), scratch.dstX1(), scratch.dstY1(),
+                scratch.aspectMask(), scratch.linearFilter());
+    }
+
+    /**
+     * The in-place form of the P21 blit conversion (#1822 next74): flips the
+     * borrowed side's Y endpoints inside {@code target} and leaves every other
+     * component untouched. The endpoint arithmetic is
+     * {@link PresentFlip#flipBlitAxis} inlined - {@code (height - y1, height - y0)} -
+     * so the production path pays no per-flip array either; the contract test
+     * pins the two forms equal. Production flips the sink's one region scratch
+     * through this form; the allocating form above stays for record-shaped
+     * callers.
+     */
+    static void facet$flipBlitRegionYInto(BlitRegionScratch target, boolean srcBorrowed, boolean dstBorrowed,
+                                          int srcHeight, int dstHeight) {
         if (srcBorrowed) {
-            int[] flipped = PresentFlip.flipBlitAxis(srcHeight, srcY0, srcY1);
-            srcY0 = flipped[0];
-            srcY1 = flipped[1];
+            int srcY0 = srcHeight - target.srcY1;
+            int srcY1 = srcHeight - target.srcY0;
+            target.srcY0 = srcY0;
+            target.srcY1 = srcY1;
         }
         if (dstBorrowed) {
-            int[] flipped = PresentFlip.flipBlitAxis(dstHeight, dstY0, dstY1);
-            dstY0 = flipped[0];
-            dstY1 = flipped[1];
+            int dstY0 = dstHeight - target.dstY1;
+            int dstY1 = dstHeight - target.dstY0;
+            target.dstY0 = dstY0;
+            target.dstY1 = dstY1;
         }
-        return new BlitRegion(region.srcX0(), srcY0, region.srcX1(), srcY1,
-                region.dstX0(), dstY0, region.dstX1(), dstY1,
-                region.aspectMask(), region.linearFilter());
     }
 
     /**
@@ -3938,7 +4064,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
      * write to the end changes no observable behaviour.
      */
     private boolean facet$blitTransferInto(BlitTransfer target, VkCommandBuffer cmd, MemoryStack stack,
-                                           FramebufferImage source, FramebufferImage destination, BlitRegion region,
+                                           FramebufferImage source, FramebufferImage destination,
+                                           BlitRegionScratch region,
                                            int requestedAspects, boolean forceBlit) {
         if (source == null || destination == null || source.handle() == destination.handle()) {
             return false;
@@ -3980,7 +4107,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     }
 
     private static void recordBlitTransfer(VkCommandBuffer cmd, MemoryStack stack,
-                                           BlitTransfer transfer, BlitRegion region) {
+                                           BlitTransfer transfer, BlitRegionScratch region) {
         if (transfer == null) {
             return;
         }
