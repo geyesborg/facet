@@ -769,6 +769,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     /** S-1/S-2 permanent shadow-pass telemetry: host-visible readback for DEVICE_LOCAL shadowCullCounters. */
     private final VulkanHostBuffer[] shadowCullCounterReadback = new VulkanHostBuffer[FRAME_SLOTS];
     private final boolean[] shadowCullRecorded = new boolean[FRAME_SLOTS];
+    /**
+     * #1494 sink fix: the frontend frame id at which the slot's shadow cull
+     * was last recorded (the per-frame stamp {@link #gpuCullDrawReady} reads;
+     * {@code Long.MIN_VALUE} = never). The boolean alone is sticky - it is
+     * set at record and only cleared by the counter drain - so without the
+     * stamp the drawPass guard cannot tell "recorded for this frame" from
+     * "recorded once, some frames ago".
+     */
+    private final long[] shadowCullRecordedFrame = newFrameSlotFrameStamps();
     private final int[] shadowCullSubmittedSections = new int[FRAME_SLOTS];
     private final VulkanHostBuffer[] shadowCullParams = new VulkanHostBuffer[FRAME_SLOTS];
     private final VulkanHostBuffer[] shadowCullFaceCounts = new VulkanHostBuffer[FRAME_SLOTS];
@@ -808,6 +817,23 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private long lastAtlasKey;
     /** Whether a cull dispatch has ever been recorded into the frame slot (GPU readback gate). */
     private final boolean[] cullRecorded = new boolean[FRAME_SLOTS];
+    /**
+     * #1494 sink fix: the frontend frame id at which the slot's main cull
+     * was last recorded or certified for reuse ({@code Long.MIN_VALUE} =
+     * never). Unlike {@link #cullRecorded} - which stays set once true (the
+     * readback gates and the static-reuse check read it that way, and the
+     * slot's buffers do keep the completed dispatch) - this stamp is what
+     * lets the drawPass guard require a producer record for the frame
+     * actually being drawn. See {@link #gpuCullDrawReady}.
+     */
+    private final long[] cullRecordedFrame = newFrameSlotFrameStamps();
+
+    /** Per-slot frame stamps before any record: no real frame id can equal the sentinel. */
+    private static long[] newFrameSlotFrameStamps() {
+        long[] stamps = new long[FRAME_SLOTS];
+        java.util.Arrays.fill(stamps, Long.MIN_VALUE);
+        return stamps;
+    }
     /** Whether the slot's latest cull dispatch already fed the #1748 cluster census. */
     private final boolean[] clusterCullDrained = new boolean[FRAME_SLOTS];
     /** Whether the slot's cull-command readback has captured at least once. */
@@ -2472,6 +2498,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     || kind == TerrainPassKind.SHADOW_TRANSLUCENT;
             boolean usedSortedIndices = false;
             int consumedCommands = count;
+            // #1494 sink fix: how many indirect records this run actually
+            // issues. The staging branch below compacts zero-vertex commands
+            // out of the staged run, so this can drop below count (and to 0,
+            // in which case no indirect draw is issued at all); the sorted
+            // translucent path stages its own records and keeps count.
+            int issuedCount = count;
             int largestIndexCount = 0;
             if (isTranslucent && useIndirect && maxDrawCount != 0 && !sampleCaptureArmed
                     && (end - index) > 1 && sortedIndexBuffers[slot] != null) {
@@ -2552,24 +2584,49 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                         tdsIndirectScratch = new int[Math.max(words, tdsIndirectScratch.length * 2)];
                     }
                     int[] stage = tdsIndirectScratch;
-                    for (int i = 0; i < count; i++) {
-                        int command = (index + i) * 4;
-                        int indexCount = packed[command];
-                        fillIndirectRecord(stage, i * 5, indexCount, 0,
-                                packed[command + 1] * 4, packed[command + 2]);
-                        if (fuseScan) {
+                    // #1494 sink fix: stage only commands that carry
+                    // vertices, compacted to the front of the scratch. A
+                    // zero-indexCount command draws zero fragments on any
+                    // driver, so dropping it cannot change a correct frame;
+                    // what it removes is the defect shape itself: on the
+                    // pause-open frame whose GPU cull arm lapsed, this seat
+                    // issued the presented image content window's only
+                    // recorded draw (facet-1494bandb2-1219, branch (b)),
+                    // in the zero-vertex K19 identity this seat reports
+                    // (vertices hardcoded 0, instances 1). A staged run
+                    // that carries no vertices at all now issues no draw,
+                    // so an empty draw can no longer be a window's only
+                    // recorded draw; the seat tag and staged-command
+                    // identity noted at the issue seat below let the
+                    // successor acceptance leg read what this seat staged
+                    // directly. The scan totals are accumulated over the
+                    // same words the old loop read: zero commands
+                    // contribute 0 to both, so largestIndexCount and
+                    // vertexSum are unchanged.
+                    if (fuseScan) {
+                        for (int i = 0; i < count; i++) {
+                            int indexCount = packed[(index + i) * 4];
                             largestIndexCount = Math.max(largestIndexCount, indexCount);
                             vertexSum += indexCount;
                         }
                     }
-                    MemorySegment.copy(stage, 0, segment, ValueLayout.JAVA_INT,
-                            (long) base * COMMAND_STRIDE, words);
+                    int staged = compactIndirectStage(packed, index, count, stage);
+                    issuedCount = staged;
+                    if (staged > 0) {
+                        MemorySegment.copy(stage, 0, segment, ValueLayout.JAVA_INT,
+                                (long) base * COMMAND_STRIDE, staged * 5);
+                    }
                     if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkStage");
                     if (sampleCaptureArmed) {
                         anyIndirect = true;
-                        stagedTotal += count;
-                        stagedMismatches += readBackStagedRun(segment, base, count, packed, index,
-                                general, kind, watchedBySlot);
+                        stagedTotal += staged;
+                        // The readback compares the staged run word-for-word
+                        // against the packed range; that correspondence only
+                        // holds when nothing was compacted out of the run.
+                        if (staged == count) {
+                            stagedMismatches += readBackStagedRun(segment, base, count, packed, index,
+                                    general, kind, watchedBySlot);
+                        }
                     }
                 }
             }
@@ -2588,10 +2645,22 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 indices.bind(cmd);
             }
             if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkBind");
-            if (count > 0) {
+            // The sorted translucent path reassigns count after issuedCount
+            // was initialised, so its issued total is count itself.
+            int drawCount = usedSortedIndices ? count : issuedCount;
+            if (drawCount > 0) {
+                // #1494 sink fix instrument (facet-1494bandb2-1219 PREREG):
+                // the first staged command's packed identity, noted on the
+                // first batch so a successor leg reads what the sink staged
+                // directly instead of inferring the seat from draw counts.
+                // The sorted translucent path stages out of its own sorted
+                // buffers, so its identity stays unnamed (-1).
+                int firstStaged = usedSortedIndices ? -1 : firstNonZeroCommand(packed, index, count);
+                long firstIndexCount = firstStaged >= 0 ? packed[firstStaged * 4] : -1L;
+                long firstInstance = firstStaged >= 0 ? packed[firstStaged * 4 + 2] : -1L;
                 if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkIssue");
-                for (int submitted = 0; submitted < count;) {
-                    int batch = indirectBatchSize(count - submitted, maxDrawCount);
+                for (int submitted = 0; submitted < drawCount;) {
+                    int batch = indirectBatchSize(drawCount - submitted, maxDrawCount);
                     VK10.vkCmdDrawIndexedIndirect(cmd, indirectBuffers[slot].buffer(),
                             (long) (base + submitted) * COMMAND_STRIDE, batch, COMMAND_STRIDE);
                     DrawCounters.noteLane1Draw(cmd.address());
@@ -2599,38 +2668,57 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     // no per-draw sampled image or pipeline handle at this seat).
                     org.soutalab.facet.vulkan.Discrim1494PresentProbe.noteK19Draw(cmd.address(),
                             0L, 0L, 0L, 0L, 1L,
-                            org.soutalab.facet.vulkan.Discrim1494PresentProbe.K19_CLASS_LANE1, 0, 0);
+                            org.soutalab.facet.vulkan.Discrim1494PresentProbe.K19_CLASS_LANE1, 0, 0,
+                            org.soutalab.facet.vulkan.Discrim1494PresentProbe.K19_SEAT_SINK_INDIRECT,
+                            submitted == 0 ? firstIndexCount : -1L,
+                            submitted == 0 ? firstInstance : -1L);
                     submitted += batch;
                     if (sinkTrace) {
                         traceDrawIndirectCalls++;
                     }
                 }
                 if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkIssue");
-                indirectCursor[slot] = base + count;
+                indirectCursor[slot] = base + drawCount;
                 index += consumedCommands;
                 if (sinkTrace) {
                     traceStagedRuns++;
-                    traceStagedCommands += count;
+                    traceStagedCommands += drawCount;
                 }
+            } else if (count > 0 && !usedSortedIndices) {
+                // #1494 sink fix: the whole staged run was zero-vertex
+                // commands; nothing is issued, but the run's commands are
+                // still consumed so the caller's walk advances exactly as
+                // before (and the direct remainder below stays empty,
+                // because consumedCommands covers the full run here).
+                index += consumedCommands;
             }
             if (index < end) {
-                int directCount = end - index;
-                if (sampleCaptureArmed) {
-                    anyDirect = true;
-                    directTotal += directCount;
-                }
+                int directCount = 0;
                 if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkIssue");
                 for (int i = index; i < end; i++) {
                     int command = i * 4;
+                    // #1494 sink fix: a zero-indexCount command is a
+                    // zero-vertex draw at this seat too; it produces no
+                    // fragments, so it is not issued (same suppression as
+                    // the indirect staging above).
+                    if (packed[command] == 0) {
+                        continue;
+                    }
                     VK10.vkCmdDrawIndexed(cmd, packed[command], 1, 0, packed[command + 1] * 4,
                             packed[command + 2]);
                     DrawCounters.noteLane1Draw(cmd.address());
                     org.soutalab.facet.vulkan.Discrim1494PresentProbe.noteK19Draw(cmd.address(),
                             0L, 0L, 0L, packed[command], 1L,
-                            org.soutalab.facet.vulkan.Discrim1494PresentProbe.K19_CLASS_LANE1, 0, 0);
+                            org.soutalab.facet.vulkan.Discrim1494PresentProbe.K19_CLASS_LANE1, 0, 0,
+                            org.soutalab.facet.vulkan.Discrim1494PresentProbe.K19_SEAT_SINK_DIRECT, -1L, -1L);
+                    directCount++;
                 }
                 if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkIssue");
-                if (sinkTrace) {
+                if (sampleCaptureArmed && directCount > 0) {
+                    anyDirect = true;
+                    directTotal += directCount;
+                }
+                if (sinkTrace && directCount > 0) {
                     traceDirectRuns++;
                     traceDirectCommands += directCount;
                     traceDrawCalls += directCount;
@@ -2654,6 +2742,44 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     + " direct=" + directTotal + " kind=" + kind);
         }
         if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkEpilogue");
+    }
+
+    /**
+     * #1494 sink fix: stages a run's packed commands into indirect records,
+     * compacting out the zero-vertex commands (packed indexCount == 0).
+     * Returns how many records were staged; the staged records occupy the
+     * first {@code returned * 5} words of {@code stage}, in the run's
+     * original order. Pure (the production staging path in
+     * {@link #sinkDraw} calls exactly this), contract tested by
+     * Discrim1494SinkFixContractTest.
+     */
+    static int compactIndirectStage(int[] packed, int index, int count, int[] stage) {
+        int staged = 0;
+        for (int i = 0; i < count; i++) {
+            int command = (index + i) * 4;
+            int indexCount = packed[command];
+            if (indexCount == 0) {
+                continue;
+            }
+            fillIndirectRecord(stage, staged * 5, indexCount, 0,
+                    packed[command + 1] * 4, packed[command + 2]);
+            staged++;
+        }
+        return staged;
+    }
+
+    /**
+     * #1494 sink fix instrument: the packed index of the first command in
+     * {@code packed[index, index + count)} that carries vertices, or -1
+     * when the whole range is zero-vertex. Pure.
+     */
+    static int firstNonZeroCommand(int[] packed, int index, int count) {
+        for (int i = 0; i < count; i++) {
+            if (packed[(index + i) * 4] != 0) {
+                return index + i;
+            }
+        }
+        return -1;
     }
 
     /** One VkDrawIndexedIndirectCommand record (5 words) into a heap scratch. */
@@ -3374,6 +3500,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             }
             cullSectionCounts[slot] = 0;
             cullSlotVanillaHiZ[slot] = false;
+            // #1494 sink fix: reuse certifies the slot's completed dispatch
+            // for THIS frame, so the per-frame stamp advances with the arm.
+            cullRecordedFrame[slot] = frameId;
             indirectCommandBuffer = commandBuffer.address();
             indirectSlot = slot;
             drawStage.armIndirect(frameId);
@@ -3493,6 +3622,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 VK10.vkCmdDispatch(commandBuffer, lastMainCullGroups, 1, 1);
             }
             cullRecorded[slot] = true;
+            cullRecordedFrame[slot] = frameId;
             clusterCullDrained[slot] = false;
             staticCullGate.recordDispatch(slot, store.generation(), descCount,
                     cameraSection, frustum, twoStage, hiZActive);
@@ -3721,6 +3851,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             copyShadowCullCountersToReadback(commandBuffer, slot, stack);
         }
         shadowCullRecorded[slot] = true;
+        shadowCullRecordedFrame[slot] = shadowFrameId;
         shadowCullSubmittedSections[slot] = descCount;
         shadowIndirectCommandBuffer = commandBuffer.address();
         shadowIndirectSlot = slot;
@@ -3984,6 +4115,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             totalMainCullGroups += lastMainCullGroups;
             VK10.vkCmdDispatch(commandBuffer, lastMainCullGroups, 1, 1);
             cullRecorded[slot] = true;
+            cullRecordedFrame[slot] = frameId;
             clusterCullDrained[slot] = false;
 
             if (boxCount > 0) {
@@ -4071,6 +4203,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             copyShadowCullCountersToReadback(commandBuffer, slot, stack);
         }
         shadowCullRecorded[slot] = true;
+        shadowCullRecordedFrame[slot] = shadowFrameId;
         shadowCullSubmittedSections[slot] = descCount;
         indirectCommandBuffer = cmdHandle;
         indirectSlot = slot;
@@ -4273,9 +4406,24 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * counts and write whatever they decode to (the seq337 single Lane 1
      * draw behind the pause-open black frame). Pure decision, contract
      * tested by Discrim1494BandBContractTest.
+     *
+     * <p>#1494 sink fix (facet-1494bandb2-1219 secondary finding): the
+     * recorded boolean alone is sticky - the main flag is set at record and
+     * never reset (only the shadow flag is, by its counter drain) - so the
+     * Band B guard as landed could not express "recorded for the frame
+     * being drawn": after a slot's first-ever record it passed permanently,
+     * including on a later frame whose own cull record never happened (the
+     * pause-open lapse shape). The guard therefore also requires the
+     * slot's per-frame stamp ({@code cullRecordedFrame} /
+     * {@code shadowCullRecordedFrame}, stamped at every record and at the
+     * static-reuse certification) to equal the current frame id. The
+     * sticky boolean stays as the "ever recorded" conjunct so a slot whose
+     * buffers were never produced into is rejected even if a stamp were
+     * somehow current.
      */
-    static boolean gpuCullDrawReady(boolean cullRecordedForSlot) {
-        return cullRecordedForSlot;
+    static boolean gpuCullDrawReady(boolean cullRecordedForSlot, long cullRecordedFrame,
+                                    long currentFrameId) {
+        return cullRecordedForSlot && cullRecordedFrame == currentFrameId;
     }
 
     @Override
@@ -4290,9 +4438,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         ShellStream shell = stream instanceof ShellStream s ? s : null;
         VkCommandBuffer cmd = commandBufferFor(stream);
         int slot = Math.floorMod(stream.frameSlot(), FRAME_SLOTS);
-        // #1494 Band B: never issue the indirect-count draw for a slot whose
-        // cull producer has not recorded into it (see gpuCullDrawReady).
-        if (!gpuCullDrawReady(kind.isShadow() ? shadowCullRecorded[slot] : cullRecorded[slot])) {
+        // #1494 Band B + sink fix: never issue the indirect-count draw for
+        // a slot whose cull producer has not recorded into it for this
+        // frame (see gpuCullDrawReady).
+        if (!gpuCullDrawReady(kind.isShadow() ? shadowCullRecorded[slot] : cullRecorded[slot],
+                kind.isShadow() ? shadowCullRecordedFrame[slot] : cullRecordedFrame[slot],
+                kind.isShadow() ? world.shadowFrameId() : frameId)) {
             return;
         }
         GpuOrHostBuffer cmds = kind.isShadow() ? shadowCullCommands[slot] : cullCommands[slot];
@@ -4362,7 +4513,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 DrawCounters.noteLane1Draw(cmd.address());
                 org.soutalab.facet.vulkan.Discrim1494PresentProbe.noteK19Draw(cmd.address(),
                         0L, 0L, 0L, 0L, 1L,
-                        org.soutalab.facet.vulkan.Discrim1494PresentProbe.K19_CLASS_LANE1, 0, 0);
+                        org.soutalab.facet.vulkan.Discrim1494PresentProbe.K19_CLASS_LANE1, 0, 0,
+                        org.soutalab.facet.vulkan.Discrim1494PresentProbe.K19_SEAT_GPUCULL, -1L, -1L);
                 VK12.vkCmdDrawIndexedIndirectCount(cmd, cmds.buffer(),
                         (long) drawBase * MAX_SECTIONS * COMMAND_STRIDE, ctrs.buffer(),
                         (long) drawRegion * Integer.BYTES, maxDraws, COMMAND_STRIDE);

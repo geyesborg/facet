@@ -29,15 +29,29 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * source-shape contract (the code's shape is the contract, per the
  * repository rule): the guard only exists as wiring inside the device-bound
  * draw body, so no device-free call can execute it.
+ *
+ * <p>Extended by the #1494 sink fix (facet-1494sinkfix-1219): the
+ * facet-1494bandb2-1219 re-analysis recorded that the main
+ * {@code cullRecorded} flag is never reset, so the original one-argument
+ * decision could not distinguish a record for the frame being drawn from
+ * a record made once, frames earlier. The decision now also takes the
+ * slot's per-frame stamp and the current frame id.
  */
 class Discrim1494BandBContractTest {
 
     @Test
     void gpuCullDrawRequiresRecordedCullForSlot() {
-        assertFalse(Lane1TerrainFrontend.gpuCullDrawReady(false),
+        assertFalse(Lane1TerrainFrontend.gpuCullDrawReady(false, 7L, 7L),
                 "a slot with no recorded cull must not issue the GPU-cull draw");
-        assertTrue(Lane1TerrainFrontend.gpuCullDrawReady(true),
-                "a slot with a recorded cull issues the GPU-cull draw as before");
+        assertTrue(Lane1TerrainFrontend.gpuCullDrawReady(true, 7L, 7L),
+                "a slot whose cull was recorded for this frame issues the GPU-cull draw as before");
+        // #1494 sink fix: the recorded boolean is sticky (the main flag is
+        // never reset), so a record from an earlier frame must not pass -
+        // that is the pause-open lapse shape the stamp exists to reject.
+        assertFalse(Lane1TerrainFrontend.gpuCullDrawReady(true, 6L, 7L),
+                "a slot whose last cull record is from an earlier frame must not issue the GPU-cull draw");
+        assertFalse(Lane1TerrainFrontend.gpuCullDrawReady(true, Long.MIN_VALUE, 7L),
+                "a slot with no frame stamp must not issue the GPU-cull draw");
     }
 
     @Test
@@ -52,6 +66,9 @@ class Discrim1494BandBContractTest {
         String guardSeat = src.substring(guard, issue);
         assertTrue(guardSeat.contains("shadowCullRecorded[slot]") && guardSeat.contains("cullRecorded[slot]"),
                 "the guard must read the slot's main and shadow cull records");
+        assertTrue(guardSeat.contains("shadowCullRecordedFrame[slot]")
+                        && guardSeat.contains("cullRecordedFrame[slot]"),
+                "the guard must read the slot's main and shadow per-frame cull stamps");
     }
 
     private static String sourceOf(String name) throws IOException {
