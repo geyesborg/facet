@@ -41,6 +41,16 @@ final class DirectGlProgramStore {
 
     private final DirectGlRuntime shell;
 
+    // #1822 next65: scalar uniform setters refill these store-owned scratches
+    // instead of allocating a fresh array per call. The consumers below
+    // (putFloats / putInts / putSamplerOrInts) copy the values synchronously
+    // into the program's uniform block / sampler table and never retain the
+    // array, and no consumer re-enters a scalar setter, so one shared scratch
+    // per element type is equivalence-only. The explicit value count travels
+    // with the call because bulkCount reads the count, not the array length.
+    private final float[] scalarFloatScratch = new float[4];
+    private final int[] scalarIntScratch = new int[4];
+
     /**
      * The one name space for shader and program objects. Real GL draws both from a
      * single pool of names, so an id names at most one object of either kind; two
@@ -1245,13 +1255,33 @@ final class DirectGlProgramStore {
         putFloats(this.programs.get(this.currentProgram), location, values);
     }
 
+    static float[] fillScalarFloatScratch(float[] scratch, float v0, float v1, float v2, float v3) {
+        scratch[0] = v0;
+        scratch[1] = v1;
+        scratch[2] = v2;
+        scratch[3] = v3;
+        return scratch;
+    }
+
+    static int[] fillScalarIntScratch(int[] scratch, int v0, int v1, int v2, int v3) {
+        scratch[0] = v0;
+        scratch[1] = v1;
+        scratch[2] = v2;
+        scratch[3] = v3;
+        return scratch;
+    }
+
     private void putFloats(DirectGlRecords.Program rec, int location, float[] values) {
+        putFloats(rec, location, values, values.length);
+    }
+
+    private void putFloats(DirectGlRecords.Program rec, int location, float[] values, int valueCount) {
         var member = memberOf(rec, location);
         ByteBuffer block = rec == null ? null : rec.uniformBlock;
         if (member == null || block == null) {
             return;
         }
-        int count = bulkCount(member, values.length);
+        int count = bulkCount(member, valueCount);
         for (int i = 0; i < count; i++) {
             int offset = bulkOffset(member, i);
             if (offset + 4 <= block.capacity()) {
@@ -1266,12 +1296,16 @@ final class DirectGlProgramStore {
     }
 
     private void putInts(DirectGlRecords.Program rec, int location, int[] values) {
+        putInts(rec, location, values, values.length);
+    }
+
+    private void putInts(DirectGlRecords.Program rec, int location, int[] values, int valueCount) {
         var member = memberOf(rec, location);
         ByteBuffer block = rec == null ? null : rec.uniformBlock;
         if (member == null || block == null) {
             return;
         }
-        int count = bulkCount(member, values.length);
+        int count = bulkCount(member, valueCount);
         for (int i = 0; i < count; i++) {
             int offset = bulkOffset(member, i);
             if (offset + 4 <= block.capacity()) {
@@ -1282,70 +1316,74 @@ final class DirectGlProgramStore {
     }
 
     public void uniform1f(int location, float v0) {
-        putFloats(location, new float[] {v0});
+        putFloats(this.programs.get(this.currentProgram), location, fillScalarFloatScratch(this.scalarFloatScratch, v0, 0.0f, 0.0f, 0.0f), 1);
     }
 
     public void uniform1d(int location, double v0) {
-        putFloats(location, new float[] {(float) v0});
+        putFloats(this.programs.get(this.currentProgram), location, fillScalarFloatScratch(this.scalarFloatScratch, (float) v0, 0.0f, 0.0f, 0.0f), 1);
     }
 
     public void uniform1i(int location, int v0) {
-        putSamplerOrInts(this.programs.get(this.currentProgram), location, new int[] {v0});
+        putSamplerOrInts(this.programs.get(this.currentProgram), location, fillScalarIntScratch(this.scalarIntScratch, v0, 0, 0, 0), 1);
     }
 
     /** A 1i/1iv write: a sampler location seats texture units, anything else is a plain int write. */
     private void putSamplerOrInts(DirectGlRecords.Program program, int location, int[] values) {
+        putSamplerOrInts(program, location, values, values.length);
+    }
+
+    private void putSamplerOrInts(DirectGlRecords.Program program, int location, int[] values, int valueCount) {
         if (program != null && program.compiled != null) {
             int sampler = resolveLocation(program, location) - program.compiled.uniforms().size();
             if (sampler >= 0 && sampler < program.samplerUnits.length) {
-                int count = Math.min(values.length, program.samplerUnits.length - sampler);
+                int count = Math.min(valueCount, program.samplerUnits.length - sampler);
                 for (int i = 0; i < count; i++) {
                     program.samplerUnits[sampler + i] = values[i];
                 }
                 return;
             }
         }
-        putInts(program, location, values);
+        putInts(program, location, values, valueCount);
     }
 
     public void uniform1ui(int location, int v0) {
-        putInts(location, new int[] {v0});
+        putInts(this.programs.get(this.currentProgram), location, fillScalarIntScratch(this.scalarIntScratch, v0, 0, 0, 0), 1);
     }
 
     public void uniform2f(int location, float v0, float v1) {
-        putFloats(location, new float[] {v0, v1});
+        putFloats(this.programs.get(this.currentProgram), location, fillScalarFloatScratch(this.scalarFloatScratch, v0, v1, 0.0f, 0.0f), 2);
     }
 
     public void uniform2i(int location, int v0, int v1) {
-        putInts(location, new int[] {v0, v1});
+        putInts(this.programs.get(this.currentProgram), location, fillScalarIntScratch(this.scalarIntScratch, v0, v1, 0, 0), 2);
     }
 
     public void uniform2ui(int location, int v0, int v1) {
-        putInts(location, new int[] {v0, v1});
+        putInts(this.programs.get(this.currentProgram), location, fillScalarIntScratch(this.scalarIntScratch, v0, v1, 0, 0), 2);
     }
 
     public void uniform3f(int location, float v0, float v1, float v2) {
-        putFloats(location, new float[] {v0, v1, v2});
+        putFloats(this.programs.get(this.currentProgram), location, fillScalarFloatScratch(this.scalarFloatScratch, v0, v1, v2, 0.0f), 3);
     }
 
     public void uniform3i(int location, int v0, int v1, int v2) {
-        putInts(location, new int[] {v0, v1, v2});
+        putInts(this.programs.get(this.currentProgram), location, fillScalarIntScratch(this.scalarIntScratch, v0, v1, v2, 0), 3);
     }
 
     public void uniform3ui(int location, int v0, int v1, int v2) {
-        putInts(location, new int[] {v0, v1, v2});
+        putInts(this.programs.get(this.currentProgram), location, fillScalarIntScratch(this.scalarIntScratch, v0, v1, v2, 0), 3);
     }
 
     public void uniform4f(int location, float v0, float v1, float v2, float v3) {
-        putFloats(location, new float[] {v0, v1, v2, v3});
+        putFloats(this.programs.get(this.currentProgram), location, fillScalarFloatScratch(this.scalarFloatScratch, v0, v1, v2, v3), 4);
     }
 
     public void uniform4i(int location, int v0, int v1, int v2, int v3) {
-        putInts(location, new int[] {v0, v1, v2, v3});
+        putInts(this.programs.get(this.currentProgram), location, fillScalarIntScratch(this.scalarIntScratch, v0, v1, v2, v3), 4);
     }
 
     public void uniform4ui(int location, int v0, int v1, int v2, int v3) {
-        putInts(location, new int[] {v0, v1, v2, v3});
+        putInts(this.programs.get(this.currentProgram), location, fillScalarIntScratch(this.scalarIntScratch, v0, v1, v2, v3), 4);
     }
 
     public void uniform1fv(int location, FloatBuffer values) {
@@ -1486,35 +1524,35 @@ final class DirectGlProgramStore {
     // fallback and the program kept its previous values (or defaults).
 
     public void programUniform1f(int program, int location, float v0) {
-        putFloats(this.programs.get(program), location, new float[] {v0});
+        putFloats(this.programs.get(program), location, fillScalarFloatScratch(this.scalarFloatScratch, v0, 0.0f, 0.0f, 0.0f), 1);
     }
 
     public void programUniform2f(int program, int location, float v0, float v1) {
-        putFloats(this.programs.get(program), location, new float[] {v0, v1});
+        putFloats(this.programs.get(program), location, fillScalarFloatScratch(this.scalarFloatScratch, v0, v1, 0.0f, 0.0f), 2);
     }
 
     public void programUniform3f(int program, int location, float v0, float v1, float v2) {
-        putFloats(this.programs.get(program), location, new float[] {v0, v1, v2});
+        putFloats(this.programs.get(program), location, fillScalarFloatScratch(this.scalarFloatScratch, v0, v1, v2, 0.0f), 3);
     }
 
     public void programUniform4f(int program, int location, float v0, float v1, float v2, float v3) {
-        putFloats(this.programs.get(program), location, new float[] {v0, v1, v2, v3});
+        putFloats(this.programs.get(program), location, fillScalarFloatScratch(this.scalarFloatScratch, v0, v1, v2, v3), 4);
     }
 
     public void programUniform1i(int program, int location, int v0) {
-        putSamplerOrInts(this.programs.get(program), location, new int[] {v0});
+        putSamplerOrInts(this.programs.get(program), location, fillScalarIntScratch(this.scalarIntScratch, v0, 0, 0, 0), 1);
     }
 
     public void programUniform2i(int program, int location, int v0, int v1) {
-        putInts(this.programs.get(program), location, new int[] {v0, v1});
+        putInts(this.programs.get(program), location, fillScalarIntScratch(this.scalarIntScratch, v0, v1, 0, 0), 2);
     }
 
     public void programUniform3i(int program, int location, int v0, int v1, int v2) {
-        putInts(this.programs.get(program), location, new int[] {v0, v1, v2});
+        putInts(this.programs.get(program), location, fillScalarIntScratch(this.scalarIntScratch, v0, v1, v2, 0), 3);
     }
 
     public void programUniform4i(int program, int location, int v0, int v1, int v2, int v3) {
-        putInts(this.programs.get(program), location, new int[] {v0, v1, v2, v3});
+        putInts(this.programs.get(program), location, fillScalarIntScratch(this.scalarIntScratch, v0, v1, v2, v3), 4);
     }
 
     public void programUniformFloatv(int program, int location, int count, int components,
