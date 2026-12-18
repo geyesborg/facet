@@ -224,25 +224,33 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
     // modpack override lists per frame would tax the frame for a config file's
     // sake. The cache key is the toggle set plus the two lists themselves
     // (List.equals is content equality), so a settings edit rebuilds the policy
-    // on the next gather and nothing else does. Gather-thread only, like the
-    // rest of this service's state.
-    private DynamicLightPolicy cachedPolicy;
-    private int cachedPolicyKey;
+    // on the next read and nothing else does. Static because the policy is a
+    // pure function of the config, and two readers share it: this gather and
+    // the shader frame feeder's held-light values (issue #1752) - one cache,
+    // so the two can never value a stack under different policies. Render
+    // thread only, like the rest of this service's state.
+    private static DynamicLightPolicy cachedPolicy;
+    private static int cachedPolicyKey;
 
-    private DynamicLightPolicy currentPolicy() {
+    /**
+     * {@return the dynamic-light policy the current config describes: the
+     * category toggles and the modpack item / entity override lists, parsed
+     * once and cached until the config values change}.
+     */
+    public static DynamicLightPolicy currentPolicy() {
         org.soutalab.facet.forge.ui.FacetConfig.LightingSettings lighting =
                 org.soutalab.facet.FacetMod.options().lighting;
         int key = java.util.Objects.hash(lighting.dynamicLightOwnHand, lighting.dynamicLightOtherPlayers,
                 lighting.dynamicLightDroppedItems, lighting.dynamicLightMobs, lighting.dynamicLightBurning,
                 lighting.dynamicLightItemOverrides, lighting.dynamicLightEntityOverrides);
-        if (this.cachedPolicy == null || key != this.cachedPolicyKey) {
-            this.cachedPolicy = DynamicLightPolicy.of(lighting.dynamicLightOwnHand,
+        if (cachedPolicy == null || key != cachedPolicyKey) {
+            cachedPolicy = DynamicLightPolicy.of(lighting.dynamicLightOwnHand,
                     lighting.dynamicLightOtherPlayers, lighting.dynamicLightDroppedItems,
                     lighting.dynamicLightMobs, lighting.dynamicLightBurning,
                     lighting.dynamicLightItemOverrides, lighting.dynamicLightEntityOverrides);
-            this.cachedPolicyKey = key;
+            cachedPolicyKey = key;
         }
-        return this.cachedPolicy;
+        return cachedPolicy;
     }
 
     /** The group-3 category an entity's sources belong to. */

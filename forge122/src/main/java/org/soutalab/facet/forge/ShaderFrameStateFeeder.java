@@ -24,6 +24,7 @@ import org.lwjgl.opengl.GL11;
 import org.soutalab.facet.core.frame.ActiveRenderTargets;
 import org.soutalab.facet.core.frame.CameraPose;
 import org.soutalab.facet.core.frame.FrustumPlanes;
+import org.soutalab.facet.forge.light.DynamicLightPolicy;
 import org.soutalab.facet.forge.light.MinecraftDynamicLightService;
 import org.soutalab.facet.shader.uniforms.ShaderFrameState;
 import org.soutalab.facet.shader.uniforms.SystemTimeUniforms;
@@ -352,8 +353,15 @@ public final class ShaderFrameStateFeeder {
             // (bundle L-H) - the raw counts (0..20 health, 0..300 air) sat
             // pinned past every threshold the packs test - while the maxima
             // beside them stay the raw caps.
-            state.heldBlockLightValue = MinecraftDynamicLightService.stackLight(main);
-            state.heldBlockLightValue2 = MinecraftDynamicLightService.stackLight(off);
+            // The held stacks are valued under the gather's own policy
+            // (issue #1752): the one-argument stackLight form reads every
+            // stack under allEnabled, so a modpack item override decided the
+            // dynamic light a held stack sheds but not the held-light
+            // uniform the pack reads - the two disagreed on exactly the
+            // stacks a pack bothered to override.
+            DynamicLightPolicy heldPolicy = MinecraftDynamicLightService.currentPolicy();
+            state.heldBlockLightValue = heldBlockLight(main, heldPolicy);
+            state.heldBlockLightValue2 = heldBlockLight(off, heldPolicy);
             state.currentPlayerHealth = normalizedGauge(
                     mc.player.getHealth(), mc.player.getMaxHealth());
             state.maxPlayerHealth = mc.player.getMaxHealth();
@@ -950,6 +958,18 @@ public final class ShaderFrameStateFeeder {
      * the rendered-item bracket mixin resolves the stack being rendered
      * through this same seat - one conversion, never a second copy.
      */
+    /**
+     * The held-light value a pack reads for a held stack: the dynamic-light
+     * service's stack light under the given policy, so a modpack item
+     * override (issue #1752 group 3) decides the shader uniform exactly as
+     * it decides the light the gather sheds for the same stack - the same
+     * form the Baubles-worn path takes. Public so the contract test and any
+     * other held-light reader share this one seat.
+     */
+    public static int heldBlockLight(ItemStack stack, DynamicLightPolicy policy) {
+        return MinecraftDynamicLightService.stackLight(stack, policy);
+    }
+
     public static int heldItemId(ItemStack stack,
                           org.soutalab.facet.shader.block_rendering.BlockRenderingSettings
                                   packSettings) {
