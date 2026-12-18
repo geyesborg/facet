@@ -84,7 +84,7 @@ class Pack1822Next40ContractTest {
     @Test
     void activeTargetsWalksOutputNamesByIndex() throws IOException {
         String body = methodBody(read(ATTACHMENTS),
-                "ActiveRenderTargets activeTargets(List<String> outputNames, boolean clear,\n");
+                "ActiveRenderTargets activeTargets(List<String> outputNames, boolean clear,");
         assertFalse(body.contains("for (String name : outputNames)"), body);
         assertTrue(body.contains("outputNames.get(nameIdx)"), body);
     }
