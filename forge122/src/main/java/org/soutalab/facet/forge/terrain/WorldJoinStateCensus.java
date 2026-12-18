@@ -94,8 +94,10 @@ public final class WorldJoinStateCensus {
         double z = player == null ? Double.NaN : player.posZ;
         int entityId = player == null ? -1 : player.getEntityId();
         int dimension = world.provider == null ? Integer.MIN_VALUE : world.provider.getDimension();
-        int loadedChunks = world.getChunkProvider() == null
-                ? -1 : world.getChunkProvider().getLoadedChunkCount();
+        int loadedChunks = -1;
+        if (world.getChunkProvider() instanceof org.soutalab.facet.forge.mixin.core.terrain.ChunkProviderClientAccessor accessor) {
+            loadedChunks = accessor.celeritas$getLoadedChunks().size();
+        }
         return formatLine(mark, elapsedMs, x, y, z, entityId, dimension, loadedChunks,
                 world.loadedEntityList.size(), world.loadedTileEntityList.size(),
                 world.playerEntities.size(), world.getWorldTime());
