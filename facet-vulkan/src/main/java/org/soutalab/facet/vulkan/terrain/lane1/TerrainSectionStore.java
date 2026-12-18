@@ -494,7 +494,9 @@ public final class TerrainSectionStore {
      * bulk-copied into the slab - axis words in one copy per layer, general quads as a
      * positions copy plus a meta copy each (the meta words are exactly the slab's bytes
      * 48..83). No per-quad objects are materialised. The carrier's arrays are borrowed:
-     * everything the store keeps is copied out before this method returns.
+     * everything the store keeps is copied out before this method returns - except the
+     * three concatenated columns, which this method builds fresh and hands over to the
+     * store's ownership (they are adopted, not cloned; see {@code doUpload}).
      *
      * @throws IllegalStateException when a region cannot fit the geometry - the previous residency
      *                               is left untouched in that case
@@ -574,7 +576,9 @@ public final class TerrainSectionStore {
                                 raw.generalPositions()[LAYER_TRANSLUCENT],
                                 raw.generalCounts()[LAYER_TRANSLUCENT]);
                     }
-                }), timelineValue);
+                    // columnsAdopted=true: the three concatenated columns above were
+                    // built fresh for this call and are adopted, not cloned (#1822 next41).
+                }), timelineValue, true);
     }
 
     /** {@link #uploadCapped} outcome: the section was uploaded. */
@@ -1016,6 +1020,23 @@ public final class TerrainSectionStore {
                                  int[] axisCounts, int[] generalCounts, short[] mcEntityIds,
                                  float[] midTexCoords, int[] midBlock, int[] preparedFaceCounts,
                                  UploadIO io, long timelineValue) {
+        return doUpload(sectionX, sectionY, sectionZ, sectionFlags, axisCounts, generalCounts,
+                mcEntityIds, midTexCoords, midBlock, preparedFaceCounts, io, timelineValue, false);
+    }
+
+    /**
+     * @param columnsAdopted true only when the three column arrays were built fresh by the
+     *                       caller for this one call and no other reference to them exists
+     *                       (the raw path: {@code uploadRaw}'s concatenations are created
+     *                       inside that call from the carrier's per-layer arrays and never
+     *                       escape it), so the resident may take ownership of them instead
+     *                       of cloning. Every other caller hands in arrays it owns and
+     *                       keeps reading, and must pass false.
+     */
+    private SectionDesc doUpload(int sectionX, int sectionY, int sectionZ, int sectionFlags,
+                                 int[] axisCounts, int[] generalCounts, short[] mcEntityIds,
+                                 float[] midTexCoords, int[] midBlock, int[] preparedFaceCounts,
+                                 UploadIO io, long timelineValue, boolean columnsAdopted) {
         long key = sectionKey(sectionX, sectionY, sectionZ);
         if (LOGICAL_REGIONS && !sections.containsKey(key)
                 && !regionSlots.canAccommodate(sectionX, sectionY, sectionZ)) {
@@ -1130,12 +1151,22 @@ public final class TerrainSectionStore {
         // on exactly this evidence: ownership of the handed arrays does not
         // transfer, they are the upload's working storage. An empty column has
         // nothing to permute or own, so it is retained as the shared empty array.
+        // The one exception is the raw path (columnsAdopted): its three columns
+        // are concatenations built fresh inside uploadRaw for this call alone -
+        // the parity contract re-reads the geometry's and the carrier's own
+        // arrays, never these concatenations, and a repeat uploadRaw of the same
+        // carrier builds new ones - so the resident adopts them without cloning
+        // (#1822 next41). The in-place permutation then lands on an array no
+        // other code can observe, exactly as it did on the clone.
         resident.mcEntityIds = mcEntityIds == null ? null
-                : mcEntityIds.length == 0 ? EmptyColumns.SHORTS : mcEntityIds.clone();
+                : mcEntityIds.length == 0 ? EmptyColumns.SHORTS
+                : columnsAdopted ? mcEntityIds : mcEntityIds.clone();
         resident.midTexCoords = midTexCoords == null ? null
-                : midTexCoords.length == 0 ? EmptyColumns.FLOATS : midTexCoords.clone();
+                : midTexCoords.length == 0 ? EmptyColumns.FLOATS
+                : columnsAdopted ? midTexCoords : midTexCoords.clone();
         resident.midBlock = midBlock == null ? null
-                : midBlock.length == 0 ? EmptyColumns.INTS : midBlock.clone();
+                : midBlock.length == 0 ? EmptyColumns.INTS
+                : columnsAdopted ? midBlock : midBlock.clone();
 
         io.beginGeometry(axisOffset, axisBytes, generalOffset, generalBytes);
         int axisCursor = 0;

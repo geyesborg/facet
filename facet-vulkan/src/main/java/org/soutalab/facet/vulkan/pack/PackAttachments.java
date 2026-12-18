@@ -17,6 +17,9 @@ import org.soutalab.facet.core.shader.PackExecutionPlan;
 import org.soutalab.facet.vulkan.VulkanContext;
 import org.soutalab.facet.vulkan.hal.TransientAttachmentSlab;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
+
 import java.nio.LongBuffer;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -1467,8 +1470,8 @@ final class PackAttachments implements AutoCloseable {
         long[] hrKeys = new long[hrCount];
         int[] hrLayouts = new int[hrCount];
         int hrIdx = 0;
-        for (Map.Entry<Long, HalfResScratch> e : halfResPool.entrySet()) {
-            hrKeys[hrIdx] = e.getKey();
+        for (Long2ObjectMap.Entry<HalfResScratch> e : halfResPool.long2ObjectEntrySet()) {
+            hrKeys[hrIdx] = e.getLongKey();
             hrLayouts[hrIdx] = e.getValue().layout;
             hrIdx++;
         }
@@ -2613,7 +2616,12 @@ final class PackAttachments implements AutoCloseable {
         }
     }
 
-    private final Map<Long, HalfResScratch> halfResPool = new LinkedHashMap<>();
+    // Primitive long keys (#1822 next41): the old Map<Long, HalfResScratch> boxed a
+    // Long on every per-frame lookup (acquireScaledScratch, matchesStateSnapshot,
+    // applyStateSnapshot). The linked fastutil map keeps the same insertion-order
+    // iteration the state snapshot capture relies on, with no key boxing.
+    private final Long2ObjectLinkedOpenHashMap<HalfResScratch> halfResPool =
+            new Long2ObjectLinkedOpenHashMap<>();
 
     /**
      * Returns (creating lazily at half the current view extent) a scratch colour image with

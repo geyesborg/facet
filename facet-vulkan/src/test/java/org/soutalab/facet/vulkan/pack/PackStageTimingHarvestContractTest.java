@@ -109,11 +109,11 @@ class PackStageTimingHarvestContractTest {
     @Test
     void shadowWindowJudgesTheRealSpanBeforeTheSyntheticReuseZeroIsInserted() throws IOException {
         String body = readBackTimingsBody();
-        int judge = body.indexOf("sums.get(\"shadow\")");
+        int judge = body.indexOf("sums.containsKey(\"shadow\")");
         int insert = body.indexOf("sums.put(\"shadow\", 0L)");
         assertTrue(judge >= 0 && insert > judge,
                 "the rendered/reuse split is decided from the real span before the synthetic 0 exists");
-        assertTrue(body.contains("shadowWindowRenderedNanos += renderedShadow"),
+        assertTrue(body.contains("shadowWindowRenderedNanos += sums.getOrDefault(\"shadow\", 0L)"),
                 "rendered frames accumulate their real shadow span into the window");
         assertTrue(body.contains("shadowWindowRenderedCount++"),
                 "rendered frames are counted in the window");
