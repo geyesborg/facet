@@ -3,6 +3,7 @@ package org.soutalab.facet.vulkan;
 import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.vulkan.hal.PresentEngine;
 
+import java.lang.reflect.Field;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
@@ -452,6 +453,61 @@ final class AsyncPresentSubmitter<B, E> {
                 + " enqueued=" + this.asyncEnqueues.get() + " completed=" + this.workerCompleted.get());
     }
 
+    /**
+     * Records one submit failure on stderr (issue #1878): the failure callback latches the
+     * device as lost without keeping the failure itself, so before this instrument the root
+     * submit failure (exception kind, message, cause) was discarded unrecorded and the
+     * DEVICE_LOST seat could not be separated. One line, tag
+     * {@code FACET_PRESENT_SUBMIT_FAILURE}, carrying the exception class / message / cause /
+     * first stack frame, the batch serial and timeline value (the batch type is private to
+     * its owner, so both are read reflectively and null-safely), the entry count, and the
+     * swapchain handle plus the borrowed image's generation, so a generation-crossing submit
+     * can be told apart from a hang-type failure.
+     */
+    private static void reportSubmitFailure(Throwable failure, Object batch, List<?> entries, Job<?, ?> job) {
+        try {
+            Throwable cause = failure.getCause();
+            StackTraceElement[] trace = failure.getStackTrace();
+            System.err.println("[Facet] FACET_PRESENT_SUBMIT_FAILURE"
+                    + " exception=" + failure.getClass().getName()
+                    + " message=" + oneLine(failure.getMessage())
+                    + " cause=" + (cause == null ? "none"
+                            : cause.getClass().getName() + ": " + oneLine(cause.getMessage()))
+                    + " frame=" + (trace.length == 0 ? "none" : trace[0].toString())
+                    + " batchSerial=" + reflectiveLong(batch, "serial")
+                    + " entries=" + (entries == null ? -1 : entries.size())
+                    + " timelineValue=" + reflectiveLong(batch, "timelineValue")
+                    + " swapchain=" + job.swapchainHandle
+                    + " generation=" + (job.borrowed == null ? "none" : String.valueOf(job.borrowed.generation())));
+        } catch (Throwable ignored) {
+            // The instrument must never mask the failure it records.
+        }
+    }
+
+    private static String oneLine(String text) {
+        return text == null ? "null" : text.replace('\n', ' ').replace('\r', ' ');
+    }
+
+    /** Reads a private long field by name, walking superclasses; "none" when unreadable. */
+    private static String reflectiveLong(Object target, String fieldName) {
+        if (target == null) {
+            return "none";
+        }
+        Class<?> type = target.getClass();
+        while (type != null) {
+            try {
+                Field field = type.getDeclaredField(fieldName);
+                field.setAccessible(true);
+                return String.valueOf(field.getLong(target));
+            } catch (NoSuchFieldException missing) {
+                type = type.getSuperclass();
+            } catch (Throwable unreadable) {
+                return "none";
+            }
+        }
+        return "none";
+    }
+
     /** Drains all recorded non-success verdicts since the last call. */
     List<Verdict> drainVerdicts() {
         synchronized (this.lock) {
@@ -660,6 +716,7 @@ final class AsyncPresentSubmitter<B, E> {
                 this.workerSubmitNanos.addAndGet(System.nanoTime() - t0);
             }
             if (submitFailure != null) {
+                reportSubmitFailure(submitFailure, job.batch, job.entries, job);
                 if (this.onSubmitFailure != null) {
                     this.onSubmitFailure.accept(job.batch, job.entries);
                 }
@@ -692,6 +749,7 @@ final class AsyncPresentSubmitter<B, E> {
                             job.composedAcquireWaitFence);
                     this.workerSubmitNanos.addAndGet(System.nanoTime() - t0);
                     if (submitFailure != null) {
+                        reportSubmitFailure(submitFailure, job.batch, job.entries, job);
                         recordVerdict = true;
                     } else {
                         long t1 = System.nanoTime();
