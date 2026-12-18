@@ -65,9 +65,15 @@ public interface BlockFaceData {
     /** The layer bucket this state's faces belong to ({@link TerrainLayer} ordinal). */
     int layer(int state);
 
-    /** The bindless texture-table index of this state's face on side {@code dir}. */
     default TerrainCtm terrainCtm() { return null; }
 
+    /**
+     * Whether this state shows a CTM mod pillar texture Facet draws itself, so the
+     * scanner records its same-state connection mask into the snapshot (#2006).
+     */
+    default boolean isPillarState(int state) { return false; }
+
+    /** The bindless texture-table index of this state's face on side {@code dir}. */
     int faceTexture(int state, int dir);
 
     /**

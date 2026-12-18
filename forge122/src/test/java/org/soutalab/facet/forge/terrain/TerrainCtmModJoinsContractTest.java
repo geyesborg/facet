@@ -1,6 +1,9 @@
 package org.soutalab.facet.forge.terrain;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -37,6 +40,10 @@ class TerrainCtmModJoinsContractTest {
     private static final int MIDDLE = WorldSectionSnapshot.index(6, 6, 6);
 
     private static TerrainCtm ctm(ModCtmTexture.Joins joins, boolean connectInsideSetting) {
+        return ctm(joins, connectInsideSetting, false);
+    }
+
+    private static TerrainCtm ctm(ModCtmTexture.Joins joins, boolean connectInsideSetting, boolean disabled) {
         var tiles = new HashMap<TileRef, TerrainCtm.Tile>();
         var composed = new ArrayList<TileRef>();
         for (int slot = 0; slot < CtmNeighbourhood.distinctTiles(); slot++) {
@@ -52,7 +59,7 @@ class TerrainCtmModJoinsContractTest {
         var settings = new TerrainCtm.ModSettings() {
             @Override
             public boolean disabled() {
-                return false;
+                return disabled;
             }
 
             @Override
@@ -74,6 +81,10 @@ class TerrainCtmModJoinsContractTest {
 
     /** A ctmh texture on {@link #SPRITE}: quarter q is tile 300 + q. */
     private static TerrainCtm horizontal() {
+        return horizontal(false);
+    }
+
+    private static TerrainCtm horizontal(boolean disabled) {
         var tiles = new HashMap<TileRef, TerrainCtm.Tile>();
         var quarters = new ArrayList<TileRef>();
         for (int quarter = 0; quarter < 4; quarter++) {
@@ -90,7 +101,17 @@ class TerrainCtmModJoinsContractTest {
         return new TerrainCtm(new McPatcherPackIndex(List.of(), List.of(), List.of()),
                 i -> i == SPRITE ? "chisel:blocks/bookshelf/redtomes" : "minecraft:blocks/stone",
                 i -> i == FACTORY ? "chisel:bookshelf" : "minecraft:stone",
-                i -> 0, i -> null, Map.of(), mods, Map.of(), tiles::get, TerrainCtm.ModSettings.DEFAULT);
+                i -> 0, i -> null, Map.of(), mods, Map.of(), tiles::get, new TerrainCtm.ModSettings() {
+                    @Override
+                    public boolean disabled() {
+                        return disabled;
+                    }
+
+                    @Override
+                    public boolean connectInside() {
+                        return false;
+                    }
+                });
     }
 
     @Test
@@ -106,6 +127,105 @@ class TerrainCtmModJoinsContractTest {
                 ctm.replacement(row, data, WorldSectionSnapshot.index(7, 6, 6), SOUTH, SPRITE));
         assertEquals(new TerrainCtm.Tile(300, 0),
                 ctm.replacement(row(STONE, FACTORY, STONE), data, MIDDLE, SOUTH, SPRITE));
+    }
+
+
+    /** A pillar texture on {@link #SPRITE}: cap is tile 400, sheet quarters 401-404. */
+    private static TerrainCtm pillar(boolean disabled) {
+        var tiles = new HashMap<TileRef, TerrainCtm.Tile>();
+        var refs = new ArrayList<TileRef>();
+        for (int tile = 0; tile < 5; tile++) {
+            var ref = TileRef.sprite("assets/facet/ctm_mod/mod3/" + tile + ".png");
+            refs.add(ref);
+            tiles.put(ref, new TerrainCtm.Tile(400 + tile, tile));
+        }
+        var texture = new ModCtmTexture(ModCtmTexture.Type.PILLAR,
+                "chisel:blocks/marblepillar/wideplain-top", 1, 1, refs);
+        var mods = Map.of(SPRITE, new TerrainCtm.ModTexture(texture, refs, null, null));
+        var settings = new TerrainCtm.ModSettings() {
+            @Override
+            public boolean disabled() {
+                return disabled;
+            }
+
+            @Override
+            public boolean connectInside() {
+                return false;
+            }
+        };
+        return new TerrainCtm(new McPatcherPackIndex(List.of(), List.of(), List.of()),
+                i -> i == SPRITE ? "chisel:blocks/marblepillar/wideplain-top" : "minecraft:blocks/stone",
+                i -> i == FACTORY ? "chisel:marblepillar" : "minecraft:stone",
+                i -> 0, i -> null, Map.of(), mods, Map.of(), tiles::get, settings);
+    }
+
+    /** The middle cell with the given recorded pillar mask; neighbours get mask 0 unless set after. */
+    private static WorldSectionSnapshot pillarCell(int mask) {
+        WorldSectionSnapshot snap = row(STONE, FACTORY, STONE);
+        snap.setPillarMask(MIDDLE, mask);
+        return snap;
+    }
+
+    @Test
+    void pillarDrawsFromTheRecordedMaskWithItsRotation() {
+        TerrainCtm ctm = pillar(false);
+        assertTrue(ctm.hasPillars);
+        assertTrue(ctm.isPillarSprite(SPRITE));
+        assertFalse(ctm.isPillarSprite(SPRITE + 1));
+        assertFalse(horizontal().hasPillars);
+        var data = new FakeBlockData();
+        int down = 1 << TerrainDirs.DOWN;
+        int up = 1 << TerrainDirs.UP;
+        int west = 1 << TerrainDirs.WEST;
+        int east = 1 << TerrainDirs.EAST;
+        // Isolated: sheet top-left on the side, cap on top.
+        assertEquals(new TerrainCtm.Tile(401, 1), ctm.replacement(pillarCell(0), data, MIDDLE, SOUTH, SPRITE));
+        assertEquals(new TerrainCtm.Tile(400, 0),
+                ctm.replacement(pillarCell(0), data, MIDDLE, TerrainDirs.UP, SPRITE));
+        // Vertical middle: bottom-left quarter on the side, cap on top.
+        assertEquals(new TerrainCtm.Tile(403, 3),
+                ctm.replacement(pillarCell(up | down), data, MIDDLE, SOUTH, SPRITE));
+        assertEquals(new TerrainCtm.Tile(400, 0),
+                ctm.replacement(pillarCell(up | down), data, MIDDLE, TerrainDirs.UP, SPRITE));
+        // East-west middle: the quarter turns to lie along x. South rotation 1 is
+        // SWAP|FLIP_V, north rotation 3 is SWAP|FLIP_U, the east cap rotation 2 is
+        // FLIP_U|FLIP_V, and the west cap is unrotated.
+        WorldSectionSnapshot ew = pillarCell(east | west);
+        assertEquals(new TerrainCtm.Tile(403, 3, 6), ctm.replacement(ew, data, MIDDLE, SOUTH, SPRITE));
+        assertEquals(new TerrainCtm.Tile(403, 3, 5),
+                ctm.replacement(ew, data, MIDDLE, TerrainDirs.NORTH, SPRITE));
+        assertEquals(new TerrainCtm.Tile(400, 0, 3),
+                ctm.replacement(ew, data, MIDDLE, TerrainDirs.EAST, SPRITE));
+        assertEquals(new TerrainCtm.Tile(400, 0, 0),
+                ctm.replacement(ew, data, MIDDLE, TerrainDirs.WEST, SPRITE));
+    }
+
+    @Test
+    void pillarNeighboursMaskCountsOnlyWhereTheBlockJoinsIt() {
+        TerrainCtm ctm = pillar(false);
+        var data = new FakeBlockData();
+        int east = 1 << TerrainDirs.EAST;
+        int west = 1 << TerrainDirs.WEST;
+        int vertical = (1 << TerrainDirs.UP) | (1 << TerrainDirs.DOWN);
+        // Joined east and west, but the east neighbour itself joins vertically, so the
+        // east join drops and the south face is the east end's top-right quarter.
+        WorldSectionSnapshot snap = pillarCell(east | west);
+        snap.setPillarMask(WorldSectionSnapshot.index(7, 6, 6), vertical);
+        snap.setPillarMask(WorldSectionSnapshot.index(5, 6, 6), east | west);
+        assertEquals(new TerrainCtm.Tile(402, 2, 6), ctm.replacement(snap, data, MIDDLE, SOUTH, SPRITE));
+        // No mask recorded for the cell: the face keeps its base sprite.
+        assertNull(ctm.replacement(row(STONE, FACTORY, STONE), data, MIDDLE, SOUTH, SPRITE));
+    }
+
+    @Test
+    void disableCtmStillDrawsPillarsAndQuarteredTextures() {
+        // Only TextureCTM reads disableCTM; TextureCTMV, TextureCTMH and Chisel's sctm do not.
+        var data = new FakeBlockData();
+        assertEquals(new TerrainCtm.Tile(401, 1),
+                pillar(true).replacement(pillarCell(0), data, MIDDLE, SOUTH, SPRITE));
+        assertEquals(new TerrainCtm.Tile(300, 0),
+                horizontal(true).replacement(row(STONE, FACTORY, STONE), data, MIDDLE, SOUTH, SPRITE));
+        assertNull(south(ctm(ModCtmTexture.Joins.DEFAULT, false, true), row(FACTORY, FACTORY, FACTORY)));
     }
 
     /** A row of three along x with the given west, middle and east states. */

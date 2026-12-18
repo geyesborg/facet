@@ -122,6 +122,7 @@ public final class SectionMesher {
     private final int[] midBlockAxisValues = new int[3];
     /** Scratch for the sprite rectangle of the face currently being emitted ({minU, minV, sizeU, sizeV}). */
     private final float[] spriteRect = new float[4];
+    private final float[] orientedUv = new float[2];
     /** Scratch cell coordinates for the corner-light sampling of an axis rectangle. */
     /** Scratch cell coordinates of the greedy rectangle currently being emitted. */
     private final int[] greedyCell = new int[3];
@@ -771,7 +772,11 @@ public final class SectionMesher {
                 if (tile != null && tile.cell() >= 0) {
                     texture = tile.texture();
                     cellKey = tile.cell();
-                    orientation = 0;
+                    // A pillar tile carries the CTM mod's quad rotation as orientation
+                    // bits (#2006), composed over the look's own orientation; every
+                    // other tile is drawn upright, as before.
+                    orientation = tile.orientation() == 0 ? 0
+                            : FaceVariants.compose(tile.orientation(), orientation);
                 }
                 int bakedOverlayTex = (tile == null || tile.cell() < 0)
                         ? data.faceOverlayTexture(state, dir) : -1;
@@ -799,8 +804,10 @@ public final class SectionMesher {
                 // Faces of one sprite merge only when they follow the same variant class; the
                 // orientation itself is per cell in the shader and does not split the merge.
                 keyA |= (long) variantClass << 61;
-                if (orientation != 0) {
-                    // Only a single-block face can carry an orientation of its own.
+                if (orientation != 0 || (tile != null && tile.orientation() != 0)) {
+                    // Only a single-block face can carry an orientation of its own. A
+                    // rotated pillar face splits even when its composed orientation
+                    // cancels out, so the variant pick at emit time cannot lose it.
                     keyA |= (long) (g + 1) << 20;
                 }
                 gridKeyA[g] = keyA;
@@ -892,7 +899,8 @@ public final class SectionMesher {
         if (tile != null && tile.cell() >= 0) {
             texture = tile.texture();
             cellKey = tile.cell();
-            orientation = 0;
+            orientation = tile.orientation() == 0 ? 0
+                    : FaceVariants.compose(tile.orientation(), orientation);
         }
         boolean negativeFacing = TerrainDirs.NEGATIVE[dir];
         int cellU = PackedAxisQuad.cellU(cellKey);
@@ -904,16 +912,21 @@ public final class SectionMesher {
         int tintG = tint != WorldSectionSnapshot.NO_TINT ? (tint >>> 8) & 0xFF : 0;
         int tintB = tint != WorldSectionSnapshot.NO_TINT ? tint & 0xFF : 0;
         int faceAlpha = data.faceAlpha(state, dir);
-        // A connected-texture tile replaces the sprite and is drawn upright.
+        // A connected-texture tile replaces the sprite and is drawn upright, except a
+        // pillar tile, whose rotation rides in the orientation bits above.
         int variantClass = cellKey == data.faceCell(state, dir) ? data.faceVariantClass(state, dir) : 0;
         int w0 = PackedAxisQuad.packWord0(cornerX, cornerY, cornerZ, axis,
                 negativeFacing, cellU, cellV, faceAlpha);
         int w1 = PackedAxisQuad.packWord1(extentU, extentV, texture);
         if (variantClass != FaceVariants.NONE) {
             if (extentU == 1 && extentV == 1) {
-                // One block: pick here, so no vertex has to repeat the position hash.
-                orientation = FaceVariants.orientation(variantClass, dir,
+                // One block: pick here, so no vertex has to repeat the position hash. A
+                // pillar rotation composes over the variant pick instead of replacing it.
+                int variantOrientation = FaceVariants.orientation(variantClass, dir,
                         positionPick(snapshot, cellX, cellY, cellZ) % FaceVariants.variants(variantClass));
+                orientation = tile != null && tile.orientation() != 0
+                        ? FaceVariants.compose(orientation, variantOrientation)
+                        : variantOrientation;
             } else {
                 w1 = PackedAxisQuad.withVariantClass(w1, variantClass);
             }
@@ -1578,6 +1591,17 @@ public final class SectionMesher {
             TerrainCtm.Tile tile = liquid ? null : ctmTile(snapshot, data, i, faceDir, texture);
             if (tile != null) {
                 texture = tile.texture();
+                if (tile.orientation() != 0) {
+                    // A pillar quad off the axis path: rotate its corner UVs here, the
+                    // general-pool counterpart of the axis orientation bits, before
+                    // mc_midTexCoord averages them.
+                    for (int c = 0; c < 4; c++) {
+                        FaceVariants.orient(tile.orientation(),
+                                GeneralQuad.unpackUvU(quadView.uvPacked[c]),
+                                GeneralQuad.unpackUvV(quadView.uvPacked[c]), orientedUv);
+                        quadView.uvPacked[c] = GeneralQuad.packUv(orientedUv[0], orientedUv[1]);
+                    }
+                }
             }
             int lightIndex = i;
             if (faceDir >= 0 && ((!cullDerived && !flatModel)

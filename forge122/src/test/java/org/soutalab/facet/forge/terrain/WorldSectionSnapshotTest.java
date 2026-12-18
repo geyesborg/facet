@@ -32,6 +32,31 @@ class WorldSectionSnapshotTest {
     }
 
     @Test
+    void pillarMasksAreAbsentUntilRecordedAndClearedByTheNextFill() {
+        WorldSectionSnapshot snap = new WorldSectionSnapshot();
+        snap.fill(0, 0, 0);
+        int cell = WorldSectionSnapshot.index(8, 8, 8);
+        int ring = WorldSectionSnapshot.index(0, 8, 8);
+        // No mask recorded: -1, distinct from an isolated pillar's 0.
+        assertEquals(-1, snap.pillarMaskAt(cell));
+        snap.setPillarMask(cell, 0);
+        snap.setPillarMask(ring, 0x3F);
+        assertEquals(0, snap.pillarMaskAt(cell));
+        assertEquals(0x3F, snap.pillarMaskAt(ring));
+        // Re-recording one cell keeps one touched entry, so the clear still reaches it.
+        snap.setPillarMask(cell, 0x15);
+        assertEquals(0x15, snap.pillarMaskAt(cell));
+        snap.fill(1, 0, 0);
+        assertEquals(-1, snap.pillarMaskAt(cell),
+                "a pillar mask written by one fill must not survive into the next section");
+        assertEquals(-1, snap.pillarMaskAt(ring));
+        snap.setPillarMask(ring, 0x02);
+        assertEquals(0x02, snap.pillarMaskAt(ring));
+        snap.fill(2, 0, 0);
+        assertEquals(-1, snap.pillarMaskAt(ring));
+    }
+
+    @Test
     void extraTintIndicesDoNotLeakAcrossFills() {
         WorldSectionSnapshot snap = new WorldSectionSnapshot();
         int cell = WorldSectionSnapshot.index(8, 8, 8);

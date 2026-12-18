@@ -140,6 +140,92 @@ public final class ForgeSectionScanner {
         RAW_CAPTURE_AVAILABLE = hStorage != null && hPalette != null && hBits != null;
     }
 
+    /**
+     * The pillar cells of one fill, recorded while the snapshot fills so their
+     * same-state connection masks can be settled once every cell is known (#2006).
+     * Only a cell whose stored or actual state shows a pillar texture is recorded,
+     * strictly behind that check, and only a recorded ring cell reads past the
+     * snapshot border: a fill with no pillar texture drawn does no extra work at
+     * all, and a section with no pillar cell records nothing. The mask compares
+     * stored states by identity, as the CTM mod's {@code Connections.forPos} does.
+     */
+    private static final class PillarRecorder {
+        private int[] indices = new int[16];
+        private IBlockState[] states = new IBlockState[16];
+        private IBlockState[] byIndex;
+        private int count;
+
+        void record(int index, IBlockState stored) {
+            if (byIndex == null) {
+                byIndex = new IBlockState[WorldSectionSnapshot.VOLUME];
+            }
+            if (byIndex[index] != null) {
+                return;
+            }
+            if (count == indices.length) {
+                indices = Arrays.copyOf(indices, count * 2);
+                states = Arrays.copyOf(states, count * 2);
+            }
+            indices[count] = index;
+            states[count] = stored;
+            count++;
+            byIndex[index] = stored;
+        }
+
+        /** Drops any cells a thrown fill left behind, without writing their masks. */
+        void clear() {
+            for (int t = 0; t < count; t++) {
+                byIndex[indices[t]] = null;
+                states[t] = null;
+            }
+            count = 0;
+        }
+
+        /**
+         * Writes every recorded cell's mask into the snapshot. A neighbour inside the
+         * snapshot joins only when it was recorded with the identical stored state (a
+         * same-state neighbour shows the same pillar texture, so it was recorded); a
+         * ring cell's neighbour past the border is read from {@code access} - the live
+         * world in {@link #fill}, the cloned neighbourhood in {@link #unpackRaw}, whose
+         * 3x3x3 sections cover the one block past the ring.
+         */
+        void finish(WorldSectionSnapshot snapshot, IBlockAccess access, BlockPos.MutableBlockPos pos,
+                    int baseX, int baseY, int baseZ) {
+            int size = WorldSectionSnapshot.SIZE;
+            for (int t = 0; t < count; t++) {
+                int index = indices[t];
+                IBlockState stored = states[t];
+                int x = index % size;
+                int z = index / size % size;
+                int y = index / (size * size);
+                int mask = 0;
+                for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
+                    int nx = x + TerrainDirs.DX[dir];
+                    int ny = y + TerrainDirs.DY[dir];
+                    int nz = z + TerrainDirs.DZ[dir];
+                    boolean joins;
+                    if (nx >= 0 && nx < size && ny >= 0 && ny < size && nz >= 0 && nz < size) {
+                        joins = byIndex[WorldSectionSnapshot.index(nx, ny, nz)] == stored;
+                    } else {
+                        pos.setPos(baseX + nx, baseY + ny, baseZ + nz);
+                        joins = access.getBlockState(pos) == stored;
+                    }
+                    if (joins) {
+                        mask |= 1 << dir;
+                    }
+                }
+                snapshot.setPillarMask(index, mask);
+            }
+            clear();
+        }
+    }
+
+    /** Whether the scanner records pillar masks for this table at all. */
+    private static boolean recordPillars(ForgeBlockFaceData table) {
+        TerrainCtm ctm = table.terrainCtm();
+        return ctm != null && ctm.hasPillars;
+    }
+
     /** Per-worker scratch for {@link #unpackRaw}: column tint cache + reusable MutableBlockPos. */
     private static final class WorkerUnpackScratch {
         static final int SLOTS = 1024;
@@ -148,6 +234,7 @@ public final class ForgeSectionScanner {
         final int[] values = new int[SLOTS];
         final BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
         final TintStats tintStats = new TintStats();
+        final PillarRecorder pillars = new PillarRecorder();
 
         void resetTintCache() {
             Arrays.fill(keys, TINT_CACHE_EMPTY);
@@ -195,6 +282,7 @@ public final class ForgeSectionScanner {
     private static final byte[][][][] BLOCK_LIGHT_DATA = new byte[3][3][3][];
     private static final Chunk[][] CHUNKS = new Chunk[3][3];
     private static final BlockPos.MutableBlockPos POS = new BlockPos.MutableBlockPos();
+    private static final PillarRecorder FILL_PILLARS = new PillarRecorder();
 
     // The fill's light fingerprint (earlyS7): computed at the end of every fill over
     // the neighbourhood the fill itself gathered, in FacetTerrainDriver's chain, so
@@ -740,6 +828,10 @@ public final class ForgeSectionScanner {
         int baseX = sectionX * 16 - 1;
         int baseY = sectionY * 16 - 1;
         int baseZ = sectionZ * 16 - 1;
+        boolean recordPillars = recordPillars(table);
+        if (recordPillars) {
+            scratch.pillars.clear();
+        }
 
         for (int y = 0; y < WorldSectionSnapshot.SIZE; y++) {
             int wy = baseY + y;
@@ -763,7 +855,7 @@ public final class ForgeSectionScanner {
                 int rowBase = WorldSectionSnapshot.index(0, y, z);
 
                 // Left apron cell (x = 0, cx = 0, lx = 15)
-                unpackSingleCell(raw, snapshot, table, scratch, pos, access,
+                unpackSingleCell(raw, snapshot, table, scratch, pos, access, recordPillars,
                         rowBase, baseX, wy, wz, 0, cz, sy, 15, lz, lzShift);
 
                 // Center 16 cells (x = 1..16, cx = 1, lx = 0..15): hoist all 9 per-section
@@ -812,6 +904,8 @@ public final class ForgeSectionScanner {
                             }
                             int wx = wxBase + lx;
                             IBlockState state = paletteStates[pIdx];
+                            IBlockState stored = state;
+                            int storedId = id;
                             if (isDyn && state != null) {
                                 pos.setPos(wx, wy, wz);
                                 IBlockState actual = resolveActualState(state, access, pos);
@@ -824,20 +918,30 @@ public final class ForgeSectionScanner {
                                 }
                             }
                             if (id == 0) {
+                                if (recordPillars && stored != null && table.isPillarState(storedId)) {
+                                    scratch.pillars.record(index, stored);
+                                }
                                 snapshot.setCell(index, 0, blockLight, skyLight, WorldSectionSnapshot.NO_TINT);
                                 snapshot.setNeighborBrightness(index, false);
                                 continue;
                             }
                             finishUnpackedCell(snapshot, table, scratch, pos, access,
                                     index, wx, wy, wz, id, state, paletteLive[pIdx], blockLight, skyLight);
+                            if (recordPillars && stored != null
+                                    && (table.isPillarState(storedId) || table.isPillarState(id))) {
+                                scratch.pillars.record(index, stored);
+                            }
                         }
                     }
                 }
 
                 // Right apron cell (x = 17, cx = 2, lx = 0)
-                unpackSingleCell(raw, snapshot, table, scratch, pos, access,
+                unpackSingleCell(raw, snapshot, table, scratch, pos, access, recordPillars,
                         rowBase + 17, baseX + 17, wy, wz, 2, cz, sy, 0, lz, lzShift);
             }
+        }
+        if (recordPillars) {
+            scratch.pillars.finish(snapshot, access, pos, baseX, baseY, baseZ);
         }
         tintNanosTotal.addAndGet(scratch.tintStats.tintNanos);
         tintCellsTotal.addAndGet(scratch.tintStats.tintCells);
@@ -846,6 +950,7 @@ public final class ForgeSectionScanner {
     private static void unpackSingleCell(RawSectionNeighborhood raw, WorldSectionSnapshot snapshot,
                                          ForgeBlockFaceData table, WorkerUnpackScratch scratch,
                                          BlockPos.MutableBlockPos pos, IBlockAccess access,
+                                         boolean recordPillars,
                                          int index, int wx, int wy, int wz,
                                          int cx, int cz, int sy, int lx, int lz, int lzShift) {
         if (!raw.storagePresent[cx][cz][sy]) {
@@ -875,6 +980,8 @@ public final class ForgeSectionScanner {
             return;
         }
         IBlockState state = raw.paletteStates[cx][cz][sy][pIdx];
+        IBlockState stored = state;
+        int storedId = id;
         if (isDyn && state != null) {
             pos.setPos(wx, wy, wz);
             IBlockState actual = resolveActualState(state, access, pos);
@@ -887,12 +994,19 @@ public final class ForgeSectionScanner {
             }
         }
         if (id == 0) {
+            if (recordPillars && stored != null && table.isPillarState(storedId)) {
+                scratch.pillars.record(index, stored);
+            }
             snapshot.setCell(index, 0, blockLight, skyLight, WorldSectionSnapshot.NO_TINT);
             snapshot.setNeighborBrightness(index, false);
             return;
         }
         finishUnpackedCell(snapshot, table, scratch, pos, access,
                 index, wx, wy, wz, id, state, raw.paletteLive[cx][cz][sy][pIdx], blockLight, skyLight);
+        if (recordPillars && stored != null
+                && (table.isPillarState(storedId) || table.isPillarState(id))) {
+            scratch.pillars.record(index, stored);
+        }
     }
 
     /**
@@ -1025,6 +1139,10 @@ public final class ForgeSectionScanner {
         snapshot.fill(sectionX, sectionY, sectionZ);
         TerrainCtm ctm = table.terrainCtm();
         boolean captureBiomes = ctm != null && ctm.usesBiomes;
+        boolean recordPillars = ctm != null && ctm.hasPillars;
+        if (recordPillars) {
+            FILL_PILLARS.clear();
+        }
         if (captureBiomes) {
             snapshot.enableCtmBiomes();
         }
@@ -1147,6 +1265,7 @@ public final class ForgeSectionScanner {
                         continue;
                     }
                     IBlockState state = storage.get(lx, ly, lz);
+                    IBlockState stored = state;
                     int id;
                     boolean dynamic;
                     if (state == lastState) {
@@ -1162,6 +1281,7 @@ public final class ForgeSectionScanner {
                         lastStateId = id;
                         lastStateDynamic = dynamic;
                     }
+                    int storedId = id;
                     if (dynamic) {
                         // R-184: the stored state of a connection-shaped block is its
                         // metadata projection - the connections (and the stair shape,
@@ -1189,6 +1309,10 @@ public final class ForgeSectionScanner {
                     int blockLight = blockData == null ? 0 : lightNibble(blockData, lx, ly, lz);
                     byte[] skyData = skyLightData[cx][cz][sy];
                     int skyLight = skyData == null ? 0 : lightNibble(skyData, lx, ly, lz);
+                    if (recordPillars
+                            && (table.isPillarState(storedId) || table.isPillarState(id))) {
+                        FILL_PILLARS.record(index, stored);
+                    }
                     if (id == 0) {
                         snapshot.setCell(index, 0, blockLight, skyLight, WorldSectionSnapshot.NO_TINT);
                         snapshot.setNeighborBrightness(index, false);
@@ -1254,6 +1378,10 @@ public final class ForgeSectionScanner {
         // build worker applies it at the head of TerrainBuildScheduler.build
         // (S2-b-perf CPU-3). The fluid pass below does not touch the light arrays,
         // so moving the rule past it changes nothing.
+        if (recordPillars) {
+            FILL_PILLARS.finish(snapshot, world, pos,
+                    sectionX * 16 - 1, sectionY * 16 - 1, sectionZ * 16 - 1);
+        }
         captureFluids(snapshot, table, fluids, world, chunks, sectionX, sectionY, sectionZ);
         // #429 section 2 producer (PERF-BUG-HUNT C-3): the section's static block
         // entities are captured after the cell loop, from the centre chunk's tile

@@ -48,7 +48,7 @@ class ModCtmTextureContractTest {
         assertNull(ModCtmTexture.supportedType("pattern", 0, Set.of("size", "x_offset"), false));
         assertNull(ModCtmTexture.supportedType("random", 0, Set.of("size"), true));
         assertNull(ModCtmTexture.supportedType("ar", 0, Set.of(), true));
-        for (String other : List.of("ctmv", "pillar", "edges", "edges_full", "eldritch", "map")) {
+        for (String other : List.of("edges", "edges_full", "eldritch", "map")) {
             assertNull(ModCtmTexture.supportedType(other, 0, Set.of(), false), other);
         }
     }
@@ -85,7 +85,6 @@ class ModCtmTextureContractTest {
                 ModCtmTexture.supportedType("sctm", 0, Set.of("connect_to", "light"), false));
         assertNull(ModCtmTexture.supportedType("sctm", 0, Set.of("light"), true));
         assertNull(ModCtmTexture.supportedType("ctmh", 1, Set.of(), false));
-        assertNull(ModCtmTexture.supportedType("ctmv", 1, Set.of(), false));
     }
 
     @Test
@@ -135,6 +134,165 @@ class ModCtmTextureContractTest {
         }
         assertTrue(texture.isJoined());
         assertEquals(CtmRule.Method.CTM_COMPACT, texture.rule(slots).rule().method());
+    }
+
+
+    // Connection-mask bits, 1 << facing, as Connections.forPos builds them.
+    private static final int M_DOWN = 1 << DOWN;
+    private static final int M_UP = 1 << UP;
+    private static final int M_NORTH = 1 << NORTH;
+    private static final int M_SOUTH = 1 << SOUTH;
+    private static final int M_WEST = 1 << WEST;
+    private static final int M_EAST = 1 << EAST;
+
+    private static long neighbour(int dir, int mask) {
+        return (long) mask << (dir * 6);
+    }
+
+    private static void assertPillar(int tile, int rotation, int face, int mask) {
+        assertPillar(tile, rotation, face, mask, 0L);
+    }
+
+    private static void assertPillar(int tile, int rotation, int face, int mask, long neighbourMasks) {
+        assertEquals(new ModCtmTexture.PillarFace(tile, rotation),
+                ModCtmTexture.pillarFace(face, mask, neighbourMasks),
+                "face " + face + " mask " + mask + " neighbours " + neighbourMasks);
+    }
+
+    @Test
+    void pillarIsSupportedOnlyWithItsSheetAndLight() {
+        assertEquals(ModCtmTexture.Type.PILLAR, ModCtmTexture.supportedType("ctmv", 1, Set.of(), false));
+        assertEquals(ModCtmTexture.Type.PILLAR,
+                ModCtmTexture.supportedType("pillar", 1, Set.of("light"), false));
+        // Anything TextureCTMV does not read, a missing or second sheet, or animation
+        // keeps the texture with the CTM mod.
+        assertNull(ModCtmTexture.supportedType("ctmv", 0, Set.of(), false));
+        assertNull(ModCtmTexture.supportedType("ctmv", 2, Set.of(), false));
+        assertNull(ModCtmTexture.supportedType("pillar", 1, Set.of(), true));
+        for (String key : List.of("connect_to", "ignore_states", "connect_inside",
+                "use_actual_state", "offset", "size")) {
+            assertNull(ModCtmTexture.supportedType("pillar", 1, Set.of(key), false), key);
+        }
+        var tiles = List.of(TileRef.sprite("cap.png"), TileRef.sprite("tl.png"),
+                TileRef.sprite("tr.png"), TileRef.sprite("bl.png"), TileRef.sprite("br.png"));
+        var texture = new ModCtmTexture(ModCtmTexture.Type.PILLAR, "chisel:blocks/marblepillar/top", 1, 1, tiles);
+        ScannedCtmRule rule = texture.rule(tiles);
+        assertEquals(CtmRule.Method.FIXED, rule.rule().method());
+        assertEquals(tiles, rule.tiles());
+        assertEquals(0, rule.repeatWidth());
+        assertEquals(0, rule.repeatHeight());
+        assertFalse(texture.isJoined());
+    }
+
+    @Test
+    void anIsolatedPillarShowsItsCapAboveAndBelowAndTheSheetSide() {
+        // TextureCTMV.getQuad with no connections: cap up/down, top-left quarter (tile 1) sides.
+        assertPillar(0, 0, DOWN, 0);
+        assertPillar(0, 0, UP, 0);
+        for (int face : List.of(NORTH, SOUTH, WEST, EAST)) {
+            assertPillar(1, 0, face, 0);
+        }
+    }
+
+    @Test
+    void aVerticalPillarTakesTheQuarterForItsEnds() {
+        int middle = M_UP | M_DOWN;
+        // Both ends: bottom-left quarter (tile 3) on every side, caps above and below.
+        for (int face : List.of(NORTH, SOUTH, WEST, EAST)) {
+            assertPillar(3, 0, face, middle);
+        }
+        assertPillar(0, 0, UP, middle);
+        assertPillar(0, 0, DOWN, middle);
+        // Bottom end (joined above only): bottom-right quarter, cap below; the covered
+        // top face still takes the sheet's top-left quarter, as the mod draws it.
+        assertPillar(4, 0, NORTH, M_UP);
+        assertPillar(0, 0, DOWN, M_UP);
+        assertPillar(1, 0, UP, M_UP);
+        // Top end (joined below only): top-right quarter, cap above.
+        assertPillar(2, 0, SOUTH, M_DOWN);
+        assertPillar(0, 0, UP, M_DOWN);
+        assertPillar(1, 0, DOWN, M_DOWN);
+    }
+
+    @Test
+    void anEastWestPillarRotatesItsSidesAndCaps() {
+        int middle = M_EAST | M_WEST;
+        // The sheet turns one quarter to lie along x, then each face adds its own turn:
+        // north 3, south 1; the end caps keep theirs (east 2, west 0).
+        assertPillar(3, 3, NORTH, middle);
+        assertPillar(3, 1, SOUTH, middle);
+        assertPillar(0, 2, EAST, middle);
+        assertPillar(0, 0, WEST, middle);
+        assertPillar(1, 0, UP, middle);
+        assertPillar(1, 0, DOWN, middle);
+        // West end (joined east only): bottom-right quarter on the sides.
+        assertPillar(0, 0, WEST, M_EAST);
+        assertPillar(4, 2, EAST, M_EAST);
+        assertPillar(4, 3, NORTH, M_EAST);
+        assertPillar(4, 1, SOUTH, M_EAST);
+        // East end (joined west only): top-right quarter on the sides.
+        assertPillar(0, 2, EAST, M_WEST);
+        assertPillar(2, 0, WEST, M_WEST);
+        assertPillar(2, 3, NORTH, M_WEST);
+        assertPillar(2, 1, SOUTH, M_WEST);
+    }
+
+    @Test
+    void aNorthSouthPillarRotatesItsSidesAndCaps() {
+        int middle = M_NORTH | M_SOUTH;
+        assertPillar(0, 2, NORTH, middle);
+        assertPillar(0, 0, SOUTH, middle);
+        assertPillar(3, 1, EAST, middle);
+        assertPillar(3, 3, WEST, middle);
+        assertPillar(1, 0, UP, middle);
+        assertPillar(1, 0, DOWN, middle);
+        // South end (joined north only): bottom-right quarter on the sides.
+        assertPillar(0, 0, SOUTH, M_NORTH);
+        assertPillar(4, 2, NORTH, M_NORTH);
+        assertPillar(4, 1, EAST, M_NORTH);
+        assertPillar(4, 3, WEST, M_NORTH);
+        // North end (joined south only): top-right quarter on the sides.
+        assertPillar(0, 2, NORTH, M_SOUTH);
+        assertPillar(2, 0, SOUTH, M_SOUTH);
+        assertPillar(2, 1, EAST, M_SOUTH);
+        assertPillar(2, 3, WEST, M_SOUTH);
+    }
+
+    @Test
+    void thePillarAxisSettlesVerticalThenEastWest() {
+        // Joined every way, the vertical axis wins and the side faces are sheet, not caps.
+        int all = M_UP | M_DOWN | M_NORTH | M_SOUTH | M_WEST | M_EAST;
+        assertPillar(3, 0, EAST, all);
+        assertPillar(3, 0, NORTH, all);
+        assertPillar(0, 0, UP, all);
+        // Without a vertical join, east-west drops the north-south connections.
+        assertPillar(3, 3, NORTH, M_EAST | M_WEST | M_NORTH | M_SOUTH);
+        assertPillar(0, 2, EAST, M_EAST | M_WEST | M_NORTH | M_SOUTH);
+    }
+
+    @Test
+    void aNeighboursOwnAxisCanDropASidewaysJoin() {
+        // blockConnectionZ: an east-west side whose neighbour itself joins vertically
+        // is dropped, leaving the other end's pillar.
+        long eastVertical = neighbour(EAST, M_UP | M_DOWN);
+        assertPillar(0, 2, EAST, M_EAST | M_WEST, eastVertical);
+        assertPillar(2, 0, WEST, M_EAST | M_WEST, eastVertical);
+        long westVertical = neighbour(WEST, M_DOWN);
+        assertPillar(0, 0, WEST, M_EAST | M_WEST, westVertical);
+        assertPillar(4, 2, EAST, M_EAST | M_WEST, westVertical);
+        // A neighbour joining along the same east-west axis drops nothing.
+        assertPillar(3, 3, NORTH, M_EAST | M_WEST, neighbour(EAST, M_EAST | M_WEST));
+        // blockConnectionY: a north-south side whose neighbour joins east-west or
+        // vertically is dropped.
+        long northEastWest = neighbour(NORTH, M_EAST | M_WEST);
+        assertPillar(0, 2, NORTH, M_NORTH | M_SOUTH, northEastWest);
+        assertPillar(2, 0, SOUTH, M_NORTH | M_SOUTH, northEastWest);
+        long southVertical = neighbour(SOUTH, M_UP);
+        assertPillar(0, 0, SOUTH, M_NORTH | M_SOUTH, southVertical);
+        assertPillar(4, 2, NORTH, M_NORTH | M_SOUTH, southVertical);
+        // A neighbour joining north-south, the same axis, drops nothing.
+        assertPillar(4, 2, NORTH, M_NORTH, neighbour(NORTH, M_NORTH | M_SOUTH));
+        assertPillar(0, 0, SOUTH, M_NORTH, neighbour(NORTH, M_NORTH | M_SOUTH));
     }
 
     @Test

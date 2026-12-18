@@ -64,6 +64,17 @@ public final class WorldSectionSnapshot {
     private int[] fluidTints;
     private final boolean[] neighborBrightness = new boolean[VOLUME];
 
+    // The CTM mod pillar connection masks (#2006): for a cell whose state shows a
+    // ctmv/pillar texture, the 6-bit same-state neighbour mask the scanner recorded
+    // while filling (bit 1 << facing), ring cells included, so the mesher can decide
+    // a pillar next to the section edge without widening the 18^3 snapshot. Lazily
+    // allocated and partial-write like the dynamic store: a section with no pillar
+    // cell never pays for it, and only the cells a fill wrote are cleared by the next.
+    // -1 is no mask recorded; 0 is an isolated pillar.
+    private byte[] pillarMasks;
+    private int[] pillarTouched = new int[16];
+    private int pillarTouchedCount;
+
     /** Set when a fill wrote a non-zero fluid; only then does the next fill clear {@code fluids}. */
     private boolean fluidsWritten;
 
@@ -166,6 +177,10 @@ public final class WorldSectionSnapshot {
         if (extraTints != null) {
             extraTints.clear();
         }
+        for (int t = 0; t < pillarTouchedCount; t++) {
+            pillarMasks[pillarTouched[t]] = -1;
+        }
+        pillarTouchedCount = 0;
     }
 
     public int sectionX() {
@@ -410,6 +425,30 @@ public final class WorldSectionSnapshot {
         System.arraycopy(beUvs, record * 4, out.uvPacked, 0, 4);
         out.cullFace = beCullFaces[record];
         out.layerFace = beLayerFaces[record];
+    }
+
+    /** Records one pillar cell's same-state connection mask (see {@link #pillarMaskAt}). */
+    void setPillarMask(int index, int mask) {
+        if (pillarMasks == null) {
+            pillarMasks = new byte[VOLUME];
+            Arrays.fill(pillarMasks, (byte) -1);
+        }
+        if (pillarMasks[index] < 0) {
+            if (pillarTouchedCount == pillarTouched.length) {
+                pillarTouched = Arrays.copyOf(pillarTouched, pillarTouched.length * 2);
+            }
+            pillarTouched[pillarTouchedCount++] = index;
+        }
+        pillarMasks[index] = (byte) mask;
+    }
+
+    /**
+     * The pillar connection mask recorded for the cell at {@code index} in this fill:
+     * bit {@code 1 << facing} for each neighbour holding the same stored state, or -1
+     * when the cell shows no pillar texture (or none was recorded).
+     */
+    int pillarMaskAt(int index) {
+        return pillarMasks == null ? -1 : pillarMasks[index];
     }
 
     public int stateAt(int index) {

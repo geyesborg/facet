@@ -27,6 +27,9 @@ import java.util.Set;
  *       one quarter of a 2x2 texture chosen from the face's neighbours, drawn
  *       as a 47-slot {@link CtmRule.Method#CTM_COMPACT} rule whose slots name
  *       the quarters; {@code sctm} always joins through a covered face;</li>
+ *   <li>{@code ctmv} (or {@code pillar}) - a cap sprite plus one quarter of a
+ *       2x2 sheet, chosen from the same-state neighbours (and theirs) by
+ *       {@link #pillarFace}, with the quad rotation the mod applies;</li>
  *   <li>{@code normal} (or no type) - the plain sprite.</li>
  * </ul>
  * A joined texture also takes the mod's join options ({@link Joins}):
@@ -45,7 +48,8 @@ import java.util.Set;
  * @param width  grid columns ({@code pattern}/{@code random}), else 1
  * @param height grid rows ({@code pattern}/{@code random}), else 1
  * @param tiles  grid tiles in row-major order ({@code pattern}/{@code random}); for {@code ctm},
- *               the five compact sources: base, joined, vertical, horizontal, inner corner
+ *               the five compact sources: base, joined, vertical, horizontal, inner corner;
+ *               for {@code ctmv}, the cap then the sheet quarters in row-major order
  * @param joins  how a {@code ctm} texture joins its neighbours; {@link Joins#DEFAULT} otherwise
  */
 public record ModCtmTexture(Type type, String sprite, int width, int height, List<TileRef> tiles, Joins joins) {
@@ -55,7 +59,7 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
      * Chisel's {@code sctm}: both draw one quarter of a 2x2 sheet, chosen from the face's
      * neighbours.
      */
-    public enum Type { PLAIN, CTM, PATTERN, RANDOM, ALTERNATE, HORIZONTAL, SIMPLE }
+    public enum Type { PLAIN, CTM, PATTERN, RANDOM, ALTERNATE, HORIZONTAL, SIMPLE, PILLAR }
 
     /** The {@code extra} keys the CTM mod reads for every texture type, which Facet carries too. */
     private static final Set<String> ANY_TYPE_KEYS = Set.of("light");
@@ -128,6 +132,8 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
             case "ctmh", "ctm_horizontal" -> JOINED_KEYS.containsAll(extraKeys) && textures == 0 && !animated
                     ? Type.HORIZONTAL : null;
             case "sctm" -> JOINED_KEYS.containsAll(extraKeys) && textures == 0 && !animated ? Type.SIMPLE : null;
+            case "ctmv", "pillar" -> ANY_TYPE_KEYS.containsAll(extraKeys) && textures == 1 && !animated
+                    ? Type.PILLAR : null;
             case "pattern", "v", "random", "r" -> textures == 0 && !animated && GRID_KEYS.containsAll(extraKeys)
                     ? (name.equals("pattern") || name.equals("v") ? Type.PATTERN : Type.RANDOM) : null;
             case "ar" -> textures == 0 && !animated && ANY_TYPE_KEYS.containsAll(extraKeys) ? Type.ALTERNATE : null;
@@ -265,10 +271,122 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
     }
 
     /**
+     * One face of a {@code ctmv} texture: the tile of {@link #tiles} it draws (0 the cap,
+     * 1..4 the sheet quarters in row-major order) and the quarter turns {@code Quad.rotate}
+     * applies to the quad's UVs.
+     */
+    public record PillarFace(int tile, int rotation) {
+    }
+
+    // EnumFacing ordinals, as the masks below use them: down, up, north, south, west, east.
+    private static final int DOWN = 1;
+    private static final int UP = 1 << 1;
+    private static final int NORTH = 1 << 2;
+    private static final int SOUTH = 1 << 3;
+    private static final int WEST = 1 << 4;
+    private static final int EAST = 1 << 5;
+
+    /**
+     * CTM 1.0.2.31's {@code TextureCTMV.getQuad} for one face. {@code mask} is the block's
+     * 6-bit same-state connection mask ({@code Connections.forPos}: bit {@code 1 << facing}
+     * for each neighbour holding the same state), and {@code neighbourMasks} packs each
+     * neighbour's own mask at bits {@code facing * 6}, 0 for a neighbour that is not the
+     * same state (its {@code Connections} is empty, as {@code ConnectionData} builds it).
+     * The mod first
+     * settles the pillar's axis: a vertical join drops the horizontal connections, an
+     * east-west join drops north-south and any side whose neighbour itself joins vertically
+     * ({@code blockConnectionZ}), and otherwise a north-south side whose neighbour joins
+     * east-west or vertically is dropped ({@code blockConnectionY}). A side face then takes
+     * the sheet quarter for its ends along that axis, rotated to lie along it; a face whose
+     * opposite side joins is a cap, and an isolated block shows the cap above and below and
+     * the sheet's top-left quarter on its sides.
+     *
+     * @param face the {@code EnumFacing} ordinal of the face being drawn
+     */
+    public static PillarFace pillarFace(int face, int mask, long neighbourMasks) {
+        int connections = mask & 0x3F;
+        if ((connections & (UP | DOWN)) != 0) {
+            connections &= ~(NORTH | SOUTH | WEST | EAST);
+        } else if ((connections & (EAST | WEST)) != 0) {
+            connections &= ~(NORTH | SOUTH);
+            if ((connections & EAST) != 0 && blockConnectionZ(5, neighbourMasks)) {
+                connections &= ~EAST;
+            }
+            if ((connections & WEST) != 0 && blockConnectionZ(4, neighbourMasks)) {
+                connections &= ~WEST;
+            }
+        } else {
+            if ((connections & NORTH) != 0 && blockConnectionY(2, neighbourMasks)) {
+                connections &= ~NORTH;
+            }
+            if ((connections & SOUTH) != 0 && blockConnectionY(3, neighbourMasks)) {
+                connections &= ~SOUTH;
+            }
+        }
+        int rotation = 0;
+        int quarter = 0;
+        if (face >= 2) {
+            if ((connections & (UP | DOWN)) != 0) {
+                quarter = pillarQuarter(connections, UP, DOWN);
+            } else if ((connections & (EAST | WEST)) != 0) {
+                rotation = 1;
+                quarter = pillarQuarter(connections, EAST, WEST);
+            } else if ((connections & (NORTH | SOUTH)) != 0) {
+                quarter = pillarQuarter(connections, NORTH, SOUTH);
+            }
+        }
+        boolean connected = connections != 0;
+        if (connected && (connections & (UP | DOWN)) == 0) {
+            rotation += face == 5 ? 1 : face == 2 ? 2 : face == 4 ? 3 : 0;
+        }
+        if ((connections & (1 << (face ^ 1))) != 0) {
+            connected = false;
+        }
+        if (connections == 0 && face >= 2) {
+            connected = true;
+        }
+        return new PillarFace(connected ? 1 + quarter : 0, rotation & 3);
+    }
+
+    /** {@code TextureCTMV.getUVs}: both ends the bottom-left quarter, the first end alone the
+     * bottom-right, the second alone the top-right. */
+    private static int pillarQuarter(int connections, int first, int second) {
+        if ((connections & first) != 0) {
+            return (connections & second) != 0 ? 2 : 3;
+        }
+        return 1;
+    }
+
+    /**
+     * Whether the neighbour in direction {@code dir} joins along the axis
+     * {@code EnumFacing.rotateAround} turns it to around Z, or the opposite:
+     * {@code TextureCTMV.blockConnection} with {@code Axis.Z}. Only the axis of the turned
+     * facing matters, as both it and its opposite are tested.
+     */
+    private static boolean blockConnectionZ(int dir, long neighbourMasks) {
+        int axis = dir >= 4 ? UP | DOWN : dir >= 2 ? NORTH | SOUTH : EAST | WEST;
+        return (neighbourMask(neighbourMasks, dir) & axis) != 0;
+    }
+
+    /**
+     * {@code TextureCTMV.blockConnectionY}: the neighbour in direction {@code dir} joins
+     * along the axis it turns to around Y, or along the axis that facing turns to.
+     */
+    private static boolean blockConnectionY(int dir, long neighbourMasks) {
+        int axis = dir < 2 ? UP | DOWN : (dir >= 4 ? NORTH | SOUTH : EAST | WEST) | UP | DOWN;
+        return (neighbourMask(neighbourMasks, dir) & axis) != 0;
+    }
+
+    private static int neighbourMask(long neighbourMasks, int dir) {
+        return (int) (neighbourMasks >>> (dir * 6)) & 0x3F;
+    }
+
+    /**
      * The rule that carries this texture's stitched tiles. For {@code ctm} it is
      * the rule Facet's CTM engine draws the texture with: compact joined tiles
      * that join equal block states and stop at a covered face. For a grid it
-     * only names the sprite and its tiles; the cell comes from {@link #gridTile}.
+     * only names the sprite and its tiles; the cell comes from {@link #gridTile}, and a
+     * pillar's from {@link #pillarFace}.
      *
      * @param stitched for {@code ctm}, the 47 composed tiles (see
      *                 {@link CtmNeighbourhood#compactTile}); for a grid, {@link #tiles()}
@@ -287,12 +405,15 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
             throw new IllegalStateException("A plain texture has no tiles.");
         }
         boolean joined = isJoined();
-        var rule = new CtmRule(joined ? CtmRule.Method.CTM_COMPACT : CtmRule.Method.REPEAT,
-                joined ? List.of(0, 1, 2, 3, 4) : List.of(), joined ? CtmRule.Connect.STATE : CtmRule.Connect.NONE,
+        boolean pillar = type == Type.PILLAR;
+        var rule = new CtmRule(joined ? CtmRule.Method.CTM_COMPACT
+                        : pillar ? CtmRule.Method.FIXED : CtmRule.Method.REPEAT,
+                joined || pillar ? List.of(0, 1, 2, 3, 4) : List.of(),
+                joined ? CtmRule.Connect.STATE : CtmRule.Connect.NONE,
                 List.of(), List.of(sprite), List.of(), List.of(), List.of(),
                 Integer.MIN_VALUE, Integer.MAX_VALUE, TileRange.weights(List.of(), stitched.size()),
                 "ctm-mod:" + sprite, joined && !connectInside, 1, false);
-        return new ScannedCtmRule(rule, stitched, joined ? 0 : width, joined ? 0 : height, List.of(),
-                sprite + ".png.mcmeta");
+        return new ScannedCtmRule(rule, stitched, joined || pillar ? 0 : width,
+                joined || pillar ? 0 : height, List.of(), sprite + ".png.mcmeta");
     }
 }

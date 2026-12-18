@@ -308,7 +308,8 @@ public final class CtmAtlas {
                 continue;
             }
             if (texture.type() == ModCtmTexture.Type.PATTERN || texture.type() == ModCtmTexture.Type.RANDOM
-                    || texture.type() == ModCtmTexture.Type.ALTERNATE) {
+                    || texture.type() == ModCtmTexture.Type.ALTERNATE
+                    || texture.type() == ModCtmTexture.Type.PILLAR) {
                 drawn.put(sprite, texture);
                 rules.put(sprite, texture.rule(texture.tiles()));
             } else if (texture.type() == ModCtmTexture.Type.HORIZONTAL
@@ -347,7 +348,7 @@ public final class CtmAtlas {
                     }
                 }
                 ModCtmTexture texture = joinedTexture(atlas, resources, readImage(resources, location(png)), png,
-                        base, entry.getValue()[1], set, mipLevels);
+                        base, entry.getValue()[1], set, mipLevels, ModCtmTexture.Type.CTM);
                 if (texture == null) {
                     continue;
                 }
@@ -411,13 +412,16 @@ public final class CtmAtlas {
             return null;
         }
         BufferedImage image = readImage(resources, location(png));
-        if (supported == ModCtmTexture.Type.CTM) {
-            ModCtmTexture.Joins joins = joinsOf(extra);
+        if (supported == ModCtmTexture.Type.CTM || supported == ModCtmTexture.Type.PILLAR) {
+            // A pillar reads no join options: its extra keys were already held to light
+            // alone, and anything else left it with the mod in supportedType.
+            ModCtmTexture.Joins joins = supported == ModCtmTexture.Type.CTM ? joinsOf(extra)
+                    : ModCtmTexture.Joins.DEFAULT;
             if (joins == null) {
                 return null;
             }
             ModCtmTexture joined = joinedTexture(atlas, resources, image, png, sprite, textures.get(0).getAsString(),
-                    set, mipLevels);
+                    set, mipLevels, supported);
             return joined == null ? null : new ModCtmTexture(joined.type(), joined.sprite(), joined.width(),
                     joined.height(), joined.tiles(), joins);
         }
@@ -590,13 +594,15 @@ public final class CtmAtlas {
     }
 
     /**
-     * A joined texture: the base sprite plus a sheet whose quarters are the compact sources. The
-     * CTM mod samples both by fraction of the sprite, so their sizes need not match: the tiles are
-     * built at {@link #joinedTileSize}, the smaller picture enlarged pixel for pixel. Null when
-     * either picture is missing or the sizes do not fit.
+     * A joined or pillar texture: the base sprite (a pillar's cap) plus a sheet whose quarters
+     * are the compact sources, in row-major order. The CTM mod samples both by fraction of the
+     * sprite, so their sizes need not match: the tiles are built at {@link #joinedTileSize},
+     * the smaller picture enlarged pixel for pixel. Null when either picture is missing or the
+     * sizes do not fit, which leaves the texture with the CTM mod.
      */
     private static ModCtmTexture joinedTexture(TextureMap atlas, IResourceManager resources, BufferedImage image,
-                                               String png, String sprite, String sheet, String set, int mipLevels)
+                                               String png, String sprite, String sheet, String set, int mipLevels,
+                                               ModCtmTexture.Type type)
             throws IOException {
         ResourceLocation sheetName = new ResourceLocation(sheet);
         ResourceLocation sheetPng = new ResourceLocation(sheetName.getNamespace(),
@@ -616,13 +622,14 @@ public final class CtmAtlas {
         } else {
             tiles.add(cellSprite(atlas, image, 0, 0, image.getWidth(), size, set, "base"));
         }
-        // The sheet's quarters, in compact source order: joined, vertical, horizontal, inner corner.
+        // The sheet's quarters in row-major order: for a joined texture the compact sources
+        // (joined, vertical, horizontal, inner corner), for a pillar its four quarters.
         int quarter = joined.getWidth() / 2;
         for (int q = 0; q < 4; q++) {
             tiles.add(cellSprite(atlas, joined, (q & 1) * quarter, (q >> 1) * quarter, quarter, size, set,
                     "source" + q));
         }
-        return new ModCtmTexture(ModCtmTexture.Type.CTM, sprite, 1, 1, tiles);
+        return new ModCtmTexture(type, sprite, 1, 1, tiles);
     }
 
     /**

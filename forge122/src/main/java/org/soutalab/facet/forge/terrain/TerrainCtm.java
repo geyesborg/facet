@@ -7,6 +7,7 @@ import java.util.function.IntFunction;
 import java.util.function.IntUnaryOperator;
 import net.minecraft.util.math.MathHelper;
 
+import org.soutalab.facet.core.geometry.FaceVariants;
 import org.soutalab.facet.core.mcpatcher.CtmResolver;
 import org.soutalab.facet.core.mcpatcher.CtmRule;
 import org.soutalab.facet.core.mcpatcher.McPatcherPackIndex;
@@ -16,7 +17,15 @@ import org.soutalab.facet.core.mcpatcher.TileRef;
 
 /** Resolves faces against the original section snapshot and one block-atlas numbering. */
 final class TerrainCtm {
-    record Tile(int texture, int cell) {}
+    /**
+     * One replacement tile: its sprite index, its axis cell, and the orientation bits
+     * ({@link FaceVariants}) the face's UVs turn by - a pillar's rotation, 0 otherwise.
+     */
+    record Tile(int texture, int cell, int orientation) {
+        Tile(int texture, int cell) {
+            this(texture, cell, 0);
+        }
+    }
 
     /**
      * A CTM mod texture Facet draws itself, and for {@code ctm} the one-rule resolvers that join
@@ -29,7 +38,8 @@ final class TerrainCtm {
     /**
      * The CTM mod's own settings, read on every face because the mod applies a change at once
      * (it reloads the renderers): {@code disableCTM} draws a {@code ctm} texture as its base
-     * sprite while pattern and random textures still apply, and {@code connectInsideCTM} joins
+     * sprite while pattern, random, ctmh, sctm and pillar textures still apply (only
+     * {@code TextureCTM} reads the setting), and {@code connectInsideCTM} joins
      * across covered faces.
      */
     interface ModSettings {
@@ -105,6 +115,8 @@ final class TerrainCtm {
             new java.util.concurrent.ConcurrentHashMap<>();
     private final boolean packRules;
     final boolean usesBiomes;
+    /** Whether any texture Facet draws is a pillar, so the scanner records its masks. */
+    final boolean hasPillars;
 
     TerrainCtm(McPatcherPackIndex rules, IntFunction<String> spriteNames,
                IntFunction<String> blockNames, IntUnaryOperator blockMetadata,
@@ -145,6 +157,8 @@ final class TerrainCtm {
         this.properties = properties;
         this.packRules = rules.ctmRules().stream().anyMatch(rule -> rule.rule().method() != CtmRule.Method.OVERLAY_CTM);
         usesBiomes = rules.ctmRules().stream().anyMatch(rule -> !rule.rule().biomes().isEmpty());
+        hasPillars = mods.values().stream()
+                .anyMatch(mod -> mod.texture().type() == ModCtmTexture.Type.PILLAR);
     }
 
     Tile replacement(WorldSectionSnapshot snapshot, BlockFaceData data, int i, int dir, int original) {
@@ -165,10 +179,13 @@ final class TerrainCtm {
         if (mod == null) {
             return null;
         }
+        if (mod.texture().type() == ModCtmTexture.Type.PILLAR) {
+            return pillarTile(mod, snapshot, i, dir);
+        }
         if (mod.joined() == null) {
             return gridTile(mod, snapshot, i, dir);
         }
-        if (modSettings.disabled()) {
+        if (mod.texture().type() == ModCtmTexture.Type.CTM && modSettings.disabled()) {
             return null;
         }
         ModCtmTexture.Joins joins = mod.texture().joins();
@@ -190,6 +207,56 @@ final class TerrainCtm {
         int cell = grid.texture().gridTile(dir, x, y, z, positionRandom);
         List<TileRef> cells = grid.texture().tiles();
         return cell < 0 || cell >= cells.size() ? null : tileFor(cells.get(cell));
+    }
+
+    /** Whether the sprite {@code original} shows a pillar texture Facet draws itself. */
+    boolean isPillarSprite(int original) {
+        ModTexture mod = mods.isEmpty() ? null : mods.get(original);
+        return mod != null && mod.texture().type() == ModCtmTexture.Type.PILLAR;
+    }
+
+    /**
+     * The tile a CTM mod {@code ctmv} texture draws on one face, from the connection
+     * masks the scanner recorded in the snapshot ({@link ModCtmTexture#pillarFace}).
+     * A neighbour's mask counts only where the block's own mask joins it: that is the
+     * same-state test {@code ConnectionData} applies, so a neighbour of another state
+     * contributes the empty mask the mod would build for it. Null when no mask was
+     * recorded for the cell, which leaves the face its base sprite.
+     */
+    private Tile pillarTile(ModTexture pillar, WorldSectionSnapshot snapshot, int i, int dir) {
+        if (dir < 0 || dir >= TerrainDirs.COUNT) {
+            return null;
+        }
+        int mask = snapshot.pillarMaskAt(i);
+        if (mask < 0) {
+            return null;
+        }
+        long neighbourMasks = 0;
+        for (int facing = 0; facing < TerrainDirs.COUNT; facing++) {
+            if ((mask & (1 << facing)) != 0) {
+                neighbourMasks |= (long) Math.max(0,
+                        snapshot.pillarMaskAt(i + WorldSectionSnapshot.offset(facing))) << (facing * 6);
+            }
+        }
+        ModCtmTexture.PillarFace face = ModCtmTexture.pillarFace(dir, mask, neighbourMasks);
+        List<TileRef> tiles = pillar.tiles();
+        if (face.tile() < 0 || face.tile() >= tiles.size()) {
+            return null;
+        }
+        Tile tile = tileFor(tiles.get(face.tile()));
+        if (tile == null) {
+            return null;
+        }
+        // Quad.rotate turns the UVs by quarter turns: (u, v) to (v, 1 - u), then
+        // (1 - u, 1 - v), then (1 - v, u). The orientation bits apply the same turn
+        // in the fragment stage (facet_orientUv swaps, then flips).
+        int orientation = switch (face.rotation()) {
+            case 1 -> FaceVariants.SWAP | FaceVariants.FLIP_V;
+            case 2 -> FaceVariants.FLIP_U | FaceVariants.FLIP_V;
+            case 3 -> FaceVariants.SWAP | FaceVariants.FLIP_U;
+            default -> 0;
+        };
+        return orientation == 0 ? tile : new Tile(tile.texture(), tile.cell(), orientation);
     }
 
     /**
