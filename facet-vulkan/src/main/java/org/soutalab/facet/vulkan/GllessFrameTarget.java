@@ -1703,6 +1703,32 @@ public final class GllessFrameTarget implements FrameImageTarget {
     private final float[] clearColourScratch = new float[4];
 
     /**
+     * Scratch for the masked-clear colour and its single colour view (#1822 next51).
+     * {@link MaskedClearDraw#recordDynamic} reads both synchronously - the colour into
+     * push constants, the view into the attachment list - and retains neither, and
+     * nothing reachable from it re-enters a masked clear on this target, so one
+     * instance pair, refilled before every use, cannot alias across clears.
+     */
+    private final float[] maskedClearColourScratch = new float[4];
+
+    private final long[] maskedClearViewScratch = new long[1];
+
+    /** Fills {@code scratch} with {@code rgba}'s colour and the masked form's alpha of 1. */
+    static float[] fillMaskedClearColour(float[] scratch, float[] rgba) {
+        scratch[0] = rgba[0];
+        scratch[1] = rgba[1];
+        scratch[2] = rgba[2];
+        scratch[3] = 1.0f;
+        return scratch;
+    }
+
+    /** Fills {@code scratch} as the single-view array naming {@code view}. */
+    static long[] fillSingleView(long[] scratch, long view) {
+        scratch[0] = view;
+        return scratch;
+    }
+
+    /**
      * Clears what the game asked {@code glClear} to clear while no GL framebuffer existed to clear.
      * <p>
      * This is not a nicety: a depth buffer that is never cleared holds undefined values for the whole session, and
@@ -1952,9 +1978,10 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 // Alpha 1 on the same default-framebuffer rule the native clear below states:
                 // where the mask names alpha, the masked draw writes 1 there, not the game's
                 // clear alpha.
-                float[] maskedRgba = new float[] {rgba[0], rgba[1], rgba[2], 1.0f};
+                float[] maskedRgba = fillMaskedClearColour(this.maskedClearColourScratch, rgba);
                 recordMaskedColorPreBarrier(command);
-                facet$maskedClearDraw().recordDynamic(command, stack, new long[] {colorView()},
+                facet$maskedClearDraw().recordDynamic(command, stack,
+                        fillSingleView(this.maskedClearViewScratch, colorView()),
                         this.colorFormat, COLOR_RENDER_LAYOUT, channelMask, maskedRgba,
                         this.width, this.height);
             } else if (color) {
@@ -2107,9 +2134,10 @@ public final class GllessFrameTarget implements FrameImageTarget {
             recordGameClearsToTransfer(command, color && !maskedColor, depthTouched);
             if (maskedColor) {
                 // Alpha 1, on the same default-framebuffer rule as the live path.
-                float[] maskedRgba = new float[] {rgba[0], rgba[1], rgba[2], 1.0f};
+                float[] maskedRgba = fillMaskedClearColour(this.maskedClearColourScratch, rgba);
                 recordMaskedColorPreBarrier(command);
-                facet$maskedClearDraw().recordDynamic(command, stack, new long[] {colorView()},
+                facet$maskedClearDraw().recordDynamic(command, stack,
+                        fillSingleView(this.maskedClearViewScratch, colorView()),
                         this.colorFormat, COLOR_RENDER_LAYOUT, channelMask, maskedRgba,
                         this.width, this.height);
             } else if (color) {
