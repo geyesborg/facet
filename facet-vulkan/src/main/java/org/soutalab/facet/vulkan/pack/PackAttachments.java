@@ -1854,18 +1854,23 @@ final class PackAttachments implements AutoCloseable {
         if (!needsChange) {
             return targets;
         }
-        List<ActiveRenderTargets.RenderTargetView> colors = new ArrayList<>(count);
+        // Trusted-array build (#1822, same shape as activeTargets): the count
+        // is exact and the array is not retained, so no ArrayList and no
+        // record copyOf copy.
+        ActiveRenderTargets.RenderTargetView[] colors =
+                new ActiveRenderTargets.RenderTargetView[count];
         for (int i = 0; i < count; i++) {
             ActiveRenderTargets.RenderTargetView view = current.get(i);
             if (view.loadOp() == ActiveRenderTargets.LoadOp.CLEAR
                     || (includeLoad && view.loadOp() == ActiveRenderTargets.LoadOp.LOAD)) {
-                colors.add(new ActiveRenderTargets.RenderTargetView(view.imageViewHandle(),
-                        view.format(), ActiveRenderTargets.LoadOp.DONT_CARE, view.storeOp()));
+                colors[i] = new ActiveRenderTargets.RenderTargetView(view.imageViewHandle(),
+                        view.format(), ActiveRenderTargets.LoadOp.DONT_CARE, view.storeOp());
             } else {
-                colors.add(view);
+                colors[i] = view;
             }
         }
-        return new ActiveRenderTargets(colors, targets.depthAttachment(),
+        return new ActiveRenderTargets(
+                ActiveRenderTargets.immutableColorList(colors, count), targets.depthAttachment(),
                 targets.width(), targets.height());
     }
 
@@ -1905,24 +1910,31 @@ final class PackAttachments implements AutoCloseable {
         if (memoized != null) {
             return memoized;
         }
-        List<ActiveRenderTargets.RenderTargetView> colors = new ArrayList<>(colorCount);
+        // Trusted-array build (#1822, same shape as activeTargets): the
+        // foundColors == colorCount check above guarantees the loop fills
+        // exactly colorCount slots, and the array is not retained (only the
+        // built record is memoized), so no ArrayList and no copyOf copy.
+        ActiveRenderTargets.RenderTargetView[] colors =
+                new ActiveRenderTargets.RenderTargetView[colorCount];
         int colorIdx = 0;
         for (int i = 0; i < outputTargets.size(); i++) {
             String name = outputTargets.get(i);
             if (name != null && !name.startsWith("depthtex") && !name.startsWith("shadowtex")) {
-                ActiveRenderTargets.RenderTargetView view = current.get(colorIdx++);
+                ActiveRenderTargets.RenderTargetView view = current.get(colorIdx);
                 if (deadColorTargets.contains(name)
                         && (view.loadOp() != ActiveRenderTargets.LoadOp.DONT_CARE
                             || view.storeOp() != ActiveRenderTargets.StoreOp.DONT_CARE)) {
-                    colors.add(new ActiveRenderTargets.RenderTargetView(view.imageViewHandle(),
+                    colors[colorIdx] = new ActiveRenderTargets.RenderTargetView(view.imageViewHandle(),
                             view.format(), ActiveRenderTargets.LoadOp.DONT_CARE,
-                            ActiveRenderTargets.StoreOp.DONT_CARE));
+                            ActiveRenderTargets.StoreOp.DONT_CARE);
                 } else {
-                    colors.add(view);
+                    colors[colorIdx] = view;
                 }
+                colorIdx++;
             }
         }
-        ActiveRenderTargets result = new ActiveRenderTargets(colors, targets.depthAttachment(),
+        ActiveRenderTargets result = new ActiveRenderTargets(
+                ActiveRenderTargets.immutableColorList(colors, colorCount), targets.depthAttachment(),
                 targets.width(), targets.height());
         DISCARD_UNUSED_MEMO.store(targets, outputTargets, deadColorTargets, result);
         return result;
@@ -1957,21 +1969,26 @@ final class PackAttachments implements AutoCloseable {
         if (memoized != null) {
             return memoized;
         }
-        List<ActiveRenderTargets.RenderTargetView> colors = new ArrayList<>(count);
+        // Trusted-array build (#1822, same shape as activeTargets): the count
+        // is exact and the array is not retained (only the built record is
+        // memoized), so no ArrayList and no record copyOf copy.
+        ActiveRenderTargets.RenderTargetView[] colors =
+                new ActiveRenderTargets.RenderTargetView[count];
         for (int i = 0; i < count; i++) {
             ActiveRenderTargets.RenderTargetView view = current.get(i);
             if (view.loadOp() != ActiveRenderTargets.LoadOp.LOAD) {
-                colors.add(new ActiveRenderTargets.RenderTargetView(view.imageViewHandle(),
-                        view.format(), ActiveRenderTargets.LoadOp.LOAD, view.storeOp()));
+                colors[i] = new ActiveRenderTargets.RenderTargetView(view.imageViewHandle(),
+                        view.format(), ActiveRenderTargets.LoadOp.LOAD, view.storeOp());
             } else {
-                colors.add(view);
+                colors[i] = view;
             }
         }
         if (depth != null && depth.loadOp() != ActiveRenderTargets.LoadOp.LOAD) {
             depth = new ActiveRenderTargets.RenderTargetView(depth.imageViewHandle(),
                     depth.format(), ActiveRenderTargets.LoadOp.LOAD, depth.storeOp());
         }
-        ActiveRenderTargets result = new ActiveRenderTargets(colors, depth,
+        ActiveRenderTargets result = new ActiveRenderTargets(
+                ActiveRenderTargets.immutableColorList(colors, count), depth,
                 targets.width(), targets.height());
         LOAD_VARIANT_MEMO.store(targets, null, null, result);
         return result;
