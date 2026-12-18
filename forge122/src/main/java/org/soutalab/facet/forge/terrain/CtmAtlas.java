@@ -507,16 +507,28 @@ public final class CtmAtlas {
         String block = new ResourceLocation(object.get("block").getAsString()).toString();
         var properties = new HashMap<String, Set<String>>();
         if (object.has("predicate")) {
-            // Facet matches one property against a list of values. A comparison ("compare_func"), a
-            // deferred or default value, or several properties (CTM's BlockstatePredicateParser)
-            // stay with the mod.
-            if (!object.get("predicate").isJsonObject()
-                    || object.getAsJsonObject("predicate").entrySet().size() != 1
-                    || object.getAsJsonObject("predicate").entrySet().stream().anyMatch(entry ->
-                            Set.of("compare_func", "defer", "default").contains(entry.getKey()))) {
+            // CTM's BlockstatePredicateParser reads one {property: values} object, or a list of
+            // them that must all hold (Twilight Forest's twisted stone caps). Facet matches each
+            // property against its values; a comparison ("compare_func"), a deferred or default
+            // value, or an object of several properties stays with the mod.
+            var predicate = object.get("predicate");
+            var parts = new ArrayList<com.google.gson.JsonElement>();
+            if (predicate.isJsonArray()) {
+                predicate.getAsJsonArray().forEach(parts::add);
+            } else {
+                parts.add(predicate);
+            }
+            if (parts.isEmpty()) {
                 return null;
             }
-            for (var property : object.getAsJsonObject("predicate").entrySet()) {
+            for (var part : parts) {
+                if (!part.isJsonObject() || part.getAsJsonObject().entrySet().size() != 1) {
+                    return null;
+                }
+                var property = part.getAsJsonObject().entrySet().iterator().next();
+                if (Set.of("compare_func", "defer", "default").contains(property.getKey())) {
+                    return null;
+                }
                 var values = new HashSet<String>();
                 var value = property.getValue();
                 if (value.isJsonArray()) {
@@ -530,6 +542,11 @@ public final class CtmAtlas {
                     values.add(value.getAsString());
                 } else {
                     return null;
+                }
+                // The same property twice must match both lists.
+                var earlier = properties.get(property.getKey());
+                if (earlier != null) {
+                    values.retainAll(earlier);
                 }
                 properties.put(property.getKey(), Set.copyOf(values));
             }
