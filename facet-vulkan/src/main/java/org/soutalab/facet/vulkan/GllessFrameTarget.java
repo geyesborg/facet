@@ -1713,6 +1713,21 @@ public final class GllessFrameTarget implements FrameImageTarget {
 
     private final long[] maskedClearViewScratch = new long[1];
 
+    /**
+     * Scratches for the borrow-to-owned materialization blit's source and destination
+     * offsets (#1822 next61). {@link #materializeBorrowedColorToOwned} refills both in
+     * place through {@code facet$borrowMaterializeSourceOffsetsInto} /
+     * {@code facet$borrowMaterializeDestOffsetsInto} and reads all four components of
+     * each synchronously into the stack {@code VkImageBlit} offsets before
+     * {@code vkCmdBlitImage}; neither array is retained, and the materialization does
+     * not re-enter itself, so one instance pair cannot alias across materializations.
+     * Source and destination get separate scratches because both stay live until the
+     * blit region is fully written.
+     */
+    private final int[] borrowMaterializeSrcOffsetsScratch = new int[4];
+
+    private final int[] borrowMaterializeDstOffsetsScratch = new int[4];
+
     /** Fills {@code scratch} with {@code rgba}'s colour and the masked form's alpha of 1. */
     static float[] fillMaskedClearColour(float[] scratch, float[] rgba) {
         scratch[0] = rgba[0];
@@ -3889,12 +3904,39 @@ public final class GllessFrameTarget implements FrameImageTarget {
      * {@link VulkanSwapchain#presentBlitSourceOffsets}.
      */
     static int[] facet$borrowMaterializeSourceOffsets(int width, int height) {
-        return new int[] {0, height, width, 0};
+        return facet$borrowMaterializeSourceOffsetsInto(width, height, new int[4]);
+    }
+
+    /**
+     * Fills {@code out} with the Y-flipped source offsets {@code {0, height, width, 0}} and
+     * returns it (#1822 next61). Every component is rewritten on every call, so a refill never
+     * leaves a previous materialization's extent behind. Static and device-free so the fill
+     * itself is executable in a contract test.
+     */
+    static int[] facet$borrowMaterializeSourceOffsetsInto(int width, int height, int[] out) {
+        out[0] = 0;
+        out[1] = height;
+        out[2] = width;
+        out[3] = 0;
+        return out;
     }
 
     /** {@return the destination offsets {@code {x0, y0, x1, y1}} for borrow-to-owned materialization}. */
     static int[] facet$borrowMaterializeDestOffsets(int width, int height) {
-        return new int[] {0, 0, width, height};
+        return facet$borrowMaterializeDestOffsetsInto(width, height, new int[4]);
+    }
+
+    /**
+     * Fills {@code out} with the destination offsets {@code {0, 0, width, height}} and returns
+     * it (#1822 next61). Every component is rewritten on every call, so a refill never leaves a
+     * previous materialization's extent behind.
+     */
+    static int[] facet$borrowMaterializeDestOffsetsInto(int width, int height, int[] out) {
+        out[0] = 0;
+        out[1] = 0;
+        out[2] = width;
+        out[3] = height;
+        return out;
     }
 
     /** Instance check delegating to {@link #facet$canMaterializeBorrowToOwned}. */
@@ -3990,8 +4032,10 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, pre);
 
-                int[] srcOff = facet$borrowMaterializeSourceOffsets(this.width, this.height);
-                int[] dstOff = facet$borrowMaterializeDestOffsets(this.width, this.height);
+                int[] srcOff = facet$borrowMaterializeSourceOffsetsInto(this.width, this.height,
+                        this.borrowMaterializeSrcOffsetsScratch);
+                int[] dstOff = facet$borrowMaterializeDestOffsetsInto(this.width, this.height,
+                        this.borrowMaterializeDstOffsetsScratch);
                 org.lwjgl.vulkan.VkImageBlit.Buffer region = org.lwjgl.vulkan.VkImageBlit.calloc(1, stack);
                 region.get(0).srcSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
                         .mipLevel(0).baseArrayLayer(0).layerCount(1);
