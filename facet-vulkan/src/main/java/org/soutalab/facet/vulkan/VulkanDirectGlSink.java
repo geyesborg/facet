@@ -4210,12 +4210,55 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
      * points at all keeps its recorded targets untouched: every colour output is
      * discarded there whatever the routing says, which is the depth-only seat.
      */
+    /**
+     * The one-slot memo of one framebuffer's routed targets (#1822 next75):
+     * {@link #effectiveTargets} runs on every draw and every clear on a guest
+     * framebuffer, and {@link #routedTargets} paid a view array, its immutable
+     * list wrapper and the {@code ActiveRenderTargets} record itself on every
+     * call. The memo keeps the last routed record and replays it while both
+     * inputs are the very objects it was built from.
+     * <p>
+     * Reference identity is a sound key here, not an approximation: a
+     * framebuffer's points and routing are only ever replaced wholesale -
+     * {@code targets} is assigned a fresh record at creation and at the
+     * external-attachment refresh, and {@code drawRouting} is assigned a fresh
+     * clone by {@code setDrawBuffers} (its only other value is the birth
+     * literal) - and neither is mutated in place, so identical references
+     * carry identical values, and any change arrives as a new reference that
+     * misses the memo and recomputes. The routed record is deeply immutable
+     * (a record over an immutable list of view records), and both production
+     * consumers read it synchronously and retain nothing: the side-framebuffer
+     * draw path records at once (a side draw is never held - see {@code
+     * submitDraw}) and the framebuffer clear records inside its own call, and
+     * {@code beginSideRendering} derives a new record rather than mutating the
+     * one it is handed. An unsatisfied routing memoises as null, the refusal
+     * the allocating form returned on every call.
+     */
+    static final class RoutedTargetsMemo {
+        private ActiveRenderTargets points;
+        private int[] routing;
+        private ActiveRenderTargets routed;
+        private boolean resolved;
+
+        ActiveRenderTargets resolve(ActiveRenderTargets points, int[] routing) {
+            if (this.resolved && this.points == points && this.routing == routing) {
+                return this.routed;
+            }
+            ActiveRenderTargets resolvedTargets = routingSatisfied(points, routing)
+                    ? routedTargets(points, routing) : null;
+            this.points = points;
+            this.routing = routing;
+            this.routed = resolvedTargets;
+            this.resolved = true;
+            return resolvedTargets;
+        }
+    }
+
     private static ActiveRenderTargets effectiveTargets(FboRec fbo) {
         if (fbo.targets.colorAttachments().isEmpty()) {
             return fbo.targets;
         }
-        return routingSatisfied(fbo.targets, fbo.drawRouting)
-                ? routedTargets(fbo.targets, fbo.drawRouting) : null;
+        return fbo.routedTargetsMemo.resolve(fbo.targets, fbo.drawRouting);
     }
 
     private int attachmentFormat(int glFormat) {
@@ -5086,6 +5129,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
          * executor pushes the guest's own.
          */
         int[] drawRouting = {0};
+        /** The routed form of {@link #targets} under {@link #drawRouting} (#1822 next75). */
+        final RoutedTargetsMemo routedTargetsMemo = new RoutedTargetsMemo();
 
         /** Whether {@code image} is one of this framebuffer's own attachments, colour or depth. */
         boolean namesImage(long image) {
