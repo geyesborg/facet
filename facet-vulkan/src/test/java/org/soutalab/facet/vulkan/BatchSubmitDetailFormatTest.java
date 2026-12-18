@@ -38,6 +38,49 @@ class BatchSubmitDetailFormatTest {
     }
 
     /**
+     * The content-flag form (#1878 bisect) appends a {@code /k=} suffix per
+     * entry naming what a plain deferred entry carries (T texture staging,
+     * U upload ring, R resolver-born, G frame-generation stamp), so the
+     * entries of a hanging batch can be separated by content. A null flags
+     * array must render exactly the counted form.
+     */
+    @Test
+    void rendersContentFlagSuffix() {
+        String detail = VulkanContext.formatBatchSubmitDetail(
+                2015L, 2015L,
+                0L, 0L, 0x0,
+                false,
+                new int[]{-1, -1, 0},
+                new boolean[]{false, false, false},
+                new long[]{0x1000L, 0x2000L, 0x3000L},
+                new int[]{0, 0, 1},
+                new int[]{0, 0, 1},
+                new int[]{VulkanContext.SUBMIT_CONTENT_TEXTURE_STAGING
+                        | VulkanContext.SUBMIT_CONTENT_UPLOAD_RING,
+                        0,
+                        VulkanContext.SUBMIT_CONTENT_RESOLVER
+                        | VulkanContext.SUBMIT_CONTENT_FRAME_GENERATION},
+                3);
+        assertEquals("serial=2015 timelineValue=2015"
+                + " waitTimeline{sem=0 value=0 stage=0x0}"
+                + " resolverBatch=false entries=3 ["
+                + "0:deferred/cb=0x1000/w0/s0/k=TU"
+                + " 1:deferred/cb=0x2000/w0/s0/k=-"
+                + " 2:frame0/cb=0x3000/w1/s1/k=RG]", detail);
+        String unflagged = VulkanContext.formatBatchSubmitDetail(
+                2015L, 2015L, 0L, 0L, 0x0, false,
+                new int[]{-1, -1, 0}, new boolean[]{false, false, false},
+                new long[]{0x1000L, 0x2000L, 0x3000L},
+                new int[]{0, 0, 1}, new int[]{0, 0, 1}, null, 3);
+        assertEquals("serial=2015 timelineValue=2015"
+                + " waitTimeline{sem=0 value=0 stage=0x0}"
+                + " resolverBatch=false entries=3 ["
+                + "0:deferred/cb=0x1000/w0/s0"
+                + " 1:deferred/cb=0x2000/w0/s0"
+                + " 2:frame0/cb=0x3000/w1/s1]", unflagged);
+    }
+
+    /**
      * The entry-count form (#1822) must render exactly what the exact-length form
      * renders for the same first {@code count} slots, ignoring any stale tail the
      * caller's grow-only scratch still holds beyond {@code count}.

@@ -500,6 +500,14 @@ public final class VulkanContext {
          */
         private java.util.function.Supplier<java.util.List<VkCommandBuffer>> deferredCommandBatch;
         /**
+         * #1878 bisect instrument: set by {@link #submitBatch}'s expansion when
+         * this entry's command buffer came out of a deferred resolver, because
+         * the expansion clears {@link #deferredCommandBatch} before the submit
+         * detail is formatted. Pure bookkeeping for the failure line; never
+         * read by any submit or reclaim path.
+         */
+        private boolean resolvedFromResolver;
+        /**
          * #1494 K4 instrument: the recording frame generation this entry was recorded
          * for, stamped by {@link #facet$submitDeferredFrame} from the coordinator's
          * hint; -1 for entries no frame generation claims. Read only by the
@@ -2857,6 +2865,7 @@ public final class VulkanContext {
         entry.frameSlot = -1;
         entry.slotReclaim = null;
         entry.deferredCommandBatch = null;
+        entry.resolvedFromResolver = false;
         entry.waitSemaphores = waits;
         entry.waitStages = stages;
         entry.signalSemaphores = signals;
@@ -3000,6 +3009,7 @@ public final class VulkanContext {
         entry.batch = null;
         entry.slotReclaim = null;
         entry.deferredCommandBatch = null;
+        entry.resolvedFromResolver = false;
         entry.recordingFrameId = -1L;
         entry.frameSlot = -1;
         entry.externalBuffer = false;
@@ -3714,6 +3724,21 @@ public final class VulkanContext {
     private long[] submitDetailCommandBufferAddresses = new long[SUBMIT_CHUNK];
     private int[] submitDetailWaitCounts = new int[SUBMIT_CHUNK];
     private int[] submitDetailSignalCounts = new int[SUBMIT_CHUNK];
+    private int[] submitDetailContentFlags = new int[SUBMIT_CHUNK];
+
+    /**
+     * Per-entry content flags for the #1878 bisect instrument, rendered as the
+     * {@code /k=} suffix by {@link #formatBatchSubmitDetail}: what a plain
+     * "deferred" entry actually carries, which the kind/cb/w/s form cannot
+     * separate. T = texture staging slices ride this entry, U = the entry's
+     * copies read upload-ring slots, R = the entry arrived as a deferred
+     * primary-CB resolver (pack worker ticket), G = a recording frame
+     * generation claims this entry (#1494 K4 stamp).
+     */
+    static final int SUBMIT_CONTENT_TEXTURE_STAGING = 1;
+    static final int SUBMIT_CONTENT_UPLOAD_RING = 2;
+    static final int SUBMIT_CONTENT_RESOLVER = 4;
+    static final int SUBMIT_CONTENT_FRAME_GENERATION = 8;
 
     /**
      * Formats one batched submit's composition for the failure line: the batch identity,
@@ -3745,11 +3770,31 @@ public final class VulkanContext {
             boolean resolverBatch, int[] frameSlots, boolean[] externalFlags,
             long[] commandBufferAddresses, int[] waitCounts, int[] signalCounts,
             int entryCount) {
+        return formatBatchSubmitDetail(serial, timelineValue,
+                waitTimelineSemaphore, waitTimelineValue, waitTimelineStageMask,
+                resolverBatch, frameSlots, externalFlags,
+                commandBufferAddresses, waitCounts, signalCounts, null, entryCount);
+    }
+
+    /**
+     * As the counted form, plus a per-entry content-flag suffix ({@code /k=}
+     * followed by the letters of {@link #SUBMIT_CONTENT_TEXTURE_STAGING} and
+     * its siblings, or {@code -} when an entry carries none) so a failing
+     * batch's plain deferred entries can be separated by what they carry in a
+     * bisect (#1878). A null {@code contentFlags} renders exactly the counted
+     * form, with no suffix.
+     */
+    static String formatBatchSubmitDetail(long serial, long timelineValue,
+            long waitTimelineSemaphore, long waitTimelineValue, int waitTimelineStageMask,
+            boolean resolverBatch, int[] frameSlots, boolean[] externalFlags,
+            long[] commandBufferAddresses, int[] waitCounts, int[] signalCounts,
+            int[] contentFlags, int entryCount) {
         if (entryCount < 0 || entryCount > frameSlots.length
                 || entryCount > externalFlags.length
                 || entryCount > commandBufferAddresses.length
                 || entryCount > waitCounts.length
-                || entryCount > signalCounts.length) {
+                || entryCount > signalCounts.length
+                || (contentFlags != null && entryCount > contentFlags.length)) {
             throw new IllegalArgumentException("entryCount " + entryCount
                     + " outside the composition arrays");
         }
@@ -3777,6 +3822,26 @@ public final class VulkanContext {
                     ? "null" : "0x" + Long.toHexString(commandBufferAddresses[i]))
                     .append("/w").append(waitCounts[i])
                     .append("/s").append(signalCounts[i]);
+            if (contentFlags != null) {
+                detail.append("/k=");
+                int flags = contentFlags[i];
+                if (flags == 0) {
+                    detail.append('-');
+                } else {
+                    if ((flags & SUBMIT_CONTENT_TEXTURE_STAGING) != 0) {
+                        detail.append('T');
+                    }
+                    if ((flags & SUBMIT_CONTENT_UPLOAD_RING) != 0) {
+                        detail.append('U');
+                    }
+                    if ((flags & SUBMIT_CONTENT_RESOLVER) != 0) {
+                        detail.append('R');
+                    }
+                    if ((flags & SUBMIT_CONTENT_FRAME_GENERATION) != 0) {
+                        detail.append('G');
+                    }
+                }
+            }
         }
         detail.append(']');
         return detail.toString();
@@ -3964,6 +4029,7 @@ public final class VulkanContext {
                     continue;
                 }
                 e.deferredCommandBatch = null;
+                e.resolvedFromResolver = true;
                 java.util.List<VkCommandBuffer> resolved = resolver.get();
                 if (resolved == null || resolved.isEmpty()) {
                     continue;
@@ -3982,6 +4048,7 @@ public final class VulkanContext {
                         DeferredSubmit extra = new DeferredSubmit();
                         extra.commandBuffer = cb;
                         extra.externalBuffer = true;
+                        extra.resolvedFromResolver = true;
                         extra.batch = e.batch;
                         extra.fence = e.fence;
                         expanded.add(extra);
@@ -4024,12 +4091,14 @@ public final class VulkanContext {
                 this.submitDetailCommandBufferAddresses = new long[count];
                 this.submitDetailWaitCounts = new int[count];
                 this.submitDetailSignalCounts = new int[count];
+                this.submitDetailContentFlags = new int[count];
             }
             int[] frameSlots = this.submitDetailFrameSlots;
             boolean[] externalFlags = this.submitDetailExternalFlags;
             long[] commandBufferAddresses = this.submitDetailCommandBufferAddresses;
             int[] waitCounts = this.submitDetailWaitCounts;
             int[] signalCounts = this.submitDetailSignalCounts;
+            int[] contentFlags = this.submitDetailContentFlags;
             for (int i = 0; i < count; i++) {
                 DeferredSubmit e = entries.get(i);
                 frameSlots[i] = e.frameSlot;
@@ -4037,11 +4106,25 @@ public final class VulkanContext {
                 commandBufferAddresses[i] = e.commandBuffer == null ? 0L : e.commandBuffer.address();
                 waitCounts[i] = e.waitSemaphores == null ? 0 : e.waitSemaphores.length;
                 signalCounts[i] = e.signalSemaphores == null ? 0 : e.signalSemaphores.length;
+                int flags = 0;
+                if (e.textureStagingSlices != null) {
+                    flags |= SUBMIT_CONTENT_TEXTURE_STAGING;
+                }
+                if (e.uploadSlotMask != 0L) {
+                    flags |= SUBMIT_CONTENT_UPLOAD_RING;
+                }
+                if (e.deferredCommandBatch != null || e.resolvedFromResolver) {
+                    flags |= SUBMIT_CONTENT_RESOLVER;
+                }
+                if (e.recordingFrameId >= 0L) {
+                    flags |= SUBMIT_CONTENT_FRAME_GENERATION;
+                }
+                contentFlags[i] = flags;
             }
             this.lastSubmitDetail = formatBatchSubmitDetail(batch.serial, batch.timelineValue,
                     batch.waitTimelineSemaphore, batch.waitTimelineValue, batch.waitTimelineStageMask,
                     batch.hasDeferredCommandBatches, frameSlots, externalFlags,
-                    commandBufferAddresses, waitCounts, signalCounts, count);
+                    commandBufferAddresses, waitCounts, signalCounts, contentFlags, count);
         }
         long waitTimelineSemaphore = batch.waitTimelineSemaphore;
         long waitTimelineValue = batch.waitTimelineValue;
