@@ -84,7 +84,7 @@ class FontGlyphDirectCaptureContractTest {
         at = 0;
         while ((at = source.indexOf("captureDirectProbe(backend", at)) >= 0) {
             calls++;
-            at += "captureDirectProbe(backend".length()();
+            at += "captureDirectProbe(backend".length();
         }
         assertEquals(3, calls,
                 "three call sites: bufferQuad, submit's buffered branch, and the per-glyph fallback");
