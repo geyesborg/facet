@@ -2121,6 +2121,7 @@ final class DirectGlDrawAssembler {
         // range instead was fp2's (B2): its position attribute rides a small
         // per-level table while the range names bake-arena slots, so every far
         // tile was refused on an extent its attribute never spans.
+        prepareRepackBuffers(attribs);
         long[] broadcastSrc = null;
         for (int a = 0; a < attribs.size(); a++) {
             ResolvedAttrib attrib = attribs.get(a);
@@ -2131,7 +2132,7 @@ final class DirectGlDrawAssembler {
                 broadcastSrc = new long[attribs.size()];
                 java.util.Arrays.fill(broadcastSrc, -1L);
             }
-            DirectGlRecords.Buffer buffer = this.shell.resourceStore.buffers.get(attrib.buffer());
+            DirectGlRecords.Buffer buffer = this.repackBufferScratch[a];
             long element = divisorElementIndex(firstInstance & 0xFFFFFFFFL, 0L, attrib.divisor());
             long src = attrib.offset() + element * attrib.effectiveStride();
             if (src < 0 || src + attrib.byteSize() > buffer.shadow.capacity()) {
@@ -2163,8 +2164,7 @@ final class DirectGlDrawAssembler {
                     cursor += slotBytes(attrib);
                     continue;
                 }
-                DirectGlRecords.Buffer buffer = this.shell.resourceStore.buffers.get(attrib.buffer());
-                ByteBuffer shadow = buffer.shadow.duplicate();
+                ByteBuffer shadow = this.repackShadowScratch[a];
                 long src = broadcastSrc != null && broadcastSrc[a] >= 0 ? broadcastSrc[a]
                         : attrib.offset() + (long) srcVertex * attrib.effectiveStride();
                 // src < 0 is the same refusal as an overrun: the range start now
@@ -2622,6 +2622,47 @@ final class DirectGlDrawAssembler {
     private int[] indexScratch = new int[0];
     private int indexScratchMin;
     private int indexScratchMax;
+
+    // The repack's per-attribute resolution scratch (#1822 next81): the buffer
+    // record and a duplicate of its shadow, resolved once per repack call.
+    // repack's vertex loop used to re-look the record up in the resource
+    // store's map and re-duplicate the shadow for every vertex x attribute;
+    // the loop's reads are absolute (shadow.get(index)) and never move the
+    // duplicate's position, and assembly is single-threaded with no re-entry
+    // into repack while a call runs, so one duplicate per attribute serves
+    // the whole call. Generic attributes resolve to null entries: both
+    // consumers (the divisor broadcast scan and the vertex loop) skip them
+    // before touching the scratch.
+    private DirectGlRecords.Buffer[] repackBufferScratch = new DirectGlRecords.Buffer[0];
+    private ByteBuffer[] repackShadowScratch = new ByteBuffer[0];
+
+    /** Resolves {@link #repackBufferScratch}/{@link #repackShadowScratch} for one repack call. */
+    void prepareRepackBuffers(java.util.List<ResolvedAttrib> attribs) {
+        if (this.repackBufferScratch.length < attribs.size()) {
+            this.repackBufferScratch = new DirectGlRecords.Buffer[attribs.size()];
+            this.repackShadowScratch = new ByteBuffer[attribs.size()];
+        }
+        for (int a = 0; a < attribs.size(); a++) {
+            ResolvedAttrib attrib = attribs.get(a);
+            if (attrib.generic()) {
+                this.repackBufferScratch[a] = null;
+                this.repackShadowScratch[a] = null;
+                continue;
+            }
+            DirectGlRecords.Buffer buffer = this.shell.resourceStore.buffers.get(attrib.buffer());
+            this.repackBufferScratch[a] = buffer;
+            this.repackShadowScratch[a] = buffer == null || buffer.shadow == null
+                    ? null : buffer.shadow.duplicate();
+        }
+    }
+
+    DirectGlRecords.Buffer repackBufferAt(int index) {
+        return this.repackBufferScratch[index];
+    }
+
+    ByteBuffer repackShadowAt(int index) {
+        return this.repackShadowScratch[index];
+    }
 
     /** @return the number of indices decoded into {@link #indexScratch}, or -1 when unreadable. */
     private int readIndices(int type, long offset, ByteBuffer clientIndices, int count) {
