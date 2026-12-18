@@ -2676,8 +2676,51 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     /** One slot's uniform set, the block size it was written for, and the pool it was allocated from. */
     private record UniformSet(long handle, int bytes, long pool) {}
 
-    /** One frame's snapshot of a program's packed uniforms in the frame ring. */
-    private record UniformSnapshot(long ringBuffer, int offset, int bytes) {}
+    /**
+     * One frame's snapshot of a program's packed uniforms in the frame ring. A reusable
+     * scratch, not a per-draw record (#1822 next70): {@code snapshotUniformBytes} refills
+     * the sink's single slot through {@link #facet$fillUniformSnapshot} on every draw and
+     * dispatch carrying uniforms, and both consumers ({@code snapshotUniforms} and
+     * {@code allocateProgramSet}) read the three values synchronously inside that one
+     * call and never store the snapshot, so the next refill cannot disturb a live reader.
+     * Equivalence-only: the values are read by value only, and a refilled scratch carries
+     * exactly the values a fresh record would have carried.
+     */
+    static final class UniformSnapshot {
+        private long ringBuffer;
+        private int offset;
+        private int bytes;
+
+        long ringBuffer() {
+            return this.ringBuffer;
+        }
+
+        int offset() {
+            return this.offset;
+        }
+
+        int bytes() {
+            return this.bytes;
+        }
+    }
+
+    /**
+     * The refill half of the uniform snapshot scratch (#1822 next70): an existing scratch
+     * is refilled in place and returned, and only the first snapshot of the sink's life
+     * allocates. Static and pure apart from the refill itself, so the rule is pinned
+     * without a device.
+     */
+    static UniformSnapshot facet$fillUniformSnapshot(UniformSnapshot prev, long ringBuffer,
+            int offset, int bytes) {
+        UniformSnapshot target = prev != null ? prev : new UniformSnapshot();
+        target.ringBuffer = ringBuffer;
+        target.offset = offset;
+        target.bytes = bytes;
+        return target;
+    }
+
+    /** The single uniform snapshot scratch (#1822 next70), refilled per draw/dispatch. */
+    private UniformSnapshot uniformSnapshotScratch;
 
     /** A block program's own layout pair: its widened set-0 layout and its pipeline layout. */
     private record BlockLayout(long setLayout, long pipelineLayout) {}
@@ -2740,7 +2783,9 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         FrameLinearRing ring = this.context.facet$frameLinearRing();
         long offset = writeUniformSnapshot(ring, slot, this.uniformAlignment, MemorySegment.ofArray(program.uniforms));
         if (offset < 0) throw new FrameRingExhaustedException();
-        return new UniformSnapshot(ring.buffer(slot), Math.toIntExact(offset), bytes);
+        this.uniformSnapshotScratch = facet$fillUniformSnapshot(this.uniformSnapshotScratch,
+                ring.buffer(slot), Math.toIntExact(offset), bytes);
+        return this.uniformSnapshotScratch;
     }
 
     private UniformDraw snapshotUniforms(ProgramRec program, int slot, MemoryStack stack) {
