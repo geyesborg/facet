@@ -418,6 +418,20 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
     private double replayPoseY;
     private double replayPoseZ;
     private final float[] replayFogColor = new float[4];
+    // #1822 next78: per-slot pools for the two Lane 1 ops facet$captureDeferredLane1
+    // hands to a DeferredFramePacket. A packet's slot is owned by the render-thread
+    // worker from submit until its executor returns (FullFrameRenderThread clears
+    // slotOwned only after execution), and FrameCoordinator.beginDeferredFrameIfEligible
+    // awaits that ownership (awaitSlotAvailable) before a new packet may take the
+    // slot, so an op pooled under a slot is never read again once the next capture
+    // for that slot refills it. Packets for other slots can be in flight at the
+    // same time, which is why the pools are keyed by slot (and, for pass ops, by
+    // layer ordinal) rather than being a single shared scratch. Slots outside
+    // 0..FRAME_SLOTS-1 fall back to the allocating form.
+    private final FullFrameRenderThread.Op[] lane1PrepOpPool =
+            new FullFrameRenderThread.Op[FrameSubmissionScheduler.FRAME_SLOTS];
+    private final FullFrameRenderThread.Op[][] lane1PassOpPool =
+            new FullFrameRenderThread.Op[FrameSubmissionScheduler.FRAME_SLOTS][TERRAIN_PASS_KINDS.length];
     private final float[] prepareGathered = new float[4 * DynamicLightService.MAX_LIGHTS];
     private final java.util.ArrayList<org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight>
             prepareLights = new java.util.ArrayList<>();
@@ -1147,6 +1161,106 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
      * immediate path's fog state.
      */
     /**
+     * Takes the pooled op of the given kind for {@code slot} out of {@code pool},
+     * allocating and pooling it on first use (#1822 next78). An out-of-range
+     * slot returns a fresh op and pools nothing, matching the allocating form.
+     * The caller refills every field of the op's kind before handing it to a
+     * packet; the pool contract is the slot-ownership proof on the pool fields.
+     */
+    static FullFrameRenderThread.Op facet$takePooledLane1Op(
+            FullFrameRenderThread.Op[] pool, int slot, int kind) {
+        if (slot < 0 || slot >= pool.length) {
+            return new FullFrameRenderThread.Op(kind);
+        }
+        FullFrameRenderThread.Op op = pool[slot];
+        if (op == null) {
+            op = new FullFrameRenderThread.Op(kind);
+            pool[slot] = op;
+        }
+        return op;
+    }
+
+    /** The pass-op form of {@link #facet$takePooledLane1Op}, keyed by layer ordinal as well. */
+    static FullFrameRenderThread.Op facet$takePooledLane1PassOp(
+            FullFrameRenderThread.Op[][] pool, int slot, int layerOrdinal) {
+        if (slot < 0 || slot >= pool.length
+                || layerOrdinal < 0 || layerOrdinal >= pool[slot].length) {
+            return new FullFrameRenderThread.Op(FullFrameRenderThread.OP_LANE1_PASS);
+        }
+        FullFrameRenderThread.Op op = pool[slot][layerOrdinal];
+        if (op == null) {
+            op = new FullFrameRenderThread.Op(FullFrameRenderThread.OP_LANE1_PASS);
+            pool[slot][layerOrdinal] = op;
+        }
+        return op;
+    }
+
+    /**
+     * Copies a matrix into the pooled op's array with {@code Arrays.copyOf}
+     * semantics (zero padding past the source length, truncation past 16),
+     * allocating the array only when it does not already hold 16 floats.
+     */
+    static float[] facet$copyMatrix16Into(float[] dst, float[] src) {
+        if (dst == null || dst.length != 16) {
+            dst = new float[16];
+        }
+        int n = Math.min(16, src.length);
+        System.arraycopy(src, 0, dst, 0, n);
+        for (int i = n; i < 16; i++) {
+            dst[i] = 0.0f;
+        }
+        return dst;
+    }
+
+    /**
+     * Refills a pooled lights list for one deferred prepare capture (#1822
+     * next78): the dynamic-service rows (in {@code gathered}, four floats per
+     * light, gathered around the camera) and the coloured rows (in
+     * {@code colored}, {@link #COLORED_LIGHT_FLOATS} floats per light, already
+     * in world space) are written through the same pooled-PointLight fill the
+     * synchronous prepare seat uses ({@link #appendPrepareLight}), and any
+     * tail left over from a larger previous frame is dropped, so the list
+     * afterwards holds exactly this frame's lights in the allocating form's
+     * order. The frontend's grid build reads the values synchronously inside
+     * the replay's prepareFrame call, so rewriting pooled instances is
+     * indistinguishable from fresh records.
+     */
+    static void facet$fillDeferredLights(
+            java.util.List<org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight> lights,
+            float[] gathered, int gatheredCount, double cameraX, double cameraY, double cameraZ,
+            float[] colored, int coloredCount) {
+        int slot = 0;
+        if (gathered != null) {
+            for (int i = 0; i < gatheredCount; i++) {
+                float level = gathered[i * 4 + 3];
+                if (level <= 0.0f) {
+                    continue;
+                }
+                float strength = level / 15.0f;
+                slot = appendPrepareLight(lights, slot,
+                        cameraX + gathered[i * 4], cameraY + gathered[i * 4 + 1],
+                        cameraZ + gathered[i * 4 + 2], level + 2.0f,
+                        1.0f, 0.92f, 0.78f, strength * strength);
+            }
+        }
+        if (colored != null) {
+            for (int i = 0; i < coloredCount; i++) {
+                int base = i * COLORED_LIGHT_FLOATS;
+                float radius = colored[base + 3];
+                if (radius <= 0.0f) {
+                    continue;
+                }
+                slot = appendPrepareLight(lights, slot,
+                        colored[base], colored[base + 1], colored[base + 2], radius,
+                        colored[base + 4], colored[base + 5], colored[base + 6], colored[base + 7]);
+            }
+        }
+        while (lights.size() > slot) {
+            lights.remove(lights.size() - 1);
+        }
+    }
+
+    /**
      * Wave 15: captures Lane 1 terrain prepare/cull (once per frame) + pass draw into the active
      * DeferredFramePacket on the MC thread with zero Vulkan recording calls.
      */
@@ -1172,9 +1286,11 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
                         org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.GUARD_VIEWS);
                 return true;
             }
-            FullFrameRenderThread.Op prepOp = new FullFrameRenderThread.Op(FullFrameRenderThread.OP_LANE1_PREPARE_AND_CULL);
-            prepOp.projection = java.util.Arrays.copyOf(projection, 16);
-            prepOp.modelView = java.util.Arrays.copyOf(modelView, 16);
+            int packetSlot = this.frameCoordinator.activeDeferredPacket.slot;
+            FullFrameRenderThread.Op prepOp = facet$takePooledLane1Op(
+                    this.lane1PrepOpPool, packetSlot, FullFrameRenderThread.OP_LANE1_PREPARE_AND_CULL);
+            prepOp.projection = facet$copyMatrix16Into(prepOp.projection, projection);
+            prepOp.modelView = facet$copyMatrix16Into(prepOp.modelView, modelView);
             prepOp.cameraX = cameraX;
             prepOp.cameraY = cameraY;
             prepOp.cameraZ = cameraZ;
@@ -1188,39 +1304,18 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
             prepOp.fogEnd = this.funnel.fog.getFogEnd();
             prepOp.fogDensity = this.funnel.fog.getFogDensity();
             prepOp.fogEnabled = fogEnabled;
-            java.util.ArrayList<org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight> gatheredLights =
-                    new java.util.ArrayList<org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight>(8);
+            if (prepOp.lights == null) {
+                prepOp.lights = new java.util.ArrayList<>(
+                        8);
+            }
             DynamicLightService service = this.dynamicLightService;
-            if (service != null) {
-                float[] gathered = this.prepareGathered;
-                int count = service.gatherLights(gathered, cameraX, cameraY, cameraZ);
-                for (int i = 0; i < count; i++) {
-                    float level = gathered[i * 4 + 3];
-                    if (level <= 0.0f) {
-                        continue;
-                    }
-                    float strength = level / 15.0f;
-                    gatheredLights.add(new org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight(
-                            cameraX + gathered[i * 4], cameraY + gathered[i * 4 + 1],
-                            cameraZ + gathered[i * 4 + 2], level + 2.0f,
-                            1.0f, 0.92f, 0.78f, strength * strength));
-                }
-            }
-            int coloredCount = this.coloredLightCount;
-            if (coloredCount > 0) {
-                float[] colored = this.coloredLightSources;
-                for (int i = 0; i < coloredCount; i++) {
-                    int base = i * COLORED_LIGHT_FLOATS;
-                    float radius = colored[base + 3];
-                    if (radius <= 0.0f) {
-                        continue;
-                    }
-                    gatheredLights.add(new org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight(
-                            colored[base], colored[base + 1], colored[base + 2], radius,
-                            colored[base + 4], colored[base + 5], colored[base + 6], colored[base + 7]));
-                }
-            }
-            prepOp.lights = gatheredLights;
+            int gatheredCount = service == null ? 0
+                    : service.gatherLights(this.prepareGathered, cameraX, cameraY, cameraZ);
+            facet$fillDeferredLights(prepOp.lights,
+                    service == null ? null : this.prepareGathered, gatheredCount,
+                    cameraX, cameraY, cameraZ,
+                    this.coloredLightCount > 0 ? this.coloredLightSources : null,
+                    this.coloredLightCount);
             prepOp.atlasTexture = this.atlasTexture;
             prepOp.lightmapTexture = this.funnel.lightmapTexture;
             this.frameCoordinator.activeDeferredPacket.addOp(prepOp);
@@ -1234,7 +1329,8 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
                     org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.GUARD_VIEWS);
             return true;
         }
-        FullFrameRenderThread.Op passOp = new FullFrameRenderThread.Op(FullFrameRenderThread.OP_LANE1_PASS);
+        FullFrameRenderThread.Op passOp = facet$takePooledLane1PassOp(
+                this.lane1PassOpPool, this.frameCoordinator.activeDeferredPacket.slot, layerOrdinal);
         passOp.terrainKind = TERRAIN_PASS_KINDS[layerOrdinal];
         passOp.layerOrdinal = layerOrdinal;
         passOp.atlasTexture = this.atlasTexture;
