@@ -1095,7 +1095,12 @@ final class DirectGlDrawAssembler {
     }
 
     public void multiDrawArrays(int mode, int[] firsts, int[] counts) {
-        int n = Math.min(firsts.length, counts.length);
+        multiDrawArrays(mode, firsts, counts, Math.min(firsts.length, counts.length));
+    }
+
+    /** Count-explicit form (#1822 next86): only the first {@code drawcount} pairs are live. */
+    public void multiDrawArrays(int mode, int[] firsts, int[] counts, int drawcount) {
+        int n = Math.min(drawcount, Math.min(firsts.length, counts.length));
         for (int i = 0; i < n; i++) {
             drawArrays(mode, firsts[i], counts[i]);
         }

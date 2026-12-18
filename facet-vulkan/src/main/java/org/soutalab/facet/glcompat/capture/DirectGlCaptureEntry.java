@@ -2624,21 +2624,57 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         }
     }
 
+    // #1822 next86: the multi-draw marshalling scratch pair. Both glMultiDrawArrays
+    // marshalling sites (the transformer route below and the SEM_NOOP name router)
+    // used to allocate a fresh firsts/counts array pair on every call. The consumer
+    // chain (GLSMDraws -> DirectGlExecutor -> DirectGlDrawAssembler) reads the
+    // arrays synchronously inside the call and never retains them, and no consumer
+    // re-enters a marshalling site, so a shared scratch pair is equivalence-only.
+    // The pair is thread-local because capture arrivals are not confined to one
+    // thread (the same reason ClientArrayRange keeps its published range
+    // thread-local), and the draw count travels explicitly: the scratch arrays
+    // may be longer than the live range, and the consumers size the draw from
+    // the count, never from the array length.
+    static final class MultiDrawScratch {
+        int[] firsts = new int[0];
+        int[] counts = new int[0];
+    }
+
+    private static final ThreadLocal<MultiDrawScratch> MULTI_DRAW_SCRATCH =
+            ThreadLocal.withInitial(MultiDrawScratch::new);
+
+    /** {@return the calling thread's scratch pair, grown to hold {@code drawcount} values}. */
+    static MultiDrawScratch facet$multiDrawScratch(int drawcount) {
+        MultiDrawScratch scratch = MULTI_DRAW_SCRATCH.get();
+        if (scratch.firsts.length < drawcount) {
+            scratch.firsts = new int[drawcount];
+        }
+        if (scratch.counts.length < drawcount) {
+            scratch.counts = new int[drawcount];
+        }
+        return scratch;
+    }
+
+    /** Reads {@code drawcount} native first/count pairs into the given arrays. */
+    static void facet$fillMultiDrawArrays(long firsts, long counts, int drawcount,
+                                          int[] firstOut, int[] countOut) {
+        for (int i = 0; i < drawcount; i++) {
+            firstOut[i] = MemoryUtil.memGetInt(firsts + (long) i * 4L);
+            countOut[i] = MemoryUtil.memGetInt(counts + (long) i * 4L);
+        }
+    }
+
     /** The transformer's {@code glMultiDrawArrays} route: the two native arrays read out here. */
     public static void multiDrawArraysRoute(int mode, long firsts, long counts, int drawcount) {
         if (firsts == 0L || counts == 0L || drawcount <= 0) {
             return;
         }
         int bounded = Math.min(drawcount, 1 << 16);
-        int[] firstValues = new int[bounded];
-        int[] countValues = new int[bounded];
-        for (int i = 0; i < bounded; i++) {
-            firstValues[i] = MemoryUtil.memGetInt(firsts + (long) i * 4L);
-            countValues[i] = MemoryUtil.memGetInt(counts + (long) i * 4L);
-        }
+        MultiDrawScratch scratch = facet$multiDrawScratch(bounded);
+        facet$fillMultiDrawArrays(firsts, counts, bounded, scratch.firsts, scratch.counts);
         DirectGlDispatcher.enterLane3();
         try {
-            GLSMDraws.glMultiDrawArrays(mode, firstValues, countValues);
+            GLSMDraws.glMultiDrawArrays(mode, scratch.firsts, scratch.counts, bounded);
         } finally {
             DirectGlDispatcher.exitLane3();
         }

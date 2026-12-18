@@ -727,11 +727,17 @@ public final class GLSMDraws {
         }
 
     public static void glMultiDrawArrays(int mode, int[] firsts, int[] counts) {
+        glMultiDrawArrays(mode, firsts, counts, Math.min(firsts.length, counts.length));
+        }
+
+    /** Count-explicit form (#1822 next86): only the first {@code drawcount} pairs are live,
+     *  so callers may pass a shared scratch pair longer than the live range. */
+    public static void glMultiDrawArrays(int mode, int[] firsts, int[] counts, int drawcount) {
         if (DepthEcho.skipsCall()) return;
             preDrawFFP();
             prepareClientArrays();
-            recordGpuCommand(GpuCommandType.DRAW_ARRAYS, mode, counts.length);
-            EXECUTOR.multiDrawArrays(mode, firsts, counts);
+            recordGpuCommand(GpuCommandType.DRAW_ARRAYS, mode, drawcount);
+            EXECUTOR.multiDrawArrays(mode, firsts, counts, drawcount);
         }
 
     public static void glPrimitiveRestartIndex(int index) {
