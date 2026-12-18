@@ -8795,8 +8795,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             facet$bindFromRawRegister(identity, false);
             noteRawAttachRelatch(framebuffer, previousIdentity, identity);
         }
-        int[] colorExtent = color != 0 ? textureSize(color) : null;
-        int[] depthExtent = depth != 0 ? textureSize(depth) : null;
+        int[] colorExtent = color != 0 ? textureSizeInto(color, this.rawColorExtentScratch) : null;
+        int[] depthExtent = depth != 0 ? textureSizeInto(depth, this.rawDepthExtentScratch) : null;
         if (color != 0 && colorExtent != null && colorExtent.length >= 2 && colorExtent[0] > 0 && colorExtent[1] > 0) {
             bindFramebufferColorTexture(identity, color, colorExtent[0], colorExtent[1]);
         }
@@ -25215,6 +25215,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         return CopyReadSide.textureSize(texture);
     }
 
+    static int[] textureSizeInto(int texture, int[] out) {
+        return CopyReadSide.textureSizeInto(texture, out);
+    }
+
     /**
      * Maps an OpenGL blend factor onto its Vulkan equivalent.
      * <p>
@@ -29132,6 +29136,20 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * between the fill and those reads can re-enter a registration.
      */
     private final int[] rawColorAttachmentsScratch = new int[FramebufferAttachmentTable.COLOR_SLOTS];
+
+    /**
+     * Scratches for a raw framebuffer registration's colour and depth extents (#1822
+     * next57): refilled in place by {@link #textureSizeInto} on every
+     * {@link #facet$registerRawFramebuffer} call. Colour and depth get separate
+     * scratches because both extents stay live across the whole registration - the
+     * change tuple compares all four components after the publish calls - and every
+     * consumer reads them synchronously as scalars and retains nothing. No call
+     * between the fills and the last reads (the colour/depth publish, the pair-format
+     * resolution, the chain-pair ensures) re-enters a registration or asks for an
+     * extent, so the fills cannot be clobbered mid-registration.
+     */
+    private final int[] rawColorExtentScratch = new int[2];
+    private final int[] rawDepthExtentScratch = new int[2];
 
     static int[] facet$rawColorAttachmentsInto(int framebuffer, int[] out) {
         // FramebufferAttachmentTable.colorAttachments copies the recorded slot array
