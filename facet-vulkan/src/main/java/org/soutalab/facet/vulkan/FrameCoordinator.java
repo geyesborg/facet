@@ -2005,7 +2005,28 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
      */
     private long[] facet$presentAcquireWait() {
         long acquire = this.funnel.frameTarget.presentAcquireSemaphore();
-        return acquire == VK_NULL_HANDLE ? null : new long[] {acquire};
+        return acquire == VK_NULL_HANDLE ? null
+                : fillPresentAcquireWait(this.presentAcquireWaitScratch[this.frameSlot], acquire);
+    }
+
+    /**
+     * The per-slot staging rows {@link #facet$presentAcquireWait()} returns instead of a fresh
+     * one-element array per borrowed-present frame (#1822 next53). One row per frame slot, not one
+     * shared row: the deferred frame entry keeps the returned array by reference until the shared
+     * batch flush reads it, and entries of different slots can be outstanding at once. A slot's row
+     * is only rewritten when that slot records again, which beginFrame gates on the slot's previous
+     * submission having completed - and completion implies the flush already consumed the row.
+     * Within one borrow the value is stable: the target hands the acquire out consume-on-read, and
+     * the failure restore re-arms the same semaphore, so a retry after a restore refills the row
+     * with the identical handle. A new borrow is only established at frame-open seats, never while
+     * an entry referencing the row is still unflushed.
+     */
+    private final long[][] presentAcquireWaitScratch = new long[FRAME_SLOTS][1];
+
+    /** Refills {@code scratch} with the single acquire handle and returns it, length unchanged. */
+    static long[] fillPresentAcquireWait(long[] scratch, long acquire) {
+        scratch[0] = acquire;
+        return scratch;
     }
 
 
