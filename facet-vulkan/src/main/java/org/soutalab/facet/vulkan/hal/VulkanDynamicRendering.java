@@ -1,6 +1,7 @@
 package org.soutalab.facet.vulkan.hal;
 
 import org.lwjgl.system.MemoryStack;
+import org.lwjgl.vulkan.VK10;
 import org.lwjgl.vulkan.VK13;
 import org.lwjgl.vulkan.VkClearValue;
 import org.lwjgl.vulkan.VkCommandBuffer;
@@ -116,6 +117,30 @@ public final class VulkanDynamicRendering {
             }
         }
         VK13.vkCmdBeginRendering(cmd, rendering);
+        // #1494 Band B fix (K18 leg, q-facet-v040-2243): dynamic viewport/scissor
+        // state persists across rendering instances inside one command buffer, and
+        // this funnel never established it - a funnel window inherited whatever
+        // rectangle a previous window in the same buffer left behind, and the
+        // black frame's content window (seat OTHER, recorded through here) drew
+        // under an effective area of zero (k18ContentArea=0 with draws=1).
+        // Every funnel window therefore starts from the full render area; a
+        // caller that draws under its own rectangle (Lane 1, the pack executor,
+        // the DirectGL sink) re-issues its own before its draws, exactly as it
+        // did when the inherited state happened to be the full area.
+        if (targets.width() > 0 && targets.height() > 0) {
+            org.lwjgl.vulkan.VkViewport.Buffer funnelViewport =
+                    org.lwjgl.vulkan.VkViewport.calloc(1, stack);
+            funnelViewport.get(0).x(0.0f).y(0.0f)
+                    .width((float) targets.width()).height((float) targets.height())
+                    .minDepth(0.0f).maxDepth(1.0f);
+            VK10.vkCmdSetViewport(cmd, 0, funnelViewport);
+            org.lwjgl.vulkan.VkRect2D.Buffer funnelScissor =
+                    org.lwjgl.vulkan.VkRect2D.calloc(1, stack);
+            funnelScissor.get(0).offset(org.lwjgl.vulkan.VkOffset2D.calloc(stack).set(0, 0));
+            funnelScissor.get(0).extent(org.lwjgl.vulkan.VkExtent2D.calloc(stack)
+                    .set(targets.width(), targets.height()));
+            VK10.vkCmdSetScissor(cmd, 0, funnelScissor);
+        }
         // #1494 K11: every funnel begin enters the CB attribution table (begin
         // CB x first colour attachment view x per-CB draw count), so the probe
         // can split an interval's draws by target at present time. The image
@@ -137,6 +162,15 @@ public final class VulkanDynamicRendering {
                     org.soutalab.facet.vulkan.Discrim1494PresentProbe.declareSeatHint(), cmd.address(),
                     colorLayout, storeOp(targets.colorAttachments().get(0).storeOp()),
                     org.soutalab.facet.vulkan.FrameCoordinator.facet$borrowedColorImage());
+            // #1494 K18c: a funnel window's draw state is the full render area
+            // this begin just established as its viewport/scissor (Band B fix
+            // above). Until this wiring existed the K18c seat lived only in
+            // Lane2ImmediateRecorder, so a funnel content window - the black
+            // frame's was seat OTHER - reported area 0 from the probe's
+            // defaults whether or not anything had set its rectangle.
+            long funnelArea = (long) targets.width() * (long) targets.height();
+            org.soutalab.facet.vulkan.Discrim1494PresentProbe.noteK18WindowDrawState(
+                    cmd.address(), funnelArea, funnelArea);
         }
     }
 
