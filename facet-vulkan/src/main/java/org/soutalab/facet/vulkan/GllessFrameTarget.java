@@ -1729,6 +1729,22 @@ public final class GllessFrameTarget implements FrameImageTarget {
     }
 
     /**
+     * Fills {@code scratch} as a masked pair clear's view array (#1822 next60):
+     * the pair's own colour view at slot 0, then the first {@code extraCount}
+     * extra views. The array's length is part of the value -
+     * {@link MaskedClearDraw#recordDynamic} reads it as the attachment count -
+     * so the caller sizes the scratch exactly and this fill writes every slot.
+     */
+    static long[] fillMaskedClearViews(long[] scratch, long colorView, long[] extraViews,
+                                       int extraCount) {
+        scratch[0] = colorView;
+        for (int i = 0; i < extraCount; i++) {
+            scratch[i + 1] = extraViews[i];
+        }
+        return scratch;
+    }
+
+    /**
      * Clears what the game asked {@code glClear} to clear while no GL framebuffer existed to clear.
      * <p>
      * This is not a nicety: a depth buffer that is never cleared holds undefined values for the whole session, and
@@ -4395,6 +4411,17 @@ public final class GllessFrameTarget implements FrameImageTarget {
         private long[] extraColorViews;
         private int[] extraColorLayouts;
         private int extraColorCount;
+        /**
+         * Scratch for the masked clear's view array (#1822 next60), sized exactly
+         * {@code 1 + extraColorCount} - the length is the attachment count
+         * {@link MaskedClearDraw#recordDynamic} records - and reallocated only when
+         * that count changes, so a steady-state masked clear allocates nothing.
+         * {@code recordDynamic} reads the views synchronously into stack attachment
+         * structs and retains neither the array nor its values, and nothing
+         * reachable from it re-enters a masked clear on this pair, so one
+         * pair-owned array, refilled before every use, cannot alias across clears.
+         */
+        private long[] maskedClearViewsScratch;
         /** False until the first clear has moved the pair out of the layout it was created in (UNDEFINED). */
         private boolean acquired;
         /**
@@ -5283,11 +5310,13 @@ public final class GllessFrameTarget implements FrameImageTarget {
                         CONSUMER_STAGES, GllessFrameTarget.colorToTransferSrcAccessMask(),
                         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
             }
-            long[] views = new long[1 + this.extraColorCount];
-            views[0] = this.colorView;
-            for (int i = 0; i < this.extraColorCount; i++) {
-                views[i + 1] = this.extraColorViews[i];
+            long[] views = this.maskedClearViewsScratch;
+            if (views == null || views.length != 1 + this.extraColorCount) {
+                views = new long[1 + this.extraColorCount];
+                this.maskedClearViewsScratch = views;
             }
+            views = fillMaskedClearViews(views, this.colorView, this.extraColorViews,
+                    this.extraColorCount);
             maskedDraw.recordDynamic(command, stack, views, this.formatClass.vkFormat(),
                     VK_IMAGE_LAYOUT_GENERAL, channelMask, rgba, this.width, this.height);
             if (depthBit) {
