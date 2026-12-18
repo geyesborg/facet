@@ -84,6 +84,7 @@ public final class CtmAtlas {
         boundPairs = Set.of();
         boundMods = Set.of();
         statePairs.clear();
+        resetComposedBudget();
         org.soutalab.facet.forge.mcpatcher.McPatcherRuntime.clear();
         org.soutalab.facet.forge.mcpatcher.FacetCustomSky.clear();
         org.soutalab.facet.forge.mcpatcher.FacetCem.clear();
@@ -518,6 +519,44 @@ public final class CtmAtlas {
     private static final long MAX_COMPOSED_FRAME_BYTES = 64L * 1024 * 1024;
 
     /**
+     * The aggregate level-0 composed frame bytes one atlas registration may pin across every
+     * CTM texture (mod and pack together): Souta's ~25-30 MB cache budget (#2006), taken at
+     * 28 MiB. Past it a texture stays with the CTM mod (or a pack rule is dropped) instead of
+     * each texture passing the per-texture guard while the total grows without bound. Scope
+     * flagged for Souta in the PR: level-0 frame bytes only, mip pyramid and atlas area extra.
+     */
+    private static final long MAX_AGGREGATE_COMPOSED_BYTES = 28L * 1024 * 1024;
+
+    private static long composedBytesReserved;
+
+    static void resetComposedBudget() {
+        composedBytesReserved = 0;
+    }
+
+    static long composedBytesReserved() {
+        return composedBytesReserved;
+    }
+
+    /**
+     * Reserves one texture's composed frame bytes against the aggregate budget; false when it
+     * does not fit what remains, leaving the texture with the CTM mod. Registration is
+     * single-threaded (atlas stitch), so no synchronisation.
+     */
+    static boolean reserveComposed(long tileFrames, int size) {
+        if (!composedFits(tileFrames, size)) {
+            return false;
+        }
+        long bytes = tileFrames * 4L * size * size;
+        if (bytes > MAX_AGGREGATE_COMPOSED_BYTES - composedBytesReserved) {
+            LOGGER.info("CTM composed budget exhausted: {} of {} bytes reserved, refusing {} more",
+                    composedBytesReserved, MAX_AGGREGATE_COMPOSED_BYTES, bytes);
+            return false;
+        }
+        composedBytesReserved += bytes;
+        return true;
+    }
+
+    /**
      * Whether a composed tile can carry animation metadata at all ({@link CompactSprite} sets
      * the sprite's private section field, found by type so the mapping name does not matter).
      * Without it an animated texture stays with the CTM mod instead of freezing on frame one.
@@ -559,7 +598,7 @@ public final class CtmAtlas {
         }
         AnimationPlan plan = animationPlan(images, size);
         if (plan.conflict() || (plan.composed() != null && !animatedTilesSupported())
-                || !composedFits(47, plan.frameCount(), size)) {
+                || !reserveComposed(47L * plan.frameCount(), size)) {
             return sources;
         }
         return composeImages(atlas, sources, images, size, String.valueOf(set));
@@ -951,7 +990,7 @@ public final class CtmAtlas {
         }
         AnimationPlan plan = animationPlan(List.of(image), cell);
         if ((plan.composed() != null && !animatedTilesSupported())
-                || !composedFits(width * height, plan.frameCount(), cell)) {
+                || !reserveComposed((long) width * height * plan.frameCount(), cell)) {
             return null;
         }
         var tiles = new ArrayList<TileRef>(width * height);
@@ -1143,7 +1182,7 @@ public final class CtmAtlas {
         if ((!pillar && plan.conflict())
                 || ((image.animation() != null || joined.animation() != null)
                         && !animatedTilesSupported())
-                || !composedFits(tileFrames, size)) {
+                || !reserveComposed(tileFrames, size)) {
             return null;
         }
         var tiles = new ArrayList<TileRef>(5);
