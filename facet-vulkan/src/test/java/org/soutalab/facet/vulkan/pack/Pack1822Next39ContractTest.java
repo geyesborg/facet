@@ -33,6 +33,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *       the caller's half-res scratch list - called per half-res
  *       fullscreen pass with the executor's {@code halfResScratchList}
  *       ArrayList.</li>
+ *   <li>{@code PackFrameExecutor.bindTerrainProgram}: under an active
+ *       terrain scope override, the masked colour-format list (an
+ *       {@code ArrayList} plus one boxed {@code Integer} per colour
+ *       target) was built on every terrain bind, cache hit or miss,
+ *       while the hit path only reads it through
+ *       {@code pipelineFormatKeyOf}. The hit path now folds the masked
+ *       shape key in primitive arithmetic
+ *       ({@code pipelineFormatKeyOfMasked}, proven term-identical to
+ *       the materialised fold below) and the list is built inside the
+ *       miss branch only, where the cacheKey string and the
+ *       {@code GraphicsRequest} consume it.</li>
  * </ul>
  *
  * <p>{@code notePackFrame} is pure counter bookkeeping and is exercised
@@ -125,6 +136,50 @@ class Pack1822Next39ContractTest {
                 "ActiveRenderTargets halfResActiveTargets(List<HalfResScratch> scratches)");
         assertFalse(body.contains("for (HalfResScratch s :"), body);
         assertTrue(body.contains("scratches.get(sIdx)"), body);
+    }
+
+    @Test
+    void maskedShapeKeyEqualsFoldOfMaterialisedMaskedList() {
+        java.util.List<java.util.List<Integer>> formatCases = java.util.List.of(
+                java.util.List.of(),
+                java.util.List.of(37),
+                java.util.List.of(37, 44, 50, 51),
+                java.util.List.of(0, 0, 0));
+        java.util.List<it.unimi.dsi.fastutil.ints.IntArrayList> maskCases = java.util.List.of(
+                new it.unimi.dsi.fastutil.ints.IntArrayList(new int[]{}),
+                new it.unimi.dsi.fastutil.ints.IntArrayList(new int[]{0}),
+                new it.unimi.dsi.fastutil.ints.IntArrayList(new int[]{0, 1, 0}),
+                new it.unimi.dsi.fastutil.ints.IntArrayList(new int[]{1, 1, 1, 1, 0, 0}));
+        for (java.util.List<Integer> formats : formatCases) {
+            for (it.unimi.dsi.fastutil.ints.IntArrayList mask : maskCases) {
+                java.util.List<Integer> masked = new java.util.ArrayList<>();
+                for (int i = 0; i < formats.size(); i++) {
+                    int format = formats.get(i);
+                    if (i < mask.size() && mask.getInt(i) == 0) {
+                        format = 0;
+                    }
+                    masked.add(format);
+                }
+                for (boolean flag : new boolean[]{false, true}) {
+                    assertEquals(
+                            PackFrameExecutor.pipelineFormatKeyOf(masked, 126, flag, !flag, 3),
+                            PackFrameExecutor.pipelineFormatKeyOfMasked(formats, mask, 126, flag, !flag, 3),
+                            "formats=" + formats + " mask=" + mask + " flag=" + flag);
+                }
+            }
+        }
+    }
+
+    @Test
+    void bindTerrainProgramBuildsMaskedListOnlyOnMiss() throws IOException {
+        String body = methodBody(read(
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/pack/PackFrameExecutor.java"),
+                "private void bindTerrainProgram(VkCommandBuffer cmd, TerrainStageProgram program,");
+        int miss = body.indexOf("if (pipeline == 0L)");
+        int build = body.indexOf("colorFormats = new ArrayList<>()");
+        assertTrue(miss >= 0, body);
+        assertTrue(build > miss, body);
+        assertTrue(body.contains("pipelineFormatKeyOfMasked"), body);
     }
 
     @Test
