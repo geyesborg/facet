@@ -1718,6 +1718,23 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 fogStart, fogEnd, fogDensity, fogMode, fogShape, frameId);
     }
 
+    /**
+     * The unwrapped form of {@link #prepareFrame(FrustumExtractor.View, List, float[], float, float,
+     * float, int, long)} for callers that extracted through
+     * {@link FrustumExtractor#extractPlanes}: {@code viewProj16} is copied into the
+     * frontend's own storage inside this call and never retained, so a caller-owned
+     * scratch reused across frames cannot alias retained state; {@code frustum} is the
+     * fresh immutable planes value the extractor returned and is retained as the
+     * frame's frustum, exactly as the {@code View} form retains {@code view.planes()}.
+     */
+    public synchronized void prepareFrame(float[] viewProj16, CameraPose origin, FrustumPlanes frustum,
+                                          List<LightGridBuilder.PointLight> lights,
+                                          float[] fogColorRgba, float fogStart, float fogEnd,
+                                          float fogDensity, int fogMode, long frameId) {
+        prepareFrame(viewProj16, origin, frustum, lights, fogColorRgba,
+                fogStart, fogEnd, fogDensity, fogMode, 0, frameId);
+    }
+
     private void prepareFrame(float[] viewProj16, CameraPose origin, FrustumPlanes frustum,
                               List<LightGridBuilder.PointLight> lights, float[] fogColorRgba,
                               float fogStart, float fogEnd, float fogDensity, int fogMode,

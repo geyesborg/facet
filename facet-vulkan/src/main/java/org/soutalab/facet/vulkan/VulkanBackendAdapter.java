@@ -404,6 +404,20 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
     private double preparePoseX;
     private double preparePoseY;
     private double preparePoseZ;
+    // #1822 next48: the Lane 1 view-projection scratch shared by the sync prepare
+    // seat and the deferred replay seat (the two seats already share prepareProj /
+    // prepareMv on the same terms: a frame is prepared by exactly one of them).
+    // FrustumExtractor.extractPlanes writes it and Lane1TerrainFrontend copies it
+    // inside prepareFrame, so it is never retained and reuse cannot alias.
+    private final float[] lane1ViewProjScratch = new float[16];
+    // facet$replayLane1PrepareAndCull scratch, on preparePose's terms: the pose is
+    // an immutable record cached by exact position, and the fog colour array is
+    // read element-wise inside prepareFrame and never retained by the frontend.
+    private org.soutalab.facet.core.frame.CameraPose replayPose;
+    private double replayPoseX;
+    private double replayPoseY;
+    private double replayPoseZ;
+    private final float[] replayFogColor = new float[4];
     private final float[] prepareGathered = new float[4 * DynamicLightService.MAX_LIGHTS];
     private final java.util.ArrayList<org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight>
             prepareLights = new java.util.ArrayList<>();
@@ -1261,16 +1275,28 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
         mvZero.m30(0.0f);
         mvZero.m31(0.0f);
         mvZero.m32(0.0f);
-        org.soutalab.facet.core.frame.CameraPose pose = new org.soutalab.facet.core.frame.CameraPose(
-                op.cameraX, op.cameraY, op.cameraZ, 0.0f, 0.0f);
-        org.soutalab.facet.vulkan.terrain.lane1.FrustumExtractor.View frameView =
-                org.soutalab.facet.vulkan.terrain.lane1.FrustumExtractor.extract(
+        org.soutalab.facet.core.frame.CameraPose pose = this.replayPose;
+        if (pose == null || this.replayPoseX != op.cameraX || this.replayPoseY != op.cameraY
+                || this.replayPoseZ != op.cameraZ) {
+            pose = new org.soutalab.facet.core.frame.CameraPose(
+                    op.cameraX, op.cameraY, op.cameraZ, 0.0f, 0.0f);
+            this.replayPose = pose;
+            this.replayPoseX = op.cameraX;
+            this.replayPoseY = op.cameraY;
+            this.replayPoseZ = op.cameraZ;
+        }
+        org.soutalab.facet.core.frame.FrustumPlanes framePlanes =
+                org.soutalab.facet.vulkan.terrain.lane1.FrustumExtractor.extractPlanes(
                         pose,
                         this.funnel.vulkanProjection(proj), mvZero,
                         org.soutalab.facet.vulkan.terrain.lane1.FrustumExtractor.DepthConvention
-                                .VULKAN_ZERO_TO_ONE);
-        float[] fogColor = new float[] { op.fogR, op.fogG, op.fogB, 1.0f };
-        frontend.prepareFrame(frameView, op.lights,
+                                .VULKAN_ZERO_TO_ONE, this.lane1ViewProjScratch);
+        float[] fogColor = this.replayFogColor;
+        fogColor[0] = op.fogR;
+        fogColor[1] = op.fogG;
+        fogColor[2] = op.fogB;
+        fogColor[3] = 1.0f;
+        frontend.prepareFrame(this.lane1ViewProjScratch, pose, framePlanes, op.lights,
                 fogColor, op.fogStart, op.fogEnd, op.fogDensity,
                 terrainFogMode(op.fogEnabled), packetFrameId);
         frontend.collectCompleted(
@@ -1476,12 +1502,12 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
             this.preparePoseY = cameraY;
             this.preparePoseZ = cameraZ;
         }
-        org.soutalab.facet.vulkan.terrain.lane1.FrustumExtractor.View frameView =
-                org.soutalab.facet.vulkan.terrain.lane1.FrustumExtractor.extract(
+        org.soutalab.facet.core.frame.FrustumPlanes framePlanes =
+                org.soutalab.facet.vulkan.terrain.lane1.FrustumExtractor.extractPlanes(
                         pose,
                         this.funnel.vulkanProjection(proj), mvZero,
                         org.soutalab.facet.vulkan.terrain.lane1.FrustumExtractor.DepthConvention
-                                .VULKAN_ZERO_TO_ONE);
+                                .VULKAN_ZERO_TO_ONE, this.lane1ViewProjScratch);
         java.util.List<org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight> lights =
                 this.prepareLights;
         int lightSlot = 0;
@@ -1548,7 +1574,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
                         this.lane4NearRenderDistanceChunks, terrainFogMode(fogEnabled),
                         this.funnel.fog.getFogStart(), this.funnel.fog.getFogEnd(),
                         this.funnel.fog.getFogDensity());
-        frontend.prepareFrame(frameView, lights,
+        frontend.prepareFrame(this.lane1ViewProjScratch, pose, framePlanes, lights,
                 this.funnel.fog.getFogColor(), terrainFog.start(), terrainFog.end(),
                 terrainFog.density(), terrainFog.mode(), this.frameCoordinator.frameId);
         frontend.collectCompleted(
