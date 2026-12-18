@@ -2741,10 +2741,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                                     descOff + (long) w * Integer.BYTES);
                         }
                         int[] expectedWords = null;
-                        java.util.List<org.soutalab.facet.core.geometry.SectionDesc> descs =
-                                store.descriptors();
-                        if (s < descs.size() && descs.get(s) != null) {
-                            org.soutalab.facet.core.geometry.SectionDesc d = descs.get(s);
+                        // #1494 K20a fix (facet-1494seat289-1219): the expected
+                        // descriptor must come from the stable slot table -
+                        // store.descriptors() is the legacy KEY-ORDERED list,
+                        // so indexing it by section slot compared slot 289's
+                        // uploaded descriptor against an unrelated section
+                        // and k20DescMatch=false was an instrument artifact
+                        // (gens agreed, uploaded words were coherent).
+                        org.soutalab.facet.core.geometry.SectionDesc d = store.slotDescriptor(s);
+                        if (d != null) {
                             expectedWords = new int[]{d.sectionX(), d.sectionY(), d.sectionZ(),
                                     d.flags(), (int) d.axisSlabOffset(),
                                     (int) (d.axisSlabOffset() >>> 32), (int) d.generalSlabOffset(),

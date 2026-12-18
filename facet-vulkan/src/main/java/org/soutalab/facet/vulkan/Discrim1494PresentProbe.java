@@ -1257,7 +1257,8 @@ public final class Discrim1494PresentProbe {
     private static int k20EndCount;
     private static boolean k20BracketOverflow;
     private static long k20Fragments = -1L;
-    private static String auditK20Text = "k20DescSlot=-1 k20DescWords=NA k20DescGen=-1"
+    private static String auditK20Text = "k20DescSlot=-1 k20DescWords=NA k20DescExpectedWords=NA"
+            + " k20DescFirstDiff=-1 k20DescGen=-1"
             + " k20DescExpectedGen=-1 k20DescMatch=false k20DescAllZero=false k20DescQuadTotal=-1"
             + " k20Bracket=0 k20BracketEnds=0 k20SubmitSerial=0 k20SubmittedBeforePresent=false"
             + " k20SubmitCompletedValue=0 k20Fragments=-1";
@@ -1274,6 +1275,28 @@ public final class Discrim1494PresentProbe {
         if (a == null || b == null || a.length != b.length) return false;
         for (int i = 0; i < a.length; i++) if (a[i] != b[i]) return false;
         return true;
+    }
+
+    /**
+     * Pure: index of the first word where two descriptor snapshots differ,
+     * or -1 when they match or either side is missing (a mismatch must be
+     * self-locating on the audit line, not just a boolean - facet-1494seat289-1219).
+     */
+    static int k20DescFirstDiff(int[] a, int[] b) {
+        if (a == null || b == null || a.length != b.length) return -1;
+        for (int i = 0; i < a.length; i++) if (a[i] != b[i]) return i;
+        return -1;
+    }
+
+    /** Pure: a descriptor snapshot's audit text form (comma-joined words, or NA). */
+    static String k20DescWordsText(int[] words) {
+        if (words == null) return "NA";
+        StringBuilder sb = new StringBuilder();
+        for (int w = 0; w < words.length; w++) {
+            if (w > 0) sb.append(',');
+            sb.append(words[w]);
+        }
+        return sb.toString();
     }
 
     /** Pure: the descriptor's total quad count (words 8 + 9 of the SectionDesc layout), or -1. */
@@ -1331,14 +1354,7 @@ public final class Discrim1494PresentProbe {
                 ? k20DescExpected.get((int) slot) : null;
         long[] gens = slot >= 0 && slot <= Integer.MAX_VALUE
                 ? k20DescGens.get((int) slot) : null;
-        StringBuilder words = new StringBuilder("NA");
-        if (up != null) {
-            words.setLength(0);
-            for (int w = 0; w < up.length; w++) {
-                if (w > 0) words.append(',');
-                words.append(up[w]);
-            }
-        }
+        String words = k20DescWordsText(up);
         long[] draws = k17LedgerDraws();
         int content = k17ContentWindowIndex(draws, k16Images, k13LedgerCount, currentBorrowImage);
         long contentCb = content >= 0 ? k17CbHandles[content] : 0L;
@@ -1346,6 +1362,8 @@ public final class Discrim1494PresentProbe {
                 submittedCbBatches, submittedCbCount, contentCb) : 0L;
         return "k20DescSlot=" + slot
                 + " k20DescWords=" + words
+                + " k20DescExpectedWords=" + k20DescWordsText(exp)
+                + " k20DescFirstDiff=" + k20DescFirstDiff(up, exp)
                 + " k20DescGen=" + (gens != null ? gens[0] : -1L)
                 + " k20DescExpectedGen=" + (gens != null ? gens[1] : -1L)
                 + " k20DescMatch=" + k20DescMatches(up, exp)
