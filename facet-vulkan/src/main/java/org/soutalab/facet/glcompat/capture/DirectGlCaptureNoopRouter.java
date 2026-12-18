@@ -85,13 +85,13 @@ final class DirectGlCaptureNoopRouter {
             case "glMultiDrawArrays": {
                 int drawcount = (int) c[3];
                 if (c[1] != 0L && c[2] != 0L && drawcount > 0) {
-                    int[] firsts = new int[drawcount];
-                    int[] counts = new int[drawcount];
-                    for (int i = 0; i < drawcount; i++) {
-                        firsts[i] = MemoryUtil.memGetInt(c[1] + (long) i * 4L);
-                        counts[i] = MemoryUtil.memGetInt(c[2] + (long) i * 4L);
-                    }
-                    GLSMDraws.glMultiDrawArrays((int) c[0], firsts, counts);
+                    // #1822 next86: refill the shared marshalling scratch pair (see
+                    // DirectGlCaptureEntry) instead of allocating a pair per call.
+                    DirectGlCaptureEntry.MultiDrawScratch scratch =
+                            DirectGlCaptureEntry.facet$multiDrawScratch(drawcount);
+                    DirectGlCaptureEntry.facet$fillMultiDrawArrays(
+                            c[1], c[2], drawcount, scratch.firsts, scratch.counts);
+                    GLSMDraws.glMultiDrawArrays((int) c[0], scratch.firsts, scratch.counts, drawcount);
                 }
                 return 0L;
             }

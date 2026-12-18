@@ -1828,6 +1828,11 @@ public final class DirectGlExecutor {
         multiDrawArrays(mode, IntBuffer.wrap(firsts), IntBuffer.wrap(counts));
     }
 
+    /** Count-explicit form (#1822 next86): only the first {@code drawcount} pairs are live. */
+    public void multiDrawArrays(int mode, int[] firsts, int[] counts, int drawcount) {
+        this.runtime.drawAssembler.multiDrawArrays(mode, firsts, counts, drawcount);
+    }
+
     public void drawElements(int mode, int count, int type, ByteBuffer indices) {
         // Buffer form: the indices live in client memory, not in an element buffer - hand
         // the buffer itself to the runtime's client-indices path. Flattening it to a raw
