@@ -59,6 +59,11 @@ public final class DrawCounters {
     private DrawCounters() {
     }
 
+    /** {@return every draw recorded so far, all forms summed (the #1494 K9 snapshot source)}. */
+    public static long totalDraws() {
+        return INDEXED + INDIRECT + NON_INDEXED;
+    }
+
     /** One {@code vkCmdDrawIndexed} was recorded. */
     public static void noteIndexed() {
         INDEXED++;

@@ -1898,6 +1898,12 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 range.aspectMask(VK_IMAGE_ASPECT_COLOR_BIT);
                 org.lwjgl.vulkan.VK10.vkCmdClearColorImage(command, colorImage(),
                         DEPTH_TRANSFER_LAYOUT, value, range);
+                // #1494 K8: while a borrow is live colorImage() IS the borrowed
+                // image, so this game clear is one of the seat G' recordings.
+                if (Discrim1494PresentProbe.enabled() && borrowedPresentImage() != null) {
+                    Discrim1494PresentProbe.notePostBeginClear(
+                            Discrim1494PresentProbe.CLEAR_COLOR_IMAGE, "GllessFrameTarget.applyGameClears");
+                }
             }
             if (depthTouched) {
                 double depthValue = facet$mainDepthForClear(latched, initializeOnly, latchedDepth);
@@ -2386,6 +2392,13 @@ public final class GllessFrameTarget implements FrameImageTarget {
             depthBarrier.subresourceRange().set(depthAspectMask(), 0, 1, 0, 1);
 
             BackendCallCounters.noteBarrier();
+            // #1494 K8: an UNDEFINED-oldLayout barrier on the (borrowed) colour
+            // image discards its contents; counted only after a borrow begin.
+            if (colorOldLayout == VK_IMAGE_LAYOUT_UNDEFINED
+                    && Discrim1494PresentProbe.enabled() && borrowedPresentImage() != null) {
+                Discrim1494PresentProbe.notePostBeginClear(
+                        Discrim1494PresentProbe.UNDEFINED_BARRIER, "GllessFrameTarget.recordLayoutBarriers");
+            }
             vkCmdPipelineBarrier(command, srcStage,
                     dstStage, 0, null, null, barriers);
         }

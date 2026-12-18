@@ -1918,6 +1918,14 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
                                 .image(borrowedImage);
                         barrier.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
                         BackendCallCounters.noteBarrier();
+                        // #1494 K8: the fold's own UNDEFINED-oldLayout barrier on the
+                        // borrowed image is a seat G' recording (it discards content).
+                        if (restingLayout == VK_IMAGE_LAYOUT_UNDEFINED
+                                && Discrim1494PresentProbe.enabled()) {
+                            Discrim1494PresentProbe.notePostBeginClear(
+                                    Discrim1494PresentProbe.UNDEFINED_BARRIER,
+                                    "FrameCoordinator.finishFrameBufferFold");
+                        }
                         vkCmdPipelineBarrier(this.commandBuffer, srcStage, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                                 0, null, null, barrier);
                     }
