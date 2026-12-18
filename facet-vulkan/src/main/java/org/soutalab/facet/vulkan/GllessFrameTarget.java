@@ -316,6 +316,51 @@ public final class GllessFrameTarget implements FrameImageTarget {
      */
     private boolean borrowedColorWritten;
     /**
+     * Whether a game colour clear has already been recorded into the live borrow (#1494 seat G'):
+     * set at {@link #recordAcquireBarriers} when {@link #applyGameClears} records a colour clear
+     * while a borrow is live, reset at borrow acquire and at borrow release, and rolled back with
+     * the recording snapshot. Together with {@link #borrowContentBegun} it is the state the borrow
+     * clear gate reads: once either stands, a further game colour clear in the same borrow would
+     * erase content the frame already recorded into the borrowed image - measured on the
+     * pause-open frame of #1494, where two such clears left the presented image pure black.
+     */
+    private boolean borrowColourClearApplied;
+    /**
+     * Whether a pass attaching the frame image has begun recording into the live borrow without a
+     * colour clear being recorded first (#1494 seat G'): the content half of the borrow clear
+     * gate's state, set at {@link #recordAcquireBarriers} and kept under the same reset and
+     * rollback discipline as {@link #borrowColourClearApplied}.
+     */
+    private boolean borrowContentBegun;
+    /** Game colour clears the borrow clear gate has dropped in this target's lifetime (#1494 seat G'). */
+    private int borrowPostContentColourClearsSuppressed;
+    /**
+     * Whether the most recent {@link #applyGameClears} recorded a colour clear into the colour
+     * image (the native or the masked form): reset at that method's head and read by
+     * {@link #recordAcquireBarriers} immediately after the call, to advance the borrow clear
+     * gate's state. Transient within the one call, so it is not part of the recording snapshot.
+     */
+    private boolean lastClearsRecordedColour;
+
+    /**
+     * {@return whether a game colour clear landing on the frame target must be dropped because the
+     * live borrow already carries this frame's content}. Pure. The first-initialisation clear is
+     * exempt (it initialises an undefined image, it does not erase content), as is any clear with no
+     * borrow live (the owned image's clears are the game's own business). With a borrow live, the
+     * borrow's own initial clear and any content pass both close the gate: a later colour clear
+     * erases what the frame recorded into the borrowed image, which is the #1494 seat G' loss.
+     */
+    static boolean facet$suppressBorrowPostContentColourClear(boolean first, boolean borrowLive,
+            boolean colourClearApplied, boolean contentBegun) {
+        return !first && borrowLive && (colourClearApplied || contentBegun);
+    }
+
+    /** Game colour clears the borrow clear gate has dropped so far (#1494 seat G'). */
+    public int facet$borrowPostContentColourClearsSuppressed() {
+        return this.borrowPostContentColourClearsSuppressed;
+    }
+
+    /**
      * The per-image acquire semaphore pool for borrowed images, handed out under the ownership
      * discipline the swapchain's own acquire pool uses: a semaphore is owned by the image its acquire
      * returned until that image is acquired again - that acquire returning proves the image's previous
@@ -916,6 +961,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
                     this.ownedColorImageLayout = this.colorImageLayout;
                     this.presentBorrow = pre;
                     this.borrowedColorWritten = false;
+                    this.borrowColourClearApplied = false;
+                    this.borrowContentBegun = false;
                     this.colorImageLayout = pre.initialLayout();
                     this.presentAcquireSemaphoreUsed = preSem;
                     this.presentAcquireWaitPending = true;
@@ -973,6 +1020,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
         this.ownedColorImageLayout = this.colorImageLayout;
         this.presentBorrow = borrowed;
         this.borrowedColorWritten = false;
+        this.borrowColourClearApplied = false;
+        this.borrowContentBegun = false;
         this.colorImageLayout = borrowed.initialLayout();
         this.presentAcquireSemaphoreUsed = acquireSemaphore;
         this.presentAcquireWaitPending = true;
@@ -1120,6 +1169,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
         }
         this.presentBorrow = null;
         this.borrowedColorWritten = false;
+        this.borrowColourClearApplied = false;
+        this.borrowContentBegun = false;
         if (this.presentAcquireWaitPending) {
             // The borrow ends with its acquire never consumed: no submission waited the signal and no
             // present took it (a dropped frame, or a borrow the present dropped when its generation
@@ -1342,6 +1393,17 @@ public final class GllessFrameTarget implements FrameImageTarget {
             this.depthImageLayout = DEPTH_RENDER_LAYOUT;
         }
         applyGameClears(commandBuffer);
+        boolean colourClearRecorded = this.lastClearsRecordedColour;
+        if (hasLivePresentBorrow()) {
+            // #1494 seat G': the borrow clear gate's state advances with what this
+            // acquire actually recorded - a colour clear into the borrowed image
+            // closes the gate, and a content pass beginning without one does too.
+            if (colourClearRecorded) {
+                this.borrowColourClearApplied = true;
+            } else if (frameImageAttached) {
+                this.borrowContentBegun = true;
+            }
+        }
     }
 
     /**
@@ -1430,6 +1492,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
         private int depthImageLayout;
         private int ownedColorImageLayout;
         private boolean borrowedColorWritten;
+        private boolean borrowColourClearApplied;
+        private boolean borrowContentBegun;
         // GLSM stage 2 (S2-2): the frame latch's ClearState record, and the applied count its
         // consumption moved, captured and restored as a pair.
         private GlsmFrameState.PendingClear glsmLatched;
@@ -1459,6 +1523,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
         snapshot.depthImageLayout = this.depthImageLayout;
         snapshot.ownedColorImageLayout = this.ownedColorImageLayout;
         snapshot.borrowedColorWritten = this.borrowedColorWritten;
+        snapshot.borrowColourClearApplied = this.borrowColourClearApplied;
+        snapshot.borrowContentBegun = this.borrowContentBegun;
         if (this.glsmFrameState != null) {
             snapshot.glsmLatched = this.glsmFrameState.clearState()
                     .peek(this.glsmFrameIdentity.getAsLong());
@@ -1505,6 +1571,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
         this.depthImageLayout = snapshot.depthImageLayout;
         this.ownedColorImageLayout = snapshot.ownedColorImageLayout;
         this.borrowedColorWritten = snapshot.borrowedColorWritten;
+        this.borrowColourClearApplied = snapshot.borrowColourClearApplied;
+        this.borrowContentBegun = snapshot.borrowContentBegun;
         if (snapshot.glsmSnapshot && this.glsmFrameState != null) {
             this.glsmFrameState.clearState().restore(this.glsmFrameIdentity.getAsLong(),
                     snapshot.glsmLatched);
@@ -1693,6 +1761,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
     }
 
     private void applyGameClears(VkCommandBuffer command) {
+        this.lastClearsRecordedColour = false;
         boolean first = this.neverCleared;
         // GLSM stage 2 (S2-2): the latch is the ClearState's pending record for the frame
         // identity, consumed here at the point the pre-stage-2 latch fields were read before
@@ -1785,6 +1854,24 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 this.depthOnlyPendingSuppressed++;
             }
             return;
+        }
+        // The borrow clear gate (#1494 seat G', leg2180): while a present borrow is
+        // live, colorImage() is the borrowed swapchain image, and a game colour clear
+        // landing after this borrow's initial clear - or after content passes began
+        // recording into it - erases the frame's own content out of the image the
+        // present is about to serve. The pause-open frame measured exactly this: two
+        // post-begin vkCmdClearColorImage recordings from this seat, and the presented
+        // image pure black at the audit and at the settle re-read. The colour half is
+        // dropped and counted (the latch above was already consumed, the same
+        // suppressed-and-counted shape as the pack gate); the depth half proceeds,
+        // because the depth image is not presented.
+        if (color && facet$suppressBorrowPostContentColourClear(first, hasLivePresentBorrow(),
+                this.borrowColourClearApplied, this.borrowContentBegun)) {
+            this.borrowPostContentColourClearsSuppressed++;
+            color = false;
+            if (!depthTouched) {
+                return;
+            }
         }
         // The Lane 2 capture hold (Sol ruling): a game clear landing inside the
         // capture zone is held with its values resolved now - the latch and pending
@@ -1927,6 +2014,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 this.colourClears++;
             }
         }
+        this.lastClearsRecordedColour = color;
     }
 
     /**
