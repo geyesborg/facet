@@ -97,7 +97,12 @@ public final class CtmResolver {
                     || !s.rule().heightMatches(q.blockY()) || !eligible.test(s)) {
                 continue;
             }
-            long ruleSeed = q.seed() ^ (s.rule().sourceName().hashCode() & 0xFFFFFFFFL);
+            // A linked rule shares its seed across the files of one linked set
+            // (double_plant_top / double_plant_bottom), so the halves pick the
+            // same slot; an unlinked rule keeps a per-file seed so two random
+            // rules on one block do not pick in lockstep.
+            long ruleSeed = s.rule().linked() ? q.seed()
+                    : q.seed() ^ (s.rule().sourceName().hashCode() & 0xFFFFFFFFL);
             int slot = CtmTileSelector.select(s, neighbourhood.applyAsInt(s),
                     q.x(), q.y(), q.z(), q.faceOrdinal(), ruleSeed, q.patternU(), q.patternV(),
                     q.linkedX(), q.linkedY(), q.linkedZ(),

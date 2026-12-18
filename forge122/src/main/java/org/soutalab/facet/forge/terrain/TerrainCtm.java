@@ -375,7 +375,8 @@ final class TerrainCtm {
      * The representative coordinate a {@code linked=true} rule reads instead
      * of the block's own position (the grammar's BlockOrientation rules).
      * The cases decidable at this seat are applied: a double plant's upper
-     * half reads its lower half, a bed's foot reads its head, and a
+     * half reads its lower half, a door's upper half reads its lower half,
+     * a bed's foot reads its head, and a
      * crossed-squares block (render type 1) reads the base of its column.
      * The render shape the crossed-squares case needs comes from the baked
      * model quads this seat already carries through {@link BlockFaceData}
@@ -388,6 +389,11 @@ final class TerrainCtm {
         String name = blockNames.apply(state);
         int meta = blockMetadata.applyAsInt(state);
         if ("minecraft:double_plant".equals(name) && (meta & 8) != 0) {
+            return new int[]{x, y - 1, z};
+        }
+        // A door's upper half carries metadata bit 8 (BlockDoor's layout, which
+        // mod doors follow); it reads the lower half's position.
+        if (name != null && name.endsWith("_door") && (meta & 8) != 0) {
             return new int[]{x, y - 1, z};
         }
         if (isCrossedSquares(snapshot, data, i, state)) {

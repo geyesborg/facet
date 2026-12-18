@@ -21,6 +21,8 @@ import org.soutalab.facet.core.mcpatcher.TileRef;
 class TerrainCtmLinkedContractTest {
     private static final int CROSS = 1;
     private static final int CUBE = 2;
+    private static final int DOOR_LOWER = 3;
+    private static final int DOOR_UPPER = 4;
 
     /** One vertical diagonal plane of a vanilla cross model, block-local. */
     private static final float[] CROSS_QUAD = {
@@ -65,8 +67,10 @@ class TerrainCtmLinkedContractTest {
     private static TerrainCtm ctm() {
         return new TerrainCtm(new McPatcherPackIndex(List.of(), List.of(), List.of()),
                 i -> null,
-                i -> i == CROSS ? "minecraft:tallgrass" : i == CUBE ? "minecraft:stone" : "minecraft:air",
-                i -> 0, i -> null, Map.<TileRef, TerrainCtm.Tile>of());
+                i -> i == CROSS ? "minecraft:tallgrass"
+                        : i == DOOR_LOWER || i == DOOR_UPPER ? "minecraft:wooden_door"
+                        : i == CUBE ? "minecraft:stone" : "minecraft:air",
+                i -> i == DOOR_UPPER ? 8 : 0, i -> null, Map.<TileRef, TerrainCtm.Tile>of());
     }
 
     private static WorldSectionSnapshot snapshotWithColumn() {
@@ -101,6 +105,22 @@ class TerrainCtmLinkedContractTest {
         int cubeIndex = WorldSectionSnapshot.index(6, 3, 6);
         int[] linked = ctm().linkedCoords(snap, new FakeData(), cubeIndex, CUBE, 5, 2, 5);
         assertArrayEquals(new int[]{5, 2, 5}, linked);
+    }
+
+    @Test
+    void linkedCoordsReadADoorsLowerHalf() {
+        WorldSectionSnapshot snap = new WorldSectionSnapshot();
+        snap.fill(0, 0, 0);
+        int upper = WorldSectionSnapshot.index(6, 7, 6);
+        snap.states()[WorldSectionSnapshot.index(6, 6, 6)] = DOOR_LOWER;
+        snap.states()[upper] = DOOR_UPPER;
+        // The upper half (metadata bit 8) reads the lower half's position;
+        // the lower half keeps its own.
+        assertArrayEquals(new int[]{5, 5, 5},
+                ctm().linkedCoords(snap, new FakeData(), upper, DOOR_UPPER, 5, 6, 5));
+        assertArrayEquals(new int[]{5, 5, 5},
+                ctm().linkedCoords(snap, new FakeData(),
+                        WorldSectionSnapshot.index(6, 6, 6), DOOR_LOWER, 5, 5, 5));
     }
 
     @Test
