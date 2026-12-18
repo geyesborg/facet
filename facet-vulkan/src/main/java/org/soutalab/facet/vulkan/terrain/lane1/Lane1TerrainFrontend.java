@@ -4263,6 +4263,21 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         return workerCaptureActive;
     }
 
+    /**
+     * #1494 Band B: whether the GPU-cull indirect draw may be issued for a
+     * frame slot. The draw's vertex/uniform inputs are produced entirely by
+     * the cull dispatch recorded into the slot's commands/counters buffers
+     * ({@code recordCullDispatch} / its shadow counterpart); if no cull was
+     * ever recorded for the slot, those buffers hold no producer output for
+     * any frame - the draw would consume uninitialised/stale commands and
+     * counts and write whatever they decode to (the seq337 single Lane 1
+     * draw behind the pause-open black frame). Pure decision, contract
+     * tested by Discrim1494BandBContractTest.
+     */
+    static boolean gpuCullDrawReady(boolean cullRecordedForSlot) {
+        return cullRecordedForSlot;
+    }
+
     @Override
     public void drawPass(VulkanCommandStream stream, TerrainPassKind kind, int layer,
                          TerrainStageProgram program) {
@@ -4275,6 +4290,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         ShellStream shell = stream instanceof ShellStream s ? s : null;
         VkCommandBuffer cmd = commandBufferFor(stream);
         int slot = Math.floorMod(stream.frameSlot(), FRAME_SLOTS);
+        // #1494 Band B: never issue the indirect-count draw for a slot whose
+        // cull producer has not recorded into it (see gpuCullDrawReady).
+        if (!gpuCullDrawReady(kind.isShadow() ? shadowCullRecorded[slot] : cullRecorded[slot])) {
+            return;
+        }
         GpuOrHostBuffer cmds = kind.isShadow() ? shadowCullCommands[slot] : cullCommands[slot];
         GpuOrHostBuffer ctrs = kind.isShadow() ? shadowCullCounters[slot] : cullCounters[slot];
         for (int streamIndex = 0; streamIndex < 2; streamIndex++) {
