@@ -61,4 +61,14 @@ class CtmModTextureSizesContractTest {
         assertArrayEquals(new int[]{0xFF000001, 0xFF000002, 0xFF000003, 0xFF000004},
                 CtmAtlas.enlargedCell(image, 2, 2, 2, 2), "the same size copies the cell");
     }
+
+    @Test
+    void gridTexturesTakeTheirCellSizeFromThePicture() {
+        assertEquals(16, CtmAtlas.gridCellSize(32, 32, 2, 2), "a 32-pixel ctmh");
+        assertEquals(32, CtmAtlas.gridCellSize(64, 64, 2, 2), "a 64-pixel ctmh of an HD pack");
+        assertEquals(16, CtmAtlas.gridCellSize(64, 32, 4, 2), "a 4 by 2 pattern");
+        assertEquals(0, CtmAtlas.gridCellSize(64, 48, 2, 2), "cells not square");
+        assertEquals(0, CtmAtlas.gridCellSize(30, 30, 2, 2), "not whole cells of an even size");
+        assertEquals(0, CtmAtlas.gridCellSize(32, 32, 0, 2));
+    }
 }

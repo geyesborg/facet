@@ -422,14 +422,14 @@ public final class CtmAtlas {
                 : extra.has("size") ? extra.get("size").getAsInt() : 0;
         int height = alternate ? 2 : extra.has("height") ? extra.get("height").getAsInt()
                 : extra.has("size") ? extra.get("size").getAsInt() : 0;
-        if (image == null || width <= 0 || height <= 0
-                || image.getWidth() != width * 16 || image.getHeight() != height * 16) {
+        int cell = image == null ? 0 : gridCellSize(image.getWidth(), image.getHeight(), width, height);
+        if (cell == 0) {
             return null;
         }
         var tiles = new ArrayList<TileRef>(width * height);
         for (int row = 0; row < height; row++) {
             for (int column = 0; column < width; column++) {
-                tiles.add(cellSprite(atlas, image, column * 16, row * 16, set, row + "_" + column));
+                tiles.add(cellSprite(atlas, image, column * cell, row * cell, cell, cell, set, row + "_" + column));
             }
         }
         return new ModCtmTexture(supported, sprite, width, height, tiles);
@@ -943,6 +943,20 @@ public final class CtmAtlas {
         int quarter = sheetWidth / 2;
         int size = Math.max(baseWidth, quarter);
         return quarter > 0 && size % 2 == 0 && size % baseWidth == 0 && size % quarter == 0 ? size : 0;
+    }
+
+    /**
+     * The pixel size of one cell of a texture the CTM mod splits into {@code width} by
+     * {@code height} square cells (pattern, random, {@code ar}, {@code ctmh}, {@code sctm}): the
+     * mod samples cells by fraction, so a 64-pixel {@code ctmh} of an HD pack has 32-pixel cells.
+     * 0 when the picture does not split into equal square cells of an even size.
+     */
+    static int gridCellSize(int imageWidth, int imageHeight, int width, int height) {
+        if (width <= 0 || height <= 0 || imageWidth % width != 0 || imageHeight % height != 0) {
+            return 0;
+        }
+        int cell = imageWidth / width;
+        return cell > 0 && cell % 2 == 0 && imageHeight / height == cell ? cell : 0;
     }
 
     /**
