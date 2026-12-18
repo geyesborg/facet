@@ -96,13 +96,20 @@ public final class Lane1CommandStream implements VulkanCommandStream {
         // Issue #1879 (09592 first cycle): when this pass is the first rendering into the
         // borrowed present image, the borrow acquire must be recorded at the head of this
         // very command buffer, before the begin below declares the attachment layout.
-        if (!targets.colorAttachments().isEmpty()) {
-            org.soutalab.facet.vulkan.FrameCoordinator.recordBorrowAcquireAtBeginRenderingAny(
-                    commandBuffer, targets.colorAttachments().get(0).imageViewHandle());
-        }
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            VulkanDynamicRendering.beginRendering(commandBuffer, stack, targets,
-                    clearColors, clearDepth, clearStencil);
+        // #1494 K2: declares/begins recorded through this seat are the Lane 1 seat's.
+        int previousSeat = org.soutalab.facet.vulkan.Discrim1494PresentProbe.pushDeclareSeatHint(
+                org.soutalab.facet.vulkan.Discrim1494PresentProbe.SEAT_LANE1);
+        try {
+            if (!targets.colorAttachments().isEmpty()) {
+                org.soutalab.facet.vulkan.FrameCoordinator.recordBorrowAcquireAtBeginRenderingAny(
+                        commandBuffer, targets.colorAttachments().get(0).imageViewHandle());
+            }
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                VulkanDynamicRendering.beginRendering(commandBuffer, stack, targets,
+                        clearColors, clearDepth, clearStencil);
+            }
+        } finally {
+            org.soutalab.facet.vulkan.Discrim1494PresentProbe.popDeclareSeatHint(previousSeat);
         }
     }
 

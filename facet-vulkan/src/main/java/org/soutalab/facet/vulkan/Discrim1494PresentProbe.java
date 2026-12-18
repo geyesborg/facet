@@ -100,6 +100,89 @@ public final class Discrim1494PresentProbe {
     private static int borrowPassClearOnly;
     private static boolean lastBorrowPassClearTarget;
 
+    // --- #1494 K1-K3 instruments (facet-1494instr2162b-1218, PREREG in
+    // facet-1494seat2161-1218/RESULT.md) ---
+    // K2: declare/begin seats. The declare seat is carried by a hint the acquire
+    // caller sets around its recordAcquireBarriers call (PACK at the pack
+    // recording seat, LANE1 at the Lane 1 stream's begin funnel); begins through
+    // the shared dynamic-rendering funnel (Lane 1 + pack executor) are counted
+    // under the same hint, and the Lane 2 window begin keeps the original seat.
+    public static final int SEAT_OTHER = 0;
+    public static final int SEAT_LANE1 = 1;
+    public static final int SEAT_LANE2 = 2;
+    public static final int SEAT_PACK = 3;
+    private static final int SEAT_COUNT = 4;
+    private static final int[] attachDeclaresBySeat = new int[SEAT_COUNT];
+    private static final int[] borrowPassBeginsBySeat = new int[SEAT_COUNT];
+    private static int declareSeatHint = SEAT_OTHER;
+    private static int lastDeclareSeat = SEAT_OTHER;
+    // K1/K3: the most recent folded-signal outcome, so the BLACK_AUDIT line for
+    // the same present can carry it (K3) and the FOLDED_SIGNAL line itself
+    // carries both slots (K1).
+    private static boolean lastFolded;
+    private static int lastFoldSlot = -1;
+    private static int lastFoldPresentSlot = -1;
+
+    /** Pure: names a declare/begin seat code. */
+    static String seatName(int seat) {
+        switch (seat) {
+            case SEAT_LANE1: return "LANE1";
+            case SEAT_LANE2: return "LANE2";
+            case SEAT_PACK: return "PACK";
+            default: return "OTHER";
+        }
+    }
+
+    /** Pure: whether a folded signal's target slot is the presented frame's slot (K1 verdict). */
+    static boolean slotsMatch(int foldSlot, int presentSlot) {
+        return foldSlot >= 0 && presentSlot >= 0 && foldSlot == presentSlot;
+    }
+
+    /** Sets the seat hint for the acquire/begin recorded immediately after; returns the previous hint. */
+    public static synchronized int pushDeclareSeatHint(int seat) {
+        int previous = declareSeatHint;
+        declareSeatHint = seat >= 0 && seat < SEAT_COUNT ? seat : SEAT_OTHER;
+        return previous;
+    }
+
+    /** Restores a hint saved by {@link #pushDeclareSeatHint(int)}. */
+    public static synchronized void popDeclareSeatHint(int previous) {
+        declareSeatHint = previous;
+    }
+
+    /** The current declare/begin seat hint (read by the shared begin funnel). */
+    public static synchronized int declareSeatHint() {
+        return declareSeatHint;
+    }
+
+    /**
+     * K3: records how the present's folded-signal attempt ended, for the BLACK_AUDIT line.
+     * When folded, the fold slot was already recorded by {@link #logFoldedSignal} for this
+     * present; this call only joins it with the presented frame's slot.
+     */
+    public static synchronized void noteFoldOutcome(boolean folded, int presentSlot) {
+        if (!enabled()) return;
+        lastFolded = folded;
+        if (!folded) lastFoldSlot = -1;
+        lastFoldPresentSlot = presentSlot;
+    }
+
+    /** K3: the fold summary a BLACK_AUDIT line appends (pure text form of the last outcome). */
+    public static synchronized String foldSummary() {
+        return "folded=" + lastFolded + " foldSlot=" + lastFoldSlot
+                + " presentSlot=" + lastFoldPresentSlot
+                + " slotsMatch=" + slotsMatch(lastFoldSlot, lastFoldPresentSlot);
+    }
+
+    private static String seatCounts(int[] counts) {
+        StringBuilder out = new StringBuilder();
+        for (int seat = 0; seat < SEAT_COUNT; seat++) {
+            if (seat > 0) out.append(',');
+            out.append(seatName(seat)).append('=').append(counts[seat]);
+        }
+        return out.toString();
+    }
+
     /** Pure: names the pending-batch entry a folded present signal was attached to. */
     static String entryKind(boolean frameSlot, boolean externalBuffer, boolean deferredBatch) {
         if (frameSlot) return "FRAME_SLOT";
@@ -115,25 +198,52 @@ public final class Discrim1494PresentProbe {
 
     /** Records an attach declaration on a live borrow: the gate's borrowedWritten fact. */
     public static synchronized void noteAttachDeclare(boolean clearPending) {
+        noteAttachDeclare(clearPending, declareSeatHint);
+    }
+
+    /** K2: as {@link #noteAttachDeclare(boolean)}, naming the seat that declared. */
+    public static synchronized void noteAttachDeclare(boolean clearPending, int seat) {
         if (!enabled()) return;
+        int seatCode = seat >= 0 && seat < SEAT_COUNT ? seat : SEAT_OTHER;
         attachDeclares++;
+        attachDeclaresBySeat[seatCode]++;
+        lastDeclareSeat = seatCode;
         lastAttachClearPending = clearPending;
     }
 
     /** Records a real window pass begin whose colour attachment is the borrowed image. */
     public static synchronized void noteBorrowPassBegin(boolean clearTarget) {
+        noteBorrowPassBegin(clearTarget, SEAT_LANE2);
+    }
+
+    /** K2: as {@link #noteBorrowPassBegin(boolean)}, naming the seat that began (Lane 1 / pack funnel). */
+    public static synchronized void noteBorrowPassBegin(boolean clearTarget, int seat) {
         if (!enabled()) return;
+        int seatCode = seat >= 0 && seat < SEAT_COUNT ? seat : SEAT_OTHER;
         borrowPassBegins++;
+        borrowPassBeginsBySeat[seatCode]++;
         if (clearTarget) borrowPassClearOnly++;
         lastBorrowPassClearTarget = clearTarget;
     }
 
     /** Logs which pending entry received the folded present signal. */
     public static synchronized void logFoldedSignal(String kind, int index, int pendingCount) {
-        if (!enabled() || instrLines >= INSTR_LIMIT) return;
+        logFoldedSignal(kind, index, pendingCount, -1, -1);
+    }
+
+    /** K1: as {@link #logFoldedSignal(String, int, int)}, with the fold target's frame slot and the presented frame's slot. */
+    public static synchronized void logFoldedSignal(String kind, int index, int pendingCount,
+            int foldSlot, int presentSlot) {
+        if (!enabled()) return;
+        lastFolded = true;
+        lastFoldSlot = foldSlot;
+        lastFoldPresentSlot = presentSlot;
+        if (instrLines >= INSTR_LIMIT) return;
         instrLines++;
         System.out.println("[Facet] FACET_1494_FOLDED_SIGNAL entryKind=" + kind
-                + " entryIndex=" + index + " pendingCount=" + pendingCount);
+                + " entryIndex=" + index + " pendingCount=" + pendingCount
+                + " foldSlot=" + foldSlot + " presentSlot=" + presentSlot
+                + " slotsMatch=" + slotsMatch(foldSlot, presentSlot));
     }
 
     /**
@@ -150,12 +260,18 @@ public final class Discrim1494PresentProbe {
                     + " attachDeclares=" + attachDeclares
                     + " attachClearPending=" + lastAttachClearPending
                     + " borrowPassBegins=" + borrowPassBegins
+                    + " attachDeclaresBySeat=" + seatCounts(attachDeclaresBySeat)
+                    + " borrowPassBeginsBySeat=" + seatCounts(borrowPassBeginsBySeat)
+                    + " lastDeclareSeat=" + seatName(lastDeclareSeat)
                     + " borrowPassClearOnly=" + borrowPassClearOnly
                     + " lastBorrowPassClearTarget=" + lastBorrowPassClearTarget
                     + " lastBorrowPassClearColor=" + clearColorText(lastBorrowPassClearTarget)
                     + " restingLayout=" + restingLayout);
         }
         attachDeclares = 0;
+        java.util.Arrays.fill(attachDeclaresBySeat, 0);
+        java.util.Arrays.fill(borrowPassBeginsBySeat, 0);
+        lastDeclareSeat = SEAT_OTHER;
         borrowPassBegins = 0;
         borrowPassClearOnly = 0;
         lastAttachClearPending = false;

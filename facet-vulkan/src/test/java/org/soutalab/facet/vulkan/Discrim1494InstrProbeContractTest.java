@@ -36,6 +36,25 @@ class Discrim1494InstrProbeContractTest {
     }
 
     @Test
+    void seatNameNamesTheK2DeclareAndBeginSeats() {
+        assertEquals("LANE1", Discrim1494PresentProbe.seatName(Discrim1494PresentProbe.SEAT_LANE1));
+        assertEquals("LANE2", Discrim1494PresentProbe.seatName(Discrim1494PresentProbe.SEAT_LANE2));
+        assertEquals("PACK", Discrim1494PresentProbe.seatName(Discrim1494PresentProbe.SEAT_PACK));
+        assertEquals("OTHER", Discrim1494PresentProbe.seatName(Discrim1494PresentProbe.SEAT_OTHER));
+        assertEquals("OTHER", Discrim1494PresentProbe.seatName(-1));
+        assertEquals("OTHER", Discrim1494PresentProbe.seatName(99));
+    }
+
+    @Test
+    void slotsMatchRequiresBothSlotsKnownAndEqual() {
+        // K1 verdict: a folded signal on the presented frame's own slot rejects seat B.
+        assertEquals(true, Discrim1494PresentProbe.slotsMatch(2, 2));
+        assertEquals(false, Discrim1494PresentProbe.slotsMatch(1, 2));
+        assertEquals(false, Discrim1494PresentProbe.slotsMatch(-1, 2));
+        assertEquals(false, Discrim1494PresentProbe.slotsMatch(2, -1));
+    }
+
+    @Test
     void clearColorTextNamesTheFixedBlackClear() {
         // The C1 hazard shape: a clear-only pass on the borrowed image writes (0,0,0,0).
         assertEquals("(0,0,0,0)", Discrim1494PresentProbe.clearColorText(true));

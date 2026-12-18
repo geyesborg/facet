@@ -584,6 +584,15 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         }
     }
 
+    /** #1494 K2: whether {@code colorViewHandle} is the live borrowed present image's view. */
+    public static boolean facet$isBorrowedColorView(long colorViewHandle) {
+        FrameCoordinator authority = packWindowAuthority;
+        return authority != null && colorViewHandle != 0L && authority.funnel != null
+                && authority.funnel.frameTarget instanceof GllessFrameTarget target
+                && target.borrowedPresentImage() != null
+                && target.colorView() == colorViewHandle;
+    }
+
     static boolean needsBorrowAcquire(boolean borrowed, int layout) {
         return borrowed && layout != GllessFrameTarget.COLOR_RENDER_LAYOUT;
     }
@@ -1267,7 +1276,13 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             return false;
         }
         this.lastPackRecordingRejection = null;
-        target.recordAcquireBarriers(this.commandBuffer);
+        // #1494 K2: this acquire is the pack seat's attach declaration.
+        int previousSeat = Discrim1494PresentProbe.pushDeclareSeatHint(Discrim1494PresentProbe.SEAT_PACK);
+        try {
+            target.recordAcquireBarriers(this.commandBuffer);
+        } finally {
+            Discrim1494PresentProbe.popDeclareSeatHint(previousSeat);
+        }
         return true;
     }
 

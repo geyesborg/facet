@@ -1571,8 +1571,15 @@ public final class PackFrameExecutor implements AutoCloseable {
         // the scope's attachments and sampled inputs are in their layouts
         // from this point, and no barrier is ever recorded inside a scope.
         attachments.flushBarriers(cmd);
-        VulkanDynamicRendering.beginRendering(cmd, stack, targets, clearColors, 1.0f, 0,
-                colorLayout, depthLayout, false);
+        // #1494 K2: begins recorded through this seat are the pack seat's.
+        int previousSeat = org.soutalab.facet.vulkan.Discrim1494PresentProbe.pushDeclareSeatHint(
+                org.soutalab.facet.vulkan.Discrim1494PresentProbe.SEAT_PACK);
+        try {
+            VulkanDynamicRendering.beginRendering(cmd, stack, targets, clearColors, 1.0f, 0,
+                    colorLayout, depthLayout, false);
+        } finally {
+            org.soutalab.facet.vulkan.Discrim1494PresentProbe.popDeclareSeatHint(previousSeat);
+        }
         renderingDepth++;
     }
 
