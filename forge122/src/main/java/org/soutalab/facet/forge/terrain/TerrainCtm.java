@@ -131,6 +131,11 @@ final class TerrainCtm {
         if (tile != null || !anyMod) {
             return tile;
         }
+        // A state captured per cell kept its CTM mod model: the mod already picked its tiles, and
+        // a face showing the plain sprite is one of them, not a face for Facet to retile.
+        if (data.isDynamicModel(snapshot.stateAt(i))) {
+            return null;
+        }
         ModTexture mod = stateMods.isEmpty() ? null : stateMods.get(stateKey(snapshot.stateAt(i), original));
         if (mod == null) {
             mod = mods.get(original);

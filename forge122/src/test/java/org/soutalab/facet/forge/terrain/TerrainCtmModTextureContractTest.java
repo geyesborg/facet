@@ -39,7 +39,7 @@ class TerrainCtmModTextureContractTest {
     private static final String JOINED_PAIR = "chisel:blocks/base|chisel:blocks/base-ctm";
     private static final int SOUTH = 3;
 
-    private static final class FakeData implements BlockFaceData {
+    private static class FakeData implements BlockFaceData {
         @Override public boolean isAir(int state) { return state == 0; }
         @Override public boolean isFullCube(int state) { return state != 0; }
         @Override public boolean occludes(int state, int dir) { return state != 0; }
@@ -229,6 +229,20 @@ class TerrainCtmModTextureContractTest {
                 ctm.replacement(snap, new FakeData(), middle, SOUTH, OVERRIDE_SPRITE));
         snap.states()[middle] = STONE;
         assertNull(ctm.replacement(snap, new FakeData(), middle, SOUTH, OVERRIDE_SPRITE), "another state: plain");
+    }
+
+    @Test
+    void aStateTheCtmModDrawsKeepsTheModsTiles() {
+        // A state left on the dynamic route is drawn from the CTM mod's own quads; its faces
+        // that show the plain sprite are tiles the mod chose, so Facet must not retile them.
+        BlockFaceData dynamic = new FakeData() {
+            @Override public boolean isDynamicModel(int state) { return state == CHISEL; }
+        };
+        WorldSectionSnapshot snap = row();
+        int middle = WorldSectionSnapshot.index(6, 6, 6);
+        for (int sprite : new int[]{JOINED_SPRITE, PATTERN_SPRITE, RANDOM_SPRITE, ALTERNATE_SPRITE}) {
+            assertNull(ctm().replacement(snap, dynamic, middle, SOUTH, sprite), "sprite " + sprite);
+        }
     }
 
     @Test
