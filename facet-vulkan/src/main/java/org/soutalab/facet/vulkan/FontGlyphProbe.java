@@ -63,7 +63,11 @@ public final class FontGlyphProbe {
      * submitted directly while the foreground glyphs close as one coalesced FontBatch run, so
      * every capture now names which of the two routes it was taken on. {@code FONT_RUN} is the
      * coalesced run's append (the existing {@link FontBatch} hook); {@code DIRECT} is the
-     * per-glyph submission branch of the capture, instrumented with the same capture call.
+     * capture side of {@code FacetFontGlyphCapture} - recorded when a quad enters the buffered
+     * segment ({@code bufferQuad} for the fast paths and the buffered branch of {@code submit()})
+     * as well as on the per-glyph fallback submission. The buffered-path hook is what makes
+     * DIRECT reachable for ordinary glyphs (the #1724 legv2 instrument defect: the original hook
+     * sat after the buffered branch's return and never fired there).
      */
     public enum Route {
         FONT_RUN,
