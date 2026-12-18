@@ -128,11 +128,17 @@ public record CtmRule(
         };
     }
 
-    /** Slot for {@code method=random}: stable per position via {@link WeightedRandomPicker}. */
+    /**
+     * Slot index for {@code method=random}: stable per position via
+     * {@link WeightedRandomPicker}, or {@link TileRange#SKIP} when no slot
+     * can be picked. The index itself, not the tile value at it: a named
+     * tile ({@code tiles=grass_top1 grass_top2}) has no numeric value, and
+     * returning one made every named random rule resolve to no tile.
+     */
     public int randomSlot(int x, int y, int z, int face, long seed) {
         int groupedFace = face < 0 ? 0 : face / symmetry;
         int slot = WeightedRandomPicker.pickForPosition(weights, x, y, z, groupedFace, seed);
-        return slot < 0 || slot >= tiles.size() ? TileRange.SKIP : tiles.get(slot);
+        return slot < 0 || slot >= tiles.size() ? TileRange.SKIP : slot;
     }
 
     /**
