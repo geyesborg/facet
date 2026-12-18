@@ -902,6 +902,19 @@ final class PresentSwapchain {
             // having nothing pending for SDL while the WSI works removes it.
             facet$invokeDisplayProcessMessages();
         }
+        // Issue #1117 remainder: the swap point also presents during the loading phase
+        // (drawSplashScreen and LoadingScreenRenderer.setLoadingProgress both end in
+        // updateDisplay), and this path never pumped SDL or refreshed the live drawable
+        // size - its ensure reads the cached size, which falls back to Cleanroom's
+        // dispatch-updated pixelWidth/Height, so a first swap-point present before any
+        // splash entry ran could create the swapchain at the creation-time size and
+        // present the splash composite at it. While loading is still in progress, give
+        // this path the splash entries' own pump-and-refresh before it ensures. After
+        // loading the game loop's own frame loop owns the pump, so nothing changes there.
+        if (LoadingScreenSurface.loading() && FacetWindow.sdl()) {
+            FacetWindow.sdlPumpEvents();
+            CopyReadSide.refreshLoadingSize(FacetWindow.liveSdlPixels());
+        }
         long presentStart = System.nanoTime();
         try {
             return facet$presentFrameBody();
