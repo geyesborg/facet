@@ -412,6 +412,14 @@ public final class PackFrameExecutor implements AutoCloseable {
     private long graphBudgetMisses;
     /** The retirement-drain watermark: records at or below it are consumed. */
     private long graphRetireWatermark;
+    /**
+     * The retirement check's reusable drain target (#1822 next50): the check
+     * is the context drain's single production caller, runs once per frame,
+     * and reads the drained handles synchronously before anything it calls
+     * can drain again, so the target's scratch never aliases across frames.
+     */
+    private final VulkanContext.RetiredViewsDrain graphRetireDrain =
+            new VulkanContext.RetiredViewsDrain();
     /** The frame the retirement check last ran for (it runs once per frame). */
     private long graphRetireCheckedFrame = -1L;
     /**
@@ -6068,15 +6076,15 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         graphRetireCheckedFrame = currentFrameId;
         graphRetireChecks++;
-        VulkanContext.RetiredViews drained = context.drainRetiredViews(graphRetireWatermark);
-        graphRetireWatermark = drained.watermark();
-        if (drained.handles().length == 0 && !drained.unattributed()) {
+        context.drainRetiredViewsInto(graphRetireDrain, graphRetireWatermark);
+        graphRetireWatermark = graphRetireDrain.watermark();
+        if (graphRetireDrain.count() == 0 && !graphRetireDrain.unattributed()) {
             return;
         }
-        boolean hit = drained.unattributed();
+        boolean hit = graphRetireDrain.unattributed();
         if (!hit) {
-            for (long handle : drained.handles()) {
-                if (graphLiveHandles.contains(handle)) {
+            for (int i = 0; i < graphRetireDrain.count(); i++) {
+                if (graphLiveHandles.contains(graphRetireDrain.handleAt(i))) {
                     hit = true;
                     break;
                 }
