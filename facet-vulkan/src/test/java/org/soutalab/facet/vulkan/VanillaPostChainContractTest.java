@@ -39,6 +39,44 @@ class VanillaPostChainContractTest {
     }
 
     @Test
+    void resolvePassesIntoReusesTheListAndFullyReplacesThePreviousFill() {
+        var outline = target(1);
+        var specs = List.of(pass("entity_outline", 10, 11), pass("blur", 11, 12), pass("blit", 12, 10));
+        var reused = new java.util.ArrayList<VanillaPostExecutor.PassTargets>();
+        reused.add(null);
+        var firstIds = new AtomicLong(2);
+        var first = VanillaPostExecutor.resolvePassesInto(reused, specs, new HashMap<>(Map.of(10, outline)),
+                (width, height) -> fail("outline must never use the game image"), false,
+                (width, height) -> target(firstIds.getAndIncrement()));
+        assertSame(reused, first, "the fill variant returns the caller's list, not a fresh one");
+        assertEquals(3, first.size(), "the stale element from before the fill is gone");
+        assertEquals(2, first.get(0).output().image());
+        assertEquals(3, first.get(1).output().image());
+        var secondIds = new AtomicLong(20);
+        var second = VanillaPostExecutor.resolvePassesInto(reused, specs, new HashMap<>(Map.of(10, outline)),
+                (width, height) -> fail("outline must never use the game image"), false,
+                (width, height) -> target(secondIds.getAndIncrement()));
+        assertSame(reused, second);
+        assertEquals(3, second.size());
+        assertEquals(20, second.get(0).output().image(), "the second fill carries no first-fill scratch");
+        assertEquals(21, second.get(1).output().image());
+        assertSame(outline, second.getFirst().inputs()[0]);
+        assertSame(second.get(0).output(), second.get(1).inputs()[0]);
+        assertSame(second.get(1).output(), second.get(2).inputs()[0]);
+        assertSame(outline, second.getLast().output());
+        var freshIds = new AtomicLong(20);
+        var fresh = VanillaPostExecutor.resolvePasses(specs, new HashMap<>(Map.of(10, outline)),
+                (width, height) -> fail("outline must never use the game image"), false,
+                (width, height) -> target(freshIds.getAndIncrement()));
+        assertEquals(fresh.size(), second.size());
+        for (int i = 0; i < fresh.size(); i++) {
+            assertSame(fresh.get(i).spec(), second.get(i).spec());
+            assertEquals(fresh.get(i).output(), second.get(i).output());
+            assertArrayEquals(fresh.get(i).inputs(), second.get(i).inputs());
+        }
+    }
+
+    @Test
     void unsuppliedInputRefusesBeforeAllocatingScratch() {
         var specs = List.of(pass("entity_outline", 10, 11));
         var refusal = assertThrows(VanillaPostExecutor.Unsupported.class,

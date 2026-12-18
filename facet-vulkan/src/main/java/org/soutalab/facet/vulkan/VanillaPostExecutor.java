@@ -42,6 +42,16 @@ final class VanillaPostExecutor {
     private final Map<LayoutKey, SpirvBlock> blocks = new HashMap<>();
     private final Map<Integer, TransientAttachmentSlab> slabs = new HashMap<>();
     private final Set<Scratch> liveScratch = new HashSet<>();
+    // Per-run working storage, reused across runs instead of allocated per run. run() has a
+    // single caller chain (ShaderGroupMixin -> FrameCoordinator.runVanillaPostChain, on the
+    // frame's recording thread, gated on a recording command buffer) and no callee re-enters
+    // it, so these containers never alias across runs. run() clears them on entry and again
+    // on exit, so no target or scratch reference is retained between frames.
+    private final List<Scratch> runScratch = new ArrayList<>();
+    private final List<PassTargets> runTargets = new ArrayList<>();
+    private final List<Prepared> runPrepared = new ArrayList<>();
+    private final Map<Target, Integer> runLayouts = new HashMap<>();
+    private final Map<Integer, Target> runSupplied = new HashMap<>();
     private long sampler;
     private int maxPushConstants;
     private long uniformAlignment;
@@ -109,19 +119,24 @@ final class VanillaPostExecutor {
     VanillaPostOutcome run(VulkanContext context, VkCommandBuffer cmd, int slot, FrameImageTarget frame,
                            RenderTargetRegistry registry, PublishedFrameTextures publications,
                            List<VanillaPostPassSpec> specs) {
-        List<Scratch> scratch = new ArrayList<>();
+        List<Scratch> scratch = runScratch;
+        scratch.clear();
+        runTargets.clear();
+        runPrepared.clear();
+        runLayouts.clear();
         boolean recording = false;
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            List<PassTargets> targets = resolve(context, frame, registry, publications, specs, scratch);
+            List<PassTargets> targets = resolve(context, frame, registry, publications, specs, scratch,
+                    runSupplied, runTargets);
             initialize(context, stack);
-            List<Prepared> prepared = new ArrayList<>(specs.size());
+            List<Prepared> prepared = runPrepared;
             for (PassTargets pass : targets) {
                 try (MemoryStack prepareStack = MemoryStack.stackPush()) {
                     prepared.add(prepare(context, slot, pass, prepareStack));
                 }
             }
             recording = true;
-            Map<Target, Integer> layouts = new HashMap<>();
+            Map<Target, Integer> layouts = runLayouts;
             try {
                 for (Prepared pass : prepared) {
                     try (MemoryStack passStack = MemoryStack.stackPush()) {
@@ -154,13 +169,19 @@ final class VanillaPostExecutor {
                 if (recording) context.facet$retireCleanup("vanilla post scratch", () -> release(context.device(), image));
                 else release(context.device(), image);
             }
+            scratch.clear();
+            runTargets.clear();
+            runPrepared.clear();
+            runLayouts.clear();
+            runSupplied.clear();
         }
     }
 
     private List<PassTargets> resolve(VulkanContext context, FrameImageTarget frame, RenderTargetRegistry registry,
                                       PublishedFrameTextures publications, List<VanillaPostPassSpec> specs,
-                                      List<Scratch> scratch) {
-        Map<Integer, Target> supplied = new HashMap<>();
+                                      List<Scratch> scratch, Map<Integer, Target> supplied,
+                                      List<PassTargets> resolved) {
+        supplied.clear();
         VanillaPostPassSpec first = specs.getFirst();
         TargetFormatClass frameFormat = context.facet$frameFormatClass();
         TargetFormatClass chainFormat = frameFormat;
@@ -192,7 +213,7 @@ final class VanillaPostExecutor {
             throw new Unsupported("incompatible chain format " + chainFormat);
         }
         TargetFormatClass chainFormatForScratch = chainFormat;
-        return resolvePasses(specs, supplied, (width, height) -> frameTarget(frame, frameFormat, width, height),
+        return resolvePassesInto(resolved, specs, supplied, (width, height) -> frameTarget(frame, frameFormat, width, height),
                 frame.borrowedPresentImage() != null, (width, height) -> {
                     Scratch allocated = allocateScratch(context, width, height, chainFormatForScratch);
                     scratch.add(allocated);
@@ -207,7 +228,18 @@ final class VanillaPostExecutor {
 
     static List<PassTargets> resolvePasses(List<VanillaPostPassSpec> specs, Map<Integer, Target> supplied,
                                            TargetAtExtent main, boolean borrowedMain, TargetAtExtent scratch) {
-        List<PassTargets> resolved = new ArrayList<>(specs.size());
+        return resolvePassesInto(new ArrayList<>(specs.size()), specs, supplied, main, borrowedMain, scratch);
+    }
+
+    /**
+     * {@link #resolvePasses} filling {@code resolved} (cleared first) instead of a fresh list, so the
+     * executor's per-run storage can be reused across runs. The returned list is {@code resolved} itself;
+     * its elements are freshly built on every call and never carried over from a previous fill.
+     */
+    static List<PassTargets> resolvePassesInto(List<PassTargets> resolved, List<VanillaPostPassSpec> specs,
+                                               Map<Integer, Target> supplied, TargetAtExtent main,
+                                               boolean borrowedMain, TargetAtExtent scratch) {
+        resolved.clear();
         for (VanillaPostPassSpec spec : specs) {
             int[] auxIds = spec.auxFbIds();
             int[] auxW = spec.auxW();
