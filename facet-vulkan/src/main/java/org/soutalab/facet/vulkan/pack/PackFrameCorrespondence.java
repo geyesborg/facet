@@ -155,7 +155,10 @@ public final class PackFrameCorrespondence {
     public static void notePackFrame(long frameId, List<String> stagesRan, boolean finalSkipped) {
         PACK_FRAMES.incrementAndGet();
         int mask = finalSkipped ? FINAL_SKIPPED_BIT : 0;
-        for (String stage : stagesRan) {
+        // Indexed loop: this runs once per pack frame and the enhanced-for
+        // iterator over the caller's stage list was a per-frame allocation (#1822).
+        for (int i = 0; i < stagesRan.size(); i++) {
+            String stage = stagesRan.get(i);
             switch (stage) {
                 case "begin" -> {
                     STAGE_BEGIN.incrementAndGet();

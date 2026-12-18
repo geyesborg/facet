@@ -3673,6 +3673,36 @@ public final class PackFrameExecutor implements AutoCloseable {
         for (int i = 0; i < n; i++) {
             h = (h ^ colorFormats.get(i)) * 0xBF58476D1CE4E5B9L;
         }
+        return finishPipelineFormatKey(h, n, depthFormat, depthWrite, faceCull, depthCompareOrdinal);
+    }
+
+    /**
+     * The masked twin of {@link #pipelineFormatKeyOf(List, int, boolean, boolean, int)}:
+     * folds the program's colour formats with the terrain scope mask applied
+     * (a zero scope entry masks the format to {@code VK_FORMAT_UNDEFINED}),
+     * in primitive arithmetic, so a cache-hit bind under an active scope
+     * override never materialises the masked list (#1822). The fold is
+     * term-for-term identical to building the masked list and folding it
+     * with the plain key.
+     */
+    static long pipelineFormatKeyOfMasked(List<Integer> colorFormats,
+                                          it.unimi.dsi.fastutil.ints.IntArrayList scopeColorFormats,
+                                          int depthFormat, boolean depthWrite,
+                                          boolean faceCull, int depthCompareOrdinal) {
+        long h = 0x9E3779B97F4A7C15L;
+        int n = colorFormats.size();
+        for (int i = 0; i < n; i++) {
+            int format = colorFormats.get(i);
+            if (i < scopeColorFormats.size() && scopeColorFormats.getInt(i) == 0) {
+                format = 0;
+            }
+            h = (h ^ format) * 0xBF58476D1CE4E5B9L;
+        }
+        return finishPipelineFormatKey(h, n, depthFormat, depthWrite, faceCull, depthCompareOrdinal);
+    }
+
+    private static long finishPipelineFormatKey(long h, int n, int depthFormat, boolean depthWrite,
+                                                boolean faceCull, int depthCompareOrdinal) {
         h = (h ^ ((long) n << 32) ^ (depthFormat & 0xFFFFFFFFL)) * 0x94D049BB133111EBL;
         int flags = (depthWrite ? 1 : 0) | (faceCull ? 2 : 0) | ((depthCompareOrdinal & 0xF) << 2);
         return h ^ flags;
@@ -3721,24 +3751,26 @@ public final class PackFrameExecutor implements AutoCloseable {
         // on every bind. The masked copy is only built when a scope override
         // is active. The program's list is registration-time data and is never
         // mutated here; the miss path below only reads it.
+        // #1822 next39: under a scope override the masked list is only
+        // needed on a pipeline-cache miss (the cacheKey string and the
+        // GraphicsRequest), so the hit path folds the masked shape key in
+        // primitive arithmetic and the ArrayList with its boxed Integers
+        // is built inside the miss branch below only. With no override the
+        // program's own list is used directly, as before.
         List<Integer> colorFormats;
+        long shapeKey;
         if (terrainScopeColorFormats == null) {
             colorFormats = program.targetFormats().colorFormats();
+            shapeKey = pipelineFormatKeyOf(colorFormats, depthFormat,
+                    effectiveDepthWrite, program.faceCullEnabled(), effectiveDepthOp.ordinal());
         } else {
-            colorFormats = new ArrayList<>();
-            for (int i = 0; i < program.targetFormats().colorFormats().size(); i++) {
-                int format = program.targetFormats().colorFormats().get(i);
-                if (i < terrainScopeColorFormats.size()
-                        && terrainScopeColorFormats.getInt(i) == 0) {
-                    format = 0;
-                }
-                colorFormats.add(format);
-            }
+            colorFormats = null;
+            shapeKey = pipelineFormatKeyOfMasked(program.targetFormats().colorFormats(),
+                    terrainScopeColorFormats, depthFormat,
+                    effectiveDepthWrite, program.faceCullEnabled(), effectiveDepthOp.ordinal());
         }
         boolean bucketKeyed = stateSpecEnabled && mode != TerrainBindMode.DEPTH_PREPASS;
-        long shapeKey = pipelineFormatKeyOf(colorFormats, depthFormat,
-                effectiveDepthWrite, program.faceCullEnabled(), effectiveDepthOp.ordinal())
-                ^ ((long) mode.ordinal() << 48)
+        shapeKey ^= ((long) mode.ordinal() << 48)
                 ^ stateBucketKeyMix(bucketKeyed, currentFrameBucket);
         it.unimi.dsi.fastutil.longs.Long2LongMap byShape = terrainPipelines.get(key);
         long pipeline = byShape != null ? byShape.get(shapeKey) : 0L;
@@ -3771,6 +3803,18 @@ public final class PackFrameExecutor implements AutoCloseable {
                             .injectEarlyFragmentTests(effectiveFragmentWords);
                 }
                 effectiveBlendSpec = program.blendSpec();
+            }
+            if (colorFormats == null) {
+                // Miss-only materialisation of the masked list (#1822 next39).
+                colorFormats = new ArrayList<>();
+                for (int i = 0; i < program.targetFormats().colorFormats().size(); i++) {
+                    int format = program.targetFormats().colorFormats().get(i);
+                    if (i < terrainScopeColorFormats.size()
+                            && terrainScopeColorFormats.getInt(i) == 0) {
+                        format = 0;
+                    }
+                    colorFormats.add(format);
+                }
             }
             String cacheKey = key + "@" + colorFormats + "/" + depthFormat
                     + "/" + effectiveDepthWrite + "/" + program.faceCullEnabled()

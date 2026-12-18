@@ -362,7 +362,12 @@ final class PackCustomImages implements AutoCloseable {
     void clearFrameImages(VkCommandBuffer cmd, java.util.Set<String> skipImageNames) {
         List<Owned> clearing = clearingScratch;
         clearing.clear();
-        for (Owned owned : liveImages) {
+        // Indexed loops: both lists are this instance's own ArrayLists and
+        // neither is mutated by the loop that walks it (the first fills the
+        // scratch, the second only records clears), so the enhanced-for
+        // iterators were pure per-frame allocation (#1822).
+        for (int i = 0; i < liveImages.size(); i++) {
+            Owned owned = liveImages.get(i);
             if (owned.spec != null && shouldClearFrameImage(owned.spec, skipImageNames)) {
                 clearing.add(owned);
             }
@@ -370,8 +375,8 @@ final class PackCustomImages implements AutoCloseable {
         if (clearing.isEmpty()) {
             return;
         }
-        for (Owned owned : clearing) {
-            clear(cmd, owned);
+        for (int i = 0; i < clearing.size(); i++) {
+            clear(cmd, clearing.get(i));
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             // One memory barrier for the whole cleared set: every cleared

@@ -2706,7 +2706,10 @@ final class PackAttachments implements AutoCloseable {
         int w = Math.max(1, viewWidth / 2);
         int h = Math.max(1, viewHeight / 2);
         int i = 0;
-        for (HalfResScratch s : scratches) {
+        // Indexed loop over the caller's scratch list: the enhanced-for
+        // iterator was a per-call allocation on the half-res pass path (#1822).
+        for (int sIdx = 0; sIdx < scratches.size(); sIdx++) {
+            HalfResScratch s = scratches.get(sIdx);
             colors[i++] = new ActiveRenderTargets.RenderTargetView(
                     s.view, s.format,
                     ActiveRenderTargets.LoadOp.DONT_CARE,
