@@ -988,7 +988,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     }
 
     /** The cache key of one sampled image's VkSampler: its guest parameters, its LOD cap, and the device fact. */
-    private record SamplerKey(SamplerParams params, int maxLodLevel, boolean filterLinearSupported) {
+    record SamplerKey(SamplerParams params, int maxLodLevel, boolean filterLinearSupported) {
     }
 
     private static int SAMPLER1_IMAGE_LINES;
@@ -1053,6 +1053,33 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private final Map<SamplerKey, Long> samplerCache = new HashMap<>();
 
     /**
+     * The single-slot memo of the last {@link #samplerFor} resolution (#1822 next69):
+     * the key the memo holds and the sampler it resolved to. The cache behind it never
+     * evicts (entries are destroyed with the sink), so a memo hit stays valid for the
+     * sink's whole life.
+     */
+    private SamplerKey samplerKeyMemo;
+    private long samplerMemo;
+
+    /**
+     * The compare-and-keep half of the {@link #samplerFor} memo (#1822 next69): the key
+     * the memo already holds survives when every component equals the value this call
+     * resolved, and only a changed component pays for a fresh key. Equivalence-only:
+     * {@link SamplerKey} is a record, so a kept key is equal by value to a fresh one, and
+     * the only consumers are the memo comparison itself and the {@link #samplerCache}
+     * lookup, both of which read the key by value and never by identity. Static and pure
+     * so the rule is pinned without a device.
+     */
+    static SamplerKey facet$reuseSamplerKey(SamplerKey prev, SamplerParams params, int maxLodLevel,
+            boolean filterLinearSupported) {
+        if (prev != null && prev.params().equals(params) && prev.maxLodLevel() == maxLodLevel
+                && prev.filterLinearSupported() == filterLinearSupported) {
+            return prev;
+        }
+        return new SamplerKey(params, maxLodLevel, filterLinearSupported);
+    }
+
+    /**
      * The VkSampler a sampled image is sampled with, from the sink's cache: the guest's
      * parameters as the store last pushed them, with the LOD clamped to the levels the
      * guest actually wrote (and to its GL_TEXTURE_MAX_LEVEL where it set one), so an
@@ -1066,13 +1093,24 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         if (rec.guestMaxLevel >= 0) {
             maxLodLevel = Math.min(maxLodLevel, rec.guestMaxLevel);
         }
-        SamplerKey key = new SamplerKey(rec.samplerParams, maxLodLevel, image.filterLinearSupported());
+        // The memo seat (#1822 next69): a call whose resolved key equals the last
+        // call's returns the memoised sampler with no key allocation and no map
+        // lookup; only a changed component allocates a fresh key and pays the lookup.
+        SamplerKey key = facet$reuseSamplerKey(this.samplerKeyMemo, rec.samplerParams,
+                maxLodLevel, image.filterLinearSupported());
+        if (key == this.samplerKeyMemo) {
+            return this.samplerMemo;
+        }
         Long cached = this.samplerCache.get(key);
         if (cached != null) {
+            this.samplerKeyMemo = key;
+            this.samplerMemo = cached;
             return cached;
         }
         long sampler = createSampler(key);
         this.samplerCache.put(key, sampler);
+        this.samplerKeyMemo = key;
+        this.samplerMemo = sampler;
         return sampler;
     }
 
