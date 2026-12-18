@@ -873,6 +873,59 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
                 && target.hasLivePresentBorrow();
     }
 
+    /**
+     * The #2087 flip latch: the borrowed-present predicate behind the P21 flip
+     * pair (negative-height viewport at the pass bracket, inverted front face
+     * at the terrain program bind) must be resolved exactly once per frame.
+     * The seat analysis (facet-2087seat-1219) showed the two seats re-reading
+     * the live predicate at different points of the frame; a borrow installed
+     * or released between the reads (the async present worker pre-acquires
+     * borrows) split the pair - the image inverted while the winding did not,
+     * and back-face culling ate the wall. The first resolver of a frame
+     * latches the live value; every later resolver of the same frame receives
+     * the latched value, whatever the live borrow does afterwards. A new
+     * frame id re-reads live. This is the {@code PackDepthSeedSnapshot}
+     * discipline extended to the vanilla Lane 1 / adapter seats.
+     */
+    static final class FlipLatch {
+        private long frameId = Long.MIN_VALUE;
+        private boolean value;
+        private boolean armed;
+
+        synchronized boolean resolve(long frameId, java.util.function.BooleanSupplier liveRead) {
+            if (this.armed && this.frameId == frameId) {
+                return this.value;
+            }
+            boolean live = liveRead.getAsBoolean();
+            this.frameId = frameId;
+            this.value = live;
+            this.armed = true;
+            return live;
+        }
+
+        /** The frame the latch is armed for, or {@code Long.MIN_VALUE} before the first resolve. */
+        synchronized long armedFrameId() {
+            return this.armed ? this.frameId : Long.MIN_VALUE;
+        }
+    }
+
+    private final FlipLatch mainTargetFlipLatch = new FlipLatch();
+
+    /**
+     * This frame's borrowed-present flip value, latched on first read (#2087):
+     * the adapter's viewport seat and the terrain frontend's front-face seat
+     * both consume this, never a live re-read, so the pair cannot split.
+     */
+    boolean mainTargetFlipLatched() {
+        return this.mainTargetFlipLatch.resolve(this.frameId, this::mainTargetBorrowed);
+    }
+
+    /** The authority coordinator's latched flip value, for the far seats (#2087). */
+    public static boolean mainTargetFlipLatchedAny() {
+        FrameCoordinator authority = packWindowAuthority;
+        return authority != null && authority.mainTargetFlipLatched();
+    }
+
     /** How many GUI-phase entries opened the frame's recording (C-03 census). */
     long guiFrameRecordingOpens;
 

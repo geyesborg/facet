@@ -1,0 +1,150 @@
+package org.soutalab.facet.vulkan;
+
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Contract test for the #2087 flip latch (seat analysis facet-2087seat-1219):
+ * on the RTX 4080 the scene rendered vertically inverted with the wall culled
+ * because the borrowed-present flip pair was read from two live reads at two
+ * points of the frame - the adapter's viewport seat read its own funnel's
+ * predicate at the pass bracket, the terrain frontend's front-face seat read
+ * the authority coordinator's predicate at program bind - and a borrow
+ * installed or released between the reads split the pair (negative-height
+ * viewport without the inverted winding, so back-face culling ate the wall).
+ *
+ * <p>The execution half drives {@link FrameCoordinator.FlipLatch} directly:
+ * the first resolver of a frame latches the live value, every later resolver
+ * of the same frame receives the latched value even after the live predicate
+ * flips, and a new frame id re-reads live.
+ *
+ * <p>The wiring half is a source-shape contract (the code's shape is the
+ * contract, per the repository rule): the two seats only exist as wiring
+ * inside device-bound recording paths, so no device-free call can execute
+ * them; the pin is that both seats consume the one latch and neither seat
+ * re-reads the live predicate for the flip.
+ */
+class PresentFlipLatchContractTest {
+
+    @Test
+    void firstResolveLatchesAndSameFrameReadsShareTheValue() {
+        FrameCoordinator.FlipLatch latch = new FrameCoordinator.FlipLatch();
+        AtomicBoolean live = new AtomicBoolean(true);
+        assertTrue(latch.resolve(41L, live::get));
+        // The borrow is released mid-frame (the async present worker's seat):
+        // the second seat of the same frame must still see the latched value.
+        live.set(false);
+        assertTrue(latch.resolve(41L, live::get));
+        assertEquals(41L, latch.armedFrameId());
+    }
+
+    @Test
+    void unborrowedFrameStaysUnflippedEvenIfBorrowArrivesMidFrame() {
+        FrameCoordinator.FlipLatch latch = new FrameCoordinator.FlipLatch();
+        AtomicBoolean live = new AtomicBoolean(false);
+        assertFalse(latch.resolve(7L, live::get));
+        live.set(true);
+        assertFalse(latch.resolve(7L, live::get));
+    }
+
+    @Test
+    void newFrameReReadsLive() {
+        FrameCoordinator.FlipLatch latch = new FrameCoordinator.FlipLatch();
+        AtomicBoolean live = new AtomicBoolean(true);
+        assertTrue(latch.resolve(1L, live::get));
+        live.set(false);
+        assertFalse(latch.resolve(2L, live::get));
+        assertEquals(2L, latch.armedFrameId());
+    }
+
+    @Test
+    void liveReadRunsOncePerFrame() {
+        FrameCoordinator.FlipLatch latch = new FrameCoordinator.FlipLatch();
+        AtomicInteger reads = new AtomicInteger();
+        java.util.function.BooleanSupplier counting = () -> {
+            reads.incrementAndGet();
+            return true;
+        };
+        latch.resolve(9L, counting);
+        latch.resolve(9L, counting);
+        latch.resolve(9L, counting);
+        assertEquals(1, reads.get());
+        latch.resolve(10L, counting);
+        assertEquals(2, reads.get());
+    }
+
+    @Test
+    void latchStartsUnarmed() {
+        assertEquals(Long.MIN_VALUE, new FrameCoordinator.FlipLatch().armedFrameId());
+    }
+
+    private static final String ADAPTER =
+            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanBackendAdapter.java";
+    private static final String LANE1 =
+            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java";
+    private static final String COORDINATOR =
+            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FrameCoordinator.java";
+
+    private static String read(String repoRelative) throws IOException {
+        return Files.readString(findRepoFile(repoRelative)).replace("\r\n", "\n");
+    }
+
+    private static Path findRepoFile(String repoRelative) {
+        Path direct = Paths.get(repoRelative);
+        if (Files.exists(direct)) {
+            return direct;
+        }
+        Path fromModule = Paths.get("..").resolve(repoRelative);
+        if (Files.exists(fromModule)) {
+            return fromModule;
+        }
+        throw new IllegalStateException("cannot locate " + repoRelative + " from " + Paths.get("").toAbsolutePath());
+    }
+
+    @Test
+    void coordinatorPublishesTheLatch() throws IOException {
+        String coordinator = read(COORDINATOR);
+        assertTrue(coordinator.contains("mainTargetFlipLatch.resolve(this.frameId, this::mainTargetBorrowed)"),
+                "the latch must resolve against the coordinator's own frame id and live predicate");
+        assertTrue(coordinator.contains("public static boolean mainTargetFlipLatchedAny()"),
+                "the far seats' latched read must exist");
+    }
+
+    @Test
+    void viewportSeatsConsumeTheLatch() throws IOException {
+        String adapter = read(ADAPTER);
+        assertEquals(3, countOccurrences(adapter, "this.frameCoordinator.mainTargetFlipLatched()"),
+                "both terrain pass brackets and the Lane 4 pre-pass must consume the latched flip");
+        assertFalse(adapter.contains("facet$mainTargetPresentBorrowLive())"),
+                "no adapter seat may call the live borrow read after the #2087 fix");
+    }
+
+    @Test
+    void frontFaceSeatsConsumeTheLatch() throws IOException {
+        String lane1 = read(LANE1);
+        assertEquals(2, countOccurrences(lane1, "FrameCoordinator.mainTargetFlipLatchedAny()"),
+                "both front-face seats (inline bind and worker packet build) must consume the latch");
+        assertFalse(lane1.contains("FrameCoordinator.mainTargetBorrowedAny()"),
+                "no Lane 1 seat may re-read the live borrow predicate after the #2087 fix");
+    }
+
+    private static int countOccurrences(String text, String needle) {
+        int count = 0;
+        int index = 0;
+        while ((index = text.indexOf(needle, index)) >= 0) {
+            count++;
+            index += needle.length();
+        }
+        return count;
+    }
+}

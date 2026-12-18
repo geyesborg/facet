@@ -2110,7 +2110,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         long axisSet = captureFamilyArmed() ? captureSets[slot][kindOrdinal][0] : sets[slot][kindOrdinal][0];
         long generalSet = captureFamilyArmed() ? captureSets[slot][kindOrdinal][1] : sets[slot][kindOrdinal][1];
         boolean flip = kindOrdinal < TerrainPassKind.SHADOW_SOLID.ordinal()
-                && FrameCoordinator.mainTargetBorrowedAny();
+                && FrameCoordinator.mainTargetFlipLatchedAny();
         int frontFace = org.soutalab.facet.vulkan.PresentFlip.frontFace(FRONT_FACE, flip);
         byte[] pushBytes = new byte[PUSH_BYTES];
         ByteBuffer pushBuf = ByteBuffer.wrap(pushBytes).order(java.nio.ByteOrder.nativeOrder());
@@ -5506,8 +5506,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             // flip is Lane 2's seats - the shell owns the pass bracket); shadow kinds draw into
             // the owned pair and keep the baked face. Issued at every bind: the state is dynamic,
             // and the seats that share this buffer issue their own at their binds.
+            // #2087: the front face consumes the frame's latched flip value - the
+            // same value the pass bracket's viewport seat latched - never a live
+            // re-read of the borrow predicate, so the pair cannot split mid-frame.
             boolean flip = kindOrdinal < TerrainPassKind.SHADOW_SOLID.ordinal()
-                    && FrameCoordinator.mainTargetBorrowedAny();
+                    && FrameCoordinator.mainTargetFlipLatchedAny();
             org.lwjgl.vulkan.VK13.vkCmdSetFrontFace(commandBuffer,
                     org.soutalab.facet.vulkan.PresentFlip.frontFace(FRONT_FACE, flip));
             if (context.pipelineFragmentShadingRateSupported()) {
