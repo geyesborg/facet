@@ -1343,6 +1343,19 @@ final class PresentSwapchain {
                             ? presentTarget.facet$ownedColorImage() : 0L,
                     funnel.frameTarget instanceof GllessFrameTarget borrowTarget
                             && borrowTarget.hasLivePresentBorrow());
+            // #1494 K17 RB-A: the pre-present readback census of the image this
+            // direct present is about to serve, taken at the last seat before
+            // presentDirect transitions it to PRESENT_SRC. Direct presents
+            // only (a borrowed image is what the present serves); the probe
+            // fires only inside the leg-fixed present window, so an unarmed
+            // or out-of-window present pays one boolean check.
+            if (presentedCandidateBorrowed
+                    && Discrim1494PresentProbe.k17ShouldReadback(seatOwner.framePresentedFromVulkan + 1)) {
+                int[] k17Pixels = seatOwner.facet$readImageRectangle(presentedCandidateImage, 0, 0,
+                        funnel.targetWidth, funnel.targetHeight, funnel.frameTarget.colorImageLayout());
+                Discrim1494PresentProbe.logK17Readback(seatOwner.framePresentedFromVulkan + 1,
+                        frame.frameId, presentedCandidateImage, k17Pixels);
+            }
             if (funnel.frameTarget.borrowedPresentImage() != null) {
                 funnel.lastPresentResult = funnel.swapchain.presentDirect(funnel.frameTarget);
             } else {
