@@ -119,6 +119,11 @@ class Pack1822Next39ContractTest {
         assertEquals(1, counter(after, "composite") - counter(before, "composite"));
         assertEquals(2, counter(after, "final") - counter(before, "final"));
         assertEquals(1, counter(after, "finalSkipped") - counter(before, "finalSkipped"));
+        // Drain this test's pending records: the correspondence state is
+        // process-global and unpresented frames would sweep into other
+        // tests' presents (the PackFrameCorrespondenceTest discipline).
+        PackFrameCorrespondence.notePresent(910_001L, 1L, 0, false);
+        PackFrameCorrespondence.notePresent(910_002L, 1L, 0, false);
     }
 
     @Test
