@@ -842,7 +842,7 @@ public final class CtmAtlas {
             boolean anyCtm = false;
             for (int f = 0; f <= EnumFacing.VALUES.length; f++) {
                 EnumFacing facing = f == EnumFacing.VALUES.length ? null : EnumFacing.VALUES[f];
-                for (BakedQuad quad : plain.getQuads(state, facing, 0L)) {
+                for (BakedQuad quad : everyVariantQuads(plain, state, facing)) {
                     if (quad.getSprite() == null) {
                         return null;
                     }
@@ -910,6 +910,30 @@ public final class CtmAtlas {
             }
         }
         return false;
+    }
+
+    /**
+     * The quads of every variant a position can pick: each weighted variant, inside every part of a
+     * multipart model that applies to the state. A quad of one variant only is still drawn there.
+     */
+    private static List<BakedQuad> everyVariantQuads(IBakedModel model, IBlockState state, EnumFacing facing) {
+        if (model instanceof net.minecraft.client.renderer.block.model.WeightedBakedModel weighted) {
+            var quads = new ArrayList<BakedQuad>();
+            for (var variant : weighted.models) {
+                quads.addAll(everyVariantQuads(variant.model, state, facing));
+            }
+            return quads;
+        }
+        if (model instanceof net.minecraft.client.renderer.block.model.MultipartBakedModel multipart) {
+            var quads = new ArrayList<BakedQuad>();
+            for (var selector : multipart.selectors.entrySet()) {
+                if (selector.getKey().apply(state)) {
+                    quads.addAll(everyVariantQuads(selector.getValue(), state, facing));
+                }
+            }
+            return quads;
+        }
+        return model.getQuads(state, facing, 0L);
     }
 
     /**
