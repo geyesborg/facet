@@ -653,6 +653,11 @@ public final class FacetFontGlyphCapture {
         bufferedColour = packed;
         bufferedTexture = texture;
         registerBufferedHook(backend);
+        captureDirectProbe(backend, texture, packed,
+                x0, y0, 0.0F, u0, v0,
+                x1, y1, 0.0F, u1, v1,
+                x2, y2, 0.0F, u2, v2,
+                x3, y3, 0.0F, u3, v3);
         return true;
     }
 
@@ -1222,6 +1227,38 @@ public final class FacetFontGlyphCapture {
         return true;
     }
 
+    /**
+     * Records one glyph quad on the capture side of the font path as a
+     * {@link org.soutalab.facet.vulkan.FontGlyphProbe.Route#DIRECT} record (#1724).
+     * <p>
+     * The #1724 two-pass leg found the direct capture hook unreachable for ordinary glyphs: it sat after the
+     * buffered branch's return in {@link #submit()}. The capture now fires where the quad enters the capture's
+     * own buffered segment - {@link #bufferQuad} for the fast paths and the buffered branch of {@link #submit()}
+     * for the window path - as well as on the per-glyph fallback submission, so every glyph gets one DIRECT
+     * record on the capture side. FONT_RUN records stay the coalesced run's append-time inventory. Armed only
+     * via the {@code facet.fontGlyphProbe} probes token; the guard is one boolean read when off.
+     */
+    private static void captureDirectProbe(FacetBackend backend, int texture, int packed,
+            float x0, float y0, float z0, float u0, float v0,
+            float x1, float y1, float z1, float u1, float v1,
+            float x2, float y2, float z2, float u2, float v2,
+            float x3, float y3, float z3, float u3, float v3) {
+        if (!org.soutalab.facet.vulkan.FontGlyphProbe.armed()
+                || !(backend instanceof org.soutalab.facet.vulkan.VulkanBackendAdapter probeBackend)) {
+            return;
+        }
+        float[] probePositions = {x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3};
+        float[] probeUv = {u0, v0, u1, v1, u2, v2, u3, v3};
+        org.soutalab.facet.vulkan.FontGlyphProbe.capture(
+                org.soutalab.facet.vulkan.FontGlyphProbe.Route.DIRECT,
+                org.soutalab.facet.vulkan.FontGlyphProbe.currentGlyphPath(),
+                texture, texture, probePositions, probeUv, probeUv,
+                MAX_VERTICES, probeBackend.facet$mirroredProjection(),
+                probeBackend.facet$mirroredModelView(),
+                (packed & 0xFF) / 255.0F, ((packed >> 8) & 0xFF) / 255.0F,
+                ((packed >> 16) & 0xFF) / 255.0F, ((packed >>> 24) & 0xFF) / 255.0F);
+    }
+
     /** Writes the glyph into the native vertex buffer and offers it as one POSITION_TEX_COLOR quad. */
     private static void submit() {
         FacetBackend backend = FacetBackends.current();
@@ -1301,6 +1338,11 @@ public final class FacetFontGlyphCapture {
                 bufferedColour = packed;
                 bufferedTexture = texture;
                 registerBufferedHook(backend);
+                captureDirectProbe(backend, texture, packed,
+                        positionX[0], positionY[0], positionZ[0], textureU[0], textureV[0],
+                        positionX[1], positionY[1], positionZ[1], textureU[1], textureV[1],
+                        positionX[2], positionY[2], positionZ[2], textureU[2], textureV[2],
+                        positionX[3], positionY[3], positionZ[3], textureU[3], textureV[3]);
                 submitted++;
                 MODE_COUNTS[GL_TRIANGLE_STRIP]++;
                 return;
@@ -1386,30 +1428,11 @@ public final class FacetFontGlyphCapture {
             System.out.println("[Facet] FACET_FONT_GLYPH_MATRIX submitted=" + submitted + " quad=(" + positionX[0]
                     + "," + positionY[0] + ")-(" + positionX[2] + "," + positionY[2] + ") " + matrices());
         }
-        // Issue #1724 two-pass probe: the same FontGlyphProbe capture the coalesced FontBatch
-        // run records at append time, placed on this per-glyph (direct) submission branch, so a
-        // leg can pair the shadow pass's DIRECT records with the foreground's FONT_RUN records
-        // per glyph. Armed only via the facet.fontGlyphProbe probes token; the guard is one
-        // boolean read when not armed and nothing here changes what is submitted.
-        if (org.soutalab.facet.vulkan.FontGlyphProbe.armed()
-                && backend instanceof org.soutalab.facet.vulkan.VulkanBackendAdapter probeBackend) {
-            float[] probePositions = new float[MAX_VERTICES * 3];
-            float[] probeUv = new float[MAX_VERTICES * 2];
-            for (int i = 0; i < MAX_VERTICES; i++) {
-                probePositions[i * 3] = positionX[i];
-                probePositions[i * 3 + 1] = positionY[i];
-                probePositions[i * 3 + 2] = positionZ[i];
-                probeUv[i * 2] = textureU[i];
-                probeUv[i * 2 + 1] = textureV[i];
-            }
-            org.soutalab.facet.vulkan.FontGlyphProbe.capture(
-                    org.soutalab.facet.vulkan.FontGlyphProbe.Route.DIRECT,
-                    org.soutalab.facet.vulkan.FontGlyphProbe.currentGlyphPath(),
-                    boundTextureName(), boundTextureName(), probePositions, probeUv, probeUv,
-                    MAX_VERTICES, probeBackend.facet$mirroredProjection(),
-                    probeBackend.facet$mirroredModelView(),
-                    colorRed, colorGreen, colorBlue, colorAlpha);
-        }
+        captureDirectProbe(backend, boundTextureName(), packed,
+                positionX[0], positionY[0], positionZ[0], textureU[0], textureV[0],
+                positionX[1], positionY[1], positionZ[1], textureU[1], textureV[1],
+                positionX[2], positionY[2], positionZ[2], textureU[2], textureV[2],
+                positionX[3], positionY[3], positionZ[3], textureU[3], textureV[3]);
         boolean taken;
         long submitStarted = TIMINGS ? System.nanoTime() : 0L;
         try {
