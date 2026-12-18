@@ -66,6 +66,8 @@ public final class CtmAtlas {
     private static Map<String, ScannedCtmRule> modPairRules = Map.of();
     /** The pairs {@link #bind} found every tile of; a state is drawn by Facet only with these. */
     private static volatile Set<String> boundPairs = Set.of();
+    /** The mod textures {@link #bind} bound; a state is drawn by Facet only with these (#2099). */
+    private static volatile Set<String> boundMods = Set.of();
     /** Per state Facet draws: which sprite shows which pair, for {@link TerrainCtm#bindStatePairs}. */
     private static final java.util.concurrent.ConcurrentHashMap<IBlockState, Map<String, String>> statePairs =
             new java.util.concurrent.ConcurrentHashMap<>();
@@ -80,6 +82,7 @@ public final class CtmAtlas {
         modPairDrawn = Map.of();
         modPairRules = Map.of();
         boundPairs = Set.of();
+        boundMods = Set.of();
         statePairs.clear();
         org.soutalab.facet.forge.mcpatcher.McPatcherRuntime.clear();
         org.soutalab.facet.forge.mcpatcher.FacetCustomSky.clear();
@@ -730,12 +733,19 @@ public final class CtmAtlas {
                 drawn.put(sprite, texture);
                 rules.put(sprite, texture.rule(texture.slotTiles()));
             } else if (texture.type() == ModCtmTexture.Type.CTM) {
-                var composed = composeModSources(atlas, resources, texture, "mod" + (known.size() - 1));
-                for (TileRef tile : composed) {
-                    atlas.setTextureEntry(new PackSprite(location(tile.path()), mipLevels));
+                try {
+                    var composed = composeModSources(atlas, resources, texture, "mod" + (known.size() - 1));
+                    for (TileRef tile : composed) {
+                        atlas.setTextureEntry(new PackSprite(location(tile.path()), mipLevels));
+                    }
+                    drawn.put(sprite, texture);
+                    rules.put(sprite, texture.rule(composed));
+                } catch (RuntimeException e) {
+                    // A compose failure leaves the texture to the CTM mod, like a read failure;
+                    // it must not escape atlas registration.
+                    known.put(sprite, false);
+                    LOGGER.debug("Leaving CTM texture {} to the CTM mod", sprite, e);
                 }
-                drawn.put(sprite, texture);
-                rules.put(sprite, texture.rule(composed));
             }
         }
         resolveProxies(atlas, resources, proxies, drawn, rules, known, mipLevels);
@@ -1639,7 +1649,10 @@ public final class CtmAtlas {
                     // Facet draws.
                     Object texture = handled.invoke(ctmModel, name);
                     boolean ctm = known.containsKey(name);
-                    if (ctm ? !known.get(name) : texture != null && !isPlainTexture(texture)) {
+                    // Known-drawn is not enough: bind can still drop the texture (a missing
+                    // sprite), and then the state must keep the CTM mod's quads (#2099).
+                    if (ctm ? !known.get(name) || !boundMods.contains(name)
+                            : texture != null && !isPlainTexture(texture)) {
                         return null;
                     }
                     if (texture != null && !sameLight(lights, name, lightOf(texture))) {
@@ -1800,6 +1813,8 @@ public final class CtmAtlas {
     }
 
     static TerrainCtm bind(AtlasSpriteIndex sprites, ForgeBlockFaceData data) {
+        boundMods = Set.of();
+        boundPairs = Set.of();
         if (stitchedRules.isEmpty() && modRules.isEmpty() && modPairRules.isEmpty()) {
             return null;
         }
@@ -1821,14 +1836,17 @@ public final class CtmAtlas {
         // their sprites are looked up here, so a texture missing one stays with the CTM mod.
         Map<TileRef, TextureAtlasSprite> modSprites = new HashMap<>();
         Map<Integer, TerrainCtm.ModTexture> mods = new HashMap<>();
+        var bound = new HashSet<String>();
         for (var entry : modRules.entrySet()) {
             TextureAtlasSprite original = atlas.getAtlasSprite(entry.getKey());
             var mod = original == atlas.getMissingSprite() ? null
                     : modTexture(atlas, entry.getValue(), modDrawn.get(entry.getKey()), modSprites);
             if (mod != null) {
                 mods.put(sprites.indexFor(original), mod);
+                bound.add(entry.getKey());
             }
         }
+        boundMods = Set.copyOf(bound);
         Map<String, TerrainCtm.ModTexture> pairs = new HashMap<>();
         for (var entry : modPairRules.entrySet()) {
             var mod = modTexture(atlas, entry.getValue(), modPairDrawn.get(entry.getKey()), modSprites);

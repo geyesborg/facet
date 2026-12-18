@@ -418,7 +418,9 @@ final class TerrainCtm {
         return new int[]{x, y, z};
     }
 
-    private final java.util.Map<Integer, Boolean> crossedSquaresByState = new java.util.HashMap<>();
+    // Mesher threads fill this cache concurrently, like the sibling caches above.
+    private final java.util.concurrent.ConcurrentHashMap<Integer, Boolean> crossedSquaresByState =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     /** Whether the state's baked model is the crossed-squares (render type 1) form. */
     private boolean isCrossedSquares(WorldSectionSnapshot snapshot, BlockFaceData data, int i, int state) {
