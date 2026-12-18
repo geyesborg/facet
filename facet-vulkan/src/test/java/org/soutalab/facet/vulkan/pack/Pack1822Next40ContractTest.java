@@ -2,6 +2,8 @@ package org.soutalab.facet.vulkan.pack;
 
 import org.junit.jupiter.api.Test;
 
+import org.soutalab.facet.core.frame.ActiveRenderTargets;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
