@@ -22369,6 +22369,29 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
 
     /**
+     * Scratch for the clear colour {@link #facet$consumeRoutedTargetClear} hands to
+     * {@code applyGameClearToChainPair} (#1822 next54). Both arms used to allocate a fresh
+     * {@code float[4]} per consumed routed clear - the latched arm as a literal array of the
+     * pending clear's components, the ordinary arm as the live clear colour's read target.
+     * The consumer chain reads the array synchronously and retains nothing: the pair's
+     * {@code clearWith} copies the four components into the recorded clear values and a
+     * boolean flag, and the masked form records them into the command buffer inside the
+     * same call. The consume runs on the render thread and never re-enters this method, so
+     * one recorder-owned scratch refilled on every consume yields identical values.
+     */
+    final float[] routedClearColourScratch = new float[4];
+
+    /** Fills {@code scratch} with one clear colour, in GL component order, and returns it. */
+    static float[] fillRoutedClearColour(float[] scratch, float red, float green, float blue, float alpha) {
+        scratch[0] = red;
+        scratch[1] = green;
+        scratch[2] = blue;
+        scratch[3] = alpha;
+        return scratch;
+    }
+
+
+    /**
      * Consumes the clear a routed pass owes before its pass begins, outside the pass.
      * <p>
      * Same three arms as the window path's clear (self-test, latched game clear, ordinary once-per-frame clear) minus
@@ -22415,11 +22438,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             double depth;
             int channelMask;
             if (latched) {
-                colour = new float[] {pending.red, pending.green, pending.blue, pending.alpha};
+                colour = fillRoutedClearColour(this.routedClearColourScratch,
+                        pending.red, pending.green, pending.blue, pending.alpha);
                 depth = pending.depth;
                 channelMask = pending.channelMask;
             } else {
-                colour = new float[4];
+                colour = this.routedClearColourScratch;
                 FramebufferClearState.current().clearColor(colour);
                 depth = FramebufferClearState.current().depth();
                 // The ordinary arm reads its values live; the channel mask follows the same
