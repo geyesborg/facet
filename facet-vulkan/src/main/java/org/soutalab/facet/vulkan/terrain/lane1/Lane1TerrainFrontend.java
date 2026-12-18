@@ -275,12 +275,42 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * Hi-Z resolves through this same rule with its own explicit property,
      * so its default tracks the gpuCull resolution (measured: the Hi-Z
      * path is part of the GPU cull path, not an independent knob).
+     *
+     * Vendor narrowing (#2098): the retreat's only measurement is Intel
+     * (UHD 630). Issue #2098 measured an AMD RDNA2 integrated GPU with the
+     * cull forced on and found the heavy-scene terrain cost collapsing
+     * (terrainGpu p50 7.7-11.0 ms to 1.2-1.6 ms, no false culling seen),
+     * so the integrated leaf now splits on vendor: an AMD integrated GPU
+     * (vendorID 0x1002) defaults on like every non-integrated class, and
+     * every other integrated GPU - Intel, and any vendor this rule has no
+     * measurement for, including an unreported vendor - keeps the retreat.
+     * That measurement was validation-on with no same-setting repeat, so
+     * the AMD leaf carries a pre-registered acceptance measurement
+     * (PREREG-2098-AMD on issue #2098: direct S1/S3 timing, same-setting
+     * repeat control, validation off); if that leg fails its registered
+     * line, the AMD leaf reverts. The two-stage cull's hard integrated
+     * exclusion ({@link #facet$twoStageCullArmed}) is a separate call and
+     * is not narrowed here.
      */
     static boolean facet$gpuFeatureDefault(String explicitValue, int deviceType, boolean packActive) {
+        return facet$gpuFeatureDefault(explicitValue, deviceType, 0, packActive);
+    }
+
+    /** The PCI vendor ID of AMD ({@code VkPhysicalDeviceProperties.vendorID}). */
+    static final int AMD_VENDOR_ID = 0x1002;
+
+    /**
+     * The vendor-aware form of the resolution rule. {@code vendorId} is the
+     * selected device's PCI vendor ID (0 = unreported, which is not AMD and
+     * therefore keeps the retreat on integrated devices).
+     */
+    static boolean facet$gpuFeatureDefault(String explicitValue, int deviceType, int vendorId,
+                                           boolean packActive) {
         if (explicitValue != null) {
             return DebugProps.parse(explicitValue, false);
         }
-        if (deviceType == VK10.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
+        if (deviceType == VK10.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+                && vendorId != AMD_VENDOR_ID) {
             return false;
         }
         // Ruling B: the vanilla leaf and the pack-active leaf both resolve
@@ -299,9 +329,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      */
     static boolean[] facet$resolvePackDefaults(String gpuCullExplicit, String hiZExplicit,
                                                int deviceType, boolean packActive) {
+        return facet$resolvePackDefaults(gpuCullExplicit, hiZExplicit, deviceType, 0, packActive);
+    }
+
+    /** The vendor-aware form of {@link #facet$resolvePackDefaults(String, String, int, boolean)}. */
+    static boolean[] facet$resolvePackDefaults(String gpuCullExplicit, String hiZExplicit,
+                                               int deviceType, int vendorId, boolean packActive) {
         return new boolean[]{
-                facet$gpuFeatureDefault(gpuCullExplicit, deviceType, packActive),
-                facet$gpuFeatureDefault(hiZExplicit, deviceType, packActive)};
+                facet$gpuFeatureDefault(gpuCullExplicit, deviceType, vendorId, packActive),
+                facet$gpuFeatureDefault(hiZExplicit, deviceType, vendorId, packActive)};
     }
 
     /**
@@ -339,6 +375,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private final String hiZExplicit;
     /** The device type the resolution was (and is re-) run against. */
     private final int resolutionDeviceType;
+    /** The device vendor the resolution was (and is re-) run against (#2098 narrowing). */
+    private final int resolutionVendorId;
     /** The pack-active snapshot the live gpuCull / hiZ pair was resolved for. */
     private boolean packActiveAtResolution;
     /** The device-local preference the cull staging buffers are created with. */
@@ -956,11 +994,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         this.gpuCullExplicit = System.getProperty("facet.lane1.gpuCull");
         this.hiZExplicit = System.getProperty("facet.lane1.hiZ");
         this.resolutionDeviceType = context.deviceType();
+        this.resolutionVendorId = context.vendorId();
         this.packActiveAtResolution = packActive;
         this.gpuCull = facet$gpuFeatureDefault(System.getProperty("facet.lane1.gpuCull"),
-                context.deviceType(), packActive);
+                context.deviceType(), context.vendorId(), packActive);
         this.hiZ = facet$gpuFeatureDefault(System.getProperty("facet.lane1.hiZ"),
-                context.deviceType(), packActive);
+                context.deviceType(), context.vendorId(), packActive);
         this.hiZExplicitlyForced = DebugProps.parse(System.getProperty("facet.lane1.hiZ"), false);
         this.computeQueue = this.gpuCull && supportsCompute(context);
         // q-facet-shadow-0110: one construction-time line carrying every input of
@@ -973,6 +1012,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 + " hiZ=" + this.hiZ
                 + " computeQueue=" + this.computeQueue
                 + " deviceType=" + this.resolutionDeviceType
+                + " vendorId=" + this.resolutionVendorId
                 + " drawIndirectCount=" + context.drawIndirectCountEnabled()
                 + " multiDrawIndirect=" + context.multiDrawIndirectEnabled()
                 + " drawIndirectFirstInstance=" + context.drawIndirectFirstInstanceEnabled()
@@ -3010,7 +3050,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         }
         this.packActiveAtResolution = packActive;
         boolean[] resolved = facet$resolvePackDefaults(gpuCullExplicit, hiZExplicit,
-                resolutionDeviceType, packActive);
+                resolutionDeviceType, resolutionVendorId, packActive);
         if (resolved[0] == this.gpuCull && resolved[1] == this.hiZ) {
             return false;
         }
