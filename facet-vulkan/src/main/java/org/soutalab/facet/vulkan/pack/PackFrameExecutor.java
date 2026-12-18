@@ -551,6 +551,11 @@ public final class PackFrameExecutor implements AutoCloseable {
     private long timingSpansDroppedCapacity;
     private long timingSpansUnavailable;
     private final java.util.Set<String> diagnosticSkipStages;
+    // The published stage timings keep the Map<String, Long> shape (#1822 next41
+    // premise check): the type is the public contract of stageTimingsNanos() and of
+    // GpuPassTimingReport.printIfDue, and the values change on essentially every
+    // harvested frame, so putAllInto's per-label box is retained deliberately -
+    // the primitive StageTimingSums scratch already removed the per-span boxing.
     private final Map<String, Long> stageTimingsNanos = new LinkedHashMap<>();
     private final StageTimingSums timingSumsScratch = new StageTimingSums();
     // Prefixed (parent-aggregated) labels currently published in stageTimingsNanos, tracked
@@ -7797,9 +7802,11 @@ public final class PackFrameExecutor implements AutoCloseable {
                 // Judge the real span BEFORE the synthetic 0 below is inserted: a present "shadow"
                 // sum means this frame actually rendered (full or partial) shadow work, an absent
                 // one means the S-4 cache reused the previous map and no span was recorded.
-                Long renderedShadow = sums.get("shadow");
-                if (renderedShadow != null) {
-                    shadowWindowRenderedNanos += renderedShadow.longValue();
+                if (sums.containsKey("shadow")) {
+                    // Primitive read (#1822 next41): the boxed Long from sums.get
+                    // was unboxed on the next line; containsKey + getOrDefault
+                    // keeps the same rendered/reuse split with no box.
+                    shadowWindowRenderedNanos += sums.getOrDefault("shadow", 0L);
                     shadowWindowRenderedCount++;
                 } else {
                     shadowWindowReuseCount++;
