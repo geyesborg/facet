@@ -51,6 +51,25 @@ final class DirectGlProgramStore {
     private final float[] scalarFloatScratch = new float[4];
     private final int[] scalarIntScratch = new int[4];
 
+    // #1822 next84: the DSA bulk setters (programUniformFloatv / Intv) refill
+    // these grow-only store scratches instead of allocating a fresh flat
+    // array per call. The consumers (putFloats / putInts / putSamplerOrInts)
+    // copy the values synchronously into the program's uniform block /
+    // sampler table and never retain the array, and no consumer re-enters a
+    // bulk setter, so one shared scratch per element type is equivalence-only.
+    // The explicit value count travels with the call because the bulk
+    // writers size the write from the count, not the scratch length.
+    private float[] bulkFloatScratch = new float[0];
+    private int[] bulkIntScratch = new int[0];
+
+    static float[] growBulkFloatScratch(float[] scratch, int needed) {
+        return scratch.length >= needed ? scratch : new float[needed];
+    }
+
+    static int[] growBulkIntScratch(int[] scratch, int needed) {
+        return scratch.length >= needed ? scratch : new int[needed];
+    }
+
     /**
      * The one name space for shader and program objects. Real GL draws both from a
      * single pool of names, so an id names at most one object of either kind; two
@@ -1561,9 +1580,10 @@ final class DirectGlProgramStore {
             return;
         }
         FloatBuffer view = values.duplicate();
-        float[] flat = new float[Math.min(view.remaining(), count * components)];
-        view.get(flat);
-        putFloats(this.programs.get(program), location, flat);
+        int flatCount = Math.min(view.remaining(), count * components);
+        this.bulkFloatScratch = growBulkFloatScratch(this.bulkFloatScratch, flatCount);
+        view.get(this.bulkFloatScratch, 0, flatCount);
+        putFloats(this.programs.get(program), location, this.bulkFloatScratch, flatCount);
     }
 
     public void programUniformIntv(int program, int location, int count, int components,
@@ -1572,12 +1592,13 @@ final class DirectGlProgramStore {
             return;
         }
         IntBuffer view = values.duplicate();
-        int[] flat = new int[Math.min(view.remaining(), count * components)];
-        view.get(flat);
+        int flatCount = Math.min(view.remaining(), count * components);
+        this.bulkIntScratch = growBulkIntScratch(this.bulkIntScratch, flatCount);
+        view.get(this.bulkIntScratch, 0, flatCount);
         if (components == 1) {
-            putSamplerOrInts(this.programs.get(program), location, flat);
+            putSamplerOrInts(this.programs.get(program), location, this.bulkIntScratch, flatCount);
         } else {
-            putInts(this.programs.get(program), location, flat);
+            putInts(this.programs.get(program), location, this.bulkIntScratch, flatCount);
         }
     }
 
