@@ -45,8 +45,6 @@ class ModCtmTextureContractTest {
 
         // Glow, connect_to, offsets, animation on a grid or sheet, and other types stay with the mod.
         assertNull(ModCtmTexture.supportedType("ctm", 1, Set.of(), true));
-        assertNull(ModCtmTexture.supportedType("normal", 0, Set.of("light"), false));
-        assertNull(ModCtmTexture.supportedType("pattern", 0, Set.of("size", "light"), false));
         assertNull(ModCtmTexture.supportedType("pattern", 0, Set.of("size", "x_offset"), false));
         assertNull(ModCtmTexture.supportedType("random", 0, Set.of("size"), true));
         assertNull(ModCtmTexture.supportedType("ar", 0, Set.of(), true));
@@ -56,12 +54,18 @@ class ModCtmTextureContractTest {
     }
 
     @Test
-    void theJoinOptionsAreCarriedByACtmTextureOnly() {
+    void lightAndTheJoinOptionsAreCarried() {
+        // Every type the mod lights takes a light level; only a ctm texture takes the join options.
+        assertEquals(ModCtmTexture.Type.PLAIN, ModCtmTexture.supportedType("normal", 0, Set.of("light"), false));
+        assertEquals(ModCtmTexture.Type.PLAIN, ModCtmTexture.supportedType(null, 0, Set.of("light"), true));
+        assertEquals(ModCtmTexture.Type.PATTERN,
+                ModCtmTexture.supportedType("pattern", 0, Set.of("size", "light"), false));
+        assertEquals(ModCtmTexture.Type.ALTERNATE, ModCtmTexture.supportedType("ar", 0, Set.of("light"), false));
         assertEquals(ModCtmTexture.Type.CTM, ModCtmTexture.supportedType("ctm", 1,
-                Set.of("ignore_states", "connect_inside", "connect_to", "use_actual_state"), false));
+                Set.of("light", "ignore_states", "connect_inside", "connect_to", "use_actual_state"), false));
         assertNull(ModCtmTexture.supportedType("normal", 0, Set.of("connect_to"), false));
         assertNull(ModCtmTexture.supportedType("random", 0, Set.of("size", "ignore_states"), false));
-        assertNull(ModCtmTexture.supportedType("ctm", 1, Set.of("connect_to", "offset"), false));
+        assertNull(ModCtmTexture.supportedType("ctm", 1, Set.of("light", "offset"), false));
     }
 
     @Test

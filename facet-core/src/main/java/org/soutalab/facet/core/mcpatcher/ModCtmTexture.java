@@ -28,11 +28,11 @@ import java.util.Set;
  * </ul>
  * A {@code ctm} texture also takes the mod's join options ({@link Joins}):
  * {@code ignore_states}, {@code connect_inside} and {@code connect_to}. A
- * render {@code layer} is a property of the block, not the tile, and is
- * judged where the block is (a block takes the static route only when it
- * renders in that one layer). Anything else (glow, {@code use_actual_state},
- * offsets, other types, animated grids) is unsupported and keeps the block
- * on the dynamic route, which asks the CTM mod for its quads.
+ * render {@code layer} and a {@code light} level are properties of the block's
+ * quads, not of the tile, and are judged where the block is. Anything else
+ * ({@code use_actual_state}, offsets, other types, animated grids) is
+ * unsupported and keeps the block on the dynamic route, which asks the CTM mod
+ * for its quads.
  *
  * <p>The tile pickers reproduce CTM 1.0.2.31's {@code TextureContextGrid}
  * classes exactly, so Facet draws the same tile the mod would.</p>
@@ -49,9 +49,15 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
 
     public enum Type { PLAIN, CTM, PATTERN, RANDOM, ALTERNATE }
 
-    /** The {@code extra} keys of a {@code ctm} texture: its join options. */
-    private static final Set<String> JOINED_KEYS = Set.of("ignore_states", "connect_inside", "connect_to",
+    /** The {@code extra} keys the CTM mod reads for every texture type, which Facet carries too. */
+    private static final Set<String> ANY_TYPE_KEYS = Set.of("light");
+
+    /** The {@code extra} keys of a {@code ctm} texture: its light and its join options. */
+    private static final Set<String> JOINED_KEYS = Set.of("light", "ignore_states", "connect_inside", "connect_to",
             "use_actual_state");
+
+    /** The {@code extra} keys of a {@code pattern} or {@code random} texture: its light and grid size. */
+    private static final Set<String> GRID_KEYS = Set.of("light", "size", "width", "height");
 
     public ModCtmTexture {
         tiles = List.copyOf(tiles);
@@ -109,12 +115,11 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
     public static Type supportedType(String type, int textures, Set<String> extraKeys, boolean animated) {
         String name = type == null ? "normal" : type.toLowerCase(Locale.ROOT);
         return switch (name) {
-            case "normal" -> extraKeys.isEmpty() && textures == 0 ? Type.PLAIN : null;
+            case "normal" -> ANY_TYPE_KEYS.containsAll(extraKeys) && textures == 0 ? Type.PLAIN : null;
             case "ctm" -> JOINED_KEYS.containsAll(extraKeys) && textures == 1 && !animated ? Type.CTM : null;
-            case "pattern", "v", "random", "r" -> textures == 0 && !animated
-                    && Set.of("size", "width", "height").containsAll(extraKeys)
+            case "pattern", "v", "random", "r" -> textures == 0 && !animated && GRID_KEYS.containsAll(extraKeys)
                     ? (name.equals("pattern") || name.equals("v") ? Type.PATTERN : Type.RANDOM) : null;
-            case "ar" -> textures == 0 && !animated && extraKeys.isEmpty() ? Type.ALTERNATE : null;
+            case "ar" -> textures == 0 && !animated && ANY_TYPE_KEYS.containsAll(extraKeys) ? Type.ALTERNATE : null;
             default -> null;
         };
     }
