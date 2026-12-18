@@ -63,7 +63,11 @@ class CtmModOptionsContractTest {
         assertNull(CtmAtlas.joinsOf(json(
                 "{\"connect_to\": [{\"block\": \"a:b\", \"predicate\": {\"facing\": \"up\", \"half\": \"top\"}}]}")));
         assertNull(CtmAtlas.joinsOf(json("{\"connect_to\": [{\"block\": \"a:b\", \"predicate\": {\"defer\": \"x\"}}]}")));
-        assertNull(CtmAtlas.joinsOf(json("{\"connect_to\": [{\"block\": \"a:b\", \"predicate\": [{\"variation\": \"1\"}]}]}")));
+        assertNull(CtmAtlas.joinsOf(json("{\"connect_to\": [{\"block\": \"a:b\", \"predicate\": []}]}")));
+        assertNull(CtmAtlas.joinsOf(json(
+                "{\"connect_to\": [{\"block\": \"a:b\", \"predicate\": [{\"axis\": \"x\", \"down\": false}]}]}")));
+        assertNull(CtmAtlas.joinsOf(json(
+                "{\"connect_to\": [{\"block\": \"a:b\", \"predicate\": [{\"variation\": 1, \"compare_func\": \"<=\"}]}]}")));
         assertNull(CtmAtlas.joinsOf(json("{\"connect_to\": []}")));
         assertNull(CtmAtlas.joinsOf(json("{\"connect_to\": [\"a:b\"]}")));
     }
@@ -118,5 +122,20 @@ class CtmModOptionsContractTest {
         BakedQuad litBlock = CtmAtlas.withLight(block, BlockFaceData.packBakedLight(9, 0));
         assertSame(DefaultVertexFormats.BLOCK, litBlock.getFormat());
         assertEquals(BlockFaceData.packBakedLight(9, 0), ForgeBlockFaceData.bakedLight(litBlock));
+    }
+
+    @Test
+    void aPredicateListMustAllHold() {
+        // Twilight Forest's twisted stone caps (CTM's BlockstatePredicateParser joins the list with AND).
+        var joins = CtmAtlas.joinsOf(json("""
+                {"connect_inside": true, "connect_to": [{"block": "twilightforest:stone_twist_thin",
+                    "predicate": [{"axis": "x"}, {"down": false}]}]}
+                """));
+        assertEquals(List.of(new ModCtmTexture.ConnectTo("twilightforest:stone_twist_thin",
+                Map.of("axis", Set.of("x"), "down", Set.of("false")))), joins.connectTo());
+        var twice = CtmAtlas.joinsOf(json("""
+                {"connect_to": [{"block": "a:b", "predicate": [{"variation": ["1", "2"]}, {"variation": ["2", "3"]}]}]}
+                """));
+        assertEquals(Map.of("variation", Set.of("2")), twice.connectTo().get(0).properties());
     }
 }

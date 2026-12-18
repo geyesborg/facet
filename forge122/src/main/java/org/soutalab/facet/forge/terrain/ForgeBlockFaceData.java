@@ -1822,12 +1822,12 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             t.generalOffset[id] = meta.size() / 4;
             int written = 0;
             // Faces that escape into the general pool follow the same
-            // 1 quad = 1 record invariant (QuadDedup): this path fetches no
-            // unculled list, so a side-ignoring model's quad would otherwise
-            // be recorded once per facing it escapes under. The first
-            // escaping facing keeps the record; the later facings still mark
-            // faceGeneral, which only states the face is not on the axis
-            // board.
+            // 1 quad = 1 record invariant (QuadDedup): a side-ignoring
+            // model's quad would otherwise be recorded once per facing it
+            // escapes under. The first escaping facing keeps the record; the
+            // later facings still mark faceGeneral, which only states the
+            // face is not on the axis board. Axis and overlay quads are
+            // registered too, so an unculled copy of one is not drawn twice.
             QuadDedup dedup = new QuadDedup();
             int variants = variantCount(model);
             int generalDirs = 0;
@@ -1847,6 +1847,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                         && faceRoutesToAxisInGrid(quads, dir, sprites)
                         && !ctmNeedsGeneral(t, block, quads.get(0), dir)))) {
                     BakedQuad quad = quads.get(0);
+                    dedup.firstOccurrence(quad);
                     TextureAtlasSprite sprite = quad.getSprite();
                     t.faceTexture[id * 6 + dir] = sprites.indexFor(sprite);
                     t.faceCell[id * 6 + dir] = sprites.cellFor(sprite);
@@ -1860,6 +1861,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                         && allVariantsMatchAxisOverlay(t, sprites, model, state, block, dir, variants, quads)) {
                     BakedQuad base = quads.get(0);
                     BakedQuad ov = quads.get(1);
+                    dedup.firstOccurrence(base);
+                    dedup.firstOccurrence(ov);
                     TextureAtlasSprite baseSprite = base.getSprite();
                     TextureAtlasSprite ovSprite = ov.getSprite();
                     t.faceTexture[id * 6 + dir] = sprites.indexFor(baseSprite);
@@ -1889,8 +1892,16 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                     }
                 }
             }
-            if (variants > 1 && generalDirs != 0) {
-                written = appendOtherVariants(t, id, model, state, variants, false, generalDirs, written,
+            // The unculled list is geometry too: Twilight Forest's castle door puts its
+            // teal cube there (no cullface) and only the glowing rune overlay in the
+            // facing lists, so fetching facings alone drew the rune over nothing.
+            // Vanilla draws the unculled list as it is; record it in the general pool
+            // under the same dedup, cull face -1.
+            int unculled = appendUnculledQuads(model, state, dedup, sprites, positions, meta, uvs,
+                    atlasUvs, needsCorrection, cullFaces, layerFaces);
+            written += unculled;
+            if (variants > 1) {
+                written = appendOtherVariants(t, id, model, state, variants, true, generalDirs, written,
                         sprites, positions, meta, uvs, atlasUvs, needsCorrection, cullFaces, layerFaces);
             }
             t.generalCount[id] = written;
@@ -2252,6 +2263,26 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             }
         }
         return looks[0].orientation() == 0 ? ONE_LOOK : new FaceLook[]{looks[0]};
+    }
+
+    /**
+     * Appends a full-cube model's unculled quads to the general pool, skipping any the
+     * caller already recorded or put on the axis board ({@code dedup}); returns how many
+     * records were written. Package-private for the contract test.
+     */
+    static int appendUnculledQuads(IBakedModel model, IBlockState state, QuadDedup dedup,
+                                   AtlasSpriteIndex sprites, FloatList positions, IntList meta,
+                                   IntList uvs, FloatList atlasUvs, IntList needsCorrection,
+                                   ByteList cullFaces, ByteList layerFaces) {
+        int written = 0;
+        for (BakedQuad quad : safeQuads(model, state, null)) {
+            if (dedup.firstOccurrence(quad)
+                    && appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
+                    cullFaces, -1, layerFaces)) {
+                written++;
+            }
+        }
+        return written;
     }
 
     /**
