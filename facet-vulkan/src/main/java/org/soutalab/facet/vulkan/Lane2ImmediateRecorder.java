@@ -21157,6 +21157,19 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             Discrim1494PresentProbe.noteK11Begin(this.frame.commandBuffer.address(),
                     this.frameTarget.borrowedPresentImage().image(),
                     this.frameTarget.borrowedPresentImage().view());
+            // #1494 K18c: this window's draw state at its begin seat - the live
+            // viewport size when one is set, else the rendering area, and the
+            // rendering area as the scissor bound (Lane2 draws are clipped to
+            // it). The colour write mask is pipeline-static and not observable
+            // here; the probe reports it as NA.
+            long k18ViewportArea = this.liveViewportWidth > 0 && this.liveViewportHeight > 0
+                    ? (long) this.liveViewportWidth * (long) this.liveViewportHeight
+                    : (long) begin.renderArea().extent().width()
+                            * (long) begin.renderArea().extent().height();
+            long k18ScissorArea = (long) begin.renderArea().extent().width()
+                    * (long) begin.renderArea().extent().height();
+            Discrim1494PresentProbe.noteK18WindowDrawState(this.frame.commandBuffer.address(),
+                    k18ViewportArea, k18ScissorArea);
         }
         this.openPassColorFormat = passColorFormat;
         this.openPassColorCount = passColorCount;

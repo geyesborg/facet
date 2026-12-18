@@ -4092,6 +4092,19 @@ public final class VulkanContext {
             }
             Discrim1494PresentProbe.noteSubmittedBatch(batch.serial, cbHandles, cbHandles.length,
                     batch.timelineValue);
+            // #1494 K18b: this batch's entry census, so the probe's audit can
+            // describe the batch that followed the content batch by serial.
+            int k18Frame = 0;
+            int k18External = 0;
+            int k18Deferred = 0;
+            for (int i = 0; i < entries.size(); i++) {
+                DeferredSubmit e = entries.get(i);
+                if (e.frameSlot >= 0) k18Frame++;
+                if (e.externalBuffer) k18External++;
+                if (e.deferredCommandBatch != null || e.resolvedFromResolver) k18Deferred++;
+            }
+            Discrim1494PresentProbe.noteK18BatchCensus(batch.serial, entries.size(),
+                    k18Frame, k18External, k18Deferred);
         }
         // Issue #1878 instrument: describe this batch as it is about to reach the queue
         // (post-expansion, post-allocation), so a chunk failure below can print what the
