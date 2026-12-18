@@ -137,6 +137,29 @@ class LoadingPresentExtentContractTest {
     }
 
     @Test
+    void theSwapPointPumpsAndRefreshesWhileLoading() throws IOException {
+        // Issue #1117 remainder: updateDisplay is also reached during the loading phase
+        // (drawSplashScreen, LoadingScreenRenderer.setLoadingProgress), so the game
+        // frame's swap point can present - and first create the swapchain - before any
+        // splash entry has pumped. Its ensure reads the cached size, whose fallback is
+        // Cleanroom's dispatch-updated pixelWidth/Height, so without the same
+        // pump-and-refresh the first swap-point present can sit at the creation-time
+        // size. Source shape again, for the same reason as the splash pins above: the
+        // ordering lives inside a device-bound present entry.
+        String swapchain = read(
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/PresentSwapchain.java");
+        int impl = swapchain.indexOf("private boolean facet$presentFrameImpl()");
+        assertTrue(impl >= 0, "the swap-point present impl is present");
+        String body = swapchain.substring(impl, swapchain.indexOf("facet$presentFrameBody();", impl));
+        assertTrue(body.contains("LoadingScreenSurface.loading()"),
+                "the swap point's loading pump is gated on the loading phase");
+        assertTrue(body.contains("FacetWindow.sdlPumpEvents();"),
+                "the swap point pumps SDL events while loading");
+        assertTrue(body.contains("CopyReadSide.refreshLoadingSize(FacetWindow.liveSdlPixels())"),
+                "the swap point refreshes the loading size from live SDL pixels while loading");
+    }
+
+    @Test
     void thePumpReachesSdlPumpEventsAndIsSdlGated() throws IOException {
         String window = read("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FacetWindow.java");
         int pump = window.indexOf("public static void sdlPumpEvents()");
