@@ -404,6 +404,10 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         DirectGlFrameBridge.MainImages lane3MainImages = mainTarget ? DirectGlFrameBridge.mainImages() : null;
         Lane3FrameTargetCensus.noteDraw(mainTarget,
                 lane3MainImages == null ? 0L : lane3MainImages.colorImage());
+        // #1494 K12: the same seat feeds the writer-attribution event table
+        // (writer x CB x target image), joined against the fold at audit time.
+        Discrim1494PresentProbe.noteK12Lane3Draw(cmd.address(),
+                lane3MainImages == null ? 0L : lane3MainImages.colorImage());
         if (mainTarget) {
             // The C-03 arm census's seat (facet-c03seat2-1213 section 3), at the same
             // point for the same reason: the fixed state this main draw records under

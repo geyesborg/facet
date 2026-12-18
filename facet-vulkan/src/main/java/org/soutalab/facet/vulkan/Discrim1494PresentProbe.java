@@ -362,6 +362,97 @@ public final class Discrim1494PresentProbe {
                 + " k11Band=" + k11Band(submitted, notSubmitted, other, late, uncounted);
     }
 
+    // --- #1494 K12 instrument (facet-1494k12-1218, PREREG in
+    // facet-1494k12-1218/PREREG.md) ---
+    // K11 counts the uncounted writers (Lane 3 DirectGL sink draws, HUD
+    // composites) only as interval deltas of global counters: no target
+    // image, no timing against the fold. K12 records one event per writer
+    // firing at record time (writer kind x CB handle x target image, the
+    // image 0 when the seat cannot name it) and joins each event's CB
+    // against the K7 submission registry at audit time, splitting the
+    // events per writer into target-by-fold / target-not-submitted /
+    // target-late / other-target / unknown-target.
+    static final int K12_WRITER_LANE3 = 1;
+    static final int K12_WRITER_HUD = 2;
+    private static final int K12_EVENT_CAP = 4096;
+    private static final int[] k12EventWriters = new int[K12_EVENT_CAP];
+    private static final long[] k12EventCbs = new long[K12_EVENT_CAP];
+    private static final long[] k12EventImages = new long[K12_EVENT_CAP];
+    private static int k12EventCount;
+    private static boolean k12Overflow;
+    private static String auditK12Text = "k12Band=INSTRUMENT_FAIL";
+
+    /** Pure: the PREREG K12 verdict band for one interval's writer sums. */
+    static String k12Band(long targetByFold, long targetNotSubmitted, long targetLate,
+                          long other, long unknown) {
+        if (targetByFold + targetNotSubmitted + targetLate + other + unknown == 0L) {
+            return "INSTRUMENT_FAIL";
+        }
+        if (targetByFold >= 1L) return "WRITER_TARGET_BYFOLD";
+        if (targetNotSubmitted + targetLate >= 1L) return "WRITER_TARGET_UNSUBMITTED";
+        return "WRITER_OVERWRITE_REJECTED";
+    }
+
+    private static synchronized void noteK12Event(int writer, long cbHandle, long image) {
+        if (!enabled()) return;
+        if (k12EventCount < K12_EVENT_CAP) {
+            k12EventWriters[k12EventCount] = writer;
+            k12EventCbs[k12EventCount] = cbHandle;
+            k12EventImages[k12EventCount] = image;
+            k12EventCount++;
+        } else {
+            k12Overflow = true;
+        }
+    }
+
+    /** K12: one accepted Lane 3 DirectGL sink draw (the Lane3FrameTargetCensus seat). */
+    public static void noteK12Lane3Draw(long cbHandle, long image) {
+        noteK12Event(K12_WRITER_LANE3, cbHandle, image);
+    }
+
+    /** K12: one HUD cache composite whose destination identity was captured. */
+    public static void noteK12HudComposite(long cbHandle, long image) {
+        noteK12Event(K12_WRITER_HUD, cbHandle, image);
+    }
+
+    private static String computeK12Text() {
+        // Per writer: [targetByFold, targetNotSubmitted, targetLate, other, unknown]
+        long[][] sums = new long[3][5];
+        for (int i = 0; i < k12EventCount; i++) {
+            int w = k12EventWriters[i];
+            if (w < 1 || w > 2) continue;
+            long image = k12EventImages[i];
+            int slot;
+            if (image == 0L) {
+                slot = 4;
+            } else if (currentBorrowImage != 0L && image == currentBorrowImage) {
+                long batch = submittedBatchFor(submittedCbHandles, submittedCbBatches,
+                        submittedCbCount, k12EventCbs[i]);
+                slot = classifyK11Batch(batch, lastFoldBatchSerial);
+            } else {
+                slot = 3;
+            }
+            sums[w][slot]++;
+        }
+        long targetByFold = sums[1][0] + sums[2][0];
+        long targetNot = sums[1][1] + sums[2][1];
+        long targetLate = sums[1][2] + sums[2][2];
+        long other = sums[1][3] + sums[2][3];
+        long unknown = sums[1][4] + sums[2][4];
+        return "k12Lane3TargetByFold=" + sums[1][0]
+                + " k12Lane3TargetNotSubmitted=" + sums[1][1]
+                + " k12Lane3TargetLate=" + sums[1][2]
+                + " k12Lane3Other=" + sums[1][3]
+                + " k12Lane3Unknown=" + sums[1][4]
+                + " k12HudTargetByFold=" + sums[2][0]
+                + " k12HudTargetNotSubmitted=" + sums[2][1]
+                + " k12HudTargetLate=" + sums[2][2]
+                + " k12HudOther=" + sums[2][3]
+                + " k12HudUnknown=" + sums[2][4]
+                + " k12Overflow=" + k12Overflow
+                + " k12Band=" + k12Band(targetByFold, targetNot, targetLate, other, unknown);
+    }
+
     static String clearKindName(int kind) {
         switch (kind) {
             case CLEAR_COLOR_IMAGE: return "ClearColorImage";
@@ -595,7 +686,7 @@ public final class Discrim1494PresentProbe {
     /** K7-K9: the audit snapshot a BLACK_AUDIT line appends (via foldSummary). */
     public static synchronized String k789Summary() {
         return auditK7Text + " " + auditK8Text + " " + auditK9Text + " " + auditK10Text
-                + " " + auditK11Text;
+                + " " + auditK11Text + " " + auditK12Text;
     }
 
     /** Pure: whether a folded entry's recording generation is the presented frame's (K4 verdict). */
@@ -870,7 +961,7 @@ public final class Discrim1494PresentProbe {
                             beginAcquireSerialOverflow, currentBorrowAcquireSerial)
                     + " " + computeK7Text() + " " + computeK8Text() + " " + computeK9Text()
                     + " " + computeK9bText() + " " + computeK10Text()
-                    + " " + computeK11Text()
+                    + " " + computeK11Text() + " " + computeK12Text()
                     + " restingLayout=" + restingLayout);
         }
         auditK7Text = computeK7Text();
@@ -878,6 +969,9 @@ public final class Discrim1494PresentProbe {
         auditK9Text = computeK9Text() + " " + computeK9bText();
         auditK10Text = computeK10Text();
         auditK11Text = computeK11Text();
+        auditK12Text = computeK12Text();
+        k12EventCount = 0;
+        k12Overflow = false;
         k11BeginCount = 0;
         k11BeginOverflow = false;
         k11PrevRecordedDraws = DrawCounters.recordedDraws();
