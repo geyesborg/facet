@@ -9438,6 +9438,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             return;
         }
         this.hudFrontFaceReadbackDstImage = this.frameTarget.colorImage();
+        // #1494 K12: this capture runs at every successful HUD composite seat,
+        // so it doubles as the composite's writer-attribution event.
+        Discrim1494PresentProbe.noteK12HudComposite(this.frame.commandBuffer.address(),
+                this.hudFrontFaceReadbackDstImage);
         this.hudFrontFaceReadbackDstLayout = this.frameTarget.colorImageLayout();
         this.hudFrontFaceReadbackDstBorrowed = false;
         this.hudFrontFaceReadbackDstIndex = -1;
