@@ -26,6 +26,8 @@ class BurstSubmitCensusWiringContractTest {
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanContext.java";
     private static final String CENSUS =
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/BurstSubmitCensus.java";
+    private static final String QUEUE_ACCESS =
+            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/hal/QueueAccess.java";
 
     private static String read(String repoRelative) throws IOException {
         return Files.readString(findRepoFile(repoRelative)).replace("\r\n", "\n");
@@ -49,8 +51,22 @@ class BurstSubmitCensusWiringContractTest {
         String context = read(CONTEXT);
         assertTrue(context.contains("burstSubmitCensus.noteBatch"),
                 "submitBatch must note every batch into the burst census");
-        assertTrue(context.contains("burstTimelineAllocated"),
-                "the census timeline count must come from the allocation point in submitBatch");
+        assertTrue(context.contains("QueueAccess.presentsIssued()"),
+                "the census presents snapshot must be the actual-present counter (census v2)");
+        assertTrue(context.contains("frameTimeline.lastAllocatedValue()"),
+                "the census timeline snapshot must be the timeline's last allocated value (census v2)");
+        assertFalse(context.contains("burstTimelineAllocated"),
+                "the v1 submitBatch-local allocation flag must not feed the census (census v2)");
+    }
+
+    @Test
+    void presentsAreCountedAtTheQueueAccessChokePoint() throws IOException {
+        String queueAccess = read(QUEUE_ACCESS);
+        assertTrue(queueAccess.contains("presentsIssued++"),
+                "QueueAccess.present must count every vkQueuePresentKHR call it issues");
+        String census = read(CENSUS);
+        assertFalse(census.contains("rawPresentSubmits"),
+                "the census must not derive presents from the present-accompanying submit counter");
     }
 
     @Test

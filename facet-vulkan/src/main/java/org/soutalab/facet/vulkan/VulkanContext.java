@@ -4074,12 +4074,10 @@ public final class VulkanContext {
         // The value rides the last chunk's last submit info. On a timeline device it is the batch's only
         // confirmation - the batch carries no fence (R-56); on the fallback path the shared fence the last
         // chunk arms confirms the same batch beside it.
-        boolean burstTimelineAllocated = false;
         if (this.frameTimeline != null && !entries.isEmpty() && batch.timelineValue == 0L) {
             synchronized (this.timelineValueLock) {
                 batch.timelineValue = this.frameTimeline.nextValue();
             }
-            burstTimelineAllocated = true;
         }
         // #1494 K7: report this batch's CB handles to the probe, after the
         // deferred-batch expansion above has resolved every entry's buffer,
@@ -4173,9 +4171,16 @@ public final class VulkanContext {
                     }
                 }
             }
+            // Census v2 (#1878 adjudication): presents counts actual
+            // vkQueuePresentKHR calls (QueueAccess choke point), and
+            // timelineAllocations is the window delta of the timeline's
+            // lastAllocatedValue, covering pre-allocation routes too.
+            // rawPresentSubmits keeps its own semantics for its consumers.
             String burstClosedLine = this.burstSubmitCensus.noteBatch(System.nanoTime(), count,
                     burstFrameEntries, count - burstFrameEntries - burstExternalEntries,
-                    VulkanContext.rawPresentSubmits, burstTimelineAllocated, batch.timelineValue,
+                    org.soutalab.facet.vulkan.hal.QueueAccess.presentsIssued(),
+                    this.frameTimeline == null ? 0L : this.frameTimeline.lastAllocatedValue(),
+                    batch.timelineValue,
                     burstTexture, burstUpload, burstResolver, burstGeneration, burstUnflagged);
             if (burstClosedLine != null) {
                 System.err.println("[Facet] " + burstClosedLine);
@@ -4298,7 +4303,8 @@ public final class VulkanContext {
         // on the one path every failed batched submit passes, so the census survives a loss
         // that no failure detail line describes (PREREG Band B).
         String burstLostLine = this.burstSubmitCensus.noteDeviceLost(System.nanoTime(),
-                VulkanContext.rawPresentSubmits);
+                org.soutalab.facet.vulkan.hal.QueueAccess.presentsIssued(),
+                this.frameTimeline == null ? 0L : this.frameTimeline.lastAllocatedValue());
         if (burstLostLine != null) {
             System.err.println("[Facet] " + burstLostLine);
         }
