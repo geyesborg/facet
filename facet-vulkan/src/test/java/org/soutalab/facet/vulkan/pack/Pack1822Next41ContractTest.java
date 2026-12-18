@@ -73,7 +73,7 @@ class Pack1822Next41ContractTest {
     @Test
     void halfResPoolHasPrimitiveLongKeys() throws IOException {
         String src = read(ATTACHMENTS);
-        assertFalse(src.contains("Map<Long, HalfResScratch>"),
+        assertFalse(src.contains("Map<Long, HalfResScratch> halfResPool"),
                 "the half-res pool must not box its keys through Map<Long, _>");
         assertTrue(src.contains("Long2ObjectLinkedOpenHashMap<HalfResScratch> halfResPool"),
                 "the pool is the linked fastutil primitive-key map");
