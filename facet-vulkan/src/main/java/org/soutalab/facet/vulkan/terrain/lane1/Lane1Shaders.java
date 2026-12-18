@@ -2350,6 +2350,34 @@ public final class Lane1Shaders {
                         """.formatted(stream).stripTrailing());
     }
 
+    /** #1494 K21 per-draw fragment join variants (see K21FragmentCapture). */
+    public static final String TERRAIN_FRAGMENT_K21 = k21Fragment(TERRAIN_FRAGMENT);
+    public static final String GENERAL_FRAGMENT_K21 = k21Fragment(GENERAL_FRAGMENT);
+
+    private static String k21Fragment(String source) {
+        return source.replace("void main() {", """
+                layout(std430, set = 0, binding = %d) buffer K21Entries {
+                    uint k21Words[];
+                };
+                void main() {
+                """.formatted(K21FragmentCapture.CAPTURE_BINDING).stripTrailing())
+                .replace("outColor = vec4(rgb, texel.a * fragColor.a);", """
+                            {
+                                uint k21Idx = atomicAdd(k21Words[0], 1u);
+                                if (k21Idx < %du) {
+                                    uint k21Off = 1u + k21Idx * %du;
+                                    k21Words[k21Off] = packUnorm4x8(texel);
+                                    k21Words[k21Off + 1u] = packUnorm4x8(fragColor);
+                                    k21Words[k21Off + 2u] = floatBitsToUint(fragFogFactor);
+                                    k21Words[k21Off + 3u] = packUnorm4x8(fog.fogColor);
+                                    k21Words[k21Off + 4u] = packUnorm4x8(vec4(rgb, texel.a * fragColor.a));
+                                    k21Words[k21Off + 5u] = 1u;
+                                }
+                            }
+                            outColor = vec4(rgb, texel.a * fragColor.a);
+                        """.formatted(K21FragmentCapture.CAP, K21FragmentCapture.ENTRY_WORDS).stripTrailing());
+    }
+
     /** q-0909 vertex light capture variant of the axis vertex stage (see VertexLightCapture). */
     public static final String AXIS_VERTEX_CAPTURE = lightCaptureVertex(AXIS_VERTEX, VertexLightCapture.STREAM_AXIS);
 
