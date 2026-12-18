@@ -1039,6 +1039,15 @@ public final class Discrim1494PresentProbe {
     public static final int K19_CLASS_LANE1 = 1;
     public static final int K19_CLASS_LANE2 = 2;
     public static final int K19_CLASS_PACK = 3;
+    // K19 seat tags (facet-1494bandb2-1219 PREREG): the exact issuance seat
+    // of a Lane 1 draw, recorded with its identity so the audit names the
+    // seat directly instead of inferring it from per-window draw counts
+    // (the count arithmetic that separated branch (a) from branch (b) only
+    // statically). Seats outside Lane 1 keep K19_SEAT_NONE.
+    public static final int K19_SEAT_NONE = 0;
+    public static final int K19_SEAT_GPUCULL = 1;
+    public static final int K19_SEAT_SINK_INDIRECT = 2;
+    public static final int K19_SEAT_SINK_DIRECT = 3;
     private static final int K19_DRAW_CAP = 256;
     private static final long[] k19Ordinals = new long[K19_DRAW_CAP];
     private static final long[] k19Cbs = new long[K19_DRAW_CAP];
@@ -1048,6 +1057,11 @@ public final class Discrim1494PresentProbe {
     private static final long[] k19Vertices = new long[K19_DRAW_CAP];
     private static final long[] k19Instances = new long[K19_DRAW_CAP];
     private static final int[] k19Classes = new int[K19_DRAW_CAP];
+    private static final int[] k19Seats = new int[K19_DRAW_CAP];
+    // The sink-indirect seat's first staged command identity (packed
+    // indexCount / firstInstance), or -1 at every other seat.
+    private static final long[] k19SinkIndexCounts = new long[K19_DRAW_CAP];
+    private static final long[] k19SinkFirstInstances = new long[K19_DRAW_CAP];
     private static final int[] k19SampledWidths = new int[K19_DRAW_CAP];
     private static final int[] k19SampledHeights = new int[K19_DRAW_CAP];
     private static int k19DrawCount;
@@ -1069,6 +1083,7 @@ public final class Discrim1494PresentProbe {
     private static long k19SourceTotal;
     private static String auditK19Text = "k19DrawPipeline=0x0 k19DrawSampledImage=0x0"
             + " k19DrawSampledView=0x0 k19DrawVertices=0 k19DrawInstances=0 k19DrawClass=NONE"
+            + " k19DrawSeat=NONE k19SinkIndexCount=-1 k19SinkFirstInstance=-1"
             + " k19DrawOverflow=false k19PostContentBlackPixels=-1 k19SourceBlackPixels=NA"
             + " k19bFollowedByWindow=false";
 
@@ -1078,6 +1093,16 @@ public final class Discrim1494PresentProbe {
             case K19_CLASS_LANE1: return "LANE1";
             case K19_CLASS_LANE2: return "LANE2";
             case K19_CLASS_PACK: return "PACK";
+            default: return "NONE";
+        }
+    }
+
+    /** Pure: a K19 seat tag's name. */
+    static String k19SeatName(int seat) {
+        switch (seat) {
+            case K19_SEAT_GPUCULL: return "GPUCULL";
+            case K19_SEAT_SINK_INDIRECT: return "SINK_INDIRECT";
+            case K19_SEAT_SINK_DIRECT: return "SINK_DIRECT";
             default: return "NONE";
         }
     }
@@ -1100,6 +1125,20 @@ public final class Discrim1494PresentProbe {
     public static synchronized void noteK19Draw(long cb, long pipeline, long sampledImage,
             long sampledView, long vertices, long instances, int cls, int sampledWidth,
             int sampledHeight) {
+        noteK19Draw(cb, pipeline, sampledImage, sampledView, vertices, instances, cls,
+                sampledWidth, sampledHeight, K19_SEAT_NONE, -1L, -1L);
+    }
+
+    /**
+     * K19a seat with the seat tag and the sink staging identity
+     * (facet-1494bandb2-1219 PREREG): {@code seat} is one of the K19_SEAT_*
+     * tags; {@code sinkIndexCount} / {@code sinkFirstInstance} carry the
+     * sink-indirect seat's first staged command's packed words, or -1 at
+     * seats that stage nothing.
+     */
+    public static synchronized void noteK19Draw(long cb, long pipeline, long sampledImage,
+            long sampledView, long vertices, long instances, int cls, int sampledWidth,
+            int sampledHeight, int seat, long sinkIndexCount, long sinkFirstInstance) {
         if (!enabled()) return;
         if (k19DrawCount < K19_DRAW_CAP) {
             int i = k19DrawCount++;
@@ -1111,6 +1150,9 @@ public final class Discrim1494PresentProbe {
             k19Vertices[i] = vertices;
             k19Instances[i] = instances;
             k19Classes[i] = cls;
+            k19Seats[i] = seat;
+            k19SinkIndexCounts[i] = sinkIndexCount;
+            k19SinkFirstInstances[i] = sinkFirstInstance;
             k19SampledWidths[i] = sampledWidth;
             k19SampledHeights[i] = sampledHeight;
         } else {
@@ -1180,6 +1222,9 @@ public final class Discrim1494PresentProbe {
                 + " k19DrawVertices=" + (i >= 0 ? k19Vertices[i] : 0L)
                 + " k19DrawInstances=" + (i >= 0 ? k19Instances[i] : 0L)
                 + " k19DrawClass=" + (i >= 0 ? k19ClassName(k19Classes[i]) : "NONE")
+                + " k19DrawSeat=" + (i >= 0 ? k19SeatName(k19Seats[i]) : "NONE")
+                + " k19SinkIndexCount=" + (i >= 0 ? k19SinkIndexCounts[i] : -1L)
+                + " k19SinkFirstInstance=" + (i >= 0 ? k19SinkFirstInstances[i] : -1L)
                 + " k19DrawOverflow=" + k19DrawOverflow
                 + " k19PostContentBlackPixels=" + (k19PostContentBlack >= 0L
                         ? k19PostContentBlack + "/" + k19PostContentTotal : "-1")
