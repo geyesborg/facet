@@ -32,8 +32,10 @@ import org.junit.jupiter.api.Test;
 
 import javax.annotation.Nullable;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -285,7 +287,223 @@ class DynamicLightGroup2ContractTest {
     @Test
     void baublesAbsentMeansNoBaublesLight() {
         EntityZombie zombie = new EntityZombie(null);
-        assertEquals(0, BaublesDynamicLightCompat.baublesLight(zombie),
+        assertEquals(0, BaublesDynamicLightCompat.baublesLight(zombie, DynamicLightPolicy.allEnabled()),
                 "without the Baubles mod installed the reflective lookup answers 0");
+    }
+
+    /**
+     * Stand-in for a Baubles item handler: the compat resolves {@code getSlots} and
+     * {@code getStackInSlot(int)} on the returned object's own class, so any object with
+     * those public methods is a handler to it.
+     */
+    public static final class FakeBaublesHandler {
+        private final ItemStack[] slots;
+
+        FakeBaublesHandler(ItemStack... slots) {
+            this.slots = slots;
+        }
+
+        public int getSlots() {
+            return this.slots.length;
+        }
+
+        public ItemStack getStackInSlot(int slot) {
+            return this.slots[slot];
+        }
+    }
+
+    /** The handler {@link #fakeBaublesHandler} answers; set per test, cleared after. */
+    private static FakeBaublesHandler installedHandler;
+
+    /** Stand-in for {@code baubles.api.BaublesApi.getBaublesHandler(EntityLivingBase)}. */
+    public static Object fakeBaublesHandler(net.minecraft.entity.EntityLivingBase living) {
+        return installedHandler;
+    }
+
+    /** The Bubbles fork's API shape: the entry point widened to any living entity. */
+    public static final class FakeBubblesApi {
+        public static Object getBaublesHandler(net.minecraft.entity.EntityLivingBase living) {
+            return installedHandler;
+        }
+    }
+
+    /** Azanor Baubles' API shape: the entry point takes a player and nothing else. */
+    public static final class FakeBaublesApi {
+        static int calls;
+
+        public static Object getBaublesHandler(net.minecraft.entity.player.EntityPlayer player) {
+            calls++;
+            return installedHandler;
+        }
+    }
+
+    /** An API carrying both shapes; the widened one must win. */
+    public static final class FakeBothShapesApi {
+        public static Object getBaublesHandler(net.minecraft.entity.EntityLivingBase living) {
+            return installedHandler;
+        }
+
+        public static Object getBaublesHandler(net.minecraft.entity.player.EntityPlayer player) {
+            return installedHandler;
+        }
+    }
+
+    /** An API with no Baubles entry point at all. */
+    public static final class FakeNoBaublesApi {
+    }
+
+    /**
+     * A player shell for the player-only entry point: {@code EntityPlayer}'s real
+     * constructor needs a live world, and the compat only type-checks the player and
+     * hands it to the API, so an uninitialised instance (see
+     * {@link org.soutalab.facet.vulkan.TestInstances}) is the whole fixture.
+     */
+    public static final class TestPlayer extends net.minecraft.entity.player.EntityPlayer {
+        private TestPlayer() {
+            super(null, null);
+        }
+
+        @Override
+        public boolean isSpectator() {
+            return false;
+        }
+
+        @Override
+        public boolean isCreative() {
+            return false;
+        }
+    }
+
+    private static Field compatField(String name) throws ReflectiveOperationException {
+        Field field = BaublesDynamicLightCompat.class.getDeclaredField(name);
+        field.setAccessible(true);
+        return field;
+    }
+
+    /**
+     * Runs {@code body} with the compat's resolved Baubles handles pointing at the stand-in
+     * above (Baubles itself is not on the test classpath), then restores the unresolved state
+     * so {@link #baublesAbsentMeansNoBaublesLight} still exercises the absent path.
+     */
+    private static void withFakeBaubles(FakeBaublesHandler handler, Runnable body) throws Exception {
+        withFakeBaubles(handler, DynamicLightGroup2ContractTest.class.getMethod(
+                "fakeBaublesHandler", net.minecraft.entity.EntityLivingBase.class), body);
+    }
+
+    /** As above, with {@code entryPoint} as the resolved {@code getBaublesHandler}. */
+    private static void withFakeBaubles(FakeBaublesHandler handler, Method entryPoint,
+                                        Runnable body) throws Exception {
+        Field resolution = compatField("resolution");
+        Field getBaublesHandler = compatField("getBaublesHandler");
+        Field getSlots = compatField("getSlots");
+        Field getStackInSlot = compatField("getStackInSlot");
+        Object savedResolution = resolution.get(null);
+        Object savedHandler = getBaublesHandler.get(null);
+        Object savedSlots = getSlots.get(null);
+        Object savedStack = getStackInSlot.get(null);
+        try {
+            installedHandler = handler;
+            resolution.set(null, 1);
+            getBaublesHandler.set(null, entryPoint);
+            getSlots.set(null, null);
+            getStackInSlot.set(null, null);
+            body.run();
+        } finally {
+            installedHandler = null;
+            resolution.set(null, savedResolution);
+            getBaublesHandler.set(null, savedHandler);
+            getSlots.set(null, savedSlots);
+            getStackInSlot.set(null, savedStack);
+        }
+    }
+
+    /**
+     * Issue #1752 group 3 contract on the Baubles path: an item override "wins over the
+     * built-in rules for that stack" (FacetConfig.LightingSettings.dynamicLightItemOverrides)
+     * and the carried rules run "inside the same gates, so a category or override decision
+     * covers them too" (MinecraftDynamicLightService.lightLevel). Executes the production
+     * lightLevel -> BaublesDynamicLightCompat.baublesLight -> stackLight path with a worn
+     * stack and judges by the returned level: a level-0 override suppresses a worn torch and
+     * a positive override lights a worn non-glowing item, exactly as for a held stack.
+     */
+    @Test
+    void baublesWornStacksHonourItemOverrides() throws Exception {
+        DynamicLightPolicy torchOff = DynamicLightPolicy.of(true, true, true, true, true,
+                java.util.List.of("minecraft:torch=0"), java.util.List.of());
+        DynamicLightPolicy stickGlows = DynamicLightPolicy.of(true, true, true, true, true,
+                java.util.List.of("minecraft:stick=9"), java.util.List.of());
+
+        EntityZombie holding = new EntityZombie(null);
+        holding.setHeldItem(net.minecraft.util.EnumHand.MAIN_HAND, new ItemStack(Blocks.TORCH));
+        assertEquals(0, MinecraftDynamicLightService.lightLevel(holding, torchOff, null),
+                "reference: the override already suppresses a held torch");
+
+        withFakeBaubles(new FakeBaublesHandler(new ItemStack(Blocks.TORCH)), () -> {
+            EntityZombie wearing = new EntityZombie(null);
+            assertEquals(14, MinecraftDynamicLightService.lightLevel(wearing),
+                    "a torch worn in a Baubles slot shines at its block light with no override");
+            assertEquals(0, MinecraftDynamicLightService.lightLevel(wearing, torchOff, null),
+                    "a level-0 item override suppresses a Baubles-worn torch like a held one");
+        });
+
+        withFakeBaubles(new FakeBaublesHandler(ItemStack.EMPTY, new ItemStack(Items.STICK)), () -> {
+            EntityZombie wearing = new EntityZombie(null);
+            assertEquals(0, MinecraftDynamicLightService.lightLevel(wearing),
+                    "a worn stick gives no light with no override");
+            assertEquals(9, MinecraftDynamicLightService.lightLevel(wearing, stickGlows, null),
+                    "a positive item override lights a Baubles-worn stack like a held one");
+        });
+    }
+
+    /**
+     * The reflective entry-point lookup must accept both API shapes Baubles ships in.
+     * Azanor's Baubles 1.5.2 declares only {@code getBaublesHandler(EntityPlayer)}; the
+     * Bubbles fork widens it to {@code EntityLivingBase}. Resolving only the widened
+     * shape made resolution fail with the original mod installed, so Baubles-worn light
+     * was always 0 - and a fake-handler test that never exercises the lookup cannot
+     * see that, which is how it shipped.
+     */
+    @Test
+    void baublesHandlerLookupAcceptsBothApiShapes() throws Exception {
+        assertEquals(net.minecraft.entity.EntityLivingBase.class,
+                BaublesDynamicLightCompat.lookupGetBaublesHandler(FakeBubblesApi.class)
+                        .getParameterTypes()[0],
+                "the Bubbles fork's widened entry point resolves");
+        assertEquals(net.minecraft.entity.player.EntityPlayer.class,
+                BaublesDynamicLightCompat.lookupGetBaublesHandler(FakeBaublesApi.class)
+                        .getParameterTypes()[0],
+                "Azanor Baubles' player-only entry point resolves as the fallback");
+        assertEquals(net.minecraft.entity.EntityLivingBase.class,
+                BaublesDynamicLightCompat.lookupGetBaublesHandler(FakeBothShapesApi.class)
+                        .getParameterTypes()[0],
+                "with both shapes present the widened one wins");
+        assertThrows(NoSuchMethodException.class,
+                () -> BaublesDynamicLightCompat.lookupGetBaublesHandler(FakeNoBaublesApi.class),
+                "an API with neither shape stays unresolvable, so the answer is 0");
+    }
+
+    /**
+     * With the player-only entry point resolved, a player wearing a glowing stack
+     * lights up, and a non-player is answered 0 without the entry point ever being
+     * invoked with an argument it cannot accept.
+     */
+    @Test
+    void baublesPlayerOnlyApiLightsPlayersAndSkipsOtherLiving() throws Exception {
+        Method entryPoint = BaublesDynamicLightCompat.lookupGetBaublesHandler(FakeBaublesApi.class);
+        TestPlayer player = org.soutalab.facet.vulkan.TestInstances.allocate(TestPlayer.class);
+        FakeBaublesApi.calls = 0;
+        withFakeBaubles(new FakeBaublesHandler(new ItemStack(Blocks.TORCH)), entryPoint, () -> {
+            assertEquals(0, BaublesDynamicLightCompat.baublesLight(
+                            new EntityZombie(null), DynamicLightPolicy.allEnabled()),
+                    "a non-player has no Baubles slots the player-only API can see");
+            assertEquals(0, FakeBaublesApi.calls,
+                    "the player-only entry point is never invoked for a non-player");
+            assertEquals(14, BaublesDynamicLightCompat.baublesLight(
+                            player, DynamicLightPolicy.allEnabled()),
+                    "a torch worn in a Baubles slot lights its player through the "
+                            + "player-only entry point");
+            assertEquals(1, FakeBaublesApi.calls,
+                    "the player-only entry point is invoked once for the player");
+        });
     }
 }
