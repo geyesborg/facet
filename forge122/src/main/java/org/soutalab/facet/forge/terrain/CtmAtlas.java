@@ -123,7 +123,7 @@ public final class CtmAtlas {
         };
         try {
             var scanned = McPatcherPackScanner.scan(source);
-            // CIT rules, Custom Colors, and Custom Sky ride the same scan (q-facet-v041-0055, #429 §7).
+            // CIT rules, Custom Colors, and Custom Sky ride the same scan (q-facet-v041-0055, #429 A7).
             org.soutalab.facet.forge.mcpatcher.McPatcherRuntime.install(scanned.index(), source);
             org.soutalab.facet.forge.mcpatcher.FacetCustomSky.install(source);
             org.soutalab.facet.forge.mcpatcher.FacetCem.reload(source);
@@ -240,30 +240,85 @@ public final class CtmAtlas {
         }
     }
 
-    /** The one animation timeline a set of sources shares; {@code conflict} when they differ. */
-    record Timeline(AnimationMetadataSection animation, boolean conflict) {
+    /**
+     * One source's contribution to one composed frame: the strip frame it shows, and - for an
+     * interpolating source on a combined timeline, pre-blended at tick granularity - the frame
+     * vanilla would be blending towards {@code blendTicks} into a {@code frameTicks}-tick step
+     * ({@code nextFrame} -1 when the source simply shows {@code frame}).
+     */
+    record SourceFrame(int frame, int nextFrame, int blendTicks, int frameTicks) {
+        static SourceFrame stepped(int frame) {
+            return new SourceFrame(frame, -1, 0, 1);
+        }
+
+        boolean blended() {
+            return nextFrame >= 0;
+        }
     }
 
     /**
-     * The timeline tiles composed from {@code sources} animate on: a still source shows the same
-     * frame throughout, so one animated source sets the timeline, and several must agree on it
-     * exactly (frame sequence, times, interpolation) - composed tiles carry one animation
-     * section, so sources on different timelines cannot be composed faithfully and stay with
-     * the CTM mod.
+     * The animation a composed tile carries: the section rewritten for the tile's size, and for
+     * each composed frame the {@link SourceFrame} every source contributes to it, in source
+     * order. {@code stripFrames} is the composed frame's position when the tile is read back as
+     * a source ({@link CompactSprite#sourceImage()}): the source strip frame on a shared
+     * timeline, the composed frame itself on a combined one, whose {@code sourceTimeline} is
+     * then the combined section. {@code periodTicks} is one full cycle and {@code segmentCount}
+     * the steps the section plays it in.
      */
-    static Timeline commonTimeline(List<SourceImage> sources) {
-        AnimationMetadataSection found = null;
+    record ComposedAnimation(AnimationMetadataSection metadata, List<List<SourceFrame>> frames,
+                             List<Integer> stripFrames, AnimationMetadataSection sourceTimeline,
+                             int periodTicks, int segmentCount) {
+        int frameCount() {
+            return frames.size();
+        }
+    }
+
+    /** How a set of sources animates together; {@code conflict} when it cannot be composed. */
+    record AnimationPlan(ComposedAnimation composed, boolean conflict) {
+        /** Composed frames per tile; 1 when the sources are still. */
+        int frameCount() {
+            return composed == null ? 1 : composed.frameCount();
+        }
+    }
+
+    /**
+     * The longest combined cycle, in ticks, and the most segments it may play in. Past either
+     * the texture stays with the CTM mod: a cycle that long is a frame-data and upload cost
+     * bought for a picture the dynamic route already draws.
+     */
+    private static final int MAX_COMBINED_TICKS = 4096;
+
+    /**
+     * How tiles composed from {@code sources} animate. A still source shows the same frame
+     * throughout, and sources that agree on one timeline exactly (frame sequence, times,
+     * interpolation) compose on it unchanged, interpolation included - vanilla blends the
+     * composed tile as it blended each source. Sources on different timelines compose on the
+     * union of their frame-change times over the least common multiple of their periods: each
+     * segment between two changes is one exact picture (an interpolating source is pre-blended
+     * per tick, as vanilla blends it, and the combined section does not interpolate), distinct
+     * pictures are composed once however often the cycle revisits them, and the section plays
+     * the segments in order. A combined cycle past {@link #MAX_COMBINED_TICKS} ticks or
+     * segments, or a frame time that is not a positive number of ticks, is a conflict and
+     * leaves the texture with the CTM mod.
+     */
+    static AnimationPlan animationPlan(List<SourceImage> sources, int tileSize) {
+        AnimationMetadataSection shared = null;
+        boolean differing = false;
         for (var source : sources) {
             if (source.animation() == null) {
                 continue;
             }
-            if (found == null) {
-                found = source.animation();
-            } else if (!sameTimeline(found, source.animation())) {
-                return new Timeline(null, true);
+            if (shared == null) {
+                shared = source.animation();
+            } else if (!sameTimeline(shared, source.animation())) {
+                differing = true;
             }
         }
-        return new Timeline(found, false);
+        if (shared == null) {
+            return new AnimationPlan(null, false);
+        }
+        return differing ? combinedAnimation(sources, tileSize)
+                : new AnimationPlan(sharedAnimation(sources, shared, tileSize), false);
     }
 
     private static boolean sameTimeline(AnimationMetadataSection one, AnimationMetadataSection other) {
@@ -281,34 +336,174 @@ public final class CtmAtlas {
     }
 
     /**
-     * A timeline as a composed tile carries it: the section rewritten for the tile's size, its
-     * frame indices remapped onto just the strip frames the sequence uses (in first-use order),
-     * so no composed frame is composed for nothing and none is a hole. {@code stripFrames} is
-     * that remap backwards: the source strip frame each composed frame is built from.
+     * The shared timeline as a composed tile carries it: frame indices remapped onto just the
+     * strip frames the sequence uses (in first-use order), so no composed frame is composed for
+     * nothing and none is a hole. Every animated source contributes the same strip frame; a
+     * still source repeats its one frame.
      */
-    record ComposedAnimation(AnimationMetadataSection metadata, List<Integer> stripFrames) {
-    }
-
-    static ComposedAnimation composedAnimation(AnimationMetadataSection timeline, int tileSize) {
-        if (timeline == null) {
-            return null;
-        }
+    private static ComposedAnimation sharedAnimation(List<SourceImage> sources,
+                                                     AnimationMetadataSection timeline, int tileSize) {
         var remap = new java.util.LinkedHashMap<Integer, Integer>();
         var sequence = new ArrayList<AnimationFrame>(timeline.getFrameCount());
+        int period = 0;
         for (int step = 0; step < timeline.getFrameCount(); step++) {
             int stripFrame = timeline.getFrameIndex(step);
             int composed = remap.computeIfAbsent(stripFrame, unused -> remap.size());
             sequence.add(new AnimationFrame(composed,
                     timeline.frameHasTime(step) ? timeline.getFrameTimeSingle(step) : -1));
+            period += timeline.getFrameTimeSingle(step);
+        }
+        var frames = new ArrayList<List<SourceFrame>>(remap.size());
+        for (int stripFrame : remap.keySet()) {
+            var frame = new ArrayList<SourceFrame>(sources.size());
+            for (var source : sources) {
+                frame.add(SourceFrame.stepped(source.animation() == null ? 0 : stripFrame));
+            }
+            frames.add(List.copyOf(frame));
         }
         return new ComposedAnimation(new AnimationMetadataSection(sequence, tileSize, tileSize,
-                timeline.getFrameTime(), timeline.isInterpolate()), List.copyOf(remap.keySet()));
+                timeline.getFrameTime(), timeline.isInterpolate()), List.copyOf(frames),
+                List.copyOf(remap.keySet()), timeline, period, sequence.size());
     }
 
-    /** How many frames tiles on {@code timeline} are composed for; 1 when still. */
-    private static int composedFrameCount(Timeline timeline) {
-        return timeline.animation() == null ? 1
-                : (int) timeline.animation().getFrameIndexSet().size();
+    /** One animated source's steps over its period: strip frame, start tick and length. */
+    private record Step(int frame, int start, int ticks) {
+    }
+
+    private static AnimationPlan combinedAnimation(List<SourceImage> sources, int tileSize) {
+        var steps = new ArrayList<List<Step>>(sources.size());
+        long period = 1;
+        for (var source : sources) {
+            if (source.animation() == null) {
+                steps.add(null);
+                continue;
+            }
+            var animation = source.animation();
+            if (animation.getFrameCount() == 0) {
+                return new AnimationPlan(null, true);
+            }
+            var sourceSteps = new ArrayList<Step>(animation.getFrameCount());
+            int start = 0;
+            for (int step = 0; step < animation.getFrameCount(); step++) {
+                int frame = animation.getFrameIndex(step);
+                int ticks = animation.getFrameTimeSingle(step);
+                if (frame < 0 || frame >= source.frames().size() || ticks <= 0
+                        || start > MAX_COMBINED_TICKS - ticks) {
+                    return new AnimationPlan(null, true);
+                }
+                sourceSteps.add(new Step(frame, start, ticks));
+                start += ticks;
+            }
+            steps.add(List.copyOf(sourceSteps));
+            period = period / gcd(period, start) * start;
+            if (period > MAX_COMBINED_TICKS) {
+                return new AnimationPlan(null, true);
+            }
+        }
+        int cycle = (int) period;
+        // Every tick a source changes picture: its step starts, repeated over the cycle, and
+        // for an interpolating source each tick of a step that blends to a different frame.
+        var boundaries = new TreeSet<Integer>();
+        boundaries.add(0);
+        for (int index = 0; index < sources.size(); index++) {
+            var sourceSteps = steps.get(index);
+            if (sourceSteps == null) {
+                continue;
+            }
+            int sourcePeriod = sourceSteps.get(sourceSteps.size() - 1).start()
+                    + sourceSteps.get(sourceSteps.size() - 1).ticks();
+            boolean interpolate = sources.get(index).animation().isInterpolate();
+            for (int base = 0; base < cycle; base += sourcePeriod) {
+                for (int step = 0; step < sourceSteps.size(); step++) {
+                    var current = sourceSteps.get(step);
+                    boundaries.add(base + current.start());
+                    int next = sourceSteps.get((step + 1) % sourceSteps.size()).frame();
+                    if (interpolate && next != current.frame()) {
+                        for (int tick = 1; tick < current.ticks(); tick++) {
+                            boundaries.add(base + current.start() + tick);
+                        }
+                    }
+                }
+            }
+        }
+        if (boundaries.size() > MAX_COMBINED_TICKS) {
+            return new AnimationPlan(null, true);
+        }
+        var starts = List.copyOf(boundaries);
+        var composedFrames = new java.util.LinkedHashMap<List<SourceFrame>, Integer>();
+        var sequence = new ArrayList<AnimationFrame>(starts.size());
+        for (int segment = 0; segment < starts.size(); segment++) {
+            int start = starts.get(segment);
+            int ticks = (segment + 1 < starts.size() ? starts.get(segment + 1) : cycle) - start;
+            var picture = new ArrayList<SourceFrame>(sources.size());
+            for (int index = 0; index < sources.size(); index++) {
+                picture.add(sourceFrameAt(sources.get(index), steps.get(index), start));
+            }
+            int composed = composedFrames.computeIfAbsent(List.copyOf(picture),
+                    unused -> composedFrames.size());
+            // A boundary where no picture changes (a repeated frame) extends the last segment
+            // instead of uploading the same picture again.
+            int last = sequence.size() - 1;
+            if (last >= 0 && sequence.get(last).getFrameIndex() == composed) {
+                sequence.set(last, new AnimationFrame(composed,
+                        sequence.get(last).getFrameTime() + ticks));
+            } else {
+                sequence.add(new AnimationFrame(composed, ticks));
+            }
+        }
+        var metadata = new AnimationMetadataSection(sequence, tileSize, tileSize, 1, false);
+        var stripFrames = new ArrayList<Integer>(composedFrames.size());
+        for (int frame = 0; frame < composedFrames.size(); frame++) {
+            stripFrames.add(frame);
+        }
+        return new AnimationPlan(new ComposedAnimation(metadata,
+                List.copyOf(composedFrames.keySet()), List.copyOf(stripFrames), metadata,
+                cycle, sequence.size()), false);
+    }
+
+    private static long gcd(long one, long other) {
+        return other == 0 ? one : gcd(other, one % other);
+    }
+
+    /** What {@code source} shows at {@code tick} of the combined cycle. */
+    private static SourceFrame sourceFrameAt(SourceImage source, List<Step> steps, int tick) {
+        if (steps == null) {
+            return SourceFrame.stepped(0);
+        }
+        int period = steps.get(steps.size() - 1).start() + steps.get(steps.size() - 1).ticks();
+        int at = tick % period;
+        for (int step = 0; step < steps.size(); step++) {
+            var current = steps.get(step);
+            if (at < current.start() + current.ticks()) {
+                int offset = at - current.start();
+                int next = steps.get((step + 1) % steps.size()).frame();
+                // Vanilla's blend at this tick: tickCounter of frameTimeSingle towards the
+                // next frame, the step's first tick still the pure frame.
+                return source.animation().isInterpolate() && offset > 0 && next != current.frame()
+                        ? new SourceFrame(current.frame(), next, offset, current.ticks())
+                        : SourceFrame.stepped(current.frame());
+            }
+        }
+        throw new IllegalStateException("Tick " + tick + " outside its source period.");
+    }
+
+    /**
+     * {@code pixels} blended towards {@code next} as vanilla's {@code updateAnimation} blends
+     * an interpolating sprite: each channel weighted by the tick's fraction of the step,
+     * truncated to eight bits.
+     */
+    static void blendPixels(int[] pixels, int[] next, SourceFrame selection) {
+        double towards = (double) selection.blendTicks() / (double) selection.frameTicks();
+        double from = 1.0 - towards;
+        for (int index = 0; index < pixels.length; index++) {
+            int one = pixels[index];
+            int other = next[index];
+            int alpha = (int) ((one >>> 24) * from + (other >>> 24) * towards);
+            int red = (int) ((one >> 16 & 0xFF) * from + (other >> 16 & 0xFF) * towards);
+            int green = (int) ((one >> 8 & 0xFF) * from + (other >> 8 & 0xFF) * towards);
+            int blue = (int) ((one & 0xFF) * from + (other & 0xFF) * towards);
+            pixels[index] = alpha << 24 | red << 16 | green << 8 | blue;
+        }
     }
 
     /**
@@ -329,8 +524,13 @@ public final class CtmAtlas {
     }
 
     static boolean composedFits(int tiles, int frames, int size) {
-        return tiles > 0 && frames > 0 && size > 0
-                && (long) tiles * frames <= MAX_COMPOSED_FRAME_BYTES / 4L / size / size;
+        return tiles > 0 && frames > 0 && composedFits((long) tiles * frames, size);
+    }
+
+    /** Whether {@code tileFrames} composed tile frames of {@code size} pixels fit the budget. */
+    static boolean composedFits(long tileFrames, int size) {
+        return tileFrames > 0 && size > 0
+                && tileFrames <= MAX_COMPOSED_FRAME_BYTES / 4L / size / size;
     }
 
     private static List<TileRef> composeCompact(TextureMap atlas, IResourceManager resources,
@@ -354,9 +554,9 @@ public final class CtmAtlas {
                 return sources;
             }
         }
-        Timeline timeline = commonTimeline(images);
-        if (timeline.conflict() || (timeline.animation() != null && !animatedTilesSupported())
-                || !composedFits(47, composedFrameCount(timeline), size)) {
+        AnimationPlan plan = animationPlan(images, size);
+        if (plan.conflict() || (plan.composed() != null && !animatedTilesSupported())
+                || !composedFits(47, plan.frameCount(), size)) {
             return sources;
         }
         return composeImages(atlas, sources, images, size, String.valueOf(set));
@@ -365,8 +565,7 @@ public final class CtmAtlas {
     /** The 47 {@code method=ctm} tiles composed from five compact sources (see CtmNeighbourhood). */
     private static List<TileRef> composeImages(TextureMap atlas, List<TileRef> sources,
                                                List<SourceImage> images, int size, String set) {
-        Timeline timeline = commonTimeline(images);
-        ComposedAnimation composed = composedAnimation(timeline.animation(), size);
+        ComposedAnimation composed = animationPlan(images, size).composed();
         var tiles = new ArrayList<TileRef>(47);
         int half = size / 2;
         for (int slot = 0; slot < CtmNeighbourhood.distinctTiles(); slot++) {
@@ -388,19 +587,35 @@ public final class CtmAtlas {
                 }
                 atlas.setTextureEntry(new CompactSprite(spriteName(location(tile.path())), size, pixels));
             } else {
-                var framePixels = new ArrayList<int[]>(composed.stripFrames().size());
-                for (int stripFrame : composed.stripFrames()) {
+                var framePixels = new ArrayList<int[]>(composed.frameCount());
+                for (var frame : composed.frames()) {
                     int[] pixels = new int[size * size];
                     for (int q = 0; q < 4; q++) {
                         int x = (q & 1) * half;
                         int y = (q >> 1) * half;
-                        images.get(CtmNeighbourhood.compactTile(slot, q)).frameFor(stripFrame)
-                                .getRGB(x, y, half, half, pixels, y * size + x, size);
+                        int source = CtmNeighbourhood.compactTile(slot, q);
+                        var selection = frame.get(source);
+                        if (!selection.blended()) {
+                            images.get(source).frameFor(selection.frame())
+                                    .getRGB(x, y, half, half, pixels, y * size + x, size);
+                        } else {
+                            int[] quadrant = new int[half * half];
+                            int[] next = new int[half * half];
+                            images.get(source).frameFor(selection.frame())
+                                    .getRGB(x, y, half, half, quadrant, 0, half);
+                            images.get(source).frameFor(selection.nextFrame())
+                                    .getRGB(x, y, half, half, next, 0, half);
+                            blendPixels(quadrant, next, selection);
+                            for (int row = 0; row < half; row++) {
+                                System.arraycopy(quadrant, row * half, pixels,
+                                        (y + row) * size + x, half);
+                            }
+                        }
                     }
                     framePixels.add(pixels);
                 }
                 atlas.setTextureEntry(new CompactSprite(spriteName(location(tile.path())), size,
-                        framePixels, composed, timeline));
+                        framePixels, composed));
             }
             tiles.add(tile);
         }
@@ -633,16 +848,19 @@ public final class CtmAtlas {
         int height = quartered ? 2 : extra.has("height") ? extra.get("height").getAsInt()
                 : extra.has("size") ? extra.get("size").getAsInt() : 0;
         int cell = image == null ? 0 : gridCellSize(image.width(), image.height(), width, height);
-        Timeline timeline = image == null ? null : commonTimeline(List.of(image));
-        if (cell == 0 || (timeline.animation() != null && !animatedTilesSupported())
-                || !composedFits(width * height, composedFrameCount(timeline), cell)) {
+        if (cell == 0) {
+            return null;
+        }
+        AnimationPlan plan = animationPlan(List.of(image), cell);
+        if ((plan.composed() != null && !animatedTilesSupported())
+                || !composedFits(width * height, plan.frameCount(), cell)) {
             return null;
         }
         var tiles = new ArrayList<TileRef>(width * height);
         for (int row = 0; row < height; row++) {
             for (int column = 0; column < width; column++) {
                 tiles.add(cellSprite(atlas, image, column * cell, row * cell, cell, cell, set,
-                        row + "_" + column, timeline));
+                        row + "_" + column));
             }
         }
         return new ModCtmTexture(supported, sprite, width, height, tiles, joins);
@@ -811,32 +1029,43 @@ public final class CtmAtlas {
             return null;
         }
         int size = joinedTileSize(image.width(), image.height(), joined.width(), joined.height());
-        Timeline timeline = commonTimeline(List.of(image, joined));
-        // A joined texture composes 47 tiles from its sources; a pillar draws its five
-        // sources directly, so its frame budget is the five.
-        int composedTiles = type == ModCtmTexture.Type.PILLAR ? 5 : 47;
-        if (size == 0 || timeline.conflict()
-                || (timeline.animation() != null && !animatedTilesSupported())
-                || !composedFits(composedTiles, composedFrameCount(timeline), size)) {
+        if (size == 0) {
+            return null;
+        }
+        // A joined texture composes 47 tiles from its two sources, on their shared or combined
+        // timeline; a pillar draws its five sources directly, each on its own timeline, so
+        // differing cap and sheet timelines need no combining and its frame budget is the
+        // cap's frames plus four quarters of the sheet's.
+        boolean pillar = type == ModCtmTexture.Type.PILLAR;
+        AnimationPlan plan = animationPlan(List.of(image, joined), size);
+        long tileFrames = pillar
+                ? animationPlan(List.of(image), size).frameCount()
+                        + 4L * animationPlan(List.of(joined), size).frameCount()
+                : 47L * plan.frameCount();
+        if ((!pillar && plan.conflict())
+                || ((image.animation() != null || joined.animation() != null)
+                        && !animatedTilesSupported())
+                || !composedFits(tileFrames, size)) {
             return null;
         }
         var tiles = new ArrayList<TileRef>(5);
         if (image.width() == size) {
-            // The base sprite itself, which animates on the shared timeline when it is the
-            // animated source, and stays still when only the sheet animates.
+            // The base sprite itself, animating on its own timeline; a joined texture's
+            // composed tiles combine it with the sheet's, a pillar's cap is drawn as it is.
             tiles.add(TileRef.sprite(png));
             atlas.setTextureEntry(new PackSprite(location(png), mipLevels));
         } else {
-            tiles.add(cellSprite(atlas, image, 0, 0, image.width(), size, set, "base", timeline));
+            tiles.add(cellSprite(atlas, image, 0, 0, image.width(), size, set, "base"));
         }
         // The sheet's quarters in row-major order: for a joined texture the compact sources
         // (joined, vertical, horizontal, inner corner), for a pillar its four quarters. Each
-        // quarter is composed per frame on the shared timeline, so an animated sheet (or an
-        // animated cap/base beside a still sheet) animates its tiles in place.
+        // quarter is composed per frame on the sheet's timeline, so an animated sheet animates
+        // its tiles in place, and a joined texture combines them with the base's timeline when
+        // the two differ.
         int quarter = joined.width() / 2;
         for (int q = 0; q < 4; q++) {
             tiles.add(cellSprite(atlas, joined, (q & 1) * quarter, (q >> 1) * quarter, quarter, size, set,
-                    "source" + q, timeline));
+                    "source" + q));
         }
         return new ModCtmTexture(type, sprite, 1, 1, tiles);
     }
@@ -1149,24 +1378,32 @@ public final class CtmAtlas {
 
     /**
      * One {@code cell}-pixel square of a source, enlarged to {@code size} pixels and registered
-     * as its own sprite - animated on {@code timeline} when there is one, composed per frame, so
-     * vanilla's animation pass and the atlas mirror animate it in place and the visible-only
-     * gate's ledger (which keys on the sampled texture index) covers it like any animated sprite.
+     * as its own sprite - animated on the source's own timeline when there is one, composed per
+     * frame, so vanilla's animation pass and the atlas mirror animate it in place and the
+     * visible-only gate's ledger (which keys on the sampled texture index) covers it like any
+     * animated sprite.
      */
     private static TileRef cellSprite(TextureMap atlas, SourceImage image, int x, int y, int cell, int size,
-                                      String set, String name, Timeline timeline) {
+                                      String set, String name) {
         var tile = TileRef.sprite("assets/facet/ctm_mod/" + set + "/" + name + ".png");
-        ComposedAnimation composed = composedAnimation(timeline.animation(), size);
+        ComposedAnimation composed = animationPlan(List.of(image), size).composed();
         if (composed == null) {
             atlas.setTextureEntry(new CompactSprite(spriteName(location(tile.path())), size,
                     enlargedCell(image.frameFor(0), x, y, cell, size)));
         } else {
-            var framePixels = new ArrayList<int[]>(composed.stripFrames().size());
-            for (int stripFrame : composed.stripFrames()) {
-                framePixels.add(enlargedCell(image.frameFor(stripFrame), x, y, cell, size));
+            var framePixels = new ArrayList<int[]>(composed.frameCount());
+            for (var frame : composed.frames()) {
+                var selection = frame.get(0);
+                int[] pixels = enlargedCell(image.frameFor(selection.frame()), x, y, cell, size);
+                if (selection.blended()) {
+                    blendPixels(pixels,
+                            enlargedCell(image.frameFor(selection.nextFrame()), x, y, cell, size),
+                            selection);
+                }
+                framePixels.add(pixels);
             }
             atlas.setTextureEntry(new CompactSprite(spriteName(location(tile.path())), size,
-                    framePixels, composed, timeline));
+                    framePixels, composed));
         }
         return tile;
     }
@@ -1200,8 +1437,9 @@ public final class CtmAtlas {
                 throw new IllegalStateException("CTM sources of different sizes in set " + set + ".");
             }
         }
-        if (commonTimeline(images).conflict()) {
-            throw new IllegalStateException("CTM sources on different animation timelines in set " + set + ".");
+        if (animationPlan(images, size).conflict()) {
+            throw new IllegalStateException(
+                    "CTM sources whose animation timelines cannot be combined in set " + set + ".");
         }
         return composeImages(atlas, texture.tiles(), images, size, set);
     }
@@ -1757,18 +1995,17 @@ public final class CtmAtlas {
         /**
          * An animated composed tile: its frames, and the rewritten animation section in the
          * sprite's own metadata field, so the stitch lists it among the animated sprites,
-         * vanilla's {@code updateAnimation} advances it with the source's frame times and
-         * interpolation, and the atlas mirror patches each frame in place. The mesher and the
-         * merge key never see animation - the tile's texture index and cell are unchanged.
+         * vanilla's {@code updateAnimation} advances it with the composed section's frame times
+         * and interpolation, and the atlas mirror patches each frame in place. The mesher and
+         * the merge key never see animation - the tile's texture index and cell are unchanged.
          * (Not {@code loadSpriteFrames}: that reads a strip picture back through
          * {@code TextureUtil}, whose class initialisation needs a GL context.)
          */
-        CompactSprite(String name, int size, List<int[]> framePixels, ComposedAnimation composed,
-                      Timeline timeline) {
+        CompactSprite(String name, int size, List<int[]> framePixels, ComposedAnimation composed) {
             super(name);
             this.size = size;
             this.framePixels = framePixels.stream().map(int[]::clone).toList();
-            this.timeline = timeline.animation();
+            this.timeline = composed.sourceTimeline();
             this.stripFrames = composed.stripFrames();
             setIconWidth(size);
             setIconHeight(size);
@@ -1790,9 +2027,9 @@ public final class CtmAtlas {
         }
 
         /**
-         * This tile as a composition source again, on its original timeline: frames back at their
+         * This tile as a composition source again, on its source timeline: frames back at their
          * strip positions (positions the sequence never uses hold the first frame and are never
-         * read), so a joined texture's cells and its base agree on one timeline.
+         * read), so a joined texture's cells combine with its base exactly as the sheet would.
          */
         SourceImage sourceImage() {
             if (timeline == null) {
@@ -1822,3 +2059,4 @@ public final class CtmAtlas {
         }
     }
 }
+

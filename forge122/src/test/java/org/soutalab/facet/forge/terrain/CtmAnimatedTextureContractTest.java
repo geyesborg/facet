@@ -20,8 +20,10 @@ import org.junit.jupiter.api.Test;
  * behind it) animates the tile in place. The mesher, merge key and vertex format never see
  * animation; the visible-only gate's ledger keys on the sampled texture index and
  * {@code hasAnimationMetadata}, which a composed tile now carries like any animated sprite.
- * Anything that cannot be composed faithfully - a strip that does not fit vanilla's shape,
- * sources on different timelines, frame data past the budget - stays with the CTM mod.
+ * Sources on different timelines compose on the union of their frame-change times over the
+ * least common multiple of their periods, interpolating sources pre-blended per tick. Anything
+ * that cannot be composed faithfully - a strip that does not fit vanilla's shape, a combined
+ * cycle past its caps, frame data past the budget - stays with the CTM mod.
  */
 class CtmAnimatedTextureContractTest {
 
@@ -71,36 +73,182 @@ class CtmAnimatedTextureContractTest {
     }
 
     @Test
-    void sourcesShareOneTimelineOrStayWithTheMod() {
+    void sourcesShareOneTimelineOrCombineTheirTimelines() {
         var animated = CtmAtlas.parseSourceImage(strip(4, 1, 2),
                 section(2, false, new AnimationFrame(0), new AnimationFrame(1, 5)));
         var still = CtmAtlas.parseSourceImage(new BufferedImage(4, 4, BufferedImage.TYPE_INT_ARGB), null);
         var same = CtmAtlas.parseSourceImage(strip(4, 3, 4),
                 section(2, false, new AnimationFrame(0, 2), new AnimationFrame(1, 5)));
 
-        var one = CtmAtlas.commonTimeline(List.of(still, animated));
+        var one = CtmAtlas.animationPlan(List.of(still, animated), 4);
         assertFalse(one.conflict(), "a still source shows one frame throughout the other's timeline");
-        assertEquals(2, one.animation().getFrameTime());
-        assertFalse(CtmAtlas.commonTimeline(List.of(animated, same)).conflict(),
+        assertEquals(2, one.composed().metadata().getFrameTime());
+        assertEquals(7, one.composed().periodTicks());
+        assertFalse(CtmAtlas.animationPlan(List.of(animated, same), 4).conflict(),
                 "an explicit time equal to the frame time is the same timeline");
-        assertNull(CtmAtlas.commonTimeline(List.of(still, still)).animation());
+        assertNull(CtmAtlas.animationPlan(List.of(still, still), 4).composed());
 
+        // Differing timelines combine instead of staying with the mod: a faster frame time, an
+        // interpolating source beside a stepped one, a reversed sequence.
         var faster = CtmAtlas.parseSourceImage(strip(4, 1, 2),
                 section(1, false, new AnimationFrame(0), new AnimationFrame(1, 5)));
         var blended = CtmAtlas.parseSourceImage(strip(4, 1, 2),
                 section(2, true, new AnimationFrame(0), new AnimationFrame(1, 5)));
         var reversed = CtmAtlas.parseSourceImage(strip(4, 1, 2),
                 section(2, false, new AnimationFrame(1), new AnimationFrame(0, 5)));
-        assertTrue(CtmAtlas.commonTimeline(List.of(animated, faster)).conflict());
-        assertTrue(CtmAtlas.commonTimeline(List.of(animated, blended)).conflict());
-        assertTrue(CtmAtlas.commonTimeline(List.of(animated, reversed)).conflict());
+        for (var other : List.of(faster, blended, reversed)) {
+            var plan = CtmAtlas.animationPlan(List.of(animated, other), 4);
+            assertFalse(plan.conflict());
+            assertFalse(plan.composed().metadata().isInterpolate(),
+                    "a combined section never interpolates; blends are pre-composed");
+        }
+    }
+
+    /** The composed frame a plan shows at {@code tick} of its cycle, by its section's times. */
+    private static List<CtmAtlas.SourceFrame> pictureAt(CtmAtlas.ComposedAnimation composed, int tick) {
+        var metadata = composed.metadata();
+        int start = 0;
+        for (int step = 0; step < metadata.getFrameCount(); step++) {
+            int ticks = metadata.getFrameTimeSingle(step);
+            if (tick < start + ticks) {
+                return composed.frames().get(metadata.getFrameIndex(step));
+            }
+            start += ticks;
+        }
+        throw new IllegalArgumentException("Tick " + tick + " past the cycle.");
+    }
+
+    @Test
+    void conflictingTimelinesComposeOnTheUnionOfTheirChanges() {
+        // The dirt wall: a base at frametime 11 beside a sheet at frametime 7, four frames
+        // each. Periods 44 and 28 combine over 308 ticks; their changes union to 68 segments
+        // showing all 16 frame combinations, each composed once.
+        var base = CtmAtlas.parseSourceImage(strip(16, 1, 2, 3, 4), section(11, false));
+        var sheet = CtmAtlas.parseSourceImage(strip(16, 5, 6, 7, 8), section(7, false));
+        var plan = CtmAtlas.animationPlan(List.of(base, sheet), 16);
+        assertFalse(plan.conflict());
+        var composed = plan.composed();
+        assertEquals(308, composed.periodTicks(), "the least common multiple of 44 and 28");
+        assertEquals(68, composed.segmentCount(), "28 base changes and 44 sheet changes, 4 shared");
+        assertEquals(16, composed.frameCount(), "every base frame meets every sheet frame");
+        assertEquals(68, composed.metadata().getFrameCount());
+        int cycle = 0;
+        for (int step = 0; step < composed.metadata().getFrameCount(); step++) {
+            cycle += composed.metadata().getFrameTimeSingle(step);
+        }
+        assertEquals(308, cycle, "the segments play the whole cycle");
+        assertEquals(List.of(CtmAtlas.SourceFrame.stepped(0), CtmAtlas.SourceFrame.stepped(1)),
+                pictureAt(composed, 7), "the sheet changes first, at tick 7");
+        assertEquals(List.of(CtmAtlas.SourceFrame.stepped(1), CtmAtlas.SourceFrame.stepped(1)),
+                pictureAt(composed, 11), "the base follows at tick 11");
+        assertEquals(List.of(CtmAtlas.SourceFrame.stepped(3), CtmAtlas.SourceFrame.stepped(3)),
+                pictureAt(composed, 77), "both change together every 77 ticks");
+        assertEquals(List.of(CtmAtlas.SourceFrame.stepped(3), CtmAtlas.SourceFrame.stepped(3)),
+                pictureAt(composed, 307), "the cycle ends on both sources' last frames");
+        assertTrue(CtmAtlas.composedFits(47, composed.frameCount(), 16),
+                "47 dirt tiles at 16 distinct frames is about 0.75 MB");
+    }
+
+    @Test
+    void milderConflictsCombineExactly() {
+        // Different order on the same timing: two segments, two pictures.
+        var forwards = CtmAtlas.parseSourceImage(strip(4, 1, 2),
+                section(2, false, new AnimationFrame(0), new AnimationFrame(1)));
+        var backwards = CtmAtlas.parseSourceImage(strip(4, 3, 4),
+                section(2, false, new AnimationFrame(1), new AnimationFrame(0)));
+        var reversed = CtmAtlas.animationPlan(List.of(forwards, backwards), 4).composed();
+        assertEquals(4, reversed.periodTicks());
+        assertEquals(2, reversed.segmentCount());
+        assertEquals(List.of(CtmAtlas.SourceFrame.stepped(0), CtmAtlas.SourceFrame.stepped(1)),
+                pictureAt(reversed, 0));
+        assertEquals(List.of(CtmAtlas.SourceFrame.stepped(1), CtmAtlas.SourceFrame.stepped(0)),
+                pictureAt(reversed, 2));
+
+        // Different frame counts: periods 4 and 6 combine over 12 ticks in 6 segments.
+        var three = CtmAtlas.parseSourceImage(strip(4, 5, 6, 7), section(2, false));
+        var counted = CtmAtlas.animationPlan(List.of(forwards, three), 4).composed();
+        assertEquals(12, counted.periodTicks());
+        assertEquals(6, counted.segmentCount());
+        assertEquals(6, counted.frameCount());
+        assertEquals(List.of(CtmAtlas.SourceFrame.stepped(0), CtmAtlas.SourceFrame.stepped(2)),
+                pictureAt(counted, 4));
+
+        // Different per-frame times: the union keeps each source's own boundaries.
+        var uneven = CtmAtlas.parseSourceImage(strip(4, 1, 2),
+                section(1, false, new AnimationFrame(0, 3), new AnimationFrame(1, 1)));
+        var timed = CtmAtlas.animationPlan(List.of(uneven, forwards), 4).composed();
+        assertEquals(4, timed.periodTicks());
+        assertEquals(3, timed.segmentCount(), "boundaries at 0, 2 and 3");
+        assertEquals(2, timed.metadata().getFrameTimeSingle(0));
+        assertEquals(List.of(CtmAtlas.SourceFrame.stepped(0), CtmAtlas.SourceFrame.stepped(1)),
+                pictureAt(timed, 2));
+        assertEquals(List.of(CtmAtlas.SourceFrame.stepped(1), CtmAtlas.SourceFrame.stepped(1)),
+                pictureAt(timed, 3));
+    }
+
+    @Test
+    void anInterpolatingSourceIsPreBlendedPerTick() {
+        // Interpolation alone differing: the stepped source holds while the other blends.
+        var blended = CtmAtlas.parseSourceImage(strip(4, 1, 2),
+                section(2, true, new AnimationFrame(0), new AnimationFrame(1)));
+        var stepped = CtmAtlas.parseSourceImage(strip(4, 3, 4),
+                section(2, false, new AnimationFrame(0), new AnimationFrame(1)));
+        var plan = CtmAtlas.animationPlan(List.of(blended, stepped), 4).composed();
+        assertEquals(4, plan.periodTicks());
+        assertEquals(4, plan.segmentCount(), "a blend changes every tick");
+        assertEquals(new CtmAtlas.SourceFrame(0, 1, 1, 2), pictureAt(plan, 1).get(0),
+                "one tick into a two-tick step, halfway to the next frame");
+        assertEquals(CtmAtlas.SourceFrame.stepped(0), pictureAt(plan, 1).get(1));
+        assertEquals(CtmAtlas.SourceFrame.stepped(1), pictureAt(plan, 2).get(0),
+                "a step's first tick is its pure frame");
+        assertEquals(new CtmAtlas.SourceFrame(1, 0, 1, 2), pictureAt(plan, 3).get(0),
+                "the blend wraps to the sequence's first frame");
+
+        // The blend itself is vanilla's: channels weighted by the tick's fraction, truncated.
+        int[] pixels = {0xFF0064C8};
+        CtmAtlas.blendPixels(pixels, new int[] {0x00FFC864},
+                new CtmAtlas.SourceFrame(0, 1, 1, 4));
+        assertEquals(0xBF3F7DAF, pixels[0]);
+    }
+
+    @Test
+    void aCombinedCyclePastTheCapsStaysWithTheMod() {
+        var slow = CtmAtlas.parseSourceImage(strip(4, 1),
+                section(4097, false, new AnimationFrame(0)));
+        var sheet = CtmAtlas.parseSourceImage(strip(4, 1, 2, 3, 4), section(7, false));
+        assertTrue(CtmAtlas.animationPlan(List.of(slow, sheet), 4).conflict(),
+                "a period past 4096 ticks is not combined");
+
+        // Each period fits alone; their least common multiple does not.
+        var sixtyFive = CtmAtlas.parseSourceImage(strip(4, 1),
+                section(65, false, new AnimationFrame(0)));
+        var sixtyFour = CtmAtlas.parseSourceImage(strip(4, 1),
+                section(64, false, new AnimationFrame(0)));
+        assertTrue(CtmAtlas.animationPlan(List.of(sixtyFive, sixtyFour), 4).conflict(),
+                "65 and 64 combine over 4160 ticks, past the cap");
+
+        // At the cap exactly it still combines.
+        var atCap = CtmAtlas.parseSourceImage(strip(4, 1),
+                section(4096, false, new AnimationFrame(0)));
+        var halves = CtmAtlas.parseSourceImage(strip(4, 1, 2), section(2048, false));
+        var plan = CtmAtlas.animationPlan(List.of(atCap, halves), 4);
+        assertFalse(plan.conflict());
+        assertEquals(4096, plan.composed().periodTicks());
+        assertEquals(2, plan.composed().segmentCount());
+
+        // A frame time that is not a positive number of ticks cannot be combined.
+        var frozen = CtmAtlas.parseSourceImage(strip(4, 1, 2),
+                section(0, false, new AnimationFrame(0), new AnimationFrame(1)));
+        var moving = CtmAtlas.parseSourceImage(strip(4, 3, 4),
+                section(2, false, new AnimationFrame(0), new AnimationFrame(1)));
+        assertTrue(CtmAtlas.animationPlan(List.of(frozen, moving), 4).conflict());
     }
 
     @Test
     void aComposedTileCarriesTheSourcesTimingAndInterpolation() {
-        var timeline = section(4, true,
-                new AnimationFrame(2), new AnimationFrame(0, 7), new AnimationFrame(2));
-        var composed = CtmAtlas.composedAnimation(timeline, 16);
+        var source = CtmAtlas.parseSourceImage(strip(16, 1, 2, 3), section(4, true,
+                new AnimationFrame(2), new AnimationFrame(0, 7), new AnimationFrame(2)));
+        var composed = CtmAtlas.animationPlan(List.of(source), 16).composed();
         assertEquals(List.of(2, 0), composed.stripFrames(),
                 "only the strip frames the sequence uses are composed, in first-use order");
         var metadata = composed.metadata();
@@ -113,7 +261,8 @@ class CtmAnimatedTextureContractTest {
         assertEquals(0, metadata.getFrameIndex(2));
         assertEquals(4, metadata.getFrameTimeSingle(0), "the section's frame time where a frame has none");
         assertEquals(7, metadata.getFrameTimeSingle(1), "a frame's own time is kept");
-        assertNull(CtmAtlas.composedAnimation(null, 16));
+        assertEquals(List.of(CtmAtlas.SourceFrame.stepped(2)), composed.frames().get(0),
+                "on a shared timeline every source contributes the same strip frame");
     }
 
     @Test
@@ -130,13 +279,13 @@ class CtmAnimatedTextureContractTest {
 
     @Test
     void aComposedTileIsAnAnimatedSpriteOnTheSourceTimeline() {
-        var timeline = new CtmAtlas.Timeline(section(2, true,
-                new AnimationFrame(1), new AnimationFrame(0, 3)), false);
-        var composed = CtmAtlas.composedAnimation(timeline.animation(), 2);
+        var timeline = section(2, true, new AnimationFrame(1), new AnimationFrame(0, 3));
+        var composed = CtmAtlas.animationPlan(
+                List.of(CtmAtlas.parseSourceImage(strip(2, 9, 9), timeline)), 2).composed();
         int[] first = {0xFF000001, 0xFF000001, 0xFF000001, 0xFF000001};
         int[] second = {0xFF000002, 0xFF000002, 0xFF000002, 0xFF000002};
         var sprite = new CtmAtlas.CompactSprite("facet:ctm/test", 2, List.of(first, second),
-                composed, timeline);
+                composed);
         assertTrue(sprite.hasAnimationMetadata(),
                 "the stitch lists it as animated and the gate's ledger covers its texture index");
         assertEquals(2, sprite.getFrameCount());
@@ -147,8 +296,11 @@ class CtmAnimatedTextureContractTest {
         var source = sprite.sourceImage();
         assertEquals(0xFF000001, source.frameFor(1).getRGB(0, 0), "composed frame 0 is strip frame 1");
         assertEquals(0xFF000002, source.frameFor(0).getRGB(0, 0));
-        assertFalse(CtmAtlas.commonTimeline(List.of(source,
-                CtmAtlas.parseSourceImage(strip(2, 9, 9), timeline.animation()))).conflict());
+        var replanned = CtmAtlas.animationPlan(List.of(source,
+                CtmAtlas.parseSourceImage(strip(2, 9, 9), timeline)), 2);
+        assertFalse(replanned.conflict());
+        assertTrue(replanned.composed().metadata().isInterpolate(),
+                "back on the shared timeline, interpolation is vanilla's again");
     }
 
     @Test
@@ -157,10 +309,11 @@ class CtmAnimatedTextureContractTest {
         // quarter cell is half the frame, composed per frame like a grid cell.
         var quartered = CtmAtlas.parseSourceImage(strip(32, 1, 2), section(2, false));
         assertEquals(16, CtmAtlas.gridCellSize(quartered.width(), quartered.height(), 2, 2));
-        assertFalse(CtmAtlas.commonTimeline(List.of(quartered)).conflict());
+        assertFalse(CtmAtlas.animationPlan(List.of(quartered), 16).conflict());
 
-        // ctmv: cap and sheet share one timeline. Either may be the animated source (the
-        // still one repeats its frame); two animated sources must agree exactly.
+        // ctmv: either cap or sheet may be the animated source (the still one repeats its
+        // frame). A pillar draws cap and quarters directly, each on its own timeline, so
+        // differing timelines need no combining there; a joined texture combines them.
         var cap = CtmAtlas.parseSourceImage(strip(16, 1, 2),
                 section(2, false, new AnimationFrame(0), new AnimationFrame(1)));
         var sheet = CtmAtlas.parseSourceImage(strip(32, 3, 4),
@@ -169,14 +322,21 @@ class CtmAnimatedTextureContractTest {
                 new BufferedImage(32, 32, BufferedImage.TYPE_INT_ARGB), null);
         assertEquals(16, CtmAtlas.joinedTileSize(cap.width(), cap.height(),
                 sheet.width(), sheet.height()));
-        assertFalse(CtmAtlas.commonTimeline(List.of(cap, sheet)).conflict(),
+        assertFalse(CtmAtlas.animationPlan(List.of(cap, sheet), 16).conflict(),
                 "cap and sheet on the same timeline compose together");
-        assertFalse(CtmAtlas.commonTimeline(List.of(cap, stillSheet)).conflict(),
+        assertFalse(CtmAtlas.animationPlan(List.of(cap, stillSheet), 16).conflict(),
                 "an animated cap beside a still sheet: the sheet quarters repeat");
         var fasterSheet = CtmAtlas.parseSourceImage(strip(32, 3, 4),
                 section(1, false, new AnimationFrame(0), new AnimationFrame(1)));
-        assertTrue(CtmAtlas.commonTimeline(List.of(cap, fasterSheet)).conflict(),
-                "cap and sheet on different timelines stay with the CTM mod");
+        var combined = CtmAtlas.animationPlan(List.of(cap, fasterSheet), 16);
+        assertFalse(combined.conflict(),
+                "cap and sheet on different timelines combine for a joined texture");
+        assertEquals(4, combined.composed().periodTicks(), "periods 4 and 2 over 4 ticks");
+        assertEquals(4, combined.composed().frameCount());
+        assertEquals(2, CtmAtlas.animationPlan(List.of(cap), 16).frameCount(),
+                "a pillar's cap keeps its own two frames");
+        assertEquals(2, CtmAtlas.animationPlan(List.of(fasterSheet), 16).frameCount(),
+                "and its quarters keep the sheet's");
     }
 
     @Test
@@ -196,3 +356,4 @@ class CtmAnimatedTextureContractTest {
         assertFalse(AtlasSpriteIndex.computeSpriteOpaque(sprite), "a hole in the strip is not opaque");
     }
 }
+
