@@ -3642,6 +3642,21 @@ public final class VulkanContext {
     private String lastSubmitDetail;
 
     /**
+     * Grow-only scratch for the per-entry arrays {@link #submitBatch} fills to build
+     * {@link #lastSubmitDetail} (#1822): the arrays are written and read inside the one
+     * call and never escape it, so allocating five fresh arrays per batch was pure
+     * transient churn on every flush (frame submits and upload batches alike). Only
+     * the first {@code entries.size()} slots are live per call; the formatter's
+     * entry-count form ignores the stale tail. Access follows the same
+     * single-submitter discipline as {@link #lastSubmitDetail}.
+     */
+    private int[] submitDetailFrameSlots = new int[SUBMIT_CHUNK];
+    private boolean[] submitDetailExternalFlags = new boolean[SUBMIT_CHUNK];
+    private long[] submitDetailCommandBufferAddresses = new long[SUBMIT_CHUNK];
+    private int[] submitDetailWaitCounts = new int[SUBMIT_CHUNK];
+    private int[] submitDetailSignalCounts = new int[SUBMIT_CHUNK];
+
+    /**
      * Formats one batched submit's composition for the failure line: the batch identity,
      * the cross-queue timeline wait it carries (semaphore handle, value, stage mask), and
      * per entry its kind (frame slot / external / plain deferred), command buffer address
@@ -3652,6 +3667,33 @@ public final class VulkanContext {
             long waitTimelineSemaphore, long waitTimelineValue, int waitTimelineStageMask,
             boolean resolverBatch, int[] frameSlots, boolean[] externalFlags,
             long[] commandBufferAddresses, int[] waitCounts, int[] signalCounts) {
+        return formatBatchSubmitDetail(serial, timelineValue,
+                waitTimelineSemaphore, waitTimelineValue, waitTimelineStageMask,
+                resolverBatch, frameSlots, externalFlags,
+                commandBufferAddresses, waitCounts, signalCounts, frameSlots.length);
+    }
+
+    /**
+     * As {@link #formatBatchSubmitDetail(long, long, long, long, int, boolean, int[],
+     * boolean[], long[], int[], int[])}, reading only the first {@code entryCount}
+     * slots of each array, so a caller can pass grow-only scratch arrays whose tail
+     * holds stale values from an earlier, larger batch (#1822). The rendered string
+     * is identical to formatting exact-length copies of the first {@code entryCount}
+     * slots.
+     */
+    static String formatBatchSubmitDetail(long serial, long timelineValue,
+            long waitTimelineSemaphore, long waitTimelineValue, int waitTimelineStageMask,
+            boolean resolverBatch, int[] frameSlots, boolean[] externalFlags,
+            long[] commandBufferAddresses, int[] waitCounts, int[] signalCounts,
+            int entryCount) {
+        if (entryCount < 0 || entryCount > frameSlots.length
+                || entryCount > externalFlags.length
+                || entryCount > commandBufferAddresses.length
+                || entryCount > waitCounts.length
+                || entryCount > signalCounts.length) {
+            throw new IllegalArgumentException("entryCount " + entryCount
+                    + " outside the composition arrays");
+        }
         StringBuilder detail = new StringBuilder(256);
         detail.append("serial=").append(serial)
                 .append(" timelineValue=").append(timelineValue)
@@ -3659,8 +3701,8 @@ public final class VulkanContext {
                 .append(" value=").append(waitTimelineValue)
                 .append(" stage=0x").append(Integer.toHexString(waitTimelineStageMask)).append('}')
                 .append(" resolverBatch=").append(resolverBatch)
-                .append(" entries=").append(frameSlots.length).append(" [");
-        for (int i = 0; i < frameSlots.length; i++) {
+                .append(" entries=").append(entryCount).append(" [");
+        for (int i = 0; i < entryCount; i++) {
             if (i > 0) {
                 detail.append(' ');
             }
@@ -3917,11 +3959,18 @@ public final class VulkanContext {
         // batch waited on and carried instead of only its serial.
         if (batch != null) {
             int count = entries.size();
-            int[] frameSlots = new int[count];
-            boolean[] externalFlags = new boolean[count];
-            long[] commandBufferAddresses = new long[count];
-            int[] waitCounts = new int[count];
-            int[] signalCounts = new int[count];
+            if (this.submitDetailFrameSlots.length < count) {
+                this.submitDetailFrameSlots = new int[count];
+                this.submitDetailExternalFlags = new boolean[count];
+                this.submitDetailCommandBufferAddresses = new long[count];
+                this.submitDetailWaitCounts = new int[count];
+                this.submitDetailSignalCounts = new int[count];
+            }
+            int[] frameSlots = this.submitDetailFrameSlots;
+            boolean[] externalFlags = this.submitDetailExternalFlags;
+            long[] commandBufferAddresses = this.submitDetailCommandBufferAddresses;
+            int[] waitCounts = this.submitDetailWaitCounts;
+            int[] signalCounts = this.submitDetailSignalCounts;
             for (int i = 0; i < count; i++) {
                 DeferredSubmit e = entries.get(i);
                 frameSlots[i] = e.frameSlot;
@@ -3933,7 +3982,7 @@ public final class VulkanContext {
             this.lastSubmitDetail = formatBatchSubmitDetail(batch.serial, batch.timelineValue,
                     batch.waitTimelineSemaphore, batch.waitTimelineValue, batch.waitTimelineStageMask,
                     batch.hasDeferredCommandBatches, frameSlots, externalFlags,
-                    commandBufferAddresses, waitCounts, signalCounts);
+                    commandBufferAddresses, waitCounts, signalCounts, count);
         }
         long waitTimelineSemaphore = batch.waitTimelineSemaphore;
         long waitTimelineValue = batch.waitTimelineValue;

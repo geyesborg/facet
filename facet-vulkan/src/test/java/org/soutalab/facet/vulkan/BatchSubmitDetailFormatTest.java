@@ -2,7 +2,11 @@ package org.soutalab.facet.vulkan;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
+import java.util.Random;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * Verifies {@link VulkanContext#formatBatchSubmitDetail} renders the composition the
@@ -31,6 +35,54 @@ class BatchSubmitDetailFormatTest {
                 + " 2:deferred/cb=null/w0/s0"
                 + " 3:external/cb=0x4000/w0/s0"
                 + " 4:deferred/cb=0x5000/w0/s1]", detail);
+    }
+
+    /**
+     * The entry-count form (#1822) must render exactly what the exact-length form
+     * renders for the same first {@code count} slots, ignoring any stale tail the
+     * caller's grow-only scratch still holds beyond {@code count}.
+     */
+    @Test
+    void countedFormIgnoresStaleTailAndMatchesTrimmedForm() {
+        Random random = new Random(0x1822L);
+        for (int trial = 0; trial < 200; trial++) {
+            int capacity = random.nextInt(24);
+            int count = capacity == 0 ? 0 : random.nextInt(capacity + 1);
+            int[] frameSlots = new int[capacity];
+            boolean[] externalFlags = new boolean[capacity];
+            long[] addresses = new long[capacity];
+            int[] waitCounts = new int[capacity];
+            int[] signalCounts = new int[capacity];
+            for (int i = 0; i < capacity; i++) {
+                frameSlots[i] = random.nextInt(6) - 1;
+                externalFlags[i] = random.nextBoolean();
+                addresses[i] = random.nextBoolean() ? 0L : random.nextLong() >>> 1;
+                waitCounts[i] = random.nextInt(4);
+                signalCounts[i] = random.nextInt(4);
+            }
+            long serial = random.nextLong() >>> 1;
+            String counted = VulkanContext.formatBatchSubmitDetail(
+                    serial, 3L, 99L, 2L, 0x400, trial % 2 == 0,
+                    frameSlots, externalFlags, addresses, waitCounts, signalCounts, count);
+            String trimmed = VulkanContext.formatBatchSubmitDetail(
+                    serial, 3L, 99L, 2L, 0x400, trial % 2 == 0,
+                    Arrays.copyOf(frameSlots, count), Arrays.copyOf(externalFlags, count),
+                    Arrays.copyOf(addresses, count), Arrays.copyOf(waitCounts, count),
+                    Arrays.copyOf(signalCounts, count));
+            assertEquals(trimmed, counted, "trial " + trial + " count " + count);
+        }
+    }
+
+    @Test
+    void countedFormRejectsCountOutsideArrays() {
+        assertThrows(IllegalArgumentException.class, () ->
+                VulkanContext.formatBatchSubmitDetail(
+                        1L, 0L, 0L, 0L, 0, false,
+                        new int[2], new boolean[2], new long[2], new int[2], new int[2], 3));
+        assertThrows(IllegalArgumentException.class, () ->
+                VulkanContext.formatBatchSubmitDetail(
+                        1L, 0L, 0L, 0L, 0, false,
+                        new int[2], new boolean[1], new long[2], new int[2], new int[2], 2));
     }
 
     @Test
