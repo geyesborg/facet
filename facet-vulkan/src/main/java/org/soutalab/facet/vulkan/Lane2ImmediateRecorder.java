@@ -4073,6 +4073,16 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     /** Core-owned native fullscreen pass registry and frame executor (Phase 0); no-op when no passes are registered. */
     final NativePassRegistry nativePassRegistry = new NativePassRegistry(this.targetRegistry);
 
+    /**
+     * Recorder-owned bind cache handed to every native pass stage execution (#1822 next62).
+     * {@code PassExecutor.executeStage} and {@code VulkanDynamicMesh} read and update it
+     * synchronously while recording and never retain it, and no pass execution re-enters
+     * {@code facet$executeNativePasses}, so one scratch serves all stages; it is zero-filled
+     * at the head of each stage execution, which reproduces the fresh array's initial
+     * all-unbound state exactly (zero is never a live buffer handle).
+     */
+    final long[] nativePassBindCacheScratch = new long[6];
+
     long nativeSolidStageFrame = -1L;
 
     long nativeTranslucentStageFrame = -1L;
@@ -4083,6 +4093,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     public RenderTargetRegistry targetRegistry() {
         return this.targetRegistry;
+    }
+
+    /** Zero-fills {@code bindCache} in place and returns it: the all-unbound state a fresh array starts in. */
+    static long[] facet$resetNativePassBindCache(long[] bindCache) {
+        java.util.Arrays.fill(bindCache, 0L);
+        return bindCache;
     }
 
     void facet$executeNativePasses(NativePassRegistry.PassStage stage) {
@@ -4096,7 +4112,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.frame.flushDeferredFrameAndAwaitIdle("native-passes");
         }
         this.frame.closeMainCoalescedPassIfOpen();
-        long[] bindCache = new long[6];
+        long[] bindCache = facet$resetNativePassBindCache(this.nativePassBindCacheScratch);
         try {
             if (this.frame.frameBufferOpen && this.frame.commandState.recording()) {
                 int executed = this.owner.nativePassExecutor.executeStage(stage, this.frame.commandBuffer, this.targetWidth, this.targetHeight,
