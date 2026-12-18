@@ -274,7 +274,10 @@ public final class SnapshotPackTerrainDriver implements PackTerrainDriver {
         if (sink == null) {
             return;
         }
-        for (PackTerrainSnapshot.ShadowBlockEntitySnapshot e : snapshot.shadowBlockEntities()) {
+        java.util.List<PackTerrainSnapshot.ShadowBlockEntitySnapshot> entities =
+                snapshot.shadowBlockEntities();
+        for (int i = 0; i < entities.size(); i++) {
+            PackTerrainSnapshot.ShadowBlockEntitySnapshot e = entities.get(i);
             sink.accept(e.blockX(), e.blockY(), e.blockZ(), e.typeId());
         }
     }

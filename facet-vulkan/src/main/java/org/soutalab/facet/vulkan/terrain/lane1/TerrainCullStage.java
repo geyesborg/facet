@@ -21,6 +21,14 @@ import java.util.List;
  */
 public final class TerrainCullStage {
 
+    /**
+     * The shared origin pose for the convenience overloads. {@link CameraPose}
+     * is an immutable record and the cull tests only read the pose's
+     * coordinates synchronously, so one shared instance replaces a fresh
+     * allocation on every convenience call (#1822).
+     */
+    static final CameraPose ORIGIN_POSE = new CameraPose(0.0, 0.0, 0.0, 0.0f, 0.0f);
+
     private final TerrainWorld world;
 
     public TerrainCullStage(TerrainWorld world) {
@@ -30,7 +38,9 @@ public final class TerrainCullStage {
     /** Sections whose 16-cubed AABB is not fully outside any frustum plane, in descriptor order. */
     public List<SectionDesc> visibleSections(FrustumPlanes frustum, CameraPose pose) {
         List<SectionDesc> visible = new ArrayList<>();
-        for (SectionDesc desc : world.store().descriptors()) {
+        List<SectionDesc> descriptors = world.store().descriptors();
+        for (int i = 0; i < descriptors.size(); i++) {
+            SectionDesc desc = descriptors.get(i);
             if (sectionVisible(frustum, pose, desc)) {
                 visible.add(desc);
             }
@@ -42,7 +52,7 @@ public final class TerrainCullStage {
      * Convenience form for views whose origin is (0, 0, 0).
      */
     public List<SectionDesc> visibleSections(FrustumPlanes frustum) {
-        return visibleSections(frustum, new CameraPose(0.0, 0.0, 0.0, 0.0f, 0.0f));
+        return visibleSections(frustum, ORIGIN_POSE);
     }
 
     /**
@@ -64,7 +74,7 @@ public final class TerrainCullStage {
      * Convenience form for views whose origin is (0, 0, 0).
      */
     public static boolean sectionVisible(FrustumPlanes frustum, SectionDesc desc) {
-        return sectionVisible(frustum, new CameraPose(0.0, 0.0, 0.0, 0.0f, 0.0f), desc);
+        return sectionVisible(frustum, ORIGIN_POSE, desc);
     }
 
     /**
