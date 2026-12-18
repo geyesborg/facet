@@ -46,6 +46,14 @@ class FontBatchContractTest {
             0.0F, 0.0F, 0.0F, 1.0F,
     };
 
+    /** The matrix a refresh installs: a translation the identity does not have, so a run carrying it is told apart. */
+    private static final float[] REFRESHED = {
+            1.0F, 0.0F, 0.0F, 0.0F,
+            0.0F, 1.0F, 0.0F, 0.0F,
+            0.0F, 0.0F, 1.0F, 0.0F,
+            303.0F, 70.0F, 0.0F, 1.0F,
+    };
+
     /** The state view the batch reads, with the values the witness tests move. */
     private static final class State implements FontBatch.FontRunState {
         long targetIdentity = 1L;
@@ -55,9 +63,20 @@ class FontBatchContractTest {
         boolean cull;
         int colorMask = 0xF;
         long scissorKey;
+        boolean matricesDirty;
+        boolean refreshClearsDirty = true;
+        int refreshes;
+        float[] modelView = IDENTITY;
 
         @Override public boolean stalled() { return false; }
-        @Override public boolean matricesDirty() { return false; }
+        @Override public boolean matricesDirty() { return this.matricesDirty; }
+        @Override public void refreshMatrices() {
+            this.refreshes++;
+            if (this.refreshClearsDirty) {
+                this.matricesDirty = false;
+                this.modelView = REFRESHED;
+            }
+        }
         @Override public boolean mainTarget() { return true; }
         @Override public long targetIdentity() { return this.targetIdentity; }
         @Override public boolean texture2dEnabled() { return true; }
@@ -70,7 +89,7 @@ class FontBatchContractTest {
         @Override public boolean alphaTestEnabled() { return false; }
         @Override public float alphaFuncReference() { return 0.0F; }
         @Override public float[] projection() { return IDENTITY; }
-        @Override public float[] modelView() { return IDENTITY; }
+        @Override public float[] modelView() { return this.modelView; }
         @Override public boolean depthTestEnabled() { return this.depthTest; }
         @Override public boolean depthWriteEnabled() { return this.depthWrite; }
         @Override public boolean blendEnabled() { return this.blend; }
@@ -158,6 +177,65 @@ class FontBatchContractTest {
             batch.close();
             MemoryUtil.memFree(mapped);
             MemoryUtil.memFree(source);
+        }
+    }
+
+    /**
+     * Issue #1724: a segment appended while the mirror's matrices are dirty - the splash's shadow pass, the
+     * first string drawn under a freshly installed transform - refreshes the matrices and joins the coalesced
+     * run under them, instead of being refused onto the direct submission path its foreground twin never
+     * takes. The run the sink receives must carry the refreshed matrix, not the stale one the mirror held
+     * before the refresh.
+     */
+    @Test
+    void anAppendUnderDirtyMatricesRefreshesAndJoinsTheRunUnderTheRefreshedMatrices() {
+        FontBatch batch = new FontBatch();
+        State state = new State();
+        state.matricesDirty = true;
+        List<FontBatch.Run> runs = new ArrayList<>();
+        batch.facet$setFontRunState(state);
+        batch.facet$setFontRunSink(run -> {
+            runs.add(run);
+            return true;
+        });
+        java.nio.ByteBuffer buffer = MemoryUtil.memAlloc(VERTICES * STRIDE);
+        try {
+            long address = filledAddress(buffer);
+            assertTrue(append(batch, address),
+                    "the append under dirty matrices is taken after the refresh");
+            assertEquals(1, state.refreshes, "the append refreshed the matrices once");
+            batch.facet$flushPendingFontBatch("boundary");
+            assertEquals(1, runs.size(), "the segment went out as one coalesced run");
+            org.junit.jupiter.api.Assertions.assertArrayEquals(REFRESHED, runs.get(0).modelView,
+                    "the run carries the refreshed matrices it was appended under");
+        } finally {
+            MemoryUtil.memFree(buffer);
+        }
+    }
+
+    /**
+     * The other half of the same contract: a view whose refresh cannot capture (the matrices stay dirty)
+     * still refuses, so the segment falls back to the normal path exactly as it did before the refresh
+     * existed - the refresh widens the run's route, it does not weaken the stale-matrix invariant.
+     */
+    @Test
+    void anAppendStillRefusesWhenTheRefreshLeavesTheMatricesDirty() {
+        FontBatch batch = new FontBatch();
+        State state = new State();
+        state.matricesDirty = true;
+        state.refreshClearsDirty = false;
+        batch.facet$setFontRunState(state);
+        batch.facet$setFontRunSink(new Sink());
+        java.nio.ByteBuffer buffer = MemoryUtil.memAlloc(VERTICES * STRIDE);
+        try {
+            long address = filledAddress(buffer);
+            assertFalse(append(batch, address),
+                    "still dirty after the refresh: the append refuses and the caller falls back");
+            assertEquals(1, state.refreshes, "the refresh was attempted before the refusal");
+            assertEquals(0L, field(batch.facet$fontBatchSummary(), "fontRunsStarted"),
+                    "no run was started for the refused segment");
+        } finally {
+            MemoryUtil.memFree(buffer);
         }
     }
 
