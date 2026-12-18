@@ -492,9 +492,13 @@ final class TerrainCtm {
         return switch (scanned.rule().connect()) {
             case NONE -> false;
             case STATE -> state == other;
-            case BLOCK -> sameBlock(state, other);
+            // connect=block is the block name alone (the OptiFine grammar: "this block's
+            // name == neighbor block's name"), so wool and stained-glass variants of one
+            // block join each other; connect=state is the form that also compares metadata.
+            case BLOCK -> sameBlockName(state, other);
             case MATERIAL -> materials.apply(state) == materials.apply(other);
-            case BLOCK_OR_MATERIAL -> sameBlock(state, other) || materials.apply(state) == materials.apply(other);
+            case BLOCK_OR_MATERIAL -> sameBlockName(state, other)
+                    || materials.apply(state) == materials.apply(other);
             case TILE -> faceHasTexture(snapshot, data, i, other, dir, original);
         };
     }
@@ -537,6 +541,11 @@ final class TerrainCtm {
         return false;
     }
 
+    private boolean sameBlockName(int state, int other) {
+        return state == other || blockNames.apply(state).equals(blockNames.apply(other));
+    }
+
+    /** Same block and metadata: the crossed-squares column trace, not a connect test. */
     private boolean sameBlock(int state, int other) {
         return state == other || (blockNames.apply(state).equals(blockNames.apply(other))
                 && blockMetadata.applyAsInt(state) == blockMetadata.applyAsInt(other));
