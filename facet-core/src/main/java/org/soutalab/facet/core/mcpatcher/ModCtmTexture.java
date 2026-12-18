@@ -2,6 +2,7 @@ package org.soutalab.facet.core.mcpatcher;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 
@@ -25,11 +26,13 @@ import java.util.Set;
  *       texture chosen per block;</li>
  *   <li>{@code normal} (or no type) - the plain sprite.</li>
  * </ul>
- * A render {@code layer} is a property of the block, not the tile, and is
+ * A {@code ctm} texture also takes the mod's join options ({@link Joins}):
+ * {@code ignore_states}, {@code connect_inside} and {@code connect_to}. A
+ * render {@code layer} is a property of the block, not the tile, and is
  * judged where the block is (a block takes the static route only when it
- * renders in that one layer). Anything else (glow, {@code connect_to},
- * offsets, other types, animated grids) is unsupported and keeps the block on
- * the dynamic route, which asks the CTM mod for its quads.
+ * renders in that one layer). Anything else (glow, {@code use_actual_state},
+ * offsets, other types, animated grids) is unsupported and keeps the block
+ * on the dynamic route, which asks the CTM mod for its quads.
  *
  * <p>The tile pickers reproduce CTM 1.0.2.31's {@code TextureContextGrid}
  * classes exactly, so Facet draws the same tile the mod would.</p>
@@ -40,13 +43,58 @@ import java.util.Set;
  * @param height grid rows ({@code pattern}/{@code random}), else 1
  * @param tiles  grid tiles in row-major order ({@code pattern}/{@code random}); for {@code ctm},
  *               the five compact sources: base, joined, vertical, horizontal, inner corner
+ * @param joins  how a {@code ctm} texture joins its neighbours; {@link Joins#DEFAULT} otherwise
  */
-public record ModCtmTexture(Type type, String sprite, int width, int height, List<TileRef> tiles) {
+public record ModCtmTexture(Type type, String sprite, int width, int height, List<TileRef> tiles, Joins joins) {
 
     public enum Type { PLAIN, CTM, PATTERN, RANDOM, ALTERNATE }
 
+    /** The {@code extra} keys of a {@code ctm} texture: its join options. */
+    private static final Set<String> JOINED_KEYS = Set.of("ignore_states", "connect_inside", "connect_to",
+            "use_actual_state");
+
     public ModCtmTexture {
         tiles = List.copyOf(tiles);
+        joins = joins == null ? Joins.DEFAULT : joins;
+    }
+
+    public ModCtmTexture(Type type, String sprite, int width, int height, List<TileRef> tiles) {
+        this(type, sprite, width, height, tiles, Joins.DEFAULT);
+    }
+
+    /**
+     * How a {@code ctm} texture joins, as CTM 1.0.2.31's {@code TextureCTM} reads its
+     * {@code extra} object and {@code CTMLogic} applies it.
+     *
+     * @param ignoreStates  {@code ignore_states}: join any state of the same block, not only an
+     *                      equal state ({@code StateComparisonCallback.DEFAULT})
+     * @param connectInside {@code connect_inside}: whether the texture joins across a covered
+     *                      face; {@code null} follows the mod's {@code connectInsideCTM} setting
+     * @param connectTo     {@code connect_to}: when not empty, the blocks it joins to instead of
+     *                      the state comparison (the mod tests only the neighbour against them)
+     */
+    public record Joins(boolean ignoreStates, Boolean connectInside, List<ConnectTo> connectTo) {
+        public static final Joins DEFAULT = new Joins(false, null, List.of());
+
+        public Joins {
+            connectTo = List.copyOf(connectTo);
+        }
+
+        /** Whether the texture joins across a covered face under the mod's {@code connectInsideCTM}. */
+        public boolean connectsInside(boolean setting) {
+            return connectInside == null ? setting : connectInside;
+        }
+    }
+
+    /**
+     * One {@code connect_to} entry: a block, and optionally the values each named property may
+     * take ({@code "predicate": {"variation": ["0", "1"]}}); a neighbour matches when it is that
+     * block and every listed property has one of the listed values.
+     */
+    public record ConnectTo(String block, Map<String, Set<String>> properties) {
+        public ConnectTo {
+            properties = Map.copyOf(properties);
+        }
     }
 
     /**
@@ -62,7 +110,7 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
         String name = type == null ? "normal" : type.toLowerCase(Locale.ROOT);
         return switch (name) {
             case "normal" -> extraKeys.isEmpty() && textures == 0 ? Type.PLAIN : null;
-            case "ctm" -> extraKeys.isEmpty() && textures == 1 && !animated ? Type.CTM : null;
+            case "ctm" -> JOINED_KEYS.containsAll(extraKeys) && textures == 1 && !animated ? Type.CTM : null;
             case "pattern", "v", "random", "r" -> textures == 0 && !animated
                     && Set.of("size", "width", "height").containsAll(extraKeys)
                     ? (name.equals("pattern") || name.equals("v") ? Type.PATTERN : Type.RANDOM) : null;

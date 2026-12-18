@@ -3164,6 +3164,23 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         return state.getBlock().getMetaFromState(state);
     }
 
+    /** The named property's value of a state, as its property names it; null when the block has none. */
+    String ctmProperty(int id, String property) {
+        IBlockState state = states.get(id);
+        for (var entry : state.getProperties().entrySet()) {
+            if (entry.getKey().getName().equals(property)) {
+                return propertyValueName(entry.getKey(), entry.getValue());
+            }
+        }
+        return null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T extends Comparable<T>> String propertyValueName(
+            net.minecraft.block.properties.IProperty<T> property, Comparable<?> value) {
+        return property.getName((T) value);
+    }
+
     Material ctmMaterial(int id) {
         return states.get(id).getMaterial();
     }

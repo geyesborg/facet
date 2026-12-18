@@ -414,7 +414,14 @@ public final class CtmAtlas {
         }
         BufferedImage image = readImage(resources, location(png));
         if (supported == ModCtmTexture.Type.CTM) {
-            return joinedTexture(atlas, resources, image, png, sprite, textures.get(0).getAsString(), set, mipLevels);
+            ModCtmTexture.Joins joins = joinsOf(extra);
+            if (joins == null) {
+                return null;
+            }
+            ModCtmTexture joined = joinedTexture(atlas, resources, image, png, sprite, textures.get(0).getAsString(),
+                    set, mipLevels);
+            return joined == null ? null : new ModCtmTexture(joined.type(), joined.sprite(), joined.width(),
+                    joined.height(), joined.tiles(), joins);
         }
         boolean alternate = supported == ModCtmTexture.Type.ALTERNATE;
         int width = alternate ? 2 : extra.has("width") ? extra.get("width").getAsInt()
@@ -432,6 +439,87 @@ public final class CtmAtlas {
             }
         }
         return new ModCtmTexture(supported, sprite, width, height, tiles);
+    }
+
+    /**
+     * The join options of a {@code ctm} texture ({@code TextureCTM}'s {@code extra} keys), or null
+     * when they use a form Facet does not draw: {@code use_actual_state} (Facet compares the stored
+     * states), or a {@code connect_to} entry beyond a block and a property predicate.
+     */
+    static ModCtmTexture.Joins joinsOf(JsonObject extra) {
+        try {
+            if (extra.has("use_actual_state") && extra.get("use_actual_state").getAsBoolean()) {
+                return null;
+            }
+            boolean ignoreStates = extra.has("ignore_states") && extra.get("ignore_states").getAsBoolean();
+            Boolean connectInside = extra.has("connect_inside") ? extra.get("connect_inside").getAsBoolean() : null;
+            var connectTo = new ArrayList<ModCtmTexture.ConnectTo>();
+            if (extra.has("connect_to")) {
+                var value = extra.get("connect_to");
+                var entries = new ArrayList<com.google.gson.JsonElement>();
+                if (value.isJsonArray()) {
+                    value.getAsJsonArray().forEach(entries::add);
+                } else {
+                    entries.add(value);
+                }
+                for (var element : entries) {
+                    ModCtmTexture.ConnectTo entry = connectToOf(element);
+                    if (entry == null) {
+                        return null;
+                    }
+                    connectTo.add(entry);
+                }
+                if (connectTo.isEmpty()) {
+                    return null;
+                }
+            }
+            return new ModCtmTexture.Joins(ignoreStates, connectInside, connectTo);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** One {@code connect_to} entry: {@code {"block": name}} with an optional {@code "predicate"}. */
+    private static ModCtmTexture.ConnectTo connectToOf(com.google.gson.JsonElement element) {
+        if (!element.isJsonObject()) {
+            return null;
+        }
+        JsonObject object = element.getAsJsonObject();
+        if (!object.has("block") || object.entrySet().stream()
+                .anyMatch(entry -> !Set.of("block", "predicate").contains(entry.getKey()))) {
+            return null;
+        }
+        String block = new ResourceLocation(object.get("block").getAsString()).toString();
+        var properties = new HashMap<String, Set<String>>();
+        if (object.has("predicate")) {
+            // Facet matches one property against a list of values. A comparison ("compare_func"), a
+            // deferred or default value, or several properties (CTM's BlockstatePredicateParser)
+            // stay with the mod.
+            if (!object.get("predicate").isJsonObject()
+                    || object.getAsJsonObject("predicate").entrySet().size() != 1
+                    || object.getAsJsonObject("predicate").entrySet().stream().anyMatch(entry ->
+                            Set.of("compare_func", "defer", "default").contains(entry.getKey()))) {
+                return null;
+            }
+            for (var property : object.getAsJsonObject("predicate").entrySet()) {
+                var values = new HashSet<String>();
+                var value = property.getValue();
+                if (value.isJsonArray()) {
+                    for (var each : value.getAsJsonArray()) {
+                        if (!each.isJsonPrimitive()) {
+                            return null;
+                        }
+                        values.add(each.getAsString());
+                    }
+                } else if (value.isJsonPrimitive()) {
+                    values.add(value.getAsString());
+                } else {
+                    return null;
+                }
+                properties.put(property.getKey(), Set.copyOf(values));
+            }
+        }
+        return new ModCtmTexture.ConnectTo(block, properties);
     }
 
     private static BufferedImage readImage(IResourceManager resources, ResourceLocation png) throws IOException {
@@ -1058,7 +1146,7 @@ public final class CtmAtlas {
                     TextureAtlasSprite sprite = sprites.spriteAt(i);
                     return sprite == null ? null : sprite.getIconName();
                 }, data::ctmBlockName, data::ctmMetadata, data::ctmMaterial, tiles, mods, pairs, modTiles,
-                modSettings == null ? TerrainCtm.ModSettings.DEFAULT : modSettings);
+                modSettings == null ? TerrainCtm.ModSettings.DEFAULT : modSettings, data::ctmProperty);
     }
 
     /** A CTM mod texture with every tile's sprite found (added to {@code found}); null otherwise. */

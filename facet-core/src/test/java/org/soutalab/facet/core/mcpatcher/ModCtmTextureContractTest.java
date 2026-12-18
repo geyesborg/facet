@@ -44,7 +44,6 @@ class ModCtmTextureContractTest {
         assertEquals(ModCtmTexture.Type.ALTERNATE, ModCtmTexture.supportedType("ar", 0, Set.of(), false));
 
         // Glow, connect_to, offsets, animation on a grid or sheet, and other types stay with the mod.
-        assertNull(ModCtmTexture.supportedType("ctm", 1, Set.of("connect_to"), false));
         assertNull(ModCtmTexture.supportedType("ctm", 1, Set.of(), true));
         assertNull(ModCtmTexture.supportedType("normal", 0, Set.of("light"), false));
         assertNull(ModCtmTexture.supportedType("pattern", 0, Set.of("size", "light"), false));
@@ -54,6 +53,23 @@ class ModCtmTextureContractTest {
         for (String other : List.of("ctmh", "ctmv", "pillar", "sctm", "edges", "eldritch", "map")) {
             assertNull(ModCtmTexture.supportedType(other, 0, Set.of(), false), other);
         }
+    }
+
+    @Test
+    void theJoinOptionsAreCarriedByACtmTextureOnly() {
+        assertEquals(ModCtmTexture.Type.CTM, ModCtmTexture.supportedType("ctm", 1,
+                Set.of("ignore_states", "connect_inside", "connect_to", "use_actual_state"), false));
+        assertNull(ModCtmTexture.supportedType("normal", 0, Set.of("connect_to"), false));
+        assertNull(ModCtmTexture.supportedType("random", 0, Set.of("size", "ignore_states"), false));
+        assertNull(ModCtmTexture.supportedType("ctm", 1, Set.of("connect_to", "offset"), false));
+    }
+
+    @Test
+    void aTexturesConnectInsideOverridesTheModsSetting() {
+        assertTrue(ModCtmTexture.Joins.DEFAULT.connectsInside(true));
+        assertFalse(ModCtmTexture.Joins.DEFAULT.connectsInside(false));
+        assertTrue(new ModCtmTexture.Joins(false, true, java.util.List.of()).connectsInside(false));
+        assertFalse(new ModCtmTexture.Joins(false, false, java.util.List.of()).connectsInside(true));
     }
 
     @Test

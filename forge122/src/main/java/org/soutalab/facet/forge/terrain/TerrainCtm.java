@@ -50,6 +50,13 @@ final class TerrainCtm {
         boolean connectInside();
     }
 
+    /** A block state property's value by name ({@code IProperty.getName} of the value), or null when absent. */
+    interface StateProperties {
+        StateProperties NONE = (state, property) -> null;
+
+        String value(int state, String property);
+    }
+
     private static final String[] FACES = {"down", "up", "north", "south", "west", "east"};
     static String faceName(int dir) {
         return FACES[dir];
@@ -91,6 +98,11 @@ final class TerrainCtm {
      */
     private final Function<TileRef, Tile> modTiles;
     private final ModSettings modSettings;
+    private final StateProperties properties;
+    /** Which neighbour states a {@code connect_to} list matches, per list, filled as faces ask. */
+    private final java.util.concurrent.ConcurrentHashMap<ModCtmTexture.Joins,
+            java.util.concurrent.ConcurrentHashMap<Integer, Boolean>> connectTo =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private final boolean packRules;
     final boolean usesBiomes;
 
@@ -105,6 +117,15 @@ final class TerrainCtm {
                IntFunction<String> blockNames, IntUnaryOperator blockMetadata,
                IntFunction<?> materials, Map<TileRef, Tile> tiles, Map<Integer, ModTexture> mods,
                Map<String, ModTexture> pairs, Function<TileRef, Tile> modTiles, ModSettings modSettings) {
+        this(rules, spriteNames, blockNames, blockMetadata, materials, tiles, mods, pairs, modTiles, modSettings,
+                StateProperties.NONE);
+    }
+
+    TerrainCtm(McPatcherPackIndex rules, IntFunction<String> spriteNames,
+               IntFunction<String> blockNames, IntUnaryOperator blockMetadata,
+               IntFunction<?> materials, Map<TileRef, Tile> tiles, Map<Integer, ModTexture> mods,
+               Map<String, ModTexture> pairs, Function<TileRef, Tile> modTiles, ModSettings modSettings,
+               StateProperties properties) {
         var overlayRules = rules.ctmRules().stream()
                 .filter(rule -> rule.rule().method() == CtmRule.Method.OVERLAY_CTM && rule.cutoutOverlay()).toList();
         overlays = overlayRules.isEmpty() ? null
@@ -121,6 +142,7 @@ final class TerrainCtm {
         this.pairs = Map.copyOf(pairs);
         this.modTiles = modTiles;
         this.modSettings = modSettings;
+        this.properties = properties;
         this.packRules = rules.ctmRules().stream().anyMatch(rule -> rule.rule().method() != CtmRule.Method.OVERLAY_CTM);
         usesBiomes = rules.ctmRules().stream().anyMatch(rule -> !rule.rule().biomes().isEmpty());
     }
@@ -149,8 +171,9 @@ final class TerrainCtm {
         if (modSettings.disabled()) {
             return null;
         }
-        return resolve(modSettings.connectInside() ? mod.joinedInside() : mod.joined(),
-                snapshot, data, i, dir, original);
+        ModCtmTexture.Joins joins = mod.texture().joins();
+        return resolve(joins.connectsInside(modSettings.connectInside()) ? mod.joinedInside() : mod.joined(),
+                snapshot, data, i, dir, original, joins);
     }
 
     /** The cell a CTM mod {@code pattern} or {@code random} texture draws on one face (ModCtmTexture). */
@@ -225,6 +248,12 @@ final class TerrainCtm {
 
     private Tile resolve(CtmResolver rules, WorldSectionSnapshot snapshot, BlockFaceData data,
                          int i, int dir, int original) {
+        return resolve(rules, snapshot, data, i, dir, original, null);
+    }
+
+    /** {@code joins} is the CTM mod texture's join test, or null for a resource-pack rule's own. */
+    private Tile resolve(CtmResolver rules, WorldSectionSnapshot snapshot, BlockFaceData data,
+                         int i, int dir, int original, ModCtmTexture.Joins joins) {
         if (dir < 0 || dir >= TerrainDirs.COUNT) {
             return null;
         }
@@ -240,7 +269,7 @@ final class TerrainCtm {
                 faceName(dir), snapshot.ctmBiome(i), y, 0, x, y, z, dir, 0,
                 pattern[0], pattern[1], linked[0], linked[1], linked[2],
                 patternOpposite[0], patternOpposite[1]);
-        return rules.resolve(query, rule -> neighbours(snapshot, data, rule, i, dir, state, original),
+        return rules.resolve(query, rule -> neighbours(snapshot, data, rule, i, dir, state, original, joins),
                         rule -> rule.metadata().isEmpty() || rule.metadata().contains(blockMetadata.applyAsInt(state)),
                         ref -> ref.kind() == TileRef.Kind.DEFAULT || tileFor(ref) != null)
                 .map(result -> tileFor(result.tile())).orElse(null);
@@ -364,7 +393,7 @@ final class TerrainCtm {
     }
 
     private int neighbours(WorldSectionSnapshot snapshot, BlockFaceData data, ScannedCtmRule scanned,
-                           int i, int dir, int state, int original) {
+                           int i, int dir, int state, int original, ModCtmTexture.Joins joins) {
         switch (scanned.rule().method()) {
             case FIXED, REPEAT, RANDOM, ALL, SIDES -> { return 0; }
             default -> { }
@@ -375,9 +404,9 @@ final class TerrainCtm {
         int mask = 0;
         for (int bit = 0; bit < HORIZONTAL.length; bit++) {
             int nearby = i + HORIZONTAL[bit] * right + VERTICAL[bit] * up;
-            if (connects(snapshot, data, scanned, nearby, dir, state, original)
+            if (connects(snapshot, data, scanned, nearby, dir, state, original, joins)
                     && (!scanned.rule().innerSeams()
-                        || !connects(snapshot, data, scanned, nearby + front, dir, state, original))) {
+                        || !connects(snapshot, data, scanned, nearby + front, dir, state, original, joins))) {
                 mask |= 1 << bit;
             }
         }
@@ -385,10 +414,13 @@ final class TerrainCtm {
     }
 
     private boolean connects(WorldSectionSnapshot snapshot, BlockFaceData data, ScannedCtmRule scanned,
-                             int i, int dir, int state, int original) {
+                             int i, int dir, int state, int original, ModCtmTexture.Joins joins) {
         int other = snapshot.stateAt(i);
         if (data.isAir(other)) {
             return false;
+        }
+        if (joins != null) {
+            return modConnects(joins, state, other);
         }
         return switch (scanned.rule().connect()) {
             case NONE -> false;
@@ -398,6 +430,44 @@ final class TerrainCtm {
             case BLOCK_OR_MATERIAL -> sameBlock(state, other) || materials.apply(state) == materials.apply(other);
             case TILE -> faceHasTexture(snapshot, data, i, other, dir, original);
         };
+    }
+
+    /**
+     * CTM 1.0.2.31's join test for one of its {@code ctm} textures ({@code TextureCTM.connectTo}):
+     * a {@code connect_to} list replaces the state comparison and tests only the neighbour;
+     * otherwise {@code StateComparisonCallback.DEFAULT} joins an equal state, or with
+     * {@code ignore_states} any state of the same block.
+     */
+    private boolean modConnects(ModCtmTexture.Joins joins, int state, int other) {
+        if (!joins.connectTo().isEmpty()) {
+            return connectTo.computeIfAbsent(joins, unused -> new java.util.concurrent.ConcurrentHashMap<>())
+                    .computeIfAbsent(other, unused -> matchesConnectTo(joins, other));
+        }
+        if (state == other) {
+            return true;
+        }
+        return joins.ignoreStates() && blockNames.apply(state).equals(blockNames.apply(other));
+    }
+
+    private boolean matchesConnectTo(ModCtmTexture.Joins joins, int other) {
+        String block = blockNames.apply(other);
+        for (ModCtmTexture.ConnectTo entry : joins.connectTo()) {
+            if (!entry.block().equals(block)) {
+                continue;
+            }
+            boolean all = true;
+            for (var property : entry.properties().entrySet()) {
+                String value = properties.value(other, property.getKey());
+                if (value == null || !property.getValue().contains(value)) {
+                    all = false;
+                    break;
+                }
+            }
+            if (all) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean sameBlock(int state, int other) {
