@@ -22325,6 +22325,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * record did, so a census line can say which layer answered without a second lookup. Null when neither has a depth
      * texture for this identity. Both the window path and the routed pass ask this one question here rather than
      * carrying two copies of it.
+     * <p>
+     * The returned array is the recorder's {@code windowDepthRecordScratch}, refilled in place on every call
+     * (#1822 next58): the one caller reads all four components synchronously into locals and retains nothing,
+     * and no call between this return and those reads (the shared-depth ensure and its census line) can come
+     * back here - this method has no other call site - so the refill cannot be observed mid-read.
      */
     int[] facet$depthTextureForTarget(long identity) {
         int depthTexture = this.publishedTextures.depthTexture(identity);
@@ -22339,11 +22344,31 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (depthTexture == 0) {
             return null;
         }
-        int[] size = textureSize(depthTexture);
-        if (size == null || size.length < 2 || size[0] <= 0 || size[1] <= 0) {
-            return new int[] {depthTexture, 0, 0, source};
+        return facet$depthRecordInto(depthTexture, source, this.windowDepthExtentScratch,
+                this.windowDepthRecordScratch);
+    }
+
+    /**
+     * Fills {@code record} with a depth texture's record {@code {texture, width, height, source}} and
+     * returns it, asking the extent through {@code extentScratch} rather than a fresh array (#1822
+     * next58). A texture with no positive extent on either axis reads as {@code {texture, 0, 0, source}} -
+     * the zero components are written, not left over from an earlier record - and every component of
+     * both arrays is rewritten on every call, so a refill never leaves a previous window's values behind.
+     * Static and device-free so the fill itself is executable in a contract test; the identity resolution
+     * that feeds it stays in {@link #facet$depthTextureForTarget}.
+     */
+    static int[] facet$depthRecordInto(int depthTexture, int source, int[] extentScratch, int[] record) {
+        int[] size = textureSizeInto(depthTexture, extentScratch);
+        record[0] = depthTexture;
+        record[3] = source;
+        if (size[0] <= 0 || size[1] <= 0) {
+            record[1] = 0;
+            record[2] = 0;
+            return record;
         }
-        return new int[] {depthTexture, size[0], size[1], source};
+        record[1] = size[0];
+        record[2] = size[1];
+        return record;
     }
 
 
@@ -29151,6 +29176,20 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     private final int[] rawColorExtentScratch = new int[2];
     private final int[] rawDepthExtentScratch = new int[2];
+
+    /**
+     * Scratches for a window's depth record (#1822 next58): {@link #facet$depthTextureForTarget} refills
+     * {@code windowDepthExtentScratch} in place through {@link #textureSizeInto} and returns
+     * {@code windowDepthRecordScratch} carrying {@code {texture, width, height, source}}. The extent gets
+     * its own scratch, separate from the result, because the result's texture and source components are
+     * written before the extent is read. The one caller (the window open in {@code recordImmediateOnlyPass})
+     * reads all four components synchronously into locals and retains nothing, and no call between the
+     * return and the last read re-enters {@code facet$depthTextureForTarget} - it has no other call site -
+     * so a refill cannot clobber a record mid-read. Every component of both arrays is rewritten on every
+     * call that reaches them, so no stale extent or record survives into the next window.
+     */
+    private final int[] windowDepthRecordScratch = new int[4];
+    private final int[] windowDepthExtentScratch = new int[2];
 
     static int[] facet$rawColorAttachmentsInto(int framebuffer, int[] out) {
         // FramebufferAttachmentTable.colorAttachments copies the recorded slot array
