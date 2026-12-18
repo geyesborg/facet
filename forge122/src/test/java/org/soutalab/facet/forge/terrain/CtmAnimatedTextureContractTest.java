@@ -278,6 +278,29 @@ class CtmAnimatedTextureContractTest {
     }
 
     @Test
+    void aggregateBudgetRefusesPastTwentyEightMiBAndResetsPerRegistration() {
+        CtmAtlas.resetComposedBudget();
+        // 47 joined tiles, 32 frames, 32px = about 6.2 MB each; four fit 28 MiB, fifth refused.
+        for (int i = 0; i < 4; i++) {
+            assertTrue(CtmAtlas.reserveComposed(47L * 32, 32), "texture " + i);
+        }
+        assertFalse(CtmAtlas.reserveComposed(47L * 32, 32),
+                "aggregate past 28 MiB stays with the CTM mod even though each fits alone");
+        assertTrue(CtmAtlas.reserveComposed(47, 16), "a small texture still fits the remainder");
+        CtmAtlas.resetComposedBudget();
+        assertEquals(0, CtmAtlas.composedBytesReserved());
+        assertTrue(CtmAtlas.reserveComposed(47L * 32, 32), "reset per registration frees the budget");
+        CtmAtlas.resetComposedBudget();
+    }
+
+    @Test
+    void aggregateBudgetRefusesOversizeWithoutReserving() {
+        CtmAtlas.resetComposedBudget();
+        assertFalse(CtmAtlas.reserveComposed(47L * 256, 64), "per-texture guard still applies");
+        assertEquals(0, CtmAtlas.composedBytesReserved());
+    }
+
+    @Test
     void aComposedTileIsAnAnimatedSpriteOnTheSourceTimeline() {
         var timeline = section(2, true, new AnimationFrame(1), new AnimationFrame(0, 3));
         var composed = CtmAtlas.animationPlan(
