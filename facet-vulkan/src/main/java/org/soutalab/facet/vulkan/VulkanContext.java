@@ -3909,7 +3909,8 @@ public final class VulkanContext {
                 VkCommandBuffer cb = entries.get(i).commandBuffer;
                 cbHandles[i] = cb != null ? cb.address() : 0L;
             }
-            Discrim1494PresentProbe.noteSubmittedBatch(batch.serial, cbHandles, cbHandles.length);
+            Discrim1494PresentProbe.noteSubmittedBatch(batch.serial, cbHandles, cbHandles.length,
+                    batch.timelineValue);
         }
         // Issue #1878 instrument: describe this batch as it is about to reach the queue
         // (post-expansion, post-allocation), so a chunk failure below can print what the
@@ -6299,6 +6300,14 @@ public final class VulkanContext {
 
     void facet$setEntryRecordingFrameHint(long recordingFrameId) {
         this.entryRecordingFrameHint = recordingFrameId;
+    }
+
+    /**
+     * {@return the frame timeline's current GPU-completed counter value} for the
+     * #1494 K10 instrument, or -1 when there is no timeline or the read fails.
+     */
+    public long facet$frameTimelineCompletedValue() {
+        return guardedCompletedValue();
     }
 
     /** {@return the serial of the most recently submitted batch, or 0 when none has been submitted}. */

@@ -3126,6 +3126,13 @@ public final class VulkanSwapchain {
             }
             presentQueueNanos += System.nanoTime() - queueStartedNanos;
             presentStageCalls++;
+            // #1494 K10: sample the frame timeline's GPU-completed value
+            // immediately after the direct present returns, before any
+            // readback submission can advance it.
+            if (Discrim1494PresentProbe.enabled()) {
+                Discrim1494PresentProbe.notePresentReturned(
+                        this.context.facet$frameTimelineCompletedValue());
+            }
             target.releasePresentBorrow();
             if (presented == VK_SUBOPTIMAL_KHR || presented == VK_ERROR_OUT_OF_DATE_KHR) {
                 this.outOfDate = true;

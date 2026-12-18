@@ -10,6 +10,7 @@ import org.lwjgl.vulkan.VkCommandBufferAllocateInfo;
 import org.lwjgl.vulkan.VkCommandBufferBeginInfo;
 import org.lwjgl.vulkan.VkCommandPoolCreateInfo;
 import org.soutalab.facet.core.DebugProps;
+import org.soutalab.facet.vulkan.DrawCounters;
 import org.soutalab.facet.core.frame.ActiveRenderTargets;
 import org.soutalab.facet.core.frame.FrameContext;
 import org.soutalab.facet.core.shader.AttachmentBlendSpec;
@@ -4998,6 +4999,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                         PackStageSlice.FULLSCREEN);
                 // S4 final form: VBO-less fullscreen triangle synthesized from gl_VertexIndex.
                 vkCmdDraw(cmd, 3, 1, 0, 0);
+                DrawCounters.notePackDraw();
             } finally {
                 endRendering(cmd);
             }
@@ -5110,6 +5112,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, key, slot, env,
                         PackStageSlice.FULLSCREEN);
                 vkCmdDraw(cmd, 3, 1, 0, 0);
+                DrawCounters.notePackDraw();
             } finally {
                 endRendering(cmd);
             }
