@@ -209,6 +209,38 @@ public final class Discrim1494PresentProbe {
     private static String auditK8Text = "postBeginClearColorImage=0 postBeginClearAttachments=0 postBeginUndefinedBarrier=0 lastPostBeginClearSeat=none";
     private static String auditK9Text = "borrowPassDraws=0 borrowPassesClosed=0 borrowPassOpen=false";
 
+    // --- #1494 K9b/K10 instruments (facet-1494k9bk10-1218, PREREG in
+    // facet-1494vis-1218/RESULT.md) ---
+    // K9b: per-CB draw windows over the recorded-draw census (DrawCounters'
+    // Lane1/Lane2/pack issuance seats). The K9 single window kept only the
+    // first begin's snapshot and its source counter never saw the borrow
+    // pass's real draws; K9b keeps one snapshot per begin CB (bounded) and
+    // sums each window's delta at its matching end.
+    private static final int WINDOW_CB_CAP = 16;
+    private static final long[] windowCbs = new long[WINDOW_CB_CAP];
+    private static final long[] windowSnapshots = new long[WINDOW_CB_CAP];
+    private static int windowCount;
+    private static boolean windowOverflow;
+    private static long borrowPassDrawsK9b;
+    private static int borrowPassesClosedK9b;
+    // K10: batch serial -> timeline value registry (fed by submitBatch via
+    // noteSubmittedBatch), and the frame timeline's GPU-completed value read
+    // immediately after each direct present returns, keyed by that present's
+    // fold batch serial. The audit snapshot joins the two for the black
+    // frame's fold batch: completed < foldTimeline means the fold batch had
+    // not completed when its present returned.
+    private static final int BATCH_TIMELINE_CAP = 8192;
+    private static final long[] submittedBatchSerials = new long[BATCH_TIMELINE_CAP];
+    private static final long[] submittedBatchTimelineValues = new long[BATCH_TIMELINE_CAP];
+    private static int submittedBatchCount;
+    private static boolean submittedBatchOverflow;
+    private static final int PRESENT_RETURN_CAP = 256;
+    private static final long[] presentReturnSerials = new long[PRESENT_RETURN_CAP];
+    private static final long[] presentReturnCompletedValues = new long[PRESENT_RETURN_CAP];
+    private static int presentReturnCount;
+    private static String auditK10Text = "foldTimelineValue=0 presentCompletedValue=-1"
+            + " beginCbRegistered=0 beginCbMatched=0 beginCbCrossCheckDiff=0";
+
     static String clearKindName(int kind) {
         switch (kind) {
             case CLEAR_COLOR_IMAGE: return "ClearColorImage";
@@ -236,9 +268,123 @@ public final class Discrim1494PresentProbe {
         return true;
     }
 
+    /** Pure: index of {@code cb} in the window table, or -1 (K9b window lookup). */
+    static int windowIndexOf(long[] cbs, int count, long cb) {
+        if (cb == 0L) return -1;
+        for (int i = 0; i < count; i++) {
+            if (cbs[i] == cb) return i;
+        }
+        return -1;
+    }
+
+    /** Pure: the timeline value a batch serial will signal, or 0 when unregistered (K10). */
+    static long timelineValueForSerial(long[] serials, long[] values, int count, long serial) {
+        if (serial <= 0L) return 0L;
+        for (int i = count - 1; i >= 0; i--) {
+            if (serials[i] == serial) return values[i];
+        }
+        return 0L;
+    }
+
+    /** Pure: the GPU-completed timeline value read just after the present of {@code serial}'s fold batch returned, or -1 when unrecorded (K10). */
+    static long presentCompletedForSerial(long[] serials, long[] values, int count, long serial) {
+        if (serial <= 0L) return -1L;
+        for (int i = count - 1; i >= 0; i--) {
+            if (serials[i] == serial) return values[i];
+        }
+        return -1L;
+    }
+
+    /** Pure: begin CBs registered in the interval minus those the K7 registry matched to a submission (K10 cross-check). */
+    static int crossCheckDiff(int registered, int matched) {
+        return Math.max(0, registered - matched);
+    }
+
+    /**
+     * K10: records the frame timeline's GPU-completed value read immediately
+     * after a direct present returned, keyed by that present's fold batch
+     * serial (the probe's last recorded fold). Called from the direct-present
+     * seat in VulkanSwapchain only.
+     */
+    public static synchronized void notePresentReturned(long completedValue) {
+        if (!enabled() || lastFoldBatchSerial <= 0L) return;
+        long serial = lastFoldBatchSerial;
+        int existing = -1;
+        for (int i = presentReturnCount - 1; i >= 0; i--) {
+            if (presentReturnSerials[i] == serial) { existing = i; break; }
+        }
+        if (existing >= 0) {
+            presentReturnCompletedValues[existing] = completedValue;
+        } else if (presentReturnCount < PRESENT_RETURN_CAP) {
+            presentReturnSerials[presentReturnCount] = serial;
+            presentReturnCompletedValues[presentReturnCount] = completedValue;
+            presentReturnCount++;
+        } else {
+            System.arraycopy(presentReturnSerials, 1, presentReturnSerials, 0, PRESENT_RETURN_CAP - 1);
+            System.arraycopy(presentReturnCompletedValues, 1, presentReturnCompletedValues, 0,
+                    PRESENT_RETURN_CAP - 1);
+            presentReturnSerials[PRESENT_RETURN_CAP - 1] = serial;
+            presentReturnCompletedValues[PRESENT_RETURN_CAP - 1] = completedValue;
+        }
+    }
+
+    private static int beginCbMatchedCount() {
+        int matched = 0;
+        for (int i = 0; i < beginCbCount; i++) {
+            if (submittedBatchFor(submittedCbHandles, submittedCbBatches, submittedCbCount,
+                    beginCbHandles[i]) > 0L) matched++;
+        }
+        return matched;
+    }
+
+    private static String computeK10Text() {
+        int matched = beginCbMatchedCount();
+        return "foldTimelineValue=" + timelineValueForSerial(submittedBatchSerials,
+                        submittedBatchTimelineValues, submittedBatchCount, lastFoldBatchSerial)
+                + " presentCompletedValue=" + presentCompletedForSerial(presentReturnSerials,
+                        presentReturnCompletedValues, presentReturnCount, lastFoldBatchSerial)
+                + " beginCbRegistered=" + beginCbCount
+                + " beginCbMatched=" + matched
+                + " beginCbCrossCheckDiff=" + crossCheckDiff(beginCbCount, matched);
+    }
+
+    private static String computeK9bText() {
+        long draws = borrowPassDrawsK9b;
+        long now = DrawCounters.recordedDraws();
+        for (int i = 0; i < windowCount; i++) {
+            draws += Math.max(0L, now - windowSnapshots[i]);
+        }
+        return "k9bDraws=" + draws + " k9bPassesClosed=" + borrowPassesClosedK9b
+                + " k9bWindowsOpen=" + windowCount + " k9bWindowOverflow=" + windowOverflow
+                + " k9bLane1=" + DrawCounters.lane1Draws()
+                + " k9bLane2=" + DrawCounters.lane2Draws()
+                + " k9bPack=" + DrawCounters.packDraws();
+    }
+
     /** K7: records that batch {@code batchSerial} submitted the given CB handles. Called from submitBatch only. */
     public static synchronized void noteSubmittedBatch(long batchSerial, long[] cbHandles, int cbCount) {
+        noteSubmittedBatch(batchSerial, cbHandles, cbCount, 0L);
+    }
+
+    /** K10: as {@link #noteSubmittedBatch(long, long[], int)}, also registering the batch's timeline value. */
+    public static synchronized void noteSubmittedBatch(long batchSerial, long[] cbHandles, int cbCount,
+            long timelineValue) {
         if (!enabled() || batchSerial <= 0L) return;
+        if (timelineValue > 0L) {
+            int existing = -1;
+            for (int i = submittedBatchCount - 1; i >= 0; i--) {
+                if (submittedBatchSerials[i] == batchSerial) { existing = i; break; }
+            }
+            if (existing >= 0) {
+                submittedBatchTimelineValues[existing] = timelineValue;
+            } else if (submittedBatchCount < BATCH_TIMELINE_CAP) {
+                submittedBatchSerials[submittedBatchCount] = batchSerial;
+                submittedBatchTimelineValues[submittedBatchCount] = timelineValue;
+                submittedBatchCount++;
+            } else {
+                submittedBatchOverflow = true;
+            }
+        }
         for (int i = 0; i < cbCount; i++) {
             long handle = cbHandles[i];
             if (handle == 0L) continue;
@@ -266,7 +412,21 @@ public final class Discrim1494PresentProbe {
 
     /** K9: closes the open borrow pass (funnel endRendering seat) and accumulates its draws. */
     public static synchronized void noteBorrowPassEnd(long cbHandle) {
-        if (!enabled() || openBorrowPassCb == 0L) return;
+        if (!enabled()) return;
+        // K9b: close this CB's own window, whichever CB ends (the K9 single
+        // window below only ever tracked the first open CB).
+        if (cbHandle != 0L) {
+            int idx = windowIndexOf(windowCbs, windowCount, cbHandle);
+            if (idx >= 0) {
+                borrowPassDrawsK9b += Math.max(0L,
+                        DrawCounters.recordedDraws() - windowSnapshots[idx]);
+                borrowPassesClosedK9b++;
+                windowCount--;
+                windowCbs[idx] = windowCbs[windowCount];
+                windowSnapshots[idx] = windowSnapshots[windowCount];
+            }
+        }
+        if (openBorrowPassCb == 0L) return;
         if (cbHandle != 0L && cbHandle != openBorrowPassCb) return;
         borrowPassDraws += Math.max(0L, DrawCounters.totalDraws() - openBorrowPassDrawSnapshot);
         borrowPassesClosed++;
@@ -313,7 +473,7 @@ public final class Discrim1494PresentProbe {
 
     /** K7-K9: the audit snapshot a BLACK_AUDIT line appends (via foldSummary). */
     public static synchronized String k789Summary() {
-        return auditK7Text + " " + auditK8Text + " " + auditK9Text;
+        return auditK7Text + " " + auditK8Text + " " + auditK9Text + " " + auditK10Text;
     }
 
     /** Pure: whether a folded entry's recording generation is the presented frame's (K4 verdict). */
@@ -484,6 +644,17 @@ public final class Discrim1494PresentProbe {
                 openBorrowPassCb = cbHandle;
                 openBorrowPassDrawSnapshot = DrawCounters.totalDraws();
             }
+            // K9b: per-CB window over the recorded-draw census (a begin on an
+            // already-open CB keeps its first snapshot).
+            if (windowIndexOf(windowCbs, windowCount, cbHandle) < 0) {
+                if (windowCount < WINDOW_CB_CAP) {
+                    windowCbs[windowCount] = cbHandle;
+                    windowSnapshots[windowCount] = DrawCounters.recordedDraws();
+                    windowCount++;
+                } else {
+                    windowOverflow = true;
+                }
+            }
         }
         int seatCode = seat >= 0 && seat < SEAT_COUNT ? seat : SEAT_OTHER;
         borrowPassBegins++;
@@ -570,11 +741,13 @@ public final class Discrim1494PresentProbe {
                             beginAcquireSerials, beginAcquireSerialCount,
                             beginAcquireSerialOverflow, currentBorrowAcquireSerial)
                     + " " + computeK7Text() + " " + computeK8Text() + " " + computeK9Text()
+                    + " " + computeK9bText() + " " + computeK10Text()
                     + " restingLayout=" + restingLayout);
         }
         auditK7Text = computeK7Text();
         auditK8Text = computeK8Text();
-        auditK9Text = computeK9Text();
+        auditK9Text = computeK9Text() + " " + computeK9bText();
+        auditK10Text = computeK10Text();
         beginCbCount = 0;
         beginCbOverflow = false;
         java.util.Arrays.fill(postBeginClears, 0);
@@ -582,6 +755,10 @@ public final class Discrim1494PresentProbe {
         borrowPassDraws = 0L;
         borrowPassesClosed = 0;
         openBorrowPassCb = 0L;
+        borrowPassDrawsK9b = 0L;
+        borrowPassesClosedK9b = 0;
+        windowCount = 0;
+        windowOverflow = false;
         attachDeclares = 0;
         java.util.Arrays.fill(attachDeclaresBySeat, 0);
         java.util.Arrays.fill(borrowPassBeginsBySeat, 0);

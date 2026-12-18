@@ -21,6 +21,15 @@ public final class DrawCounters {
     private static long lastReportedUploads;
     private static long lastReportedUploadBytes;
 
+    // #1494 K9b: per-seat recorded-draw census. The K9 snapshot source (totalDraws)
+    // only ever saw VulkanDynamicMesh's indexed note, so the borrow pass's real
+    // content (Lane 1 indirect, Lane 2 immediate, pack executor) read as zero.
+    // These three counters are noted at the actual vkCmdDraw* issuance seats of
+    // each path, and their sum is the K9b snapshot source.
+    private static long LANE1_DRAWS;
+    private static long LANE2_DRAWS;
+    private static long PACK_DRAWS;
+
     private static long lastReportedIndexed;
     private static long lastReportedFrame = -1L;
 
@@ -78,6 +87,38 @@ public final class DrawCounters {
     public static void noteUpload(long bytes) {
         UPLOADS++;
         UPLOAD_BYTES += bytes;
+    }
+
+    /** One Lane 1 terrain draw command (indirect, indirect-count, or the direct fallback) was issued. */
+    public static void noteLane1Draw() {
+        LANE1_DRAWS++;
+    }
+
+    /** One Lane 2 immediate draw command was issued. */
+    public static void noteLane2Draw() {
+        LANE2_DRAWS++;
+    }
+
+    /** One pack executor draw command was issued. */
+    public static void notePackDraw() {
+        PACK_DRAWS++;
+    }
+
+    /** {@return the K9b recorded-draw total: Lane 1 + Lane 2 + pack issuance seats summed}. */
+    public static long recordedDraws() {
+        return LANE1_DRAWS + LANE2_DRAWS + PACK_DRAWS;
+    }
+
+    public static long lane1Draws() {
+        return LANE1_DRAWS;
+    }
+
+    public static long lane2Draws() {
+        return LANE2_DRAWS;
+    }
+
+    public static long packDraws() {
+        return PACK_DRAWS;
     }
 
     /** One non-indexed {@code vkCmdDraw} was recorded. */

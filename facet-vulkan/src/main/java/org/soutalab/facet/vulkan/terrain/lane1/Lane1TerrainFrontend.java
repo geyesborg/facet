@@ -43,6 +43,7 @@ import org.lwjgl.vulkan.VkViewport;
 import org.lwjgl.vulkan.VkWriteDescriptorSet;
 import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.core.frame.ActiveRenderTargets;
+import org.soutalab.facet.vulkan.DrawCounters;
 import org.soutalab.facet.vulkan.PipelineCreateCensus;
 import org.soutalab.facet.vulkan.SelectionMatrixDump;
 import org.soutalab.facet.vulkan.VulkanDepthFormat;
@@ -2576,6 +2577,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     int batch = indirectBatchSize(count - submitted, maxDrawCount);
                     VK10.vkCmdDrawIndexedIndirect(cmd, indirectBuffers[slot].buffer(),
                             (long) (base + submitted) * COMMAND_STRIDE, batch, COMMAND_STRIDE);
+                    DrawCounters.noteLane1Draw();
                     submitted += batch;
                     if (sinkTrace) {
                         traceDrawIndirectCalls++;
@@ -2600,6 +2602,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     int command = i * 4;
                     VK10.vkCmdDrawIndexed(cmd, packed[command], 1, 0, packed[command + 1] * 4,
                             packed[command + 2]);
+                    DrawCounters.noteLane1Draw();
                 }
                 if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkIssue");
                 if (sinkTrace) {
@@ -4311,6 +4314,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     drawRegion = 7;
                     drawBase = 4 * MAX_AXIS_RUNS_PER_SECTION + 2;
                 }
+                DrawCounters.noteLane1Draw();
                 VK12.vkCmdDrawIndexedIndirectCount(cmd, cmds.buffer(),
                         (long) drawBase * MAX_SECTIONS * COMMAND_STRIDE, ctrs.buffer(),
                         (long) drawRegion * Integer.BYTES, maxDraws, COMMAND_STRIDE);
