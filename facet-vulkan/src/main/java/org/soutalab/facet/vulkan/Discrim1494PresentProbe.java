@@ -647,6 +647,7 @@ public final class Discrim1494PresentProbe {
     /** K9: closes the open borrow pass (funnel endRendering seat) and accumulates its draws. */
     public static synchronized void noteBorrowPassEnd(long cbHandle) {
         if (!enabled()) return;
+        noteK20BracketEnd(cbHandle);
         // K9b: close this CB's own window, whichever CB ends (the K9 single
         // window below only ever tracked the first open CB).
         if (cbHandle != 0L) {
@@ -1233,6 +1234,133 @@ public final class Discrim1494PresentProbe {
                 + " k19bFollowedByWindow=" + followed;
     }
 
+    // --- #1494 K20 instruments (facet-k20impl-1219, PREREG-K20 in
+    // facet-1494next2282-1219/RESULT.md, posted as issue #1494 comment
+    // 7853054836; verdict bands FAIL-A/B/C/D pre-registered there) ---
+    // K20a: at the sink-indirect issue seat, the section descriptor the
+    // draw's vertex fetch will read (descs[firstInstance], as uploaded into
+    // this frame slot's frameDescs) is snapshotted word-for-word beside the
+    // CPU-side expected descriptor from the store, with both generation
+    // stamps (the slot's synced mutation sequence vs the store's live one).
+    // K20b: per content window, the begin/end bracket count on the content
+    // window's own CB and that CB's submit serial / completion, joined from
+    // the K7/K10 submit ledger. K20c: the sink draw's fragment count,
+    // noted by the Lane 1 occlusion query (K20OcclusionProbe).
+    public static final int K20_DESC_WORDS = 16;
+    private static final int K20_BRACKET_CAP = 256;
+    private static final java.util.HashMap<Integer, int[]> k20DescUploaded = new java.util.HashMap<>();
+    private static final java.util.HashMap<Integer, int[]> k20DescExpected = new java.util.HashMap<>();
+    private static final java.util.HashMap<Integer, long[]> k20DescGens = new java.util.HashMap<>();
+    private static final long[] k20BeginCbs = new long[K20_BRACKET_CAP];
+    private static final long[] k20EndCbs = new long[K20_BRACKET_CAP];
+    private static int k20BeginCount;
+    private static int k20EndCount;
+    private static boolean k20BracketOverflow;
+    private static long k20Fragments = -1L;
+    private static String auditK20Text = "k20DescSlot=-1 k20DescWords=NA k20DescGen=-1"
+            + " k20DescExpectedGen=-1 k20DescMatch=false k20DescAllZero=false k20DescQuadTotal=-1"
+            + " k20Bracket=0 k20BracketEnds=0 k20SubmitSerial=0 k20SubmittedBeforePresent=false"
+            + " k20SubmitCompletedValue=0 k20Fragments=-1";
+
+    /** Pure: whether every descriptor word is zero (a never-written slot). */
+    static boolean k20DescAllZero(int[] words) {
+        if (words == null) return false;
+        for (int w : words) if (w != 0) return false;
+        return true;
+    }
+
+    /** Pure: whether two descriptor word snapshots are identical. */
+    static boolean k20DescMatches(int[] a, int[] b) {
+        if (a == null || b == null || a.length != b.length) return false;
+        for (int i = 0; i < a.length; i++) if (a[i] != b[i]) return false;
+        return true;
+    }
+
+    /** Pure: the descriptor's total quad count (words 8 + 9 of the SectionDesc layout), or -1. */
+    static long k20DescQuadTotal(int[] words) {
+        if (words == null || words.length < 10) return -1L;
+        return (long) words[8] + (long) words[9];
+    }
+
+    /** Pure: how many entries of {@code cbs[0..count)} equal {@code cb}. */
+    static int k20BracketCount(long[] cbs, int count, long cb) {
+        if (cb == 0L) return 0;
+        int n = 0;
+        for (int i = 0; i < count; i++) if (cbs[i] == cb) n++;
+        return n;
+    }
+
+    /** K20a seat: one sink draw's descriptor snapshot (uploaded vs CPU-expected). */
+    public static synchronized void noteK20Desc(int sectionSlot, int[] uploadedWords,
+            long uploadedGen, int[] expectedWords, long expectedGen) {
+        if (!enabled() || sectionSlot < 0 || uploadedWords == null
+                || uploadedWords.length != K20_DESC_WORDS) return;
+        k20DescUploaded.put(sectionSlot, uploadedWords.clone());
+        k20DescExpected.put(sectionSlot,
+                expectedWords != null && expectedWords.length == K20_DESC_WORDS
+                        ? expectedWords.clone() : null);
+        k20DescGens.put(sectionSlot, new long[]{uploadedGen, expectedGen});
+    }
+
+    /** K20b seat: a borrow-pass begin on {@code cbHandle} (bracket begin). */
+    static synchronized void noteK20BracketBegin(long cbHandle) {
+        if (cbHandle == 0L) return;
+        if (k20BeginCount < K20_BRACKET_CAP) k20BeginCbs[k20BeginCount++] = cbHandle;
+        else k20BracketOverflow = true;
+    }
+
+    /** K20b seat: a borrow-pass end on {@code cbHandle} (bracket end). */
+    static synchronized void noteK20BracketEnd(long cbHandle) {
+        if (cbHandle == 0L) return;
+        if (k20EndCount < K20_BRACKET_CAP) k20EndCbs[k20EndCount++] = cbHandle;
+        else k20BracketOverflow = true;
+    }
+
+    /** K20c seat: the occlusion query's fragment count for the audited sink draw. */
+    public static synchronized void noteK20Fragments(long fragments) {
+        if (!enabled() || fragments < 0L) return;
+        k20Fragments = fragments;
+    }
+
+    private static String computeK20Text() {
+        int i = k19ContentDrawIndex();
+        long slot = i >= 0 ? k19SinkFirstInstances[i] : -1L;
+        int[] up = slot >= 0 && slot <= Integer.MAX_VALUE
+                ? k20DescUploaded.get((int) slot) : null;
+        int[] exp = slot >= 0 && slot <= Integer.MAX_VALUE
+                ? k20DescExpected.get((int) slot) : null;
+        long[] gens = slot >= 0 && slot <= Integer.MAX_VALUE
+                ? k20DescGens.get((int) slot) : null;
+        StringBuilder words = new StringBuilder("NA");
+        if (up != null) {
+            words.setLength(0);
+            for (int w = 0; w < up.length; w++) {
+                if (w > 0) words.append(',');
+                words.append(up[w]);
+            }
+        }
+        long[] draws = k17LedgerDraws();
+        int content = k17ContentWindowIndex(draws, k16Images, k13LedgerCount, currentBorrowImage);
+        long contentCb = content >= 0 ? k17CbHandles[content] : 0L;
+        long serial = contentCb != 0L ? submittedBatchFor(submittedCbHandles,
+                submittedCbBatches, submittedCbCount, contentCb) : 0L;
+        return "k20DescSlot=" + slot
+                + " k20DescWords=" + words
+                + " k20DescGen=" + (gens != null ? gens[0] : -1L)
+                + " k20DescExpectedGen=" + (gens != null ? gens[1] : -1L)
+                + " k20DescMatch=" + k20DescMatches(up, exp)
+                + " k20DescAllZero=" + k20DescAllZero(up)
+                + " k20DescQuadTotal=" + k20DescQuadTotal(up)
+                + " k20Bracket=" + k20BracketCount(k20BeginCbs, k20BeginCount, contentCb)
+                + " k20BracketEnds=" + k20BracketCount(k20EndCbs, k20EndCount, contentCb)
+                + " k20SubmitSerial=" + serial
+                + " k20SubmittedBeforePresent=" + (serial > 0L)
+                + " k20SubmitCompletedValue=" + (serial > 0L
+                        ? presentCompletedForSerial(presentReturnSerials,
+                                presentReturnCompletedValues, presentReturnCount, serial) : 0L)
+                + " k20Fragments=" + k20Fragments;
+    }
+
     /** Pure: names a VkAttachmentLoadOp value. */
     static String loadOpName(int vkLoadOp) {
         switch (vkLoadOp) {
@@ -1342,6 +1470,7 @@ public final class Discrim1494PresentProbe {
     public static synchronized void noteBorrowPassBeginLoadOp(int vkLoadOp, int seat, long cbHandle,
             int initialLayout, int storeOp, long image) {
         noteBorrowPassBegin(vkLoadOp == LOADOP_CLEAR, seat, cbHandle);
+        if (enabled()) noteK20BracketBegin(cbHandle);
         if (!enabled()) return;
         // K17b: a LOAD_OP_CLEAR window opening on the presented image after
         // content was recorded on it in this interval discards that content.
@@ -1434,7 +1563,8 @@ public final class Discrim1494PresentProbe {
     public static synchronized String k789Summary() {
         return auditK7Text + " " + auditK8Text + " " + auditK9Text + " " + auditK10Text
                 + " " + auditK11Text + " " + auditK12Text + " " + auditK13Text
-                + " " + auditK17Text + " " + auditK18Text + " " + auditK19Text;
+                + " " + auditK17Text + " " + auditK18Text + " " + auditK19Text
+                + " " + auditK20Text;
     }
 
     /** Pure: whether a folded entry's recording generation is the presented frame's (K4 verdict). */
@@ -1725,6 +1855,14 @@ public final class Discrim1494PresentProbe {
         auditK17Text = computeK17Text();
         auditK18Text = computeK18Text();
         auditK19Text = computeK19Text();
+        auditK20Text = computeK20Text();
+        k20DescUploaded.clear();
+        k20DescExpected.clear();
+        k20DescGens.clear();
+        k20BeginCount = 0;
+        k20EndCount = 0;
+        k20BracketOverflow = false;
+        k20Fragments = -1L;
         k19DrawCount = 0;
         k19DrawOverflow = false;
         k19PostContentBlack = -1L;
