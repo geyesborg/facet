@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.awt.image.BufferedImage;
@@ -13,6 +14,7 @@ import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.resources.data.AnimationFrame;
 import net.minecraft.client.resources.data.AnimationMetadataSection;
 import org.junit.jupiter.api.Test;
+import org.soutalab.facet.core.mcpatcher.TileRef;
 
 /**
  * Animated CTM textures: Facet composes each tile per source frame and registers it as an
@@ -378,5 +380,65 @@ class CtmAnimatedTextureContractTest {
         frames.set(1, null);
         assertFalse(AtlasSpriteIndex.computeSpriteOpaque(sprite), "a hole in the strip is not opaque");
     }
-}
 
+    @Test
+    void identicalComposedTilesAliasInsteadOfRegisteringTwice() {
+        CtmAtlas.releaseComposedSources();
+        var registered = new ArrayList<CtmAtlas.CompactSprite>();
+        var one = TileRef.sprite("assets/facet/ctm_generated/a/0.png");
+        var two = TileRef.sprite("assets/facet/ctm_generated/b/0.png");
+        int[] pixels = {0xFF000001, 0x7F000002, 0xFF000003, 0xFF000004};
+        assertSame(one, CtmAtlas.dedupComposed(one, 2, List.of(pixels), null, registered::add));
+        // Byte-identical content in a fresh array aliases the first tile; no second sprite.
+        assertSame(one, CtmAtlas.dedupComposed(two, 2, List.of(pixels.clone()), null,
+                registered::add), "identical frames draw pixel-identically from one sprite");
+        assertEquals(1, registered.size());
+        assertEquals(1, CtmAtlas.dedupedTileFrames());
+        // Alpha is content: one translucent pixel differing is a different tile.
+        int[] other = pixels.clone();
+        other[1] = 0xFF000002;
+        assertSame(two, CtmAtlas.dedupComposed(two, 2, List.of(other), null, registered::add));
+        assertEquals(2, registered.size());
+        CtmAtlas.releaseComposedSources();
+    }
+
+    @Test
+    void animatedTilesAliasOnlyOnTheSameTimeline() {
+        CtmAtlas.releaseComposedSources();
+        var registered = new ArrayList<CtmAtlas.CompactSprite>();
+        var one = TileRef.sprite("assets/facet/ctm_generated/a/0.png");
+        var two = TileRef.sprite("assets/facet/ctm_generated/b/0.png");
+        var timeline = section(2, false, new AnimationFrame(0), new AnimationFrame(1));
+        var composed = CtmAtlas.animationPlan(
+                List.of(CtmAtlas.parseSourceImage(strip(2, 9, 9), timeline)), 2).composed();
+        var faster = CtmAtlas.animationPlan(List.of(CtmAtlas.parseSourceImage(strip(2, 9, 9),
+                section(1, false, new AnimationFrame(0), new AnimationFrame(1)))), 2).composed();
+        int[] first = {1, 1, 1, 1};
+        int[] second = {2, 2, 2, 2};
+        assertSame(one, CtmAtlas.dedupComposed(one, 2, List.of(first, second), composed,
+                registered::add));
+        assertSame(one, CtmAtlas.dedupComposed(two, 2,
+                List.of(first.clone(), second.clone()), composed, registered::add));
+        assertSame(two, CtmAtlas.dedupComposed(two, 2,
+                List.of(first.clone(), second.clone()), faster, registered::add),
+                "same pictures on a different timeline animate differently");
+        assertEquals(2, registered.size());
+        assertEquals(2, CtmAtlas.dedupedTileFrames(), "both frames of the alias are counted");
+        CtmAtlas.releaseComposedSources();
+    }
+
+    @Test
+    void composedPixelsAreSharedNotClonedAndSourceCopyIsReleased() {
+        int[] pixels = {0xFF000001, 0xFF000002, 0xFF000003, 0xFF000004};
+        var sprite = new CtmAtlas.CompactSprite("facet:ctm/test", 2, pixels);
+        assertSame(pixels, sprite.getFrameTextureData(0)[0],
+                "one retained copy: source pixels and frame data are the same array");
+        assertTrue(sprite.holdsSourcePixels());
+        assertEquals(0xFF000001, sprite.sourceImage().frameFor(0).getRGB(0, 0));
+        sprite.releaseSourcePixels();
+        assertFalse(sprite.holdsSourcePixels(),
+                "registration over: the source reference is dropped, a reload recomposes");
+        assertSame(pixels, sprite.getFrameTextureData(0)[0],
+                "frame data the stitch reads is untouched by the release");
+    }
+}
