@@ -164,6 +164,153 @@ public final class Discrim1494PresentProbe {
     private static int beginAcquireSerialCount;
     private static boolean beginAcquireSerialOverflow;
 
+    // --- #1494 K7-K9 instruments (facet-1494k7k9-1218, PREREG in
+    // facet-1494nextseat-1218/RESULT.md) ---
+    // K7: each borrow begin also records the VkCommandBuffer handle it was
+    // recorded into; submitBatch reports, per batch serial, the CB handles it
+    // actually submitted. The audit snapshot then names, for the black frame's
+    // interval, the batch serial each begin CB was submitted in (or that it
+    // was never submitted). K4/K5 proved recording facts only; this is the
+    // submission fact seat F' turns on.
+    // K8: after the interval's first borrow begin, a census of the three
+    // content-destroying recordings that can target the borrowed image:
+    // vkCmdClearColorImage, vkCmdClearAttachments (colour), and an
+    // oldLayout=UNDEFINED image barrier, each with its recording seat (seat G').
+    // K9: the draw total (DrawCounters) accumulated between each borrow
+    // begin and its matching funnel endRendering, summed over the interval's
+    // borrow passes (seat H': a begin with no draws behind it).
+    private static final int BEGIN_CB_CAP = 16;
+    private static final long[] beginCbHandles = new long[BEGIN_CB_CAP];
+    private static int beginCbCount;
+    private static boolean beginCbOverflow;
+    private static final int SUBMIT_CB_CAP = 128;
+    private static final long[] submittedCbHandles = new long[SUBMIT_CB_CAP];
+    private static final long[] submittedCbBatches = new long[SUBMIT_CB_CAP];
+    private static int submittedCbCount;
+    private static boolean submittedCbOverflow;
+    public static final int CLEAR_COLOR_IMAGE = 0;
+    public static final int CLEAR_ATTACHMENTS = 1;
+    public static final int UNDEFINED_BARRIER = 2;
+    private static final int CLEAR_KIND_COUNT = 3;
+    private static final int[] postBeginClears = new int[CLEAR_KIND_COUNT];
+    private static String lastPostBeginClearSeat = "none";
+    private static long openBorrowPassCb;
+    private static long openBorrowPassDrawSnapshot;
+    private static long borrowPassDraws;
+    private static int borrowPassesClosed;
+    // Audit snapshot, taken in logPresentInstr (which runs before the
+    // BLACK_AUDIT line of the same present, exactly like the K4 fold fields).
+    private static String auditK7Text = "beginBatches=none unsubmittedBegins=0 beginCbOverflow=false submitCbOverflow=false";
+    private static String auditK8Text = "postBeginClearColorImage=0 postBeginClearAttachments=0 postBeginUndefinedBarrier=0 lastPostBeginClearSeat=none";
+    private static String auditK9Text = "borrowPassDraws=0 borrowPassesClosed=0 borrowPassOpen=false";
+
+    static String clearKindName(int kind) {
+        switch (kind) {
+            case CLEAR_COLOR_IMAGE: return "ClearColorImage";
+            case CLEAR_ATTACHMENTS: return "ClearAttachments";
+            case UNDEFINED_BARRIER: return "UndefinedBarrier";
+            default: return "Unknown";
+        }
+    }
+
+    /** Pure: the batch serial a CB handle was last submitted in, or 0 when never submitted. */
+    static long submittedBatchFor(long[] handles, long[] batches, int count, long handle) {
+        if (handle == 0L) return 0L;
+        for (int i = count - 1; i >= 0; i--) {
+            if (handles[i] == handle) return batches[i];
+        }
+        return 0L;
+    }
+
+    /** Pure: whether every begin CB in the interval was submitted at or before the fold batch (K7 verdict helper). */
+    static boolean allBeginsSubmittedBy(long[] beginBatches, int count, boolean overflow, long foldBatch) {
+        if (overflow || count <= 0 || foldBatch <= 0L) return false;
+        for (int i = 0; i < count; i++) {
+            if (beginBatches[i] <= 0L || beginBatches[i] > foldBatch) return false;
+        }
+        return true;
+    }
+
+    /** K7: records that batch {@code batchSerial} submitted the given CB handles. Called from submitBatch only. */
+    public static synchronized void noteSubmittedBatch(long batchSerial, long[] cbHandles, int cbCount) {
+        if (!enabled() || batchSerial <= 0L) return;
+        for (int i = 0; i < cbCount; i++) {
+            long handle = cbHandles[i];
+            if (handle == 0L) continue;
+            if (submittedCbCount < SUBMIT_CB_CAP) {
+                submittedCbHandles[submittedCbCount] = handle;
+                submittedCbBatches[submittedCbCount] = batchSerial;
+                submittedCbCount++;
+            } else {
+                // Overwrite the oldest mapping for this handle if present, else flag overflow.
+                long existing = submittedBatchFor(submittedCbHandles, submittedCbBatches, submittedCbCount, handle);
+                if (existing == 0L) submittedCbOverflow = true;
+                for (int j = submittedCbCount - 1; j >= 0; j--) {
+                    if (submittedCbHandles[j] == handle) { submittedCbBatches[j] = batchSerial; break; }
+                }
+            }
+        }
+    }
+
+    /** K8: one content-destroying recording against the borrowed image after its first begin. */
+    public static synchronized void notePostBeginClear(int kind, String seat) {
+        if (!enabled() || borrowPassBegins <= 0 || kind < 0 || kind >= CLEAR_KIND_COUNT) return;
+        postBeginClears[kind]++;
+        lastPostBeginClearSeat = seat + "/" + clearKindName(kind);
+    }
+
+    /** K9: closes the open borrow pass (funnel endRendering seat) and accumulates its draws. */
+    public static synchronized void noteBorrowPassEnd(long cbHandle) {
+        if (!enabled() || openBorrowPassCb == 0L) return;
+        if (cbHandle != 0L && cbHandle != openBorrowPassCb) return;
+        borrowPassDraws += Math.max(0L, DrawCounters.totalDraws() - openBorrowPassDrawSnapshot);
+        borrowPassesClosed++;
+        openBorrowPassCb = 0L;
+    }
+
+    private static String computeK7Text() {
+        StringBuilder batches = new StringBuilder();
+        int unsubmitted = 0;
+        long[] resolved = new long[Math.max(1, beginCbCount)];
+        for (int i = 0; i < beginCbCount; i++) {
+            long b = submittedBatchFor(submittedCbHandles, submittedCbBatches, submittedCbCount, beginCbHandles[i]);
+            resolved[i] = b;
+            if (b <= 0L) unsubmitted++;
+            boolean dup = false;
+            for (int j = 0; j < i; j++) if (resolved[j] == b && b > 0L) dup = true;
+            if (b > 0L && !dup) {
+                if (batches.length() > 0) batches.append(',');
+                batches.append(b);
+            }
+        }
+        return "beginBatches=" + (batches.length() == 0 ? "none" : batches.toString())
+                + " unsubmittedBegins=" + unsubmitted
+                + " beginCbOverflow=" + beginCbOverflow
+                + " submitCbOverflow=" + submittedCbOverflow
+                + " allBeginsSubmittedByFold=" + allBeginsSubmittedBy(resolved, beginCbCount,
+                        beginCbOverflow, lastFoldBatchSerial);
+    }
+
+    private static String computeK8Text() {
+        return "postBeginClearColorImage=" + postBeginClears[CLEAR_COLOR_IMAGE]
+                + " postBeginClearAttachments=" + postBeginClears[CLEAR_ATTACHMENTS]
+                + " postBeginUndefinedBarrier=" + postBeginClears[UNDEFINED_BARRIER]
+                + " lastPostBeginClearSeat=" + lastPostBeginClearSeat;
+    }
+
+    private static String computeK9Text() {
+        long draws = borrowPassDraws;
+        boolean open = openBorrowPassCb != 0L;
+        if (open) draws += Math.max(0L, DrawCounters.totalDraws() - openBorrowPassDrawSnapshot);
+        return "borrowPassDraws=" + draws + " borrowPassesClosed=" + borrowPassesClosed
+                + " borrowPassOpen=" + open;
+    }
+
+    /** K7-K9: the audit snapshot a BLACK_AUDIT line appends (via foldSummary). */
+    public static synchronized String k789Summary() {
+        return auditK7Text + " " + auditK8Text + " " + auditK9Text;
+    }
+
     /** Pure: whether a folded entry's recording generation is the presented frame's (K4 verdict). */
     static boolean generationMatch(long entryRecordingFrameId, long presentRecordingFrameId) {
         return entryRecordingFrameId >= 0L && presentRecordingFrameId >= 0L
@@ -264,7 +411,8 @@ public final class Discrim1494PresentProbe {
                         lastFoldEntryRecordingFrameId, lastFoldPresentRecordingFrameId)
                 + " foldHasDeferredBatch=" + lastFoldHasDeferredBatch
                 + " auditPending=" + auditPendingCount
-                + " lastSubmittedBatchSerial=" + auditLastSubmittedBatchSerial;
+                + " lastSubmittedBatchSerial=" + auditLastSubmittedBatchSerial
+                + " " + k789Summary();
     }
 
     private static String seatCounts(int[] counts) {
@@ -311,7 +459,27 @@ public final class Discrim1494PresentProbe {
 
     /** K2: as {@link #noteBorrowPassBegin(boolean)}, naming the seat that began (Lane 1 / pack funnel). */
     public static synchronized void noteBorrowPassBegin(boolean clearTarget, int seat) {
+        noteBorrowPassBegin(clearTarget, seat, 0L);
+    }
+
+    /** K7/K9: as {@link #noteBorrowPassBegin(boolean, int)}, with the CB the begin was recorded into. */
+    public static synchronized void noteBorrowPassBegin(boolean clearTarget, int seat, long cbHandle) {
         if (!enabled()) return;
+        // K7: remember this begin's CB (distinct handles only, bounded).
+        if (cbHandle != 0L) {
+            boolean seen = false;
+            for (int i = 0; i < beginCbCount; i++) if (beginCbHandles[i] == cbHandle) seen = true;
+            if (!seen) {
+                if (beginCbCount < BEGIN_CB_CAP) beginCbHandles[beginCbCount++] = cbHandle;
+                else beginCbOverflow = true;
+            }
+            // K9: open the draw window for this pass (a nested/coalesced begin on
+            // the same CB keeps the first snapshot).
+            if (openBorrowPassCb == 0L) {
+                openBorrowPassCb = cbHandle;
+                openBorrowPassDrawSnapshot = DrawCounters.totalDraws();
+            }
+        }
         int seatCode = seat >= 0 && seat < SEAT_COUNT ? seat : SEAT_OTHER;
         borrowPassBegins++;
         borrowPassBeginsBySeat[seatCode]++;
@@ -396,8 +564,19 @@ public final class Discrim1494PresentProbe {
                     + " beginsMatchPresentGeneration=" + beginsAllInGeneration(
                             beginAcquireSerials, beginAcquireSerialCount,
                             beginAcquireSerialOverflow, currentBorrowAcquireSerial)
+                    + " " + computeK7Text() + " " + computeK8Text() + " " + computeK9Text()
                     + " restingLayout=" + restingLayout);
         }
+        auditK7Text = computeK7Text();
+        auditK8Text = computeK8Text();
+        auditK9Text = computeK9Text();
+        beginCbCount = 0;
+        beginCbOverflow = false;
+        java.util.Arrays.fill(postBeginClears, 0);
+        lastPostBeginClearSeat = "none";
+        borrowPassDraws = 0L;
+        borrowPassesClosed = 0;
+        openBorrowPassCb = 0L;
         attachDeclares = 0;
         java.util.Arrays.fill(attachDeclaresBySeat, 0);
         java.util.Arrays.fill(borrowPassBeginsBySeat, 0);

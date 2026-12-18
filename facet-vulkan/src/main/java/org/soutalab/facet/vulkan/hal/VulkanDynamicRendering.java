@@ -125,7 +125,7 @@ public final class VulkanDynamicRendering {
                         targets.colorAttachments().get(0).imageViewHandle())) {
             org.soutalab.facet.vulkan.Discrim1494PresentProbe.noteBorrowPassBegin(
                     targets.colorAttachments().get(0).loadOp() == ActiveRenderTargets.LoadOp.CLEAR,
-                    org.soutalab.facet.vulkan.Discrim1494PresentProbe.declareSeatHint());
+                    org.soutalab.facet.vulkan.Discrim1494PresentProbe.declareSeatHint(), cmd.address());
         }
     }
 
@@ -152,6 +152,11 @@ public final class VulkanDynamicRendering {
     }
 
     public static void endRendering(VkCommandBuffer cmd) {
+        // #1494 K9: closing the funnel's pass also closes the probe's borrow-pass
+        // draw window when this CB was the one a borrow begin opened.
+        if (org.soutalab.facet.vulkan.Discrim1494PresentProbe.enabled()) {
+            org.soutalab.facet.vulkan.Discrim1494PresentProbe.noteBorrowPassEnd(cmd.address());
+        }
         VK13.vkCmdEndRendering(cmd);
     }
 

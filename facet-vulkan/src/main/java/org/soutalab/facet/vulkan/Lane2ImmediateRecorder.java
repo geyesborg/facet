@@ -21130,7 +21130,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (Discrim1494PresentProbe.enabled() && this.frameTarget != null
                 && this.frameTarget.borrowedPresentImage() != null
                 && this.passAttachedColorImage == this.frameTarget.borrowedPresentImage().image()) {
-            Discrim1494PresentProbe.noteBorrowPassBegin(hudCacheClear);
+            Discrim1494PresentProbe.noteBorrowPassBegin(hudCacheClear,
+                    Discrim1494PresentProbe.SEAT_LANE2, this.frame.commandBuffer.address());
         }
         this.openPassColorFormat = passColorFormat;
         this.openPassColorCount = passColorCount;
@@ -23362,6 +23363,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         rect.get(0).rect().extent().set(w, h);
         rect.get(0).baseArrayLayer(0).layerCount(1);
         vkCmdClearAttachments(this.frame.commandBuffer, attachments, rect);
+        // #1494 K8: a queued colour clear recorded inside a pass on the borrowed
+        // image, after its begin, is one of the seat G' recordings.
+        if (colorBit && Discrim1494PresentProbe.enabled() && this.frameTarget != null
+                && this.frameTarget.borrowedPresentImage() != null
+                && this.passAttachedColorImage == this.frameTarget.borrowedPresentImage().image()) {
+            Discrim1494PresentProbe.notePostBeginClear(
+                    Discrim1494PresentProbe.CLEAR_ATTACHMENTS, "Lane2ImmediateRecorder.queuedClear");
+        }
     }
 
 

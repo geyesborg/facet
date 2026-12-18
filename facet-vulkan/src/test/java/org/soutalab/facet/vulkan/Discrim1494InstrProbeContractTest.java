@@ -90,4 +90,42 @@ class Discrim1494InstrProbeContractTest {
     void clearColorTextNamesLoadAsNoClear() {
         assertEquals("none(load)", Discrim1494PresentProbe.clearColorText(false));
     }
+
+    @Test
+    void submittedBatchForReturnsTheLatestSubmissionOfACb() {
+        // K7 verdict: a begin CB's submission fact is the LAST batch that
+        // submitted its handle; a handle never submitted reads 0 (seat F').
+        long[] handles = {10L, 20L, 10L};
+        long[] batches = {100L, 101L, 102L};
+        assertEquals(102L, Discrim1494PresentProbe.submittedBatchFor(handles, batches, 3, 10L));
+        assertEquals(101L, Discrim1494PresentProbe.submittedBatchFor(handles, batches, 3, 20L));
+        assertEquals(0L, Discrim1494PresentProbe.submittedBatchFor(handles, batches, 3, 30L));
+        assertEquals(0L, Discrim1494PresentProbe.submittedBatchFor(handles, batches, 3, 0L));
+    }
+
+    @Test
+    void allBeginsSubmittedByAcquitsOnlyACompleteSetAtOrBeforeTheFold() {
+        // K7 verdict: seat F' is rejected only when every begin CB is known
+        // submitted in a batch at or before the folded batch.
+        assertEquals(true, Discrim1494PresentProbe.allBeginsSubmittedBy(
+                new long[] {100L, 102L}, 2, false, 102L));
+        assertEquals(false, Discrim1494PresentProbe.allBeginsSubmittedBy(
+                new long[] {100L, 103L}, 2, false, 102L));
+        assertEquals(false, Discrim1494PresentProbe.allBeginsSubmittedBy(
+                new long[] {100L, 0L}, 2, false, 102L));
+        assertEquals(false, Discrim1494PresentProbe.allBeginsSubmittedBy(
+                new long[] {100L}, 1, true, 102L));
+        assertEquals(false, Discrim1494PresentProbe.allBeginsSubmittedBy(
+                new long[] {}, 0, false, 102L));
+    }
+
+    @Test
+    void clearKindNameNamesTheK8CensusKinds() {
+        assertEquals("ClearColorImage", Discrim1494PresentProbe.clearKindName(
+                Discrim1494PresentProbe.CLEAR_COLOR_IMAGE));
+        assertEquals("ClearAttachments", Discrim1494PresentProbe.clearKindName(
+                Discrim1494PresentProbe.CLEAR_ATTACHMENTS));
+        assertEquals("UndefinedBarrier", Discrim1494PresentProbe.clearKindName(
+                Discrim1494PresentProbe.UNDEFINED_BARRIER));
+    }
 }

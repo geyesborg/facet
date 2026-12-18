@@ -3822,6 +3822,17 @@ public final class VulkanContext {
                 batch.timelineValue = this.frameTimeline.nextValue();
             }
         }
+        // #1494 K7: report this batch's CB handles to the probe, after the
+        // deferred-batch expansion above has resolved every entry's buffer,
+        // so a borrow begin's CB can be joined to the batch that submitted it.
+        if (batch != null && Discrim1494PresentProbe.enabled()) {
+            long[] cbHandles = new long[entries.size()];
+            for (int i = 0; i < entries.size(); i++) {
+                VkCommandBuffer cb = entries.get(i).commandBuffer;
+                cbHandles[i] = cb != null ? cb.address() : 0L;
+            }
+            Discrim1494PresentProbe.noteSubmittedBatch(batch.serial, cbHandles, cbHandles.length);
+        }
         long waitTimelineSemaphore = batch.waitTimelineSemaphore;
         long waitTimelineValue = batch.waitTimelineValue;
         int waitTimelineStageMask = batch.waitTimelineStageMask;
