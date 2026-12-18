@@ -1,6 +1,7 @@
 package org.soutalab.facet.forge.terrain;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -9,6 +10,7 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.core.mcpatcher.McPatcherPackIndex;
+import org.soutalab.facet.core.mcpatcher.ModCtmTexture;
 import org.soutalab.facet.core.mcpatcher.McPatcherPackScanner;
 import org.soutalab.facet.core.mcpatcher.PackResourceSource;
 import org.soutalab.facet.core.mcpatcher.TileRef;
@@ -81,6 +83,31 @@ class TerrainCtmPackRulesContractTest {
         TerrainCtm ctm = pack("method=horizontal\ntiles=0-3\nmatchBlocks=wool\nconnect=state\n");
         assertEquals(new TerrainCtm.Tile(103, 3), south(ctm, row(WOOL_RED, WOOL_WHITE, WOOL_RED)));
         assertEquals(new TerrainCtm.Tile(101, 1), south(ctm, row(WOOL_WHITE, WOOL_WHITE, WOOL_WHITE)));
+    }
+
+    /** A CTM mod grid texture on {@link #SPRITE} whose one cell is tile 200. */
+    private static TerrainCtm withModTexture(String properties) throws IOException {
+        var ref = TileRef.sprite("assets/facet/ctm_mod/mod9/0.png");
+        var texture = new ModCtmTexture(ModCtmTexture.Type.PATTERN,
+                "minecraft:blocks/wool_colored_white", 1, 1, java.util.List.of(ref));
+        return pack(properties, Map.of(SPRITE, new TerrainCtm.ModTexture(texture,
+                java.util.List.of(ref), null, null)), Map.of(ref, new TerrainCtm.Tile(200, 0)));
+    }
+
+    @Test
+    void defaultSlotWinsOverTheCtmModTexture() throws IOException {
+        // <default> keeps the face's own texture: the pack rule wins, so the
+        // CTM mod texture under it does not draw.
+        assertNull(south(withModTexture("method=fixed\ntiles=<default>\nmatchBlocks=wool\n"),
+                row(WOOL_WHITE, WOOL_WHITE, WOOL_WHITE)));
+        // <skip> does not win: the walk falls through to the mod texture.
+        assertEquals(new TerrainCtm.Tile(200, 0),
+                south(withModTexture("method=fixed\ntiles=<skip>\nmatchBlocks=wool\n"),
+                        row(WOOL_WHITE, WOOL_WHITE, WOOL_WHITE)));
+        // A real pack tile still wins over the mod texture.
+        assertEquals(new TerrainCtm.Tile(100, 0),
+                south(withModTexture("method=fixed\ntiles=0\nmatchBlocks=wool\n"),
+                        row(WOOL_WHITE, WOOL_WHITE, WOOL_WHITE)));
     }
 
     /** Full opaque cubes everywhere but air (state 0). */

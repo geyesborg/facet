@@ -161,9 +161,20 @@ final class TerrainCtm {
                 .anyMatch(mod -> mod.texture().type() == ModCtmTexture.Type.PILLAR);
     }
 
+    /**
+     * A pack rule won with a {@code <default>} slot: the face keeps its own
+     * texture. Internal to {@link #resolve}; never returned to the mesher.
+     * Without it the win read as "no pack rule" and the face fell through
+     * to the CTM mod texture the pack rule had just overridden.
+     */
+    private static final Tile DEFAULT_TILE = new Tile(-1, -1);
+
     Tile replacement(WorldSectionSnapshot snapshot, BlockFaceData data, int i, int dir, int original) {
         boolean anyMod = !mods.isEmpty() || !pairs.isEmpty();
         Tile tile = packRules || !anyMod ? resolve(resolver, snapshot, data, i, dir, original) : null;
+        if (tile == DEFAULT_TILE) {
+            return null;
+        }
         if (tile != null || !anyMod) {
             return tile;
         }
@@ -310,7 +321,8 @@ final class TerrainCtm {
     }
 
     Tile overlay(WorldSectionSnapshot snapshot, BlockFaceData data, int i, int dir, int original) {
-        return overlays == null ? null : resolve(overlays, snapshot, data, i, dir, original);
+        Tile tile = overlays == null ? null : resolve(overlays, snapshot, data, i, dir, original);
+        return tile == DEFAULT_TILE ? null : tile;
     }
 
     private Tile resolve(CtmResolver rules, WorldSectionSnapshot snapshot, BlockFaceData data,
@@ -339,7 +351,8 @@ final class TerrainCtm {
         return rules.resolve(query, rule -> neighbours(snapshot, data, rule, i, dir, state, original, joins),
                         rule -> rule.metadata().isEmpty() || rule.metadata().contains(blockMetadata.applyAsInt(state)),
                         ref -> ref.kind() == TileRef.Kind.DEFAULT || tileFor(ref) != null)
-                .map(result -> tileFor(result.tile())).orElse(null);
+                .map(result -> result.useDefaultTexture() ? DEFAULT_TILE : tileFor(result.tile()))
+                .orElse(null);
     }
 
     /** Face-plane pattern coordinates of one face direction (the repeat method's grid axes). */
