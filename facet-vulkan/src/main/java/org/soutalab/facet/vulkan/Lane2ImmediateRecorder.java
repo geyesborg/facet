@@ -8804,8 +8804,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // detached an attachment clears the record it no longer has (a zero depth name clears the depth record).
         // For a shared (color, depth) canonical G-buffer/shadow target, never shrink the extra colour slot tuple
         // when a fewer-target FBO (e.g. gbuffers_skybasic or gbuffers_hand) binds the same (colortex0, depthtex0).
-        int[] rawColorAttachments = new int[FramebufferAttachmentTable.COLOR_SLOTS];
-        FramebufferAttachmentTable.current().colorAttachments(framebuffer, rawColorAttachments);
+        int[] rawColorAttachments = facet$rawColorAttachmentsInto(framebuffer, this.rawColorAttachmentsScratch);
         if (!sharedColorDepth
                 || facet$leadingColorAttachmentCount(rawColorAttachments)
                         >= this.publishedTextures.colorAttachmentCount(identity)) {
@@ -29123,6 +29122,26 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * was applied as 0,360 and the quad vanished, while its image rows are 276..359.
      */
     private final int[] viewportRectScratch = new int[8];
+
+    /**
+     * Scratch for a raw framebuffer registration's colour attachment tuple (#1822
+     * next56): refilled in place by {@link #facet$rawColorAttachmentsInto} on every
+     * {@link #facet$registerRawFramebuffer} call. Both consumers - the leading-count
+     * gate and {@code bindFramebufferColorAttachments}, whose callee copies the tuple
+     * into its own storage - read it synchronously and retain nothing, and no call
+     * between the fill and those reads can re-enter a registration.
+     */
+    private final int[] rawColorAttachmentsScratch = new int[FramebufferAttachmentTable.COLOR_SLOTS];
+
+    static int[] facet$rawColorAttachmentsInto(int framebuffer, int[] out) {
+        // FramebufferAttachmentTable.colorAttachments copies the recorded slot array
+        // in full when one exists, but writes only out[0] when the framebuffer has no
+        // slot record; the fresh array this scratch replaces read as zero everywhere
+        // else, so the refill starts from zero to stay equivalent.
+        java.util.Arrays.fill(out, 0);
+        FramebufferAttachmentTable.current().colorAttachments(framebuffer, out);
+        return out;
+    }
 
     static int[] facet$viewportScissorRect(int[] viewport, int[] clip, boolean clipEnabled,
             int areaWidth, int areaHeight) {
