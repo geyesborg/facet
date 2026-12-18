@@ -59,7 +59,7 @@ class Pack1822Next40ContractTest {
         if (!Files.exists(p)) {
             p = Paths.get("..").resolve(path);
         }
-        return Files.readString(p);
+        return Files.readString(p).replace("\r\n", "\n");
     }
 
     private static String methodBody(String source, String signature) {
@@ -84,7 +84,7 @@ class Pack1822Next40ContractTest {
     @Test
     void activeTargetsWalksOutputNamesByIndex() throws IOException {
         String body = methodBody(read(ATTACHMENTS),
-                "ActiveRenderTargets activeTargets(List<String> outputNames, boolean clear,");
+                "ActiveRenderTargets activeTargets(List<String> outputNames, boolean clear,\n");
         assertFalse(body.contains("for (String name : outputNames)"), body);
         assertTrue(body.contains("outputNames.get(nameIdx)"), body);
     }
