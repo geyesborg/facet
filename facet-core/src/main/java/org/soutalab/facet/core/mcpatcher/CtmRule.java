@@ -27,7 +27,8 @@ public record CtmRule(
         String sourceName,
         boolean innerSeams,
         int symmetry,
-        boolean linked) {
+        boolean linked,
+        int weight) {
 
     public enum Method {
         CTM, CTM_COMPACT, OVERLAY, OVERLAY_CTM, RANDOM, REPEAT, FIXED,
@@ -94,7 +95,8 @@ public record CtmRule(
                 sourceName,
                 props.getBoolean("innerSeams", false),
                 symmetryDivisor(props.get("symmetry")),
-                props.getBoolean("linked", false));
+                props.getBoolean("linked", false),
+                props.getInt("weight", 0));
     }
 
     /**

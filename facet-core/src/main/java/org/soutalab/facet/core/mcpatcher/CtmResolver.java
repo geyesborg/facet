@@ -10,7 +10,9 @@ import java.util.function.Predicate;
  * rules in grammar order and resolve the replacement tile.
  *
  * <p>Precedence (per the grammar): tile-matched rules before
- * block-matched ones, first match in alphabetical file order wins —
+ * block-matched ones; within each of those, the highest {@code weight=}
+ * first and alphabetical file order on a tie (the CIT rule ordering), and
+ * the first match wins —
  * except that a rule whose chosen slot is {@code <skip>} (or whose
  * method yields no tile for this neighbourhood) does not win; the walk
  * continues to the next matching rule. A {@code <default>} slot wins
@@ -23,10 +25,16 @@ import java.util.function.Predicate;
  */
 public final class CtmResolver {
 
-    private final McPatcherPackIndex index;
+    private final List<ScannedCtmRule> rules;
 
     public CtmResolver(McPatcherPackIndex index) {
-        this.index = index;
+        // weight= is a rule priority, not the random method's weights=: a
+        // higher weight is checked first, alphabetical file order breaks ties.
+        this.rules = index.ctmRules().stream()
+                .sorted(java.util.Comparator
+                        .comparingInt((ScannedCtmRule rule) -> rule.rule().weight()).reversed()
+                        .thenComparing(rule -> rule.rule().sourceName()))
+                .toList();
     }
 
     /** One resolved face: the winning rule, the slot chosen, and the tile it names. */
@@ -79,7 +87,7 @@ public final class CtmResolver {
     private Optional<Resolved> resolve(FaceQuery q, ToIntFunction<ScannedCtmRule> neighbourhood,
                                        Predicate<ScannedCtmRule> eligible, Predicate<TileRef> available,
                                        boolean matchTile) {
-        for (ScannedCtmRule s : index.ctmRules()) {
+        for (ScannedCtmRule s : rules) {
             boolean matchesTile = s.matchesTile(q.tileName());
             if (matchTile ? !matchesTile : matchesTile || !s.matchesBlock(q.blockName())) {
                 continue;
