@@ -154,4 +154,23 @@ class CtmMatchBlocksTileCountContractTest {
         assertEquals(6, result.index().ctmRules().size());
         assertEquals(6, result.skipped().size(), result.skipped().toString());
     }
+
+    @Test
+    void missingMethodAndUnknownConnectAreRefusedAtScan() throws IOException {
+        var result = scan(Map.ofEntries(
+                Map.entry("no-method.properties", "tiles=0-46\nmatchBlocks=stone\n"),
+                Map.entry("blank-method.properties", "method=\ntiles=0-46\nmatchBlocks=stone\n"),
+                Map.entry("bad-connect.properties",
+                        "method=ctm\ntiles=0-46\nmatchBlocks=stone\nconnect=tilee\n"),
+                Map.entry("blank-connect.properties",
+                        "method=ctm\ntiles=0-46\nmatchBlocks=stone\nconnect=\n"),
+                Map.entry("ok-default-connect.properties",
+                        "method=ctm\ntiles=0-46\nmatchBlocks=stone\n"),
+                Map.entry("ok-state-connect.properties",
+                        "method=ctm\ntiles=0-46\nmatchBlocks=stone\nconnect=state\n"),
+                Map.entry("ok-tile-connect.properties",
+                        "method=ctm\ntiles=0-46\nmatchTiles=stone\n")));
+        assertEquals(3, result.index().ctmRules().size(), result.skipped().toString());
+        assertEquals(4, result.skipped().size(), result.skipped().toString());
+    }
 }

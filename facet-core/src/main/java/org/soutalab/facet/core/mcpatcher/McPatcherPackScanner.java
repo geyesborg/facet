@@ -100,6 +100,13 @@ public final class McPatcherPackScanner {
                     skipped.add(path);
                     continue;
                 }
+                // An unknown connect= joins by block name under the old
+                // default, rendering a broken pack wrong; refuse it like
+                // an unknown method= (tileCountMatches below).
+                if (parsed.connect() == CtmRule.Connect.UNKNOWN) {
+                    skipped.add(path);
+                    continue;
+                }
                 int repeatWidth = props.getInt("width", 1);
                 int repeatHeight = props.getInt("height", 1);
                 // method=repeat/overlay_repeat are the grammar forms whose dimensions are

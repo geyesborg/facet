@@ -514,7 +514,7 @@ final class TerrainCtm {
             return modConnects(joins, state, other);
         }
         return switch (scanned.rule().connect()) {
-            case NONE -> false;
+            case NONE, UNKNOWN -> false;
             case STATE -> state == other;
             // connect=block is the block name alone (the OptiFine grammar: "this block's
             // name == neighbor block's name"), so wool and stained-glass variants of one

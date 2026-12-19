@@ -50,8 +50,10 @@ public record CtmRule(
         }
 
         static Method parse(String s) {
-            if (s == null) {
-                return CTM;
+            // method= is required: a missing or blank value is a parse
+            // failure the scanner refuses, not a 47-tile ctm rule.
+            if (s == null || s.isBlank()) {
+                return UNKNOWN;
             }
             return switch (s.trim().toLowerCase(Locale.ROOT)) {
                 case "ctm" -> CTM;
@@ -76,7 +78,7 @@ public record CtmRule(
     }
 
     public enum Connect {
-        BLOCK, MATERIAL, STATE, TILE, BLOCK_OR_MATERIAL, NONE;
+        BLOCK, MATERIAL, STATE, TILE, BLOCK_OR_MATERIAL, NONE, UNKNOWN;
 
         static Connect parse(String s) {
             if (s == null) {
@@ -89,7 +91,9 @@ public record CtmRule(
                 case "tile" -> TILE;
                 case "blockormaterial" -> BLOCK_OR_MATERIAL;
                 case "none" -> NONE;
-                default -> BLOCK;
+                // An unrecognised connect= is a parse failure the scanner
+                // refuses; only an absent connect= defaults (above).
+                default -> UNKNOWN;
             };
         }
     }
