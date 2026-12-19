@@ -187,7 +187,7 @@ class PauseBlurClearAndBorrowMaterializeContractTest {
 
         String targetSrc = readRepoFile("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/GllessFrameTarget.java");
         String matBody = methodWindow(targetSrc,
-                "public boolean materializeBorrowedColorToOwned(VkCommandBuffer command)", 8500);
+                "public boolean materializeBorrowedColorToOwned(VkCommandBuffer command)", 9500);
         assertTrue(matBody.contains("DirectGlFrameBridge.closeConverterRendering(command);"),
                 "materializeBorrowedColorToOwned must close held Lane 3 rendering before barriers/blit");
         assertTrue(matBody.contains("this.ownedColorImageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;"),
@@ -227,7 +227,7 @@ class PauseBlurClearAndBorrowMaterializeContractTest {
                 "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/PresentSwapchain.java");
         String walkBody = methodWindow(presentSrc,
                 "void facet$transitionPublishedFrameTextures(boolean general, long attachColor, long attachDepth,",
-                17500);
+                18500);
         int guard = walkBody.indexOf("facet$walkSamplesOwnedUnderLiveBorrow(publishedImageHandleValue,");
         int materialize = walkBody.indexOf("walkTarget.materializeBorrowedColorToOwned(frame.commandBuffer)");
         int latch = walkBody.indexOf("funnel.mainColorSampledBorrowClosedFrame = frame.frameId;");
