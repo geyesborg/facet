@@ -32,14 +32,14 @@ import java.util.TreeSet;
  *       Supports any integer dimension ID.</li>
  *   <li><b>OptiFine G5 profile</b>: enumerates {@code sky1.properties} through
  *       {@code sky999.properties}, stopping at the first missing index.
- *       Dimensions outside {@code 0..9} are recorded in
+ *       Dimensions outside {@code -1..9} are recorded in
  *       {@link Result#rejected()} and not loaded.</li>
  * </ul>
  */
 public final class SkyPackScanner {
 
     public static final int MAX_SKY_INDEX = 999;
-    public static final int G5_MIN_DIMENSION = 0;
+    public static final int G5_MIN_DIMENSION = -1;
     public static final int G5_MAX_DIMENSION = 9;
 
     private SkyPackScanner() {
@@ -137,7 +137,7 @@ public final class SkyPackScanner {
                     && (wd.dimension() < G5_MIN_DIMENSION || wd.dimension() > G5_MAX_DIMENSION)) {
                 rejected.add(new RejectedEntry(
                         wd.dirPath(),
-                        "OPTIFINE_G5 dimension out of supported range 0..9: " + wd.dimension()));
+                        "OPTIFINE_G5 dimension out of supported range -1..9: " + wd.dimension()));
                 continue;
             }
 
@@ -228,17 +228,17 @@ public final class SkyPackScanner {
         if (!allPaths.contains(path)) {
             return;
         }
-        byte[] bytes = source.read(path);
-        if (bytes == null) {
-            rejected.add(new RejectedEntry(path, "unreadable properties file"));
-            return;
-        }
         McPatcherProperties props;
         try {
+            byte[] bytes = source.read(path);
+            if (bytes == null) {
+                rejected.add(new RejectedEntry(path, "unreadable properties file"));
+                return;
+            }
             props = McPatcherProperties.parse(new InputStreamReader(
                     new ByteArrayInputStream(bytes), StandardCharsets.UTF_8));
         } catch (IOException | RuntimeException e) {
-            rejected.add(new RejectedEntry(path, "properties parse error: " + e.getMessage()));
+            rejected.add(new RejectedEntry(path, "unreadable or unparseable properties file: " + e.getMessage()));
             return;
         }
         SkyLayer.ParseResult parsed = SkyLayer.parse(props, path, profile);
@@ -261,17 +261,18 @@ public final class SkyPackScanner {
         if (!allPaths.contains(path)) {
             return null;
         }
-        byte[] bytes = source.read(path);
-        if (bytes == null) {
-            rejected.add(new RejectedEntry(path, "unreadable celestial properties file"));
-            return null;
-        }
         McPatcherProperties props;
         try {
+            byte[] bytes = source.read(path);
+            if (bytes == null) {
+                rejected.add(new RejectedEntry(path, "unreadable celestial properties file"));
+                return null;
+            }
             props = McPatcherProperties.parse(new InputStreamReader(
                     new ByteArrayInputStream(bytes), StandardCharsets.UTF_8));
         } catch (IOException | RuntimeException e) {
-            rejected.add(new RejectedEntry(path, "celestial properties parse error: " + e.getMessage()));
+            rejected.add(new RejectedEntry(path,
+                    "unreadable or unparseable celestial properties file: " + e.getMessage()));
             return null;
         }
         String resolved = SkyLayer.resolveSource(props.get("source"), path);

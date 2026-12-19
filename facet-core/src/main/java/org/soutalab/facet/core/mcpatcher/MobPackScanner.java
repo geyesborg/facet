@@ -158,12 +158,12 @@ public final class MobPackScanner {
         List<String> skipped = new ArrayList<>();
         List<WarningEntry> warnings = new ArrayList<>();
         for (String path : propPaths) {
-            byte[] bytes = source.read(path);
-            if (bytes == null) {
-                skipped.add(path);
-                continue;
-            }
             try {
+                byte[] bytes = source.read(path);
+                if (bytes == null) {
+                    skipped.add(path);
+                    continue;
+                }
                 McPatcherProperties props = McPatcherProperties.parse(new InputStreamReader(
                         new ByteArrayInputStream(bytes), StandardCharsets.UTF_8));
                 MobRuleList rules = MobRuleList.parse(props);
