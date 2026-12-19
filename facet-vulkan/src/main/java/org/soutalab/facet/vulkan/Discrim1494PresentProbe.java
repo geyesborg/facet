@@ -1776,7 +1776,8 @@ public final class Discrim1494PresentProbe {
                 + " k27ArmTex0Guest=" + k27Tex0GuestRingText(floor, lane3Now)
                 + " k28ArmUploadWriter=" + k28WriterRingText(floor, lane3Now)
                 + " k28M2Publish=" + k28M2PublishText
-                + " k28M2CallSite=" + k28M2CallSiteText;
+                + " k28M2CallSite=" + k28M2CallSiteText
+                + " k29PrePublish=" + k29PrePublishText;
     }
 
     // --- #1494 K25 instruments (facet-1494k25impl-1219, PREREG-K25 comment
@@ -2278,6 +2279,37 @@ public final class Discrim1494PresentProbe {
     public static synchronized void noteK28CallSiteReadback(int guest, int[] pixels) {
         if (!enabled()) return;
         k28M2CallSiteText = guest + ":" + k28ReadbackValue(pixels);
+    }
+
+    // --- #1494 K29 instrument (PREREG-K29 in
+    // night-queue/facet-1494k29leg-1219/PREREG-K29.md): K28-B showed the
+    // published image is already full-black at publish. K29 moves the
+    // readback seat to the publish door's entry in
+    // PresentSwapchain.facet$publishFrameTexture: after the sink pass has
+    // completed for the frame and before publishExternalImage runs (and
+    // before the same-image early return, which the K28 M2a seat could
+    // not observe). The image argument at that door is the frame colour
+    // image / chain pair colour image itself, so this readback is the
+    // post-sink, pre-publish content of that image. Recording only;
+    // absent stays NA.
+    private static String k29PrePublishText = "NA";
+    private static int k29PrePublishReadbacks;
+
+    /** Pure: one K29 pre-publish entry's text form. */
+    static String k29EntryText(int guest, long image, int[] pixels) {
+        return guest + ":0x" + Long.toHexString(image) + ":" + k28ReadbackValue(pixels);
+    }
+
+    /** Pre-publish seat gate (K29): at most 512 pre-publish readbacks per run. */
+    public static synchronized boolean k29ShouldReadbackPrePublish() {
+        return enabled() && k29PrePublishReadbacks < 512;
+    }
+
+    /** Pre-publish seat (K29): the colour image's readback before publish. */
+    public static synchronized void noteK29PrePublish(int guest, long image, int[] pixels) {
+        if (!enabled()) return;
+        k29PrePublishReadbacks++;
+        k29PrePublishText = k29EntryText(guest, image, pixels);
     }
 
     /** Pure: names a VkAttachmentLoadOp value. */

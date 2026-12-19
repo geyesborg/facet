@@ -1785,6 +1785,19 @@ final class PresentSwapchain {
             funnel.facet$notePublishFrameTextureRefusal(glTextureName, image, width, height, refusal);
             return;
         }
+        // #1494 K29: the colour image's own device readback at this publish
+        // door's entry - after the sink pass completed for the frame and
+        // before publishExternalImage runs, and before the same-image early
+        // return below (which the K28 M2a publish seat could not observe).
+        // Probe gated and capped in the probe; the layout is the image's
+        // declared resting layout at this seat.
+        if (Discrim1494PresentProbe.k29ShouldReadbackPrePublish()) {
+            boolean k29FrameImage = funnel.frameTarget != null && (image == funnel.frameTarget.colorImage()
+                    || (funnel.frameTarget instanceof GllessFrameTarget gft && image == gft.facet$ownedColorImage()));
+            int[] k29Pixels = seatOwner.facet$readImageRectangle(image, 0, 0, width, height,
+                    facet$publishedDeclaredLayout(k29FrameImage));
+            Discrim1494PresentProbe.noteK29PrePublish(glTextureName, image, k29Pixels);
+        }
         VulkanGlTexture current = funnel.publishedTextures.published(glTextureName);
         // One lookup: image is non-zero here (the guard above), so 0 is the absent sentinel.
         if (current != null && this.publishedFrameImages.get(glTextureName) == image) {
