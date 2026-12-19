@@ -1,6 +1,7 @@
 package org.soutalab.facet.shader.shaderpack.include;
 
 import com.google.common.collect.ImmutableList;
+import org.soutalab.facet.shader.ShaderLogger;
 import org.soutalab.facet.shader.shaderpack.loading.ProgramArrayId;
 import org.soutalab.facet.shader.shaderpack.loading.ProgramId;
 
@@ -21,7 +22,13 @@ public class ShaderPackSourceNames {
 										  AbsolutePackPath directory, ImmutableList<String> candidates) throws IOException {
 		Path directoryPath = directory.resolved(packRoot);
 
-		if (!Files.exists(directoryPath)) {
+		if (!Files.isDirectory(directoryPath)) {
+			// Missing, or a regular file standing where the folder should be (a stray world0 or
+			// shaders file): there is nothing to list. Files.list would throw NotDirectoryException
+			// out of the whole pack load; every other bad pack entry is skipped.
+			if (Files.exists(directoryPath)) {
+				ShaderLogger.LOGGER.warn("Ignoring '{}': it is a file, not a folder", directoryPath);
+			}
 			return false;
 		}
 
