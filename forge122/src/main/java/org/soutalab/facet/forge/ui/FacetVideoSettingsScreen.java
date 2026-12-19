@@ -405,6 +405,11 @@ public class FacetVideoSettingsScreen extends GuiScreen {
         }
     }
 
+    /** Whether a click at {@code mouseX} is on a slider's control (its track and value) rather than its label. */
+    static boolean grabsSlider(int mouseX, int controlX) {
+        return mouseX >= controlX;
+    }
+
     public void applyChanges() {
         Set<OptionFlag> flags = EnumSet.noneOf(OptionFlag.class);
         boolean dirtyVanilla = false;
@@ -1059,6 +1064,10 @@ public class FacetVideoSettingsScreen extends GuiScreen {
                     return;
                 }
                 if (entry instanceof SliderOption slider && mouseButton == 0) {
+                    if (!grabsSlider(mouseX, layout.controlX())) {
+                        // The label area: a click there is not on the track, and used to snap the value to its minimum.
+                        return;
+                    }
                     String val = slider.getDisplayValue();
                     int valW = this.fontRenderer.getStringWidth(val);
                     int trackLeft = layout.controlX();

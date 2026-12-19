@@ -463,4 +463,16 @@ class FacetVideoSettingsScreenLayoutTest {
         assertEquals(10, FacetVideoSettingsScreen.packContentHeight(3, 3)
                 - FacetVideoSettingsScreen.packContentHeight(3, 2));
     }
+
+    @Test
+    void aClickOnASliderLabelDoesNotGrabTheTrack() throws IOException {
+        assertEquals(false, FacetVideoSettingsScreen.grabsSlider(10, 200), "label area");
+        assertEquals(false, FacetVideoSettingsScreen.grabsSlider(199, 200));
+        assertTrue(FacetVideoSettingsScreen.grabsSlider(200, 200), "the control's left edge");
+        assertTrue(FacetVideoSettingsScreen.grabsSlider(400, 200));
+        String text = Files.readString(Path.of(
+                "src/main/java/org/soutalab/facet/forge/ui/FacetVideoSettingsScreen.java"));
+        assertTrue(text.contains("if (!grabsSlider(mouseX, layout.controlX()))"),
+                "the mouse-down seat asks before it starts a drag");
+    }
 }
