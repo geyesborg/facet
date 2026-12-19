@@ -457,7 +457,7 @@ public class ShaderProperties {
 				parseCustomImage(imageName, value);
 			});
 
-			// Parse buffer objects: bufferObject.<index> = <size> [relative <scaleX> <scaleY>]
+			// Parse buffer objects: bufferObject.<index> = <size> [true <scaleX> <scaleY>]
 			handlePassDirective("bufferObject.", key, value, indexStr -> {
 				parseBufferObject(indexStr, value);
 			});
@@ -780,14 +780,17 @@ public class ShaderProperties {
 
 	/**
 	 * Parses a buffer object directive.
-	 * Format: bufferObject.<index> = <size> [relative <scaleX> <scaleY>]
+	 * Format: bufferObject.<index> = <size> [true <scaleX> <scaleY>]
+	 * Any other trailing tokens (including the Iris initialization-file
+	 * form {@code <size> <path>}, which is not loaded yet) are refused
+	 * with a warning instead of silently creating a zero-filled buffer.
 	 */
 	private void parseBufferObject(String indexStr, String value) {
 		try {
 			final int index = Integer.parseInt(indexStr);
 
-			if (index > 8) {
-				ShaderLogger.LOGGER.error("SSBO index " + index + " exceeds maximum of 8, buffers 9+ are reserved");
+			if (index < 0 || index > 8) {
+				ShaderLogger.LOGGER.error("SSBO index " + index + " is outside 0-8, buffers 9+ are reserved");
 				return;
 			}
 
@@ -807,14 +810,24 @@ public class ShaderProperties {
 
 			ShaderStorageInfo info;
 
-			if (parts.length >= 4 && "true".equalsIgnoreCase(parts[1])) {
-				// Relative: size relative scaleX scaleY
+			if (parts.length == 1) {
+				// Absolute: size only
+				info = new ShaderStorageInfo(size, false, 1.0f, 1.0f);
+			} else if (parts.length == 4 && "true".equalsIgnoreCase(parts[1])) {
+				// Relative: size true scaleX scaleY
 				float scaleX = Float.parseFloat(parts[2]);
 				float scaleY = Float.parseFloat(parts[3]);
 				info = new ShaderStorageInfo(size, true, scaleX, scaleY);
-			} else {
-				// Absolute: size only
+			} else if (parts.length == 4 && "false".equalsIgnoreCase(parts[1])) {
+				// Absolute with explicit relative=false; scales parsed but unused
+				Float.parseFloat(parts[2]);
+				Float.parseFloat(parts[3]);
 				info = new ShaderStorageInfo(size, false, 1.0f, 1.0f);
+			} else {
+				ShaderLogger.LOGGER.error("Unsupported bufferObject." + index + " value '" + value
+						+ "': expected '<size>' or '<size> true <scaleX> <scaleY>'"
+						+ " (SSBO initialization files are not loaded yet), ignoring");
+				return;
 			}
 
 			bufferObjects.put(index, info);
