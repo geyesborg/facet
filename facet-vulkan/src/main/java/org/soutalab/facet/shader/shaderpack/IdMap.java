@@ -363,13 +363,14 @@ public class IdMap {
             List<BlockEntry> entries = new ArrayList<>();
             List<TagEntry> tags = new ArrayList<>();
 
-            if (value.toString().contains("minecraft:leaves")) {
+            List<String> parts = parseIdentifierList(value.toString(), fileName, key);
+            if (mentionsVanillaLeaves(parts)) {
                 for (NamespacedId leafName : extraLeavesSupplier.get()) {
-                    value.append(" ").append(leafName.getNamespace()).append(":").append(leafName.getName());
+                    parts.add(leafName.getNamespace() + ":" + leafName.getName());
                 }
             }
 
-            for (String part : parseIdentifierList(value.toString(), fileName, key)) {
+            for (String part : parts) {
                 if (part.isEmpty()) {
                     continue;
                 }
@@ -392,6 +393,22 @@ public class IdMap {
         });
 
         return Int2ObjectMaps.unmodifiable(entriesById);
+    }
+
+    /**
+     * Whether a token of a block.properties value names the {@code minecraft:leaves} block - on its
+     * own or carrying a meta/state/NBT suffix. The extra-leaves expansion only applies to that one
+     * block: a bare substring check would also fire on {@code minecraft:leaves2} or any other block
+     * whose name merely begins with it, grafting the extra leaves onto an unrelated entry.
+     */
+    private static boolean mentionsVanillaLeaves(List<String> parts) {
+        for (String part : parts) {
+            if (part.equals("minecraft:leaves") || part.startsWith("minecraft:leaves:")
+                    || part.startsWith("minecraft:leaves[")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Map<NamespacedId, BlockRenderType> parseRenderTypeMap(Properties properties, String keyPrefix, String fileName) {
