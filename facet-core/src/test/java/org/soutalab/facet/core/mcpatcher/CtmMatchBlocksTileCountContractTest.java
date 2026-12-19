@@ -88,6 +88,31 @@ class CtmMatchBlocksTileCountContractTest {
     }
 
     @Test
+    void overlayRepeatParsesAsOverlayVariantAndSelectsPatternSlot() throws IOException {
+        ScannedCtmRule rule = onlyRule(
+                "method=overlay_repeat\nwidth=2\nheight=2\ntiles=0-3\nmatchBlocks=stone\n");
+        assertEquals(CtmRule.Method.OVERLAY_REPEAT, rule.rule().method());
+        assertTrue(rule.rule().method().isOverlayVariant());
+        assertEquals(0, CtmTileSelector.select(rule, 0, 0, 64, 0, 1, 0, 0, 0));
+        assertEquals(1, CtmTileSelector.select(rule, 0, 0, 64, 0, 1, 0, 1, 0));
+        assertEquals(2, CtmTileSelector.select(rule, 0, 0, 64, 0, 1, 0, 0, 1));
+        assertEquals(3, CtmTileSelector.select(rule, 0, 0, 64, 0, 1, 0, 3, 3));
+        assertEquals(3, CtmTileSelector.select(rule, 0, 0, 64, 0, 1, 0, -1, -1),
+                "negative pattern coordinates wrap");
+        // A <skip> pattern cell falls through instead of suppressing lower rules.
+        ScannedCtmRule withSkip = onlyRule(
+                "method=overlay_repeat\nwidth=2\nheight=1\ntiles=<skip> 1\nmatchBlocks=stone\n");
+        assertEquals(CtmTileSelector.NO_TILE,
+                CtmTileSelector.select(withSkip, 0, 0, 64, 0, 1, 0, 0, 0));
+        assertEquals(1, CtmTileSelector.select(withSkip, 0, 0, 64, 0, 1, 0, 1, 0));
+        // A tinted/translucent overlay is not drawn on the cutout second-quad route.
+        ScannedCtmRule tinted = onlyRule(
+                "method=overlay_repeat\nwidth=1\nheight=1\ntiles=0\nmatchBlocks=stone\ntintIndex=0\n");
+        assertEquals(CtmTileSelector.NO_TILE,
+                CtmTileSelector.select(tinted, 0, 0, 64, 0, 1, 0, 0, 0));
+    }
+
+    @Test
     void wrongTileCountsAreRefusedAtScan() throws IOException {
         var result = scan(Map.of(
                 "short-ctm.properties", "method=ctm\ntiles=0-45\nmatchBlocks=stone\n",
@@ -97,8 +122,10 @@ class CtmMatchBlocksTileCountContractTest {
                 "ok-overlay-random.properties", "method=overlay_random\ntiles=0-3\nmatchBlocks=stone\nweights=1 1 1 1\n",
                 "ok-ctm.properties", "method=ctm\ntiles=0-46\nmatchBlocks=stone\n",
                 "ok-compact.properties", "method=ctm_compact\ntiles=0-4\nmatchBlocks=stone\n",
-                "ok-random.properties", "method=random\ntiles=0-2\nmatchBlocks=stone\n"));
-        assertEquals(4, result.index().ctmRules().size());
-        assertEquals(4, result.skipped().size(), result.skipped().toString());
+                "ok-random.properties", "method=random\ntiles=0-2\nmatchBlocks=stone\n",
+                "bad-overlay-repeat.properties", "method=overlay_repeat\nwidth=2\nheight=2\ntiles=0-2\nmatchBlocks=stone\n",
+                "ok-overlay-repeat.properties", "method=overlay_repeat\nwidth=2\nheight=1\ntiles=0-1\nmatchBlocks=stone\n"));
+        assertEquals(5, result.index().ctmRules().size());
+        assertEquals(5, result.skipped().size(), result.skipped().toString());
     }
 }

@@ -74,12 +74,22 @@ public final class CtmTileSelector {
                             && scanned.tiles().get(slot).kind() == TileRef.Kind.DEFAULT)
                         ? NO_TILE : slot;
             }
-            case REPEAT -> {
+            case REPEAT, OVERLAY_REPEAT -> {
+                if (rule.method() == CtmRule.Method.OVERLAY_REPEAT && !scanned.cutoutOverlay()) {
+                    yield NO_TILE;
+                }
                 int w = scanned.repeatWidth();
                 int h = scanned.repeatHeight();
                 int pu = rule.symmetry() == 2 ? patternUOpposite : patternU;
                 int pv = rule.symmetry() == 2 ? patternVOpposite : patternV;
-                yield Math.floorMod(pu, w) + w * Math.floorMod(pv, h);
+                int slot = Math.floorMod(pu, w) + w * Math.floorMod(pv, h);
+                // As with overlay_random, a <skip>/<default> pattern cell does
+                // not win for an overlay method: lower overlay rules may draw.
+                yield rule.method().isOverlayVariant()
+                        && (slot >= scanned.tiles().size()
+                            || scanned.tiles().get(slot).kind() == TileRef.Kind.SKIP
+                            || scanned.tiles().get(slot).kind() == TileRef.Kind.DEFAULT)
+                        ? NO_TILE : slot;
             }
             case CTM_COMPACT -> compactSlot(scanned, mask);
             case OVERLAY_CTM -> scanned.cutoutOverlay() ? CtmNeighbourhood.tileIndex47(mask) : NO_TILE;
