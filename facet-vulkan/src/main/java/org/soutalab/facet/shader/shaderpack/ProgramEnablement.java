@@ -26,7 +26,9 @@ import java.util.Optional;
  * declares, so an unresolved gate keeps its program off instead of running it
  * unconditionally. A malformed expression likewise evaluates to false,
  * negated or not: a missing operand or closing parenthesis never opens
- * the gate.
+ * the gate. Nesting past {@code MAX_NESTING_DEPTH} negations or
+ * parentheses is malformed the same way, so a hostile gate cannot
+ * overflow the stack out of pack load.
  */
 public final class ProgramEnablement {
 
@@ -70,12 +72,19 @@ public final class ProgramEnablement {
 	}
 
 	private static final class Parser {
+		// Generous against real gates, mirroring the custom-uniform
+		// expression cap: past this, nesting is malformed, not a reason
+		// to recurse until the stack overflows out of pack load.
+		private static final int MAX_NESTING_DEPTH = 256;
+
 		private final String input;
 		private final OptionValues values;
 		private int pos;
-		// Set when an operand or closing parenthesis is missing. The parse
-		// still returns a synthetic false operand so it can run to the end,
-		// but a negation must not turn that false into an open gate.
+		private int depth;
+		// Set when an operand or closing parenthesis is missing, or the
+		// nesting cap is exceeded. The parse still returns a synthetic
+		// false operand so it can run to the end, but a negation must
+		// not turn that false into an open gate.
 		private boolean malformed;
 
 		Parser(String input, OptionValues values) {
@@ -120,8 +129,17 @@ public final class ProgramEnablement {
 			skipWhitespace();
 			if (pos < input.length() && input.charAt(pos) == '!'
 					&& !input.startsWith("!=", pos)) {
+				if (depth >= MAX_NESTING_DEPTH) {
+					malformed = true;
+					return Operand.ofBoolean(false);
+				}
 				pos++;
-				return Operand.ofBoolean(!parseUnary().truthy());
+				depth++;
+				try {
+					return Operand.ofBoolean(!parseUnary().truthy());
+				} finally {
+					depth--;
+				}
 			}
 			return parseComparison();
 		}
@@ -157,15 +175,24 @@ public final class ProgramEnablement {
 		 * off for every option value.
 		 */
 		private Operand parseParenthesised() {
-			pos++;
-			Operand inner = parseOr();
-			skipWhitespace();
-			if (pos < input.length() && input.charAt(pos) == ')') {
-				pos++;
-			} else {
+			if (depth >= MAX_NESTING_DEPTH) {
 				malformed = true;
+				return new Operand(null, false);
 			}
-			return inner;
+			pos++;
+			depth++;
+			try {
+				Operand inner = parseOr();
+				skipWhitespace();
+				if (pos < input.length() && input.charAt(pos) == ')') {
+					pos++;
+				} else {
+					malformed = true;
+				}
+				return inner;
+			} finally {
+				depth--;
+			}
 		}
 
 		/**
