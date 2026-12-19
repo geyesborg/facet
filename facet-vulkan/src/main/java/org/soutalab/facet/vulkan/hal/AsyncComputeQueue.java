@@ -360,7 +360,7 @@ public final class AsyncComputeQueue {
      * submitted for the pyramid (value 0) or the queue's completed counter has
      * already reached it.
      */
-    static boolean previousComplete(long completedValue, long previousValue) {
+    public static boolean previousComplete(long completedValue, long previousValue) {
         return previousValue <= 0L || completedValue >= previousValue;
     }
 
