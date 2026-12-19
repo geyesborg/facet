@@ -261,6 +261,31 @@ class ClsSplashContractTest {
         assertEquals(0xff000000, without.getRGB(0, 0), "no bars: no check holds");
     }
 
+    @Test
+    void aMalformedFieldTypeSkipsThatElementInsteadOfDisablingTheSplash() throws IOException {
+        // getAsString throws UnsupportedOperationException on an object, which no catch listed, so
+        // one such element disabled the whole splash instead of being skipped like other bad ones.
+        root("""
+                {"renders":[
+                  {"parent":{}},
+                  {"parent":"builtin/image","image":"customloadingscreen:pixel.png","position_type":{}},
+                  {"parent":"builtin/image","image":{}},
+                  {"parent":"builtin/image","image":"customloadingscreen:pixel.png","offset_pos":null},
+                  {"parent":["builtin/image","x"],"image":"customloadingscreen:pixel.png"},
+                  {"parent":"builtin/image","image":"customloadingscreen:pixel.png","colour":"0xffff0000",
+                   "position":{"width":"screen_width","height":"screen_height"}}
+                ],"factories":[{"parent":{}}]}
+                """);
+        BufferedImage source = new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB);
+        source.setRGB(0, 0, 0xffffffff);
+        Path pixel = game.resolve("resources/customloadingscreen/pixel.png");
+        Files.createDirectories(pixel.getParent());
+        ImageIO.write(source, "png", pixel.toFile());
+        ClsSplash splash = load();
+        assertTrue(splash != null && splash.enabled(), "the splash survives its malformed elements");
+        assertEquals(0xffff0000, frame(splash).getRGB(0, 0), "the one valid element still renders");
+    }
+
     private BufferedImage frame(ClsSplash splash) {
         return splash.render(100, 100, 1, false, progress("Loading"));
     }
