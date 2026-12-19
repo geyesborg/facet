@@ -3658,7 +3658,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 return;
             case "glGetSamplerParameteriv": case "glGetSamplerParameterIiv": case "glGetSamplerParameterIuiv":
                 if (pname == 0x1004) {
-                    int[] v = GLSMTextures.glGetSamplerBorderColorI(obj);
+                    int[] v = GLSMTextures.facet$getSamplerBorderColorIScratch(obj);
                     for (int i = 0; i < 4; i++) MemoryUtil.memPutInt(out + 4L * i, v[i]);
                 } else {
                     MemoryUtil.memPutInt(out, GLSMTextures.glGetSamplerParameteri(obj, pname));
@@ -3666,7 +3666,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 return;
             case "glGetSamplerParameterfv":
                 if (pname == 0x1004) {
-                    float[] v = GLSMTextures.glGetSamplerBorderColor(obj);
+                    float[] v = GLSMTextures.facet$getSamplerBorderColorScratch(obj);
                     for (int i = 0; i < 4; i++) MemoryUtil.memPutFloat(out + 4L * i, v[i]);
                 } else {
                     MemoryUtil.memPutFloat(out, GLSMTextures.glGetSamplerParameterf(obj, pname));

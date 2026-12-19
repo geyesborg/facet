@@ -1104,7 +1104,7 @@ public final class GLSMTextures {
     public static void glGetSamplerParameteriv(int sampler, int pname, IntBuffer params) {
         rejectExitCapture();
         readSamplerParameteriv(pname, params,
-            () -> EXECUTOR.getSamplerBorderColorI(sampler),
+            () -> EXECUTOR.getSamplerBorderColorIScratch(sampler),
             () -> EXECUTOR.getSamplerParameteri(sampler, pname));
     }
 
@@ -1118,10 +1118,28 @@ public final class GLSMTextures {
         return EXECUTOR.getSamplerBorderColor(sampler);
     }
 
+    /**
+     * The refill-scratch form of {@link #glGetSamplerBorderColorI}: the
+     * store's per-thread shared {@code int[4]}, refilled on every call. Only
+     * for callers that read the four components synchronously and retain
+     * nothing (the capture name router and the GL-less hint's sampler query
+     * do exactly that); every other caller keeps the copying form above.
+     */
+    public static int[] facet$getSamplerBorderColorIScratch(int sampler) {
+        rejectExitCapture();
+        return EXECUTOR.getSamplerBorderColorIScratch(sampler);
+    }
+
+    /** The float twin of {@link #facet$getSamplerBorderColorIScratch}. */
+    public static float[] facet$getSamplerBorderColorScratch(int sampler) {
+        rejectExitCapture();
+        return EXECUTOR.getSamplerBorderColorScratch(sampler);
+    }
+
     public static void glGetSamplerParameterfv(int sampler, int pname, FloatBuffer params) {
         rejectExitCapture();
         readSamplerParameterfv(pname, params,
-            () -> EXECUTOR.getSamplerBorderColor(sampler),
+            () -> EXECUTOR.getSamplerBorderColorScratch(sampler),
             () -> EXECUTOR.getSamplerParameterf(sampler, pname));
     }
 

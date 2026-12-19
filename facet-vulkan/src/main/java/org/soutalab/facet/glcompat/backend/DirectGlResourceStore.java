@@ -1738,6 +1738,49 @@ final class DirectGlResourceStore {
         return rec == null || rec.borderColor == null ? new float[4] : rec.borderColor.clone();
     }
 
+    // The border-color readback scratches (#1822 next95): thread-local because
+    // the query surface is not confined to one thread (the GLSMTextures
+    // sampler-marshalling precedent, next87). The recorded arrays are copied
+    // in, never handed out.
+    private final ThreadLocal<int[]> samplerBorderColorIScratch =
+            ThreadLocal.withInitial(() -> new int[4]);
+    private final ThreadLocal<float[]> samplerBorderColorScratch =
+            ThreadLocal.withInitial(() -> new float[4]);
+
+    /**
+     * The refill-scratch form of {@link #getSamplerBorderColorI}: the calling
+     * thread's one shared {@code int[4]} refilled with the recorded border
+     * color, or all zeros when the sampler carries none - exactly the values
+     * the copying getter returns. Every slot is rewritten on every call. The
+     * production callers (the {@code GLSMTextures} buffer forms, the capture
+     * name router and the GL-less hint's sampler query) read the four
+     * components synchronously into the guest's output buffer immediately
+     * after the call, never retain the array, and cannot re-enter the
+     * resolution between the call and the reads, so the per-query clone the
+     * copying getter paid is removed; the copying getter keeps its copy
+     * semantics for every other caller.
+     */
+    int[] samplerBorderColorIScratch(int sampler) {
+        int[] out = this.samplerBorderColorIScratch.get();
+        DirectGlRecords.Sampler rec = this.samplers.get(sampler);
+        int[] recorded = rec == null ? null : rec.borderColorI;
+        for (int i = 0; i < 4; i++) {
+            out[i] = recorded != null && i < recorded.length ? recorded[i] : 0;
+        }
+        return out;
+    }
+
+    /** The float twin of {@link #samplerBorderColorIScratch(int)}. */
+    float[] samplerBorderColorScratch(int sampler) {
+        float[] out = this.samplerBorderColorScratch.get();
+        DirectGlRecords.Sampler rec = this.samplers.get(sampler);
+        float[] recorded = rec == null ? null : rec.borderColor;
+        for (int i = 0; i < 4; i++) {
+            out[i] = recorded != null && i < recorded.length ? recorded[i] : 0.0f;
+        }
+        return out;
+    }
+
     // -- buffers ------------------------------------------------------------------------------------
 
     private static final int GL_PIXEL_UNPACK_BUFFER = 0x88EC;
