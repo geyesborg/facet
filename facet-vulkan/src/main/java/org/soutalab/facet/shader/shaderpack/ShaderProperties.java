@@ -283,7 +283,7 @@ public class ShaderProperties {
 
 				try {
 					textureScaleOverrides.put(pass, new TextureScaleOverride(parts[0], parts[1]));
-				} catch (NumberFormatException e) {
+				} catch (IllegalArgumentException e) {
 					ShaderLogger.LOGGER.error("Unable to parse size.buffer directive for " + pass + ": " + value, e);
 				}
 			});
