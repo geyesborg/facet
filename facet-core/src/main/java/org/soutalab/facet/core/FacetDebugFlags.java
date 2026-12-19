@@ -21,7 +21,13 @@ public final class FacetDebugFlags {
      * {@code FacetDebugFlagsContractTest} pins this literal to that formula. Manual
      * raises are abolished: registering a key past a 16-key boundary moves the ceiling
      * mechanically, and the basis (the registered count at the time) is recorded here.
-     * Current basis: 122 registered keys -> ceil(122 / 16) * 16 + 16 = 144.
+     * Current basis: 123 registered keys -> ceil(123 / 16) * 16 + 16 = 144.
+     * (123rd key: {@code facet.vulkan.asyncCompute}, #1878: it was read only through
+     * {@link #probeString}, which searches the {@code facet.debug.probes} token list and
+     * never the direct property, so a standalone {@code -Dfacet.vulkan.asyncCompute=false}
+     * was silently ignored - the SEAT-A leg's first run proved the flag dead this way.
+     * It is now registered and read directly in VulkanContext, following the vsync
+     * precedent below.)
      * (122nd key: {@code facet.debug.leaseTrace}, PR #1758: the opt-in trace for
      * shader/program names entering the live-name set without moving a texture's
      * lease in GlsmNameLedger, read there through DebugProps.)
@@ -94,6 +100,7 @@ public final class FacetDebugFlags {
             "facet.luxColoredLights",
             "facet.f3.fullSummary",
             "facet.releaseTextureCpuData",
+            "facet.vulkan.asyncCompute",
             "facet.vulkan.asyncPresent",
             "facet.vulkan.asyncPresentWaitBoundMillis",
             "facet.vulkan.loadingThread",

@@ -7121,7 +7121,12 @@ public final class VulkanContext {
                 throw new IllegalStateException("The matched Vulkan device " + this.deviceName
                         + " has no queue family that supports both graphics and transfer.");
             }
-            String asyncComputeProbe = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.asyncCompute");
+            // #1878: the direct property wins, the probes token is the fallback - the key is
+            // registered in FacetDebugFlags.REGISTERED_PROPERTIES, so a standalone
+            // -Dfacet.vulkan.asyncCompute=false is honoured (probeString alone never saw it).
+            String asyncComputeDirect = System.getProperty("facet.vulkan.asyncCompute");
+            String asyncComputeProbe = asyncComputeDirect != null ? asyncComputeDirect
+                    : org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.asyncCompute");
             int dedicatedComputeCandidate = QueueFamilySelection.chooseDedicatedComputeQueueFamily(
                     queueFlags, queueCounts, this.queueFamilyIndex);
             this.dedicatedComputeQueueRequested = dedicatedComputeCandidate >= 0

@@ -4798,6 +4798,13 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             return null;
         }
         AsyncComputeQueue async = context.asyncComputeQueue();
+        if (async != null && !async.isUsable()) {
+            // #1878: a compute queue that stalled or was quarantined (see
+            // submitHiZReduction's bounded await) must not receive further split
+            // reductions; the pyramid is built inline on the graphics queue instead,
+            // which is the configuration the SEAT-A leg proved DEVICE_LOST-free.
+            async = null;
+        }
         if (async != null) {
             context.facet$flushPendingHiZSeed();
         }
@@ -5004,6 +5011,20 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         image.inGeneral = true;
         image.built = false;
         hiZValid = false;
+        if (!awaitPreviousHiZReduction(async, image)) {
+            // #1878: the previous reduction did not complete inside the bounded wait.
+            // AsyncComputeQueue.awaitValue has already marked the queue unusable and
+            // quarantined its in-flight buffers. Do not submit another reduction and
+            // do not leave a compute value behind that a later graphics batch would
+            // wait on without bound (the batch-1340 seat: graphics waited on compute
+            // value 9 while the compute timeline never completed it, then the batch
+            // submit returned VK_ERROR_DEVICE_LOST). The pyramid stays unbuilt, so
+            // culling falls back to frustum-only / dummy depth, and recordHiZBuild
+            // builds inline from the next frame on.
+            image.computeValue = 0L;
+            hiZSlots[slot].computeValue = 0L;
+            return;
+        }
         if (hiZReductionTiming == null && HiZReductionTiming.enabled()) {
             hiZReductionTiming = new HiZReductionTiming(context, FRAME_SLOTS);
         }
@@ -5037,6 +5058,25 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             return 0;
         }
         return yFlipped ? -1 : 1;
+    }
+
+    /**
+     * #1878: bounded host confirmation that the pyramid's previous async reduction
+     * finished before another one is submitted on top of it. Reductions for one
+     * pyramid are strictly serialized by this gate, so at most one compute timeline
+     * value per pyramid is ever outstanding; a stalled dedicated compute queue is
+     * detected here (1 s bound, matching {@code facet$awaitHiZDescriptors}) and
+     * quarantined by {@link AsyncComputeQueue#awaitValue} instead of wedging every
+     * later graphics batch on a value that will never be signalled.
+     *
+     * @return false when the previous reduction did not complete in time
+     */
+    private static boolean awaitPreviousHiZReduction(AsyncComputeQueue async, HiZImage image) {
+        long previous = image.computeValue;
+        if (AsyncComputeQueue.previousComplete(async.completedValue(), previous)) {
+            return true;
+        }
+        return async.awaitValue(previous, 1_000_000_000L);
     }
 
     private void waitForHiZ(HiZImage image, int stages) {
