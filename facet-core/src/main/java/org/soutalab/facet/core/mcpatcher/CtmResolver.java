@@ -147,17 +147,37 @@ public final class CtmResolver {
         if (biome == null) {
             return false;
         }
+        String wanted = canonicalBiome(biome);
+        if (wanted.isEmpty()) {
+            return false;
+        }
         String first = biomes.get(0);
         if (first.startsWith("!")) {
             // Whole-list inversion: matches when the biome is in none of them.
             for (int i = 0; i < biomes.size(); i++) {
                 String b = i == 0 ? first.substring(1) : biomes.get(i);
-                if (ScannedCtmRule.bareName(b).equals(ScannedCtmRule.bareName(biome))) {
+                if (canonicalBiome(b).equals(wanted)) {
                     return false;
                 }
             }
             return true;
         }
-        return ScannedCtmRule.containsName(biomes, biome);
+        for (String b : biomes) {
+            if (canonicalBiome(b).equals(wanted)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Canonical biome name for comparison: namespace stripped, then the
+     * Random Entities canonicalization ({@link MobRuleList#normalizeBiome}:
+     * lowercase, space/{@code _}/{@code -} dropped), so the legacy pack
+     * spelling {@code ExtremeHills} matches the registry id
+     * {@code minecraft:extreme_hills} the scanner captures.
+     */
+    private static String canonicalBiome(String biome) {
+        return MobRuleList.normalizeBiome(ScannedCtmRule.bareName(biome));
     }
 }
