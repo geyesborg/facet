@@ -58,6 +58,14 @@ public class SmoothFloat {
 	 * Takes one value from the unsmoothed value sequence, and smooths it into our accumulator
 	 */
 	public float updateAndGet(float value, float halfLifeUp, float halfLifeDown) {
+		if (!Float.isFinite(value)) {
+			// Skip a non-finite sample instead of latching/lerping it: one NaN or
+			// infinite frame would otherwise poison the accumulator forever.
+			// Before the first finite sample there is nothing to hold, so the
+			// sample itself is returned without initialising.
+			return hasInitialValue ? accumulator : value;
+		}
+
 		if (halfLifeUp != cachedHalfLifeUp) {
 			cachedHalfLifeUp = halfLifeUp;
 			if (!(halfLifeUp > 0.0f) || !Float.isFinite(halfLifeUp)) {
