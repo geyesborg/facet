@@ -264,6 +264,16 @@ public class IdMap {
         return result;
     }
 
+    private static void putId(Object2IntMap<NamespacedId> idMap, NamespacedId id, int intId,
+                              String fileName, String key) {
+        if (idMap.containsKey(id) && idMap.getInt(id) != intId) {
+            ShaderLogger.LOGGER.warn("Duplicate identifier in " + fileName + " [" + key + "]: "
+                    + id.getNamespace() + ":" + id.getName() + " is already mapped to id "
+                    + idMap.getInt(id) + "; the later mapping to id " + intId + " wins");
+        }
+        idMap.put(id, intId);
+    }
+
     private static ParsedIdMap parseIdMap(Properties properties, String keyPrefix, String fileName) {
         Object2IntMap<NamespacedId> idMap = new Object2IntOpenHashMap<>();
         idMap.defaultReturnValue(-1);
@@ -285,6 +295,13 @@ public class IdMap {
                 return;
             }
 
+            if (intId < 0) {
+                // -1 is the unmapped sentinel on these maps, so a negative id can never be
+                // read back as a mapping; refuse the line instead of storing a dead entry.
+                ShaderLogger.LOGGER.warn("Ignoring line in " + fileName + ": negative id in key " + key);
+                return;
+            }
+
             for (String part : parseIdentifierList(value, fileName, key)) {
                 if (part.contains("[")) {
                     try {
@@ -292,7 +309,7 @@ public class IdMap {
                         if (entry.hasNbtProperties()) {
                             nbtEntries.computeIfAbsent(intId, ignored -> new ArrayList<>()).add(entry);
                         } else {
-                            idMap.put(entry.getId(), intId);
+                            putId(idMap, entry.getId(), intId, fileName, key);
                         }
                     } catch (Exception e) {
                         ShaderLogger.LOGGER.warn("Failed to parse NBT entry in " + fileName + " for key " + key + ": " + part, e);
@@ -306,7 +323,7 @@ public class IdMap {
                     continue;
                 }
 
-                idMap.put(new NamespacedId(part), intId);
+                putId(idMap, new NamespacedId(part), intId, fileName, key);
             }
         });
 
@@ -330,6 +347,11 @@ public class IdMap {
                 intId = Integer.parseInt(key.substring(keyPrefix.length()));
             } catch (NumberFormatException e) {
                 ShaderLogger.LOGGER.warn("Failed to parse line in " + fileName + ": invalid key " + key);
+                return;
+            }
+
+            if (intId < 0) {
+                ShaderLogger.LOGGER.warn("Ignoring line in " + fileName + ": negative id in key " + key);
                 return;
             }
 
@@ -386,7 +408,14 @@ public class IdMap {
             }
 
             for (String part : parseIdentifierList(value, fileName, key)) {
-                overrides.put(new NamespacedId(part), renderType);
+                NamespacedId id = new NamespacedId(part);
+                BlockRenderType previous = overrides.get(id);
+                if (previous != null && previous != renderType) {
+                    ShaderLogger.LOGGER.warn("Duplicate identifier in " + fileName + " [" + key + "]: "
+                            + id.getNamespace() + ":" + id.getName() + " is already in layer "
+                            + previous + "; the later layer " + renderType + " wins");
+                }
+                overrides.put(id, renderType);
             }
         });
 
