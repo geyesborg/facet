@@ -61,6 +61,8 @@ public final class McPatcherRuntime {
         if (source != null) {
             try {
                 MobPackScanner.Result mobScanned = MobPackScanner.scan(source);
+                mobScanned.warnings().forEach(warning ->
+                        LOGGER.warn("Random Entities rule {}: {}", warning.path(), warning.warning()));
                 RandomEntitiesRuntime.install(mobScanned.index());
             } catch (IOException | RuntimeException e) {
                 LOGGER.debug("Cannot scan Random Entities mob pack", e);
