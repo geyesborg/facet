@@ -95,6 +95,79 @@ class ModCtmTextureContractTest {
     }
 
     @Test
+    void edgesFullIsSupportedWithItsOneTextureAndJoinOptions() {
+        assertEquals(ModCtmTexture.Type.EDGES_FULL,
+                ModCtmTexture.supportedType("edges_full", 1, Set.of()));
+        assertEquals(ModCtmTexture.Type.EDGES_FULL, ModCtmTexture.supportedType("edges_full", 1,
+                Set.of("light", "ignore_states", "connect_inside", "connect_to")));
+        assertNull(ModCtmTexture.supportedType("edges_full", 0, Set.of()));
+        assertNull(ModCtmTexture.supportedType("edges_full", 2, Set.of()));
+        assertNull(ModCtmTexture.supportedType("edges_full", 1, Set.of("offset")));
+    }
+
+    @Test
+    void edgesFullCellsFollowTextureEdgesFull() {
+        int n = CtmNeighbourhood.N;
+        int ne = CtmNeighbourhood.NE;
+        int e = CtmNeighbourhood.E;
+        int se = CtmNeighbourhood.SE;
+        int s = CtmNeighbourhood.S;
+        int sw = CtmNeighbourhood.SW;
+        int w = CtmNeighbourhood.W;
+        int nw = CtmNeighbourhood.NW;
+        // No connections: the base sprite whole; obscured takes the centre cell.
+        assertEquals(-1, ModCtmTexture.edgesFullCell(0, false));
+        assertEquals(9, ModCtmTexture.edgesFullCell(0, true));
+        // Ringed on either axis: the centre cell X4[2][1] = 9.
+        assertEquals(9, ModCtmTexture.edgesFullCell(n | s, false));
+        assertEquals(9, ModCtmTexture.edgesFullCell(e | w, false));
+        // Diagonal pairs alone (no derived edge): X4[0][1] and X4[0][2].
+        assertEquals(1, ModCtmTexture.edgesFullCell(nw | se, false));
+        assertEquals(2, ModCtmTexture.edgesFullCell(ne | sw, false));
+        // Corners: X4[0][3], X4[1][3], X4[2][3], X4[3][3].
+        assertEquals(3, ModCtmTexture.edgesFullCell(n | w, false));
+        assertEquals(7, ModCtmTexture.edgesFullCell(n | e, false));
+        assertEquals(11, ModCtmTexture.edgesFullCell(s | e, false));
+        assertEquals(15, ModCtmTexture.edgesFullCell(s | w, false));
+        // Single edges: bottom X4[1][1], right X4[2][0], left X4[2][2], top X4[3][1].
+        assertEquals(5, ModCtmTexture.edgesFullCell(s, false));
+        assertEquals(8, ModCtmTexture.edgesFullCell(e, false));
+        assertEquals(10, ModCtmTexture.edgesFullCell(w, false));
+        assertEquals(13, ModCtmTexture.edgesFullCell(n, false));
+        // Both top diagonals derive the top edge.
+        assertEquals(13, ModCtmTexture.edgesFullCell(nw | ne, false));
+        // Single diagonals: BL X4[1][2], BR X4[1][0], TR X4[3][0], TL X4[3][2].
+        assertEquals(6, ModCtmTexture.edgesFullCell(sw, false));
+        assertEquals(4, ModCtmTexture.edgesFullCell(se, false));
+        assertEquals(12, ModCtmTexture.edgesFullCell(ne, false));
+        assertEquals(14, ModCtmTexture.edgesFullCell(nw, false));
+        // Every raw mask lands on a defined outcome.
+        for (int mask = 0; mask < 256; mask++) {
+            int cell = ModCtmTexture.edgesFullCell(mask, false);
+            assertTrue(cell == -1 || (cell >= 0 && cell <= 16), "mask " + mask);
+            assertEquals(9, ModCtmTexture.edgesFullCell(mask, true), "obscured " + mask);
+        }
+    }
+
+    @Test
+    void anEdgesFullTextureRulesOverItsStretchedCells() {
+        var tiles = new ArrayList<TileRef>();
+        for (int slot = 0; slot < CtmNeighbourhood.distinctTiles(); slot++) {
+            tiles.add(TileRef.sprite("assets/facet/ctm_generated/mod0/full" + slot + ".png"));
+        }
+        tiles.add(TileRef.sprite("assets/facet/ctm_generated/mod0/full9.png"));
+        var texture = new ModCtmTexture(ModCtmTexture.Type.EDGES_FULL, "chisel:blocks/x", 1, 1, tiles);
+        assertTrue(texture.isJoined());
+        ScannedCtmRule rule = texture.rule(tiles);
+        assertEquals(CtmRule.Method.CTM_COMPACT, rule.rule().method());
+        assertEquals(47, rule.tiles().size());
+        assertEquals(tiles.get(47), texture.edgesObscuredTile());
+        // Slot 0 has no connections: its tile is the one the atlas composed for it.
+        assertEquals(ModCtmTexture.edgesFullCell(0, false), -1);
+        assertEquals(ModCtmTexture.edgesFullSlotCell(0), -1);
+    }
+
+    @Test
     void lightAndTheJoinOptionsAreCarried() {
         // Every type the mod lights takes a light level; only a ctm texture takes the join options.
         assertEquals(ModCtmTexture.Type.PLAIN, ModCtmTexture.supportedType("normal", 0, Set.of("light")));

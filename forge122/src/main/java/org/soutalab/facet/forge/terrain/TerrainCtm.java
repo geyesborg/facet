@@ -212,12 +212,16 @@ final class TerrainCtm {
             return pillarTile(mod, snapshot, i, dir);
         }
         if ((mod.texture().type() == ModCtmTexture.Type.CTM
-                || mod.texture().type() == ModCtmTexture.Type.EDGES) && modSettings.disabled()) {
+                || mod.texture().type() == ModCtmTexture.Type.EDGES
+                || mod.texture().type() == ModCtmTexture.Type.EDGES_FULL) && modSettings.disabled()) {
             return null;
         }
-        if (mod.texture().type() == ModCtmTexture.Type.EDGES) {
+        if (mod.texture().type() == ModCtmTexture.Type.EDGES
+                || mod.texture().type() == ModCtmTexture.Type.EDGES_FULL) {
             // TextureEdges.transformQuad: a face whose facing neighbour joins
             // it is fully obscured and draws the texture's third sprite whole.
+            // TextureEdgesFull picks its centre sheet cell for such a face,
+            // which the texture carries as the same obscured tile.
             TileRef obscured = mod.texture().edgesObscuredTile();
             if (obscured != null && edgesObscured(mod, snapshot, data, i, dir)) {
                 Tile obscuredTile = tileFor(obscured);

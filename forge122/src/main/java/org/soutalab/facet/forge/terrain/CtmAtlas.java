@@ -1131,7 +1131,8 @@ public final class CtmAtlas {
                 drawn.put(sprite, texture);
                 rules.put(sprite, texture.rule(texture.slotTiles()));
             } else if (texture.type() == ModCtmTexture.Type.CTM
-                    || texture.type() == ModCtmTexture.Type.EDGES) {
+                    || texture.type() == ModCtmTexture.Type.EDGES
+                    || texture.type() == ModCtmTexture.Type.EDGES_FULL) {
                 for (TileRef tile : read.composed()) {
                     atlas.setTextureEntry(new PackSprite(location(tile.path()), mipLevels));
                 }
@@ -1341,6 +1342,31 @@ public final class CtmAtlas {
                     return null;
                 }
                 var texture = new ModCtmTexture(ModCtmTexture.Type.EDGES, sprite, 1, 1,
+                        composed, joins);
+                scope.commit();
+                return new ReadModTexture(texture, composed);
+            } catch (IOException | RuntimeException e) {
+                scope.abort();
+                if (e instanceof ComposedBudgetExceeded) {
+                    return null;
+                }
+                throw e;
+            }
+        }
+        if (supported == ModCtmTexture.Type.EDGES_FULL) {
+            ModCtmTexture.Joins joins = joinsOf(extra);
+            if (joins == null || image == null) {
+                return null;
+            }
+            var scope = new ComposedScope(atlas::setTextureEntry, sprite);
+            try {
+                var composed = composeEdgesFull(atlas, resources, image, png, sprite,
+                        textures.get(0).getAsString(), set, mipLevels, scope);
+                if (composed == null) {
+                    scope.abort();
+                    return null;
+                }
+                var texture = new ModCtmTexture(ModCtmTexture.Type.EDGES_FULL, sprite, 1, 1,
                         composed, joins);
                 scope.commit();
                 return new ReadModTexture(texture, composed);
@@ -2095,6 +2121,66 @@ public final class CtmAtlas {
             tiles.add(scope.register(tile, size, List.of(pixels), null));
         }
         tiles.add(cellSprite(scope, obscuredImage, 0, 0, obscuredImage.width(), size, set, "obscured"));
+        return List.copyOf(tiles);
+    }
+
+    /**
+     * The 47 tiles of a CTM mod {@code edges_full} texture, plus its obscured
+     * tile at index 47: each slot's tile is the base sprite (the slot has no
+     * connections) or the one sheet cell {@link ModCtmTexture#edgesFullSlotCell}
+     * picks, stretched over the whole tile, and the obscured tile is the
+     * stretched centre cell. At most 17 distinct sprites are registered (the
+     * base, the 16 cells and the whole sheet), shared by every slot that
+     * picks them. Null - the texture stays with the CTM mod - when a picture
+     * is missing, the shapes do not fit (base square and even, sheet square
+     * divisible by 4), any source is animated (as with {@code edges}), or
+     * the tiles do not fit the per-texture guard.
+     */
+    private static List<TileRef> composeEdgesFull(TextureMap atlas, IResourceManager resources,
+                                                  SourceImage image, String png, String sprite,
+                                                  String sheet, String set,
+                                                  int mipLevels, ComposedScope scope)
+            throws IOException {
+        ResourceLocation sheetName = new ResourceLocation(sheet);
+        SourceImage sheetImage = readSourceImage(resources, new ResourceLocation(
+                sheetName.getNamespace(), "textures/" + sheetName.getPath() + ".png"));
+        if (sheetImage == null || image.animation() != null || sheetImage.animation() != null) {
+            return null;
+        }
+        int size = image.width();
+        if (size <= 0 || size != image.height() || size % 2 != 0
+                || sheetImage.width() != sheetImage.height() || sheetImage.width() % 4 != 0
+                || !composedFits(17L, size)) {
+            return null;
+        }
+        int cell = sheetImage.width() / 4;
+        var cells = new TileRef[17];
+        boolean baseDeferred = false;
+        var tiles = new ArrayList<TileRef>(48);
+        for (int slot = 0; slot < CtmNeighbourhood.distinctTiles(); slot++) {
+            int pick = ModCtmTexture.edgesFullSlotCell(slot);
+            if (pick < 0) {
+                if (!baseDeferred) {
+                    scope.defer(() -> atlas.setTextureEntry(new PackSprite(location(png), mipLevels)));
+                    baseDeferred = true;
+                }
+                tiles.add(TileRef.sprite(png));
+                continue;
+            }
+            if (cells[pick] == null) {
+                cells[pick] = pick == ModCtmTexture.EDGES_FULL_WHOLE_SHEET
+                        ? cellSprite(scope, sheetImage, 0, 0, sheetImage.width(), size, set, "fullsheet")
+                        : cellSprite(scope, sheetImage, (pick % 4) * cell, (pick / 4) * cell,
+                                cell, size, set, "full" + pick);
+            }
+            tiles.add(cells[pick]);
+        }
+        int obscured = ModCtmTexture.EDGES_FULL_OBSCURED_CELL;
+        if (cells[obscured] == null) {
+            cells[obscured] = cellSprite(scope, sheetImage, (obscured % 4) * cell,
+                    (obscured / 4) * cell, cell, size, set, "full" + obscured);
+        }
+        tiles.add(cells[obscured]);
         return List.copyOf(tiles);
     }
 

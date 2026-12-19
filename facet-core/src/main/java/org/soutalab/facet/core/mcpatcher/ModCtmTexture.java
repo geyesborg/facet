@@ -35,8 +35,13 @@ import java.util.Set;
  *       cells and one texture for a fully obscured face. Drawn as a
  *       {@link CtmRule.Method#CTM_COMPACT} rule over tiles composed from the
  *       base sprite and the sheet by {@link #edgesQuadrants}, with the
- *       obscured tile drawn whole when the facing neighbour joins the face.
- *       {@code edges_full} is a different kind and stays with the mod;</li>
+ *       obscured tile drawn whole when the facing neighbour joins the face;</li>
+ *   <li>{@code edges_full} - the {@code edges} use case with one extra
+ *       texture: a 4x4 sheet whose single cell, chosen per face by
+ *       {@link #edgesFullCell}, is stretched over the whole face instead of
+ *       being composed quadrant by quadrant. Drawn as a
+ *       {@link CtmRule.Method#CTM_COMPACT} rule over the stretched cells,
+ *       with the centre cell drawn whole on a fully obscured face;</li>
  *   <li>{@code normal} (or no type) - the plain sprite;</li>
  *   <li>a {@code proxy} key instead of a type - the face draws another
  *       texture entirely, with that texture's own {@code "ctm"} section
@@ -71,7 +76,7 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
      * Chisel's {@code sctm}: both draw one quarter of a 2x2 sheet, chosen from the face's
      * neighbours.
      */
-    public enum Type { PLAIN, CTM, PATTERN, RANDOM, ALTERNATE, HORIZONTAL, SIMPLE, PILLAR, PROXY, EDGES }
+    public enum Type { PLAIN, CTM, PATTERN, RANDOM, ALTERNATE, HORIZONTAL, SIMPLE, PILLAR, PROXY, EDGES, EDGES_FULL }
 
     /** The {@code extra} keys the CTM mod reads for every texture type, which Facet carries too. */
     private static final Set<String> ANY_TYPE_KEYS = Set.of("light");
@@ -145,6 +150,8 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
             case "normal" -> ANY_TYPE_KEYS.containsAll(extraKeys) && textures == 0 ? Type.PLAIN : null;
             case "ctm" -> JOINED_KEYS.containsAll(extraKeys) && textures == 1 ? Type.CTM : null;
             case "edges" -> JOINED_KEYS.containsAll(extraKeys) && textures == 2 ? Type.EDGES : null;
+            case "edges_full" -> JOINED_KEYS.containsAll(extraKeys) && textures == 1
+                    ? Type.EDGES_FULL : null;
             case "ctmh", "ctm_horizontal" -> JOINED_KEYS.containsAll(extraKeys) && textures == 0
                     ? Type.HORIZONTAL : null;
             case "sctm" -> JOINED_KEYS.containsAll(extraKeys) && textures == 0 ? Type.SIMPLE : null;
@@ -280,9 +287,11 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
         return row * 2 + (even ? 0 : 1);
     }
 
-    /** Whether the texture joins its neighbours: {@code ctm}, {@code ctmh}, {@code sctm} and {@code edges}. */
+    /** Whether the texture joins its neighbours: {@code ctm}, {@code ctmh}, {@code sctm},
+     *  {@code edges} and {@code edges_full}. */
     public boolean isJoined() {
-        return type == Type.CTM || type == Type.HORIZONTAL || type == Type.SIMPLE || type == Type.EDGES;
+        return type == Type.CTM || type == Type.HORIZONTAL || type == Type.SIMPLE || type == Type.EDGES
+                || type == Type.EDGES_FULL;
     }
 
     // CTMLogic's submap tables, in its quadrant order (bottom-left, bottom-right,
@@ -346,14 +355,116 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
                 edgesSubmap(0, mask), edgesSubmap(1, mask)};
     }
 
+    /** The sheet cell an {@code edges_full} face draws when it is fully obscured: {@code X4[2][1]}. */
+    public static final int EDGES_FULL_OBSCURED_CELL = 9;
+
+    /** {@link #edgesFullCell} result for a face that draws its sheet whole (the reference's
+     *  {@code Submap.X1} fallback, kept for branch completeness). */
+    public static final int EDGES_FULL_WHOLE_SHEET = 16;
+
+    /**
+     * The sheet cell of an {@code edges_full} texture for one face, as CTM
+     * 1.0.2.31's {@code TextureEdgesFull.transformQuad} picks it: -1 when the
+     * face has no connection and is not obscured (the base sprite, whole),
+     * else a cell of the 4x4 sheet in row-major order from the sheet's top
+     * ({@code Submap.X4[row][col]} is cell {@code row * 4 + col}), or
+     * {@link #EDGES_FULL_WHOLE_SHEET} for the reference's whole-sheet
+     * fallback. The four edge directions first extend through their diagonal
+     * pairs (top also connects when both top diagonals do, and so on), so a
+     * face ringed on one axis, or fully obscured, takes the centre cell 9.
+     *
+     * @param mask     face-plane neighbour mask ({@link CtmNeighbourhood})
+     * @param obscured whether the face's facing neighbour joins the face
+     *                 ({@code CTMLogicEdges.isObscured})
+     */
+    public static int edgesFullCell(int mask, boolean obscured) {
+        if (!obscured && mask == 0) {
+            return -1;
+        }
+        int n = CtmNeighbourhood.N;
+        int ne = CtmNeighbourhood.NE;
+        int e = CtmNeighbourhood.E;
+        int se = CtmNeighbourhood.SE;
+        int s = CtmNeighbourhood.S;
+        int sw = CtmNeighbourhood.SW;
+        int w = CtmNeighbourhood.W;
+        int nw = CtmNeighbourhood.NW;
+        boolean top = (mask & n) != 0 || (mask & (nw | ne)) == (nw | ne);
+        boolean right = (mask & e) != 0 || (mask & (ne | se)) == (ne | se);
+        boolean bottom = (mask & s) != 0 || (mask & (sw | se)) == (sw | se);
+        boolean left = (mask & w) != 0 || (mask & (nw | sw)) == (nw | sw);
+        if (obscured || (top && bottom) || (right && left)) {
+            return EDGES_FULL_OBSCURED_CELL;
+        }
+        boolean anyEdge = top || right || bottom || left;
+        if (!anyEdge && (mask & (nw | se)) == (nw | se)) {
+            return 1;
+        }
+        if (!anyEdge && (mask & (ne | sw)) == (ne | sw)) {
+            return 2;
+        }
+        if (!(bottom || right) && (mask & (w | sw)) != 0 && (mask & (n | ne)) != 0) {
+            return 3;
+        }
+        if (!(bottom || left) && (mask & (n | nw)) != 0 && (mask & (e | se)) != 0) {
+            return 7;
+        }
+        if (!(top || left) && (mask & (e | ne)) != 0 && (mask & (s | sw)) != 0) {
+            return 11;
+        }
+        if (!(top || right) && (mask & (s | se)) != 0 && (mask & (w | nw)) != 0) {
+            return 15;
+        }
+        if (bottom) {
+            return 5;
+        }
+        if (right) {
+            return 8;
+        }
+        if (left) {
+            return 10;
+        }
+        if (top) {
+            return 13;
+        }
+        if ((mask & sw) != 0) {
+            return 6;
+        }
+        if ((mask & se) != 0) {
+            return 4;
+        }
+        if ((mask & ne) != 0) {
+            return 12;
+        }
+        if ((mask & nw) != 0) {
+            return 14;
+        }
+        return EDGES_FULL_WHOLE_SHEET;
+    }
+
+    /**
+     * The sheet cell of one neighbour slot ({@link CtmNeighbourhood#slotMask})
+     * of an {@code edges_full} texture. The slot system reduces the mask
+     * first, so a diagonal with neither adjacent edge connected is cleared
+     * before this is called: the diagonal-only cells (1, 2 and the single
+     * diagonals) are the cases that reduction cannot express, as with
+     * {@link #edgesQuadrants}.
+     */
+    public static int edgesFullSlotCell(int slot) {
+        return edgesFullCell(CtmNeighbourhood.slotMask(slot), false);
+    }
+
     /**
      * The tile an {@code edges} texture shows on a fully obscured face (the
      * face's facing neighbour joins it, so the mod draws its third sprite
      * whole): for a texture whose {@link #tiles()} are its 47 composed tiles
      * plus the obscured tile at index 47, that last tile; null otherwise.
+     * An {@code edges_full} texture carries its obscured tile the same way:
+     * the stretched centre cell {@link #EDGES_FULL_OBSCURED_CELL}.
      */
     public TileRef edgesObscuredTile() {
-        return type == Type.EDGES && tiles.size() == 48 ? tiles.get(47) : null;
+        return (type == Type.EDGES || type == Type.EDGES_FULL) && tiles.size() == 48
+                ? tiles.get(47) : null;
     }
 
     /**
@@ -540,11 +651,11 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
         }
         boolean joined = isJoined();
         boolean pillar = type == Type.PILLAR;
-        // An edges texture's stitched list is its 47 composed tiles plus its
-        // obscured tile (index 47, see edgesObscuredTile): the rule selects
-        // among the 47, the obscured tile is not a slot.
-        List<TileRef> ruleTiles = type == Type.EDGES && stitched.size() == 48
-                ? stitched.subList(0, 47) : stitched;
+        // An edges or edges_full texture's stitched list is its 47 composed
+        // tiles plus its obscured tile (index 47, see edgesObscuredTile): the
+        // rule selects among the 47, the obscured tile is not a slot.
+        List<TileRef> ruleTiles = (type == Type.EDGES || type == Type.EDGES_FULL)
+                && stitched.size() == 48 ? stitched.subList(0, 47) : stitched;
         var rule = new CtmRule(joined ? CtmRule.Method.CTM_COMPACT
                         : pillar ? CtmRule.Method.FIXED : CtmRule.Method.REPEAT,
                 joined || pillar ? List.of(0, 1, 2, 3, 4) : List.of(),
