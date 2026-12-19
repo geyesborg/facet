@@ -1,18 +1,25 @@
 package org.soutalab.facet.shader.shaderpack.option;
 
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import org.soutalab.facet.shader.ShaderLogger;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 
 public class OptionSet {
 	private final ImmutableMap<String, MergedBooleanOption> booleanOptions;
 	private final ImmutableMap<String, MergedStringOption> stringOptions;
+	private final ImmutableSet<String> ambiguousBooleanOptions;
+	private final ImmutableSet<String> ambiguousStringOptions;
 
 	private OptionSet(Builder builder) {
 		this.booleanOptions = ImmutableMap.copyOf(builder.booleanOptions);
 		this.stringOptions = ImmutableMap.copyOf(builder.stringOptions);
+		this.ambiguousBooleanOptions = ImmutableSet.copyOf(builder.ambiguousBooleanOptions);
+		this.ambiguousStringOptions = ImmutableSet.copyOf(builder.ambiguousStringOptions);
 	}
 
 	public ImmutableMap<String, MergedBooleanOption> getBooleanOptions() {
@@ -34,21 +41,48 @@ public class OptionSet {
 	public static class Builder {
 		private final Map<String, MergedBooleanOption> booleanOptions;
 		private final Map<String, MergedStringOption> stringOptions;
+		// Names whose definitions conflicted. Without this tombstone a third
+		// definition would find no existing entry and resurrect the option
+		// with its own default, so whether an ambiguous option appears would
+		// depend on definition count and order.
+		private final Set<String> ambiguousBooleanOptions;
+		private final Set<String> ambiguousStringOptions;
 
 		public Builder() {
 			this.booleanOptions = new HashMap<>();
 			this.stringOptions = new HashMap<>();
+			this.ambiguousBooleanOptions = new HashSet<>();
+			this.ambiguousStringOptions = new HashSet<>();
 		}
 
 		public void addAll(OptionSet other) {
+			// Ambiguity recorded in the other set still applies here: a name
+			// that conflicted there must not survive from this builder either.
+			for (String name : other.ambiguousBooleanOptions) {
+				this.ambiguousBooleanOptions.add(name);
+				this.booleanOptions.remove(name);
+			}
+			for (String name : other.ambiguousStringOptions) {
+				this.ambiguousStringOptions.add(name);
+				this.stringOptions.remove(name);
+			}
+
 			if (this.booleanOptions.isEmpty()) {
-				this.booleanOptions.putAll(other.booleanOptions);
+				other.booleanOptions.forEach((name, option) -> {
+					if (!this.ambiguousBooleanOptions.contains(name)) {
+						this.booleanOptions.put(name, option);
+					}
+				});
 			} else {
 				other.booleanOptions.values().forEach(this::addBooleanOption);
 			}
 
 			if (this.stringOptions.isEmpty()) {
-				this.stringOptions.putAll(other.stringOptions);
+				other.stringOptions.forEach((name, option) -> {
+					if (!this.ambiguousStringOptions.contains(name)) {
+						this.stringOptions.put(name, option);
+					}
+				});
 			} else {
 				other.stringOptions.values().forEach(this::addStringOption);
 			}
@@ -60,6 +94,11 @@ public class OptionSet {
 
 		public void addBooleanOption(MergedBooleanOption proposed) {
 			BooleanOption option = proposed.getOption();
+
+			if (ambiguousBooleanOptions.contains(option.getName())) {
+				return;
+			}
+
 			MergedBooleanOption existing = booleanOptions.get(option.getName());
 
 			MergedBooleanOption merged;
@@ -71,6 +110,7 @@ public class OptionSet {
 					// TODO: Warn about ambiguous options better
 					ShaderLogger.LOGGER.warn("Ignoring ambiguous boolean option " + option.getName());
 					booleanOptions.remove(option.getName());
+					ambiguousBooleanOptions.add(option.getName());
 					return;
 				}
 			} else {
@@ -86,6 +126,11 @@ public class OptionSet {
 
 		public void addStringOption(MergedStringOption proposed) {
 			StringOption option = proposed.getOption();
+
+			if (ambiguousStringOptions.contains(option.getName())) {
+				return;
+			}
+
 			MergedStringOption existing = stringOptions.get(option.getName());
 
 			MergedStringOption merged;
@@ -97,6 +142,7 @@ public class OptionSet {
 					// TODO: Warn about ambiguous options better
 					ShaderLogger.LOGGER.warn("Ignoring ambiguous string option " + option.getName());
 					stringOptions.remove(option.getName());
+					ambiguousStringOptions.add(option.getName());
 					return;
 				}
 			} else {

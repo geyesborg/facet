@@ -1,0 +1,90 @@
+package org.soutalab.facet.shader.shaderpack.option;
+
+import org.junit.jupiter.api.Test;
+import org.soutalab.facet.shader.shaderpack.include.AbsolutePackPath;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * An option whose definitions conflict on the default is ambiguous and is
+ * ignored. That verdict must not depend on how many definitions follow the
+ * conflict: a third definition used to find no existing entry and resurrect
+ * the option with its own default.
+ */
+class OptionSetAmbiguousContractTest {
+
+    private static OptionLocation location(int line) {
+        return new OptionLocation(AbsolutePackPath.fromAbsolutePath("/ambiguous-option-test"), line);
+    }
+
+    private static BooleanOption bool(String name, boolean defaultValue) {
+        return new BooleanOption(OptionType.DEFINE, name, null, defaultValue);
+    }
+
+    private static StringOption string(String name, String defaultValue) {
+        return StringOption.create(OptionType.DEFINE, name, "[LOW HIGH]", defaultValue);
+    }
+
+    @Test
+    void thirdBooleanDefinitionDoesNotResurrectAmbiguousOption() {
+        OptionSet.Builder builder = OptionSet.builder();
+        builder.addBooleanOption(location(0), bool("FEATURE", true));
+        builder.addBooleanOption(location(1), bool("FEATURE", false));
+        builder.addBooleanOption(location(2), bool("FEATURE", true));
+
+        assertFalse(builder.build().getBooleanOptions().containsKey("FEATURE"),
+                "true/false/true definitions are ambiguous regardless of the third definition");
+    }
+
+    @Test
+    void booleanAmbiguityVerdictDoesNotDependOnDefinitionOrder() {
+        OptionSet.Builder builder = OptionSet.builder();
+        builder.addBooleanOption(location(0), bool("FEATURE", true));
+        builder.addBooleanOption(location(1), bool("FEATURE", true));
+        builder.addBooleanOption(location(2), bool("FEATURE", false));
+
+        assertFalse(builder.build().getBooleanOptions().containsKey("FEATURE"));
+    }
+
+    @Test
+    void thirdStringDefinitionDoesNotResurrectAmbiguousOption() {
+        OptionSet.Builder builder = OptionSet.builder();
+        builder.addStringOption(location(0), string("MODE", "LOW"));
+        builder.addStringOption(location(1), string("MODE", "HIGH"));
+        builder.addStringOption(location(2), string("MODE", "LOW"));
+
+        assertFalse(builder.build().getStringOptions().containsKey("MODE"),
+                "LOW/HIGH/LOW definitions are ambiguous regardless of the third definition");
+    }
+
+    @Test
+    void consistentDefinitionsStillMerge() {
+        OptionSet.Builder builder = OptionSet.builder();
+        builder.addBooleanOption(location(0), bool("FEATURE", true));
+        builder.addBooleanOption(location(1), bool("FEATURE", true));
+        builder.addStringOption(location(2), string("MODE", "LOW"));
+        builder.addStringOption(location(3), string("MODE", "LOW"));
+
+        OptionSet set = builder.build();
+        assertTrue(set.getBooleanOptions().containsKey("FEATURE"));
+        assertEquals(2, set.getBooleanOptions().get("FEATURE").getLocations().size());
+        assertTrue(set.getStringOptions().containsKey("MODE"));
+        assertEquals(2, set.getStringOptions().get("MODE").getLocations().size());
+    }
+
+    @Test
+    void ambiguityRecordedInAnotherSetRemovesTheOptionHere() {
+        OptionSet.Builder ambiguous = OptionSet.builder();
+        ambiguous.addBooleanOption(location(0), bool("FEATURE", true));
+        ambiguous.addBooleanOption(location(1), bool("FEATURE", false));
+
+        OptionSet.Builder builder = OptionSet.builder();
+        builder.addBooleanOption(location(2), bool("FEATURE", true));
+        builder.addAll(ambiguous.build());
+
+        assertFalse(builder.build().getBooleanOptions().containsKey("FEATURE"),
+                "a name that conflicted in the merged set must not survive from this builder");
+    }
+}
