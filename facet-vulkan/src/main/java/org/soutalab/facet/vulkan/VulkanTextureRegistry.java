@@ -1851,6 +1851,32 @@ public final class VulkanTextureRegistry {
         setAnnouncedGeneration(glTextureId, ++this.announceCounter);
     }
 
+    /**
+     * Exact CS_GRAY -> sRGB RGBA8 lookup table for {@link java.awt.image.BufferedImage#TYPE_BYTE_GRAY},
+     * matching {@link java.awt.image.BufferedImage#getRGB} bit-for-bit without allocating a temporary int[].
+     */
+    private static final int[] BYTE_GRAY_RGBA_LUT = buildByteGrayRgbaLut();
+
+    private static int[] buildByteGrayRgbaLut() {
+        java.awt.image.BufferedImage ramp = new java.awt.image.BufferedImage(
+                256, 1, java.awt.image.BufferedImage.TYPE_BYTE_GRAY);
+        byte[] data = ((java.awt.image.DataBufferByte) ramp.getRaster().getDataBuffer()).getData();
+        for (int i = 0; i < 256; i++) {
+            data[i] = (byte) i;
+        }
+        int[] argb = new int[256];
+        ramp.getRGB(0, 0, 256, 1, argb, 0, 256);
+        int[] rgba = new int[256];
+        for (int i = 0; i < 256; i++) {
+            int p = argb[i];
+            int r = (p >>> 16) & 0xFF;
+            int g = (p >>> 8) & 0xFF;
+            int b = p & 0xFF;
+            rgba[i] = r | (g << 8) | (b << 16) | 0xFF000000;
+        }
+        return rgba;
+    }
+
     /** {@return the announced images converted to RGBA bytes}, or null when this texture has none. */
     private java.nio.ByteBuffer rgbaOf(java.awt.image.BufferedImage image) {
         int w = image.getWidth();
@@ -1889,6 +1915,32 @@ public final class VulkanTextureRegistry {
                 int g = data[at + (alpha ? 2 : 1)] & 0xFF;
                 int r = data[at + (alpha ? 3 : 2)] & 0xFF;
                 org.lwjgl.system.MemoryUtil.memPutInt(address + pixel * 4L, r | (g << 8) | (b << 16) | (a << 24));
+            }
+            out.position(0).limit(w * h * 4);
+            return out;
+        }
+        if (dataBuffer instanceof java.awt.image.DataBufferByte byteBuffer
+                && image.getType() == java.awt.image.BufferedImage.TYPE_BYTE_GRAY
+                && raster.getMinX() == 0 && raster.getMinY() == 0 && raster.getWidth() == w && raster.getHeight() == h
+                && byteBuffer.getOffset() == 0 && byteBuffer.getData().length >= w * h) {
+            byte[] data = byteBuffer.getData();
+            long address = org.lwjgl.system.MemoryUtil.memAddress(out);
+            int[] lut = BYTE_GRAY_RGBA_LUT;
+            for (int pixel = 0, n = w * h; pixel < n; pixel++) {
+                org.lwjgl.system.MemoryUtil.memPutInt(address + pixel * 4L, lut[data[pixel] & 0xFF]);
+            }
+            out.position(0).limit(w * h * 4);
+            return out;
+        }
+        if (dataBuffer instanceof java.awt.image.DataBufferInt intBuffer
+                && image.getType() == java.awt.image.BufferedImage.TYPE_INT_BGR
+                && raster.getMinX() == 0 && raster.getMinY() == 0 && raster.getWidth() == w && raster.getHeight() == h
+                && intBuffer.getOffset() == 0 && intBuffer.getData().length >= w * h) {
+            // TYPE_INT_BGR packs 0x00BBGGRR, which on little-endian already has R in byte 0, G in byte 1, B in byte 2.
+            int[] data = intBuffer.getData();
+            long address = org.lwjgl.system.MemoryUtil.memAddress(out);
+            for (int pixel = 0, n = w * h; pixel < n; pixel++) {
+                org.lwjgl.system.MemoryUtil.memPutInt(address + pixel * 4L, data[pixel] | 0xFF000000);
             }
             out.position(0).limit(w * h * 4);
             return out;

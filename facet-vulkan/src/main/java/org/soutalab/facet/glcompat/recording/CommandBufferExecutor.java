@@ -251,6 +251,16 @@ public final class CommandBufferExecutor {
                         GLStateManager.tryBlendFuncSeparate(srcRgb, dstRgb, srcAlpha, dstAlpha);
                     }
                 }
+                case GLCommand.BLEND_EQUATION -> {
+                    final int modeRgb = memGetInt(ptr);
+                    final int modeAlpha = memGetInt(ptr + 4);
+                    ptr += 8;
+                    if (modeRgb == modeAlpha) {
+                        GLSMBlend.glBlendEquation(modeRgb);
+                    } else {
+                        GLSMBlend.glBlendEquationSeparate(modeRgb, modeAlpha);
+                    }
+                }
                 case GLCommand.COLOR_MASK -> {
                     final boolean r = memGetInt(ptr) != 0;
                     final boolean g = memGetInt(ptr + 4) != 0;
@@ -548,6 +558,10 @@ public final class CommandBufferExecutor {
                 }
                 case GLCommand.DRAW_BUFFER -> {
                     GLSMFramebuffer.glDrawBuffer(memGetInt(ptr));
+                    ptr += 4;
+                }
+                case GLCommand.READ_BUFFER -> {
+                    GLSMFramebuffer.glReadBuffer(memGetInt(ptr));
                     ptr += 4;
                 }
                 case GLCommand.DRAW_BUFFERS -> {

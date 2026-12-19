@@ -119,7 +119,12 @@ public final class GLSMBlend {
                                            boolean bufferZeroOnly, String recordingMessage) {
         rejectExitCapture();
         if (DisplayListManager.isRecording()) {
-            throw new UnsupportedOperationException(recordingMessage);
+            if (bufferZeroOnly) {
+                throw new UnsupportedOperationException(recordingMessage);
+            }
+            if (compileOnly(() -> DisplayListManager.recordBlendEquation(modeRGB, modeAlpha))) {
+                return;
+            }
         }
         final boolean caching = isCachingEnabled();
         // A buffer-0-only write does not broadcast, so it neither needs nor consumes the

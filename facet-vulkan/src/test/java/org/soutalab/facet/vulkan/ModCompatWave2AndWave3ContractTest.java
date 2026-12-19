@@ -113,7 +113,7 @@ class ModCompatWave2AndWave3ContractTest {
         // Wave 3 (mod weight): foreign-target flushPendingBeforeGlDraw short-circuit
         String flushGlDraw = methodWindow(l2, "this.flushBeforeGlDrawWithGroups++;", 6500);
         int dropPack = flushGlDraw.indexOf("facet$dropPackWindowMainGroups();");
-        int shortCircuit = flushGlDraw.indexOf("!facet$queuedForTarget(this.targetRegistry.currentIdentity())", dropPack);
+        int shortCircuit = flushGlDraw.indexOf("&& !queuedForCurrent", dropPack);
         int deferredCapture = flushGlDraw.indexOf("if (this.frame.deferredFrameActive && this.frame.activeDeferredPacket != null)", dropPack);
         assertTrue(dropPack > 0 && shortCircuit > dropPack && shortCircuit < deferredCapture,
                 "flushPendingBeforeGlDraw must short-circuit empty current-target flushes before deferred bailout and flushImmediateWindow");

@@ -120,6 +120,10 @@ public final class CommandRecorder {
         track(() -> buffer.writeBlendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha));
     }
 
+    public void recordBlendEquation(int modeRgb, int modeAlpha) {
+        track(() -> buffer.writeBlendEquation(modeRgb, modeAlpha));
+    }
+
     public void recordAlphaFunc(int func, float ref) {
         track(() -> buffer.writeAlphaFunc(func, ref));
     }
@@ -310,6 +314,10 @@ public final class CommandRecorder {
 
     public void recordDrawBuffer(int mode) {
         track(() -> buffer.writeDrawBuffer(mode));
+    }
+
+    public void recordReadBuffer(int mode) {
+        track(() -> buffer.writeReadBuffer(mode));
     }
 
     public void recordDrawBuffers(int count, int buf) {
