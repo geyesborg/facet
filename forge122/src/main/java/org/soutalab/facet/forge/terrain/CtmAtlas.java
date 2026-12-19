@@ -187,6 +187,10 @@ public final class CtmAtlas {
             if (!scanned.skipped().isEmpty()) {
                 LOGGER.debug("Skipped CTM/CIT properties: {}", scanned.skipped());
             }
+            if (!scanned.unsupported().isEmpty()) {
+                LOGGER.warn("Unsupported OptiFine/MCPatcher pack features ignored: {}",
+                        scanned.unsupported());
+            }
         } catch (IOException e) {
             LOGGER.warn("Unable to read CTM properties during atlas reload", e);
         }
