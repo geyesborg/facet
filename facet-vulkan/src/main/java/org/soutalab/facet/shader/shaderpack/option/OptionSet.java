@@ -153,6 +153,22 @@ public class OptionSet {
 		}
 
 		public OptionSet build() {
+			// One name defined as a boolean in one file and a string in another is a conflict
+			// between the types, which the per-type merge cannot see: both survived, the menu
+			// showed the boolean, and the string's define, macros and profile values still acted on
+			// the string. Treat it like any other ambiguous option and drop both.
+			Set<String> booleanNames = new HashSet<>(booleanOptions.keySet());
+			booleanNames.addAll(ambiguousBooleanOptions);
+			Set<String> stringNames = new HashSet<>(stringOptions.keySet());
+			stringNames.addAll(ambiguousStringOptions);
+			booleanNames.retainAll(stringNames);
+			for (String name : booleanNames) {
+				ShaderLogger.LOGGER.warn("Ignoring option " + name + ": it is defined as both a boolean and a string option");
+				booleanOptions.remove(name);
+				stringOptions.remove(name);
+				ambiguousBooleanOptions.add(name);
+				ambiguousStringOptions.add(name);
+			}
 			return new OptionSet(this);
 		}
 	}
