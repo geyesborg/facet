@@ -84,6 +84,62 @@ class StarevalDivZeroShortCircuitContractTest {
     }
 
     @Test
+    void fmodAndModByZeroAndDegenerateRandomIntBoundsDoNotThrow() {
+        ShaderFrameState state = new ShaderFrameState();
+        state.worldTime = 6000L;
+
+        CustomUniforms.Builder builder = new CustomUniforms.Builder();
+        builder.addVariable("int", "fmodConst", "fmod(17, 0)", true);
+        builder.addVariable("int", "modConst", "mod(17, 0)", true);
+        builder.addVariable("int", "fmodRuntime", "fmod(17, worldTime - worldTime)", true);
+        builder.addVariable("int", "rBoundZero", "randomInt(0)", true);
+        builder.addVariable("int", "rBoundNegative", "randomInt(0 - 5)", true);
+        builder.addVariable("int", "rBoundRuntime", "randomInt(worldTime - worldTime)", true);
+        builder.addVariable("int", "rEmpty", "randomInt(7, 7)", true);
+        builder.addVariable("int", "rInverted", "randomInt(9, 3)", true);
+        builder.addVariable("int", "rWide", "randomInt(0 - 2000000000, 2000000000)", true);
+
+        Std140UniformPacker packer = assertDoesNotThrow(() -> packerWith(state, builder));
+        PackUniformLayout layout = packer.layout();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ubo = arena.allocate(layout.blockSizeBytes());
+            assertDoesNotThrow(() -> packer.writeFrame(ubo, new FrameContext(1L, 1, 0.5f), state));
+            assertEquals(0, readInt(ubo, layout, "fmodConst"));
+            assertEquals(0, readInt(ubo, layout, "modConst"));
+            assertEquals(0, readInt(ubo, layout, "fmodRuntime"));
+            assertEquals(0, readInt(ubo, layout, "rBoundZero"));
+            assertEquals(0, readInt(ubo, layout, "rBoundNegative"));
+            assertEquals(0, readInt(ubo, layout, "rBoundRuntime"));
+            assertEquals(7, readInt(ubo, layout, "rEmpty"));
+            assertEquals(9, readInt(ubo, layout, "rInverted"));
+            int wide = readInt(ubo, layout, "rWide");
+            assertTrue(wide >= -2000000000 && wide < 2000000000, "within the requested span: " + wide);
+        }
+    }
+
+    @Test
+    void fmodAndRandomIntKeepTheirValuesForValidArguments() {
+        ShaderFrameState state = new ShaderFrameState();
+
+        CustomUniforms.Builder builder = new CustomUniforms.Builder();
+        builder.addVariable("int", "fm", "fmod(17, 5)", true);
+        builder.addVariable("int", "fmNeg", "fmod(0 - 17, 5)", true);
+        builder.addVariable("int", "r1", "randomInt(1)", true);
+        builder.addVariable("int", "r2", "randomInt(4, 5)", true);
+
+        Std140UniformPacker packer = packerWith(state, builder);
+        PackUniformLayout layout = packer.layout();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ubo = arena.allocate(layout.blockSizeBytes());
+            packer.writeFrame(ubo, new FrameContext(1L, 1, 0.5f), state);
+            assertEquals(2, readInt(ubo, layout, "fm"));
+            assertEquals(3, readInt(ubo, layout, "fmNeg"));
+            assertEquals(0, readInt(ubo, layout, "r1"));
+            assertEquals(4, readInt(ubo, layout, "r2"));
+        }
+    }
+
+    @Test
     void intDivisionKeepsIntegerSemanticsForNonZeroDivisors() {
         ShaderFrameState state = new ShaderFrameState();
 
