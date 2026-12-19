@@ -126,7 +126,7 @@ final class DirectGlBlendScratchContractTest {
         // resolve through the scratch forms, not the copying getters.
         String source = read(TRACKER);
         int start = source.indexOf("perAttachmentBlend()");
-        int end = source.indexOf("hasBlendExceptionAboveBufferZero", start);
+        int end = source.indexOf("private static boolean hasBlendExceptionAboveBufferZero", start);
         String body = source.substring(start, end);
         assertTrue(body.contains("blendFuncScratchForBuffer(buf)"),
                 "perAttachmentBlend must resolve factors through the shared scratch");
