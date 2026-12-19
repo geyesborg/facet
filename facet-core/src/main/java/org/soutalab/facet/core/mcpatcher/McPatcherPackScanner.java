@@ -114,6 +114,12 @@ public final class McPatcherPackScanner {
                     skipped.add(path);
                     continue;
                 }
+                // The legacy minHeight/maxHeight pair is replaced by a heights= list;
+                // without one, a bound that is not a number would read as "no bound".
+                if (parsed.heights().isEmpty() && CtmRule.legacyHeightBoundUnparseable(props)) {
+                    skipped.add(path);
+                    continue;
+                }
                 // An unknown connect= joins by block name under the old
                 // default, rendering a broken pack wrong; refuse it like
                 // an unknown method= (tileCountMatches below).
