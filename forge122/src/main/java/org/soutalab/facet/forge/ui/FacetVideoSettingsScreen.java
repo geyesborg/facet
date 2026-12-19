@@ -328,11 +328,85 @@ public class FacetVideoSettingsScreen extends GuiScreen {
         int viewport = Math.min(contentHeight, maxViewport);
         int height = viewport + DESCRIPTION_HEIGHT + FOOTER_HEIGHT;
         height = Math.max(height, sidebarHeight(pageCount));
-        return Math.min(height, Math.max(120, screenHeight - PANEL_MARGIN * 2));
+        // A short screen clamps the panel below the sidebar floor (the list
+        // scrolls) and below the old 120 floor: at 100 high a 120 panel put
+        // the footer entirely off-screen. The clamp stops at the fixed
+        // description and footer bands, so those two never overlap each
+        // other; the viewport between them is what shrinks.
+        return Math.min(height, Math.max(DESCRIPTION_HEIGHT + FOOTER_HEIGHT,
+                screenHeight - PANEL_MARGIN * 2));
     }
 
     static int panelTop(int screenHeight, int panelHeight) {
         return Math.max(PANEL_MARGIN, (screenHeight - panelHeight) / 2);
+    }
+
+    /**
+     * The footer buttons' width for a panel: the usual 76, shrunk on a
+     * narrow panel so Undo (8 from the left), Apply and Done (2 from the
+     * right, 6 apart) stay disjoint. At the 240 panel floor the fixed 76
+     * made Undo and Apply overlap by 4px, and the click handler tests Undo
+     * first, so the visible Apply edge undid the user's changes. The 22
+     * reserved is the left margin, the right margin and the two 6px gaps
+     * (the Undo-Apply gap grows past 6 once the buttons shrink).
+     */
+    static int footerButtonWidth(int panelWidth) {
+        return Math.min(76, Math.max(1, (panelWidth - 22) / 3));
+    }
+
+    /** Left edge of the footer's Undo button. */
+    static int footerUndoX(int panelLeft) {
+        return panelLeft + 8;
+    }
+
+    /** Left edge of the footer's Done button: it closes the panel at the right. */
+    static int footerDoneX(int panelLeft, int panelWidth) {
+        return panelLeft + panelWidth - footerButtonWidth(panelWidth) - 2;
+    }
+
+    /** Left edge of the footer's Apply button, 6 left of Done. */
+    static int footerApplyX(int panelLeft, int panelWidth) {
+        return footerDoneX(panelLeft, panelWidth) - footerButtonWidth(panelWidth) - 6;
+    }
+
+    /**
+     * A row control's width for the row's content width: toggles keep their
+     * 50, other controls keep the usual third-of-the-row up to
+     * {@link #CONTROL_WIDTH}, but neither may exceed what the row holds.
+     * The old 120 floor spilled the control left of the row at the 240
+     * panel floor (100 of content, 92 with the scrollbar), painting over
+     * the sidebar and the label. The cap leaves room for a short label
+     * beside the control; below that the control shrinks to 30, then with
+     * the row itself, so its left edge never leaves the row.
+     */
+    static int controlWidth(int contentWidth, boolean toggle) {
+        if (toggle) {
+            return Math.min(50, Math.max(1, contentWidth - 6));
+        }
+        int desired = Math.min(CONTROL_WIDTH, Math.max(120, contentWidth / 3));
+        int cap = Math.max(1, contentWidth - 48);
+        if (cap < 30) {
+            cap = Math.min(30, Math.max(1, contentWidth - 6));
+        }
+        return Math.min(desired, cap);
+    }
+
+    /**
+     * How wide a row's label may draw: up to the control, less padding, and
+     * never past it. The old 40 floor let the label overlap a control the
+     * narrow pane had pushed left; zero means no label fits beside it.
+     */
+    static int labelMaxWidth(int rowX, int controlX) {
+        return Math.max(0, controlX - rowX - 12);
+    }
+
+    /**
+     * A slider track's width inside its control, left of the value text.
+     * The old 30 floor painted the track over the value once the control
+     * shrank with a narrow pane; the track now ends where the value begins.
+     */
+    static int sliderTrackWidth(int controlWidth, int valueWidth) {
+        return Math.max(1, controlWidth - valueWidth - 8);
     }
 
     // ---- lifecycle --------------------------------------------------------------------------------
@@ -666,8 +740,7 @@ public class FacetVideoSettingsScreen extends GuiScreen {
 
             for (OptionEntry<?> entry : group.getOptions()) {
                 if (rowFullyVisible(y, ROW_HEIGHT, top, bottom)) {
-                    int controlW = entry instanceof ToggleOption ? 50
-                            : Math.min(CONTROL_WIDTH, Math.max(120, contentWidth / 3));
+                    int controlW = controlWidth(contentWidth, entry instanceof ToggleOption);
                     int controlX = rowX + contentWidth - controlW - 6;
                     RowLayout layout = new RowLayout(entry, rowX, y, contentWidth, ROW_HEIGHT, controlX, controlW);
                     this.visibleRows.add(layout);
@@ -696,11 +769,12 @@ public class FacetVideoSettingsScreen extends GuiScreen {
             Gui.drawRect(layout.x(), layout.y(), layout.x() + 2, layout.y() + layout.h(), ACCENT);
         }
 
-        int labelMaxW = Math.max(40, layout.controlX() - layout.x() - 12);
+        int labelMaxW = labelMaxWidth(layout.x(), layout.controlX());
         int fontHeight = this.fontRenderer.FONT_HEIGHT;
         int labelColor = !enabled ? TEXT_DISABLED : (changed ? TEXT_CHANGED : TEXT_PRIMARY);
         String name = entry.getName();
-        List<String> labels = entry instanceof ToggleOption && this.fontRenderer.getStringWidth(name) > labelMaxW
+        List<String> labels = labelMaxW <= 0 ? List.of()
+                : entry instanceof ToggleOption && this.fontRenderer.getStringWidth(name) > labelMaxW
                 ? this.fontRenderer.listFormattedStringToWidth(name, labelMaxW)
                 : List.of(this.fontRenderer.trimStringToWidth(name, labelMaxW));
         int lineCount = Math.min(labels.size(), layout.h() / fontHeight);
@@ -720,12 +794,17 @@ public class FacetVideoSettingsScreen extends GuiScreen {
         }
     }
 
+    /** The slider's value text, trimmed to leave room for a track beside it. */
+    private String sliderDisplayValue(SliderOption slider, int controlW) {
+        return this.fontRenderer.trimStringToWidth(slider.getDisplayValue(),
+                Math.max(0, controlW - 16));
+    }
+
     private void drawSliderControl(SliderOption slider, int cx, int y, int cw, int h, boolean enabled) {
-        String val = slider.getDisplayValue();
+        String val = sliderDisplayValue(slider, cw);
         int valW = this.fontRenderer.getStringWidth(val);
         int trackLeft = cx;
-        int trackRight = cx + cw - valW - 8;
-        int trackW = Math.max(30, trackRight - trackLeft);
+        int trackW = sliderTrackWidth(cw, valW);
         int trackY = y + h / 2 - 1;
 
         Gui.drawRect(trackLeft, trackY, trackLeft + trackW, trackY + 2, 0xFF4A586E);
@@ -747,7 +826,8 @@ public class FacetVideoSettingsScreen extends GuiScreen {
         Gui.drawRect(boxX - 1, boxY - 1, boxX + boxSize + 1, boxY + boxSize + 1, BORDER);
         Gui.drawRect(boxX, boxY, boxX + boxSize, boxY + boxSize, on && enabled ? ACCENT : 0xFF1A222E);
 
-        String val = toggle.getDisplayValue();
+        String val = this.fontRenderer.trimStringToWidth(toggle.getDisplayValue(),
+                Math.max(0, cw - 20));
         int valW = this.fontRenderer.getStringWidth(val);
         int textY = y + (h - this.fontRenderer.FONT_HEIGHT) / 2;
         this.fontRenderer.drawStringWithShadow(val, boxX - valW - 6, textY,
@@ -760,7 +840,7 @@ public class FacetVideoSettingsScreen extends GuiScreen {
         Gui.drawRect(cx, boxY, cx + cw, boxY + boxH, BORDER);
         Gui.drawRect(cx + 1, boxY + 1, cx + cw - 1, boxY + boxH - 1, enabled ? 0xFF2A3646 : 0xFF1A222E);
 
-        String caption = this.fontRenderer.trimStringToWidth(button.getDisplayValue(), cw - 8);
+        String caption = this.fontRenderer.trimStringToWidth(button.getDisplayValue(), Math.max(0, cw - 8));
         int captionW = this.fontRenderer.getStringWidth(caption);
         int textY = y + (h - this.fontRenderer.FONT_HEIGHT) / 2;
         this.fontRenderer.drawStringWithShadow(caption, cx + (cw - captionW) / 2, textY,
@@ -769,7 +849,7 @@ public class FacetVideoSettingsScreen extends GuiScreen {
 
     private void drawCycleControl(CycleOption<?> cycle, int cx, int y, int cw, int h, boolean enabled) {
         String val = cycle.getDisplayValue();
-        String clipped = this.fontRenderer.trimStringToWidth(val, cw - 8);
+        String clipped = this.fontRenderer.trimStringToWidth(val, Math.max(0, cw - 8));
         int valW = this.fontRenderer.getStringWidth(clipped);
         int textY = y + (h - this.fontRenderer.FONT_HEIGHT) / 2;
         this.fontRenderer.drawStringWithShadow(clipped, cx + cw - valW - 2, textY,
@@ -963,17 +1043,19 @@ public class FacetVideoSettingsScreen extends GuiScreen {
 
     private void drawFooterButtons(int left, int panelBottom, int panelW, int mouseX, int mouseY) {
         boolean changed = hasPendingChanges();
-        int btnW = 76;
+        int btnW = footerButtonWidth(panelW);
         int btnH = 20;
         int btnY = panelBottom - FOOTER_HEIGHT + 4;
-        int right = left + panelW;
 
         // Undo sits apart at the footer's left; Apply and Done close the panel at the right.
-        drawActionButton(left + 8, btnY, btnW, btnH, I18n.format("facet.options.buttons.undo"), changed, mouseX, mouseY);
-        int doneX = right - btnW - 2;
-        int applyX = doneX - btnW - 6;
-        drawActionButton(applyX, btnY, btnW, btnH, I18n.format("facet.options.buttons.apply"), changed, mouseX, mouseY);
-        drawActionButton(doneX, btnY, btnW, btnH, I18n.format("gui.done"), !changed, mouseX, mouseY);
+        // The rects come from the same seats the click handler tests, so what
+        // is drawn is what is clicked even when the buttons shrink.
+        drawActionButton(footerUndoX(left), btnY, btnW, btnH,
+                I18n.format("facet.options.buttons.undo"), changed, mouseX, mouseY);
+        drawActionButton(footerApplyX(left, panelW), btnY, btnW, btnH,
+                I18n.format("facet.options.buttons.apply"), changed, mouseX, mouseY);
+        drawActionButton(footerDoneX(left, panelW), btnY, btnW, btnH,
+                I18n.format("gui.done"), !changed, mouseX, mouseY);
     }
 
     private void drawActionButton(int x, int y, int w, int h, String label, boolean enabled, int mouseX, int mouseY) {
@@ -981,6 +1063,7 @@ public class FacetVideoSettingsScreen extends GuiScreen {
         int bg = !enabled ? 0x80141A24 : (hovered ? BG_ITEM_ACTIVE : BG_ROW);
         Gui.drawRect(x, y, x + w, y + h, BORDER);
         Gui.drawRect(x + 1, y + 1, x + w - 1, y + h - 1, bg);
+        label = this.fontRenderer.trimStringToWidth(label, Math.max(0, w - 8));
         int textX = x + (w - this.fontRenderer.getStringWidth(label)) / 2;
         int textY = y + (h - this.fontRenderer.FONT_HEIGHT) / 2;
         this.fontRenderer.drawStringWithShadow(label, textX, textY, enabled ? TEXT_PRIMARY : TEXT_DISABLED);
@@ -1040,13 +1123,12 @@ public class FacetVideoSettingsScreen extends GuiScreen {
         // Footer buttons.
         if (mouseButton == 0) {
             boolean changed = hasPendingChanges();
-            int btnW = 76;
+            int btnW = footerButtonWidth(panelW);
             int btnH = 20;
             int btnY = top + panelH - FOOTER_HEIGHT + 4;
-            int right = left + panelW;
-            int doneX = right - btnW - 2;
-            int applyX = doneX - btnW - 6;
-            int undoX = left + 8;
+            int doneX = footerDoneX(left, panelW);
+            int applyX = footerApplyX(left, panelW);
+            int undoX = footerUndoX(left);
 
             if (mouseY >= btnY && mouseY < btnY + btnH) {
                 if (changed && mouseX >= undoX && mouseX < undoX + btnW) {
@@ -1079,10 +1161,10 @@ public class FacetVideoSettingsScreen extends GuiScreen {
                         // The label area: a click there is not on the track, and used to snap the value to its minimum.
                         return;
                     }
-                    String val = slider.getDisplayValue();
+                    String val = sliderDisplayValue(slider, layout.controlW());
                     int valW = this.fontRenderer.getStringWidth(val);
                     int trackLeft = layout.controlX();
-                    int trackW = Math.max(30, layout.controlW() - valW - 8);
+                    int trackW = sliderTrackWidth(layout.controlW(), valW);
                     this.draggingSlider = slider;
                     this.draggingSliderLeft = trackLeft;
                     this.draggingSliderWidth = trackW;
