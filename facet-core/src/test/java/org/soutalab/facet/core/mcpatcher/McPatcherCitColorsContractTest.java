@@ -137,6 +137,27 @@ class McPatcherCitColorsContractTest {
     }
 
     @Test
+    void unsupportedSpecKeysAreRecordedNotSilentlyDropped() {
+        CustomColors colors = CustomColors.parse(McPatcherProperties.parse(
+                "particle.water=112233\nlilypad=445566\npotion.water=778899\n"
+                        + "fog.nether=AABBCC\nsky.end=DDEEFF\npalette.format=grid\n"
+                        + "particle.water=000000\n"));
+        assertEquals(List.of("particle.water", "lilypad", "potion.water",
+                "fog.nether", "sky.end", "palette.format"), colors.unsupportedKeys());
+        assertTrue(colors.isEmpty());
+    }
+
+    @Test
+    void honouredKeysAreNotReportedButSkyFogAndGarbledAre() {
+        CustomColors colors = CustomColors.parse(McPatcherProperties.parse(
+                "grass=112233\ngrass.plains=445566\ngrass.palette=colormap/grass.png\n"
+                        + "sky=AABBCC\nfog=DDEEFF\nfoliage=zzzzzz\n"));
+        assertEquals(List.of("sky", "fog", "foliage"), colors.unsupportedKeys());
+        assertEquals(List.of(), CustomColors.parse(
+                McPatcherProperties.parse("")).unsupportedKeys());
+    }
+
+    @Test
     void scannerPicksUpColorPropertiesWithMcpatcherTwinPriority() throws IOException {
         Map<String, byte[]> pack = Map.of(
                 "assets/minecraft/optifine/color.properties",
