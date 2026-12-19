@@ -219,7 +219,16 @@ public abstract class RenderGlobalAnchorMixin {
      * @author embeddedt
      * @reason reimplement entity render loop because vanilla's relies on the renderInfos list
      */
-    @Inject(method = {"renderEntities", "func_180446_a"}, at = @At(value = "FIELD", target = "Lnet/minecraft/client/renderer/RenderGlobal;field_72755_R:Ljava/util/List;", ordinal = 0))
+    // require = 0, like every other body anchor in this class (issue #2425): in RLCraft 2.9.3
+    // a co-resident transform on RenderGlobal (RenderLib's or ParticleCulling's mixin; the
+    // discrimination leg is still open) removes or reshapes this FIELD anchor, and at the
+    // default require = 1 the failed injection check killed the whole RenderGlobal class at
+    // startup - the pack never reached a world. With require = 0 a foreign transform that
+    // moves this anchor loses Facet's entity loop for that pack and vanilla's own loop -
+    // which follows this anchor point - still renders entities; it never loses the class.
+    // The @Local capture set is tied to this exact point, so the anchor itself stays where
+    // it is: tolerance comes from require, not from moving the seat.
+    @Inject(method = {"renderEntities", "func_180446_a"}, at = @At(value = "FIELD", target = "Lnet/minecraft/client/renderer/RenderGlobal;field_72755_R:Ljava/util/List;", ordinal = 0), require = 0)
     private void renderEntities(Entity renderViewEntity, ICamera camera, float partialTicks, CallbackInfo ci,
                                 @Local(ordinal = 1) List<Entity> outlineEntityList,
                                 @Local(ordinal = 2) List<Entity> multipassEntityList,
