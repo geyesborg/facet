@@ -78,6 +78,7 @@ public final class AsyncComputeQueue {
 
     private volatile boolean usable = true;
     private volatile boolean deviceLost;
+    private boolean deviceLostFlipRecorded;
     private boolean deleted;
     private long totalSubmissions;
     private long completedSubmissions;
@@ -238,7 +239,7 @@ public final class AsyncComputeQueue {
             if (result != VK_SUCCESS) {
                 this.usable = false;
                 if (result == VK_ERROR_DEVICE_LOST) {
-                    this.deviceLost = true;
+                    noteDeviceLost();
                 }
                 this.quarantinedCommandBuffers.add(commandBuffer);
                 throw new IllegalStateException("vkQueueSubmit(AsyncComputeQueue) returned VkResult " + result);
@@ -297,7 +298,7 @@ public final class AsyncComputeQueue {
             return false;
         }
         if (result == VK_ERROR_DEVICE_LOST) {
-            this.deviceLost = true;
+            noteDeviceLost();
             this.usable = false;
             quarantineInFlight();
             throw new IllegalStateException(
@@ -353,9 +354,46 @@ public final class AsyncComputeQueue {
         return entryValue <= completedValue;
     }
 
+    /**
+     * Issue #1878 instrument (PREREG-1878-SUBMITSEAT, instrument 1): every path that first
+     * learns the device is lost funnels through here, and the first transition prints one
+     * {@code FACET_ACQ_DEVICE_LOST_FLIP} line with the transition time and the compute
+     * timeline counters, so a later leg can order the compute-side loss against the
+     * graphics-side failure by nanoTime. Record-only: the flag and the queue's behaviour
+     * are exactly what the direct assignments gave.
+     */
+    private void noteDeviceLost() {
+        if (this.deviceLost) {
+            return;
+        }
+        this.deviceLost = true;
+        if (!this.deviceLostFlipRecorded) {
+            this.deviceLostFlipRecorded = true;
+            long lastSubmitted = this.timeline == null ? -1L : this.timeline.lastAllocatedValue();
+            long completed = this.timeline == null ? -1L : guardedCompletedValue();
+            System.err.println("[Facet] " + formatDeviceLostFlip(
+                    System.nanoTime(), lastSubmitted, completed));
+        }
+    }
+
+    /** Completed-counter read that cannot mask the loss it reports: -1 when the read itself fails. */
+    private long guardedCompletedValue() {
+        try {
+            return this.timeline.completedValue();
+        } catch (RuntimeException | Error failure) {
+            return -1L;
+        }
+    }
+
+    /** Renders the instrument 1 flip line (device-free pure extraction, unit-testable). */
+    static String formatDeviceLostFlip(long nanos, long lastSubmitted, long completed) {
+        return "FACET_ACQ_DEVICE_LOST_FLIP nanos=" + nanos
+                + " lastSubmitted=" + lastSubmitted + " completed=" + completed;
+    }
+
     private void check(int result, String operation) {
         if (result == VK_ERROR_DEVICE_LOST) {
-            this.deviceLost = true;
+            noteDeviceLost();
             this.usable = false;
         }
         if (result != VK_SUCCESS) {
