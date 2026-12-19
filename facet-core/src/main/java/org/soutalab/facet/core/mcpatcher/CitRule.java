@@ -105,10 +105,23 @@ public record CitRule(
             if (strictRange(body) == null) {
                 return "damage=" + d + " is not a single value or range (lists are not supported)";
             }
+            // No item has negative damage, and a percentage past 100 is never reached: such a
+            // rule parses but can never match, so refuse it with the reason instead.
+            if (outside(body, 0, Integer.MAX_VALUE)) {
+                return "damage=" + d + " is below 0, which no item has";
+            }
+            if (d.endsWith("%") || props.getBoolean("damagePercentage", false)) {
+                if (outside(body, 0, 100)) {
+                    return "damage=" + d + " is a percentage outside 0-100";
+                }
+            }
         }
         String stack = props.get("stackSize");
         if (stack != null && strictRange(stack.trim()) == null) {
             return "stackSize=" + stack.trim() + " is not a single value or range";
+        }
+        if (stack != null && outside(stack.trim(), 1, Integer.MAX_VALUE)) {
+            return "stackSize=" + stack.trim() + " is below 1, and no stack is empty";
         }
         String mask = props.get("damageMask");
         if (mask != null && !mask.isBlank() && !validMask(mask)) {
@@ -135,6 +148,9 @@ public record CitRule(
             if (overspan(token)) {
                 return "enchantmentIDs token " + token + " spans more than " + TileRange.MAX_RANGE_SPAN;
             }
+            if (outside(token, 0, Integer.MAX_VALUE)) {
+                return "enchantmentIDs token " + token + " is below 0, and no enchantment has a negative id";
+            }
         }
         for (String token : props.tokens("enchantmentLevels")) {
             if (strictRange(token) == null) {
@@ -142,6 +158,9 @@ public record CitRule(
             }
             if (overspan(token)) {
                 return "enchantmentLevels token " + token + " spans more than " + TileRange.MAX_RANGE_SPAN;
+            }
+            if (outside(token, 1, Integer.MAX_VALUE)) {
+                return "enchantmentLevels token " + token + " is below 1, and no enchantment has a level under 1";
             }
         }
         for (Map.Entry<String, List<String>> e : props.asMap().entrySet()) {
@@ -245,6 +264,21 @@ public record CitRule(
      * {@code a}, {@code a-b} or {@code a-}; null when the text is anything else. An
      * open end is reported as {@link Integer#MIN_VALUE} in slot 1 for the caller to replace.
      */
+    /**
+     * True when a well-formed value or range has an end outside {@code [min, max]}: the open end of
+     * {@code a-} is no bound, and malformed text is left to the grammar checks.
+     */
+    private static boolean outside(String text, int min, int max) {
+        int[] r = strictRange(text);
+        if (r == null) {
+            return false;
+        }
+        if (r[0] < min || r[0] > max) {
+            return true;
+        }
+        return r[1] != Integer.MIN_VALUE && (r[1] < min || r[1] > max);
+    }
+
     private static int[] strictRange(String s) {
         String t = s.trim();
         try {
