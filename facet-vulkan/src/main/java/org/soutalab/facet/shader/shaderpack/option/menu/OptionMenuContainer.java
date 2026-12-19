@@ -29,15 +29,17 @@ public class OptionMenuContainer {
 		this.profiles = profiles;
         this.profiles2 = ProfileSet.fromTree(shaderProperties.getProfiles2(), shaderPackOptions.getOptionSet());
 
+		// The pool of unused options is filled before any screen is built, so an option a screen
+		// shows is removed from it; filled afterwards, it put the main screen's options back.
+		this.unusedOptions.addAll(shaderPackOptions.getOptionSet().getBooleanOptions().keySet());
+		this.unusedOptions.addAll(shaderPackOptions.getOptionSet().getStringOptions().keySet());
+
 		// note: if the Shader Pack does not provide a list of options for the main screen, then dump all options on to
 		// the main screen by default.
 		this.mainScreen = new OptionMenuMainElementScreen(
 			this, shaderProperties, shaderPackOptions,
 			shaderProperties.getMainScreenOptions().orElseGet(() -> Collections.singletonList("*")),
 			shaderProperties.getMainScreenColumnCount());
-
-		this.unusedOptions.addAll(shaderPackOptions.getOptionSet().getBooleanOptions().keySet());
-		this.unusedOptions.addAll(shaderPackOptions.getOptionSet().getStringOptions().keySet());
 
 		Map<String, Integer> subScreenColumnCounts = shaderProperties.getSubScreenColumnCount();
 		shaderProperties.getSubScreenOptions().forEach((screenKey, options) -> {
