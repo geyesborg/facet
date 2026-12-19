@@ -433,7 +433,10 @@ class EverythingCullingContractTest {
                 "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java");
         int hiZStart = frontend.indexOf("public synchronized LongConsumer recordHiZBuild");
         assertTrue(hiZStart >= 0);
-        String hiZBody = frontend.substring(hiZStart, Math.min(frontend.length(), hiZStart + 4200));
+        // The window spans recordHiZBuild through the barrier setup in
+        // recordHiZBuildCore; the #1878 seat-B isUsable guard inside
+        // recordHiZBuild shifted that barrier code past the old 4200 window.
+        String hiZBody = frontend.substring(hiZStart, Math.min(frontend.length(), hiZStart + 4600));
         assertFalse(hiZBody.contains("VK_PIPELINE_STAGE_ALL_COMMANDS_BIT"),
                 "recordHiZBuild must not stall ALL_COMMANDS");
         assertFalse(hiZBody.contains("VK_ACCESS_MEMORY_WRITE_BIT"),
