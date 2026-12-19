@@ -566,11 +566,10 @@ public final class FacetPackCompiler {
 
                 boolean isOpaqueMainTerrain = kind == TerrainPassKind.MAIN_SOLID
                         || kind == TerrainPassKind.MAIN_CUTOUT;
-                boolean depthOnlyPrepass = kind == TerrainPassKind.MAIN_SOLID;
                 PackSpirvCompiler.CompiledProgram compiled = trimToLimits(src.getName(),
                         isOpaqueMainTerrain
                                 ? spirvCompiler.compileGraphicsOpaqueTerrain(src.getName(), patched.vertex(),
-                                        fragment, patched.geometry(), uniformPacker.layout(), depthOnlyPrepass)
+                                        fragment, patched.geometry(), uniformPacker.layout())
                                 : spirvCompiler.compileGraphics(src.getName(), patched.vertex(), fragment,
                                         patched.geometry(), uniformPacker.layout()),
                         caps);
@@ -578,7 +577,7 @@ public final class FacetPackCompiler {
                         isOpaqueMainTerrain
                                 ? spirvCompiler.compileGraphicsOpaqueTerrain(src.getName(),
                                         patch.general().vertex(), fragment, patched.geometry(),
-                                        uniformPacker.layout(), depthOnlyPrepass)
+                                        uniformPacker.layout())
                                 : spirvCompiler.compileGraphics(src.getName(), patch.general().vertex(),
                                         fragment, patched.geometry(), uniformPacker.layout()),
                         caps);
