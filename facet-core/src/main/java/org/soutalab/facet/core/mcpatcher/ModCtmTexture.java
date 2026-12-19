@@ -42,6 +42,13 @@ import java.util.Set;
  *       being composed quadrant by quadrant. Drawn as a
  *       {@link CtmRule.Method#CTM_COMPACT} rule over the stretched cells,
  *       with the centre cell drawn whole on a fully obscured face;</li>
+ *   <li>{@code eldritch} - Chisel's temple-block type: the base sprite,
+ *       whose face the mod splits into quadrants and warps by shifting the
+ *       centre vertex's UV by {@link #eldritchCentreOffset}. Facet takes
+ *       the texture onto the static route and draws the base sprite; the
+ *       warp itself needs a mesher subdivision seat and is not applied
+ *       yet (issue #2114), so an eldritch face currently draws unwarped -
+ *       the same picture the block shows without the CTM mod;</li>
  *   <li>{@code normal} (or no type) - the plain sprite;</li>
  *   <li>a {@code proxy} key instead of a type - the face draws another
  *       texture entirely, with that texture's own {@code "ctm"} section
@@ -76,7 +83,7 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
      * Chisel's {@code sctm}: both draw one quarter of a 2x2 sheet, chosen from the face's
      * neighbours.
      */
-    public enum Type { PLAIN, CTM, PATTERN, RANDOM, ALTERNATE, HORIZONTAL, SIMPLE, PILLAR, PROXY, EDGES, EDGES_FULL }
+    public enum Type { PLAIN, CTM, PATTERN, RANDOM, ALTERNATE, HORIZONTAL, SIMPLE, PILLAR, PROXY, EDGES, EDGES_FULL, ELDRITCH }
 
     /** The {@code extra} keys the CTM mod reads for every texture type, which Facet carries too. */
     private static final Set<String> ANY_TYPE_KEYS = Set.of("light");
@@ -160,6 +167,8 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
             case "pattern", "v", "random", "r" -> textures == 0 && GRID_KEYS.containsAll(extraKeys)
                     ? (name.equals("pattern") || name.equals("v") ? Type.PATTERN : Type.RANDOM) : null;
             case "ar" -> textures == 0 && ANY_TYPE_KEYS.containsAll(extraKeys) ? Type.ALTERNATE : null;
+            case "eldritch" -> textures == 0 && ANY_TYPE_KEYS.containsAll(extraKeys)
+                    ? Type.ELDRITCH : null;
             default -> null;
         };
     }
@@ -213,7 +222,7 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
     /** The tile index for one face of the block at {@code (x, y, z)}; {@code -1} for types without a grid. */
     public int gridTile(int face, int x, int y, int z, long positionRandom) {
         return switch (type) {
-            case PROXY -> 0;
+            case PROXY, ELDRITCH -> 0;
             case PATTERN -> patternTile(face, x, y, z, width, height);
             case RANDOM -> randomTile(positionRandom, face, width, height);
             case ALTERNATE -> alternateTile(positionRandom, x, y, z);
@@ -285,6 +294,26 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
             even = !even;
         }
         return row * 2 + (even ? 0 : 1);
+    }
+
+    /**
+     * The centre-vertex UV offset of one face of an {@code eldritch} texture,
+     * in sprite-local units, as CTM 1.0.2.31's {@code TextureEldritch}
+     * computes it: the face is subdivided into quadrants and the one vertex
+     * that is interior on both axes - the face centre - has its UV shifted
+     * by two gaussian draws scaled by 0.08. The random is seeded with
+     * {@code MathHelper.getPositionRandom} of the position wrapped into an
+     * 8-block cube ({@code pos & 7} per axis, {@code TextureTypeEldritch.Context})
+     * plus the {@code EnumFacing} ordinal, and the draws are taken in
+     * {@code offsetRand} order (u first, then v). {@code positionRandom} is
+     * that wrapped position random; the caller wraps the position.
+     *
+     * @return {@code {offsetU, offsetV}} to add to the centre UV (0.5, 0.5)
+     */
+    public static float[] eldritchCentreOffset(long positionRandom, int face) {
+        Random random = new Random(positionRandom + face);
+        return new float[]{(float) random.nextGaussian() * 0.08f,
+                (float) random.nextGaussian() * 0.08f};
     }
 
     /** Whether the texture joins its neighbours: {@code ctm}, {@code ctmh}, {@code sctm},
