@@ -5312,7 +5312,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     private void applyFinalPresentFlip(VkCommandBuffer cmd, MemoryStack stack, String key,
                                        ActiveRenderTargets targets,
                                        float vpX, float vpY, float vpW, float vpH) {
-        boolean borrowed = FrameCoordinator.mainTargetBorrowedAny();
+        boolean borrowed = FrameCoordinator.mainTargetFlipLatchedAny();
         int height = targets.height();
         if (borrowed) {
             org.lwjgl.vulkan.VkViewport.Buffer flipped =
@@ -5755,7 +5755,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 : org.soutalab.facet.vulkan.DirectGlFrameBridge.mainImages();
         boolean borrowed = snapshot != null
                 ? snapshot.mainTargetBorrowed()
-                : FrameCoordinator.mainTargetBorrowedAny();
+                : FrameCoordinator.mainTargetFlipLatchedAny();
         // P-4: validate main depth target before emitting any layout transition / barrier so
         // an unbound bridge never leaves a stray transition on the pack depth attachment.
         if (mainTargets == null || mainTargets.depthAttachment() == null
@@ -8192,7 +8192,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             scStore = rv.storeOp().ordinal();
             mainBorrowed = activeDepthSeedSnapshot != null
                     ? activeDepthSeedSnapshot.mainTargetBorrowed()
-                    : org.soutalab.facet.vulkan.FrameCoordinator.mainTargetBorrowedAny();
+                    : org.soutalab.facet.vulkan.FrameCoordinator.mainTargetFlipLatchedAny();
         }
 
         CachedFullscreenChainSlot[] bySlot = fsChainCache.get(startIdx);

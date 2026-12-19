@@ -128,10 +128,27 @@ public final class VulkanDynamicRendering {
         // the DirectGL sink) re-issues its own before its draws, exactly as it
         // did when the inherited state happened to be the full area.
         if (targets.width() > 0 && targets.height() > 0) {
+            // #2271: a funnel window over the borrowed present image must start from
+            // the frame's latched flip form (negative height at the flipped origin),
+            // not an unconditional positive height - the pre-#2271 funnel reset left
+            // windows that never re-issue their own viewport (content windows) in
+            // the opposite orientation from the seats that re-issue under the latch,
+            // and the positive value then persisted into later windows of the frame.
+            // The borrowed-view guard keeps owned offscreen windows positive even
+            // in a borrowed frame.
+            boolean funnelFlipped = !targets.colorAttachments().isEmpty()
+                    && org.soutalab.facet.vulkan.FrameCoordinator.mainTargetFlipLatchedAny()
+                    && org.soutalab.facet.vulkan.FrameCoordinator.facet$isBorrowedColorView(
+                            targets.colorAttachments().get(0).imageViewHandle());
             org.lwjgl.vulkan.VkViewport.Buffer funnelViewport =
                     org.lwjgl.vulkan.VkViewport.calloc(1, stack);
-            funnelViewport.get(0).x(0.0f).y(0.0f)
-                    .width((float) targets.width()).height((float) targets.height())
+            funnelViewport.get(0).x(0.0f)
+                    .y(funnelFlipped
+                            ? org.soutalab.facet.vulkan.PresentFlip.flipViewportY(
+                                    (float) targets.height(), 0.0f)
+                            : 0.0f)
+                    .width((float) targets.width())
+                    .height(funnelFlipped ? -(float) targets.height() : (float) targets.height())
                     .minDepth(0.0f).maxDepth(1.0f);
             VK10.vkCmdSetViewport(cmd, 0, funnelViewport);
             org.lwjgl.vulkan.VkRect2D.Buffer funnelScissor =

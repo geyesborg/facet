@@ -535,7 +535,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     state.renderState().depthTestEnabled(), drawState.depthFunc(),
                     state.renderState().cullMode(),
                     PresentFlip.frontFace(frontFaceOf(drawState.frontFaceCcw()),
-                            FrameCoordinator.mainTargetBorrowedAny()),
+                            FrameCoordinator.mainTargetFlipLatchedAny()),
                     state.renderState().colorWriteMask(), state.renderState().blendEnabled(),
                     drawState.srcRgb(), drawState.dstRgb(), drawState.srcAlpha(), drawState.dstAlpha(),
                     Lane3ArmCensus.LINES
@@ -2044,7 +2044,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         // the guest's GL-order viewport and scissor convert to the image's display order.
         // An offscreen draw (renderTargetId != 0) keeps the positive form and (+1, 0) even
         // during a borrowed frame: its FBO image is owned and stays in GL order.
-        boolean flip = mainTarget && FrameCoordinator.mainTargetBorrowedAny();
+        boolean flip = mainTarget && FrameCoordinator.mainTargetFlipLatchedAny();
         int frameHeight = targets.height();
         int vpWidth = state.viewportWidth() > 0 ? state.viewportWidth() : targets.width();
         int vpHeight = state.viewportHeight() > 0 ? state.viewportHeight() : targets.height();
@@ -2375,8 +2375,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             R287DepthCensus.noteDepthWriteDraw(state.renderState().depthWriteEnabled());
             R287DepthCensus.noteCullDraw(cullOf(state.renderState().cullMode()),
                     PresentFlip.frontFace(frontFaceOf(ext.frontFaceCcw()),
-                            FrameCoordinator.mainTargetBorrowedAny()),
-                    FrameCoordinator.mainTargetBorrowedAny());
+                            FrameCoordinator.mainTargetFlipLatchedAny()),
+                    FrameCoordinator.mainTargetFlipLatchedAny());
         }
         // The pipeline's colour tuple is the targets' whole format list, in location
         // order (VK_FORMAT_UNDEFINED where a routed location has no attachment): two
@@ -3787,7 +3787,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         if (x0 >= x1 || y0 >= y1) {
             return;
         }
-        if (framebufferId == 0 && FrameCoordinator.mainTargetBorrowedAny()) {
+        if (framebufferId == 0 && FrameCoordinator.mainTargetFlipLatchedAny()) {
             // P21: the borrowed image is display order and the clear rectangle (the guest's
             // GL scissor box) is GL order: convert its Y to display rows. The full-frame
             // rectangle is its own conversion and passes through unchanged in effect.
@@ -3899,8 +3899,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         // display order, and the transfer must run as a blit - a plain copy cannot flip.
         // Both sides borrowed is the same image (refused below as a self-blit); neither
         // borrowed is the GL-order pair the straight conversion already serves.
-        boolean srcBorrowed = srcId == 0 && FrameCoordinator.mainTargetBorrowedAny();
-        boolean dstBorrowed = dstId == 0 && FrameCoordinator.mainTargetBorrowedAny();
+        boolean srcBorrowed = srcId == 0 && FrameCoordinator.mainTargetFlipLatchedAny();
+        boolean dstBorrowed = dstId == 0 && FrameCoordinator.mainTargetFlipLatchedAny();
         boolean forceBlit = srcBorrowed != dstBorrowed;
         if (forceBlit) {
             facet$flipBlitRegionYInto(region, srcBorrowed, dstBorrowed,
