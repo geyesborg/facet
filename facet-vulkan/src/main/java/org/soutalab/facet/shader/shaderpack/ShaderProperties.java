@@ -670,7 +670,7 @@ public class ShaderProperties {
 
 	/**
 	 * Parses a custom image directive.
-	 * Format: image.<name> = <sampler_name> <pixel_format> <internal_format> <pixel_type> <clear> <relative> [width height [depth]] | [relativeX relativeY]
+	 * Format: image.<name> = <sampler_name> <pixel_format> <internal_format> <pixel_type> <clear> <relative> [width height [depth]] | [relativeX relativeY [depth]]
 	 */
 	private void parseCustomImage(String imageName, String value) {
 		if (customImages.size() >= 16) {
@@ -680,8 +680,8 @@ public class ShaderProperties {
 
 		final String[] parts = value.split("\\s+");
 
-		if (parts.length < 6) {
-			ShaderLogger.LOGGER.error("Invalid custom image directive for " + imageName + ": expected at least 6 parts, got " + parts.length);
+		if (parts.length < 6 || parts.length > 9) {
+			ShaderLogger.LOGGER.error("Invalid custom image directive for " + imageName + ": expected 6 to 9 parts, got " + parts.length);
 			return;
 		}
 
@@ -736,14 +736,37 @@ public class ShaderProperties {
 					int height = Integer.parseInt(parts[7]);
 					imageInfo = new ImageInformation(imageName, samplerName, TextureType.TEXTURE_2D, pixelFormat, internalFormat, pixelType, width, height, 1, clear, false, 1.0f, 1.0f);
 				}
-			} else if (parts.length >= 9) {
-				// 3D texture: width height depth
-				int width = Integer.parseInt(parts[6]);
-				int height = Integer.parseInt(parts[7]);
-				int depth = Integer.parseInt(parts[8]);
-				imageInfo = new ImageInformation(imageName, samplerName, TextureType.TEXTURE_3D, pixelFormat, internalFormat, pixelType, width, height, depth, clear, false, 1.0f, 1.0f);
+			} else if (parts.length == 9) {
+				if (relative) {
+					// Relative 3D: relativeWidth relativeHeight depth
+					// (X/Y scale with the view, depth stays absolute)
+					float relativeWidth = Float.parseFloat(parts[6]);
+					float relativeHeight = Float.parseFloat(parts[7]);
+					int depth = Integer.parseInt(parts[8]);
+					imageInfo = new ImageInformation(imageName, samplerName, TextureType.TEXTURE_3D, pixelFormat, internalFormat, pixelType, 0, 0, depth, clear, true, relativeWidth, relativeHeight);
+				} else {
+					// Absolute 3D: width height depth
+					int width = Integer.parseInt(parts[6]);
+					int height = Integer.parseInt(parts[7]);
+					int depth = Integer.parseInt(parts[8]);
+					imageInfo = new ImageInformation(imageName, samplerName, TextureType.TEXTURE_3D, pixelFormat, internalFormat, pixelType, width, height, depth, clear, false, 1.0f, 1.0f);
+				}
 			} else {
 				ShaderLogger.LOGGER.error("Invalid custom image directive for {}: expected dimensions", imageName);
+				return;
+			}
+
+			// Refuse a non-positive extent here, log-and-drop like the other
+			// malformed seats: stored as-is it only fails later, when the
+			// plan's CustomImageSpec constructor throws during pack compile.
+			final boolean validDimensions = imageInfo.depth() > 0 && (imageInfo.isRelative()
+					? Float.isFinite(imageInfo.relativeWidth()) && imageInfo.relativeWidth() > 0.0f
+						&& Float.isFinite(imageInfo.relativeHeight()) && imageInfo.relativeHeight() > 0.0f
+					: imageInfo.width() > 0 && imageInfo.height() > 0);
+			if (!validDimensions) {
+				ShaderLogger.LOGGER.error("Invalid dimensions for custom image {}: {}x{}x{} (isRelative={}, relative {}x{}), ignoring",
+						imageName, imageInfo.width(), imageInfo.height(), imageInfo.depth(), imageInfo.isRelative(),
+						imageInfo.relativeWidth(), imageInfo.relativeHeight());
 				return;
 			}
 
