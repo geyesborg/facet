@@ -40,11 +40,12 @@ class UnsupportedPackFeaturesContractTest {
 
         McPatcherPackScanner.Result r = McPatcherPackScanner.scan(PackResourceSource.ofMap(pack));
 
+        // The *_e.png sheets beside their bases are implemented (#2158) and
+        // must not be flagged; the orphan thing_e.png has no base either way.
         assertEquals(List.of(
                 "custom GUI (assets/minecraft/optifine/gui/) x2",
                 "custom animations (assets/minecraft/mcpatcher/anim/) x1",
                 "custom lightmap (assets/minecraft/optifine/lightmap/) x1",
-                "emissive textures (assets/minecraft/textures/, *_e.png) x2",
                 "natural textures (assets/minecraft/optifine/natural.properties)"),
                 r.unsupported());
     }

@@ -90,6 +90,14 @@ final class TerrainCtm {
     private final IntUnaryOperator blockMetadata;
     private final IntFunction<?> materials;
     private final Map<TileRef, Tile> tiles;
+    /**
+     * Emissive sheets by the texture index of the face actually drawn (#2158):
+     * the {@code *_e.png} paired with that texture's own file, resolved at atlas
+     * bind time. Keyed by the drawn texture - base sprite or CTM tile alike -
+     * so a CTM replacement face glows only when the pack ships an emissive
+     * sheet for the tile itself, never one borrowed from the replaced base.
+     */
+    private final Map<Integer, Tile> emissive;
     /** CTM mod textures by original sprite index, looked up directly rather than walked as rules. */
     private final Map<Integer, ModTexture> mods;
     /**
@@ -138,6 +146,15 @@ final class TerrainCtm {
                IntFunction<?> materials, Map<TileRef, Tile> tiles, Map<Integer, ModTexture> mods,
                Map<String, ModTexture> pairs, Function<TileRef, Tile> modTiles, ModSettings modSettings,
                StateProperties properties) {
+        this(rules, spriteNames, blockNames, blockMetadata, materials, tiles, mods, pairs, modTiles,
+                modSettings, properties, Map.of());
+    }
+
+    TerrainCtm(McPatcherPackIndex rules, IntFunction<String> spriteNames,
+               IntFunction<String> blockNames, IntUnaryOperator blockMetadata,
+               IntFunction<?> materials, Map<TileRef, Tile> tiles, Map<Integer, ModTexture> mods,
+               Map<String, ModTexture> pairs, Function<TileRef, Tile> modTiles, ModSettings modSettings,
+               StateProperties properties, Map<Integer, Tile> emissive) {
         var overlayRules = rules.ctmRules().stream()
                 .filter(rule -> rule.rule().method().isOverlayVariant() && rule.cutoutOverlay()).toList();
         overlays = overlayRules.isEmpty() ? null
@@ -150,6 +167,7 @@ final class TerrainCtm {
         this.blockMetadata = blockMetadata;
         this.materials = materials;
         this.tiles = Map.copyOf(tiles);
+        this.emissive = Map.copyOf(emissive);
         this.mods = Map.copyOf(mods);
         this.pairs = Map.copyOf(pairs);
         this.modTiles = modTiles;
@@ -318,6 +336,21 @@ final class TerrainCtm {
     private Tile tileFor(TileRef ref) {
         Tile tile = tiles.get(ref);
         return tile != null ? tile : modTiles.apply(ref);
+    }
+
+    /**
+     * The emissive tile drawn fullbright over a face showing texture
+     * {@code texture} (the face's final texture, after any CTM replacement),
+     * or null when the pack ships no {@code *_e.png} for that texture.
+     * A tile with cell -1 does not fit the axis cell grid; the mesher's
+     * general path can still draw it, the axis path cannot.
+     */
+    Tile emissiveFor(int texture) {
+        return emissive.get(texture);
+    }
+
+    boolean hasEmissive() {
+        return !emissive.isEmpty();
     }
 
     Tile overlay(WorldSectionSnapshot snapshot, BlockFaceData data, int i, int dir, int original) {

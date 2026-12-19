@@ -605,6 +605,80 @@ class SectionMesherTest {
         assertEquals(7, overlays.getFirst().minY());
     }
 
+    /** A TerrainCtm carrying only an emissive map: base texture 10 glows with sprite 61. */
+    private static TerrainCtm emissiveCtm(java.util.Map<Integer, TerrainCtm.Tile> emissive) {
+        return new TerrainCtm(new org.soutalab.facet.core.mcpatcher.McPatcherPackIndex(
+                java.util.List.of(), java.util.List.of(), java.util.List.of()),
+                i -> null, i -> "minecraft:stone", i -> 0, i -> null,
+                java.util.Map.of(), java.util.Map.of(), java.util.Map.of(), ref -> null,
+                TerrainCtm.ModSettings.DEFAULT, TerrainCtm.StateProperties.NONE, emissive);
+    }
+
+    @Test
+    void emissiveSheetAddsFullbrightCutoutQuadOverEveryAxisFace() {
+        Stub stub = new Stub();
+        stub.ctm = emissiveCtm(java.util.Map.of(10, new TerrainCtm.Tile(61, 4)));
+        WorldSectionSnapshot snap = snapshot();
+        // Darkness: the base face's own light is low, the emissive quad must not inherit it.
+        java.util.Arrays.fill(snap.skyLight(), (byte) 0);
+        java.util.Arrays.fill(snap.blockLight(), (byte) 0);
+        set(snap, 6, 6, 6, STONE);
+        MeshBuffers out = mesh(snap, stub, MesherOptions.PACK_OFF);
+        assertEquals(6, quadsWithTexture(out, TerrainLayer.SOLID.ordinal(), 10).size());
+        var emissive = quadsWithTexture(out, TerrainLayer.CUTOUT.ordinal(), 61);
+        assertEquals(6, emissive.size());
+        for (PackedAxisQuad quad : emissive) {
+            assertEquals(15, quad.skyLight(), "emissive quad is fullbright (sky)");
+            assertEquals(15, quad.blockLight(), "emissive quad is fullbright (block)");
+        }
+    }
+
+    @Test
+    void emissiveFollowsTheCtmReplacementTextureNotTheReplacedBase() throws java.io.IOException {
+        Stub stub = new Stub();
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 6, 6, 6, STONE);
+        String root = "assets/minecraft/optifine/ctm/";
+        var rules = McPatcherPackScanner.scan(PackResourceSource.ofMap(java.util.Map.of(
+                root + "fixed.properties", ("matchBlocks=stone\nfaces=up\nmethod=fixed\n"
+                        + "tiles=0\n").getBytes(java.nio.charset.StandardCharsets.UTF_8)))).index();
+        // Base texture 10 has an emissive sheet (61); the CTM tile 51 replacing the
+        // up face has none, so the up face must not glow with the base's sheet.
+        stub.ctm = new TerrainCtm(rules, i -> null, i -> "minecraft:stone", i -> 0, i -> null,
+                java.util.Map.of(TileRef.sprite(root + "0.png"), new TerrainCtm.Tile(51, 4)),
+                java.util.Map.of(), java.util.Map.of(), ref -> null,
+                TerrainCtm.ModSettings.DEFAULT, TerrainCtm.StateProperties.NONE,
+                java.util.Map.of(10, new TerrainCtm.Tile(61, 4)));
+        MeshBuffers out = mesh(snap, stub, MesherOptions.PACK_OFF);
+        var emissive = quadsWithTexture(out, TerrainLayer.CUTOUT.ordinal(), 61);
+        assertEquals(5, emissive.size(), "only the five unreplaced faces glow");
+        assertTrue(emissive.stream().noneMatch(q -> q.axis() == 1 && !q.negativeFacing()),
+                "the CTM-replaced up face carries no emissive quad");
+    }
+
+    @Test
+    void emissiveSheetOffTheCellGridDrawsNothingOnTheAxisPath() {
+        Stub stub = new Stub();
+        stub.ctm = emissiveCtm(java.util.Map.of(10, new TerrainCtm.Tile(61, -1)));
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 6, 6, 6, STONE);
+        MeshBuffers out = mesh(snap, stub, MesherOptions.PACK_OFF);
+        assertEquals(6, quadsWithTexture(out, TerrainLayer.SOLID.ordinal(), 10).size());
+        assertEquals(0, quadsWithTexture(out, TerrainLayer.CUTOUT.ordinal(), 61).size());
+    }
+
+    @Test
+    void emissiveSheetIsNotEmittedUnderAShaderPack() {
+        Stub stub = new Stub();
+        stub.ctm = emissiveCtm(java.util.Map.of(10, new TerrainCtm.Tile(61, 4)));
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 6, 6, 6, STONE);
+        MeshBuffers out = mesh(snap, stub, new MesherOptions(
+                NativeLeafCulling.Mode.DEFAULT, true,
+                org.soutalab.facet.core.shader.TerrainVertexRequirements.NONE, true));
+        assertEquals(0, quadsWithTexture(out, TerrainLayer.CUTOUT.ordinal(), 61).size());
+    }
+
     @Test
     void overlayRandomDrawsOnCutoutBlockWithOpaqueSpriteLikeGrass() throws java.io.IOException {
         // Grass declares CUTOUT but its opaque top sprite is promoted to SOLID

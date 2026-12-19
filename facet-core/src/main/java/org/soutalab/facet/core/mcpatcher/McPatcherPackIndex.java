@@ -12,15 +12,22 @@ public record McPatcherPackIndex(
         List<ScannedCtmRule> ctmRules,
         List<CitRule> citRules,
         List<String> scannedProperties,
-        CustomColors customColors) {
+        CustomColors customColors,
+        java.util.Map<String, String> emissiveTextures) {
+
+    public McPatcherPackIndex(List<ScannedCtmRule> ctmRules, List<CitRule> citRules,
+                              List<String> scannedProperties, CustomColors customColors) {
+        this(ctmRules, citRules, scannedProperties, customColors, java.util.Map.of());
+    }
 
     public McPatcherPackIndex(List<ScannedCtmRule> ctmRules, List<CitRule> citRules,
                               List<String> scannedProperties) {
-        this(ctmRules, citRules, scannedProperties, null);
+        this(ctmRules, citRules, scannedProperties, null, java.util.Map.of());
     }
 
     public boolean isEmpty() {
         return ctmRules.isEmpty() && citRules.isEmpty()
-                && (customColors == null || customColors.isEmpty());
+                && (customColors == null || customColors.isEmpty())
+                && emissiveTextures.isEmpty();
     }
 }
