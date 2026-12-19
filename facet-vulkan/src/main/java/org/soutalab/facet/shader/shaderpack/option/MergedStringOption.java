@@ -23,6 +23,15 @@ public class MergedStringOption {
 			return null;
 		}
 
+		// An option defined in several files must be defined identically in all of them. The
+		// same default with a different allowed-values list (or option type) used to merge and
+		// keep whichever definition came first, so the menu cycled a list that depended on
+		// file scan order; it is ambiguous like a differing default.
+		if (this.option.getType() != other.option.getType()
+				|| !this.option.getAllowedValues().equals(other.option.getAllowedValues())) {
+			return null;
+		}
+
 		StringOption option;
 
 		// TODO: Collect all known comments
