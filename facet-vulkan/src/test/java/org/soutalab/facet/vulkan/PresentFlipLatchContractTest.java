@@ -132,10 +132,30 @@ class PresentFlipLatchContractTest {
     @Test
     void frontFaceSeatsConsumeTheLatch() throws IOException {
         String lane1 = read(LANE1);
-        assertEquals(2, countOccurrences(lane1, "FrameCoordinator.mainTargetFlipLatchedAny()"),
-                "both front-face seats (inline bind and worker packet build) must consume the latch");
+        assertEquals(3, countOccurrences(lane1, "FrameCoordinator.mainTargetFlipLatchedAny()"),
+                "both front-face seats (inline bind and worker packet build) and the Hi-Z "
+                        + "sourceYFlipped seat must consume the latch");
         assertFalse(lane1.contains("FrameCoordinator.mainTargetBorrowedAny()"),
                 "no Lane 1 seat may re-read the live borrow predicate after the #2087 fix");
+    }
+
+    @Test
+    void hiZSourceFlipConsumesTheLatchNotTheLiveBorrow() throws IOException {
+        // #2087 follow-up (facet-2087fix-1219): PR #2093 latched the viewport
+        // and front-face seats, but the Hi-Z pyramid's sourceYFlipped kept
+        // sampling the live borrow at pyramid-build time. The pyramid reduces
+        // the depth the frame rendered under the latched flip, so a borrow
+        // transition between the terrain record and the build made the next
+        // frame's cull read mirrored depth - the wall-culling half of #2087
+        // that survived the latch on the RTX 4080 acceptance leg. The pin is
+        // source shape because the seat only exists inside a device-bound
+        // recording path, like the seats above.
+        String lane1 = read(LANE1);
+        assertFalse(lane1.contains("hasLivePresentBorrow()"),
+                "no Lane 1 seat may read the live borrow predicate for a flip decision");
+        assertTrue(lane1.contains("boolean sourceYFlipped = !packSource\n"
+                        + "                && FrameCoordinator.mainTargetFlipLatchedAny();"),
+                "the Hi-Z sourceYFlipped seat must consume the frame's latched flip");
     }
 
     private static int countOccurrences(String text, String needle) {
