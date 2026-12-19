@@ -48,7 +48,18 @@ public final class McPatcherProperties {
         StringBuilder logical = new StringBuilder();
         boolean continuing = false;
         String line;
+        boolean firstLine = true;
         while ((line = in.readLine()) != null) {
+            if (firstLine) {
+                firstLine = false;
+                // A UTF-8 BOM (Windows editors and PowerShell's utf8 encoding
+                // write one) is not part of the first key or comment marker;
+                // trim() does not remove it, so strip it here or the first
+                // key (often method=/type=) is corrupted and the rule dropped.
+                if (line.startsWith("\uFEFF")) {
+                    line = line.substring(1);
+                }
+            }
             String piece = continuing ? stripLeading(line) : line;
             if (!continuing) {
                 String trimmed = piece.trim();
