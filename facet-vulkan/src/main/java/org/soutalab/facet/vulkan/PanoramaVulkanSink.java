@@ -156,6 +156,11 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
     private final FacePixels faces;
     private final VkDevice device;
 
+    /** Refill scratch for the composite quad's screen crop (#1822): the pair is
+     * copied into the push buffer synchronously inside the composite record and
+     * never retained, so one array serves every panorama frame. */
+    private final float[] compositeCropScratch = new float[2];
+
     private long sampler;
     private long faceImage;
     private long faceMemory;
@@ -412,7 +417,8 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
             beginRendering(stack, compositeView, true);
             try {
                 FullscreenPassPipeline.viewport(cmd, stack, SIZE, SIZE);
-                float[] crop = NativePanoramaPlan.screenCrop(screenWidth, screenHeight);
+                float[] crop = NativePanoramaPlan.screenCropInto(
+                        screenWidth, screenHeight, compositeCropScratch);
                 ByteBuffer push = stack.malloc(PUSH_BYTES);
                 push.asFloatBuffer().put(0, crop[0]).put(1, crop[1]).put(2, 0).put(3, 0);
                 compositePipeline.draw(cmd, stack, null, push, set);
