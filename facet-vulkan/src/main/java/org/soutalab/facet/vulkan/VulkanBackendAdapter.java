@@ -1502,7 +1502,8 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
                     this.funnel.activeImmediateTarget = mainId;
                 }
                 this.frameCoordinator.commandState.beginPass(this.funnel.activeImmediateTarget);
-                if (FrameCoordinator.MAIN_PASS_COALESCE_ENABLED
+                if (!useTerrainWorker
+                        && FrameCoordinator.MAIN_PASS_COALESCE_ENABLED
                         && this.frameCoordinator.frameBufferOpen
                         && lane1Target != null) {
                     keepMainPassOpen = true;

@@ -9839,7 +9839,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 if (this.hudCacheCompositePass == null) {
                     this.hudCacheCompositePass = new HudCacheCompositePass(this.context);
                 }
-                boolean dstDisplayOrder = coalesceTarget.hasLivePresentBorrow();
+                boolean dstDisplayOrder = this.frame.mainTargetFlipLatched();
                 boolean composited = this.hudCacheCompositePass.recordInOpenPass(
                         this.frame.commandBuffer, stack, hudTarget, frontFace,
                         this.context.facet$frameColorFormat(), VulkanDepthFormat.chosen(),
@@ -9876,7 +9876,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 if (this.hudCacheCompositePass == null) {
                     this.hudCacheCompositePass = new HudCacheCompositePass(this.context);
                 }
-                boolean dstDisplayOrder = gllessTarget != null && gllessTarget.hasLivePresentBorrow();
+                boolean dstDisplayOrder = gllessTarget != null && this.frame.mainTargetFlipLatched();
                 boolean composited = this.hudCacheCompositePass.record(
                         this.frame.commandBuffer, stack, hudTarget, frontFace,
                         this.frameTarget.colorView(), this.context.facet$frameColorFormat(),
@@ -9920,7 +9920,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // (item 18, q-1134): beginFrame above may have acquired the present borrow, in
                 // which case colorView() names the borrowed display-order image, not the owned
                 // GL-order one the identity push was written for.
-                boolean dstDisplayOrder = gllessTarget != null && gllessTarget.hasLivePresentBorrow();
+                boolean dstDisplayOrder = gllessTarget != null && this.frame.mainTargetFlipLatched();
                 boolean composited = this.hudCacheCompositePass.record(
                         this.frame.commandBuffer, stack, hudTarget, frontFace,
                         this.frameTarget.colorView(), this.context.facet$frameColorFormat(),
@@ -10003,7 +10003,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         GllessFrameTarget gllessTarget = this.frameTarget instanceof GllessFrameTarget
                 ? (GllessFrameTarget) this.frameTarget : null;
-        boolean dstDisplayOrder = gllessTarget != null && gllessTarget.hasLivePresentBorrow();
+        boolean dstDisplayOrder = gllessTarget != null && this.frame.mainTargetFlipLatched();
         if (gllessTarget != null) {
             // First-touch bootstrap (q-facet-v040-1680): on a native-RENDER menu
             // frame this seat is the frame's first attachment of its own colour
@@ -10088,7 +10088,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                         this.frameTarget.colorView(), this.context.facet$frameColorFormat(),
                         this.targetWidth, this.targetHeight,
-                        gllessTarget != null && gllessTarget.hasLivePresentBorrow());
+                        gllessTarget != null && this.frame.mainTargetFlipLatched());
                 if (composited) {
                     facet$resetDynamicStateTrackers();
                 }
@@ -27072,7 +27072,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             return false;
         }
         GllessFrameTarget target = offTargetTarget();
-        return target != null && target.hasLivePresentBorrow();
+        return target != null && this.frame.mainTargetFlipLatched();
     }
 
 
@@ -27148,6 +27148,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 VulkanCullState.vkCullMode(cullEncoded),
                 VulkanCullState.vkFrontFace(cullEncoded),
                 depthTest, depthWrite, compareOp);
+    }
+
+    void facet$invalidateViewportScissorTrackers() {
+        this.passVpX = this.passVpY = this.passVpW = this.passVpH = -1;
+        this.passVpMinDepth = this.passVpMaxDepth = Float.NaN;
+        this.passScX = this.passScY = this.passScW = this.passScH = -1;
     }
 
     void facet$resetDynamicStateTrackers() {
@@ -27954,7 +27960,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             if (this.hudCacheCompositePass == null) {
                 this.hudCacheCompositePass = new HudCacheCompositePass(this.context);
             }
-            boolean dstDisplayOrder = gllessTarget.hasLivePresentBorrow();
+            boolean dstDisplayOrder = this.frame.mainTargetFlipLatched();
             if (HUD_COMPOSITE_COALESCE_ENABLED
                     && this.frame.mainCoalescedPassOpen
                     && op.hudTarget.faceLayout(op.hudFrontFace)

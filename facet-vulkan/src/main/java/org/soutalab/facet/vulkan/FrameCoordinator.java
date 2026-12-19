@@ -903,6 +903,17 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             return live;
         }
 
+        /**
+         * Arms the latch explicitly at the frame head right after borrow acquisition (#2271),
+         * so menu frames (where {@code frameId} stays at 0 across frames) and any frame whose
+         * latch was probed before {@code beginFrame} always observe that frame's actual borrow.
+         */
+        synchronized void latch(long frameId, boolean value) {
+            this.frameId = frameId;
+            this.value = value;
+            this.armed = true;
+        }
+
         /** The frame the latch is armed for, or {@code Long.MIN_VALUE} before the first resolve. */
         synchronized long armedFrameId() {
             return this.armed ? this.frameId : Long.MIN_VALUE;
@@ -924,6 +935,19 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
     public static boolean mainTargetFlipLatchedAny() {
         FrameCoordinator authority = packWindowAuthority;
         return authority != null && authority.mainTargetFlipLatched();
+    }
+
+    /**
+     * Invalidates every dynamic viewport/scissor dedup tracker (Lane 2 pass trackers and
+     * the DirectGL sink ledger) after a shared dynamic-rendering funnel begin issues its
+     * own {@code vkCmdSetViewport}/{@code vkCmdSetScissor} directly into the buffer (#2271).
+     */
+    public static void invalidateViewportScissorTrackersAny() {
+        FrameCoordinator authority = packWindowAuthority;
+        if (authority != null && authority.funnel != null) {
+            authority.funnel.facet$invalidateViewportScissorTrackers();
+        }
+        DirectGlFrameBridge.invalidateConverterDynamicState();
     }
 
     /** How many GUI-phase entries opened the frame's recording (C-03 census). */
@@ -1517,6 +1541,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         // the ensure refuses while a recording is open. The native pack frame seat opened
         // further down is built from the target this decision leaves active.
         this.presentSwapchain.facet$ensureBorrowedFrameImage();
+        this.mainTargetFlipLatch.latch(this.frameId, mainTargetBorrowed());
         // No VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT: the flag tells the driver it may free the buffer's internal
         // allocations, and this buffer is reset and re-begun every frame - so the release is paid every frame and the
         // allocations are re-made every frame. The spec allows either; keeping them is the reuse the frame wants. The
