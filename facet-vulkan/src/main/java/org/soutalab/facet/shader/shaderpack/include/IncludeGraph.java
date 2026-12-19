@@ -433,6 +433,13 @@ public class IncludeGraph {
 	}
 
 	private static String readFile(Path path) throws IOException {
-		return new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
+		String text = new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
+		// A UTF-8 byte order mark (Windows editors write one) decodes to U+FEFF, which is not
+		// whitespace: it stayed in front of the first line, so a first-line #include never
+		// started with "#include" and a first-line #define was not recognised.
+		if (!text.isEmpty() && text.charAt(0) == '\uFEFF') {
+			text = text.substring(1);
+		}
+		return text;
 	}
 }
