@@ -21,8 +21,17 @@ record BufferBlendDirective(String key, String value, String program, BufferBlen
 			throw new IllegalArgumentException("Not a per-buffer blend directive: " + key);
 		}
 
-		int nextDot = key.indexOf('.', separator + 1);
-		String target = key.substring(separator + 1, nextDot < 0 ? key.length() : nextDot);
+		// blend.<program>.<target> only: a trailing segment used to be cut off and the
+		// directive applied anyway, and an empty program stored overrides under "".
+		if (key.indexOf('.', separator + 1) >= 0) {
+			ShaderLogger.LOGGER.warn("Dropping blend directive '{}': unexpected segment after the buffer target", key);
+			return null;
+		}
+		if (separator == PREFIX.length()) {
+			ShaderLogger.LOGGER.warn("Dropping blend directive '{}': empty program name", key);
+			return null;
+		}
+		String target = key.substring(separator + 1);
 		int targetIndex = resolveTarget(key, target);
 		if (targetIndex < 0) {
 			return null;
@@ -60,7 +69,9 @@ record BufferBlendDirective(String key, String value, String program, BufferBlen
 			} catch (NumberFormatException e) {
 				index = -1;
 			}
-			if (index >= 0) {
+			// Only colortex0..colortex15, spelled canonically: colortex99 has no buffer, and
+			// colortex01 or colortex+1 would alias colortex1.
+			if (index >= 0 && index < IrisLimits.MAX_COLOR_BUFFERS && target.equals(COLOR_TARGET + index)) {
 				return index;
 			}
 		}
