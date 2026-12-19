@@ -179,6 +179,8 @@ public final class MobRuleList {
             return EMPTY;
         }
         TreeSet<Integer> indices = new TreeSet<>();
+        // Index texts that are all digits but do not fit an int (skins.2147483648).
+        java.util.Set<String> overflowIndices = new java.util.LinkedHashSet<>();
         Map<Integer, List<String>> unsupported = new LinkedHashMap<>();
         for (String key : props.asMap().keySet()) {
             int dot = key.lastIndexOf('.');
@@ -187,6 +189,12 @@ public final class MobRuleList {
             }
             Integer n = parseNonNegativeInt(key.substring(dot + 1));
             String prefix = key.substring(0, dot);
+            if (n == null && isOverflowIndex(key.substring(dot + 1))) {
+                // Not a skipped key: the entry exists, it just cannot be numbered. Dropping it
+                // let a sole entry widen to uniform selection everywhere.
+                overflowIndices.add(key.substring(dot + 1).trim());
+                continue;
+            }
             if (n == null) {
                 // Documented nbt.N.TAG conditions end in the tag name,
                 // not the entry index. A numeric second segment still
@@ -199,6 +207,10 @@ public final class MobRuleList {
                     continue;
                 }
                 n = parseNonNegativeInt(key.substring(firstDot + 1, secondDot));
+                if (n == null && isOverflowIndex(key.substring(firstDot + 1, secondDot))) {
+                    overflowIndices.add(key.substring(firstDot + 1, secondDot).trim());
+                    continue;
+                }
                 if (n == null) {
                     continue;
                 }
@@ -212,7 +224,7 @@ public final class MobRuleList {
                 unsupported.computeIfAbsent(n, k -> new ArrayList<>()).add(key);
             }
         }
-        if (indices.isEmpty()) {
+        if (indices.isEmpty() && overflowIndices.isEmpty()) {
             return EMPTY;
         }
 
@@ -324,7 +336,31 @@ public final class MobRuleList {
                 diagnostics.add("entry " + suffix + " never matches: " + reason);
             }
         }
+        if (!overflowIndices.isEmpty()) {
+            // One never-matching entry stands for every entry whose index overflows an int, after
+            // the numbered ones; it matches nothing but keeps the pack from reading as uniform.
+            parsed.add(new Entry(Integer.MAX_VALUE, false, List.of(), List.of(), Set.of(), Set.of(),
+                    List.of(), true));
+            for (String index : overflowIndices) {
+                diagnostics.add("entry ." + index + " never matches: the index is larger than "
+                        + Integer.MAX_VALUE);
+            }
+        }
         return new MobRuleList(parsed, diagnostics);
+    }
+
+    /** True for non-empty ASCII digits that {@link Integer#parseInt} cannot hold. */
+    private static boolean isOverflowIndex(String text) {
+        String t = text.trim();
+        if (t.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < t.length(); i++) {
+            if (t.charAt(i) < '0' || t.charAt(i) > '9') {
+                return false;
+            }
+        }
+        return parseSignedInt(t) == null;
     }
 
     /** Sentinel for a present-but-unparseable minHeight/maxHeight pair. */
