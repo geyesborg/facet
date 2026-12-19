@@ -1710,6 +1710,12 @@ public final class Discrim1494PresentProbe {
         k24ArmBlend[slot] = blendEnabled;
         k24ArmMasks[slot] = colorWriteMask;
         k24ArmTargets[slot] = renderTargetId;
+        // A reused slot starts with no K25 fields; noteK25ArmFields fills
+        // them for this ordinal at the same seat, or they stay absent.
+        k25ArmProg[slot] = 0L;
+        k25ArmNdcKnown[slot] = false;
+        k25ArmVcolKnown[slot] = false;
+        k25ArmTex0[slot] = 0L;
     }
 
     /** Package-private held mark, keyed by ordinal (see {@link #applyK24Lane3Draw}). */
@@ -1758,7 +1764,141 @@ public final class Discrim1494PresentProbe {
         long floor = k24PostContentOrdinalFloor(draws, k16Images, k23Lane3Snapshots,
                 k13LedgerCount, currentBorrowImage);
         return "k24PostLane3Windows=" + windows
-                + " k24PostLane3Arms=" + k24RingText(floor, lane3Now);
+                + " k24PostLane3Arms=" + k24RingText(floor, lane3Now)
+                + " k25PostLane3Arms=" + k25RingText(floor, lane3Now);
+    }
+
+    // --- #1494 K25 instruments (facet-1494k25impl-1219, PREREG-K25 comment
+    // 7859979448 on issue #1494): the K24b arm ring named the two post-content
+    // main quads by ordinal but recorded neither what program submitted them,
+    // nor where they land, nor what colour they carry, so the black writer of
+    // the present=0 frame stayed unidentified. K25 extends the same ring
+    // entries in place, filled at the same sink seat by noteK25ArmFields:
+    // the guest program handle, the draw's NDC bounds through the existing
+    // armNdcBounds path, the first drawn vertex's colour attribute value
+    // (location 1, the colour attribute's fixed seat in the compat
+    // transformer), and the resolved sampler-0 image. Recording only; a
+    // field the seat could not read stays absent (ndc=none / vcol=none /
+    // tex0=0x0) rather than invented.
+    private static final long[] k25ArmProg = new long[K24_ARM_RING_CAP];
+    private static final float[] k25ArmNdc = new float[K24_ARM_RING_CAP * 4];
+    private static final boolean[] k25ArmNdcKnown = new boolean[K24_ARM_RING_CAP];
+    private static final float[] k25ArmVcol = new float[K24_ARM_RING_CAP * 4];
+    private static final boolean[] k25ArmVcolKnown = new boolean[K24_ARM_RING_CAP];
+    private static final long[] k25ArmTex0 = new long[K24_ARM_RING_CAP];
+
+    private static String k25Float(float value) {
+        return Float.toString(Math.round(value * 1000.0f) / 1000.0f);
+    }
+
+    /** Pure: one K25-extended arm entry's text form (the K24 entry plus the K25 fields). */
+    static String k25ArmEntryText(long ordinal, boolean mainTarget, boolean held, String topology,
+            int count, boolean indexed, boolean depthTest, boolean blendEnabled,
+            int colorWriteMask, int renderTargetId, long prog, float[] ndc, float[] vcol,
+            long tex0) {
+        StringBuilder out = new StringBuilder(k24ArmEntryText(ordinal, mainTarget, held, topology,
+                count, indexed, depthTest, blendEnabled, colorWriteMask, renderTargetId));
+        out.append(":prog=").append(prog);
+        out.append(":ndc=").append(ndc == null ? "none"
+                : "[" + k25Float(ndc[0]) + "," + k25Float(ndc[1]) + ".."
+                        + k25Float(ndc[2]) + "," + k25Float(ndc[3]) + "]");
+        out.append(":vcol=").append(vcol == null ? "none"
+                : k25Float(vcol[0]) + "," + k25Float(vcol[1]) + ","
+                        + k25Float(vcol[2]) + "," + k25Float(vcol[3]));
+        out.append(":tex0=0x").append(Long.toHexString(tex0));
+        return out.toString();
+    }
+
+    /** Pure: the K25-extended ring entries whose ordinals fall in (floor, now], oldest first, or NONE. */
+    static String k25ArmsText(long[] ordinals, boolean[] main, boolean[] held, String[] topology,
+            int[] counts, boolean[] indexed, boolean[] depthTest, boolean[] blend, int[] masks,
+            int[] targets, long[] progs, float[][] ndcs, float[][] vcols, long[] tex0s,
+            int n, long floor, long now) {
+        if (floor < 0L) return "NONE";
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            if (ordinals[i] <= floor || ordinals[i] > now) continue;
+            if (out.length() > 0) out.append(',');
+            out.append(k25ArmEntryText(ordinals[i], main[i], held[i], topology[i], counts[i],
+                    indexed[i], depthTest[i], blend[i], masks[i], targets[i], progs[i],
+                    ndcs[i], vcols[i], tex0s[i]));
+        }
+        return out.length() == 0 ? "NONE" : out.toString();
+    }
+
+    /** K25 seat: the colour-bearing fields of the draw noteK24Lane3Draw just recorded. */
+    public static synchronized void noteK25ArmFields(long prog, float[] ndc, float[] vcol,
+            long tex0) {
+        if (!enabled()) return;
+        applyK25ArmFields(BackendCallCounters.lane3Draws() + 1L, prog, ndc, vcol, tex0);
+    }
+
+    /** Package-private so the contract test can drive the extension without the probe enable gate. */
+    static synchronized void applyK25ArmFields(long ordinal, long prog, float[] ndc, float[] vcol,
+            long tex0) {
+        for (int i = 0; i < k24ArmSize; i++) {
+            int s = (k24ArmHead + K24_ARM_RING_CAP - 1 - i) % K24_ARM_RING_CAP;
+            if (k24ArmOrdinals[s] != ordinal) continue;
+            k25ArmProg[s] = prog;
+            k25ArmTex0[s] = tex0;
+            if (ndc == null) {
+                k25ArmNdcKnown[s] = false;
+            } else {
+                k25ArmNdcKnown[s] = true;
+                System.arraycopy(ndc, 0, k25ArmNdc, s * 4, 4);
+            }
+            if (vcol == null) {
+                k25ArmVcolKnown[s] = false;
+            } else {
+                k25ArmVcolKnown[s] = true;
+                System.arraycopy(vcol, 0, k25ArmVcol, s * 4, 4);
+            }
+            return;
+        }
+    }
+
+    /** The live ring's K25-extended text form over the ordinal span (floor, now]. */
+    static synchronized String k25RingText(long floor, long now) {
+        int n = k24ArmSize;
+        long[] ordinals = new long[n];
+        boolean[] main = new boolean[n];
+        boolean[] held = new boolean[n];
+        String[] topology = new String[n];
+        int[] counts = new int[n];
+        boolean[] indexed = new boolean[n];
+        boolean[] depthTest = new boolean[n];
+        boolean[] blend = new boolean[n];
+        int[] masks = new int[n];
+        int[] targets = new int[n];
+        long[] progs = new long[n];
+        float[][] ndcs = new float[n][];
+        float[][] vcols = new float[n][];
+        long[] tex0s = new long[n];
+        for (int i = 0; i < n; i++) {
+            int s = (k24ArmHead + K24_ARM_RING_CAP - n + i) % K24_ARM_RING_CAP;
+            ordinals[i] = k24ArmOrdinals[s];
+            main[i] = k24ArmMain[s];
+            held[i] = k24ArmHeld[s];
+            topology[i] = k24ArmTopology[s];
+            counts[i] = k24ArmCounts[s];
+            indexed[i] = k24ArmIndexed[s];
+            depthTest[i] = k24ArmDepthTest[s];
+            blend[i] = k24ArmBlend[s];
+            masks[i] = k24ArmMasks[s];
+            targets[i] = k24ArmTargets[s];
+            progs[i] = k25ArmProg[s];
+            tex0s[i] = k25ArmTex0[s];
+            if (k25ArmNdcKnown[s]) {
+                ndcs[i] = new float[] {k25ArmNdc[s * 4], k25ArmNdc[s * 4 + 1],
+                        k25ArmNdc[s * 4 + 2], k25ArmNdc[s * 4 + 3]};
+            }
+            if (k25ArmVcolKnown[s]) {
+                vcols[i] = new float[] {k25ArmVcol[s * 4], k25ArmVcol[s * 4 + 1],
+                        k25ArmVcol[s * 4 + 2], k25ArmVcol[s * 4 + 3]};
+            }
+        }
+        return k25ArmsText(ordinals, main, held, topology, counts, indexed, depthTest,
+                blend, masks, targets, progs, ndcs, vcols, tex0s, n, floor, now);
     }
 
     /** Pure: names a VkAttachmentLoadOp value. */
