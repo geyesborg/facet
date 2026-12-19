@@ -64,6 +64,11 @@ public final class RandomEntityResolver {
                 continue;
             }
             int skinNumber = pickSkin(seed, entry, variants.size());
+            if (skinNumber < 0) {
+                // All effective weights are zero: this entry selects
+                // nothing, so the next matching entry decides.
+                continue;
+            }
             int variantIndex = skinNumber - 1;
             if (variantIndex >= 0 && variantIndex < variants.size()) {
                 return variants.get(variantIndex);
@@ -73,14 +78,15 @@ public final class RandomEntityResolver {
         return baseTexture;
     }
 
+    /** Returns the 1-based skin number, or -1 when the entry selects nothing. */
     private static int pickSkin(int seed, MobRuleList.Entry entry, int variantCount) {
         int count = entry.allSkins() ? variantCount : entry.skins().size();
         if (count <= 0) {
-            return 1;
+            return -1;
         }
         int slot = pickWeightedSlot(seed, count, entry.weights());
         if (slot < 0) {
-            return 1;
+            return -1;
         }
         return entry.allSkins() ? (slot + 1) : entry.skins().get(slot);
     }
