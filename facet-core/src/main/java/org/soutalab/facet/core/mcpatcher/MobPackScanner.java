@@ -74,31 +74,67 @@ public final class MobPackScanner {
          * Looks up Random Entities variants and rules for
          * {@code assets/<ns>/textures/entity/<rest>.png}. Returns {@code null}
          * when the pack defines neither variant PNGs nor a matching rule list.
+         *
+         * <p>Variants and rules resolve independently, each from the highest
+         * root that provides it: a pack split across roots (rules under
+         * {@code optifine/random/entity}, numbered PNGs under
+         * {@code mcpatcher/mob}, or the reverse) keeps both halves instead of
+         * silently losing the lower root's. Variant lists are not merged
+         * across roots, and whole-root precedence is unchanged when one root
+         * provides both.</p>
          */
         public MobAsset lookup(String entityTexturePath) {
             if (isEmpty() || !RandomEntityVariants.endsWithPng(entityTexturePath)) {
                 return null;
             }
+            List<String> variants = null;
+            String variantRootProps = null;
+            MobRuleList rules = null;
+            String rulesProps = null;
             for (String rootPrefix : ROOT_PREFIXES) {
                 String variantPng = toVariantPath(entityTexturePath, rootPrefix);
                 if (variantPng == null) {
                     return null;
                 }
-                List<String> variants = RandomEntityVariants.enumerate(
-                        entityTexturePath, variantPng, mobPaths::contains);
-                String directProps = variantPng.substring(0, variantPng.length() - 4) + ".properties";
-                String resolvedProps = RandomEntityVariants.resolvePropertiesPath(
-                        directProps, ruleLists::containsKey);
-                MobRuleList rules = resolvedProps != null
-                        ? ruleLists.get(resolvedProps)
-                        : MobRuleList.EMPTY;
-                boolean hasVariantOverride = variants.size() > 1
-                        || (!variants.isEmpty() && !variants.get(0).equals(entityTexturePath));
-                if (hasVariantOverride || !rules.isEmpty()) {
-                    return new MobAsset(entityTexturePath, variants, rules, resolvedProps);
+                boolean variantsFoundHere = false;
+                if (variants == null) {
+                    List<String> enumerated = RandomEntityVariants.enumerate(
+                            entityTexturePath, variantPng, mobPaths::contains);
+                    boolean hasVariantOverride = enumerated.size() > 1
+                            || (!enumerated.isEmpty() && !enumerated.get(0).equals(entityTexturePath));
+                    if (hasVariantOverride) {
+                        variants = enumerated;
+                        variantsFoundHere = true;
+                    }
+                }
+                if (rules == null) {
+                    String directProps = variantPng.substring(0, variantPng.length() - 4) + ".properties";
+                    String resolvedProps = RandomEntityVariants.resolvePropertiesPath(
+                            directProps, ruleLists::containsKey);
+                    MobRuleList rootRules = resolvedProps != null
+                            ? ruleLists.get(resolvedProps)
+                            : MobRuleList.EMPTY;
+                    if (!rootRules.isEmpty()) {
+                        rules = rootRules;
+                        rulesProps = resolvedProps;
+                    } else if (variantsFoundHere) {
+                        // Keep the variant root's (empty) properties path when
+                        // no root provides rules, as whole-root lookup did.
+                        variantRootProps = resolvedProps;
+                    }
+                }
+                if (variants != null && rules != null) {
+                    break;
                 }
             }
-            return null;
+            if (variants == null && rules == null) {
+                return null;
+            }
+            return new MobAsset(
+                    entityTexturePath,
+                    variants != null ? variants : List.of(entityTexturePath),
+                    rules != null ? rules : MobRuleList.EMPTY,
+                    rulesProps != null ? rulesProps : variantRootProps);
         }
     }
 
