@@ -4,6 +4,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * One parsed CIT rule ({@code mcpatcher/cit/**.properties}).
@@ -79,6 +80,17 @@ public record CitRule(
         String t = s.trim();
         return t.substring(0, t.length() - 1).trim();
     }
+
+    /**
+     * Every key {@link #parse} honors, besides the free-form {@code nbt.*} conditions.
+     * Anything else refuses the rule: enumerating known-bad keys one by one cannot keep
+     * the refuse-whole promise for a typo or a condition key nobody has enumerated yet
+     * (the same fail-closed shape as Random Entities' {@code SUPPORTED_PREFIXES}).
+     */
+    private static final Set<String> SUPPORTED_KEYS = Set.of(
+            "type", "items", "texture", "model",
+            "damage", "damagePercentage", "damageMask", "stackSize",
+            "enchantmentIDs", "enchantmentLevels", "weight");
 
     /**
      * Why this rule must not be used, or null when every property it carries is honored
@@ -182,6 +194,11 @@ public record CitRule(
                 if (reason != null) {
                     return key + ": " + reason;
                 }
+            } else if (!SUPPORTED_KEYS.contains(key)) {
+                // An unknown key (a typo like enchantmentID=, or a condition Facet has
+                // not implemented) used to be dropped, widening the rule to every item
+                // the remaining keys match. Refuse whole and name the key instead.
+                return key + "= is not supported (unknown CIT key)";
             }
         }
         return null;
