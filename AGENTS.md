@@ -45,7 +45,7 @@ do not treat them as current instructions.
   are written in English, so contributors worldwide can follow and join in.
   (Localized in-game strings are the exception; Japanese UI text stays.)
 - Never force-push or rewrite `main` history.
-- CI skips the heavy build and Windows/macOS jobs on docs-only
+- CI skips the heavy build and the Windows job on docs-only
   changes; the Ubuntu probe job always runs.
 
 ## License
