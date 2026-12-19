@@ -166,6 +166,56 @@ class ClsSplashContractTest {
         return ClsExpression.compile(source).evaluate(Map.of(), Map.of(), this::builtin);
     }
 
+    @Test
+    void warnsOnUnsupportedFactoryParentElementCapsAndIsReloading() throws Exception {
+        java.io.PrintStream original = System.out;
+        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+        String output;
+        try {
+            System.setOut(new java.io.PrintStream(buffer, true, java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder renders = new StringBuilder("[");
+            for (int i = 0; i < 65; i++) {
+                if (i > 0) renders.append(',');
+                renders.append("{\"parent\":\"builtin/text\",\"text\":\"'is_reloading'\",\"should_render\":\"is_reloading || !is_reloading\"}");
+            }
+            renders.append(']');
+            StringBuilder factories = new StringBuilder("[");
+            factories.append("{\"parent\":\"builtin/other\"}");
+            for (int i = 1; i < 65; i++) {
+                factories.append(",{\"parent\":\"builtin/change\",\"change\":\"1\",\"to_create\":{\"parent\":\"builtin/text\",\"text\":\"'x'\"}}");
+            }
+            factories.append(']');
+            root("{\"renders\":" + renders + ",\"factories\":" + factories + "}");
+            assertNotNull(load());
+        } finally {
+            System.setOut(original);
+            output = buffer.toString(java.nio.charset.StandardCharsets.UTF_8);
+        }
+        assertTrue(output.contains("unsupported factory parent: builtin/other"), output);
+        assertTrue(output.contains("render list exceeds cap of 64"), output);
+        assertTrue(output.contains("factory list exceeds cap of 64"), output);
+        long isReloadingWarnings = output.lines()
+                .filter(line -> line.contains("is_reloading is always false on startup splash"))
+                .count();
+        assertEquals(1L, isReloadingWarnings, output);
+    }
+
+    @Test
+    void doesNotWarnWhenIsReloadingOnlyAppearsInsideQuotedLiteral() throws Exception {
+        java.io.PrintStream original = System.out;
+        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+        String output;
+        try {
+            System.setOut(new java.io.PrintStream(buffer, true, java.nio.charset.StandardCharsets.UTF_8));
+            root("{\"renders\":[{\"parent\":\"builtin/text\",\"text\":\"'is_reloading'\"}]}");
+            assertNotNull(load());
+        } finally {
+            System.setOut(original);
+            output = buffer.toString(java.nio.charset.StandardCharsets.UTF_8);
+        }
+        assertFalse(output.contains("is_reloading is always false"), output);
+    }
+
     private Object builtin(String name, List<Object> args) {
         assertEquals("max", name);
         return Math.max(((Long) args.get(0)), ((Long) args.get(1)));
