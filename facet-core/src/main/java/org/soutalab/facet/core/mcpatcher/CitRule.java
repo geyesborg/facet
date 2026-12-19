@@ -114,6 +114,14 @@ public record CitRule(
         if (mask != null && !mask.isBlank() && !validMask(mask)) {
             return "damageMask=" + mask.trim() + " is not a decimal or 0x hex number";
         }
+        String weight = props.get("weight");
+        if (weight != null && !validInt(weight)) {
+            return "weight=" + weight.trim() + " is not a whole number";
+        }
+        String percentage = props.get("damagePercentage");
+        if (percentage != null && !validBoolean(percentage)) {
+            return "damagePercentage=" + percentage.trim() + " is not true or false";
+        }
         if (props.contains("enchantments")) {
             return "enchantments= is not supported (use enchantmentIDs)";
         }
@@ -146,7 +154,8 @@ public record CitRule(
         String t = s.trim();
         try {
             if (t.startsWith("0x") || t.startsWith("0X")) {
-                Integer.parseInt(t.substring(2), 16);
+                // A 32-bit mask: 0xFFFFFFFF keeps every bit, so parse it unsigned.
+                Integer.parseUnsignedInt(t.substring(2), 16);
             } else {
                 Integer.parseInt(t);
             }
@@ -154,6 +163,22 @@ public record CitRule(
         } catch (NumberFormatException e) {
             return false;
         }
+    }
+
+    private static boolean validInt(String s) {
+        try {
+            Integer.parseInt(s.trim());
+            return true;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    private static boolean validBoolean(String s) {
+        return switch (s.trim().toLowerCase(java.util.Locale.ROOT)) {
+            case "true", "on", "yes", "false", "off", "no" -> true;
+            default -> false;
+        };
     }
 
     /** {@code damageMask}: decimal or {@code 0x}-hex bit mask; 0 (absent/garbled) means no masking. */
@@ -164,7 +189,7 @@ public record CitRule(
         String t = s.trim();
         try {
             return t.startsWith("0x") || t.startsWith("0X")
-                    ? Integer.parseInt(t.substring(2), 16)
+                    ? Integer.parseUnsignedInt(t.substring(2), 16)
                     : Integer.parseInt(t);
         } catch (NumberFormatException e) {
             return 0;
