@@ -72,7 +72,66 @@ public final class TextureCaptureStore {
         return lease != null && lease == this.captureLeaseTokens.get(name);
     }
 
+    // --- #1494 K28 M1 (PREREG-K28): per-key record of the writer of the
+    // latest capture filed through putCapture: the in-store filing method,
+    // the first caller outside this store, a filing serial, the extent and
+    // the capture's black/sampled value in the K27 form. Recording only;
+    // read back through k28UploadWriter by the K28 call-site capture.
+    private final it.unimi.dsi.fastutil.longs.Long2ObjectMap<String> k28UploadWriters =
+            new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
+    private long k28WriterSerial;
+
+    /** Pure: classify one putCapture filing from its stack (in-store method + outside caller). */
+    static String k28WriterClass(StackTraceElement[] stack) {
+        String via = "unknown";
+        String caller = "unknown";
+        for (StackTraceElement frame : stack) {
+            String cls = frame.getClassName();
+            String method = frame.getMethodName();
+            if (cls.equals(TextureCaptureStore.class.getName())) {
+                if (via.equals("unknown") && !method.equals("putCapture")
+                        && !method.equals("k28WriterClass")) {
+                    via = method;
+                }
+                continue;
+            }
+            if (cls.startsWith("java.") || cls.startsWith("jdk.")) continue;
+            if (caller.equals("unknown")) {
+                String simple = cls.substring(cls.lastIndexOf('.') + 1);
+                caller = simple + "#" + method;
+                break;
+            }
+        }
+        return "via=" + via + "@" + caller;
+    }
+
+    private void noteK28Writer(long key, TexCapture capture) {
+        String value;
+        try {
+            java.nio.ByteBuffer view = capture.data.duplicate();
+            view.clear();
+            value = Discrim1494PresentProbe.k27UploadValue(view, capture.width, capture.height);
+        } catch (RuntimeException failure) {
+            value = "NA:unreadable";
+        }
+        String text = k28WriterClass(Thread.currentThread().getStackTrace())
+                + ":serial=" + (++this.k28WriterSerial)
+                + ":value=" + value + ":" + capture.width + "x" + capture.height
+                + (capture.patched ? ":patched" : ":full");
+        synchronized (this.k28UploadWriters) {
+            this.k28UploadWriters.put(key, text);
+        }
+    }
+
+    /** The K28 M1 writer record for one texture level's latest capture, or null when none was filed. */
+    public String k28UploadWriter(int textureName, int level) {
+        synchronized (this.k28UploadWriters) {
+            return this.k28UploadWriters.get(texLevelKey(textureName, level));
+        }
+    }
+
     private void putCapture(long key, TexCapture capture) {
+        noteK28Writer(key, capture);
         if (this.droppedCaptureLeases.remove(key) != null) {
             // Patches that waited for the mirror are older than this record and must not be replayed over it.
             dropBacklog(key);

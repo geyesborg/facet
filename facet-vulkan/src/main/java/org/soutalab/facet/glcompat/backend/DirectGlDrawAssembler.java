@@ -29,7 +29,9 @@ import org.soutalab.facet.core.state.LightStateRegister;
 import org.soutalab.facet.core.state.RenderStateKey;
 import org.soutalab.facet.glcompat.GLSMMatrices;
 import org.soutalab.facet.shader.features.PackCompilerCapabilities;
+import org.soutalab.facet.vulkan.Discrim1494PresentProbe;
 import org.soutalab.facet.vulkan.FramebufferBindings;
+import org.soutalab.facet.vulkan.VulkanTextureRegistry;
 import static org.soutalab.facet.glcompat.backend.DirectGlRuntime.*;
 
 /**
@@ -98,6 +100,11 @@ final class DirectGlDrawAssembler {
     // The armed GlProbeDrawUvLog line for the draw being assembled, built beside the
     // span and consumed by submit() so the line only prints for a draw that submits.
     private String pendingDrawUvLine;
+    // The #1494 K27 call-site capture's gate state: the last submitted
+    // (sink program handle, sampler-0 guest texture) pair, so the capture
+    // pays its texture read only when the pair changes.
+    private long lastK27Prog = Long.MIN_VALUE;
+    private int lastK27Guest = Integer.MIN_VALUE;
     // The GL_DRAW_INDIRECT_BUFFER offset the indirect decoders are decoding
     // from, carried to the assembleDraw seat for the LightLevelDump pass split
     // (a multipass family's pass is the call offset over the 20-byte command
@@ -1794,10 +1801,59 @@ final class DirectGlDrawAssembler {
         }
         DirectGlDrawState state = new DirectGlDrawState(this.shell.stateTracker.stateKey(), activeSinkHandle, topology,
                 renderTargetId);
+        if (Discrim1494PresentProbe.enabled()) {
+            captureK27CallSite(program, guestNames, activeSinkHandle);
+        }
         this.shell.sink().submitDraw(state, span, indexSpan, command);
         if (this.pendingDrawUvLine != null) {
             GlProbeDrawUvLog.drawLine(this.pendingDrawUvLine);
             this.pendingDrawUvLine = null;
+        }
+    }
+
+    /**
+     * The #1494 K27 call-site capture (PREREG-K27): for this draw's
+     * sampler-0 guest texture, sample the capture store's retained host
+     * upload - the seat where the texture's content is host-readable,
+     * unlike the sink seat (K26 recorded NA:layout there) - and stash the
+     * result in the probe for the sink seat to join to this draw's arm
+     * entry. Gated on a (program, guest texture) change so the read is
+     * paid once per distinct pair. Recording only.
+     */
+    private void captureK27CallSite(DirectGlRecords.Program program, int[] guestNames,
+                                    long activeSinkHandle) {
+        int guest0 = guestNames != null && guestNames.length > 0 ? guestNames[0] : 0;
+        if (activeSinkHandle == this.lastK27Prog && guest0 == this.lastK27Guest) {
+            return;
+        }
+        this.lastK27Prog = activeSinkHandle;
+        this.lastK27Guest = guest0;
+        String upload;
+        String mirrorSource = null;
+        if (guest0 == 0) {
+            upload = "NA:none";
+        } else {
+            int[] widthHeight = new int[2];
+            ByteBuffer rgba = VulkanTextureRegistry.captureStore()
+                    .textureUploadRgba8(guest0, 0, widthHeight);
+            if (rgba != null) {
+                upload = Discrim1494PresentProbe.k27UploadValue(rgba, widthHeight[0], widthHeight[1]);
+            } else {
+                mirrorSource = this.shell.sink().facet$mirrorSourceFor(guest0);
+                upload = mirrorSource.startsWith("published-image")
+                        ? "NA:published-image" : "NA:no-upload";
+            }
+        }
+        if (mirrorSource == null && guest0 != 0) {
+            mirrorSource = this.shell.sink().facet$mirrorSourceFor(guest0);
+        }
+        Discrim1494PresentProbe.noteK27CallSiteCapture(upload,
+                Discrim1494PresentProbe.k27GuestText(guest0, mirrorSource));
+        // #1494 K28 M1: the writer record of this guest's latest capture-store
+        // upload, stashed beside the K27 capture for the same arm join.
+        if (guest0 != 0) {
+            String writer = VulkanTextureRegistry.captureStore().k28UploadWriter(guest0, 0);
+            Discrim1494PresentProbe.noteK28CallSiteWriter(writer == null ? "NA:no-capture" : writer);
         }
     }
 

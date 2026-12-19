@@ -1717,6 +1717,9 @@ public final class Discrim1494PresentProbe {
         k25ArmVcolKnown[slot] = false;
         k25ArmTex0[slot] = 0L;
         k26ArmTex0Black[slot] = null;
+        k27ArmTex0Upload[slot] = null;
+        k27ArmTex0Guest[slot] = null;
+        k28ArmUploadWriter[slot] = null;
     }
 
     /** Package-private held mark, keyed by ordinal (see {@link #applyK24Lane3Draw}). */
@@ -1768,7 +1771,13 @@ public final class Discrim1494PresentProbe {
                 + " k24PostLane3Arms=" + k24RingText(floor, lane3Now)
                 + " k25PostLane3Arms=" + k25RingText(floor, lane3Now)
                 + " k26ArmStacks=" + k26StacksRingText(floor, lane3Now)
-                + " k26ArmTex0Black=" + k26Tex0BlackRingText(floor, lane3Now);
+                + " k26ArmTex0Black=" + k26Tex0BlackRingText(floor, lane3Now)
+                + " k27ArmTex0Upload=" + k27Tex0UploadRingText(floor, lane3Now)
+                + " k27ArmTex0Guest=" + k27Tex0GuestRingText(floor, lane3Now)
+                + " k28ArmUploadWriter=" + k28WriterRingText(floor, lane3Now)
+                + " k28M2Publish=" + k28M2PublishText
+                + " k28M2CallSite=" + k28M2CallSiteText
+                + " k29PrePublish=" + k29PrePublishText;
     }
 
     // --- #1494 K25 instruments (facet-1494k25impl-1219, PREREG-K25 comment
@@ -2052,6 +2061,255 @@ public final class Discrim1494PresentProbe {
             values[i] = k26ArmTex0Black[s];
         }
         return k26Tex0BlackText(ordinals, values, n, floor, now);
+    }
+
+    // --- #1494 K27 instruments (facet-1494k29-1219, PREREG-K27 in
+    // night-queue/facet-1494k29-1219/PREREG-K27.md): K26-B showed prog=9
+    // and prog=11 are one guest feature submitted through two programs
+    // from the same guest call site (DirectGlDrawAssembler#submit), and
+    // at the sink seat the arms' tex0 content was NA:layout - not
+    // host-readable there. At the call-site seat the guest texture's
+    // content IS host-readable: the capture store retains the guest's
+    // texture uploads as host RGBA8. So the assembler, probe-enabled
+    // only and gated on a program/guest-texture change, samples the
+    // sampler-0 guest texture's level-0 upload and stashes the result;
+    // submit -> submitDraw is one synchronous call, so the sink seat
+    // consumes the stash and joins it to the arm entry by ordinal,
+    // beside the K26 fields. Recording only; both fields are absent
+    // when the probe is disabled.
+    private static final String[] k27ArmTex0Upload = new String[K24_ARM_RING_CAP];
+    private static final String[] k27ArmTex0Guest = new String[K24_ARM_RING_CAP];
+    private static String k27PendingUpload;
+    private static String k27PendingGuest;
+
+    /** Pure: the black-texel count of one RGBA8 host upload, centre-strided to at most 4096 texels. */
+    public static String k27UploadValue(java.nio.ByteBuffer rgba, int width, int height) {
+        if (rgba == null || width <= 0 || height <= 0) return "NA:no-upload";
+        long texels = (long) width * (long) height;
+        long capacityTexels = rgba.remaining() / 4L;
+        if (capacityTexels < texels) texels = capacityTexels;
+        if (texels <= 0L) return "NA:no-upload";
+        long stride = Math.max(1L, texels / 4096L);
+        int base = rgba.position();
+        long black = 0L;
+        long sampled = 0L;
+        for (long t = 0L; t < texels; t += stride) {
+            int i = base + (int) (t * 4L);
+            if (rgba.get(i) == 0 && rgba.get(i + 1) == 0 && rgba.get(i + 2) == 0) black++;
+            sampled++;
+        }
+        return black + "/" + sampled;
+    }
+
+    /** Pure: the audit-safe guest field text (guest name + mirror source, separators folded). */
+    public static String k27GuestText(int guestName, String mirrorSource) {
+        String source = mirrorSource == null ? "no-entry" : mirrorSource;
+        return guestName + ":" + source.replace(' ', '_').replace(',', '_');
+    }
+
+    /** Pure: one K27 field's ring text over the ordinal span (floor, now], or NONE. */
+    static String k27FieldText(long[] ordinals, String[] values, String label, int n,
+            long floor, long now) {
+        if (floor < 0L) return "NONE";
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            if (ordinals[i] <= floor || ordinals[i] > now || values[i] == null) continue;
+            if (out.length() > 0) out.append(',');
+            out.append(ordinals[i]).append(':').append(label).append('=').append(values[i]);
+        }
+        return out.length() == 0 ? "NONE" : out.toString();
+    }
+
+    /** Call-site seat (assembler submit): stash this draw's tex0 capture for the sink seat. */
+    public static synchronized void noteK27CallSiteCapture(String upload, String guest) {
+        if (!enabled()) return;
+        k27PendingUpload = upload;
+        k27PendingGuest = guest;
+    }
+
+    /** Sink seat: take the pending call-site capture, or null when this draw had none. */
+    public static synchronized String[] takeK27CallSiteCapture() {
+        String[] capture = k27PendingUpload == null ? null
+                : new String[]{k27PendingUpload, k27PendingGuest};
+        k27PendingUpload = null;
+        k27PendingGuest = null;
+        return capture;
+    }
+
+    /** K27 seat: join the consumed call-site capture to this sink draw's arm entry. */
+    public static synchronized void noteK27Arm(String upload, String guest) {
+        if (!enabled()) return;
+        applyK27Arm(BackendCallCounters.lane3Draws() + 1L, upload, guest);
+    }
+
+    /** Package-private so the contract test can drive K27 without the probe enable gate. */
+    static synchronized void applyK27Arm(long ordinal, String upload, String guest) {
+        for (int i = 0; i < k24ArmSize; i++) {
+            int s = (k24ArmHead + K24_ARM_RING_CAP - 1 - i) % K24_ARM_RING_CAP;
+            if (k24ArmOrdinals[s] == ordinal) {
+                k27ArmTex0Upload[s] = upload;
+                k27ArmTex0Guest[s] = guest;
+                return;
+            }
+        }
+    }
+
+    /** The live arm ring's per-arm K27 tex0Upload text form over the ordinal span (floor, now]. */
+    static synchronized String k27Tex0UploadRingText(long floor, long now) {
+        int n = k24ArmSize;
+        long[] ordinals = new long[n];
+        String[] values = new String[n];
+        for (int i = 0; i < n; i++) {
+            int s = (k24ArmHead + K24_ARM_RING_CAP - n + i) % K24_ARM_RING_CAP;
+            ordinals[i] = k24ArmOrdinals[s];
+            values[i] = k27ArmTex0Upload[s];
+        }
+        return k27FieldText(ordinals, values, "tex0Upload", n, floor, now);
+    }
+
+    /** The live arm ring's per-arm K27 tex0Guest text form over the ordinal span (floor, now]. */
+    static synchronized String k27Tex0GuestRingText(long floor, long now) {
+        int n = k24ArmSize;
+        long[] ordinals = new long[n];
+        String[] values = new String[n];
+        for (int i = 0; i < n; i++) {
+            int s = (k24ArmHead + K24_ARM_RING_CAP - n + i) % K24_ARM_RING_CAP;
+            ordinals[i] = k24ArmOrdinals[s];
+            values[i] = k27ArmTex0Guest[s];
+        }
+        return k27FieldText(ordinals, values, "tex0Guest", n, floor, now);
+    }
+
+    // --- #1494 K28 instruments (PREREG-K28 in
+    // night-queue/facet-1494k28-1219/PREREG-K28.md): K27-A showed the
+    // call-site host upload of the published-image guest is full-black.
+    // K28 separates the capture-store writer (M1) from the published
+    // VkImage's own content (M2). M1 rides the K27 stash: the assembler
+    // also reads TextureCaptureStore's per-key writer record for the
+    // guest and the sink seat joins it to the arm as k28ArmUploadWriter.
+    // M2 records two device readbacks of the published image: (a) at the
+    // publish seat, immediately after publishExternalImage succeeds in
+    // PresentSwapchain.facet$publishFrameTexture, and (b) at the present
+    // seat beside the K19 readbacks (the declared fallback seat for the
+    // call-site point: a synchronous readback cannot execute at the sink
+    // or call-site seat while the frame's command buffer is open, the
+    // same constraint K19b disclosed). Both are black/sampled over the
+    // readback's ARGB texels. Recording only; absent stays NA.
+    private static final String[] k28ArmUploadWriter = new String[K24_ARM_RING_CAP];
+    private static String k28PendingWriter;
+    private static String k28M2PublishText = "NA";
+    private static String k28M2CallSiteText = "NA";
+    private static long k28PublishedImage;
+    private static int k28PublishedGuest;
+    private static int k28PublishedWidth;
+    private static int k28PublishedHeight;
+    private static int k28PublishReadbacks;
+
+    /** Pure: the black/sampled form of one ARGB readback (K28 M2). */
+    public static String k28ReadbackValue(int[] pixels) {
+        if (pixels == null || pixels.length == 0) return "NA:no-readback";
+        return k17CountBlackPixels(pixels) + "/" + pixels.length;
+    }
+
+    /** Call-site seat (K28): stash the M1 writer record beside the K27 capture. */
+    public static synchronized void noteK28CallSiteWriter(String writer) {
+        if (!enabled()) return;
+        k28PendingWriter = writer;
+    }
+
+    /** Sink seat: take the pending M1 writer record, or null when this draw had none. */
+    public static synchronized String takeK28CallSiteWriter() {
+        String writer = k28PendingWriter;
+        k28PendingWriter = null;
+        return writer;
+    }
+
+    /** K28 seat: join the M1 writer record to this sink draw's arm entry. */
+    public static synchronized void noteK28Arm(String writer) {
+        if (!enabled()) return;
+        applyK28Arm(BackendCallCounters.lane3Draws() + 1L, writer);
+    }
+
+    static synchronized void applyK28Arm(long ordinal, String writer) {
+        for (int i = 0; i < k24ArmSize; i++) {
+            int s = (k24ArmHead + K24_ARM_RING_CAP - 1 - i) % K24_ARM_RING_CAP;
+            if (k24ArmOrdinals[s] == ordinal) {
+                k28ArmUploadWriter[s] = writer;
+                return;
+            }
+        }
+    }
+
+    static synchronized String k28WriterRingText(long floor, long now) {
+        int n = k24ArmSize;
+        long[] ordinals = new long[n];
+        String[] values = new String[n];
+        for (int i = 0; i < n; i++) {
+            int s = (k24ArmHead + K24_ARM_RING_CAP - n + i) % K24_ARM_RING_CAP;
+            ordinals[i] = k24ArmOrdinals[s];
+            values[i] = k28ArmUploadWriter[s];
+        }
+        return k27FieldText(ordinals, values, "writer", n, floor, now);
+    }
+
+    /** Publish seat gate (K28 M2a): at most 512 publish readbacks per run. */
+    public static synchronized boolean k28ShouldReadbackPublish() {
+        return enabled() && k28PublishReadbacks < 512;
+    }
+
+    /** Publish seat (K28 M2a): the published image's readback right after publish. */
+    public static synchronized void noteK28Publish(int guest, long image, int width, int height,
+            int[] pixels) {
+        if (!enabled()) return;
+        k28PublishReadbacks++;
+        k28PublishedGuest = guest;
+        k28PublishedImage = image;
+        k28PublishedWidth = width;
+        k28PublishedHeight = height;
+        k28M2PublishText = guest + ":" + k28ReadbackValue(pixels);
+    }
+
+    /** The last published image identity for the K28 M2b present-seat readback, or null. */
+    public static synchronized long[] k28PublishedImageForReadback() {
+        if (!enabled() || k28PublishedImage == 0L) return null;
+        return new long[]{k28PublishedGuest, k28PublishedImage, k28PublishedWidth, k28PublishedHeight};
+    }
+
+    /** Present seat (K28 M2b): the published image's readback after the arms consumed it. */
+    public static synchronized void noteK28CallSiteReadback(int guest, int[] pixels) {
+        if (!enabled()) return;
+        k28M2CallSiteText = guest + ":" + k28ReadbackValue(pixels);
+    }
+
+    // --- #1494 K29 instrument (PREREG-K29 in
+    // night-queue/facet-1494k29leg-1219/PREREG-K29.md): K28-B showed the
+    // published image is already full-black at publish. K29 moves the
+    // readback seat to the publish door's entry in
+    // PresentSwapchain.facet$publishFrameTexture: after the sink pass has
+    // completed for the frame and before publishExternalImage runs (and
+    // before the same-image early return, which the K28 M2a seat could
+    // not observe). The image argument at that door is the frame colour
+    // image / chain pair colour image itself, so this readback is the
+    // post-sink, pre-publish content of that image. Recording only;
+    // absent stays NA.
+    private static String k29PrePublishText = "NA";
+    private static int k29PrePublishReadbacks;
+
+    /** Pure: one K29 pre-publish entry's text form. */
+    static String k29EntryText(int guest, long image, int[] pixels) {
+        return guest + ":0x" + Long.toHexString(image) + ":" + k28ReadbackValue(pixels);
+    }
+
+    /** Pre-publish seat gate (K29): at most 512 pre-publish readbacks per run. */
+    public static synchronized boolean k29ShouldReadbackPrePublish() {
+        return enabled() && k29PrePublishReadbacks < 512;
+    }
+
+    /** Pre-publish seat (K29): the colour image's readback before publish. */
+    public static synchronized void noteK29PrePublish(int guest, long image, int[] pixels) {
+        if (!enabled()) return;
+        k29PrePublishReadbacks++;
+        k29PrePublishText = k29EntryText(guest, image, pixels);
     }
 
     /** Pure: names a VkAttachmentLoadOp value. */

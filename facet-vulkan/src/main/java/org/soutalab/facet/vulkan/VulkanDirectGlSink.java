@@ -513,6 +513,18 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     : samplers[0].externalTexture() == null ? "NA:ownership" : "NA:layout";
             Discrim1494PresentProbe.noteK26Arm(state.programHandle(), k26Tex0Black, k26Stack,
                     FrameCoordinator.currentFrameIdAny());
+            // #1494 K27: the call-site capture the assembler stashed for
+            // this draw (submit -> submitDraw is synchronous) joins the
+            // same arm entry: the sampler-0 guest texture's host-upload
+            // content, which is not readable at this sink seat.
+            String[] k27Capture = Discrim1494PresentProbe.takeK27CallSiteCapture();
+            if (k27Capture != null) {
+                Discrim1494PresentProbe.noteK27Arm(k27Capture[0], k27Capture[1]);
+            }
+            String k28Writer = Discrim1494PresentProbe.takeK28CallSiteWriter();
+            if (k28Writer != null) {
+                Discrim1494PresentProbe.noteK28Arm(k28Writer);
+            }
         }
         if (mainTarget) {
             // The C-03 arm census's seat (facet-c03seat2-1213 section 3), at the same
