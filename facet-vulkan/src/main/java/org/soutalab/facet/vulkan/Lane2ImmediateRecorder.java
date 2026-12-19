@@ -9301,6 +9301,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 || identity == this.gameFramebufferIdentity
                 || identity == this.targetRegistry.mainIdentity();
         boolean samplesTarget = this.currentGroupTexture != 0
+                && org.soutalab.facet.vulkan.hud.HudGroupClass.needsPublishedTargetCheck(this.currentGroupState, isMain)
                 && this.publishedTextures.identityForColorTexture(this.currentGroupTexture) != Long.MIN_VALUE;
         int vertices = this.currentImmediateMesh == null ? 0 : this.currentImmediateMesh.vertexCount();
         long vertexBytes = this.currentImmediateMesh == null ? 0L
@@ -18057,6 +18058,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // are the game's own world draws over the pack's final and are dropped here,
         // before the exemption below can hold them for a later window of this frame.
         facet$dropPackWindowMainGroups();
+        if (this.immediateGroups.isEmpty() && this.deferredMainPreClear == null
+                && (this.pendingRawWrites == null || this.pendingRawWrites.isEmpty())) {
+            return;
+        }
         // Issue #1880 (Xaero minimap/World Map black): while the coalesced main pass is open, groups
         // queued for the bound off-target framebuffer got no window at the mod's own binds - the
         // short-circuit below returned when nothing was queued for the active (main) target, and the
@@ -20156,6 +20161,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     int cachedCountValue;
 
+    long cachedQueuedTarget0 = Long.MIN_VALUE;
+    long cachedQueuedMutation0 = -1L;
+    boolean cachedQueuedResult0;
+
+    long cachedQueuedTarget1 = Long.MIN_VALUE;
+    long cachedQueuedMutation1 = -1L;
+    boolean cachedQueuedResult1;
+
 
     /**
      * Hands the deferred main depth clear, if one is waiting, to a group about to be queued (item 29 (a)).
@@ -20266,12 +20279,30 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     boolean facet$queuedForTarget(long targetIdentity) {
         java.util.List<ImmediateGroup> groups = this.immediateGroups;
-        for (int i = 0; i < groups.size(); i++) {
+        if (groups.isEmpty()) {
+            return false;
+        }
+        long mutation = this.groupQueueMutation;
+        if (targetIdentity == this.cachedQueuedTarget0 && mutation == this.cachedQueuedMutation0) {
+            return this.cachedQueuedResult0;
+        }
+        if (targetIdentity == this.cachedQueuedTarget1 && mutation == this.cachedQueuedMutation1) {
+            return this.cachedQueuedResult1;
+        }
+        boolean found = false;
+        for (int i = 0, n = groups.size(); i < n; i++) {
             if (groups.get(i).target == targetIdentity) {
-                return true;
+                found = true;
+                break;
             }
         }
-        return false;
+        this.cachedQueuedTarget1 = this.cachedQueuedTarget0;
+        this.cachedQueuedMutation1 = this.cachedQueuedMutation0;
+        this.cachedQueuedResult1 = this.cachedQueuedResult0;
+        this.cachedQueuedTarget0 = targetIdentity;
+        this.cachedQueuedMutation0 = mutation;
+        this.cachedQueuedResult0 = found;
+        return found;
     }
 
     int countGroupsForTarget(long targetIdentity) {

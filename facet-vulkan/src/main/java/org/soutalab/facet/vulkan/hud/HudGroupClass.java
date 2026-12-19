@@ -90,6 +90,20 @@ public final class HudGroupClass {
      * @param mainTarget            whether the group's target is the game's main framebuffer identity
      * @param samplesPublishedTarget whether the group samples an image the frame path published
      */
+    /**
+     * {@return whether {@link #classify} can actually inspect {@code samplesPublishedTarget}} for this
+     * state and target, letting callers skip the published-texture lookup on {@code NO_STATE},
+     * {@code DEPTH}, {@code MASK}, and non-main {@code TARGET} groups with identical output.
+     */
+    public static boolean needsPublishedTargetCheck(int[] state, boolean mainTarget) {
+        return mainTarget
+                && state != null
+                && state.length >= 15
+                && state[3] == 0
+                && state[4] == 0
+                && (state[11] & 0x7) == 0x7;
+    }
+
     public static Category classify(int[] state, boolean mainTarget, boolean samplesPublishedTarget) {
         if (state == null || state.length < 15) {
             return Category.NO_STATE;
