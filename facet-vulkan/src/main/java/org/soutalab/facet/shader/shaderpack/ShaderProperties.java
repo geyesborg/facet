@@ -36,7 +36,6 @@ import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -605,22 +604,33 @@ public class ShaderProperties {
 		}
 	}
 
+	// "".split(" +") is [""] and a leading space yields a leading "",
+	// so empty tokens are dropped: an empty directive means an empty
+	// list (an empty screen, no phantom feature flag), not one phantom
+	// empty element.
+	private static List<String> splitWhitespacedList(String value) {
+		final List<String> elements = new ArrayList<>();
+		for (String element : value.split(" +")) {
+			if (!element.isEmpty()) {
+				elements.add(element);
+			}
+		}
+		return elements;
+	}
+
 	private static void handleWhitespacedListDirective(String key, String value, String expectedKey, Consumer<List<String>> handler) {
 		if (!expectedKey.equals(key)) {
 			return;
 		}
 
-        final String[] elements = value.split(" +");
-
-		handler.accept(Arrays.asList(elements));
+		handler.accept(splitWhitespacedList(value));
 	}
 
 	private static void handlePrefixedWhitespacedListDirective(String prefix, String key, String value, BiConsumer<String, List<String>> handler) {
 		if (key.startsWith(prefix)) {
             final String prefixStrippedKey = key.substring(prefix.length());
-            final String[] elements = value.split(" +");
 
-			handler.accept(prefixStrippedKey, Arrays.asList(elements));
+			handler.accept(prefixStrippedKey, splitWhitespacedList(value));
 		}
 	}
 
