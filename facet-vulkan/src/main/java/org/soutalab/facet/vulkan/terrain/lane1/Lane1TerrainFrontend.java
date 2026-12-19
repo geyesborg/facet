@@ -4945,8 +4945,20 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                         depthReadLayout, depthLayout, compute, exitStages, shaderRead, depthExitAccess);
             }
         }
+        // #2087 follow-up: the pyramid's yFlipped must describe the orientation
+        // the depth it reduces was rendered under - the frame's latched flip
+        // (FrameCoordinator.mainTargetFlipLatchedAny), the same value the pass
+        // bracket's viewport seat and the front-face seats consumed. This seat
+        // was the one Lane 1 flip consumer PR #2093 left on a live re-read of
+        // the borrow predicate: a borrow installed or released between the
+        // terrain record and this build (the build runs at world end or frame
+        // end, after the present machinery has moved on) made the next frame's
+        // cull sample the vertically mirrored depth, so Hi-Z occlusion ate
+        // terrain the flipped frame had actually drawn - the wall-culling half
+        // of #2087 that survived the latch. The pack path keeps its constant
+        // false (its depthtex0 is never the borrowed present image).
         boolean sourceYFlipped = !packSource
-                && target instanceof GllessFrameTarget glless && glless.hasLivePresentBorrow();
+                && FrameCoordinator.mainTargetFlipLatchedAny();
         if (split) {
             long seedFrame = frameId;
             return graphicsValue -> submitHiZReduction(async, graphicsValue, image, slot, seedFrame, sourceYFlipped);
