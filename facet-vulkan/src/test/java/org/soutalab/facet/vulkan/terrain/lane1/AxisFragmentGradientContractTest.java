@@ -57,8 +57,8 @@ class AxisFragmentGradientContractTest {
                 Lane1Shaders.TERRAIN_FRAGMENT, Lane1Shaders.TERRAIN_FRAGMENT_CUTOUT,
                 Lane1Shaders.TERRAIN_FRAGMENT_NO_DYNLIGHT}) {
             assertTrue(source.contains(
-                    "min(fragLocalUv, vec2(0.9999)) * fog.invAtlasCells"),
-                    "single-cell local UV is clamped below 1.0");
+                    "clamp(fragLocalUv, vec2(0.0), vec2(0.9999)) * fog.invAtlasCells"),
+                    "single-cell local UV is clamped to [0, 1)");
             assertFalse(source.contains("fragCellUv + fragLocalUv * fog.invAtlasCells"),
                     "no unclamped single-cell fetch remains");
         }
@@ -66,13 +66,13 @@ class AxisFragmentGradientContractTest {
                 Lane1Shaders.TERRAIN_FRAGMENT_CUTOUT_NO_DYNLIGHT,
                 Lane1Shaders.TERRAIN_FRAGMENT_OPAQUE_NO_DYNLIGHT}) {
             assertTrue(source.contains(
-                    "texture(atlas, min(fragLocalUv, fragCellUv + vec2(0.9999) * fog.invAtlasCells))"),
-                    "pre-composed single-cell atlas UV is clamped to its own cell");
+                    "texture(atlas, clamp(fragLocalUv, fragCellUv, fragCellUv + vec2(0.9999) * fog.invAtlasCells))"),
+                    "pre-composed single-cell atlas UV is clamped into its own cell on both sides");
         }
         String fp16 = Lane1Shaders.fp16NoDynLightFragment(
                 Lane1Shaders.TERRAIN_FRAGMENT_CUTOUT_NO_DYNLIGHT);
         assertTrue(fp16.contains(
-                "f16vec4(texture(atlas, min(fragLocalUv, fragCellUv + vec2(0.9999) * fog.invAtlasCells)))"),
+                "f16vec4(texture(atlas, clamp(fragLocalUv, fragCellUv, fragCellUv + vec2(0.9999) * fog.invAtlasCells)))"),
                 "the fp16 transform still wraps the clamped fetch");
     }
 

@@ -1886,7 +1886,7 @@ public final class Lane1Shaders {
                     texel = textureGrad(atlas, uv, dFdx(fragLocalUv) * fog.invAtlasCells, dFdy(fragLocalUv) * fog.invAtlasCells);
                 } else {
                     // Single cell: affine UV, implicit-derivative texture() avoids sample_d/dFdx/dFdy overhead.
-                    uv = fragCellUv + min(fragLocalUv, vec2(0.9999)) * fog.invAtlasCells;
+                    uv = fragCellUv + clamp(fragLocalUv, vec2(0.0), vec2(0.9999)) * fog.invAtlasCells;
                     texel = texture(atlas, uv);
                 }
                 if (texel.a < fog.alphaCutoff) discard;
@@ -1977,7 +1977,7 @@ public final class Lane1Shaders {
                     // Single cell: fract() is the identity across the face, so the
                     // directly composed UV is the same coordinate the tiled path
                     // builds - fetched with implicit derivatives, GENERAL-style.
-                    uv = fragCellUv + min(fragLocalUv, vec2(0.9999)) * fog.invAtlasCells;
+                    uv = fragCellUv + clamp(fragLocalUv, vec2(0.0), vec2(0.9999)) * fog.invAtlasCells;
                     texel = texture(atlas, uv);
                 }
                 if (texel.a < fog.alphaCutoff) discard;
@@ -2109,7 +2109,7 @@ public final class Lane1Shaders {
                             dFdx(fragLocalUv) * fog.invAtlasCells,
                             dFdy(fragLocalUv) * fog.invAtlasCells);
                 } else {
-                    vec2 uv = fragCellUv + min(fragLocalUv, vec2(0.9999)) * fog.invAtlasCells;
+                    vec2 uv = fragCellUv + clamp(fragLocalUv, vec2(0.0), vec2(0.9999)) * fog.invAtlasCells;
                     texel = texture(atlas, uv);
                 }
                 if (texel.a < fog.alphaCutoff) discard;
@@ -2154,7 +2154,7 @@ public final class Lane1Shaders {
                             dFdx(fragLocalUv) * fog.invAtlasCells,
                             dFdy(fragLocalUv) * fog.invAtlasCells);
                 } else {
-                    texel = texture(atlas, min(fragLocalUv, fragCellUv + vec2(0.9999) * fog.invAtlasCells));
+                    texel = texture(atlas, clamp(fragLocalUv, fragCellUv, fragCellUv + vec2(0.9999) * fog.invAtlasCells));
                 }
                 if (texel.a < fog.alphaCutoff) discard;
                 vec3 rgb = texel.rgb * fragColor;
@@ -2214,7 +2214,7 @@ public final class Lane1Shaders {
                             dFdx(fragLocalUv) * fog.invAtlasCells,
                             dFdy(fragLocalUv) * fog.invAtlasCells);
                 } else {
-                    texel = texture(atlas, min(fragLocalUv, fragCellUv + vec2(0.9999) * fog.invAtlasCells));
+                    texel = texture(atlas, clamp(fragLocalUv, fragCellUv, fragCellUv + vec2(0.9999) * fog.invAtlasCells));
                 }
                 vec3 rgb = texel.rgb * fragColor;
                 rgb = mix(rgb, fog.fogColor.rgb, clamp(fragFogFactor, 0.0, 1.0));
@@ -2283,7 +2283,7 @@ public final class Lane1Shaders {
                         "dFdy(fragAtlasUv) * fragSpriteRect.zw));")
                 .replace("gradX * flip, gradY * flip);", "gradX * flip, gradY * flip));")
                 .replace("texel = texture(atlas, uv);", "texel = f16vec4(texture(atlas, uv));")
-                .replace("texel = texture(atlas, min(fragLocalUv,", "texel = f16vec4(texture(atlas, min(fragLocalUv,")
+                .replace("texel = texture(atlas, clamp(fragLocalUv,", "texel = f16vec4(texture(atlas, clamp(fragLocalUv,")
                 .replace("vec2(0.9999) * fog.invAtlasCells));", "vec2(0.9999) * fog.invAtlasCells)));")
                 .replace("texel = texture(atlas, fragAtlasUv);", "texel = f16vec4(texture(atlas, fragAtlasUv));")
                 .replace("if (texel.a < fog.alphaCutoff) discard;",

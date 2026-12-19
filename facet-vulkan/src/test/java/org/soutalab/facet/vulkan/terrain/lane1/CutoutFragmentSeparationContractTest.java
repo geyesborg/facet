@@ -51,7 +51,7 @@ class CutoutFragmentSeparationContractTest {
                     "the merged side keeps the fract() tiling composition");
             assertTrue(source.contains(GRADIENT_FETCH),
                     "the merged side keeps the explicit-gradient S6 fetch");
-            assertTrue(source.contains("uv = fragCellUv + min(fragLocalUv, vec2(0.9999)) * fog.invAtlasCells;"),
+            assertTrue(source.contains("uv = fragCellUv + clamp(fragLocalUv, vec2(0.0), vec2(0.9999)) * fog.invAtlasCells;"),
                     "the single-cell side composes the UV directly, no fract()");
             assertTrue(source.contains("texel = texture(atlas, uv);"),
                     "the single-cell side fetches with implicit derivatives");
