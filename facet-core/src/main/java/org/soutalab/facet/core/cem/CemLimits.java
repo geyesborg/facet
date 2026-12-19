@@ -16,6 +16,9 @@ public final class CemLimits {
     public static final int MAX_PART_NODES = 1024;
     public static final int MAX_BOXES_PER_PART = 512;
     public static final int MAX_TOTAL_BOXES = 4096;
+    /** Sprites are boxes' flat cousins and take the same caps, per part and per model file. */
+    public static final int MAX_SPRITES_PER_PART = MAX_BOXES_PER_PART;
+    public static final int MAX_TOTAL_SPRITES = MAX_TOTAL_BOXES;
     public static final int MAX_SMOOTH_ENTRIES = 256;
     public static final int MAX_JPM_DEPTH = 16;
 

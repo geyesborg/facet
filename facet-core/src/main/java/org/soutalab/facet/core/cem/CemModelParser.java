@@ -121,6 +121,7 @@ public final class CemModelParser {
         private final List<Float> initialValues = new ArrayList<>();
         private final Set<Integer> smoothIds = new HashSet<>();
         private int totalBoxes;
+        private int totalSprites;
         private int totalAnimations;
 
         Session(String modelName, String jemPath, ResourceLoader loader, Set<String> validVanillaParts) {
@@ -407,10 +408,17 @@ public final class CemModelParser {
             if (!(spritesJson instanceof CemJson.Arr arr)) {
                 throw new CemParseException("'sprites' must be a JSON array");
             }
+            if (arr.size() > CemLimits.MAX_SPRITES_PER_PART) {
+                throw new CemParseException("Part sprites count exceeds max " + CemLimits.MAX_SPRITES_PER_PART);
+            }
             List<CemSprite> out = new ArrayList<>(arr.size());
             for (CemJson elem : arr.elements()) {
                 if (!(elem instanceof CemJson.Obj sObj)) {
                     throw new CemParseException("Each sprite must be a JSON object");
+                }
+                totalSprites++;
+                if (totalSprites > CemLimits.MAX_TOTAL_SPRITES) {
+                    throw new CemParseException("Total sprites count exceeds max " + CemLimits.MAX_TOTAL_SPRITES);
                 }
                 int[] uv = optionalIntPair(sObj, "textureOffset", 0, 0);
                 float[] coords = requireFloatArray(sObj, "coordinates", 6);
