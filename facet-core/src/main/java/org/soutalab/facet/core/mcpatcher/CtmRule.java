@@ -105,6 +105,26 @@ public record CtmRule(
         }
     }
 
+    /**
+     * Whether a legacy {@code minHeight}/{@code maxHeight} is present but not a whole number.
+     * {@link McPatcherProperties#getInt} reads such a value as "no bound", which would apply a
+     * rule written for one height band at every height.
+     */
+    public static boolean legacyHeightBoundUnparseable(McPatcherProperties props) {
+        for (String key : new String[] {"minHeight", "maxHeight"}) {
+            String value = props.get(key);
+            if (value == null) {
+                continue;
+            }
+            try {
+                Integer.parseInt(value.trim());
+            } catch (NumberFormatException e) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static CtmRule parse(McPatcherProperties props, String sourceName) {
         List<Integer> tiles = TileRange.expand(props.tokens("tiles"));
         int[] weights = TileRange.weights(props.tokens("weights"), tiles.size());
