@@ -300,7 +300,9 @@ public class IrisFunctions {
 				IrisFunctions.<F2FFunction>add("round", (a) -> (float) Math.round(a));
 				IrisFunctions.<F2IFunction>add("round", Math::round);
 				IrisFunctions.<F2FFunction>add("trunc", (a) -> a < 0.0f ? (float) Math.ceil(a) : (float) Math.floor(a));
-				IrisFunctions.<II2IFunction>addVectorizable("mod", Math::floorMod);
+				// Math.floorMod throws ArithmeticException for a zero divisor; like divide/remainder
+				// above, the guarded result is 0 (see fmod below).
+				IrisFunctions.<II2IFunction>addVectorizable("mod", (a, b) -> b == 0 ? 0 : Math.floorMod(a, b));
 				IrisFunctions.<FF2FFunction>add("mod", (a, b) -> (float) (a - b * Math.floor(a / b)));
 				IrisFunctions.<FFF2FFunction>add("smoothstep", (edge0, edge1, x) -> {
 					// GLSL leaves edge0 == edge1 undefined; Facet defines it as
@@ -466,15 +468,21 @@ public class IrisFunctions {
 
 			{
 				{
-					IrisFunctions.<II2IFunction>addVectorizable("fmod", Math::floorMod);
+					IrisFunctions.<II2IFunction>addVectorizable("fmod", (a, b) -> b == 0 ? 0 : Math.floorMod(a, b));
 					IrisFunctions.<FF2FFunction>add("fmod", (a, b) -> (a % b + b) % b);
 				}
 				{
 					Random random = new Random();
 					// randomInt(), randomInt(int bound), randomInt(int inclusiveMin, int exclusiveMax)
-					IrisFunctions.<V2IFunction>addVectorizable("randomInt", random::nextInt);
-					IrisFunctions.<I2IFunction>addVectorizable("randomInt", random::nextInt);
-					IrisFunctions.<II2IFunction>addVectorizable("randomInt", (a, b) -> random.nextInt(b - a) + a);
+					// Random.nextInt(bound) throws for bound <= 0, and nextInt(b - a) overflows for a wide
+					// span; both used to throw out of the per-frame custom-uniform update. A degenerate
+					// bound reads as 0 and an empty or inverted [a, b) as a, the span taken in long.
+					IrisFunctions.<V2IFunction>addVectorizable("randomInt", () -> random.nextInt());
+					IrisFunctions.<I2IFunction>addVectorizable("randomInt", bound -> bound <= 0 ? 0 : random.nextInt(bound));
+					IrisFunctions.<II2IFunction>addVectorizable("randomInt", (a, b) -> {
+						long span = (long) b - (long) a;
+						return span <= 0L ? a : (int) (a + random.nextLong(span));
+					});
 
 					// random, random(float min, float max)
 					IrisFunctions.<V2FFunction>add("random", random::nextFloat);
