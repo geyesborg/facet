@@ -16,6 +16,10 @@ import java.util.Set;
 import java.util.function.BiConsumer;
 
 public class ProfileSet {
+	// Include chains deeper than this are skipped per-profile instead of
+	// recursing until StackOverflowError escapes fromTree. Real packs nest a
+	// handful of levels; 256 is far above that and far below stack limits.
+	private static final int MAX_INCLUDE_DEPTH = 256;
 	private final LinkedHashMap<String, Profile> orderedProfiles; // The order that profiles should cycle through
 	private final List<Profile> sortedProfiles; // The order that profiles should be scanned through
 
@@ -67,13 +71,18 @@ public class ProfileSet {
 
 	public static ProfileSet fromTree(Map<String, List<String>> tree, OptionSet optionSet) {
 		LinkedHashMap<String, Profile> profiles = new LinkedHashMap<>();
+		// Completed profiles are immutable and Builder.addAll copies out of
+		// them, so one parse per name serves every include route. Without
+		// this a diamond include graph re-parses exponentially (each level
+		// includes the previous twice).
+		Map<String, Profile> parsed = new LinkedHashMap<>();
 
 		for (String name : tree.keySet()) {
 			// One missing or cyclic include used to abort the whole pack, even when the
 			// profile was never selected. Skip only the profile that cannot be built; a
 			// profile that includes it fails the same way and is skipped too.
 			try {
-				profiles.put(name, parse(name, new ArrayList<>(), tree, optionSet));
+				profiles.put(name, parse(name, new ArrayList<>(), tree, optionSet, parsed));
 			} catch (IllegalArgumentException e) {
 				ShaderLogger.LOGGER.warn("Skipping profile \"" + name + "\": " + e.getMessage());
 			}
@@ -82,7 +91,15 @@ public class ProfileSet {
 		return new ProfileSet(profiles);
 	}
 
-	private static Profile parse(String name, List<String> parents, Map<String, List<String>> tree, OptionSet optionSet) throws IllegalArgumentException {
+	private static Profile parse(String name, List<String> parents, Map<String, List<String>> tree, OptionSet optionSet, Map<String, Profile> parsed) throws IllegalArgumentException {
+		Profile cached = parsed.get(name);
+		if (cached != null) {
+			return cached;
+		}
+		if (parents.size() >= MAX_INCLUDE_DEPTH) {
+			throw new IllegalArgumentException("Profile \"" + name
+					+ "\" is included more than " + MAX_INCLUDE_DEPTH + " levels deep");
+		}
 		Profile.Builder builder = new Profile.Builder(name);
 		List<String> options = tree.get(name);
 
@@ -105,7 +122,7 @@ public class ProfileSet {
 				// so far: a dependency reached through two branches is not a cycle.
 				parents.add(dependency);
 				try {
-					builder.addAll(parse(dependency, parents, tree, optionSet));
+					builder.addAll(parse(dependency, parents, tree, optionSet, parsed));
 				} finally {
 					parents.remove(parents.size() - 1);
 				}
@@ -124,7 +141,9 @@ public class ProfileSet {
 			}
 		}
 
-		return builder.build();
+		Profile profile = builder.build();
+		parsed.put(name, profile);
+		return profile;
 	}
 
 	/**
