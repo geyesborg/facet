@@ -106,7 +106,9 @@ public class ShaderpackDirectoryManager {
 			}
 		}
 
-		if (pack.toString().endsWith(".zip")) {
+		// File systems and users write the extension in any case (MyPack.ZIP); a case-sensitive
+		// suffix test hid such a pack from the list.
+		if (pack.toString().toLowerCase(java.util.Locale.ROOT).endsWith(".zip")) {
 			try (FileSystem zipSystem = FileSystems.newFileSystem(pack, ShaderpackDirectoryManager.class.getClassLoader())) {
 				final Path zipRoot = zipSystem.getRootDirectories().iterator().next();
 				try (Stream<Path> stream = Files.walk(zipRoot)) {

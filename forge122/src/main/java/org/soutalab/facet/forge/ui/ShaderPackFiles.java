@@ -104,7 +104,8 @@ public final class ShaderPackFiles {
     }
 
     static boolean importZip(Path root, Path source) throws IOException {
-        if (!Files.isRegularFile(source) || !source.getFileName().toString().endsWith(".zip")
+        if (!Files.isRegularFile(source)
+                || !source.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".zip")
                 || !new ShaderpackDirectoryManager(root).isValidShaderpack(source)) {
             return false;
         }
