@@ -78,7 +78,7 @@ public class CommentDirectiveParser {
 	 * and the opener may carry extra {@code *} decoration, as in the
 	 * doc-style {@code /** DRAWBUFFERS:0 *}{@code /}: in GLSL that is an
 	 * ordinary block comment with the key first, and the closing side
-	 * already tolerates the extra star ({@code /* DRAWBUFFERS:0 **/}).
+	 * already tolerates the extra star ({@code /* DRAWBUFFERS:0 **}{@code /}).
 	 * Prose before the key, even ending in a star, is not an opener.
 	 */
 	private static int openerStart(String haystack, int indexOfPrefix) {
