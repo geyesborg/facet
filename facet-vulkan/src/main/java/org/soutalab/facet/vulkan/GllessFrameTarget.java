@@ -4303,6 +4303,20 @@ public final class GllessFrameTarget implements FrameImageTarget {
         return pair == null || !pair.exists() ? 0 : pair.height;
     }
 
+    /**
+     * {@return one component of a chain pair's extent, or {@code fallback} when the
+     * scalar getters reported 0 for it}. A live pair's extent is always positive
+     * ({@code Pair.ensure} refuses a non-positive size), so a component of 0 from
+     * {@link #chainPairWidth} / {@link #chainPairHeight} means exactly what a null
+     * {@link #chainPairExtent} meant: no pair, or a pair that does not exist yet.
+     * Callers that only need the two components as locals read them through the
+     * scalar getters and this fallback instead of taking a fresh {@code long[2]}
+     * from {@code chainPairExtent} on every call (#1822).
+     */
+    static int facet$chainPairComponentOrFallback(int component, int fallback) {
+        return component == 0 ? fallback : component;
+    }
+
     public String chainPairSelfTest(long identity, VkCommandBuffer command) {
         Pair pair = existingChainPair(identity);
         if (pair == null) {
