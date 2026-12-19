@@ -163,13 +163,17 @@ public sealed interface CemExpr permits
         @Override public Type type() { return Type.FLOAT; }
 
         @Override public float evalFloat(CemState state, CemRenderContext ctx) {
+            // OptiFine CEM trig is degree-based: sin/cos/tan take degrees and
+            // asin/acos/atan return degrees (torad/todeg convert explicitly).
+            // atan2 stays in radians: its documented example atan2(1, 3) =
+            // 0.3217505... is the radian value.
             return switch (fn) {
-                case SIN -> (float) Math.sin(args.get(0).evalFloat(state, ctx));
-                case COS -> (float) Math.cos(args.get(0).evalFloat(state, ctx));
-                case ASIN -> (float) Math.asin(args.get(0).evalFloat(state, ctx));
-                case ACOS -> (float) Math.acos(args.get(0).evalFloat(state, ctx));
-                case TAN -> (float) Math.tan(args.get(0).evalFloat(state, ctx));
-                case ATAN -> (float) Math.atan(args.get(0).evalFloat(state, ctx));
+                case SIN -> (float) Math.sin(Math.toRadians(args.get(0).evalFloat(state, ctx)));
+                case COS -> (float) Math.cos(Math.toRadians(args.get(0).evalFloat(state, ctx)));
+                case ASIN -> (float) Math.toDegrees(Math.asin(args.get(0).evalFloat(state, ctx)));
+                case ACOS -> (float) Math.toDegrees(Math.acos(args.get(0).evalFloat(state, ctx)));
+                case TAN -> (float) Math.tan(Math.toRadians(args.get(0).evalFloat(state, ctx)));
+                case ATAN -> (float) Math.toDegrees(Math.atan(args.get(0).evalFloat(state, ctx)));
                 case ATAN2 -> {
                     float y = args.get(0).evalFloat(state, ctx);
                     float x = args.get(1).evalFloat(state, ctx);
