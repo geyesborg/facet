@@ -36,6 +36,26 @@ class McPatcherGrammarContractTest {
     }
 
     @Test
+    void propertiesUtf8BomDoesNotCorruptFirstKey() {
+        // Windows editors / PowerShell utf8 write a BOM; the first key
+        // (often method=/type=) must survive or the whole rule is dropped.
+        McPatcherProperties p = McPatcherProperties.parse("\uFEFFmethod=ctm\ntiles=0-3\n");
+        assertEquals("ctm", p.get("method"), "BOM-prefixed first key parses");
+        assertEquals(List.of("0-3"), p.getAll("tiles"));
+        assertEquals(CtmRule.Method.CTM,
+                CtmRule.parse(p, "ctm/bom.properties").method(),
+                "BOM CTM rule is not dropped as missing-method");
+        // BOM before a leading comment still comments, next key intact.
+        assertEquals("ctm",
+                McPatcherProperties.parse("\uFEFF# comment\nmethod=ctm\n").get("method"));
+        // BOM-only and empty input parse to no keys, without error.
+        assertFalse(McPatcherProperties.parse("\uFEFF").contains("method"));
+        assertFalse(McPatcherProperties.parse("").contains("method"));
+        // Non-BOM input unchanged.
+        assertEquals("ctm", McPatcherProperties.parse("method=ctm\n").get("method"));
+    }
+
+    @Test
     void tileRangeExpandsRangesAndKeepsSkipSlots() {
         assertEquals(List.of(0, 1, 2, 3, TileRange.SKIP, 5),
                 TileRange.expand(List.of("0-3", "<skip>", "5")));
