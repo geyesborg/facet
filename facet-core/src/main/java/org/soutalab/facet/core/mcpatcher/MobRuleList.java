@@ -17,8 +17,9 @@ import java.util.TreeSet;
  * order. Each entry accepts both {@code skins.N} (MCPatcher primary spelling,
  * preferred when both are present) and {@code textures.N} (OptiFine
  * compatibility spelling), optional {@code weights.N} (defaulting to 1 per
- * skin), optional {@code biomes.N} (canonicalized by {@link #normalizeBiome},
- * {@code !name} tokens exclude a biome), optional {@code heights.N}
+ * skin), optional {@code biomes.N} (canonicalized by {@link #normalizeBiome};
+ * a leading {@code !} on the first token inverts the whole list into an
+ * exclusion set), optional {@code heights.N}
  * (inclusive single-value or {@code min-max} ranges), and optional legacy
  * {@code minHeight.N}/{@code maxHeight.N} bounds intersected with
  * {@code heights.N}. A skin range spanning more than 65536 collapses
@@ -272,8 +273,11 @@ public final class MobRuleList {
             Set<String> biomes = new LinkedHashSet<>();
             Set<String> excludedBiomes = new LinkedHashSet<>();
             if (props.contains("biomes" + suffix)) {
-                parseBiomes(props.tokens("biomes" + suffix), biomes, excludedBiomes);
-                if (biomes.isEmpty() && excludedBiomes.isEmpty()) {
+                String biomeError = parseBiomes(props.tokens("biomes" + suffix), biomes, excludedBiomes);
+                if (biomeError != null) {
+                    neverMatches = true;
+                    reasons.add("'biomes" + suffix + "' " + biomeError);
+                } else if (biomes.isEmpty() && excludedBiomes.isEmpty()) {
                     neverMatches = true;
                     reasons.add("'biomes" + suffix + "' has no parseable biome name");
                 }
@@ -397,15 +401,33 @@ public final class MobRuleList {
         return out;
     }
 
-    /** Splits {@code biomes.N} tokens into positive and {@code !}-excluded canonical names. */
-    private static void parseBiomes(List<String> tokens, Set<String> biomes, Set<String> excludedBiomes) {
+    /**
+     * Splits {@code biomes.N} tokens into positive or excluded canonical
+     * names. A {@code !} on the first token inverts the whole list (the
+     * documented form, as in CTM's {@code biomeMatches}): every token is
+     * an exclusion, with a leading {@code !} stripped per token so the
+     * legacy {@code !a !b} spelling keeps working. A {@code !} token in a
+     * non-inverted list is not that grammar, so it is refused rather
+     * than guessed at. Returns the refusal reason, or {@code null}.
+     */
+    private static String parseBiomes(List<String> tokens, Set<String> biomes, Set<String> excludedBiomes) {
+        boolean inverted = !tokens.isEmpty() && tokens.get(0).startsWith("!");
         for (String token : tokens) {
-            boolean excluded = token.startsWith("!");
-            String norm = stripNamespace(normalizeBiome(excluded ? token.substring(1) : token));
-            if (!norm.isEmpty()) {
-                (excluded ? excludedBiomes : biomes).add(norm);
+            boolean negated = token.startsWith("!");
+            if (negated && !inverted) {
+                return "has a misplaced '!' (only the first token may start with '!')";
             }
+            String name = negated ? token.substring(1) : token;
+            if (name.startsWith("!")) {
+                return "has a misplaced '!' (only the first token may start with '!')";
+            }
+            String norm = stripNamespace(normalizeBiome(name));
+            if (norm.isEmpty()) {
+                return "has an unparseable biome name";
+            }
+            (inverted ? excludedBiomes : biomes).add(norm);
         }
+        return null;
     }
 
     private static List<HeightRange> parseHeights(List<String> tokens) {
