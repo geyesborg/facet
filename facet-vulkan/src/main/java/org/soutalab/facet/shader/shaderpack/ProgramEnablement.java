@@ -387,12 +387,40 @@ public final class ProgramEnablement {
 				pos = start;
 				return null;
 			}
+			// GLSL spells float literals with an exponent (1e2, 1.5E-3) and an f/F suffix (1.0f).
+			// The scan stopped at the e or f, stranding it, so the gate failed to parse. The exponent
+			// is taken only when digits follow it and the suffix only when no name character does,
+			// so a literal followed by a name is still left as it was.
+			int end = pos;
+			if (end < input.length() && (input.charAt(end) == 'e' || input.charAt(end) == 'E')) {
+				int p = end + 1;
+				if (p < input.length() && (input.charAt(p) == '-' || input.charAt(p) == '+')) {
+					p++;
+				}
+				if (p < input.length() && Character.isDigit(input.charAt(p))) {
+					while (p < input.length() && Character.isDigit(input.charAt(p))) {
+						p++;
+					}
+					end = p;
+				}
+			}
+			int numberEnd = end;
+			if (end < input.length() && (input.charAt(end) == 'f' || input.charAt(end) == 'F')
+					&& (end + 1 >= input.length() || !isNameCharacter(input.charAt(end + 1)))) {
+				end++;
+			}
 			try {
-				return Double.parseDouble(input.substring(start, pos));
+				double value = Double.parseDouble(input.substring(start, numberEnd));
+				pos = end;
+				return value;
 			} catch (NumberFormatException e) {
 				pos = start;
 				return null;
 			}
+		}
+
+		private static boolean isNameCharacter(char c) {
+			return Character.isLetterOrDigit(c) || c == '_' || c == '.';
 		}
 
 		private void skipWhitespace() {
