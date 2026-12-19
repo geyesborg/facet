@@ -467,7 +467,7 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
                 joined ? CtmRule.Connect.STATE : CtmRule.Connect.NONE,
                 List.of(), List.of(sprite), List.of(), List.of(), List.of(),
                 Integer.MIN_VALUE, Integer.MAX_VALUE, TileRange.weights(List.of(), stitched.size()),
-                "ctm-mod:" + sprite, joined && !connectInside, 1, false, 0, List.of());
+                "ctm-mod:" + sprite, joined && !connectInside, 1, false, 0, List.of(), 0);
         return new ScannedCtmRule(rule, stitched, joined || pillar ? 0 : width,
                 joined || pillar ? 0 : height, List.of(), sprite + ".png.mcmeta");
     }

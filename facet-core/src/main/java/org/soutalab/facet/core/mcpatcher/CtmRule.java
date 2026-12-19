@@ -30,7 +30,15 @@ public record CtmRule(
         int symmetry,
         boolean linked,
         int weight,
-        List<HeightRange> heights) {
+        List<HeightRange> heights,
+        int randomLoops) {
+
+    /**
+     * Largest accepted {@code randomLoops=}. Each loop is one more hash round per
+     * random pick, which the documentation warns costs chunk-load time; Facet
+     * refuses a larger value instead of silently capping it.
+     */
+    public static final int MAX_RANDOM_LOOPS = 16;
 
     public enum Method {
         CTM, CTM_COMPACT, OVERLAY, OVERLAY_CTM, OVERLAY_RANDOM, OVERLAY_REPEAT, OVERLAY_FIXED,
@@ -146,7 +154,26 @@ public record CtmRule(
                 symmetryDivisor(props.get("symmetry")),
                 props.getBoolean("linked", false),
                 props.getInt("weight", 0),
-                parseHeights(props.tokens("heights")));
+                parseHeights(props.tokens("heights")),
+                props.getInt("randomLoops", 0));
+    }
+
+    /**
+     * Whether {@code randomLoops=} is present but not a whole number in
+     * {@code [0, MAX_RANDOM_LOOPS]}. {@link McPatcherProperties#getInt} reads a garbled value
+     * as the default, which would apply a different decorrelation than the pack asked for.
+     */
+    public static boolean randomLoopsInvalid(McPatcherProperties props) {
+        String value = props.get("randomLoops");
+        if (value == null) {
+            return false;
+        }
+        try {
+            int loops = Integer.parseInt(value.trim());
+            return loops < 0 || loops > MAX_RANDOM_LOOPS;
+        } catch (NumberFormatException e) {
+            return true;
+        }
     }
 
     /**
@@ -177,7 +204,7 @@ public record CtmRule(
      */
     public int randomSlot(int x, int y, int z, int face, long seed) {
         int groupedFace = face < 0 ? 0 : face / symmetry;
-        int slot = WeightedRandomPicker.pickForPosition(weights, x, y, z, groupedFace, seed);
+        int slot = WeightedRandomPicker.pickForPosition(weights, x, y, z, groupedFace, seed, randomLoops);
         return slot < 0 || slot >= tiles.size() ? TileRange.SKIP : slot;
     }
 

@@ -127,6 +127,13 @@ public final class McPatcherPackScanner {
                     skipped.add(path);
                     continue;
                 }
+                // randomLoops= decorrelates random picks; a garbled, negative or
+                // oversized value would silently pick differently than the pack
+                // asked for, so the rule is refused instead.
+                if (CtmRule.randomLoopsInvalid(props)) {
+                    skipped.add(path);
+                    continue;
+                }
                 int repeatWidth = props.getInt("width", 1);
                 int repeatHeight = props.getInt("height", 1);
                 // method=repeat/overlay_repeat are the grammar forms whose dimensions are
