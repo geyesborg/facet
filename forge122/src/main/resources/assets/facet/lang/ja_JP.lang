@@ -157,6 +157,7 @@ facet.options.shaders.apply=適用
 facet.options.shaders.back=戻る
 facet.options.shaders.none=shaderpacks フォルダにシェーダーパックが見つかりません
 facet.options.shaders.profile=プロファイル
+facet.options.shaders.profile2=プロファイル 2
 facet.options.shaders.custom=カスタム
 facet.options.shaders.openPacks=パックオプション...
 facet.options.shaders.files.open=フォルダーを開く
