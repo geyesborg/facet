@@ -12,15 +12,16 @@ import java.util.Arrays;
 /**
  * Lightweight column ingester (DESIGN-LANE4 §2.4): extracts L1-resolution (2×2 horizontal
  * subsampled, 8×8 columns per 16×16 chunk) {@link ColumnarSpan.ColumnGrid}s directly from
- * Minecraft {@link Chunk} / {@link ExtendedBlockStorage} arrays on the main thread with minimal
+ * Minecraft {@link Chunk} / {@link ExtendedBlockStorage} arrays with minimal
  * allocation (&lt;40 µs/chunk target), plus a pure-Java entrypoint for offline / unit-test inputs.
+ *
+ * <p>Stateless: all scratch is call-local, so one shared instance is safe to call concurrently
+ * from the frame thread (live chunk ingest) and the integrated-server thread (supplied-chunk
+ * ingest). Do not add mutable instance state.
  */
 public final class LodColumnIngester {
 
     public static final int L1_CHUNK_COLS = 8;
-
-    private final long[] colScratch = new long[256];
-    private final BlockPos.MutableBlockPos mutablePos = new BlockPos.MutableBlockPos();
 
     /**
      * Extracts an 8×8 (L1, 2×2 subsampled) {@link ColumnarSpan.ColumnGrid} from a loaded Minecraft
@@ -48,6 +49,10 @@ public final class LodColumnIngester {
         int[] lengths = new int[L1_CHUNK_COLS * L1_CHUNK_COLS];
         long[] out = new long[512];
         int outCursor = 0;
+        // Call-local scratch: this instance is shared between the frame thread and the
+        // integrated-server thread, so per-call state must not live in fields.
+        long[] colScratch = new long[256];
+        BlockPos.MutableBlockPos mutablePos = new BlockPos.MutableBlockPos();
 
         for (int lz = 0; lz < L1_CHUNK_COLS; lz++) {
             int bx = 0;
