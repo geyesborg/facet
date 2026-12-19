@@ -567,7 +567,14 @@ public class FacetConfig {
         if (config.quality.leafCullingMode == null) {
             config.quality.leafCullingMode = LeafCullingMode.SOLID;
         }
-        config.performance.chunkBuilderThreads = Math.max(0, config.performance.chunkBuilderThreads);
+        // The slider tops out at max(2, cores); a hand-edited value above that would size the
+        // terrain build pool from the file (100000 asks for a 100k-thread pool).
+        config.performance.chunkBuilderThreads = clamp(config.performance.chunkBuilderThreads, 0,
+                Math.max(2, Runtime.getRuntime().availableProcessors()));
+        config.performance.hudCacheRefreshHz = clamp(config.performance.hudCacheRefreshHz, 10, 60);
+        if (config.performance.hudCacheLiveExclusions == null) {
+            config.performance.hudCacheLiveExclusions = new java.util.ArrayList<>();
+        }
         config.performance.unfocusedFrameLimit = clamp(config.performance.unfocusedFrameLimit, 10, 260);
         config.performance.idleFrameLimit = clamp(config.performance.idleFrameLimit, 10, 260);
         config.performance.idleDelaySeconds = clamp(config.performance.idleDelaySeconds, 30, 1800);
