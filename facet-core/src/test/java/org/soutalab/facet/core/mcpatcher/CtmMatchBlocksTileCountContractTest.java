@@ -173,6 +173,25 @@ class CtmMatchBlocksTileCountContractTest {
     }
 
     @Test
+    void fortySevenTileCompactIsRefusedAtScanNotDroppedAtAtlas() throws IOException {
+        // The 47-slot compact table is the atlas loader's composed form of
+        // the pack's 5 tiles, not a pack form. Accepting 47 here let the
+        // rule through the scanner, after which atlas registration skipped
+        // it silently; it is refused at scan like any wrong tile count.
+        var result = scan(Map.ofEntries(
+                Map.entry("long-compact.properties",
+                        "method=ctm_compact\ntiles=0-46\nmatchBlocks=stone\n"),
+                Map.entry("ok-compact.properties",
+                        "method=ctm_compact\ntiles=0-4\nmatchBlocks=stone\n"),
+                Map.entry("ok-ctm.properties",
+                        "method=ctm\ntiles=0-46\nmatchBlocks=stone\n")));
+        assertEquals(2, result.index().ctmRules().size(), result.skipped().toString());
+        assertEquals(1, result.skipped().size(), result.skipped().toString());
+        assertTrue(result.skipped().get(0).endsWith("long-compact.properties"),
+                result.skipped().toString());
+    }
+
+    @Test
     void missingMethodAndUnknownConnectAreRefusedAtScan() throws IOException {
         var result = scan(Map.ofEntries(
                 Map.entry("no-method.properties", "tiles=0-46\nmatchBlocks=stone\n"),

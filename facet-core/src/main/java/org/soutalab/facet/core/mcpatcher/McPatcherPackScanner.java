@@ -237,9 +237,11 @@ public final class McPatcherPackScanner {
     /**
      * Whether a rule's tile count is the count its method selects from:
      * 47 for ctm/overlay_ctm, 17 for overlay, 4 for horizontal/vertical,
-     * 8 for horizontal+vertical, 1 for top/all/sides/fixed/overlay_fixed, 5 (or the
-     * precomposed 47) for ctm_compact, any positive count for
-     * random/overlay_random.
+     * 8 for horizontal+vertical, 1 for top/all/sides/fixed/overlay_fixed, 5 for
+     * ctm_compact, any positive count for random/overlay_random. The 47-slot
+     * compact table is the atlas loader's composed form of those 5 tiles, not a
+     * pack form: a pack-supplied 47-tile ctm_compact is refused here instead of
+     * being accepted and then dropped at atlas registration.
      * Repeat/overlay_repeat are checked against their dimensions by the caller; an unknown
      * method never selects a tile and is refused here.
      */
@@ -250,7 +252,7 @@ public final class McPatcherPackScanner {
             case HORIZONTAL, VERTICAL -> tiles == 4;
             case HORIZONTAL_VERTICAL -> tiles == 8;
             case TOP, ALL, SIDES, FIXED, OVERLAY_FIXED -> tiles == 1;
-            case CTM_COMPACT -> tiles == 5 || tiles == 47;
+            case CTM_COMPACT -> tiles == 5;
             case RANDOM, OVERLAY_RANDOM -> tiles >= 1;
             case REPEAT, OVERLAY_REPEAT -> tiles >= 1;
             case UNKNOWN -> false;
