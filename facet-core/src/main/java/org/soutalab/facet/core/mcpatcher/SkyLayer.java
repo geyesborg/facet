@@ -661,17 +661,25 @@ public final class SkyLayer {
             float x = Float.parseFloat(parts[0]);
             float y = Float.parseFloat(parts[1]);
             float z = Float.parseFloat(parts[2]);
-            if (Float.isNaN(x) || Float.isNaN(y) || Float.isNaN(z)
-                    || x < -1.0f || x > 1.0f
-                    || y < -1.0f || y > 1.0f
-                    || z < -1.0f || z > 1.0f) {
-                warnings.add("axis components out of [-1, 1]: '" + raw + "'; using default");
+            if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) {
+                warnings.add("axis components are not finite numbers: '" + raw + "'; using default");
                 return DEFAULT_AXIS;
             }
-            float lenSq = x * x + y * y + z * z;
-            if (lenSq < 1e-5f) {
+            // Any non-zero vector names an axis: "2 0 0" is the x axis, not a malformed value that
+            // is replaced by the default one. The magnitude is measured in double so that large
+            // components cannot overflow it.
+            double lenSq = (double) x * x + (double) y * y + (double) z * z;
+            if (lenSq < 1e-5) {
                 warnings.add("axis magnitude too small: '" + raw + "'; using default");
                 return DEFAULT_AXIS;
+            }
+            if (x < -1.0f || x > 1.0f || y < -1.0f || y > 1.0f || z < -1.0f || z > 1.0f) {
+                // Outside the unit cube: scale to a unit vector. (A vector inside it is kept as
+                // written; the rotate call normalises it either way.)
+                double len = Math.sqrt(lenSq);
+                x = (float) (x / len);
+                y = (float) (y / len);
+                z = (float) (z / len);
             }
             // Input (x, y, z) reorders to effective axis (z, y, -x).
             float ex = z;

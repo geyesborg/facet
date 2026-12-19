@@ -212,6 +212,31 @@ class CustomSkyContractTest {
     }
 
     @Test
+    void anAxisWithComponentsOutsideTheUnitCubeIsNormalisedNotReplaced() {
+        String g5Base = "source=./sky.png\nstartFadeIn=18:00\nendFadeIn=19:00\nendFadeOut=5:00\nrotate=true\n";
+        // "2 0 0" is the x axis; the effective axis is (z, y, -x) = (0, 0, -1)
+        SkyLayer.Axis x2 = parseValid(g5Base + "axis=2 0 0\n", G5_PATH, SkyLayer.Profile.OPTIFINE_G5).axis();
+        assertEquals(0.0f, x2.x(), 1e-6f);
+        assertEquals(0.0f, x2.y(), 1e-6f);
+        assertEquals(-1.0f, x2.z(), 1e-6f);
+        // "3 4 0": length 5, so (0.6, 0.8, 0) before reordering -> (0, 0.8, -0.6)
+        SkyLayer.Axis diagonal = parseValid(g5Base + "axis=3 4 0\n", G5_PATH, SkyLayer.Profile.OPTIFINE_G5).axis();
+        assertEquals(0.0f, diagonal.x(), 1e-6f);
+        assertEquals(0.8f, diagonal.y(), 1e-6f);
+        assertEquals(-0.6f, diagonal.z(), 1e-6f);
+        // negative large component, and the default when the vector is zero or not finite
+        SkyLayer.Axis negative = parseValid(g5Base + "axis=0 -10 0\n", G5_PATH, SkyLayer.Profile.OPTIFINE_G5).axis();
+        assertEquals(-1.0f, negative.y(), 1e-6f);
+        for (String bad : new String[] {"0 0 0", "NaN 0 0", "Infinity 0 0", "1 2"}) {
+            SkyLayer.Axis axis = parseValid(g5Base + "axis=" + bad + "\n", G5_PATH, SkyLayer.Profile.OPTIFINE_G5).axis();
+            assertEquals(SkyLayer.DEFAULT_AXIS, axis, bad);
+        }
+        // a huge component cannot overflow the magnitude
+        SkyLayer.Axis huge = parseValid(g5Base + "axis=1e30 0 0\n", G5_PATH, SkyLayer.Profile.OPTIFINE_G5).axis();
+        assertEquals(-1.0f, huge.z(), 1e-6f);
+    }
+
+    @Test
     void blendProfileSeparationAndAxisReordering() {
         String g5Base = "startFadeIn=6:00\nendFadeIn=7:00\nendFadeOut=18:00\n";
 
