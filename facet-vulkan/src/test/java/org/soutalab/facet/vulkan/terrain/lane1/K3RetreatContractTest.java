@@ -180,7 +180,10 @@ class K3RetreatContractTest {
         // The window grew past 400 when A-9 (q-facet-v040-0153) put its indirect-count
         // guard comment and condition ahead of the disarm call; the seat itself is
         // unchanged (the guard still disarms to the CPU visible-set path first).
-        String cull = window(frontend, "public synchronized void recordCullDispatch", 1000);
+        // It grows again for #1494 K22: recordCaptureFills is invoked (with its
+        // seat comment) ahead of the guard, because the capture zero-fills must
+        // record even on frames where the guard disarms to the CPU path.
+        String cull = window(frontend, "public synchronized void recordCullDispatch", 1500);
         assertTrue(cull.contains("drawStage.disarmIndirect();"),
                 "with the cull off, the dispatch seat still disarms to the CPU visible-set path");
         String hiZ = window(frontend, "public synchronized LongConsumer recordHiZBuild", 400);
