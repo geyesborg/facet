@@ -1795,14 +1795,32 @@ final class CopyReadSide {
      * texture-0 path included - so a refill never leaves a previous extent behind.
      */
     static int[] textureSizeInto(int texture, int[] out) {
+        out[0] = textureWidth(texture);
+        out[1] = textureHeight(texture);
+        return out;
+    }
+
+    /**
+     * {@return the width component of {@link #textureSize}}, read without allocating the pair:
+     * a caller that holds the two components as locals across further calls (a supply attempt
+     * that waits for the full-frame worker between the ask and the last read) cannot be served
+     * by a shared scratch a refill could clobber, but the scalar form needs no scratch at all
+     * (#1822). Texture 0 has no level, so its width is 0, exactly the component
+     * {@link #textureSizeInto} writes for it.
+     */
+    static int textureWidth(int texture) {
         if (texture == 0) {
-            out[0] = 0;
-            out[1] = 0;
-            return out;
+            return 0;
         }
         // Native GL bind/query entry points may be replaced; the named allocation owns this texture's extent.
-        out[0] = VulkanTextureRegistry.captureStore().textureLevelParameter(texture, 0, 0x1000);
-        out[1] = VulkanTextureRegistry.captureStore().textureLevelParameter(texture, 0, 0x1001);
-        return out;
+        return VulkanTextureRegistry.captureStore().textureLevelParameter(texture, 0, 0x1000);
+    }
+
+    /** {@return the height component of {@link #textureSize}}, read as {@link #textureWidth} reads the width. */
+    static int textureHeight(int texture) {
+        if (texture == 0) {
+            return 0;
+        }
+        return VulkanTextureRegistry.captureStore().textureLevelParameter(texture, 0, 0x1001);
     }
 }
