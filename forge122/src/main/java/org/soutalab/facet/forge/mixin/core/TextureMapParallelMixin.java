@@ -98,17 +98,9 @@ public class TextureMapParallelMixin {
             remap = false,
             at = @At("HEAD"))
     private void celeritas$drainBeforeStitch(CallbackInfo ci, @Local Stitcher stitcher) {
-        for (TextureAtlasSprite sprite : this.celeritas$pendingStitch) {
-            try {
-                if (FacetAtlasLoader.await(sprite)) {
-                    stitcher.addSprite(sprite);
-                }
-            } catch (RuntimeException | Error passThrough) {
-                throw passThrough;
-            } catch (Throwable throwable) {
-                throw new RuntimeException(throwable);
-            }
-        }
-        this.celeritas$pendingStitch.clear();
+        // The queue is emptied first, so a failure while waiting on one sprite does not leave the rest
+        // behind for the next load of this atlas.
+        org.soutalab.facet.impl.util.PendingStitchDrain.drain(this.celeritas$pendingStitch,
+                FacetAtlasLoader::await, sprite -> stitcher.addSprite(sprite));
     }
 }
