@@ -821,7 +821,48 @@ public class FacetConfig {
     }
 
     private static Path getConfigPath(String name) {
-        return Paths.get("config", name);
+        return resolveConfigPath(gameDirectory(), Paths.get("config", name), name);
+    }
+
+    /** The launcher's game directory, or null before launch (tests) or when it cannot be read. */
+    private static Path gameDirectory() {
+        try {
+            java.io.File home = net.minecraft.launchwrapper.Launch.minecraftHome;
+            return home == null ? null : home.toPath();
+        } catch (Throwable unavailable) {
+            return null;
+        }
+    }
+
+    /**
+     * Where the main config lives: {@code <gameDir>/config/<name>}, the same place the early GPU reader
+     * looks first. A working-directory-relative path only matches it when the launcher starts the game
+     * in its game directory; with another working directory the two readers saw different files and
+     * edits did nothing. When the game-directory file does not exist yet and the working-directory one
+     * does, it is copied once so the existing settings carry over; the old file is left in place.
+     *
+     * @param gameDir the game directory, or null to keep the working-directory path
+     * @param legacy the working-directory-relative path the config used before
+     */
+    static Path resolveConfigPath(Path gameDir, Path legacy, String name) {
+        if (gameDir == null) {
+            return legacy;
+        }
+        Path canonical = gameDir.resolve("config").resolve(name);
+        if (canonical.toAbsolutePath().normalize().equals(legacy.toAbsolutePath().normalize())) {
+            return canonical;
+        }
+        if (!Files.exists(canonical) && Files.isRegularFile(legacy)) {
+            try {
+                Files.createDirectories(canonical.getParent());
+                Files.copy(legacy, canonical);
+                LOGGER.info("Copied Facet config {} to {}", legacy.toAbsolutePath(), canonical);
+            } catch (IOException e) {
+                LOGGER.warn("Could not copy Facet config {} to {}: {}", legacy, canonical, e.toString());
+                return legacy;
+            }
+        }
+        return canonical;
     }
 
     public void save() {
