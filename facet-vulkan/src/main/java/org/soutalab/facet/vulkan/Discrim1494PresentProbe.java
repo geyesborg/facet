@@ -1480,6 +1480,9 @@ public final class Discrim1494PresentProbe {
         k21PostSinkBlack = -1L;
         k30StoreCaptured = false;
         k30PostFrameCaptured = false;
+        k31BranchCaptured = false;
+        k31PairCaptured = false;
+        k31PublishCaptured = false;
         return auditK21Text;
     }
 
@@ -1781,7 +1784,11 @@ public final class Discrim1494PresentProbe {
                 + " k28M2CallSite=" + k28M2CallSiteText
                 + " k29PrePublish=" + k29PrePublishText
                 + " k30Store=" + k30StoreText
-                + " k30PostFrame=" + k30PostFrameText;
+                + " k30PostFrame=" + k30PostFrameText
+                + " k31Branch=" + k31BranchText
+                + " k31Borrowed=" + k31BorrowedText
+                + " k31Owned=" + k31OwnedText
+                + " k31Publish=" + k31PublishText;
     }
 
     // --- #1494 K25 instruments (facet-1494k25impl-1219, PREREG-K25 comment
@@ -2388,6 +2395,121 @@ public final class Discrim1494PresentProbe {
         k30Readbacks++;
         k30PostFrameCaptured = true;
         k30PostFrameText = k29EntryText(guest, image, pixels);
+    }
+
+    // --- #1494 K31 instruments (PREREG-K31 in issue #1494 comment
+    // 7868589663): K30-C placed the blackening in the B4 interval
+    // (P2 submit seat -> publish door), and the static bisection of
+    // that interval named one primary candidate: the
+    // clear-without-blit branch of
+    // GllessFrameTarget.materializeBorrowedColorToOwned, taken when the
+    // borrowed image's resolved layout is UNDEFINED. K31 witnesses
+    // that branch and the copy it performs, in the K29/K30 form
+    // (recording only, synchronous device readback, once per audit
+    // interval, capped):
+    // M31-A (k31Branch) at materializeBorrowedColorToOwned entry: the
+    // borrowed image's recording layout, the tracked colour layout,
+    // the owned layout, both handles, and the branch taken. No
+    // readback.
+    // M31-B (k31Borrowed / k31Owned) immediately after a successful
+    // materialize at its call seats: the borrowed image read back
+    // under its tracked layout and the owned image under its true
+    // resting layout (facet$ownedColorImageLayout), so the copy's
+    // input and output are witnessed in the same frame.
+    // M31-C (k31Publish) at the publish door beside the K29 seat: the
+    // frame image read back under its true per-image resting layout
+    // instead of the declared published layout the K29 seat uses
+    // (after materialization the owned image rests in
+    // SHADER_READ_ONLY_OPTIMAL, not COLOR_ATTACHMENT_OPTIMAL, so the
+    // K29 barrier oldLayout disagrees with the image there).
+    // The capture flags reset with the K21 interval in
+    // snapshotK21AuditText.
+    private static String k31BranchText = "NA";
+    private static String k31BorrowedText = "NA";
+    private static String k31OwnedText = "NA";
+    private static String k31PublishText = "NA";
+    private static boolean k31BranchCaptured;
+    private static boolean k31PairCaptured;
+    private static boolean k31PublishCaptured;
+    private static boolean k31BranchUndefinedClear;
+    private static int k31Readbacks;
+
+    /** Pure: names the materialize branch M31-A records. */
+    static String k31BranchName(boolean undefinedClear) {
+        return undefinedClear ? "UNDEFINED_CLEAR" : "BLIT";
+    }
+
+    /** Pure: one M31-A branch record's text form. */
+    static String k31BranchText(int recordedBorrowed, int trackedColor, int ownedLayout,
+            long borrowedImage, long ownedImage, boolean undefinedClear) {
+        return "rec=" + layoutName(recordedBorrowed)
+                + " tracked=" + layoutName(trackedColor)
+                + " owned=" + layoutName(ownedLayout)
+                + " borrowed=0x" + Long.toHexString(borrowedImage)
+                + " ownedImg=0x" + Long.toHexString(ownedImage)
+                + " branch=" + k31BranchName(undefinedClear);
+    }
+
+    /**
+     * Pure: the PREREG-K31 verdict band. K31-A when M31-A took the
+     * UNDEFINED-clear branch; K31-B when the branch blits, the borrowed
+     * input is non-black and the owned output is full-black; K31-C when
+     * both M31-B images are non-black and the corrected publish-door
+     * readback is full-black; K31-D when any seat is missing or no seat
+     * is black (an instrument fault against the K30 result).
+     */
+    static String k31Band(boolean branchKnown, boolean undefinedClear,
+            boolean borrowedKnown, boolean borrowedFullBlack,
+            boolean ownedKnown, boolean ownedFullBlack,
+            boolean publishKnown, boolean publishFullBlack) {
+        if (!branchKnown || !borrowedKnown || !ownedKnown || !publishKnown) return "K31-D";
+        if (undefinedClear) return "K31-A";
+        if (!borrowedFullBlack && ownedFullBlack) return "K31-B";
+        if (!ownedFullBlack && publishFullBlack) return "K31-C";
+        return "K31-D";
+    }
+
+    /** M31-A seat gate: once per audit interval, after the joined batch is noted. */
+    public static synchronized boolean k31ShouldRecordBranch() {
+        return enabled() && !k31BranchCaptured && k21JoinedIndexCount >= 0L;
+    }
+
+    /** M31-A seat: the materialize entry branch record. */
+    public static synchronized void noteK31Branch(int recordedBorrowed, int trackedColor,
+            int ownedLayout, long borrowedImage, long ownedImage, boolean undefinedClear) {
+        if (!enabled()) return;
+        k31BranchCaptured = true;
+        k31BranchUndefinedClear = undefinedClear;
+        k31BranchText = k31BranchText(recordedBorrowed, trackedColor, ownedLayout,
+                borrowedImage, ownedImage, undefinedClear);
+    }
+
+    /** M31-B seat gate: once per audit interval, after the joined batch is noted. */
+    public static synchronized boolean k31ShouldReadbackPair() {
+        return enabled() && !k31PairCaptured && k21JoinedIndexCount >= 0L && k31Readbacks < 512;
+    }
+
+    /** M31-B seat: the paired borrowed/owned readbacks at materialize exit. */
+    public static synchronized void noteK31Pair(long borrowedImage, int[] borrowedPixels,
+            long ownedImage, int[] ownedPixels) {
+        if (!enabled()) return;
+        k31Readbacks += 2;
+        k31PairCaptured = true;
+        k31BorrowedText = k29EntryText(0, borrowedImage, borrowedPixels);
+        k31OwnedText = k29EntryText(0, ownedImage, ownedPixels);
+    }
+
+    /** M31-C seat gate: once per audit interval, after the joined batch is noted. */
+    public static synchronized boolean k31ShouldReadbackPublishCorrected() {
+        return enabled() && !k31PublishCaptured && k21JoinedIndexCount >= 0L && k31Readbacks < 512;
+    }
+
+    /** M31-C seat: the publish door's corrected-layout readback. */
+    public static synchronized void noteK31Publish(int guest, long image, int[] pixels) {
+        if (!enabled()) return;
+        k31Readbacks++;
+        k31PublishCaptured = true;
+        k31PublishText = k29EntryText(guest, image, pixels);
     }
 
     /** Pure: names a VkAttachmentLoadOp value. */

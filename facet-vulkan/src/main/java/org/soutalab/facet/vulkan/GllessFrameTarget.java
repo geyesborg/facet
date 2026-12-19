@@ -3976,6 +3976,15 @@ public final class GllessFrameTarget implements FrameImageTarget {
         int recordedOwned = VulkanGlTexture.recordingLayoutOf(cmdAddr, ownedImage);
         int ownedLayout = recordedOwned != VK_IMAGE_LAYOUT_UNDEFINED
                 ? recordedOwned : this.ownedColorImageLayout;
+        // #1494 K31 M31-A: the branch record at this entry - which layout
+        // the borrowed image resolved to, and whether the UNDEFINED
+        // clear-without-blit branch below is the one taken. Recording
+        // only; the probe owns the gate and the cap.
+        if (Discrim1494PresentProbe.k31ShouldRecordBranch()) {
+            Discrim1494PresentProbe.noteK31Branch(recordedBorrowed, this.colorImageLayout,
+                    ownedLayout, borrowedImage, ownedImage,
+                    borrowedLayout == VK_IMAGE_LAYOUT_UNDEFINED);
+        }
         int queueFamily = this.context.queueFamilyIndex();
         try (MemoryStack stack = stackPush()) {
             if (borrowedLayout == VK_IMAGE_LAYOUT_UNDEFINED) {

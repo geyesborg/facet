@@ -1798,6 +1798,26 @@ final class PresentSwapchain {
                     facet$publishedDeclaredLayout(k29FrameImage));
             Discrim1494PresentProbe.noteK29PrePublish(glTextureName, image, k29Pixels);
         }
+        // #1494 K31 M31-C: the same door's readback corrected to the
+        // image's true resting layout - the owned image rests in
+        // SHADER_READ_ONLY_OPTIMAL after materialization, not in the
+        // declared COLOR_ATTACHMENT_OPTIMAL the K29 seat passes, so in
+        // the materialized shape the K29 barrier oldLayout disagrees
+        // with the image. Recording only.
+        if (Discrim1494PresentProbe.k31ShouldReadbackPublishCorrected()) {
+            int k31Layout;
+            if (funnel.frameTarget instanceof GllessFrameTarget k31Gft
+                    && image == k31Gft.facet$ownedColorImage()) {
+                k31Layout = k31Gft.facet$ownedColorImageLayout();
+            } else if (funnel.frameTarget != null && image == funnel.frameTarget.colorImage()) {
+                k31Layout = funnel.frameTarget.colorImageLayout();
+            } else {
+                k31Layout = facet$publishedDeclaredLayout(false);
+            }
+            int[] k31Pixels = seatOwner.facet$readImageRectangle(image, 0, 0, width, height,
+                    k31Layout);
+            Discrim1494PresentProbe.noteK31Publish(glTextureName, image, k31Pixels);
+        }
         VulkanGlTexture current = funnel.publishedTextures.published(glTextureName);
         // One lookup: image is non-zero here (the guard above), so 0 is the absent sentinel.
         if (current != null && this.publishedFrameImages.get(glTextureName) == image) {
@@ -2416,6 +2436,23 @@ final class PresentSwapchain {
                             && walkTarget.canMaterializeBorrowToOwned(walkRecording, walkInRenderPass);
                     boolean walkMaterialized = walkCanMaterialize
                             && walkTarget.materializeBorrowedColorToOwned(frame.commandBuffer);
+                    // #1494 K31 M31-B: the paired readbacks at materialize
+                    // exit, at this walk seat as at the publish route's seat
+                    // (the borrowed input under its tracked layout, the
+                    // owned output under its true resting layout).
+                    // Recording only.
+                    if (walkMaterialized && Discrim1494PresentProbe.k31ShouldReadbackPair()) {
+                        long k31BorrowedImage = walkTarget.colorImage();
+                        int[] k31BorrowedPixels = seatOwner.facet$readImageRectangle(
+                                k31BorrowedImage, 0, 0, funnel.targetWidth, funnel.targetHeight,
+                                walkTarget.colorImageLayout());
+                        long k31OwnedImage = walkTarget.facet$ownedColorImage();
+                        int[] k31OwnedPixels = seatOwner.facet$readImageRectangle(
+                                k31OwnedImage, 0, 0, funnel.targetWidth, funnel.targetHeight,
+                                walkTarget.facet$ownedColorImageLayout());
+                        Discrim1494PresentProbe.noteK31Pair(k31BorrowedImage, k31BorrowedPixels,
+                                k31OwnedImage, k31OwnedPixels);
+                    }
                     Discrim1494Probe.logBorrowBranch(frame.frameId, entryKey,
                             publishedImageHandleValue, walkTarget.facet$ownedColorImage(),
                             walkHasCommandState, walkRecording, walkInRenderPass,
