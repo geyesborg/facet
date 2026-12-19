@@ -237,13 +237,19 @@ public final class CitMatcher {
     }
 
     private static String stringForm(Object value) {
-        if (value instanceof Number number) {
-            // NBT integral values compare without a decimal point; others keep their plain form.
-            double d = number.doubleValue();
-            if (d == Math.rint(d) && Math.abs(d) < 1e15) {
-                return Long.toString((long) d);
-            }
+        // Keep each numeric tag's own type: widening a float to double
+        // stringifies 0.1f as 0.10000000149011612, and routing a long
+        // through double loses digits above 2^53, so exact nbt.* values
+        // written by a pack could never match. Integral tags compare
+        // without a decimal point; float/double tags keep theirs.
+        if (value instanceof Float f) {
+            return Float.toString(f);
+        }
+        if (value instanceof Double d) {
             return Double.toString(d);
+        }
+        if (value instanceof Number number) {
+            return Long.toString(number.longValue());
         }
         return String.valueOf(value);
     }
