@@ -2,7 +2,9 @@ package org.soutalab.facet.forge.mcpatcher;
 
 import java.lang.ref.WeakReference;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 import java.util.WeakHashMap;
 
 import net.minecraft.client.Minecraft;
@@ -49,10 +51,23 @@ public final class CemRenderRuntime {
 
     /** Pure seat decision: adapter registered AND program loaded for this entity kind. */
     public static boolean shouldApply(EntityLivingBase entity) {
-        String modelName = CemAdapterRegistry.modelNameForEntity(entity);
-        return modelName != null
-                && CemAdapterRegistry.adapterForModel(modelName) != null
-                && FacetCem.program(modelName) != null;
+        String modelName = resolveModelName(CemAdapterRegistry.modelNamesForEntity(entity),
+                name -> FacetCem.program(name) != null);
+        return modelName != null && CemAdapterRegistry.adapterForModel(modelName) != null;
+    }
+
+    /**
+     * First candidate kind (exact class first, then superclass kinds) with a loaded program,
+     * or {@code null} (issue #2456): a subclass kind's own program wins, and the parent
+     * kind's program stays the fallback when the subclass has none.
+     */
+    static String resolveModelName(List<String> candidateNames, Predicate<String> hasProgram) {
+        for (String name : candidateNames) {
+            if (hasProgram.test(name)) {
+                return name;
+            }
+        }
+        return null;
     }
 
     /** True when {@link #apply} has driven this (main) model instance with a CEM program. */
@@ -89,7 +104,8 @@ public final class CemRenderRuntime {
     private static synchronized void applyLocked(ModelBase model, EntityLivingBase entity,
             float limbSwing, float limbSwingAmount, float ageInTicks,
             float netHeadYaw, float headPitch, float scaleFactor) {
-        String modelName = CemAdapterRegistry.modelNameForEntity(entity);
+        String modelName = resolveModelName(CemAdapterRegistry.modelNamesForEntity(entity),
+                name -> FacetCem.program(name) != null);
         if (modelName == null) {
             return;
         }
