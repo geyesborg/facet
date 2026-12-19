@@ -196,12 +196,35 @@ public final class OptionAnnotatedSource {
 
 		line.takeSomeWhitespace();
 
-		if (name == null || !line.isEnd()) {
+		// A trailing comment is not a second token: "#ifdef BLOOM // toggle" still
+		// references BLOOM, as the define lines (which accept a trailing comment) do.
+		if (name == null || !onlyComments(line.takeRest())) {
 			return;
 		}
 
 		builder.booleanDefineReferences
 				.computeIfAbsent(name, n -> new IntArrayList()).add(index);
+	}
+
+	/** Whether {@code rest} is empty or only {@code //} and {@code /* *}{@code /} comments. */
+	private static boolean onlyComments(String rest) {
+		String text = rest.trim();
+
+		while (!text.isEmpty()) {
+			if (text.startsWith("//")) {
+				return true;
+			}
+			if (!text.startsWith("/*")) {
+				return false;
+			}
+			int close = text.indexOf("*/", 2);
+			if (close < 0) {
+				return false;
+			}
+			text = text.substring(close + 2).trim();
+		}
+
+		return true;
 	}
 
 	private static void parseConst(AnnotationsBuilder builder, int index, ParsedString line) {
