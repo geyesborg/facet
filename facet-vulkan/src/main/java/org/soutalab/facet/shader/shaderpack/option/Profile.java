@@ -4,8 +4,8 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import org.soutalab.facet.shader.shaderpack.option.values.OptionValues;
 
-import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 
@@ -49,7 +49,10 @@ public final class Profile {
 	public static class Builder {
 		private final String name;
 		private final Map<String, String> optionValues = new HashMap<>();
-		private final List<String> disabledPrograms = new ArrayList<>();
+		// A set, not a list: including the same profile through two routes (or
+		// twice in one profile) must not duplicate its disabled programs, and a
+		// diamond include graph would otherwise double this list per level.
+		private final LinkedHashSet<String> disabledPrograms = new LinkedHashSet<>();
 
 		public Builder(String name) {
 			this.name = name;
