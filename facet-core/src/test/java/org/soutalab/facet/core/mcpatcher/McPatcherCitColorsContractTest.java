@@ -90,16 +90,41 @@ class McPatcherCitColorsContractTest {
     @Test
     void armorTextureExpandsLayersAndLeatherOverlay() {
         CitRule rule = rule("type=armor\nitems=diamond_chestplate\ntexture=cit/diamond\n");
-        assertEquals("cit/diamond_layer_1.png",
+        assertEquals("minecraft:cit/diamond_layer_1.png",
                 CitArmorTextures.textureFor(rule, CitArmorTextures.LAYER_MAIN, false));
-        assertEquals("cit/diamond_layer_2.png",
+        assertEquals("minecraft:cit/diamond_layer_2.png",
                 CitArmorTextures.textureFor(rule, CitArmorTextures.LAYER_LEGGINGS, false));
-        assertEquals("cit/diamond_layer_1_overlay.png",
+        assertEquals("minecraft:cit/diamond_layer_1_overlay.png",
                 CitArmorTextures.textureFor(rule, CitArmorTextures.LAYER_MAIN, true));
         CitRule explicit = rule("type=armor\nitems=iron_helmet\ntexture=cit/iron_layer_2.png\n");
-        assertEquals("cit/iron_layer_1.png",
+        assertEquals("minecraft:cit/iron_layer_1.png",
                 CitArmorTextures.textureFor(explicit, CitArmorTextures.LAYER_MAIN, false));
         assertNull(CitArmorTextures.textureFor(rule("type=armor\nitems=x\n"), 1, false));
+    }
+
+    @Test
+    void armorTextureResolvesAgainstPropertiesPath() {
+        String source = "assets/minecraft/optifine/cit/armor/diamond.properties";
+        // Bare and ./ names sit beside the .properties.
+        for (String texture : List.of("diamond", "./diamond")) {
+            CitRule rule = CitRule.parse(McPatcherProperties.parse(
+                    "type=armor\nitems=diamond_chestplate\ntexture=" + texture + "\n"), source);
+            assertEquals("minecraft:optifine/cit/armor/diamond_layer_1.png",
+                    CitArmorTextures.textureFor(rule, CitArmorTextures.LAYER_MAIN, false), texture);
+        }
+        // ~/ is under the optifine root, / and full locations verbatim.
+        CitRule tilde = CitRule.parse(McPatcherProperties.parse(
+                "type=armor\nitems=x\ntexture=~/cit/diamond\n"), source);
+        assertEquals("minecraft:optifine/cit/diamond_layer_2.png",
+                CitArmorTextures.textureFor(tilde, CitArmorTextures.LAYER_LEGGINGS, false));
+        CitRule full = CitRule.parse(McPatcherProperties.parse(
+                "type=armor\nitems=x\ntexture=example:textures/armor/diamond\n"), source);
+        assertEquals("example:textures/armor/diamond_layer_1.png",
+                CitArmorTextures.textureFor(full, CitArmorTextures.LAYER_MAIN, false));
+        // Traversal outside the pack keeps the vanilla sheet.
+        CitRule escape = CitRule.parse(McPatcherProperties.parse(
+                "type=armor\nitems=x\ntexture=../diamond\n"), source);
+        assertNull(CitArmorTextures.textureFor(escape, CitArmorTextures.LAYER_MAIN, false));
     }
 
     // ---- Custom Colors (0044) ----
