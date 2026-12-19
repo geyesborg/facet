@@ -279,8 +279,13 @@ public final class PropertiesTokenizer {
 					try {
 						metas.add(Integer.parseInt(metaPart));
 					} catch (NumberFormatException e) {
-						ShaderLogger.LOGGER.warn("Warning: the block ID map entry \"{}\" could not be fully parsed:", entry);
-						ShaderLogger.LOGGER.warn("- Metadata ids must be a comma separated list of one or more integers, but {} is not of that form!", segment);
+						// Skipping it would leave metas empty, which downstream means
+						// "any metadata" - the opposite of the narrowing the author
+						// wrote - so the whole entry is refused, like a malformed
+						// state property above. IdMap drops only this entry.
+						throw new IllegalArgumentException("Malformed metadata '" + metaPart
+								+ "' in block entry '" + entry
+								+ "'. Metadata ids must be a comma separated list of integers.", e);
 					}
 				}
 			}
