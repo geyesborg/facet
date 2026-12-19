@@ -19,9 +19,14 @@ import java.util.Locale;
 import java.util.Map;
 
 public class PropertiesPreprocessor {
+	// Passthrough markers swapped in before jcpp and restored after, so characters
+	// jcpp would eat or misread survive preprocessing verbatim.
+	private static final String BACKSLASH_MARKER = "IRIS_PASSTHROUGHBACKSLASH";
+	private static final String HASH_MARKER = "IRIS_PASSTHROUGHHASH";
+
 	// Derived from ShaderProcessor.glslPreprocessSource, which is derived from GlShader from Canvas, licenced under LGPL
 	public static String preprocessSource(String source, ShaderPackOptions shaderPackOptions, Iterable<StringPair> environmentDefines) {
-		if (source.contains(PropertyCollectingListener.PROPERTY_MARKER) || source.contains("IRIS_PASSTHROUGHBACKSLASH")) {
+		if (source.contains(PropertyCollectingListener.PROPERTY_MARKER) || source.contains(BACKSLASH_MARKER) || source.contains(HASH_MARKER)) {
 			throw new RuntimeException("Some shader author is trying to exploit internal Iris implementation details, stop!");
 		}
 
@@ -82,7 +87,7 @@ public class PropertiesPreprocessor {
 	}
 
 	public static String preprocessSource(String source, Iterable<StringPair> environmentDefines) {
-		if (source.contains(PropertyCollectingListener.PROPERTY_MARKER)) {
+		if (source.contains(PropertyCollectingListener.PROPERTY_MARKER) || source.contains(BACKSLASH_MARKER) || source.contains(HASH_MARKER)) {
 			throw new RuntimeException("Some shader author is trying to exploit internal Iris implementation details, stop!");
 		}
 
@@ -111,7 +116,7 @@ public class PropertiesPreprocessor {
 		// Required for Voyager Shader
 		source = cleanLines(source);
 		// TODO: This is a horrible fix to trick the preprocessor into not seeing the backslashes during processing. We need a better way to do this.
-		source = source.replace("\\", "IRIS_PASSTHROUGHBACKSLASH");
+		source = source.replace("\\", BACKSLASH_MARKER);
 
 		preprocessor.addInput(new StringLexerSource(source, true));
 		preprocessor.addFeature(Feature.KEEPCOMMENTS);
@@ -149,7 +154,7 @@ public class PropertiesPreprocessor {
 
 		source = builder.toString();
 
-		return (listener.collectLines() + source).replace("IRIS_PASSTHROUGHBACKSLASH", "\\");
+		return (listener.collectLines() + source).replace(BACKSLASH_MARKER, "\\").replace(HASH_MARKER, "#");
 	}
 
 	private static final String[] DIRECTIVE_PREFIXES = Arrays.stream(PreprocessorCommand.values())
@@ -213,10 +218,11 @@ public class PropertiesPreprocessor {
 			return "";
 		}
 
-		// In PropertyCollectingListener we suppress "unknown preprocessor directive errors" and
-		// assume the line to be a comment, since in .properties files `#` also functions as a comment
-		// marker.
-		return line.indexOf('#') < 0 ? line : line.replace("#", "");
+		// A `#` only starts a comment at line start in .properties files; mid-line it is
+		// part of the value (e.g. a texture path like textures/lut#2.png). Deleting it
+		// silently corrupted such values, so swap it for the passthrough marker jcpp
+		// leaves alone and restore it after preprocessing (see process()).
+		return line.indexOf('#') < 0 ? line : line.replace("#", HASH_MARKER);
 	}
 
 	private static List<String> getBooleanValues(ShaderPackOptions shaderPackOptions) {

@@ -5,6 +5,7 @@ import org.soutalab.facet.shader.shaderpack.StringPair;
 
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -55,5 +56,44 @@ class PropertiesPreprocessorContractTest {
                 """;
         String result = PropertiesPreprocessor.preprocessSource(source, List.<StringPair>of());
         assertTrue(result.contains("foo=bar"), result);
+    }
+
+    @Test
+    void midLineHashSurvivesInsteadOfBeingDeleted() {
+        // '#' only starts a comment at line start in .properties files.
+        // cleanLine used to delete every mid-line '#', silently rewriting
+        // textures/lut#2.png to textures/lut2.png before jcpp ever saw it.
+        String source = """
+                # just a comment
+                customTexture.lut=textures/lut#2.png
+                texture.composite.foo=textures/color#1.png
+                color=#aabbcc
+                label=a#b##c
+                windowsPath=textures\\lut#2.png
+                foo=bar
+                """;
+        String result = PropertiesPreprocessor.preprocessSource(source, List.<StringPair>of());
+        String compact = result.replaceAll("\\s+", "");
+        assertTrue(compact.contains("customTexture.lut=textures/lut#2.png"), result);
+        assertTrue(compact.contains("texture.composite.foo=textures/color#1.png"), result);
+        assertTrue(compact.contains("color=#aabbcc"), result);
+        assertTrue(compact.contains("label=a#b##c"), result);
+        assertTrue(compact.contains("windowsPath=textures\\lut#2.png"), result);
+        assertTrue(compact.contains("foo=bar"), result);
+        assertFalse(compact.contains("textures/lut2.png"), result);
+        assertFalse(compact.contains("justacomment"), result);
+        assertFalse(result.contains("IRIS_PASSTHROUGHHASH"), result);
+        assertFalse(result.contains("IRIS_PASSTHROUGHBACKSLASH"), result);
+    }
+
+    @Test
+    void passthroughMarkersInAuthoredSourceAreRejected() {
+        // The markers are swapped in before jcpp and restored after, so an
+        // authored occurrence would be rewritten on the way out; both
+        // overloads refuse them up front.
+        assertThrows(RuntimeException.class, () -> PropertiesPreprocessor.preprocessSource(
+                "foo=IRIS_PASSTHROUGHHASHbar\n", List.<StringPair>of()));
+        assertThrows(RuntimeException.class, () -> PropertiesPreprocessor.preprocessSource(
+                "foo=IRIS_PASSTHROUGHBACKSLASHbar\n", List.<StringPair>of()));
     }
 }
