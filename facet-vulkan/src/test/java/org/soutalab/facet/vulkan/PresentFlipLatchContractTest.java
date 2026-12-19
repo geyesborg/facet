@@ -88,8 +88,34 @@ class PresentFlipLatchContractTest {
         assertEquals(Long.MIN_VALUE, new FrameCoordinator.FlipLatch().armedFrameId());
     }
 
+    @Test
+    void explicitLatchReArmsSameFrameIdAfterBorrowDecision() {
+        // #2271: menu frames stay on frameId 0 across frames, and a pre-beginFrame probe
+        // can arm the latch before ensureBorrowedFrameImage() runs. Explicit latch() at
+        // beginFrame updates the armed value for the same frameId, while subsequent
+        // resolves within that frame stay pinned to the newly latched value.
+        FrameCoordinator.FlipLatch latch = new FrameCoordinator.FlipLatch();
+        AtomicBoolean live = new AtomicBoolean(false);
+        assertFalse(latch.resolve(0L, live::get));
+        latch.latch(0L, true);
+        assertTrue(latch.resolve(0L, live::get));
+        latch.latch(0L, false);
+        live.set(true);
+        assertFalse(latch.resolve(0L, live::get));
+    }
+
     private static final String ADAPTER =
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanBackendAdapter.java";
+    private static final String DYNAMIC_RENDERING =
+            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/hal/VulkanDynamicRendering.java";
+    private static final String DIRECT_GL_SINK =
+            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanDirectGlSink.java";
+    private static final String LANE2 =
+            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java";
+    private static final String PACK_EXECUTOR =
+            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/pack/PackFrameExecutor.java";
+    private static final String PACK_DEPTH_SEED =
+            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/pack/PackDepthSeedSnapshot.java";
     private static final String LANE1 =
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java";
     private static final String COORDINATOR =
@@ -156,6 +182,63 @@ class PresentFlipLatchContractTest {
         assertTrue(lane1.contains("boolean sourceYFlipped = !packSource\n"
                         + "                && FrameCoordinator.mainTargetFlipLatchedAny();"),
                 "the Hi-Z sourceYFlipped seat must consume the frame's latched flip");
+    }
+
+    @Test
+    void beginFrameReArmsLatchAndExposesTrackerInvalidation() throws IOException {
+        String coordinator = read(COORDINATOR);
+        assertTrue(coordinator.contains("this.mainTargetFlipLatch.latch(this.frameId, mainTargetBorrowed());"),
+                "beginFrame must arm the flip latch right after ensureBorrowedFrameImage (#2271)");
+        assertTrue(coordinator.contains("public static void invalidateViewportScissorTrackersAny()"),
+                "FrameCoordinator must expose viewport/scissor tracker invalidation for the dynamic-rendering funnel");
+    }
+
+    @Test
+    void dynamicRenderingFunnelRespectsSecondaryContentsFlipAndInvalidatesTrackers() throws IOException {
+        // #2271: VulkanDynamicRendering.beginRendering used to emit an unconditional
+        // positive-height viewport on every begin without invalidating Lane 2 / DirectGL
+        // dedup trackers, causing subsequent setViewportAndScissor calls to dedup-skip
+        // and leave borrowed frames drawing upside-down with inverted front-face culling.
+        String dr = read(DYNAMIC_RENDERING);
+        assertTrue(dr.contains("if (!secondaryContents && targets.width() > 0 && targets.height() > 0)"),
+                "secondary-contents rendering instances must not emit primary-CB viewport/scissor");
+        assertTrue(dr.contains("FrameCoordinator.mainTargetFlipLatchedAny()"),
+                "funnel viewport must follow the frame's latched present flip when attaching the borrowed view");
+        assertTrue(dr.contains("PresentFlip.flipViewportY("),
+                "funnel viewport must negate height and flip Y origin on borrowed targets");
+        assertTrue(dr.contains("FrameCoordinator.invalidateViewportScissorTrackersAny()"),
+                "funnel begin must invalidate Lane 2 and DirectGL viewport/scissor dedup trackers");
+    }
+
+    @Test
+    void directGlSinkLane2AndPackFlipSeatsConsumeTheLatch() throws IOException {
+        String sink = read(DIRECT_GL_SINK);
+        assertFalse(sink.contains("FrameCoordinator.mainTargetBorrowedAny()"),
+                "VulkanDirectGlSink must not read live mainTargetBorrowedAny() for flip decisions (#2271)");
+        assertEquals(7, countOccurrences(sink, "FrameCoordinator.mainTargetFlipLatchedAny()"),
+                "all 7 DirectGL sink flip seats must consume the latched flip");
+
+        String lane2 = read(LANE2);
+        assertTrue(lane2.contains("return target != null && this.frame.mainTargetFlipLatched();"),
+                "Lane2ImmediateRecorder.facet$currentTargetFlipped() must consume the latched flip (#2271)");
+        assertTrue(lane2.contains("void facet$invalidateViewportScissorTrackers()"),
+                "Lane2ImmediateRecorder must expose viewport/scissor tracker invalidation");
+
+        String pack = read(PACK_EXECUTOR);
+        assertFalse(pack.contains("mainTargetBorrowedAny()"),
+                "PackFrameExecutor must not fall back to live mainTargetBorrowedAny() (#2271)");
+        String depthSeed = read(PACK_DEPTH_SEED);
+        assertFalse(depthSeed.contains("FrameCoordinator.mainTargetBorrowedAny()"),
+                "PackDepthSeedSnapshot must capture the latched flip (#2271)");
+        assertTrue(depthSeed.contains("FrameCoordinator.mainTargetFlipLatchedAny()"),
+                "PackDepthSeedSnapshot must consume FrameCoordinator.mainTargetFlipLatchedAny()");
+    }
+
+    @Test
+    void deferredLane1CoalesceGuardsAgainstSecondaryContents() throws IOException {
+        String adapter = read(ADAPTER);
+        assertEquals(2, countOccurrences(adapter, "if (!useTerrainWorker\n                        && FrameCoordinator.MAIN_PASS_COALESCE_ENABLED"),
+                "both inline and deferred Lane 1 pass brackets must guard coalesce with !useTerrainWorker");
     }
 
     private static int countOccurrences(String text, String needle) {

@@ -127,11 +127,25 @@ public final class VulkanDynamicRendering {
         // caller that draws under its own rectangle (Lane 1, the pack executor,
         // the DirectGL sink) re-issues its own before its draws, exactly as it
         // did when the inherited state happened to be the full area.
-        if (targets.width() > 0 && targets.height() > 0) {
+        // #2271: (1) secondary-contents instances forbid primary-CB dynamic state commands
+        // (only vkCmdExecuteCommands is valid; secondary CBs set their own viewport/scissor);
+        // (2) when attaching the borrowed present image, use the frame's latched PresentFlip
+        // negative-height viewport so windows that inherit funnel state stay display-ordered;
+        // (3) invalidate Lane 2 and DirectGL viewport/scissor dedup trackers so subsequent
+        // callers never elide their own vkCmdSetViewport against stale pre-begin state.
+        if (!secondaryContents && targets.width() > 0 && targets.height() > 0) {
+            boolean flip = !targets.colorAttachments().isEmpty()
+                    && org.soutalab.facet.vulkan.FrameCoordinator.facet$isBorrowedColorView(
+                            targets.colorAttachments().get(0).imageViewHandle())
+                    && org.soutalab.facet.vulkan.FrameCoordinator.mainTargetFlipLatchedAny();
+            float vpY = flip
+                    ? org.soutalab.facet.vulkan.PresentFlip.flipViewportY((float) targets.height(), 0.0f)
+                    : 0.0f;
+            float vpH = flip ? -(float) targets.height() : (float) targets.height();
             org.lwjgl.vulkan.VkViewport.Buffer funnelViewport =
                     org.lwjgl.vulkan.VkViewport.calloc(1, stack);
-            funnelViewport.get(0).x(0.0f).y(0.0f)
-                    .width((float) targets.width()).height((float) targets.height())
+            funnelViewport.get(0).x(0.0f).y(vpY)
+                    .width((float) targets.width()).height(vpH)
                     .minDepth(0.0f).maxDepth(1.0f);
             VK10.vkCmdSetViewport(cmd, 0, funnelViewport);
             org.lwjgl.vulkan.VkRect2D.Buffer funnelScissor =
@@ -140,6 +154,7 @@ public final class VulkanDynamicRendering {
             funnelScissor.get(0).extent(org.lwjgl.vulkan.VkExtent2D.calloc(stack)
                     .set(targets.width(), targets.height()));
             VK10.vkCmdSetScissor(cmd, 0, funnelScissor);
+            org.soutalab.facet.vulkan.FrameCoordinator.invalidateViewportScissorTrackersAny();
         }
         // #1494 K11: every funnel begin enters the CB attribution table (begin
         // CB x first colour attachment view x per-CB draw count), so the probe

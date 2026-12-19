@@ -44,7 +44,7 @@ public record PackDepthSeedSnapshot(
                 true,
                 DirectGlFrameBridge.mainTargets(),
                 DirectGlFrameBridge.mainImages(),
-                FrameCoordinator.mainTargetBorrowedAny());
+                FrameCoordinator.mainTargetFlipLatchedAny());
     }
 
     /**
