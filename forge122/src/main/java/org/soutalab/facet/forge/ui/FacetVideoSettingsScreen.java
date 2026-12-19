@@ -491,37 +491,84 @@ public class FacetVideoSettingsScreen extends GuiScreen {
         return dirtyVanilla || vsyncBefore != vsyncAfter;
     }
 
-    public void applyChanges() {
+    /** What one Apply did: the side-effect flags of the changes that took effect, and a failure to show. */
+    record ApplyResult(Set<OptionFlag> flags, String failure) {}
+
+    /**
+     * Applies every changed entry and saves. A Facet-target entry is not applied while the Facet
+     * config is read-only (it was quarantined at startup and no save can ever happen), and one
+     * whose save throws is put back: both stay pending and carry a failure to show, instead of
+     * pretending to save (the value held in memory, the side effects fired, the file untouched,
+     * and the change gone after a restart).
+     */
+    static ApplyResult applyEntries(List<OptionEntry<?>> entries, FacetConfig facetOpts,
+                                    java.util.function.BooleanSupplier vsyncNow, boolean vsyncBefore,
+                                    Runnable saveVanilla) {
         Set<OptionFlag> flags = EnumSet.noneOf(OptionFlag.class);
+        Set<OptionFlag> facetFlags = EnumSet.noneOf(OptionFlag.class);
+        List<OptionEntry<?>> appliedFacet = new ArrayList<>();
         boolean dirtyVanilla = false;
-        boolean dirtyFacet = false;
+        int blocked = 0;
+        for (OptionEntry<?> entry : entries) {
+            if (!entry.hasChanged()) {
+                continue;
+            }
+            if (entry.getTarget() == ConfigTarget.FACET) {
+                if (facetOpts.isReadOnly()) {
+                    blocked++;
+                    continue;
+                }
+                facetFlags.addAll(entry.getFlags());
+                appliedFacet.add(entry);
+            } else {
+                flags.addAll(entry.getFlags());
+                dirtyVanilla |= entry.getTarget() == ConfigTarget.VANILLA;
+            }
+            entry.apply();
+        }
+
+        if (needsVanillaSave(dirtyVanilla, vsyncBefore, vsyncNow.getAsBoolean())) {
+            saveVanilla.run();
+        }
+        String failure = null;
+        if (blocked > 0) {
+            failure = "Facet settings are read-only (the config file was unusable and has been set aside), "
+                    + blocked + " change(s) not applied.";
+        }
+        if (!appliedFacet.isEmpty()) {
+            try {
+                facetOpts.save();
+                flags.addAll(facetFlags);
+            } catch (RuntimeException e) {
+                for (OptionEntry<?> entry : appliedFacet) {
+                    entry.unapply();
+                }
+                failure = "Couldn't save Facet settings (" + e.getMessage() + "), " + appliedFacet.size()
+                        + " change(s) not applied.";
+            }
+        }
+        return new ApplyResult(flags, failure);
+    }
+
+    public void applyChanges() {
+        List<OptionEntry<?>> entries = new ArrayList<>();
+        for (OptionPage page : this.pages) {
+            for (OptionGroup group : page.getGroups()) {
+                entries.addAll(group.getOptions());
+            }
+        }
         // Present Mode writes the vanilla vsync flag as the mode's mapping although its own target is
         // FACET, so a changed flag must reach options.txt even when no vanilla-target entry changed;
         // a stale flag there can clear the explicit mode on the next launch.
         boolean vsyncBefore = this.vanillaOpts.getData().enableVsync;
-
-        for (OptionPage page : this.pages) {
-            for (OptionGroup group : page.getGroups()) {
-                for (OptionEntry<?> entry : group.getOptions()) {
-                    if (entry.hasChanged()) {
-                        flags.addAll(entry.getFlags());
-                        dirtyVanilla |= entry.getTarget() == ConfigTarget.VANILLA;
-                        dirtyFacet |= entry.getTarget() == ConfigTarget.FACET;
-                        entry.apply();
-                    }
-                }
-            }
-        }
-
-        if (needsVanillaSave(dirtyVanilla, vsyncBefore, this.vanillaOpts.getData().enableVsync)) {
-            this.vanillaOpts.save();
-        }
-        if (dirtyFacet && !this.facetOpts.isReadOnly()) {
-            this.facetOpts.save();
-        }
-
-        applySideEffects(flags);
+        ApplyResult result = applyEntries(entries, this.facetOpts,
+                () -> this.vanillaOpts.getData().enableVsync, vsyncBefore, this.vanillaOpts::save);
+        this.applyFailure = result.failure();
+        applySideEffects(result.flags());
     }
+
+    /** The last Apply's failure, shown above the footer until the next Apply; null when it succeeded. */
+    private String applyFailure;
 
     private void applySideEffects(Set<OptionFlag> flags) {
         Minecraft client = this.mc != null ? this.mc : Minecraft.getMinecraft();
@@ -1056,6 +1103,10 @@ public class FacetVideoSettingsScreen extends GuiScreen {
                 I18n.format("facet.options.buttons.apply"), changed, mouseX, mouseY);
         drawActionButton(footerDoneX(left, panelW), btnY, btnW, btnH,
                 I18n.format("gui.done"), !changed, mouseX, mouseY);
+        if (this.applyFailure != null) {
+            String shown = this.fontRenderer.trimStringToWidth(this.applyFailure, Math.max(0, panelW - 16));
+            this.fontRenderer.drawStringWithShadow(shown, left + 8, btnY - this.fontRenderer.FONT_HEIGHT - 2, 0xFFFF6B6B);
+        }
     }
 
     private void drawActionButton(int x, int y, int w, int h, String label, boolean enabled, int mouseX, int mouseY) {
