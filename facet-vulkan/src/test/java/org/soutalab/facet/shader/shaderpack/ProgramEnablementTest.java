@@ -406,4 +406,34 @@ class ProgramEnablementTest {
                 values(Map.of(), Map.of("QUALITY", "0"))));
         assertFalse(ProgramEnablement.evaluate("!QUALITY", values));
     }
+
+    @Test
+    void overDeepGateFailsClosedInsteadOfOverflowing() {
+        // parseUnary recursed per ! and parseParenthesised per (, with no
+        // cap, so a hostile gate overflowed the stack out of pack load.
+        // Over-deep nesting is malformed: off, even when the even count
+        // would otherwise open the gate.
+        OptionValues values = values(Map.of("MOTION_BLUR", true), Map.of());
+        assertFalse(ProgramEnablement.evaluate("!".repeat(10_000) + "MOTION_BLUR", values));
+        assertFalse(ProgramEnablement.evaluate(
+                "(".repeat(10_000) + "MOTION_BLUR" + ")".repeat(10_000), values));
+        assertFalse(ProgramEnablement.evaluate("!(".repeat(10_000) + "MOTION_BLUR"
+                + ")".repeat(10_000), values));
+        assertFalse(ProgramEnablement.evaluate(
+                "-(".repeat(10_000) + "1" + ")".repeat(10_000) + " == -1", values));
+
+        // Shallow nesting still tracks the option.
+        assertTrue(ProgramEnablement.evaluate("!".repeat(100) + "MOTION_BLUR", values));
+        assertFalse(ProgramEnablement.evaluate("!".repeat(101) + "MOTION_BLUR", values));
+        assertTrue(ProgramEnablement.evaluate(
+                "(".repeat(100) + "MOTION_BLUR" + ")".repeat(100), values));
+        assertTrue(ProgramEnablement.evaluate("!(".repeat(50) + "MOTION_BLUR"
+                + ")".repeat(50), values));
+
+        // Flat chains are not nesting and stay uncapped.
+        assertTrue(ProgramEnablement.evaluate(
+                "MOTION_BLUR && ".repeat(1_000) + "MOTION_BLUR", values));
+        assertTrue(ProgramEnablement.evaluate(
+                "(MOTION_BLUR) || ".repeat(1_000) + "MOTION_BLUR", values));
+    }
 }
