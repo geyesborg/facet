@@ -339,6 +339,8 @@ public class FacetVideoSettingsScreen extends GuiScreen {
 
     @Override
     public void initGui() {
+        // A pack dropped into the folder while the game ran shows on the next open.
+        ShaderPackAccess.runtime().invalidateAvailablePacks();
         Keyboard.enableRepeatEvents(true);
         clampScroll();
         clampSidebarScroll();
