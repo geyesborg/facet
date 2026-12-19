@@ -5,6 +5,7 @@ import java.util.Map;
 import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.function.IntUnaryOperator;
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.MathHelper;
 
 import org.soutalab.facet.core.geometry.FaceVariants;
@@ -236,6 +237,42 @@ final class TerrainCtm {
         ModCtmTexture.Joins joins = mod.texture().joins();
         return resolve(joins.connectsInside(modSettings.connectInside()) ? mod.joinedInside() : mod.joined(),
                 snapshot, data, i, dir, original, joins);
+    }
+
+    /**
+     * The centre-vertex UV warp of one face of an {@code eldritch} mod texture
+     * (#2114 ruling, part 1): the {@code {offsetU, offsetV}} pair the general
+     * path's subdivision seat adds to the face centre's sprite-local UV
+     * (0.5, 0.5), or null when the face's sprite carries no eldritch texture
+     * (or the state is one the CTM mod draws itself, whose faces
+     * {@link #replacement} likewise leaves alone). The seed is the one
+     * {@code TextureTypeEldritch.Context} builds - the block's world position
+     * wrapped per axis with {@code & 7}, then
+     * {@code MathHelper.getPositionRandom} - never the unwrapped
+     * {@code getCoordinateRandom} seed {@link #gridTile} uses, which belongs
+     * to the grid types. The offset rides this parallel query, not
+     * {@link Tile}: a tile carries a sprite and a cell, no floats.
+     */
+    float[] eldritchWarp(WorldSectionSnapshot snapshot, BlockFaceData data, int i, int dir, int original) {
+        if (dir < 0 || dir >= TerrainDirs.COUNT) {
+            return null;
+        }
+        if (data.isDynamicModel(snapshot.stateAt(i))) {
+            return null;
+        }
+        ModTexture mod = stateMods.isEmpty() ? null : stateMods.get(stateKey(snapshot.stateAt(i), original));
+        if (mod == null) {
+            mod = mods.get(original);
+        }
+        if (mod == null || mod.texture().type() != ModCtmTexture.Type.ELDRITCH) {
+            return null;
+        }
+        int size = WorldSectionSnapshot.SIZE;
+        int x = snapshot.sectionX() * 16 + i % size - 1;
+        int y = snapshot.sectionY() * 16 + i / (size * size) - 1;
+        int z = snapshot.sectionZ() * 16 + i / size % size - 1;
+        long seed = MathHelper.getPositionRandom(new BlockPos(x & 7, y & 7, z & 7));
+        return ModCtmTexture.eldritchCentreOffset(seed, dir);
     }
 
     /** The cell a CTM mod {@code pattern} or {@code random} texture draws on one face (ModCtmTexture). */
