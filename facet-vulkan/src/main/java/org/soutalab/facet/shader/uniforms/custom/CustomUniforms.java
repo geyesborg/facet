@@ -56,7 +56,15 @@ public class CustomUniforms implements FunctionContext {
                 },
                 true);
 
+        // A declared variable named like a built-in input collides with it: the fixed-input
+        // holder wins every lookup, so the declaration was never read, yet it was still exported
+        // under the same name as the built-in (two entries, one name). Drop it, and name it.
+        Set<String> collidingNames = new java.util.LinkedHashSet<>();
         for (Builder.Variable variable : variableSpecs.values()) {
+            if (this.inputHolder.get(variable.name) != null) {
+                collidingNames.add(variable.name);
+                continue;
+            }
             try {
                 Expression expression = resolver.resolveExpression(variable.type, variable.expression);
                 CachedUniform cachedUniform = CachedUniform.forExpression(variable.name, variable.type, expression, this);
@@ -144,13 +152,22 @@ public class CustomUniforms implements FunctionContext {
         // nothing, so name every dropped variable instead of vanishing silently.
         Set<CachedUniform> orderedSet = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
         orderedSet.addAll(ordered);
+        List<String> allDropped = new ArrayList<>();
         List<String> dropped = new ArrayList<>();
-        for (CachedUniform variable : this.variables.values()) {
-            if (!orderedSet.contains(variable)) {
-                dropped.add(variable.getName());
+        for (Builder.Variable spec : variableSpecs.values()) {
+            CachedUniform variable = this.variables.get(spec.name);
+            if (collidingNames.contains(spec.name)) {
+                allDropped.add(spec.name);
+            } else if (variable != null && !orderedSet.contains(variable)) {
+                allDropped.add(spec.name);
+                dropped.add(spec.name);
             }
         }
-        this.droppedVariableNames = Collections.unmodifiableList(dropped);
+        this.droppedVariableNames = Collections.unmodifiableList(allDropped);
+        if (!collidingNames.isEmpty()) {
+            ShaderLogger.LOGGER.warn(
+                    "Dropping custom uniform variable(s) named like a built-in input: {}", collidingNames);
+        }
         if (!dropped.isEmpty()) {
             ShaderLogger.LOGGER.warn(
                     "Dropping custom uniform variable(s) with cyclic or broken dependencies: {}", dropped);
