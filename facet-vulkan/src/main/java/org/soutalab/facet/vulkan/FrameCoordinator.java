@@ -1920,6 +1920,19 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             return;
         }
         closeMainCoalescedPassIfOpen();
+        // #1494 K30 P2: the frame colour image's readback at this frame
+        // boundary - every window/pass of the frame has been recorded and
+        // the coalesced pass is closed, and the frame's buffer has not
+        // been submitted yet. The probe gate joins it to the sink joined
+        // batch of the same audit interval. Recording only.
+        if (this.funnel != null && this.funnel.frameTarget != null
+                && Discrim1494PresentProbe.k30ShouldReadbackPostFrame()) {
+            int[] k30Pixels = this.funnel.owner.facet$readImageRectangle(
+                    this.funnel.frameTarget.colorImage(), 0, 0,
+                    this.funnel.targetWidth, this.funnel.targetHeight,
+                    this.funnel.frameTarget.colorImageLayout());
+            Discrim1494PresentProbe.noteK30PostFrame(0, this.funnel.frameTarget.colorImage(), k30Pixels);
+        }
         // Main seat for the W2-16 deferred release (q-facet-v040-1032): every window release deferred on the
         // unified-buffer path is recorded here, after the last window's records and before the buffer ends,
         // so a frame pays the release pair once instead of once per window.
@@ -3682,6 +3695,19 @@ public void setLastFrameReachedQueue(boolean reached) {
             org.soutalab.facet.vulkan.hal.VulkanDynamicRendering.endRendering(this.commandBuffer);
             this.commandState.endPass();
             org.soutalab.facet.vulkan.VulkanDisplayListCensus.setRenderPassOpen(false);
+            // #1494 K30 P1 (coalesced form): the frame colour image's
+            // readback right after the coalesced main pass's real
+            // endRendering - the close the Lane2 window seat deferred to
+            // here. The probe gate joins it to the sink joined batch.
+            // Recording only.
+            if (this.funnel != null && this.funnel.frameTarget != null
+                    && Discrim1494PresentProbe.k30ShouldReadbackStore()) {
+                int[] k30Pixels = this.funnel.owner.facet$readImageRectangle(
+                        this.funnel.frameTarget.colorImage(), 0, 0,
+                        this.funnel.targetWidth, this.funnel.targetHeight,
+                        this.funnel.frameTarget.colorImageLayout());
+                Discrim1494PresentProbe.noteK30Store(0, this.funnel.frameTarget.colorImage(), k30Pixels);
+            }
         }
         if (this.funnel != null) {
             this.funnel.facet$resetOpenPassFormats();

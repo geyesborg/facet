@@ -1478,6 +1478,8 @@ public final class Discrim1494PresentProbe {
         k21Fogged = 0;
         k21OutBlack = 0;
         k21PostSinkBlack = -1L;
+        k30StoreCaptured = false;
+        k30PostFrameCaptured = false;
         return auditK21Text;
     }
 
@@ -1777,7 +1779,9 @@ public final class Discrim1494PresentProbe {
                 + " k28ArmUploadWriter=" + k28WriterRingText(floor, lane3Now)
                 + " k28M2Publish=" + k28M2PublishText
                 + " k28M2CallSite=" + k28M2CallSiteText
-                + " k29PrePublish=" + k29PrePublishText;
+                + " k29PrePublish=" + k29PrePublishText
+                + " k30Store=" + k30StoreText
+                + " k30PostFrame=" + k30PostFrameText;
     }
 
     // --- #1494 K25 instruments (facet-1494k25impl-1219, PREREG-K25 comment
@@ -2310,6 +2314,80 @@ public final class Discrim1494PresentProbe {
         if (!enabled()) return;
         k29PrePublishReadbacks++;
         k29PrePublishText = k29EntryText(guest, image, pixels);
+    }
+
+    // --- #1494 K30 instruments (PREREG-K30 in
+    // night-queue/facet-1494k30-1219/PREREG-K30.md, issue #1494 comment
+    // 7864414535): K29-B showed the frame colour image is already
+    // full-black at the publish door (M1) while the sink fragment output
+    // is non-black, so the blackening sits in store / copy / clear /
+    // layout transition between them. K30 bisects that window at two
+    // new readback seats on the same frame colour image, in the K29
+    // form (synchronous device readback, recording only, capped):
+    // P1 (k30Store) at the real endRendering of the pass holding the
+    // sink joined batch - the Lane2 winPassEnd close, or, when
+    // MAIN_PASS_COALESCE defers that close, the
+    // FrameCoordinator.closeMainCoalescedPassIfOpen seat; the first
+    // such close after the K21a joined identity is noted is the seat,
+    // and the capture is taken once per audit interval. P2
+    // (k30PostFrame) at the FrameCoordinator submit seat, after every
+    // window/pass of the same frame has been recorded and before the
+    // frame's submission. The frame colour image has no guest texture
+    // name at these seats, so the guest field is 0. Resolve is absent
+    // by code inspection (single-sample frame image, no resolve
+    // attachment), so no seat observes it. The capture flags reset
+    // with the K21 interval in snapshotK21AuditText.
+    private static String k30StoreText = "NA";
+    private static String k30PostFrameText = "NA";
+    private static boolean k30StoreCaptured;
+    private static boolean k30PostFrameCaptured;
+    private static int k30Readbacks;
+
+    /** Pure: whether one readback value is full-black. */
+    static boolean k30FullBlack(int black, int total) {
+        return total > 0 && black == total;
+    }
+
+    /**
+     * Pure: the PREREG-K30 verdict band. Each seat is known or unknown
+     * and, when known, full-black or not; the band names the first
+     * interval in which black appears, or K30-D when a seat is missing
+     * or no seat is black (which contradicts the K29 result).
+     */
+    static String k30Band(boolean p1Known, boolean p1FullBlack,
+            boolean p2Known, boolean p2FullBlack,
+            boolean m1Known, boolean m1FullBlack) {
+        if (!p1Known || !p2Known || !m1Known) return "K30-D";
+        if (p1FullBlack) return "K30-A";
+        if (p2FullBlack) return "K30-B";
+        if (m1FullBlack) return "K30-C";
+        return "K30-D";
+    }
+
+    /** P1 seat gate (K30): once per audit interval, after the joined batch is noted. */
+    public static synchronized boolean k30ShouldReadbackStore() {
+        return enabled() && !k30StoreCaptured && k21JoinedIndexCount >= 0L && k30Readbacks < 512;
+    }
+
+    /** P1 seat (K30): the colour image's readback right after the sink pass's real close. */
+    public static synchronized void noteK30Store(int guest, long image, int[] pixels) {
+        if (!enabled()) return;
+        k30Readbacks++;
+        k30StoreCaptured = true;
+        k30StoreText = k29EntryText(guest, image, pixels);
+    }
+
+    /** P2 seat gate (K30): once per audit interval, after the joined batch is noted. */
+    public static synchronized boolean k30ShouldReadbackPostFrame() {
+        return enabled() && !k30PostFrameCaptured && k21JoinedIndexCount >= 0L && k30Readbacks < 512;
+    }
+
+    /** P2 seat (K30): the colour image's readback after the frame's recording, before submit. */
+    public static synchronized void noteK30PostFrame(int guest, long image, int[] pixels) {
+        if (!enabled()) return;
+        k30Readbacks++;
+        k30PostFrameCaptured = true;
+        k30PostFrameText = k29EntryText(guest, image, pixels);
     }
 
     /** Pure: names a VkAttachmentLoadOp value. */
