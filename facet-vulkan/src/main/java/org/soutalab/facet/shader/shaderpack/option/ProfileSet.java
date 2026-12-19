@@ -69,7 +69,14 @@ public class ProfileSet {
 		LinkedHashMap<String, Profile> profiles = new LinkedHashMap<>();
 
 		for (String name : tree.keySet()) {
-			profiles.put(name, parse(name, new ArrayList<>(), tree, optionSet));
+			// One missing or cyclic include used to abort the whole pack, even when the
+			// profile was never selected. Skip only the profile that cannot be built; a
+			// profile that includes it fails the same way and is skipped too.
+			try {
+				profiles.put(name, parse(name, new ArrayList<>(), tree, optionSet));
+			} catch (IllegalArgumentException e) {
+				ShaderLogger.LOGGER.warn("Skipping profile \"" + name + "\": " + e.getMessage());
+			}
 		}
 
 		return new ProfileSet(profiles);

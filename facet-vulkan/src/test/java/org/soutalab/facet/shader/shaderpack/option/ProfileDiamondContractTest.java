@@ -7,7 +7,6 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * A profile that two of its dependencies both include (a diamond) is not a
@@ -45,20 +44,22 @@ class ProfileDiamondContractTest {
 
     @Test
     void realCyclesAreStillRefused() {
+        // A cycle is still not built (its profiles are skipped, see
+        // ProfileIncludeFailureContractTest), never accepted as a diamond.
         Map<String, List<String>> twoStep = new LinkedHashMap<>();
         twoStep.put("a", List.of("profile.b"));
         twoStep.put("b", List.of("profile.a"));
-        assertThrows(IllegalArgumentException.class, () -> build(twoStep));
+        assertEquals(0, build(twoStep).size());
 
         Map<String, List<String>> self = new LinkedHashMap<>();
         self.put("a", List.of("profile.a"));
-        assertThrows(IllegalArgumentException.class, () -> build(self));
+        assertEquals(0, build(self).size());
 
         Map<String, List<String>> viaDiamond = new LinkedHashMap<>();
         viaDiamond.put("base", List.of("profile.top"));
         viaDiamond.put("left", List.of("profile.base"));
         viaDiamond.put("right", List.of("profile.base"));
         viaDiamond.put("top", List.of("profile.left", "profile.right"));
-        assertThrows(IllegalArgumentException.class, () -> build(viaDiamond));
+        assertEquals(0, build(viaDiamond).size());
     }
 }
