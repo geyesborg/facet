@@ -515,6 +515,36 @@ class RandomEntitiesContractTest {
     }
 
     @Test
+    void anEntryIndexPastIntMaxIsARefusedEntryNotADroppedKey() {
+        List<String> variants = List.of("v1.png", "v2.png", "v3.png");
+        // The sole entry has an index that does not fit an int. Dropping it left no entries, so
+        // the resolver chose uniformly among every variant everywhere.
+        MobRuleList sole = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.2147483648=2\nbiomes.2147483648=desert\n"));
+        assertEquals(1, sole.entries().size());
+        assertTrue(sole.entries().get(0).neverMatches());
+        assertEquals(List.of("entry .2147483648 never matches: the index is larger than 2147483647"),
+                sole.diagnostics());
+        for (int seed = 0; seed < 8; seed++) {
+            assertEquals("v1.png",
+                    RandomEntityResolver.resolveWithSeed(seed, "v1.png", variants, sole, 0, 64, 0, null),
+                    "the base texture, not a uniform pick: seed " + seed);
+        }
+        // the nbt.N.TAG form, a long digit run, and a numbered entry beside it
+        MobRuleList mixed = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=3\nnbt.99999999999999999999.Foo=bar\nskins.99999999999=2\n"));
+        assertEquals(2, mixed.entries().size());
+        assertFalse(mixed.entries().get(0).neverMatches());
+        assertEquals(1, mixed.entries().get(0).index());
+        assertTrue(mixed.entries().get(1).neverMatches());
+        assertEquals(2, mixed.diagnostics().size());
+        // the largest int is still an ordinary entry, and a non-digit suffix is still ignored
+        MobRuleList ok = MobRuleList.parse(McPatcherProperties.parse("skins.2147483647=2\nskins.abc=2\n"));
+        assertEquals(1, ok.entries().size());
+        assertFalse(ok.entries().get(0).neverMatches());
+    }
+
+    @Test
     void failClosedEntriesCarryDiagnostics() {
         // Every seat that retains an entry as never-matching names the
         // reason, so the runtime WARN log can tell the pack author why.
