@@ -369,4 +369,41 @@ class ProgramEnablementTest {
         assertTrue(ProgramEnablement.evaluate("FAST", named));
         assertTrue(ProgramEnablement.evaluate("E == 1", named));
     }
+
+    @Test
+    void malformedGateFailsClosedEvenNegated() {
+        // A missing operand used to read as a synthetic false that a leading
+        // negation flipped to true, so a malformed gate ran its program
+        // unconditionally. Malformed means off, negated or not.
+        OptionValues values = values(Map.of("MOTION_BLUR", true), Map.of("QUALITY", "2"));
+        assertFalse(ProgramEnablement.evaluate("!", values));
+        assertFalse(ProgramEnablement.evaluate("!QUALITY ==", values));
+        assertFalse(ProgramEnablement.evaluate("!defined()", values));
+        assertFalse(ProgramEnablement.evaluate("!(QUALITY ==)", values));
+        assertFalse(ProgramEnablement.evaluate("!()", values));
+        assertFalse(ProgramEnablement.evaluate("QUALITY || !", values));
+        assertFalse(ProgramEnablement.evaluate("!QUALITY ||",
+                values(Map.of(), Map.of("QUALITY", "0"))));
+        // The unnegated malformed forms stay off, as before.
+        assertFalse(ProgramEnablement.evaluate("QUALITY ==", values));
+        assertFalse(ProgramEnablement.evaluate("defined()", values));
+        assertFalse(ProgramEnablement.evaluate("(QUALITY ==)", values));
+        // A missing closing parenthesis is malformed too, not a gate that
+        // happens to evaluate.
+        assertFalse(ProgramEnablement.evaluate("(QUALITY == 2", values));
+        assertFalse(ProgramEnablement.evaluate("!(QUALITY == 0", values));
+        assertFalse(ProgramEnablement.evaluate("((QUALITY == 2)", values));
+
+        // Well-formed negated gates still track the option.
+        assertFalse(ProgramEnablement.evaluate("!MOTION_BLUR", values));
+        assertTrue(ProgramEnablement.evaluate("!MOTION_BLUR",
+                values(Map.of("MOTION_BLUR", false), Map.of())));
+        assertFalse(ProgramEnablement.evaluate("!(QUALITY == 2)", values));
+        assertTrue(ProgramEnablement.evaluate("!(QUALITY == 0)", values));
+        assertFalse(ProgramEnablement.evaluate("!defined(MOTION_BLUR)", values));
+        assertTrue(ProgramEnablement.evaluate("!defined(UNDEFINED_LEVEL)", values));
+        assertTrue(ProgramEnablement.evaluate("!QUALITY",
+                values(Map.of(), Map.of("QUALITY", "0"))));
+        assertFalse(ProgramEnablement.evaluate("!QUALITY", values));
+    }
 }
