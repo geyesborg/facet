@@ -140,7 +140,16 @@ public record CitRule(
             if (key.startsWith("components.")) {
                 return key + " is not supported";
             }
-            if (key.startsWith("nbt.") && !e.getValue().isEmpty()) {
+            if (key.startsWith("nbt.")) {
+                // A blank path or value used to be dropped or stored as "", which
+                // installs the rule for every item (or negates to match everything).
+                // Matching a true empty string is a separate feature, so refuse it.
+                if (key.substring("nbt.".length()).isBlank()) {
+                    return key + ": nbt condition has no path";
+                }
+                if (e.getValue().isEmpty() || e.getValue().get(e.getValue().size() - 1).isBlank()) {
+                    return key + ": nbt condition has no value";
+                }
                 String reason = CitMatcher.nbtValueRefusal(e.getValue().get(e.getValue().size() - 1));
                 if (reason != null) {
                     return key + ": " + reason;
