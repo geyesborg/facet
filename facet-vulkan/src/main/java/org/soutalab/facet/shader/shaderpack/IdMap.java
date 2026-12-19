@@ -385,8 +385,19 @@ public class IdMap {
                 }
             }
 
+            if (entriesById.containsKey(intId)) {
+                // Alternate spellings (block.100, block.0100, block.+100) are distinct
+                // Properties keys for the same id; warn like the item/entity/layer
+                // duplicate paths instead of silently overwriting.
+                ShaderLogger.LOGGER.warn("Duplicate block id in " + fileName + " [" + key + "]: id "
+                        + intId + " is already mapped; the later mapping wins");
+            }
             entriesById.put(intId, Collections.unmodifiableList(entries));
-            if (!tags.isEmpty()) {
+            if (tags.isEmpty()) {
+                // The winning line has no tags, so tags from an overwritten line
+                // must not survive alongside its entries.
+                tagsById.remove(intId);
+            } else {
                 tagsById.put(intId, Collections.unmodifiableList(tags));
             }
         });
