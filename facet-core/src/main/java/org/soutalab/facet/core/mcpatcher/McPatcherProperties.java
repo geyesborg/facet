@@ -91,6 +91,11 @@ public final class McPatcherProperties {
         int sep = -1;
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
+            if (c == '\\') {
+                // A backslash escapes the next character, so \= \: and "\ " stay in the key.
+                i++;
+                continue;
+            }
             if (c == '=' || c == ':') {
                 sep = i;
                 break;
@@ -128,7 +133,7 @@ public final class McPatcherProperties {
         if (key.isEmpty()) {
             return;
         }
-        map.computeIfAbsent(key, k -> new ArrayList<>()).add(unescape(value));
+        map.computeIfAbsent(unescape(key), k -> new ArrayList<>()).add(unescape(value));
     }
 
     private static String stripLeading(String s) {
