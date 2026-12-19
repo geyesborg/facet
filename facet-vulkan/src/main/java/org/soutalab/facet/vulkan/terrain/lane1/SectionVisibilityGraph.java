@@ -230,8 +230,10 @@ public final class SectionVisibilityGraph {
                     double dx = pose.x() - mainCacheX;
                     double dy = pose.y() - mainCacheY;
                     double dz = pose.z() - mainCacheZ;
+                    // Worst-case plane shift at RD=16 (256 blocks): 0.75 (cam) + 0.10 (d) +
+                    // sqrt(3)*0.00025*256 (~0.11) = ~0.96 < 1.0-block AABB pad, keeping reuse conservative.
                     if (dx * dx + dy * dy + dz * dz < 0.5625
-                            && frustum.planesWithinTolerance(mainCacheFrustum, 0.002f, 0.75f)) {
+                            && frustum.planesWithinTolerance(mainCacheFrustum, 0.00025f, 0.10f)) {
                         return mainVisibleBits;
                     }
                 }
@@ -381,8 +383,8 @@ public final class SectionVisibilityGraph {
                         continue;
                     }
                     if (rVerdict == FrustumPlanes.INTERSECT
-                            && !frustum.intersectsSectionAabb(
-                                    worldX * 16.0 - camX, worldY * 16.0 - camY, worldZ * 16.0 - camZ)) {
+                            && !frustum.intersectsSectionAabbPadded(
+                                    worldX * 16.0 - camX, worldY * 16.0 - camY, worldZ * 16.0 - camZ, 1.0)) {
                         continue;
                     }
                     int cell = yzBase + x;
@@ -409,8 +411,8 @@ public final class SectionVisibilityGraph {
                         continue;
                     }
                     if (rVerdict == FrustumPlanes.INTERSECT
-                            && !frustum.intersectsSectionAabb(
-                                    worldX * 16.0 - camX, worldY * 16.0 - camY, worldZ * 16.0 - camZ)) {
+                            && !frustum.intersectsSectionAabbPadded(
+                                    worldX * 16.0 - camX, worldY * 16.0 - camY, worldZ * 16.0 - camZ, 1.0)) {
                         continue;
                     }
                     int cell = yzBase + x;

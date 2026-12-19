@@ -903,6 +903,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private long hiZSampler;
     private boolean hiZGuarded;
     private boolean hiZValid;
+    /** Store generation when the current Hi-Z pyramid was built (-1 = none). */
+    private long hiZPyramidStoreGeneration = -1L;
     private int hiZGuardCount;
     private long hiZInlineBuilds;
     private int gridOriginX;
@@ -1318,6 +1320,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             hasPrevView = false;
             frustum = null;
             hiZValid = false;
+            hiZPyramidStoreGeneration = -1L;
             vanillaHiZGate.reset();
             staticCullGate.reset();
             occlusionManager.clearWorld();
@@ -1848,11 +1851,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             this.occlusionManager.clearWorld();
         }
         if (cameraSection == null || this.frameId != frameId || switchedMode) {
-            hiZGuarded = switchedMode || (cameraSection != null && (
-                    Math.abs(viewProj16[5] - viewProj[5]) > 0.15f * Math.abs(viewProj[5])
-                    || Math.abs((long) nextCamera.x() - cameraSection.x()) > 4
-                    || Math.abs((long) nextCamera.y() - cameraSection.y()) > 4
-                    || Math.abs((long) nextCamera.z() - cameraSection.z()) > 4));
+            hiZGuarded = facet$shouldGuardTemporalHiZ(switchedMode, cameraSection != null,
+                    viewProj, viewProj16,
+                    currentCamX, currentCamY, currentCamZ,
+                    origin.x(), origin.y(), origin.z(),
+                    hiZPyramidStoreGeneration, store.generation());
             if (hiZGuarded && hiZGuardCount < Integer.MAX_VALUE) {
                 hiZGuardCount++;
             }
@@ -3935,11 +3938,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             this.occlusionManager.clearWorld();
         }
         if (cameraSection == null || this.frameId != mainFrame || switchedMode) {
-            hiZGuarded = switchedMode || (cameraSection != null && (
-                    Math.abs(viewProj16[5] - viewProj[5]) > 0.15f * Math.abs(viewProj[5])
-                    || Math.abs((long) nextCamera.x() - cameraSection.x()) > 4
-                    || Math.abs((long) nextCamera.y() - cameraSection.y()) > 4
-                    || Math.abs((long) nextCamera.z() - cameraSection.z()) > 4));
+            hiZGuarded = facet$shouldGuardTemporalHiZ(switchedMode, cameraSection != null,
+                    viewProj, viewProj16,
+                    currentCamX, currentCamY, currentCamZ,
+                    origin.x(), origin.y(), origin.z(),
+                    hiZPyramidStoreGeneration, store.generation());
             if (hiZGuarded && hiZGuardCount < Integer.MAX_VALUE) {
                 hiZGuardCount++;
             }
@@ -4761,6 +4764,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      */
     public synchronized void invalidateHiZPyramid() {
         hiZValid = false;
+        hiZPyramidStoreGeneration = -1L;
         if (pyramid != null) {
             pyramid.built = false;
         }
@@ -4790,8 +4794,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 || owned.width() <= 0 || owned.height() <= 0 || target.depthImage() == VK10.VK_NULL_HANDLE) {
             return null;
         }
-        if (!hiZExplicitlyForced && !vanillaHiZGate.shouldBuild()) {
+        if (!hiZExplicitlyForced && (hiZGuarded || !vanillaHiZGate.shouldBuild())) {
             hiZValid = false;
+            hiZPyramidStoreGeneration = -1L;
             if (pyramid != null) {
                 pyramid.built = false;
             }
@@ -4969,10 +4974,13 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         // false (its depthtex0 is never the borrowed present image).
         boolean sourceYFlipped = !packSource
                 && FrameCoordinator.mainTargetFlipLatchedAny();
+        long buildStoreGeneration = store.generation();
         if (split) {
             long seedFrame = frameId;
-            return graphicsValue -> submitHiZReduction(async, graphicsValue, image, slot, seedFrame, sourceYFlipped);
+            return graphicsValue -> submitHiZReduction(async, graphicsValue, image, slot, seedFrame,
+                    sourceYFlipped, buildStoreGeneration);
         }
+        hiZPyramidStoreGeneration = buildStoreGeneration;
         image.yFlipped = sourceYFlipped;
         image.built = true;
         hiZValid = !hiZGuarded;
@@ -5007,7 +5015,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     }
 
     private synchronized void submitHiZReduction(AsyncComputeQueue async, long graphicsValue, HiZImage image,
-                                                 int slot, long seedFrame, boolean sourceYFlipped) {
+                                                 int slot, long seedFrame, boolean sourceYFlipped,
+                                                 long buildStoreGeneration) {
         image.inGeneral = true;
         image.built = false;
         hiZValid = false;
@@ -5042,6 +5051,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             hiZReductionTiming.submitted(slot, seedFrame, image.computeValue);
         }
         hiZSlots[slot].computeValue = image.computeValue;
+        hiZPyramidStoreGeneration = buildStoreGeneration;
         image.yFlipped = sourceYFlipped;
         image.built = true;
         hiZValid = !hiZGuarded;
@@ -5053,6 +5063,61 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * and {@code -1} for {@link org.soutalab.facet.vulkan.PresentFlip} display-order depth
      * (row 0 = top, {@code ndc.y = +1}).
      */
+    /**
+     * Maximum camera translation (blocks squared) tolerated by 1-pass temporal Hi-Z
+     * without disocclusion risk: any translation past 0.01 blocks can shift parallax
+     * past a nearby foreground edge and expose previously occluded terrain sections.
+     */
+    static final double HIZ_MAX_TRANSLATION_SQ = 1.0e-4;
+
+    /**
+     * Maximum per-entry delta in the view-projection matrix tolerated by 1-pass temporal
+     * Hi-Z without disocclusion risk (camera rotation or FOV change).
+     */
+    static final float HIZ_MAX_VIEWPROJ_DELTA = 1.0e-3f;
+
+    /**
+     * Returns {@code true} when 1-pass temporal Hi-Z must be guarded (skipped for this
+     * frame) because disocclusion can occur between the previous frame's depth pyramid
+     * and the current frame. Without a second-pass disocclusion redraw, any camera
+     * translation, camera rotation, FOV change, mode switch, or terrain geometry change
+     * ({@code currentStoreGeneration != pyramidStoreGeneration}) can expose sections
+     * that were occluded in the previous frame's depth buffer, causing 1-frame
+     * transparent holes in terrain.
+     */
+    static boolean facet$shouldGuardTemporalHiZ(boolean switchedMode,
+                                                boolean hasPrevCamera,
+                                                float[] prevViewProj, float[] nextViewProj,
+                                                double prevCamX, double prevCamY, double prevCamZ,
+                                                double nextCamX, double nextCamY, double nextCamZ,
+                                                long pyramidStoreGeneration, long currentStoreGeneration) {
+        if (switchedMode) {
+            return true;
+        }
+        if (!hasPrevCamera) {
+            return false;
+        }
+        if (pyramidStoreGeneration >= 0L && pyramidStoreGeneration != currentStoreGeneration) {
+            return true;
+        }
+        double dx = nextCamX - prevCamX;
+        double dy = nextCamY - prevCamY;
+        double dz = nextCamZ - prevCamZ;
+        if (dx * dx + dy * dy + dz * dz > HIZ_MAX_TRANSLATION_SQ) {
+            return true;
+        }
+        if (prevViewProj != null && nextViewProj != null) {
+            int len = Math.min(prevViewProj.length, nextViewProj.length);
+            for (int i = 0; i < len; i++) {
+                float delta = Math.abs(nextViewProj[i] - prevViewProj[i]);
+                if (delta > HIZ_MAX_VIEWPROJ_DELTA || Float.isNaN(delta)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     static int hiZActiveFlag(boolean hiZActive, boolean yFlipped) {
         if (!hiZActive) {
             return 0;
