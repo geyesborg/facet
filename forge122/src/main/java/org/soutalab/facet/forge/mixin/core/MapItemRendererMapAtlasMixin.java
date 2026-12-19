@@ -121,6 +121,10 @@ public class MapItemRendererMapAtlasMixin {
      * quad's vanilla 0..1 UVs are remapped into the slot's atlas rect; with
      * no slot armed the call passes through unchanged.
      */
+    /** Caller-owned destination for the allocation-free UV remap (#1822):
+     * read synchronously into the builder below, never retained. */
+    private static final float[] facet$remapScratch = new float[2];
+
     @Redirect(method = {"renderMap", "func_148250_a"}, require = 0,
             at = @At(value = "INVOKE",
                     target = "Lnet/minecraft/client/renderer/BufferBuilder;func_181673_a(DD)Lnet/minecraft/client/renderer/BufferBuilder;",
@@ -129,7 +133,7 @@ public class MapItemRendererMapAtlasMixin {
         if (facet$activeSlot >= 0) {
             try {
                 float[] remapped = MapAtlasWiring.shared()
-                        .remapUv(facet$activeTextureId, (float) u, (float) v);
+                        .remapUvInto(facet$activeTextureId, (float) u, (float) v, facet$remapScratch);
                 return builder.tex(remapped[0], remapped[1]);
             } catch (Throwable ignored) {
                 // Fall through to the vanilla UVs.

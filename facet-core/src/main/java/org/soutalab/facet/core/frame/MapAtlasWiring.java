@@ -168,13 +168,35 @@ public final class MapAtlasWiring {
      * and unslotted maps return the input unchanged: the vanilla path.
      */
     public synchronized float[] remapUv(int glTextureId, float u, float v) {
+        return remapUvInto(glTextureId, u, v, new float[2]);
+    }
+
+    /** Rect scratch for {@link #remapUvInto}; only ever read inside the
+     * synchronized call, never handed out, so reuse cannot alias retained
+     * state. */
+    private final float[] remapRectScratch = new float[4];
+
+    /**
+     * The {@link #remapUv} result written into a caller-owned {@code float[2]}
+     * without allocating (#1822). The sole production caller (the map
+     * renderer's UV redirect) reads both values synchronously into the vertex
+     * builder inside its call and retains nothing, and neither lookup below
+     * re-enters this seat, so a reused destination is safe. Both slots are
+     * rewritten on every call. The allocating form above stays for callers
+     * that retain the pair.
+     */
+    public synchronized float[] remapUvInto(int glTextureId, float u, float v, float[] out) {
         int mapId = mapOfTexture(glTextureId);
         int slot = mapId < 0 ? -1 : atlas.slotOf(mapId);
         if (slot < 0) {
-            return new float[]{u, v};
+            out[0] = u;
+            out[1] = v;
+            return out;
         }
-        float[] rect = atlas.slotUv(slot);
-        return new float[]{rect[0] + u * (rect[2] - rect[0]), rect[1] + v * (rect[3] - rect[1])};
+        float[] rect = atlas.slotUvInto(slot, remapRectScratch);
+        out[0] = rect[0] + u * (rect[2] - rect[0]);
+        out[1] = rect[1] + v * (rect[3] - rect[1]);
+        return out;
     }
 
     /** The shared atlas pixel buffer (atlasPixels x atlasPixels ARGB ints). */
