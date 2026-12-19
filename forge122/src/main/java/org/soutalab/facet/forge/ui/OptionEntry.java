@@ -71,6 +71,17 @@ public abstract class OptionEntry<T> {
         this.pendingValue = this.originalValue;
     }
 
+    /**
+     * Adopts {@code value} as both the stored and the pending value. A control whose
+     * display form normalizes the stored value (a slider snapping to its step) uses
+     * this so the normalization alone never reports a change: an untouched control
+     * must not be applied, saved, or fire its reload flags (#2170).
+     */
+    protected final void adoptStoredValue(T value) {
+        this.originalValue = value;
+        this.pendingValue = value;
+    }
+
     public String getName() {
         return I18n.format(this.nameKey);
     }
@@ -142,7 +153,7 @@ public abstract class OptionEntry<T> {
             this.max = max;
             this.step = step;
             this.formatter = Objects.requireNonNull(formatter, "formatter");
-            setValue(clampAndSnap(getValue()));
+            adoptStoredValue(clampAndSnap(getValue()));
         }
 
         public int getMin() {
