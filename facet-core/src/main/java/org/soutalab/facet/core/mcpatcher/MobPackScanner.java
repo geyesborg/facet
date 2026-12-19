@@ -46,8 +46,12 @@ public final class MobPackScanner {
             String propertiesPath) {
     }
 
-    /** Scan outcome: indexed mob pack data plus any unreadable/malformed properties paths. */
-    public record Result(Index index, List<String> skipped) {
+    /** A fail-closed Random Entities entry (path of its rule file plus the reason), for WARN logging. */
+    public record WarningEntry(String path, String warning) {
+    }
+
+    /** Scan outcome: indexed mob pack data, any unreadable/malformed properties paths, and fail-closed entry warnings. */
+    public record Result(Index index, List<String> skipped, List<WarningEntry> warnings) {
     }
 
     /** Immutable index of mob variants and rule files discovered in a resource pack. */
@@ -134,7 +138,7 @@ public final class MobPackScanner {
     /** Scans {@code source} for all mob variants and {@code .properties} under {@code optifine/random/entity}, {@code optifine/mob} and {@code mcpatcher/mob}. */
     public static Result scan(PackResourceSource source) throws IOException {
         if (source == null) {
-            return new Result(Index.EMPTY, List.of());
+            return new Result(Index.EMPTY, List.of(), List.of());
         }
         Set<String> mobPaths = new HashSet<>();
         List<String> propPaths = new ArrayList<>();
@@ -152,6 +156,7 @@ public final class MobPackScanner {
 
         Map<String, MobRuleList> ruleLists = new HashMap<>();
         List<String> skipped = new ArrayList<>();
+        List<WarningEntry> warnings = new ArrayList<>();
         for (String path : propPaths) {
             byte[] bytes = source.read(path);
             if (bytes == null) {
@@ -161,7 +166,11 @@ public final class MobPackScanner {
             try {
                 McPatcherProperties props = McPatcherProperties.parse(new InputStreamReader(
                         new ByteArrayInputStream(bytes), StandardCharsets.UTF_8));
-                ruleLists.put(path, MobRuleList.parse(props));
+                MobRuleList rules = MobRuleList.parse(props);
+                ruleLists.put(path, rules);
+                for (String diagnostic : rules.diagnostics()) {
+                    warnings.add(new WarningEntry(path, diagnostic));
+                }
             } catch (IOException | RuntimeException e) {
                 skipped.add(path);
             }
@@ -169,7 +178,7 @@ public final class MobPackScanner {
         Index index = (mobPaths.isEmpty() && ruleLists.isEmpty())
                 ? Index.EMPTY
                 : new Index(mobPaths, ruleLists);
-        return new Result(index, List.copyOf(skipped));
+        return new Result(index, List.copyOf(skipped), List.copyOf(warnings));
     }
 
     private static boolean isMobAssetPath(String path) {

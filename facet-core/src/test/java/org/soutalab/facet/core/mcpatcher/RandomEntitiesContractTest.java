@@ -408,6 +408,44 @@ class RandomEntitiesContractTest {
     }
 
     @Test
+    void failClosedEntriesCarryDiagnostics() {
+        // Every seat that retains an entry as never-matching names the
+        // reason, so the runtime WARN log can tell the pack author why.
+        MobRuleList unsupported = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2\nbaby.1=true\nskins.2=3\n"));
+        assertEquals(List.of("entry .1 never matches: unsupported condition key 'baby.1'"),
+                unsupported.diagnostics());
+
+        MobRuleList clean = MobRuleList.parse(McPatcherProperties.parse("skins.1=2\nbiomes.1=plains\n"));
+        assertTrue(clean.diagnostics().isEmpty(), "a fully supported rule list stays silent");
+
+        for (String props : List.of(
+                "skins.1=x\n",
+                "skins.1=2\nbiomes.1=\n",
+                "skins.1=2\nheights.1=abc\n",
+                "skins.1=2\nminHeight.1=abc\n",
+                "skins.1=2\nheights.1=10-20\nminHeight.1=60\n")) {
+            MobRuleList rules = MobRuleList.parse(McPatcherProperties.parse(props));
+            assertTrue(rules.entries().get(0).neverMatches(), props);
+            assertEquals(1, rules.diagnostics().size(), props);
+            assertTrue(rules.diagnostics().get(0).startsWith("entry .1 never matches: "), props);
+        }
+    }
+
+    @Test
+    void scannerSurfacesFailClosedWarningsWithPath() throws Exception {
+        PackResourceSource source = PackResourceSource.ofMap(Map.ofEntries(
+                Map.entry("assets/minecraft/optifine/random/entity/zombie/zombie2.png", new byte[]{1}),
+                Map.entry("assets/minecraft/optifine/random/entity/zombie/zombie.properties",
+                        "skins.1=2\nbaby.1=true\n".getBytes(StandardCharsets.UTF_8))));
+        MobPackScanner.Result scanned = MobPackScanner.scan(source);
+        assertEquals(1, scanned.warnings().size());
+        assertEquals("assets/minecraft/optifine/random/entity/zombie/zombie.properties",
+                scanned.warnings().get(0).path());
+        assertTrue(scanned.warnings().get(0).warning().contains("'baby.1'"));
+    }
+
+    @Test
     void minAndMaxHeightBoundAndIntersectHeights() {
         MobRuleList bounded = MobRuleList.parse(McPatcherProperties.parse(
                 "skins.1=2\nminHeight.1=60\nmaxHeight.1=70\nskins.2=3\n"));

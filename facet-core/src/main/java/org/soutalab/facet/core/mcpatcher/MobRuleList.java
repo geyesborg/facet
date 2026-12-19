@@ -2,9 +2,11 @@ package org.soutalab.facet.core.mcpatcher;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -32,6 +34,12 @@ import java.util.TreeSet;
  * selection across all variants. When a rule list has zero entries,
  * {@link RandomEntityResolver} falls back to plain uniform selection
  * across all enumerated variants.</p>
+ *
+ * <p>Every entry retained as never-matching is named in
+ * {@link #diagnostics()} with the reason it failed closed, so the pack
+ * scanner can surface it and the runtime can log it at WARN; without
+ * that, a pack author whose condition is misspelled or unsupported has
+ * no way to tell why the entry never applies.</p>
  */
 public final class MobRuleList {
 
@@ -100,13 +108,28 @@ public final class MobRuleList {
     }
 
     private final List<Entry> entries;
+    private final List<String> diagnostics;
 
     private MobRuleList(List<Entry> entries) {
+        this(entries, List.of());
+    }
+
+    private MobRuleList(List<Entry> entries, List<String> diagnostics) {
         this.entries = List.copyOf(entries);
+        this.diagnostics = List.copyOf(diagnostics);
     }
 
     public List<Entry> entries() {
         return entries;
+    }
+
+    /**
+     * One diagnostic per reason an entry was retained as never-matching,
+     * in entry order, e.g. {@code "entry .2 never matches: unsupported
+     * condition key 'baby.2'"}. Empty when every entry can match.
+     */
+    public List<String> diagnostics() {
+        return diagnostics;
     }
 
     public boolean isEmpty() {
@@ -154,7 +177,7 @@ public final class MobRuleList {
             return EMPTY;
         }
         TreeSet<Integer> indices = new TreeSet<>();
-        Set<Integer> unsupported = new LinkedHashSet<>();
+        Map<Integer, List<String>> unsupported = new LinkedHashMap<>();
         for (String key : props.asMap().keySet()) {
             int dot = key.lastIndexOf('.');
             if (dot <= 0 || dot + 1 >= key.length()) {
@@ -168,7 +191,7 @@ public final class MobRuleList {
             if (prefix.equals("skins") || prefix.equals("textures")) {
                 indices.add(n);
             } else if (!SUPPORTED_PREFIXES.contains(prefix)) {
-                unsupported.add(n);
+                unsupported.computeIfAbsent(n, k -> new ArrayList<>()).add(key);
             }
         }
         if (indices.isEmpty()) {
@@ -176,9 +199,14 @@ public final class MobRuleList {
         }
 
         List<Entry> parsed = new ArrayList<>(indices.size());
+        List<String> diagnostics = new ArrayList<>();
         for (int n : indices) {
             String suffix = "." + n;
-            boolean neverMatches = unsupported.contains(n);
+            List<String> reasons = new ArrayList<>();
+            for (String key : unsupported.getOrDefault(n, List.of())) {
+                reasons.add("unsupported condition key '" + key + "'");
+            }
+            boolean neverMatches = !reasons.isEmpty();
             // skins.N takes precedence over textures.N when both are present.
             List<String> skinTokens = props.tokens("skins" + suffix);
             if (skinTokens.isEmpty()) {
@@ -199,6 +227,7 @@ public final class MobRuleList {
                 // rather than dropping the entry (a dropped sole entry
                 // would fall back to uniform selection).
                 neverMatches = true;
+                reasons.add("'skins" + suffix + "' has no parseable skin index");
             }
 
             List<Integer> weights = parseWeights(props.tokens("weights" + suffix));
@@ -209,6 +238,7 @@ public final class MobRuleList {
                 parseBiomes(props.tokens("biomes" + suffix), biomes, excludedBiomes);
                 if (biomes.isEmpty() && excludedBiomes.isEmpty()) {
                     neverMatches = true;
+                    reasons.add("'biomes" + suffix + "' has no parseable biome name");
                 }
             }
 
@@ -218,11 +248,14 @@ public final class MobRuleList {
                 heights = parseHeights(props.tokens("heights" + suffix));
                 if (heights.isEmpty()) {
                     neverMatches = true;
+                    reasons.add("'heights" + suffix + "' has no parseable height");
                 }
             }
             HeightRange bounds = parseHeightBounds(props, suffix);
             if (bounds == INVALID_BOUNDS) {
                 neverMatches = true;
+                reasons.add("'minHeight" + suffix + "'/'maxHeight" + suffix
+                        + "' is unparseable or min exceeds max");
             } else if (bounds != null && !heightsPresent) {
                 heights = List.of(bounds);
             } else if (bounds != null && !heights.isEmpty()) {
@@ -230,13 +263,18 @@ public final class MobRuleList {
                 if (heights.isEmpty()) {
                     // heights.N and the bounds are disjoint: no y matches.
                     neverMatches = true;
+                    reasons.add("'heights" + suffix + "' does not intersect 'minHeight"
+                            + suffix + "'/'maxHeight" + suffix + "'");
                 }
             }
 
             parsed.add(new Entry(n, allSkins, allSkins ? List.of() : skins, weights,
                     biomes, excludedBiomes, heights, neverMatches));
+            for (String reason : reasons) {
+                diagnostics.add("entry " + suffix + " never matches: " + reason);
+            }
         }
-        return new MobRuleList(parsed);
+        return new MobRuleList(parsed, diagnostics);
     }
 
     /** Sentinel for a present-but-unparseable minHeight/maxHeight pair. */
