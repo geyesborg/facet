@@ -227,8 +227,12 @@ public final class CemExprParser {
     private CemExpr buildFunction(String name, List<CemExpr> args) {
         return switch (name) {
             case "random" -> {
-                requireArity(name, args, 0, 0);
-                yield countNode(CemExpr.Random.INSTANCE);
+                requireArity(name, args, 0, 1);
+                if (args.isEmpty()) {
+                    yield countNode(CemExpr.Random.INSTANCE);
+                }
+                requireFloat(args.get(0), name);
+                yield countNode(new CemExpr.SeededRandom(args.get(0)));
             }
             case "sin" -> mathCall(CemExpr.MathFn.SIN, name, args, 1, 1);
             case "cos" -> mathCall(CemExpr.MathFn.COS, name, args, 1, 1);
