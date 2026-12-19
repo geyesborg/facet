@@ -94,8 +94,14 @@ public class ProfileSet {
 							+ "\", recursively included by: " + String.join(", ", parents));
 				}
 
+				// parents is the include path to this profile, not every profile seen
+				// so far: a dependency reached through two branches is not a cycle.
 				parents.add(dependency);
-				builder.addAll(parse(dependency, parents, tree, optionSet));
+				try {
+					builder.addAll(parse(dependency, parents, tree, optionSet));
+				} finally {
+					parents.remove(parents.size() - 1);
+				}
 			} else if (option.startsWith("!")) {
 				builder.option(option.substring(1), "false");
 			} else if (option.contains("=")) {
