@@ -100,8 +100,20 @@ public final class NativePanoramaPlan {
      * {@code [1]} (its {@code f2}) across it.
      */
     public static float[] screenCrop(int width, int height) {
+        return screenCropInto(width, height, new float[2]);
+    }
+
+    /**
+     * The {@link #screenCrop} pair written into a caller-owned {@code float[2]}
+     * without allocating (#1822). Both slots are rewritten on each call, so a
+     * reused destination never carries stale values; the allocating form above
+     * stays for callers that retain the pair.
+     */
+    public static float[] screenCropInto(int width, int height, float[] out) {
         float scale = SHOWN_TEXELS / 2.0f / Math.max(1, Math.max(width, height)) / FACE_SIZE;
-        return new float[]{height * scale, width * scale};
+        out[0] = height * scale;
+        out[1] = width * scale;
+        return out;
     }
 
     public List<Step> steps() {
