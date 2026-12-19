@@ -231,8 +231,8 @@ class CemG5ContractTest {
                 """;
         assertThrows(CemParseException.class, () -> CemModelParser.parse("vis", visibleJem));
 
-        // Non-G5 functions rejected at load time
-        assertThrows(CemParseException.class, () -> CemExprParser.parseFloat("lerp(0.5, 0, 10)", null));
+        // Non-G5 functions rejected at load time (lerp is OptiFine's own
+        // function, added in the 1.19.2 era; ifb is an EMF addition)
         assertThrows(CemParseException.class, () -> CemExprParser.parseBool("ifb(true, true, false)", null));
         assertThrows(CemParseException.class, () -> CemExprParser.parseFloat("vec2(1, 2)", null));
 

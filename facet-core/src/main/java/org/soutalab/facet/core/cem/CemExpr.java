@@ -152,7 +152,7 @@ public sealed interface CemExpr permits
         SIN, COS, ASIN, ACOS, TAN, ATAN, ATAN2,
         TORAD, TODEG, MIN, MAX, CLAMP,
         ABS, FLOOR, CEIL, EXP, FRAC, LOG, POW,
-        ROUND, SIGNUM, SQRT, FMOD
+        ROUND, SIGNUM, SQRT, FMOD, LERP
     }
 
     record MathCall(MathFn fn, List<CemExpr> args) implements CemExpr {
@@ -225,6 +225,13 @@ public sealed interface CemExpr permits
                     float x = args.get(0).evalFloat(state, ctx);
                     float y = args.get(1).evalFloat(state, ctx);
                     yield x - y * (float) Math.floor(x / y);
+                }
+                case LERP -> {
+                    // OptiFine argument order: lerp(k, x, y), factor first.
+                    float k = args.get(0).evalFloat(state, ctx);
+                    float x = args.get(1).evalFloat(state, ctx);
+                    float y = args.get(2).evalFloat(state, ctx);
+                    yield (1.0f - k) * x + k * y;
                 }
             };
         }
