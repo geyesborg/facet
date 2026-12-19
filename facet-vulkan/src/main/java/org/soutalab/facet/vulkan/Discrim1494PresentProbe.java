@@ -1717,6 +1717,8 @@ public final class Discrim1494PresentProbe {
         k25ArmVcolKnown[slot] = false;
         k25ArmTex0[slot] = 0L;
         k26ArmTex0Black[slot] = null;
+        k27ArmTex0Upload[slot] = null;
+        k27ArmTex0Guest[slot] = null;
     }
 
     /** Package-private held mark, keyed by ordinal (see {@link #applyK24Lane3Draw}). */
@@ -1768,7 +1770,9 @@ public final class Discrim1494PresentProbe {
                 + " k24PostLane3Arms=" + k24RingText(floor, lane3Now)
                 + " k25PostLane3Arms=" + k25RingText(floor, lane3Now)
                 + " k26ArmStacks=" + k26StacksRingText(floor, lane3Now)
-                + " k26ArmTex0Black=" + k26Tex0BlackRingText(floor, lane3Now);
+                + " k26ArmTex0Black=" + k26Tex0BlackRingText(floor, lane3Now)
+                + " k27ArmTex0Upload=" + k27Tex0UploadRingText(floor, lane3Now)
+                + " k27ArmTex0Guest=" + k27Tex0GuestRingText(floor, lane3Now);
     }
 
     // --- #1494 K25 instruments (facet-1494k25impl-1219, PREREG-K25 comment
@@ -2052,6 +2056,123 @@ public final class Discrim1494PresentProbe {
             values[i] = k26ArmTex0Black[s];
         }
         return k26Tex0BlackText(ordinals, values, n, floor, now);
+    }
+
+    // --- #1494 K27 instruments (facet-1494k29-1219, PREREG-K27 in
+    // night-queue/facet-1494k29-1219/PREREG-K27.md): K26-B showed prog=9
+    // and prog=11 are one guest feature submitted through two programs
+    // from the same guest call site (DirectGlDrawAssembler#submit), and
+    // at the sink seat the arms' tex0 content was NA:layout - not
+    // host-readable there. At the call-site seat the guest texture's
+    // content IS host-readable: the capture store retains the guest's
+    // texture uploads as host RGBA8. So the assembler, probe-enabled
+    // only and gated on a program/guest-texture change, samples the
+    // sampler-0 guest texture's level-0 upload and stashes the result;
+    // submit -> submitDraw is one synchronous call, so the sink seat
+    // consumes the stash and joins it to the arm entry by ordinal,
+    // beside the K26 fields. Recording only; both fields are absent
+    // when the probe is disabled.
+    private static final String[] k27ArmTex0Upload = new String[K24_ARM_RING_CAP];
+    private static final String[] k27ArmTex0Guest = new String[K24_ARM_RING_CAP];
+    private static String k27PendingUpload;
+    private static String k27PendingGuest;
+
+    /** Pure: the black-texel count of one RGBA8 host upload, centre-strided to at most 4096 texels. */
+    public static String k27UploadValue(java.nio.ByteBuffer rgba, int width, int height) {
+        if (rgba == null || width <= 0 || height <= 0) return "NA:no-upload";
+        long texels = (long) width * (long) height;
+        long capacityTexels = rgba.remaining() / 4L;
+        if (capacityTexels < texels) texels = capacityTexels;
+        if (texels <= 0L) return "NA:no-upload";
+        long stride = Math.max(1L, texels / 4096L);
+        int base = rgba.position();
+        long black = 0L;
+        long sampled = 0L;
+        for (long t = 0L; t < texels; t += stride) {
+            int i = base + (int) (t * 4L);
+            if (rgba.get(i) == 0 && rgba.get(i + 1) == 0 && rgba.get(i + 2) == 0) black++;
+            sampled++;
+        }
+        return black + "/" + sampled;
+    }
+
+    /** Pure: the audit-safe guest field text (guest name + mirror source, separators folded). */
+    public static String k27GuestText(int guestName, String mirrorSource) {
+        String source = mirrorSource == null ? "no-entry" : mirrorSource;
+        return guestName + ":" + source.replace(' ', '_').replace(',', '_');
+    }
+
+    /** Pure: one K27 field's ring text over the ordinal span (floor, now], or NONE. */
+    static String k27FieldText(long[] ordinals, String[] values, String label, int n,
+            long floor, long now) {
+        if (floor < 0L) return "NONE";
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            if (ordinals[i] <= floor || ordinals[i] > now || values[i] == null) continue;
+            if (out.length() > 0) out.append(',');
+            out.append(ordinals[i]).append(':').append(label).append('=').append(values[i]);
+        }
+        return out.length() == 0 ? "NONE" : out.toString();
+    }
+
+    /** Call-site seat (assembler submit): stash this draw's tex0 capture for the sink seat. */
+    public static synchronized void noteK27CallSiteCapture(String upload, String guest) {
+        if (!enabled()) return;
+        k27PendingUpload = upload;
+        k27PendingGuest = guest;
+    }
+
+    /** Sink seat: take the pending call-site capture, or null when this draw had none. */
+    public static synchronized String[] takeK27CallSiteCapture() {
+        String[] capture = k27PendingUpload == null ? null
+                : new String[]{k27PendingUpload, k27PendingGuest};
+        k27PendingUpload = null;
+        k27PendingGuest = null;
+        return capture;
+    }
+
+    /** K27 seat: join the consumed call-site capture to this sink draw's arm entry. */
+    public static synchronized void noteK27Arm(String upload, String guest) {
+        if (!enabled()) return;
+        applyK27Arm(BackendCallCounters.lane3Draws() + 1L, upload, guest);
+    }
+
+    /** Package-private so the contract test can drive K27 without the probe enable gate. */
+    static synchronized void applyK27Arm(long ordinal, String upload, String guest) {
+        for (int i = 0; i < k24ArmSize; i++) {
+            int s = (k24ArmHead + K24_ARM_RING_CAP - 1 - i) % K24_ARM_RING_CAP;
+            if (k24ArmOrdinals[s] == ordinal) {
+                k27ArmTex0Upload[s] = upload;
+                k27ArmTex0Guest[s] = guest;
+                return;
+            }
+        }
+    }
+
+    /** The live arm ring's per-arm K27 tex0Upload text form over the ordinal span (floor, now]. */
+    static synchronized String k27Tex0UploadRingText(long floor, long now) {
+        int n = k24ArmSize;
+        long[] ordinals = new long[n];
+        String[] values = new String[n];
+        for (int i = 0; i < n; i++) {
+            int s = (k24ArmHead + K24_ARM_RING_CAP - n + i) % K24_ARM_RING_CAP;
+            ordinals[i] = k24ArmOrdinals[s];
+            values[i] = k27ArmTex0Upload[s];
+        }
+        return k27FieldText(ordinals, values, "tex0Upload", n, floor, now);
+    }
+
+    /** The live arm ring's per-arm K27 tex0Guest text form over the ordinal span (floor, now]. */
+    static synchronized String k27Tex0GuestRingText(long floor, long now) {
+        int n = k24ArmSize;
+        long[] ordinals = new long[n];
+        String[] values = new String[n];
+        for (int i = 0; i < n; i++) {
+            int s = (k24ArmHead + K24_ARM_RING_CAP - n + i) % K24_ARM_RING_CAP;
+            ordinals[i] = k24ArmOrdinals[s];
+            values[i] = k27ArmTex0Guest[s];
+        }
+        return k27FieldText(ordinals, values, "tex0Guest", n, floor, now);
     }
 
     /** Pure: names a VkAttachmentLoadOp value. */
