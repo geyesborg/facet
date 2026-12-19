@@ -36,6 +36,7 @@ class TerrainCtmModTextureContractTest {
     private static final int ALTERNATE_SPRITE = 10;
     /** A plain sprite that a CTM model's override joins on one state only. */
     private static final int OVERRIDE_SPRITE = 11;
+    private static final int ELDRITCH_SPRITE = 13;
     private static final String JOINED_PAIR = "chisel:blocks/base|chisel:blocks/base-ctm";
     private static final int SOUTH = 3;
 
@@ -94,13 +95,18 @@ class TerrainCtmModTextureContractTest {
         var pattern = new ModCtmTexture(ModCtmTexture.Type.PATTERN, "chisel:blocks/p", 2, 2, cells);
         var random = new ModCtmTexture(ModCtmTexture.Type.RANDOM, "chisel:blocks/r", 2, 2, cells);
         var alternate = new ModCtmTexture(ModCtmTexture.Type.ALTERNATE, "chisel:blocks/a", 2, 2, cells);
+        var eldritchBase = TileRef.sprite("assets/facet/ctm_mod/eldritch/base.png");
+        tiles.put(eldritchBase, new TerrainCtm.Tile(400, 0));
+        var eldritch = new ModCtmTexture(ModCtmTexture.Type.ELDRITCH, "chisel:blocks/temple", 1, 1,
+                List.of(eldritchBase));
         var mods = Map.of(
                 JOINED_SPRITE, new TerrainCtm.ModTexture(joined, composed,
                         new CtmResolver(new McPatcherPackIndex(List.of(rule), List.of(), List.of())),
                         new CtmResolver(new McPatcherPackIndex(List.of(insideRule), List.of(), List.of()))),
                 PATTERN_SPRITE, new TerrainCtm.ModTexture(pattern, cells, null, null),
                 RANDOM_SPRITE, new TerrainCtm.ModTexture(random, cells, null, null),
-                ALTERNATE_SPRITE, new TerrainCtm.ModTexture(alternate, cells, null, null));
+                ALTERNATE_SPRITE, new TerrainCtm.ModTexture(alternate, cells, null, null),
+                ELDRITCH_SPRITE, new TerrainCtm.ModTexture(eldritch, List.of(eldritchBase), null, null));
         var settings = new TerrainCtm.ModSettings() {
             @Override
             public boolean disabled() {
@@ -281,6 +287,68 @@ class TerrainCtmModTextureContractTest {
         snap.states()[WorldSectionSnapshot.index(6, 6, 7)] = CHISEL;
         assertEquals(new TerrainCtm.Tile(399, 47),
                 ctm.replacement(snap, new FakeData(), middle, SOUTH, edgesSprite));
+    }
+
+    @Test
+    void anEldritchFaceDrawsItsBaseTileAndReportsTheWarpOfItsWrappedPosition() {
+        WorldSectionSnapshot snap = row();
+        int middle = WorldSectionSnapshot.index(6, 6, 6);
+        // The face still draws the base sprite whole (the warp's subdivision
+        // seat is #2114 part 3, not yet landed); the accessor only reports it.
+        assertEquals(new TerrainCtm.Tile(400, 0),
+                ctm().replacement(snap, new FakeData(), middle, SOUTH, ELDRITCH_SPRITE));
+        // World (5, 5, 5) wraps to itself; the seed is the wrapped position
+        // random, never gridTile's unwrapped coordinate random.
+        long seed = MathHelper.getPositionRandom(new net.minecraft.util.math.BlockPos(5, 5, 5));
+        for (int dir = 0; dir < 6; dir++) {
+            float[] expected = ModCtmTexture.eldritchCentreOffset(seed, dir);
+            float[] warp = ctm().eldritchWarp(snap, new FakeData(), middle, dir, ELDRITCH_SPRITE);
+            org.junit.jupiter.api.Assertions.assertArrayEquals(expected, warp, 0.0f, "dir " + dir);
+        }
+    }
+
+    @Test
+    void theEldritchWarpRepeatsEveryEightBlocks() {
+        int middle = WorldSectionSnapshot.index(6, 6, 6);
+        float[] base = ctm().eldritchWarp(row(), new FakeData(), middle, SOUTH, ELDRITCH_SPRITE);
+        // The same local cell one section over on x, and one section up:
+        // world positions differing by 8 (here 16) on an axis wrap to the
+        // same seed, so the warp is identical.
+        WorldSectionSnapshot east = new WorldSectionSnapshot();
+        east.fill(1, 0, 0);
+        east.states()[middle] = CHISEL;
+        org.junit.jupiter.api.Assertions.assertArrayEquals(base,
+                ctm().eldritchWarp(east, new FakeData(), middle, SOUTH, ELDRITCH_SPRITE), 0.0f);
+        WorldSectionSnapshot up = new WorldSectionSnapshot();
+        up.fill(0, 1, 0);
+        up.states()[middle] = CHISEL;
+        org.junit.jupiter.api.Assertions.assertArrayEquals(base,
+                ctm().eldritchWarp(up, new FakeData(), middle, SOUTH, ELDRITCH_SPRITE), 0.0f);
+        // A different in-cube position is a different seed: (6, 5, 5) wraps
+        // differently from (5, 5, 5), and the accessor follows the seed of
+        // the cell it is asked about.
+        WorldSectionSnapshot shifted = row();
+        int other = WorldSectionSnapshot.index(7, 6, 6);
+        long otherSeed = MathHelper.getPositionRandom(new net.minecraft.util.math.BlockPos(6, 5, 5));
+        org.junit.jupiter.api.Assertions.assertArrayEquals(
+                ModCtmTexture.eldritchCentreOffset(otherSeed, SOUTH),
+                ctm().eldritchWarp(shifted, new FakeData(), other, SOUTH, ELDRITCH_SPRITE), 0.0f);
+    }
+
+    @Test
+    void onlyEldritchFacesReportAWarp() {
+        WorldSectionSnapshot snap = row();
+        int middle = WorldSectionSnapshot.index(6, 6, 6);
+        assertNull(ctm().eldritchWarp(snap, new FakeData(), middle, SOUTH, JOINED_SPRITE));
+        assertNull(ctm().eldritchWarp(snap, new FakeData(), middle, SOUTH, PATTERN_SPRITE));
+        assertNull(ctm().eldritchWarp(snap, new FakeData(), middle, SOUTH, 3), "no mod texture");
+        assertNull(ctm().eldritchWarp(snap, new FakeData(), middle, -1, ELDRITCH_SPRITE));
+        assertNull(ctm().eldritchWarp(snap, new FakeData(), middle, 6, ELDRITCH_SPRITE));
+        BlockFaceData dynamic = new FakeData() {
+            @Override public boolean isDynamicModel(int state) { return state == CHISEL; }
+        };
+        assertNull(ctm().eldritchWarp(snap, dynamic, middle, SOUTH, ELDRITCH_SPRITE),
+                "a state the CTM mod draws itself keeps the mod's own warp");
     }
 
     @Test
