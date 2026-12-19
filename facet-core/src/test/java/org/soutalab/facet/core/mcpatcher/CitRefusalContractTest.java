@@ -114,6 +114,16 @@ class CitRefusalContractTest {
                 Map.of(0, 3), Map.of())));
     }
 
+    @Test
+    void handConditionIsRefusedNotDropped() throws IOException {
+        assertRefused(ARMOR + "hand=off\n", "hand=");
+        assertRefused(ARMOR + "hand=main\n", "hand=");
+        assertRefused(ARMOR + "hand=garbage\n", "hand=");
+        assertRefused(ARMOR + "hand=\n", "hand=");
+        CitRule old = CitRule.parse(props(ARMOR + "hand=off\n"), "r");
+        assertTrue(CitMatcher.matches(old, chest(0, 400)), "the widening this refusal prevents");
+    }
+
     // 4. nbt
 
     @Test
