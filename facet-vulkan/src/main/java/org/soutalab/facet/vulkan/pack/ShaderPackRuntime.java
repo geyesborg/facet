@@ -224,8 +224,57 @@ public final class ShaderPackRuntime {
         return shaderpacksRoot;
     }
 
-    /** The pack names the directory manager finds under the root (folders and zips). */
+    /** How long a scan of the shaderpacks folder is reused: one screen draw asks for the list several times. */
+    private static final long PACK_LIST_TTL_NANOS = 1_000_000_000L;
+
+    private final Object packListLock = new Object();
+    private List<String> cachedPacks;
+    private long cachedPacksAtNanos;
+    private java.util.function.LongSupplier packListClock = System::nanoTime;
+    private int packListScans;
+
+    /**
+     * The pack names the directory manager finds under the root (folders and zips). A scan walks every
+     * pack folder and opens every zip, and the settings screen asks for the list several times per
+     * frame, so the result is reused for {@link #PACK_LIST_TTL_NANOS} and re-read after
+     * {@link #invalidateAvailablePacks()} (screen open, pack select or deactivate).
+     */
     public List<String> availablePacks() {
+        synchronized (packListLock) {
+            long now = packListClock.getAsLong();
+            if (cachedPacks != null && now - cachedPacksAtNanos < PACK_LIST_TTL_NANOS) {
+                return cachedPacks;
+            }
+            List<String> scanned = scanAvailablePacks();
+            cachedPacks = scanned;
+            cachedPacksAtNanos = now;
+            return scanned;
+        }
+    }
+
+    /** Drops the cached pack list so the next {@link #availablePacks()} scans the folder again. */
+    public void invalidateAvailablePacks() {
+        synchronized (packListLock) {
+            cachedPacks = null;
+        }
+    }
+
+    /** Test seam: the clock the pack-list cache reads, and how many folder scans have run. */
+    void setPackListClockForTest(java.util.function.LongSupplier clock) {
+        synchronized (packListLock) {
+            this.packListClock = clock;
+            this.cachedPacks = null;
+        }
+    }
+
+    int packListScansForTest() {
+        synchronized (packListLock) {
+            return packListScans;
+        }
+    }
+
+    private List<String> scanAvailablePacks() {
+        packListScans++;
         if (shaderpacksRoot == null || !Files.isDirectory(shaderpacksRoot)) {
             return List.of();
         }
@@ -233,7 +282,7 @@ public final class ShaderPackRuntime {
         try {
             List<String> names = new ArrayList<>(manager.enumerate());
             names.sort(String::compareToIgnoreCase);
-            return names;
+            return java.util.Collections.unmodifiableList(names);
         } catch (IOException e) {
             ShaderLogger.LOGGER.warn("Failed to enumerate shader packs: {}", e.toString());
             return List.of();
@@ -290,6 +339,7 @@ public final class ShaderPackRuntime {
      * @return true when the pack compiled and is now active
      */
     public boolean activate(String packName, String dimensionName) {
+        invalidateAvailablePacks();
         deactivate();
         String dimension = dimensionName == null ? "overworld" : dimensionName;
         Path packEntry = shaderpacksRoot.resolve(packName);
@@ -440,6 +490,7 @@ public final class ShaderPackRuntime {
     }
 
     public void deactivate() {
+        invalidateAvailablePacks();
         machine.cleared(seatState.seatFrameId);
         seatState.suppressWeatherParticles = false;
         retireExecutor();
