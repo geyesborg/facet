@@ -345,6 +345,7 @@ final class ClsScreen {
         env.put("percentage", progress.percentage());
         env.put("time", progress.seconds());
         env.put("is_reloading", false);
+        bars = progress.bars();
         evaluate(variables, env);
         Graphics2D g = frame.createGraphics();
         try {
@@ -458,9 +459,22 @@ final class ClsScreen {
         }
     }
 
+    /** The text the Custom Loading Screen wiki gives for an index outside the reported bars. */
+    private static final String INVALID_INDEX = "Invalid Index";
+
+    /** Forge's progress bars for the frame being drawn, read by {@code forge_progress_bar_*}. */
+    private List<ClsSplash.Bar> bars = List.of();
+
+    private ClsSplash.Bar bar(Object index) {
+        long i = number(index).longValue();
+        return i < 0 || i >= bars.size() ? null : bars.get((int) i);
+    }
+
     private Object builtin(String name, List<Object> args) {
         int arity = switch (name) {
-            case "memory_used", "memory_max", "memory_free", "memory_total", "has_tips", "tip_count", "generate_seed" -> 0;
+            case "memory_used", "memory_max", "memory_free", "memory_total", "has_tips", "tip_count", "generate_seed",
+                 "forge_progress_bar_count" -> 0;
+            case "forge_progress_bar_title", "forge_progress_bar_message", "forge_progress_bar_percent" -> 1;
             case "tip", "tips", "translate", "floor", "ceil", "round", "abs", "sqrt", "sin", "cos", "log" -> 1;
             case "min", "max", "pow" -> 2;
             case "random_int", "clamp" -> 3;
@@ -473,6 +487,19 @@ final class ClsScreen {
             case "memory_max" -> runtime.maxMemory() / 1_048_576L;
             case "memory_free" -> runtime.freeMemory() / 1_048_576L;
             case "memory_total" -> runtime.totalMemory() / 1_048_576L;
+            case "forge_progress_bar_count" -> (long) bars.size();
+            case "forge_progress_bar_title" -> {
+                ClsSplash.Bar bar = bar(args.get(0));
+                yield bar == null ? INVALID_INDEX : bar.title();
+            }
+            case "forge_progress_bar_message" -> {
+                ClsSplash.Bar bar = bar(args.get(0));
+                yield bar == null ? INVALID_INDEX : bar.message();
+            }
+            case "forge_progress_bar_percent" -> {
+                ClsSplash.Bar bar = bar(args.get(0));
+                yield bar == null || bar.total() <= 0 ? 0.0 : Math.clamp((double) bar.step() / bar.total(), 0.0, 1.0);
+            }
             case "has_tips" -> !tips.isEmpty();
             case "tip_count" -> (long) tips.size();
             case "tip", "tips" -> tips.isEmpty() ? "" : tips.get(Math.floorMod(number(args.get(0)).longValue(), tips.size()));
