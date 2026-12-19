@@ -175,11 +175,8 @@ class FacetConfigTest {
         assertTrue(FacetConfig.isUsable(FacetConfig.load(nullPath)));
         assertQuarantinedWithContent(tempDir, "null.json", "null");
 
-        Path nullSectionPath = tempDir.resolve("null-section.json");
-        String nullSection = "{\"quality\": null}";
-        Files.writeString(nullSectionPath, nullSection, StandardCharsets.UTF_8);
-        assertTrue(FacetConfig.isUsable(FacetConfig.load(nullSectionPath)));
-        assertQuarantinedWithContent(tempDir, "null-section.json", nullSection);
+        // A null section is no longer a reason to quarantine: see
+        // FacetConfigMissingSectionContractTest.
     }
 
     private static void assertQuarantinedWithContent(Path dir, String fileName, String content)

@@ -537,20 +537,12 @@ public class FacetConfig {
     }
 
     /**
-     * Whether a parsed config has every section present so callers never observe a null section.
+     * Whether the file parsed to a config at all. An empty or {@code null} JSON document parses to
+     * {@code null} and is quarantined; a config with a missing or {@code null} section is usable,
+     * because {@link #sanitizeValues} defaults that one section and keeps every other.
      */
     static boolean isUsable(FacetConfig config) {
-        return config != null
-                && config.quality != null
-                && config.performance != null
-                && config.lighting != null
-                && config.advanced != null
-                && config.shaders != null
-                && config.presentation != null
-                && config.terrain != null
-                && config.debug != null
-                && config.elements != null
-                && config.font != null;
+        return config != null;
     }
 
     /**
@@ -558,6 +550,32 @@ public class FacetConfig {
      * fields into their valid bounds.
      */
     static void sanitizeValues(FacetConfig config) {
+        // A section missing from the file (or null in it) is defaulted on its own; it used to
+        // quarantine the whole file and reset every other section.
+        if (config.quality == null) {
+            config.quality = new QualitySettings();
+        }
+        if (config.performance == null) {
+            config.performance = new PerformanceSettings();
+        }
+        if (config.lighting == null) {
+            config.lighting = new LightingSettings();
+        }
+        if (config.advanced == null) {
+            config.advanced = new AdvancedSettings();
+        }
+        if (config.shaders == null) {
+            config.shaders = new ShaderSettings();
+        }
+        if (config.presentation == null) {
+            config.presentation = new PresentationSettings();
+        }
+        if (config.terrain == null) {
+            config.terrain = new TerrainSettings();
+        }
+        if (config.debug == null) {
+            config.debug = new DebugSettings();
+        }
         if (config.quality.weatherQuality == null) {
             config.quality.weatherQuality = GraphicsQuality.DEFAULT;
         }
@@ -694,7 +712,7 @@ public class FacetConfig {
         }
 
         if (!isUsable(config)) {
-            LOGGER.error("Facet config at {} was empty or missing required sections", path);
+            LOGGER.error("Facet config at {} was empty", path);
             config = new FacetConfig();
             if (Files.exists(path) && !quarantineUnusableFile(path)) {
                 resaveConfig = false;
