@@ -1003,7 +1003,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                     || (Math.floorDiv((int) Math.floor(pose.x()), 16) == Math.floorDiv((int) Math.floor(cachedPose.x()), 16)
                         && Math.floorDiv((int) Math.floor(pose.y()), 16) == Math.floorDiv((int) Math.floor(cachedPose.y()), 16)
                         && Math.floorDiv((int) Math.floor(pose.z()), 16) == Math.floorDiv((int) Math.floor(cachedPose.z()), 16)))
-                && frustum.planesWithinTolerance(cachedFrustum, 0.002f, 0.75f);
+                && frustum.planesWithinTolerance(cachedFrustum, 0.00025f, 0.10f);
         if (!mainPoseHysteresisHit
                 && (!java.util.Objects.equals(cachedFrustum, frustum) || cachedShadow != kind.isShadow()
                 || (cachedTranslucentOnly && !translucentOnly)
