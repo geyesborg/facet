@@ -87,6 +87,72 @@ public final class CemProgram {
     public List<CemModelEntry> models() { return models; }
     public Set<Integer> smoothIds() { return smoothIds; }
 
+    /**
+     * What this program asks for that the renderer never does, or an empty list. The live
+     * seat only copies translate, offset and rotate onto vanilla parts, so a custom part with
+     * boxes or sprites (here or in a submodel) is never drawn, and a custom part scale or an
+     * animation of {@code sx}/{@code sy}/{@code sz} is never applied. {@code attach} is not
+     * reported: it is false by default and animation-only packs work without it.
+     */
+    public List<String> unsupportedFeatures() {
+        List<String> geometry = new ArrayList<>();
+        List<String> scaled = new ArrayList<>();
+        for (CemModelEntry entry : models) {
+            collectUnsupported(entry.customPart(), geometry, scaled);
+            for (CemAnimation anim : entry.animations()) {
+                CemVariableType v = anim.variable();
+                if (v == CemVariableType.SX || v == CemVariableType.SY || v == CemVariableType.SZ) {
+                    scaled.add(parts.get(anim.targetPartIndex()).id() + "." + v.key());
+                }
+            }
+        }
+        List<String> out = new ArrayList<>();
+        if (!geometry.isEmpty()) {
+            out.add("custom geometry is never drawn (" + String.join(", ", geometry) + ")");
+        }
+        if (!scaled.isEmpty()) {
+            out.add("scale is never applied (" + String.join(", ", scaled) + ")");
+        }
+        return out;
+    }
+
+    private static void collectUnsupported(CemPart part, List<String> geometry, List<String> scaled) {
+        String id = part.id() == null ? "?" : part.id();
+        if (!part.boxes().isEmpty() || !part.sprites().isEmpty()) {
+            geometry.add(id);
+        }
+        if (part.scale() != 1.0f) {
+            scaled.add(id);
+        }
+        for (CemPart child : part.submodels()) {
+            collectUnsupported(child, geometry, scaled);
+        }
+    }
+
+    /**
+     * Why this program cannot fully apply, or an empty list. {@code adapterPartIds} are the part
+     * ids the model kind's vanilla adapter can resolve, or {@code null} when the kind has no
+     * adapter at all (its programs can never apply).
+     */
+    public List<String> inertReasons(Set<String> adapterPartIds) {
+        List<String> out = new ArrayList<>();
+        if (adapterPartIds == null) {
+            out.add("no adapter for this model kind, so nothing applies");
+        } else {
+            List<String> missing = new ArrayList<>();
+            for (PartSlot slot : parts) {
+                if (slot.vanilla() && !adapterPartIds.contains(slot.id()) && !missing.contains(slot.id())) {
+                    missing.add(slot.id());
+                }
+            }
+            if (!missing.isEmpty()) {
+                out.add("vanilla part(s) not in the adapter table: " + String.join(", ", missing));
+            }
+        }
+        out.addAll(unsupportedFeatures());
+        return out;
+    }
+
     /** Creates an isolated per-entity evaluation state initialized to the model's base transforms. */
     public CemState createState() {
         return new CemState(parts.size(), initialValues, new CemSmoother(CemLimits.MAX_SMOOTH_ENTRIES));
