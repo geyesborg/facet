@@ -488,6 +488,17 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 draw.indexed() ? draw.indexCount() : draw.vertexCount(), draw.indexed(),
                 state.renderState().depthTestEnabled(), state.renderState().blendEnabled(),
                 state.renderState().colorWriteMask(), state.renderTargetId());
+        if (Discrim1494PresentProbe.enabled()) {
+            // #1494 K25: the same seat fills the K24 entry's colour-bearing
+            // fields - the guest program, the NDC bounds through the arm
+            // census's existing read, the first drawn vertex's colour, and
+            // the resolved sampler-0 image. Recording only.
+            Discrim1494PresentProbe.noteK25ArmFields(state.programHandle(),
+                    armNdcBounds(program, vertexBuffer, vertices, draw),
+                    armFirstVertexColor(program, vertexBuffer, vertices, draw,
+                            indexBuffer, indices),
+                    samplers != null && samplers.length > 0 ? samplers[0].image() : 0L);
+        }
         if (mainTarget) {
             // The C-03 arm census's seat (facet-c03seat2-1213 section 3), at the same
             // point for the same reason: the fixed state this main draw records under
@@ -1630,6 +1641,100 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             maxY = Math.max(maxY, cy / cw);
         }
         return any ? new float[] {minX, minY, maxX, maxY} : null;
+    }
+
+    /**
+     * The #1494 K25 colour read: the first drawn vertex's colour attribute
+     * value, or null when it cannot be read at this seat. The colour
+     * attribute is location 1 - its fixed seat in the compat transformer
+     * (gl_Color / a_Color) - and the value is decoded from the mapped vertex
+     * buffer in the attribute's own format (8-bit normalized, half float, or
+     * float; any other format counts as unreadable rather than guessed).
+     * For an indexed draw the first vertex is the one the first index names,
+     * plus the draw's vertex offset.
+     */
+    private static float[] armFirstVertexColor(ProgramRec program, BufferRec vertexBuffer,
+                                               VertexBindingSpan vertices, DrawCommand draw,
+                                               BufferRec indexBuffer, IndexSpan indices) {
+        if (program == null || vertexBuffer == null || vertices == null
+                || vertexBuffer.buffer == null || vertexBuffer.buffer.mappedAddress() == 0L) {
+            return null;
+        }
+        AttribDesc[] layout = vertices.attribs() != null && vertices.attribs().length > 0
+                ? vertices.attribs() : program.attribs;
+        if (layout == null) {
+            return null;
+        }
+        int colorOffset = -1;
+        int colorFormat = 0;
+        int offset = 0;
+        for (AttribDesc attrib : layout) {
+            if (attrib.location() == 1) {
+                colorOffset = offset;
+                colorFormat = attrib.vkFormat();
+                break;
+            }
+            offset += attribByteSize(attrib.vkFormat());
+        }
+        if (colorOffset < 0) {
+            return null;
+        }
+        int vertex;
+        if (draw.indexed()) {
+            if (indexBuffer == null || indices == null || indexBuffer.buffer == null
+                    || indexBuffer.buffer.mappedAddress() == 0L) {
+                return null;
+            }
+            long indexAddress = indexBuffer.buffer.mappedAddress() + indices.offsetBytes()
+                    + (long) draw.firstIndex()
+                            * (indices.indexType() == IndexSpan.IndexType.UINT32 ? 4 : 2);
+            vertex = (indices.indexType() == IndexSpan.IndexType.UINT32
+                    ? MemoryUtil.memGetInt(indexAddress)
+                    : MemoryUtil.memGetShort(indexAddress) & 0xFFFF) + draw.vertexOffset();
+        } else {
+            vertex = draw.firstVertex();
+        }
+        if (vertex < 0 || vertex >= vertices.vertexCount()) {
+            return null;
+        }
+        long address = vertexBuffer.buffer.mappedAddress() + vertices.offsetBytes()
+                + (long) vertex * vertices.strideBytes() + colorOffset;
+        switch (colorFormat) {
+            case VK10.VK_FORMAT_R8G8B8A8_UNORM:
+                return new float[] {
+                        (MemoryUtil.memGetByte(address) & 0xFF) / 255.0f,
+                        (MemoryUtil.memGetByte(address + 1) & 0xFF) / 255.0f,
+                        (MemoryUtil.memGetByte(address + 2) & 0xFF) / 255.0f,
+                        (MemoryUtil.memGetByte(address + 3) & 0xFF) / 255.0f};
+            case VK10.VK_FORMAT_R8G8B8_UNORM:
+                return new float[] {
+                        (MemoryUtil.memGetByte(address) & 0xFF) / 255.0f,
+                        (MemoryUtil.memGetByte(address + 1) & 0xFF) / 255.0f,
+                        (MemoryUtil.memGetByte(address + 2) & 0xFF) / 255.0f,
+                        1.0f};
+            case VK10.VK_FORMAT_R8G8B8A8_SNORM:
+                return new float[] {
+                        Math.max(-1.0f, MemoryUtil.memGetByte(address) / 127.0f),
+                        Math.max(-1.0f, MemoryUtil.memGetByte(address + 1) / 127.0f),
+                        Math.max(-1.0f, MemoryUtil.memGetByte(address + 2) / 127.0f),
+                        Math.max(-1.0f, MemoryUtil.memGetByte(address + 3) / 127.0f)};
+            case VK10.VK_FORMAT_R32G32B32A32_SFLOAT:
+                return new float[] {
+                        MemoryUtil.memGetFloat(address), MemoryUtil.memGetFloat(address + 4),
+                        MemoryUtil.memGetFloat(address + 8), MemoryUtil.memGetFloat(address + 12)};
+            case VK10.VK_FORMAT_R32G32B32_SFLOAT:
+                return new float[] {
+                        MemoryUtil.memGetFloat(address), MemoryUtil.memGetFloat(address + 4),
+                        MemoryUtil.memGetFloat(address + 8), 1.0f};
+            case VK10.VK_FORMAT_R16G16B16A16_SFLOAT:
+                return new float[] {
+                        Float.float16ToFloat(MemoryUtil.memGetShort(address)),
+                        Float.float16ToFloat(MemoryUtil.memGetShort(address + 2)),
+                        Float.float16ToFloat(MemoryUtil.memGetShort(address + 4)),
+                        Float.float16ToFloat(MemoryUtil.memGetShort(address + 6))};
+            default:
+                return null;
+        }
     }
 
     private void applyDeferredMainDepthClearIfAny(VkCommandBuffer cmd, MemoryStack stack, ActiveRenderTargets main) {
