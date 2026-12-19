@@ -1,6 +1,8 @@
 package org.soutalab.facet.vulkan;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -74,6 +76,29 @@ final class DirectGlBarrierMappingTest {
         assertTrue((masks[1] & VK13.VK_ACCESS_2_MEMORY_WRITE_BIT) != 0);
         assertTrue((masks[3] & VK13.VK_ACCESS_2_MEMORY_READ_BIT) != 0);
         assertTrue((masks[3] & VK13.VK_ACCESS_2_MEMORY_WRITE_BIT) != 0);
+    }
+
+    @Test
+    void mapIntoWritesTheSameMasksIntoTheCallersArray() {
+        int[] patterns = {0, GL_SHADER_STORAGE_BARRIER_BIT, GL_UNIFORM_BARRIER_BIT,
+                GL_TRANSFORM_FEEDBACK_BARRIER_BIT, 0x00010000, GL_ALL_BARRIER_BITS,
+                GL_SHADER_STORAGE_BARRIER_BIT | GL_UNIFORM_BARRIER_BIT};
+        long[] scratch = new long[4];
+        for (int bits : patterns) {
+            assertSame(scratch, DirectGlBarrierMapping.mapInto(bits, scratch),
+                    "mapInto returns the caller's array");
+            assertArrayEquals(DirectGlBarrierMapping.map(bits), scratch,
+                    "mapInto agrees with map for bits 0x" + Integer.toHexString(bits));
+        }
+    }
+
+    @Test
+    void mapIntoFullyOverwritesAPreviousMapping() {
+        long[] scratch = new long[4];
+        DirectGlBarrierMapping.mapInto(GL_ALL_BARRIER_BITS, scratch);
+        DirectGlBarrierMapping.mapInto(0, scratch);
+        assertArrayEquals(new long[4], scratch,
+                "no stage or access bit survives from the previous caller's mapping");
     }
 
     @Test

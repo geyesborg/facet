@@ -58,6 +58,19 @@ final class DirectGlBarrierMapping {
      * dstAccessMask}}; all four are zero exactly when the bitmask is zero (GL's no-op).
      */
     static long[] map(int barrierBits) {
+        return mapInto(barrierBits, new long[4]);
+    }
+
+    /**
+     * The same mapping as {@link #map(int)}, written into {@code out} (length at least 4)
+     * instead of a fresh array: the sink's barrier entrance runs per guest
+     * {@code glMemoryBarrier} call on the frame path and consumes the four masks
+     * synchronously, so a caller-owned scratch removes the per-call {@code long[4]}.
+     * Every slot is rewritten on each call, so no bits survive from a previous mapping.
+     *
+     * @return {@code out}, filled as {srcStageMask, srcAccessMask, dstStageMask, dstAccessMask}
+     */
+    static long[] mapInto(int barrierBits, long[] out) {
         long srcStage = 0;
         long srcAccess = 0;
         long dstStage = 0;
@@ -165,7 +178,11 @@ final class DirectGlBarrierMapping {
             dstStage |= ALL_COMMANDS;
             dstAccess |= MEMORY_READ | MEMORY_WRITE;
         }
-        return new long[] {srcStage, srcAccess, dstStage, dstAccess};
+        out[0] = srcStage;
+        out[1] = srcAccess;
+        out[2] = dstStage;
+        out[3] = dstAccess;
+        return out;
     }
 
     private DirectGlBarrierMapping() {
