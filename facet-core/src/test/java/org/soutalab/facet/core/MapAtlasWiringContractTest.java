@@ -1,6 +1,7 @@
 package org.soutalab.facet.core;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
@@ -93,6 +94,42 @@ class MapAtlasWiringContractTest {
         // Unknown texture: identity.
         float[] other = wiring.remapUv(1234, 0.5f, 0.5f);
         assertEquals(0.5f, other[0]);
+    }
+
+    @Test
+    void remapUvIntoWritesTheSamePairIntoTheCallersArray() {
+        MapAtlasWiring wiring = new MapAtlasWiring(new MapAtlas(2));
+        wiring.registerMapTexture(77, 5);
+        float[] out = new float[]{9f, 9f};
+        // No slot yet: identity, written into the caller's array.
+        assertSame(out, wiring.remapUvInto(77, 0.25f, 0.75f, out));
+        assertEquals(0.25f, out[0]);
+        assertEquals(0.75f, out[1]);
+        wiring.onMapPixels(77, tile(1), 128, 128);
+        // Slotted: agrees with the allocating form across the rect.
+        for (float[] uv : new float[][]{{0f, 0f}, {1f, 1f}, {0.3f, 0.6f}}) {
+            float[] expected = wiring.remapUv(77, uv[0], uv[1]);
+            assertSame(out, wiring.remapUvInto(77, uv[0], uv[1], out));
+            assertEquals(expected[0], out[0]);
+            assertEquals(expected[1], out[1]);
+        }
+        // Unknown texture after a slotted call: identity overwrites both
+        // slots, so no stale remapped values survive in the reused array.
+        wiring.remapUvInto(1234, 0.5f, 0.125f, out);
+        assertEquals(0.5f, out[0]);
+        assertEquals(0.125f, out[1]);
+    }
+
+    @Test
+    void slotUvIntoWritesTheSameRectIntoTheCallersArray() {
+        MapAtlas atlas = new MapAtlas(2);
+        int slot = atlas.acquire(5);
+        float[] out = new float[4];
+        assertSame(out, atlas.slotUvInto(slot, out));
+        float[] expected = atlas.slotUv(slot);
+        for (int i = 0; i < 4; i++) {
+            assertEquals(expected[i], out[i]);
+        }
     }
 
     @Test

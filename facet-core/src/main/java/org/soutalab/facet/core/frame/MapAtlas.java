@@ -116,13 +116,27 @@ public final class MapAtlas {
      * into a neighbouring map.
      */
     public float[] slotUv(int slot) {
+        return slotUvInto(slot, new float[4]);
+    }
+
+    /**
+     * The {@link #slotUv} rect written into a caller-owned {@code float[4]}
+     * without allocating (#1822). Every slot is rewritten on each call, so a
+     * reused destination never carries stale values; the allocating form
+     * above stays for callers that retain the rect.
+     */
+    public float[] slotUvInto(int slot, float[] out) {
         float atlas = atlasPixels();
         float inset = 0.5f / atlas;
         float u0 = slotPixelX(slot) / atlas;
         float v0 = slotPixelY(slot) / atlas;
         float u1 = (slotPixelX(slot) + TILE_PIXELS) / atlas;
         float v1 = (slotPixelY(slot) + TILE_PIXELS) / atlas;
-        return new float[]{u0 + inset, v0 + inset, u1 - inset, v1 - inset};
+        out[0] = u0 + inset;
+        out[1] = v0 + inset;
+        out[2] = u1 - inset;
+        out[3] = v1 - inset;
+        return out;
     }
 
     /** Records that the map's pixels changed and must be re-uploaded. */
