@@ -88,7 +88,11 @@ public final class FacetRenderSettings {
         }
         lastRefreshNanos = now;
         configured = true;
-        apply(FacetMod.optionsOrNull());
+        FacetConfig current = FacetMod.optionsOrNull();
+        if (current != null) {
+            current.refreshElementsFromDisk();
+        }
+        apply(current);
     }
 
     /**

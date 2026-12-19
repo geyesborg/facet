@@ -53,6 +53,8 @@ public class FacetConfig {
 
     private transient boolean readOnly;
     private transient Path configPath;
+    /** Last-seen change stamp (modified time and size) of the file; see {@link #refreshElementsFromDisk()}. */
+    private transient long fileStamp = Long.MIN_VALUE;
 
     public static class QualitySettings {
         public GraphicsQuality weatherQuality = GraphicsQuality.DEFAULT;
@@ -694,6 +696,7 @@ public class FacetConfig {
         }
 
         config.configPath = path;
+        config.fileStamp = stampOf(path);
         sanitizeValues(config);
         if (protectOriginal) {
             // The broken original could not be moved out of the way, so it still sits
@@ -851,6 +854,51 @@ public class FacetConfig {
             Files.move(tempPath, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } catch (AtomicMoveNotSupportedException e) {
             Files.move(tempPath, target, StandardCopyOption.REPLACE_EXISTING);
+        }
+        // Our own write is not an external edit.
+        config.fileStamp = stampOf(target);
+    }
+
+    /** Modified time and size of a file as one number, or {@link Long#MIN_VALUE} when it cannot be read. */
+    private static long stampOf(Path file) {
+        try {
+            return Files.getLastModifiedTime(file).toMillis() * 31L + Files.size(file);
+        } catch (IOException e) {
+            return Long.MIN_VALUE;
+        }
+    }
+
+    /**
+     * Re-reads the {@code elements} section when the config file changed since this object last read or
+     * wrote it, so an edit made to the file while the game runs takes effect (the section's contract) and
+     * the next GUI save does not write the old values back over it. Only that section is replaced: the
+     * settings screen edits every other section in memory, so those are never overwritten from disk. A
+     * file that cannot be read or parsed leaves the current values in place.
+     *
+     * @return whether the section was replaced
+     */
+    public boolean refreshElementsFromDisk() {
+        Path path = this.configPath;
+        if (path == null) {
+            return false;
+        }
+        long stamp = stampOf(path);
+        if (stamp == this.fileStamp || stamp == Long.MIN_VALUE) {
+            return false;
+        }
+        this.fileStamp = stamp;
+        try {
+            FacetConfig parsed = GSON.fromJson(
+                    migrateLegacyOptionOverrides(Files.readString(path, StandardCharsets.UTF_8)), FacetConfig.class);
+            if (!isUsable(parsed) || parsed.elements == null) {
+                return false;
+            }
+            sanitizeValues(parsed);
+            this.elements = parsed.elements;
+            return true;
+        } catch (IOException | RuntimeException e) {
+            LOGGER.warn("Could not re-read the elements section of {}: {}", path, e.toString());
+            return false;
         }
     }
 
