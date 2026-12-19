@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.awt.image.BufferedImage;
@@ -279,71 +280,139 @@ class CtmAnimatedTextureContractTest {
         assertFalse(CtmAtlas.composedFits(47, 0, Integer.MAX_VALUE));
     }
 
-    @Test
-    void aggregateBudgetRefusesPastTwentyEightMiBAndResetsPerRegistration() {
-        CtmAtlas.resetComposedBudget();
-        // 47 joined tiles, 32 frames, 32px = about 6.2 MB each; four fit 28 MiB, fifth refused.
-        for (int i = 0; i < 4; i++) {
-            assertTrue(CtmAtlas.reserveComposed(47L * 32, 32), "texture " + i);
+    /** One tile's frames: {@code frames} copies of a solid {@code size}-pixel picture. */
+    private static List<int[]> solidFrames(int size, int frames, int colour) {
+        int[] pixels = new int[size * size];
+        java.util.Arrays.fill(pixels, colour);
+        var framePixels = new ArrayList<int[]>(frames);
+        for (int frame = 0; frame < frames; frame++) {
+            framePixels.add(pixels);
         }
-        assertFalse(CtmAtlas.reserveComposed(47L * 32, 32),
-                "aggregate past 28 MiB stays with the CTM mod even though each fits alone");
-        assertTrue(CtmAtlas.reserveComposed(47, 16), "a small texture still fits the remainder");
-        CtmAtlas.resetComposedBudget();
-        assertEquals(0, CtmAtlas.composedBytesReserved());
-        assertTrue(CtmAtlas.reserveComposed(47L * 32, 32), "reset per registration frees the budget");
-        CtmAtlas.resetComposedBudget();
+        return framePixels;
     }
 
     @Test
-    void aggregateBudgetRefusesOversizeWithoutReserving() {
-        CtmAtlas.resetComposedBudget();
-        assertFalse(CtmAtlas.reserveComposed(47L * 256, 64), "per-texture guard still applies");
-        assertEquals(0, CtmAtlas.composedBytesReserved());
-    }
-
-    @Test
-    void aliasedTilesRefundTheirShareOfTheAggregateBudget() {
+    void duplicateHeavyTexturesFitOnTheirUniqueTilesOnly() {
         CtmAtlas.resetComposedBudget();
         CtmAtlas.releaseComposedSources();
-        // An alias with no reservation behind it must not drive the budget negative.
-        int[] tiny = {0xFF000001, 0xFF000002, 0xFF000003, 0xFF000004};
-        var stray = TileRef.sprite("assets/facet/ctm_generated/stray/0.png");
-        CtmAtlas.dedupComposed(stray, 2, List.of(tiny), null, sprite -> {});
-        CtmAtlas.dedupComposed(TileRef.sprite("assets/facet/ctm_generated/stray/1.png"), 2,
-                List.of(tiny.clone()), null, sprite -> {});
-        assertEquals(0, CtmAtlas.composedBytesReserved());
-        CtmAtlas.releaseComposedSources();
-
-        // Four duplicate-heavy joined textures: each reserves gross like a unique one
-        // (47 tiles, 32 frames, 32px), but every tile is byte-identical, so dedup aliases
-        // all but the first tile overall and refunds the rest. Gross counting refused a
-        // fifth such texture (see the aggregate test above); unique counting admits it.
-        var frames = new ArrayList<int[]>();
-        for (int frame = 0; frame < 32; frame++) {
-            int[] pixels = new int[32 * 32];
-            java.util.Arrays.fill(pixels, 0xFF000000 | frame);
-            frames.add(pixels);
-        }
+        // Six identical joined textures (47 tiles, 32 frames, 32px): gross, each is about
+        // 5.9 MiB and the fifth crossed the 28 MiB aggregate cap when the whole texture was
+        // reserved before composing, even though every tile aliases the first texture's.
+        // Charged per unique tile, all six commit and only one texture's tiles are pinned.
         var registered = new ArrayList<CtmAtlas.CompactSprite>();
-        for (int texture = 0; texture < 4; texture++) {
-            assertTrue(CtmAtlas.reserveComposed(47L * 32, 32), "texture " + texture);
+        for (int texture = 0; texture < 6; texture++) {
+            var scope = new CtmAtlas.ComposedScope(registered::add, "dup" + texture);
             for (int slot = 0; slot < 47; slot++) {
-                CtmAtlas.dedupComposed(TileRef.sprite(
+                scope.register(TileRef.sprite(
                         "assets/facet/ctm_generated/dup" + texture + "/" + slot + ".png"),
-                        32, frames, null, registered::add);
+                        32, solidFrames(32, 32, 0xFF000000 | slot), null);
             }
+            scope.commit();
         }
-        assertEquals(1, registered.size(), "one unique tile pinned across all four textures");
-        assertEquals(32L * 4 * 32 * 32, CtmAtlas.composedBytesReserved(),
-                "only the unique tile's frames stay reserved");
-        // The budget the duplicates freed admits unique textures again - four gross
-        // reservations fit beside the one unique tile, the fifth is still refused.
-        for (int texture = 0; texture < 4; texture++) {
-            assertTrue(CtmAtlas.reserveComposed(47L * 32, 32), "unique texture " + texture);
+        assertEquals(47, registered.size(), "one unique tile set pinned across all six textures");
+        assertEquals(47L * 32 * 4 * 32 * 32, CtmAtlas.composedBytesReserved(),
+                "only the unique tiles stay charged");
+        CtmAtlas.releaseComposedSources();
+        CtmAtlas.resetComposedBudget();
+    }
+
+    @Test
+    void uniqueTilesPastTheCapRefuseTheWholeTextureCleanly() {
+        CtmAtlas.resetComposedBudget();
+        CtmAtlas.releaseComposedSources();
+        var registered = new ArrayList<CtmAtlas.CompactSprite>();
+        // One 32px tile at 32 frames charges 131,072 bytes; 224 of them fill 28 MiB exactly.
+        var fill = new CtmAtlas.ComposedScope(registered::add, "fill");
+        for (int tile = 0; tile < 220; tile++) {
+            fill.register(TileRef.sprite("assets/facet/ctm_generated/fill/" + tile + ".png"),
+                    32, solidFrames(32, 32, 0xFF000000 | tile), null);
         }
-        assertFalse(CtmAtlas.reserveComposed(47L * 32, 32),
+        fill.commit();
+        long charged = CtmAtlas.composedBytesReserved();
+        assertEquals(220L * 131_072, charged);
+        assertEquals(220, registered.size());
+
+        // Four tiles of headroom: four unique tiles and an alias fit, the fifth unique
+        // tile crosses the cap and the whole texture is refused - nothing staged is
+        // registered, charged, or left in the dedup registry.
+        var refused = new CtmAtlas.ComposedScope(registered::add, "refused");
+        for (int tile = 0; tile < 3; tile++) {
+            refused.register(TileRef.sprite("assets/facet/ctm_generated/refused/" + tile + ".png"),
+                    32, solidFrames(32, 32, 0xFF100000 | tile), null);
+        }
+        refused.register(TileRef.sprite("assets/facet/ctm_generated/refused/alias.png"),
+                32, solidFrames(32, 32, 0xFF000000), null);
+        refused.register(TileRef.sprite("assets/facet/ctm_generated/refused/3.png"),
+                32, solidFrames(32, 32, 0xFF100003), null);
+        assertThrows(CtmAtlas.ComposedBudgetExceeded.class, () -> refused.register(
+                TileRef.sprite("assets/facet/ctm_generated/refused/4.png"),
+                32, solidFrames(32, 32, 0xFF100004), null));
+        refused.abort();
+        assertEquals(charged, CtmAtlas.composedBytesReserved(), "refused charges are undone");
+        assertEquals(220, registered.size(), "no partial sprite set is registered");
+        assertEquals(0, CtmAtlas.dedupedTileFrames(), "the refused alias is not counted");
+
+        // A tile the refused texture staged registers and charges in its own right later,
+        // and the remaining headroom admits exactly four unique tiles, filling the cap.
+        var last = new CtmAtlas.ComposedScope(registered::add, "last");
+        var restaged = TileRef.sprite("assets/facet/ctm_generated/last/0.png");
+        assertSame(restaged, last.register(restaged, 32, solidFrames(32, 32, 0xFF100000), null),
+                "an aborted tile is not aliased to the refused texture's staging");
+        for (int tile = 1; tile < 4; tile++) {
+            last.register(TileRef.sprite("assets/facet/ctm_generated/last/" + tile + ".png"),
+                    32, solidFrames(32, 32, 0xFF200000 | tile), null);
+        }
+        last.commit();
+        assertEquals(28L * 1024 * 1024, CtmAtlas.composedBytesReserved(), "the cap fills exactly");
+        var past = new CtmAtlas.ComposedScope(registered::add, "past");
+        assertThrows(CtmAtlas.ComposedBudgetExceeded.class, () -> past.register(
+                TileRef.sprite("assets/facet/ctm_generated/past/0.png"),
+                32, solidFrames(32, 32, 0xFF300000), null),
                 "unique tiles past 28 MiB are still refused");
+        past.abort();
+        assertEquals(28L * 1024 * 1024, CtmAtlas.composedBytesReserved());
+        CtmAtlas.releaseComposedSources();
+        CtmAtlas.resetComposedBudget();
+    }
+
+    @Test
+    void aTileLargerThanTheWholeBudgetIsRefusedWithoutCharging() {
+        CtmAtlas.resetComposedBudget();
+        CtmAtlas.releaseComposedSources();
+        var registered = new ArrayList<CtmAtlas.CompactSprite>();
+        var scope = new CtmAtlas.ComposedScope(registered::add, "huge");
+        // 128px at 512 frames is 32 MiB in one tile, past the whole aggregate cap; the
+        // per-texture gross guard refuses such a texture before composing, and the scope
+        // charge is the backstop.
+        assertThrows(CtmAtlas.ComposedBudgetExceeded.class, () -> scope.register(
+                TileRef.sprite("assets/facet/ctm_generated/huge/0.png"),
+                128, solidFrames(128, 512, 0xFF000001), null));
+        scope.abort();
+        assertEquals(0, CtmAtlas.composedBytesReserved());
+        assertEquals(0, registered.size());
+    }
+
+    @Test
+    void resettingPerRegistrationFreesTheBudgetAndTheDedupRegistry() {
+        CtmAtlas.resetComposedBudget();
+        CtmAtlas.releaseComposedSources();
+        var registered = new ArrayList<CtmAtlas.CompactSprite>();
+        var tile = TileRef.sprite("assets/facet/ctm_generated/reset/0.png");
+        var first = new CtmAtlas.ComposedScope(registered::add, "first");
+        first.register(tile, 32, solidFrames(32, 32, 0xFF000001), null);
+        first.commit();
+        assertEquals(131_072, CtmAtlas.composedBytesReserved());
+
+        // A new atlas registration starts from an empty budget and registry: the same tile
+        // registers and charges again instead of aliasing the previous registration's.
+        CtmAtlas.resetComposedBudget();
+        CtmAtlas.releaseComposedSources();
+        assertEquals(0, CtmAtlas.composedBytesReserved());
+        var second = new CtmAtlas.ComposedScope(registered::add, "second");
+        assertSame(tile, second.register(tile, 32, solidFrames(32, 32, 0xFF000001), null));
+        second.commit();
+        assertEquals(2, registered.size());
+        assertEquals(131_072, CtmAtlas.composedBytesReserved());
         CtmAtlas.releaseComposedSources();
         CtmAtlas.resetComposedBudget();
     }
@@ -429,29 +498,38 @@ class CtmAnimatedTextureContractTest {
 
     @Test
     void identicalComposedTilesAliasInsteadOfRegisteringTwice() {
+        CtmAtlas.resetComposedBudget();
         CtmAtlas.releaseComposedSources();
         var registered = new ArrayList<CtmAtlas.CompactSprite>();
+        var scope = new CtmAtlas.ComposedScope(registered::add, "dedup");
         var one = TileRef.sprite("assets/facet/ctm_generated/a/0.png");
         var two = TileRef.sprite("assets/facet/ctm_generated/b/0.png");
         int[] pixels = {0xFF000001, 0x7F000002, 0xFF000003, 0xFF000004};
-        assertSame(one, CtmAtlas.dedupComposed(one, 2, List.of(pixels), null, registered::add));
-        // Byte-identical content in a fresh array aliases the first tile; no second sprite.
-        assertSame(one, CtmAtlas.dedupComposed(two, 2, List.of(pixels.clone()), null,
-                registered::add), "identical frames draw pixel-identically from one sprite");
-        assertEquals(1, registered.size());
+        assertSame(one, scope.register(one, 2, List.of(pixels), null));
+        // Byte-identical content in a fresh array aliases the first tile; no second sprite,
+        // and no second charge - staging registers nothing until the texture commits.
+        assertSame(one, scope.register(two, 2, List.of(pixels.clone()), null),
+                "identical frames draw pixel-identically from one sprite");
+        assertEquals(0, registered.size(), "staged sprites reach the atlas only on commit");
+        assertEquals(16, CtmAtlas.composedBytesReserved(), "the alias charges nothing");
         assertEquals(1, CtmAtlas.dedupedTileFrames());
         // Alpha is content: one translucent pixel differing is a different tile.
         int[] other = pixels.clone();
         other[1] = 0xFF000002;
-        assertSame(two, CtmAtlas.dedupComposed(two, 2, List.of(other), null, registered::add));
+        assertSame(two, scope.register(two, 2, List.of(other), null));
+        scope.commit();
         assertEquals(2, registered.size());
+        assertEquals(32, CtmAtlas.composedBytesReserved());
         CtmAtlas.releaseComposedSources();
+        CtmAtlas.resetComposedBudget();
     }
 
     @Test
     void animatedTilesAliasOnlyOnTheSameTimeline() {
+        CtmAtlas.resetComposedBudget();
         CtmAtlas.releaseComposedSources();
         var registered = new ArrayList<CtmAtlas.CompactSprite>();
+        var scope = new CtmAtlas.ComposedScope(registered::add, "animated");
         var one = TileRef.sprite("assets/facet/ctm_generated/a/0.png");
         var two = TileRef.sprite("assets/facet/ctm_generated/b/0.png");
         var timeline = section(2, false, new AnimationFrame(0), new AnimationFrame(1));
@@ -461,16 +539,17 @@ class CtmAnimatedTextureContractTest {
                 section(1, false, new AnimationFrame(0), new AnimationFrame(1)))), 2).composed();
         int[] first = {1, 1, 1, 1};
         int[] second = {2, 2, 2, 2};
-        assertSame(one, CtmAtlas.dedupComposed(one, 2, List.of(first, second), composed,
-                registered::add));
-        assertSame(one, CtmAtlas.dedupComposed(two, 2,
-                List.of(first.clone(), second.clone()), composed, registered::add));
-        assertSame(two, CtmAtlas.dedupComposed(two, 2,
-                List.of(first.clone(), second.clone()), faster, registered::add),
+        assertSame(one, scope.register(one, 2, List.of(first, second), composed));
+        assertSame(one, scope.register(two, 2,
+                List.of(first.clone(), second.clone()), composed));
+        assertSame(two, scope.register(two, 2,
+                List.of(first.clone(), second.clone()), faster),
                 "same pictures on a different timeline animate differently");
+        scope.commit();
         assertEquals(2, registered.size());
         assertEquals(2, CtmAtlas.dedupedTileFrames(), "both frames of the alias are counted");
         CtmAtlas.releaseComposedSources();
+        CtmAtlas.resetComposedBudget();
     }
 
     @Test
