@@ -349,7 +349,7 @@ public final class ShaderPackRuntime {
             if (Files.isDirectory(packEntry)) {
                 shadersRoot = packEntry.resolve("shaders");
             } else if (Files.isRegularFile(packEntry)
-                    && packEntry.getFileName().toString().endsWith(".zip")) {
+                    && packEntry.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".zip")) {
                 zipSystem = FileSystems.newFileSystem(packEntry,
                         ShaderPackRuntime.class.getClassLoader());
                 shadersRoot = findShadersRoot(zipSystem);

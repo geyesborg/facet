@@ -33,6 +33,30 @@ class ShaderPackFilesTest {
     }
 
     @Test
+    void anUppercaseZipExtensionIsListedAndImportable() throws IOException {
+        // A pack named MyPack.ZIP used to be invisible to the list and rejected by the drop import,
+        // both of which tested the suffix case-sensitively.
+        Path root = Files.createDirectory(temp.resolve("shaderpacks"));
+        zip(root.resolve("Upper.ZIP"), "pack/shaders/composite.fsh");
+        zip(root.resolve("Mixed.Zip"), "shaders/composite.fsh");
+        zip(root.resolve("Plain.zip"), "shaders/composite.fsh");
+        zip(root.resolve("NotAPack.ZIP"), "assets/minecraft/textures/texture.png");
+        assertEquals(List.of("Mixed.Zip", "Plain.zip", "Upper.ZIP"),
+                new ShaderpackDirectoryManager(root).enumerate().stream().sorted().toList());
+
+        Path source = zip(temp.resolve("Dropped.ZIP"), "pack/shaders/composite.fsh");
+        Path target = temp.resolve("imports");
+        assertTrue(ShaderPackFiles.importZip(target, source));
+        assertArrayEquals(Files.readAllBytes(source), Files.readAllBytes(target.resolve("Dropped.ZIP")));
+        assertEquals(List.of("Dropped.ZIP"), new ShaderpackDirectoryManager(target).enumerate());
+
+        // a non-zip extension is still refused
+        Path text = temp.resolve("Pack.txt");
+        Files.copy(source, text);
+        assertFalse(ShaderPackFiles.importZip(target, text));
+    }
+
+    @Test
     void refusesNonPacksAndLeavesExistingFilesInPlace() throws IOException {
         Path root = Files.createDirectory(temp.resolve("shaderpacks"));
         Path existing = zip(root.resolve("Pack.zip"), "shaders/gbuffers_terrain.fsh");
