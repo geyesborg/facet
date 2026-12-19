@@ -490,4 +490,104 @@ class FacetVideoSettingsScreenLayoutTest {
         assertTrue(text.contains("needsVanillaSave(dirtyVanilla, vsyncBefore, this.vanillaOpts.getData().enableVsync)"),
                 "applyChanges decides the options.txt write through needsVanillaSave");
     }
+
+    @Test
+    void footerButtonsStayDisjointAndOnThePanelAtEveryWidth() {
+        // At the 240 panel floor the fixed 76-wide buttons overlapped:
+        // Undo spanned 8-84, Apply 80-156, and the click handler tests
+        // Undo first, so the visible Apply edge undid the user's changes.
+        // The width now shrinks with the panel and the rects the draw pass
+        // presents are the rects the click handler tests.
+        assertEquals(72, FacetVideoSettingsScreen.footerButtonWidth(240));
+        assertEquals(76, FacetVideoSettingsScreen.footerButtonWidth(256));
+        assertEquals(76, FacetVideoSettingsScreen.footerButtonWidth(600));
+        for (int screenWidth : new int[] {200, 240, 256, 272, 320, 400, 616, 854}) {
+            int panelW = FacetVideoSettingsScreen.panelWidth(screenWidth);
+            int left = FacetVideoSettingsScreen.panelLeft(screenWidth);
+            int btnW = FacetVideoSettingsScreen.footerButtonWidth(panelW);
+            int undoX = FacetVideoSettingsScreen.footerUndoX(left);
+            int applyX = FacetVideoSettingsScreen.footerApplyX(left, panelW);
+            int doneX = FacetVideoSettingsScreen.footerDoneX(left, panelW);
+            assertTrue(undoX >= left, "screen " + screenWidth + ": Undo on the panel");
+            assertTrue(undoX + btnW <= applyX,
+                    "screen " + screenWidth + ": Undo [" + undoX + ", " + (undoX + btnW)
+                            + ") must not reach Apply at " + applyX);
+            assertEquals(applyX + btnW + 6, doneX,
+                    "screen " + screenWidth + ": Apply and Done keep their 6px gap");
+            assertEquals(left + panelW - 2, doneX + btnW,
+                    "screen " + screenWidth + ": Done closes the panel at the right");
+        }
+    }
+
+    @Test
+    void shortScreensKeepTheFooterOnScreen() {
+        // The old 120 panel floor put the footer at y 104-124 on a 100-high
+        // scaled screen: Apply and Done unreachable, only Esc worked. The
+        // panel now follows the screen down to the description+footer
+        // bands, so the footer row stays inside the screen.
+        assertEquals(84, FacetVideoSettingsScreen.panelHeight(100, 5000, 8));
+        assertEquals(104, FacetVideoSettingsScreen.panelHeight(120, 5000, 8));
+        for (int screenHeight : new int[] {86, 100, 120, 140, 240, 480}) {
+            int panelH = FacetVideoSettingsScreen.panelHeight(screenHeight, 5000, 8);
+            int top = FacetVideoSettingsScreen.panelTop(screenHeight, panelH);
+            int footerBottom = top + panelH - 28 + 4 + 20;
+            assertTrue(top + panelH <= screenHeight,
+                    "screen " + screenHeight + ": panel bottom " + (top + panelH)
+                            + " must stay on-screen");
+            assertTrue(footerBottom <= screenHeight,
+                    "screen " + screenHeight + ": footer bottom " + footerBottom
+                            + " must stay on-screen");
+        }
+    }
+
+    @Test
+    void rowControlsStayInsideTheirRowAtNarrowPaneWidths() {
+        // At the 240 panel floor the pane holds 100 of row content (92 with
+        // the scrollbar); the old 120 control floor started the control
+        // left of the row, over the sidebar and label. Normal widths keep
+        // the old sizes exactly.
+        assertEquals(52, FacetVideoSettingsScreen.controlWidth(100, false));
+        assertEquals(44, FacetVideoSettingsScreen.controlWidth(92, false));
+        assertEquals(50, FacetVideoSettingsScreen.controlWidth(100, true));
+        assertEquals(120, FacetVideoSettingsScreen.controlWidth(360, false));
+        assertEquals(156, FacetVideoSettingsScreen.controlWidth(468, false));
+        assertEquals(168, FacetVideoSettingsScreen.controlWidth(600, false));
+        for (int contentWidth : new int[] {30, 40, 60, 92, 100, 160, 360, 468}) {
+            for (boolean toggle : new boolean[] {false, true}) {
+                int controlW = FacetVideoSettingsScreen.controlWidth(contentWidth, toggle);
+                int rowX = 200;
+                int controlX = rowX + contentWidth - controlW - 6;
+                assertTrue(controlW >= 1 && controlX >= rowX,
+                        "content " + contentWidth + " toggle " + toggle
+                                + ": control must start inside its row");
+                assertTrue(controlX + controlW <= rowX + contentWidth,
+                        "content " + contentWidth + " toggle " + toggle
+                                + ": control must end inside its row");
+                int labelMaxW = FacetVideoSettingsScreen.labelMaxWidth(rowX, controlX);
+                assertTrue(rowX + 12 + labelMaxW <= controlX || labelMaxW == 0,
+                        "content " + contentWidth + " toggle " + toggle
+                                + ": label must not reach the control");
+            }
+        }
+        // The label floor is gone: a control 30 into the row leaves 18, not 40.
+        assertEquals(18, FacetVideoSettingsScreen.labelMaxWidth(200, 230));
+        assertEquals(0, FacetVideoSettingsScreen.labelMaxWidth(200, 205));
+    }
+
+    @Test
+    void sliderTrackEndsWhereTheValueBegins() {
+        // The old 30px track floor painted over the value text once the
+        // control shrank with a narrow pane.
+        assertEquals(92, FacetVideoSettingsScreen.sliderTrackWidth(120, 20));
+        assertEquals(24, FacetVideoSettingsScreen.sliderTrackWidth(52, 20));
+        assertEquals(1, FacetVideoSettingsScreen.sliderTrackWidth(40, 50));
+        for (int controlW : new int[] {30, 44, 52, 120, 168}) {
+            for (int valueW : new int[] {0, 12, 24, 40}) {
+                int trackW = FacetVideoSettingsScreen.sliderTrackWidth(controlW, valueW);
+                assertTrue(trackW >= 1 && trackW + 8 + valueW <= controlW || trackW == 1,
+                        "control " + controlW + " value " + valueW
+                                + ": track must end before the value");
+            }
+        }
+    }
 }
