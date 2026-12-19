@@ -338,4 +338,35 @@ class ProgramEnablementTest {
         assertFalse(ProgramEnablement.evaluate("(UNDEFINED_LEVEL) == 0", defaults));
         assertTrue(ProgramEnablement.evaluate("(UNDEFINED_LEVEL) != 0", defaults));
     }
+
+    @Test
+    void glslSpelledNumbersReadAsTheirValue() {
+        // A float option value or literal can be spelled 1.0f or 1e2 in GLSL (option discovery
+        // accepts the f suffix). The literal scanner stopped at the f / e, stranding it, so the
+        // gate failed to parse and read as off, and a != gate read on.
+        OptionValues floatOption = values(Map.of(), Map.of("QUALITY", "1.0f", "SCALE", "1e2"));
+        assertTrue(ProgramEnablement.evaluate("QUALITY == 1", floatOption));
+        assertFalse(ProgramEnablement.evaluate("QUALITY != 1", floatOption));
+        assertTrue(ProgramEnablement.evaluate("QUALITY >= 1 && QUALITY < 2", floatOption));
+        assertTrue(ProgramEnablement.evaluate("SCALE == 100", floatOption));
+
+        OptionValues plain = values(Map.of(), Map.of("QUALITY", "1"));
+        assertTrue(ProgramEnablement.evaluate("QUALITY == 1.0f", plain));
+        assertTrue(ProgramEnablement.evaluate("QUALITY == 1.0F", plain));
+        assertTrue(ProgramEnablement.evaluate("QUALITY == 1f", plain));
+        assertFalse(ProgramEnablement.evaluate("QUALITY != 1.0f", plain));
+        assertTrue(ProgramEnablement.evaluate("QUALITY < 1e2", plain));
+        assertTrue(ProgramEnablement.evaluate("QUALITY > 1e-1", plain));
+        assertTrue(ProgramEnablement.evaluate("QUALITY == 0.1e1", plain));
+        assertTrue(ProgramEnablement.evaluate("QUALITY == 1E0", plain));
+        assertTrue(ProgramEnablement.evaluate("-QUALITY == -1.0f", plain));
+        assertTrue(ProgramEnablement.evaluate("QUALITY == 1 && QUALITY != 2.5f", plain));
+
+        // Plain numbers, a name that merely starts with e or f, and booleans are unaffected.
+        assertTrue(ProgramEnablement.evaluate("QUALITY == 1", plain));
+        assertFalse(ProgramEnablement.evaluate("QUALITY == 2", plain));
+        OptionValues named = values(Map.of("FAST", true), Map.of("E", "1"));
+        assertTrue(ProgramEnablement.evaluate("FAST", named));
+        assertTrue(ProgramEnablement.evaluate("E == 1", named));
+    }
 }
