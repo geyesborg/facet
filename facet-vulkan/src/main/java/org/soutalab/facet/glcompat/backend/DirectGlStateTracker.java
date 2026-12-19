@@ -365,7 +365,10 @@ public final class DirectGlStateTracker {
                 this.viewport[3] = viewportState.height();
             }
             setCap(GL_SCISSOR_TEST, raster.scissorTest());
-            int[] scissorBox = raster.scissorBox();
+            // The refill scratch, not the copying getter: the four values are
+            // arraycopied into this tracker's own scissor field on the next
+            // lines and the scratch is neither retained nor re-read (#1822).
+            int[] scissorBox = raster.scissorBoxScratch();
             this.scissorSet = scissorBox != null;
             if (this.scissorSet) {
                 System.arraycopy(scissorBox, 0, this.scissor, 0, 4);
@@ -559,7 +562,11 @@ public final class DirectGlStateTracker {
                 raster.polygonOffset(this.polygonOffsetFactor, this.polygonOffsetUnits);
             }
             if (this.scissorSet) {
-                int[] box = raster.scissorBox();
+                // The refill scratch, not the copying getter: the box is only
+                // compared against this tracker's own field here, synchronously,
+                // and the possible raster.scissor(...) write below runs after
+                // the last read (#1822).
+                int[] box = raster.scissorBoxScratch();
                 if (box == null || box[0] != this.scissor[0] || box[1] != this.scissor[1]
                         || box[2] != this.scissor[2] || box[3] != this.scissor[3]) {
                     raster.scissor(this.scissor[0], this.scissor[1], this.scissor[2], this.scissor[3]);
