@@ -623,7 +623,12 @@ public class FacetVideoSettingsScreen extends GuiScreen {
 
     /** The pack status text, wrapped to the pack pane's content width. */
     private List<String> packStatusLines(int contentWidth) {
-        return wrap(packStateText(), contentWidth);
+        List<String> lines = new ArrayList<>(wrap(packStateText(), contentWidth));
+        String saveFailure = ShaderPackAccess.lastSaveFailure();
+        if (saveFailure != null) {
+            lines.addAll(wrap(saveFailure, contentWidth));
+        }
+        return lines;
     }
 
     private List<String> packFileLines(int contentWidth) {
