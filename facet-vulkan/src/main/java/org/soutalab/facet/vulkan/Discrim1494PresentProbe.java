@@ -1587,6 +1587,180 @@ public final class Discrim1494PresentProbe {
                 + " k23OccPrev=" + k23OccTupleText();
     }
 
+    // --- #1494 K24 instruments (facet-1494k24-1219, PREREG-K24 comment
+    // 7859515864 on issue #1494): the K23-A follow-up split. K23a printed
+    // only the SUM of the post-content Lane 3 deltas, so which window a
+    // counted draw fell in was unrecoverable, and a draw submitted before
+    // the content window but held and emitted at the settle after it was
+    // invisible to the count entirely.
+    // K24a: the audit prints the per-window Lane 3 deltas for the windows
+    // after the content window, computed from the same K23 snapshot ring
+    // (printing only; no seat changes). The last window's bucket extends
+    // to the audit snapshot, exactly as in K23a, and is named tail= in
+    // addition to its seq entry when it is itself a post-content window.
+    // K24b: at the VulkanDirectGlSink acceptance seat (the same point as
+    // the K12 / Lane3ArmCensus notes, before the direct/held split) each
+    // accepted draw also records into a small ordinal-keyed ring; the
+    // ordinal is the lane3Draws value the draw becomes when counted. The
+    // held path re-marks its entry held at the counting point, so the
+    // ring separates counted-post-content draws from held draws whose
+    // emission lands after the content window. No existing counter, seat,
+    // or capture path changes.
+    private static final int K24_ARM_RING_CAP = 32;
+    private static final long[] k24ArmOrdinals = new long[K24_ARM_RING_CAP];
+    private static final boolean[] k24ArmMain = new boolean[K24_ARM_RING_CAP];
+    private static final boolean[] k24ArmHeld = new boolean[K24_ARM_RING_CAP];
+    private static final String[] k24ArmTopology = new String[K24_ARM_RING_CAP];
+    private static final int[] k24ArmCounts = new int[K24_ARM_RING_CAP];
+    private static final boolean[] k24ArmIndexed = new boolean[K24_ARM_RING_CAP];
+    private static final boolean[] k24ArmDepthTest = new boolean[K24_ARM_RING_CAP];
+    private static final boolean[] k24ArmBlend = new boolean[K24_ARM_RING_CAP];
+    private static final int[] k24ArmMasks = new int[K24_ARM_RING_CAP];
+    private static final int[] k24ArmTargets = new int[K24_ARM_RING_CAP];
+    private static int k24ArmHead;
+    private static int k24ArmSize;
+    private static String auditK24Text = "k24PostLane3Windows=NONE k24PostLane3Arms=NONE";
+
+    /** Pure: per-window Lane 3 deltas after the content window as seq:delta entries, or NONE (K24a). */
+    static String k24WindowsText(int[] seqs, long[] draws, long[] images, long[] lane3Snapshots,
+            int count, long presented, long lane3Now) {
+        int content = k17ContentWindowIndex(draws, images, count, presented);
+        if (content < 0 || content + 1 >= count) return "NONE";
+        StringBuilder out = new StringBuilder();
+        for (int i = content + 1; i < count; i++) {
+            long end = i + 1 < count ? lane3Snapshots[i + 1] : lane3Now;
+            long delta = Math.max(0L, end - lane3Snapshots[i]);
+            if (out.length() > 0) out.append(',');
+            out.append(seqs[i]).append(':').append(delta);
+        }
+        long tail = Math.max(0L, lane3Now - lane3Snapshots[count - 1]);
+        out.append(",tail=").append(tail);
+        return out.toString();
+    }
+
+    /** Pure: the Lane 3 ordinal a post-content window span starts above, or -1 without a content window (K24b range). */
+    static long k24PostContentOrdinalFloor(long[] draws, long[] images, long[] lane3Snapshots,
+            int count, long presented) {
+        int content = k17ContentWindowIndex(draws, images, count, presented);
+        if (content < 0 || content + 1 >= count) return -1L;
+        return lane3Snapshots[content + 1];
+    }
+
+    /** Pure: one K24b arm entry's text form. */
+    static String k24ArmEntryText(long ordinal, boolean mainTarget, boolean held, String topology,
+            int count, boolean indexed, boolean depthTest, boolean blendEnabled,
+            int colorWriteMask, int renderTargetId) {
+        return ordinal + ":" + (mainTarget ? "main" : "side") + ":" + (held ? "held" : "direct")
+                + ":" + topology + ":" + (indexed ? "idx" : "vtx") + count
+                + ":dt=" + (depthTest ? 1 : 0) + ":blend=" + (blendEnabled ? 1 : 0)
+                + ":mask=" + colorWriteMask + ":rt=" + renderTargetId;
+    }
+
+    /** Pure: the ring entries whose ordinals fall in (floor, now], oldest first, or NONE (K24b). */
+    static String k24ArmsText(long[] ordinals, boolean[] main, boolean[] held, String[] topology,
+            int[] counts, boolean[] indexed, boolean[] depthTest, boolean[] blend, int[] masks,
+            int[] targets, int n, long floor, long now) {
+        if (floor < 0L) return "NONE";
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            if (ordinals[i] <= floor || ordinals[i] > now) continue;
+            if (out.length() > 0) out.append(',');
+            out.append(k24ArmEntryText(ordinals[i], main[i], held[i], topology[i], counts[i],
+                    indexed[i], depthTest[i], blend[i], masks[i], targets[i]));
+        }
+        return out.length() == 0 ? "NONE" : out.toString();
+    }
+
+    /** K24b seat: one accepted Lane 3 draw at the acceptance seat, before the direct/held split. */
+    public static synchronized void noteK24Lane3Draw(boolean mainTarget, String topology,
+            int count, boolean indexed, boolean depthTest, boolean blendEnabled,
+            int colorWriteMask, int renderTargetId) {
+        if (!enabled()) return;
+        applyK24Lane3Draw(BackendCallCounters.lane3Draws() + 1L, mainTarget, topology, count,
+                indexed, depthTest, blendEnabled, colorWriteMask, renderTargetId);
+    }
+
+    /** K24b held mark: the pending draw counted at the held path is held, not direct. */
+    public static synchronized void noteK24Lane3Held() {
+        if (!enabled()) return;
+        applyK24Lane3Held(BackendCallCounters.lane3Draws() + 1L);
+    }
+
+    /** Package-private so the contract test can drive the ring without the probe enable gate. */
+    static synchronized void applyK24Lane3Draw(long ordinal, boolean mainTarget, String topology,
+            int count, boolean indexed, boolean depthTest, boolean blendEnabled,
+            int colorWriteMask, int renderTargetId) {
+        int slot = -1;
+        for (int i = 0; i < k24ArmSize; i++) {
+            int s = (k24ArmHead + K24_ARM_RING_CAP - 1 - i) % K24_ARM_RING_CAP;
+            if (k24ArmOrdinals[s] == ordinal) { slot = s; break; }
+        }
+        if (slot < 0) {
+            slot = k24ArmHead;
+            k24ArmHead = (k24ArmHead + 1) % K24_ARM_RING_CAP;
+            if (k24ArmSize < K24_ARM_RING_CAP) k24ArmSize++;
+        }
+        k24ArmOrdinals[slot] = ordinal;
+        k24ArmMain[slot] = mainTarget;
+        k24ArmHeld[slot] = false;
+        k24ArmTopology[slot] = topology;
+        k24ArmCounts[slot] = count;
+        k24ArmIndexed[slot] = indexed;
+        k24ArmDepthTest[slot] = depthTest;
+        k24ArmBlend[slot] = blendEnabled;
+        k24ArmMasks[slot] = colorWriteMask;
+        k24ArmTargets[slot] = renderTargetId;
+    }
+
+    /** Package-private held mark, keyed by ordinal (see {@link #applyK24Lane3Draw}). */
+    static synchronized void applyK24Lane3Held(long ordinal) {
+        for (int i = 0; i < k24ArmSize; i++) {
+            int s = (k24ArmHead + K24_ARM_RING_CAP - 1 - i) % K24_ARM_RING_CAP;
+            if (k24ArmOrdinals[s] == ordinal) { k24ArmHeld[s] = true; return; }
+        }
+    }
+
+    /** The live ring's text form over the ordinal span (floor, now]; also the contract test's read-back. */
+    static synchronized String k24RingText(long floor, long now) {
+        int n = k24ArmSize;
+        long[] ordinals = new long[n];
+        boolean[] main = new boolean[n];
+        boolean[] held = new boolean[n];
+        String[] topology = new String[n];
+        int[] counts = new int[n];
+        boolean[] indexed = new boolean[n];
+        boolean[] depthTest = new boolean[n];
+        boolean[] blend = new boolean[n];
+        int[] masks = new int[n];
+        int[] targets = new int[n];
+        for (int i = 0; i < n; i++) {
+            int s = (k24ArmHead + K24_ARM_RING_CAP - n + i) % K24_ARM_RING_CAP;
+            ordinals[i] = k24ArmOrdinals[s];
+            main[i] = k24ArmMain[s];
+            held[i] = k24ArmHeld[s];
+            topology[i] = k24ArmTopology[s];
+            counts[i] = k24ArmCounts[s];
+            indexed[i] = k24ArmIndexed[s];
+            depthTest[i] = k24ArmDepthTest[s];
+            blend[i] = k24ArmBlend[s];
+            masks[i] = k24ArmMasks[s];
+            targets[i] = k24ArmTargets[s];
+        }
+        return k24ArmsText(ordinals, main, held, topology, counts, indexed, depthTest,
+                blend, masks, targets, n, floor, now);
+    }
+
+    private static String computeK24Text() {
+        long[] draws = k17LedgerDraws();
+        long lane3Now = BackendCallCounters.lane3Draws();
+        String windows = k24WindowsText(k13Seqs, draws, k16Images, k23Lane3Snapshots,
+                k13LedgerCount, currentBorrowImage, lane3Now);
+        long floor = k24PostContentOrdinalFloor(draws, k16Images, k23Lane3Snapshots,
+                k13LedgerCount, currentBorrowImage);
+        return "k24PostLane3Windows=" + windows
+                + " k24PostLane3Arms=" + k24RingText(floor, lane3Now);
+    }
+
     /** Pure: names a VkAttachmentLoadOp value. */
     static String loadOpName(int vkLoadOp) {
         switch (vkLoadOp) {
@@ -1810,7 +1984,8 @@ public final class Discrim1494PresentProbe {
         return auditK7Text + " " + auditK8Text + " " + auditK9Text + " " + auditK10Text
                 + " " + auditK11Text + " " + auditK12Text + " " + auditK13Text
                 + " " + auditK17Text + " " + auditK18Text + " " + auditK19Text
-                + " " + auditK20Text + " " + auditK21Text + " " + auditK23Text;
+                + " " + auditK20Text + " " + auditK21Text + " " + auditK23Text
+                + " " + auditK24Text;
     }
 
     /** Pure: whether a folded entry's recording generation is the presented frame's (K4 verdict). */
@@ -2103,6 +2278,7 @@ public final class Discrim1494PresentProbe {
         auditK19Text = computeK19Text();
         auditK20Text = computeK20Text();
         auditK23Text = computeK23Text();
+        auditK24Text = computeK24Text();
         snapshotK21AuditText();
         k20DescUploaded.clear();
         k20DescExpected.clear();
