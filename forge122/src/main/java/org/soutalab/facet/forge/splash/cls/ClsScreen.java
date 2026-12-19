@@ -231,7 +231,8 @@ final class ClsScreen {
                     }
                     factories.add(new Factory(expression(factory, "change", ALWAYS), expressions(factory.get("variables")),
                             expressions(factory.get("kept_variables")), element(factory.get("to_create"))));
-                } catch (IOException | IllegalArgumentException | IllegalStateException error) {
+                } catch (IOException | IllegalArgumentException | IllegalStateException
+                         | UnsupportedOperationException error) {
                     warn(error);
                 }
             }
@@ -301,7 +302,8 @@ final class ClsScreen {
             }
             try {
                 target.add(element(value));
-            } catch (IOException | IllegalArgumentException | IllegalStateException error) {
+            } catch (IOException | IllegalArgumentException | IllegalStateException
+                     | UnsupportedOperationException error) {
                 warn(error);
             }
         }
@@ -590,7 +592,11 @@ final class ClsScreen {
 
     private static String property(JsonObject data, String key, String fallback) {
         JsonElement value = data.get(key);
-        return value == null ? fallback : value.getAsString();
+        if (value == null) return fallback;
+        // getAsString throws UnsupportedOperationException on an object or null and returns the
+        // element of a one-item array: only a plain value is a string property.
+        if (!value.isJsonPrimitive()) throw invalid("invalid " + key + " field");
+        return value.getAsString();
     }
 
     private static ClsExpression expression(JsonObject object, String key, ClsExpression fallback) {
