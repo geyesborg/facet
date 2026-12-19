@@ -2,7 +2,9 @@ package org.soutalab.facet.forge.zoom;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.settings.KeyBinding;
+import net.minecraftforge.client.event.GuiOpenEvent;
 import net.minecraftforge.client.event.MouseEvent;
+import net.minecraftforge.event.world.WorldEvent;
 import net.minecraftforge.fml.client.registry.ClientRegistry;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import org.lwjgl.input.Keyboard;
@@ -26,10 +28,10 @@ public final class FacetZoom {
     private static final FacetZoomState STATE = new FacetZoomState();
     private static KeyBinding zoomKey;
     private static long lastFrameNanos = 0L;
-    private static boolean cinematicOverridden = false;
-    private static boolean savedSmoothCamera = false;
-    private static boolean sensitivityOverridden = false;
-    private static float savedMouseSensitivity = 0.5f;
+    private static final FacetZoomState.SensitivityOverride SENSITIVITY_OVERRIDE =
+            new FacetZoomState.SensitivityOverride();
+    private static final FacetZoomState.SmoothCameraOverride SMOOTH_CAMERA_OVERRIDE =
+            new FacetZoomState.SmoothCameraOverride();
 
     private FacetZoom() {
     }
@@ -98,8 +100,18 @@ public final class FacetZoom {
                 settings.smoothZoom,
                 dtSeconds);
 
-        updateCinematicCamera(mc, settings.cinematicCamera && STATE.isActivelyZooming());
-        updateMouseSensitivity(mc, STATE.sensitivityMultiplier());
+        if (screenOpen || !windowActive) {
+            // A screen (options included) or a focus loss must never observe
+            // the scaled/forced settings values: an options save from here
+            // would persist them into options.txt (#2256). The FOV decay
+            // behind the screen is unaffected; if zoom is still decaying
+            // when the screen closes, the override re-engages from the
+            // then-current (possibly just-edited) base.
+            restoreOverridesIfNeeded();
+        } else {
+            updateCinematicCamera(mc, settings.cinematicCamera && STATE.isActivelyZooming());
+            updateMouseSensitivity(mc, STATE.sensitivityMultiplier());
+        }
         return STATE.applyFov(baseFov, true);
     }
 
@@ -108,11 +120,8 @@ public final class FacetZoom {
             return;
         }
         if (multiplier < 0.9999f) {
-            if (!sensitivityOverridden) {
-                savedMouseSensitivity = mc.gameSettings.mouseSensitivity;
-                sensitivityOverridden = true;
-            }
-            mc.gameSettings.mouseSensitivity = savedMouseSensitivity * multiplier;
+            mc.gameSettings.mouseSensitivity =
+                    SENSITIVITY_OVERRIDE.apply(mc.gameSettings.mouseSensitivity, multiplier);
         } else {
             restoreSensitivityIfNeeded(mc);
         }
@@ -123,11 +132,7 @@ public final class FacetZoom {
             return;
         }
         if (wantCinematic) {
-            if (!cinematicOverridden) {
-                savedSmoothCamera = mc.gameSettings.smoothCamera;
-                cinematicOverridden = true;
-            }
-            mc.gameSettings.smoothCamera = true;
+            mc.gameSettings.smoothCamera = SMOOTH_CAMERA_OVERRIDE.apply(mc.gameSettings.smoothCamera);
         } else {
             restoreCinematicIfNeeded(mc);
         }
@@ -140,30 +145,37 @@ public final class FacetZoom {
     }
 
     private static void restoreCinematicIfNeeded(Minecraft mc) {
-        if (!cinematicOverridden) {
+        if (!SMOOTH_CAMERA_OVERRIDE.isActive()) {
             return;
         }
-        cinematicOverridden = false;
         if (mc != null && mc.gameSettings != null) {
-            mc.gameSettings.smoothCamera = savedSmoothCamera;
+            // Release only restores over the exact value zoom last wrote;
+            // an intervening toggle is kept (#2256).
+            mc.gameSettings.smoothCamera = SMOOTH_CAMERA_OVERRIDE.release(mc.gameSettings.smoothCamera);
+        } else {
+            SMOOTH_CAMERA_OVERRIDE.clear();
         }
     }
 
     private static void restoreSensitivityIfNeeded(Minecraft mc) {
-        if (!sensitivityOverridden) {
+        if (!SENSITIVITY_OVERRIDE.isActive()) {
             return;
         }
-        sensitivityOverridden = false;
         if (mc != null && mc.gameSettings != null) {
-            mc.gameSettings.mouseSensitivity = savedMouseSensitivity;
+            mc.gameSettings.mouseSensitivity =
+                    SENSITIVITY_OVERRIDE.release(mc.gameSettings.mouseSensitivity);
+        } else {
+            SENSITIVITY_OVERRIDE.clear();
         }
     }
 
     /**
-     * Adjusts zoom magnification via mouse wheel while actively zooming (NEON-FEATURE-TRIO-RULING §3.3).
-     * Never intercepts scroll events unless zoom is enabled, bound, and currently held.
+     * Scroll-wheel zoom adjustment plus override-lifecycle restore hooks.
+     * Scroll: adjusts zoom magnification via mouse wheel while actively
+     * zooming (NEON-FEATURE-TRIO-RULING §3.3); never intercepts scroll
+     * events unless zoom is enabled, bound, and currently held.
      */
-    public static final class ScrollListener {
+    public static final class Listener {
         @SubscribeEvent
         public void onMouseScroll(MouseEvent event) {
             if (event == null || event.getDwheel() == 0 || !STATE.isActivelyZooming()) {
@@ -181,5 +193,33 @@ public final class FacetZoom {
             config.zoom.zoomFactor = FacetZoomState.scrollZoom(config.zoom.zoomFactor, event.getDwheel());
             event.setCanceled(true);
         }
+
+        /**
+         * A screen opening (options included) must not observe the scaled /
+         * forced settings values, or an options save persists them (#2256).
+         * Restoring here covers the paused case where no further FOV call
+         * runs behind the screen.
+         */
+        @SubscribeEvent
+        public void onGuiOpen(GuiOpenEvent event) {
+            if (event != null && event.getGui() != null) {
+                restoreOverridesIfNeeded();
+            }
+        }
+
+        /**
+         * Disconnect / world unload: no further FOV call will restore the
+         * overrides, so restore now instead of leaving scaled values at
+         * the title screen (#2256), and drop any stale zoom state.
+         */
+        @SubscribeEvent
+        public void onWorldUnload(WorldEvent.Unload event) {
+            if (event != null && event.getWorld() != null && event.getWorld().isRemote) {
+                restoreOverridesIfNeeded();
+                STATE.reset();
+                lastFrameNanos = 0L;
+            }
+        }
+
     }
 }

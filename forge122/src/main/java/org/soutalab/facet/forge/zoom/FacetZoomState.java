@@ -121,4 +121,91 @@ public final class FacetZoomState {
     private static float clamp(float value, float min, float max) {
         return Math.max(min, Math.min(max, value));
     }
+
+    /**
+     * Pure lifecycle for the zoom mouse-sensitivity override (#2256).
+     *
+     * <p>The override writes a scaled value into a settings field other code
+     * also owns. It therefore records the exact value it last wrote: an
+     * intervening change (options slider, another mod, a command) is adopted
+     * as the new base instead of being overwritten from the stale saved
+     * value, and {@link #release(float)} only restores the base when the
+     * field still holds the last-written value. An intervening change that
+     * happens to equal the last-written value is indistinguishable from no
+     * change and restores the base, as before.
+     */
+    public static final class SensitivityOverride {
+        private boolean active = false;
+        private float saved = 0.5f;
+        private float lastWritten = 0.5f;
+
+        public boolean isActive() {
+            return active;
+        }
+
+        /** Value to write into the field for this frame. */
+        public float apply(float current, float multiplier) {
+            if (!active || current != lastWritten) {
+                saved = current;
+            }
+            active = true;
+            lastWritten = saved * multiplier;
+            return lastWritten;
+        }
+
+        /**
+         * Ends the override; returns the value the field should hold: the
+         * saved base if the field still holds the last-written scaled
+         * value, otherwise the intervening value, untouched.
+         */
+        public float release(float current) {
+            boolean untouched = active && current == lastWritten;
+            active = false;
+            return untouched ? saved : current;
+        }
+
+        /** Ends the override without writing (settings object unavailable). */
+        public void clear() {
+            active = false;
+        }
+    }
+
+    /**
+     * Pure lifecycle for the zoom smooth-camera (cinematic) override
+     * (#2256); same last-written contract as {@link SensitivityOverride}.
+     * Toggling smooth camera with its keybind while zoom forces it on is
+     * adopted as the new base, so releasing zoom restores the toggled
+     * state rather than the pre-zoom one.
+     */
+    public static final class SmoothCameraOverride {
+        private boolean active = false;
+        private boolean saved = false;
+        private boolean lastWritten = false;
+
+        public boolean isActive() {
+            return active;
+        }
+
+        /** Value to write into the field for this frame (always on). */
+        public boolean apply(boolean current) {
+            if (!active || current != lastWritten) {
+                saved = current;
+            }
+            active = true;
+            lastWritten = true;
+            return lastWritten;
+        }
+
+        /** Ends the override; see {@link SensitivityOverride#release(float)}. */
+        public boolean release(boolean current) {
+            boolean untouched = active && current == lastWritten;
+            active = false;
+            return untouched ? saved : current;
+        }
+
+        /** Ends the override without writing (settings object unavailable). */
+        public void clear() {
+            active = false;
+        }
+    }
 }
