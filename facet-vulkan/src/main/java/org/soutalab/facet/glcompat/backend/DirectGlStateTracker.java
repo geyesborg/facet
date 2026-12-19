@@ -126,6 +126,13 @@ public final class DirectGlStateTracker {
     final Int2ObjectOpenHashMap<int[]> blendFuncPerBuffer = new Int2ObjectOpenHashMap<>();
     // Same record for the per-buffer blend equations (glBlendEquationi family).
     final Int2ObjectOpenHashMap<int[]> blendEquationPerBuffer = new Int2ObjectOpenHashMap<>();
+    // Shared refill scratches for the per-attachment blend resolution: the only
+    // production reader (perAttachmentBlend) consumes the values synchronously by
+    // index and never retains the array, so the copying getters' per-draw
+    // allocations (one int[4] plus one int[2] per slot, clones included) are
+    // replaced by refills of these two arrays on that path alone.
+    private final int[] blendFuncScratch = new int[4];
+    private final int[] blendEquationScratch = new int[2];
     // Same record for the per-buffer colour masks (glColorMaski, q-1224): the RGBA
     // write bits per draw buffer beyond 0, folded into the sink form's colorWriteMask.
     final Int2IntOpenHashMap colorMaskPerBuffer = new Int2IntOpenHashMap();
@@ -781,8 +788,8 @@ public final class DirectGlStateTracker {
         java.util.List<DirectGlVulkanSink.ExtendedFixedState.AttachmentBlend> attachments =
                 new java.util.ArrayList<>(8);
         for (int buf = 0; buf < DRAW_BUFFER_SLOTS; buf++) {
-            int[] factors = blendFuncForBuffer(buf);
-            int[] equations = blendEquationForBuffer(buf);
+            int[] factors = blendFuncScratchForBuffer(buf);
+            int[] equations = blendEquationScratchForBuffer(buf);
             attachments.add(new DirectGlVulkanSink.ExtendedFixedState.AttachmentBlend(
                     isEnabledIndexed(GL_BLEND, buf),
                     blendFactor(factors[0]), blendFactor(factors[1]),
@@ -1004,6 +1011,24 @@ public final class DirectGlStateTracker {
                 : new int[]{this.blendSrcRgb, this.blendDstRgb, this.blendSrcAlpha, this.blendDstAlpha};
     }
 
+    /** {@return the shared scratch refilled with the factors {@link #blendFuncForBuffer}
+     * would copy out for {@code buf}} - the same resolution (recorded set, else the
+     * live factors), but the returned array is the tracker's own scratch: the caller
+     * must consume it synchronously and must not retain it, and the recorded set is
+     * copied in, never handed out, so scratch writes cannot corrupt the record. */
+    int[] blendFuncScratchForBuffer(int buf) {
+        int[] recorded = buf == 0 ? null : this.blendFuncPerBuffer.get(buf);
+        if (recorded != null) {
+            System.arraycopy(recorded, 0, this.blendFuncScratch, 0, 4);
+        } else {
+            this.blendFuncScratch[0] = this.blendSrcRgb;
+            this.blendFuncScratch[1] = this.blendDstRgb;
+            this.blendFuncScratch[2] = this.blendSrcAlpha;
+            this.blendFuncScratch[3] = this.blendDstAlpha;
+        }
+        return this.blendFuncScratch;
+    }
+
     public void blendEquation(int mode) {
         this.blendEquationPerBuffer.clear();
         this.blendEquationRgb = mode;
@@ -1047,6 +1072,21 @@ public final class DirectGlStateTracker {
         int[] recorded = this.blendEquationPerBuffer.get(buf);
         return recorded != null ? recorded.clone()
                 : new int[]{this.blendEquationRgb, this.blendEquationAlpha};
+    }
+
+    /** {@return the shared scratch refilled with the equations
+     * {@link #blendEquationForBuffer} would copy out for {@code buf}} - under the
+     * same consume-synchronously, never-retain discipline as
+     * {@link #blendFuncScratchForBuffer}. */
+    int[] blendEquationScratchForBuffer(int buf) {
+        int[] recorded = buf == 0 ? null : this.blendEquationPerBuffer.get(buf);
+        if (recorded != null) {
+            System.arraycopy(recorded, 0, this.blendEquationScratch, 0, 2);
+        } else {
+            this.blendEquationScratch[0] = this.blendEquationRgb;
+            this.blendEquationScratch[1] = this.blendEquationAlpha;
+        }
+        return this.blendEquationScratch;
     }
 
     public void blendColor(float red, float green, float blue, float alpha) {
