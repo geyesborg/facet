@@ -41,6 +41,22 @@ class FrustumPlanesContractTest {
     }
 
     @Test
+    void adoptingTakesTheCallersArrayAsItsOwnStorage() {
+        assertThrows(IllegalArgumentException.class, () -> FrustumPlanes.adopting(null));
+        assertThrows(IllegalArgumentException.class, () -> FrustumPlanes.adopting(new float[23]));
+        assertThrows(IllegalArgumentException.class, () -> FrustumPlanes.adopting(new float[25]));
+
+        float[] storage = new float[FrustumPlanes.FLOAT_COUNT];
+        storage[0] = 1.0f;
+        FrustumPlanes planes = FrustumPlanes.adopting(storage);
+        assertEquals(1.0f, planes.coefficient(FrustumPlanes.LEFT, 0));
+        // No copy: an in-place rewrite of the adopted array is the frustum's
+        // new state (the reuse discipline adopting exists for).
+        storage[0] = -2.0f;
+        assertEquals(-2.0f, planes.coefficient(FrustumPlanes.LEFT, 0));
+    }
+
+    @Test
     void aNonFiniteCoefficientDisablesAllSixPlanes() {
         for (float value : new float[]{Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY}) {
             for (int index = 0; index < FrustumPlanes.FLOAT_COUNT; index++) {

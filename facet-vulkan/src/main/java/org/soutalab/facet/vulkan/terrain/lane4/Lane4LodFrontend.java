@@ -203,6 +203,14 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
     private final Matrix4f tmpMv = new Matrix4f();
     private final Matrix4f tmpMvp = new Matrix4f();
     private final float[] mvpFloats = new float[16];
+    // The Option A far frustum's reusable form (#1822): one frontend-private
+    // coefficient scratch and the single FrustumPlanes adopting it. The planes
+    // are rewritten in full before each use and consumed synchronously by
+    // LodCullStage.cull, which never retains them, so reuse across frames
+    // cannot alias retained state. (lastFrustum is a different frustum - the
+    // main view's, retained for the pack path - and is not touched by this.)
+    private final float[] farFrustumScratch = new float[FrustumPlanes.FLOAT_COUNT];
+    private final FrustumPlanes farFrustum = FrustumPlanes.adopting(farFrustumScratch);
 
     public Lane4LodFrontend(VulkanContext context, int lodDistanceChunks) {
         this.context = context;
@@ -412,7 +420,8 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
                 mvpFloats, tmpProj, tmpMv);
         // Derive frustum planes from the current Option A far MVP (never stale pack frustum);
         // LodCullStage tests planes 0..4 (LEFT..NEAR) and intentionally ignores FAR.
-        FrustumPlanes optionAFrustum = extractFarFrustum(mvpFloats);
+        FrustumPlanes optionAFrustum = extractFarFrustumInto(mvpFloats, farFrustumScratch)
+                ? farFrustum : FrustumPlanes.permissive();
         LodCullStage.cull(cpuDescs, snapshotTileCount, lastCamera, optionAFrustum, visibleSet,
                 !(disableOverlapDiscard || disableOverlapCullSkip));
         noteVisibleSet();
@@ -690,20 +699,41 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
     /** Extracts camera-relative Vulkan [0, 1] frustum planes from a column-major far MVP. */
     static FrustumPlanes extractFarFrustum(float[] mvp) {
         float[] planes = new float[FrustumPlanes.FLOAT_COUNT];
+        if (!extractFarFrustumInto(mvp, planes)) {
+            return FrustumPlanes.permissive();
+        }
+        return FrustumPlanes.adopting(planes);
+    }
+
+    /**
+     * The allocation-free form of {@link #extractFarFrustum}: writes the same
+     * 24 coefficients into the caller-owned {@code out} (every slot rewritten
+     * per call) and returns whether they are all finite - the condition under
+     * which {@link FrustumPlanes#of} would keep them rather than fall back to
+     * the permissive frustum. The Option A draw path reuses one scratch and
+     * one adopting frustum across frames; {@code out} is read only inside the
+     * cull that follows, so the reuse cannot alias retained state.
+     */
+    static boolean extractFarFrustumInto(float[] mvp, float[] out) {
         for (int col = 0; col < 4; col++) {
             int off = col * 4;
             float r0 = mvp[off];
             float r1 = mvp[off + 1];
             float r2 = mvp[off + 2];
             float r3 = mvp[off + 3];
-            planes[FrustumPlanes.LEFT * 4 + col] = r3 + r0;
-            planes[FrustumPlanes.RIGHT * 4 + col] = r3 - r0;
-            planes[FrustumPlanes.BOTTOM * 4 + col] = r3 + r1;
-            planes[FrustumPlanes.TOP * 4 + col] = r3 - r1;
-            planes[FrustumPlanes.NEAR * 4 + col] = r2;
-            planes[FrustumPlanes.FAR * 4 + col] = r3 - r2;
+            out[FrustumPlanes.LEFT * 4 + col] = r3 + r0;
+            out[FrustumPlanes.RIGHT * 4 + col] = r3 - r0;
+            out[FrustumPlanes.BOTTOM * 4 + col] = r3 + r1;
+            out[FrustumPlanes.TOP * 4 + col] = r3 - r1;
+            out[FrustumPlanes.NEAR * 4 + col] = r2;
+            out[FrustumPlanes.FAR * 4 + col] = r3 - r2;
         }
-        return FrustumPlanes.of(planes);
+        for (float coefficient : out) {
+            if (!Float.isFinite(coefficient)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void noteVisibleSet() {
