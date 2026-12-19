@@ -125,6 +125,9 @@ public record CitRule(
         if (props.contains("enchantments")) {
             return "enchantments= is not supported (use enchantmentIDs)";
         }
+        if (props.contains("hand")) {
+            return "hand= is not supported (the hand condition cannot be matched yet)";
+        }
         for (String token : props.tokens("enchantmentIDs")) {
             if (strictRange(token) == null || token.trim().endsWith("-")) {
                 return "enchantmentIDs token " + token + " is not a number or range";
