@@ -659,10 +659,15 @@ final class ModelReplay {
             System.out.println("[Facet] FACET_MODEL_BOUNDS "
                     + org.soutalab.facet.vulkan.VulkanModelQuadCapture.storedBoundsSummary());
         }
-        // Cloned: the replay hands in its scratch matrices, and a queued group keeps what it is given. The projection
-        // is constant through a pass, so equal ones share the cached array; the model view changes per draw.
+        // The replay hands in its scratch matrices, and a queued group keeps what it is given, so the
+        // model view cannot be handed over directly. It goes through the recorder's share seat instead
+        // of a per-draw clone (#1822 next91): an equal model view shares the previous snapshot - the
+        // multi-part and repeated draws under one transform are the steady case - and a changed one
+        // pays one copy that becomes the shared snapshot. Shared snapshots are never written after
+        // handout (the share seat only ever replaces its reference), and a group's model view is read
+        // but never written anywhere, so sharing cannot move a queued group's matrix.
         projection = b.facet$shareProjection(projection);
-        modelView = modelView.clone();
+        modelView = b.facet$shareMatrix(modelView, false);
         ImmediateGroup group = ImmediateGroup.obtain(mesh, projection, modelView,
                 VulkanImmediateFormats.ITEM, texture, key, state, target);
         group.prepared = prepared;
@@ -846,7 +851,7 @@ final class ModelReplay {
             // Whatever the immediate path holds open is older than this replay and must be queued before it.
             b.closeCurrentImmediateGroup();
             ImmediateGroup group = ImmediateGroup.obtain(mesh, b.facet$shareProjection(projection),
-                    modelView.clone(), VulkanImmediateFormats.ITEM,
+                    b.facet$shareMatrix(modelView, false), VulkanImmediateFormats.ITEM,
                     texture, key, state, target);
             group.modelRun = instances.openRun(pipeline);
             // #1822: the blend colour this run was offered under, issued at its flush.
