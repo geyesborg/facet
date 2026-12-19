@@ -272,9 +272,11 @@ public final class MobRuleList {
             }
             if (weights == null) {
                 // A non-numeric weight token cannot be skipped without moving the
-                // later weights onto the wrong skins: refuse the entry.
+                // later weights onto the wrong skins, and a negative one has no meaning:
+                // refuse the entry and say why.
                 weights = List.of();
                 neverMatches = true;
+                reasons.add("'weights" + suffix + "' has a weight that is not a non-negative whole number");
             }
 
             Set<String> biomes = new LinkedHashSet<>();
@@ -400,7 +402,14 @@ public final class MobRuleList {
         for (String token : tokens) {
             try {
                 int w = Integer.parseInt(token.trim());
-                out.add(Math.max(0, w));
+                if (w < 0) {
+                    // A negative weight used to clamp to 0, so "-5 -1" became [0, 0] and the
+                    // entry matched while picking nothing it was told to, and "-5 1" made the
+                    // first skin unpickable with no word. Like an unparseable token it refuses
+                    // the entry (an explicit 0 stays valid: that skin is never picked).
+                    return null;
+                }
+                out.add(w);
             } catch (NumberFormatException ignored) {
                 return null;
             }

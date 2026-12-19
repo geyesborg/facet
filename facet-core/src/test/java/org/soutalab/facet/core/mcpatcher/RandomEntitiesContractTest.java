@@ -84,9 +84,9 @@ class RandomEntitiesContractTest {
         MobRuleList badWeight = MobRuleList.parse(McPatcherProperties.parse(
                 "skins.1=1 2 3\nweights.1=10 x 30\n"));
         assertTrue(badWeight.entries().get(0).neverMatches(), "a dropped weight token refuses the entry");
-        // Well-formed entries, the SKIP sentinel for oversized spans, and a negative weight are unchanged.
+        // Well-formed entries, the SKIP sentinel for oversized spans, and a zero weight are unchanged.
         MobRuleList fine = MobRuleList.parse(McPatcherProperties.parse(
-                "skins.1=1 2 3\nweights.1=10 20 30\nskins.2=1-200000\nweights.2=-4\n"));
+                "skins.1=1 2 3\nweights.1=10 20 30\nskins.2=1-200000\nweights.2=0\n"));
         assertFalse(fine.entries().get(0).neverMatches());
         assertEquals(List.of(1, 2, 3), fine.entries().get(0).skins());
         assertFalse(fine.entries().get(1).neverMatches());
@@ -128,7 +128,8 @@ class RandomEntitiesContractTest {
                     RandomEntityResolver.resolveWithSeed(seed, "v1.png", variants, rules, 0, 64, 0, null),
                     "seed " + seed);
         }
-        // Negative weights clamp to 0 and feed the same path.
+        // Negative weights refuse the entry (see aNegativeWeightRefusesTheEntry), which feeds the
+        // same fall-through path.
         MobRuleList negative = MobRuleList.parse(McPatcherProperties.parse(
                 "skins.1=2 3\nweights.1=-1 -2\nskins.2=4\n"));
         assertEquals("v4.png",
@@ -487,6 +488,30 @@ class RandomEntitiesContractTest {
         MobRuleList mixed = MobRuleList.parse(McPatcherProperties.parse(
                 "skins.1=2\nweights.1=\nbiomes.1=plains\nskins.2=3\nbiomes.2=plains\n"));
         assertEquals("v3.png", resolve(mixed, 0, 64, "minecraft:plains"));
+    }
+
+    @Test
+    void aNegativeWeightRefusesTheEntryInsteadOfClampingToZero() {
+        List<String> variants = List.of("v1.png", "v2.png", "v3.png", "v4.png");
+        for (String weights : List.of("-5 -1", "-5 1", "1 -5", "-1")) {
+            MobRuleList list = MobRuleList.parse(McPatcherProperties.parse(
+                    "skins.1=2 3\nweights.1=" + weights + "\nskins.2=4\n"));
+            assertTrue(list.entries().get(0).neverMatches(), weights);
+            assertEquals(List.of("entry .1 never matches: 'weights.1' has a weight that is not a"
+                    + " non-negative whole number"), list.diagnostics(), weights);
+            // entry 1 no longer shadows entry 2
+            for (int seed = -4; seed < 4; seed++) {
+                assertEquals("v4.png",
+                        RandomEntityResolver.resolveWithSeed(seed, "v1.png", variants, list, 0, 64, 0, null),
+                        weights + " seed " + seed);
+            }
+        }
+        // zero is still a valid weight (that skin is never picked), and positive weights are unchanged
+        MobRuleList zero = MobRuleList.parse(McPatcherProperties.parse("skins.1=2 3\nweights.1=0 4\n"));
+        assertFalse(zero.entries().get(0).neverMatches());
+        assertTrue(zero.diagnostics().isEmpty());
+        MobRuleList positive = MobRuleList.parse(McPatcherProperties.parse("skins.1=2 3\nweights.1=1 3\n"));
+        assertFalse(positive.entries().get(0).neverMatches());
     }
 
     @Test
