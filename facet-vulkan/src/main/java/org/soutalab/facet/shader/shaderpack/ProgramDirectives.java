@@ -59,7 +59,7 @@ public class ProgramDirectives {
 		final Optional<CommentDirective> optionalRendertargetsDirective = findRendertargetsDirective(source.getFragmentSource());
 
 		Optional<CommentDirective> optionalCommentDirective = getAppliedDirective(optionalDrawbuffersDirective, optionalRendertargetsDirective);
-		drawBuffers = optionalCommentDirective.map(commentDirective -> {
+		final int[] parsedDrawBuffers = optionalCommentDirective.map(commentDirective -> {
 			if (commentDirective.getType() == CommentDirective.Type.DRAWBUFFERS) {
 				return parseDigits(commentDirective.getDirective().toCharArray());
 			} else if (commentDirective.getType() == CommentDirective.Type.RENDERTARGETS) {
@@ -67,10 +67,21 @@ public class ProgramDirectives {
 			} else {
 				throw new IllegalStateException("Unhandled comment directive type!");
 			}
-		}).orElseGet(() -> {
+		}).orElse(null);
+		if (parsedDrawBuffers == null || parsedDrawBuffers.length == 0) {
+			// No directive, an empty one (/* DRAWBUFFERS: */), or one with a token that cannot be
+			// read (null): all have no usable list, so the program draws to colortex0 and the
+			// outputs are flagged unknown, the same as a missing directive. A list with a token
+			// dropped would move every later output onto the wrong attachment.
+			if (parsedDrawBuffers != null || optionalCommentDirective.isPresent()) {
+				ShaderLogger.LOGGER.warn("Ignoring unusable draw buffer directive in program '{}'; drawing to colortex0",
+						source.getName());
+			}
 			unknownDrawBuffers = true;
-			return new int[]{0};
-		});
+			drawBuffers = new int[]{0};
+		} else {
+			drawBuffers = parsedDrawBuffers;
+		}
 
 		if (properties != null) {
 			// Per-program directives in shaders.properties may be keyed by the
@@ -182,48 +193,60 @@ public class ProgramDirectives {
 		return override != null ? override : overrides.get(programName);
 	}
 
+	/**
+	 * The {@code DRAWBUFFERS} digits, in order, each target once (a repeated digit is a duplicate
+	 * output, kept at its first position). Whitespace is skipped; any other character cannot name
+	 * a target, and dropping it would move every later output onto the wrong attachment, so it
+	 * makes the whole directive unusable: null.
+	 */
 	static int[] parseDigits(char[] directiveChars) {
-		int[] buffers = new int[directiveChars.length];
-		int index = 0;
+		java.util.LinkedHashSet<Integer> buffers = new java.util.LinkedHashSet<>();
 
 		for (char buffer : directiveChars) {
+			if (Character.isWhitespace(buffer)) {
+				continue;
+			}
+
 			int digit = Character.digit(buffer, 10);
 
 			if (digit < 0) {
-				// Not a buffer index. Character.digit's -1 must never reach
-				// the draw buffer list: consumers name targets by index
-				// ("colortex" + index), so a leaked -1 becomes "colortex-1".
-				ShaderLogger.LOGGER.warn("Ignoring non-digit character '{}' in DRAWBUFFERS directive", buffer);
-				continue;
+				ShaderLogger.LOGGER.warn("Unusable character '{}' in DRAWBUFFERS directive", buffer);
+				return null;
 			}
 
-			buffers[index++] = digit;
+			buffers.add(digit);
 		}
 
-		return Arrays.copyOf(buffers, index);
+		return buffers.stream().mapToInt(Integer::intValue).toArray();
 	}
 
+	/**
+	 * The {@code RENDERTARGETS} list, in order, each target once. A token that is empty (before or
+	 * between commas), not a number, or negative makes the whole directive unusable: null, for the
+	 * same reason as {@link #parseDigits}. A blank directive is the empty list.
+	 */
 	static int[] parseDigitList(String digitListString) {
-		List<Integer> buffers = new ArrayList<>();
+		if (digitListString.isBlank()) {
+			return new int[0];
+		}
+
+		java.util.LinkedHashSet<Integer> buffers = new java.util.LinkedHashSet<>();
 
 		for (String token : digitListString.split(",")) {
 			String trimmed = token.trim();
-
-			if (trimmed.isEmpty()) {
-				continue;
-			}
 
 			try {
 				int index = Integer.parseInt(trimmed);
 
 				if (index < 0) {
-					ShaderLogger.LOGGER.warn("Ignoring negative render target '{}' in RENDERTARGETS directive", trimmed);
-					continue;
+					ShaderLogger.LOGGER.warn("Negative render target '{}' in RENDERTARGETS directive", trimmed);
+					return null;
 				}
 
 				buffers.add(index);
 			} catch (NumberFormatException e) {
-				ShaderLogger.LOGGER.warn("Ignoring unparseable render target '{}' in RENDERTARGETS directive", trimmed);
+				ShaderLogger.LOGGER.warn("Unusable render target '{}' in RENDERTARGETS directive", trimmed);
+				return null;
 			}
 		}
 

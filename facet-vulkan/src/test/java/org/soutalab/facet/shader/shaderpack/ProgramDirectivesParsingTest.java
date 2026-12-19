@@ -23,25 +23,29 @@ class ProgramDirectivesParsingTest {
     }
 
     @Test
-    void rendertargetsListDropsInvalidEntriesInsteadOfEmittingNegativeIndices() {
+    void rendertargetsListWithInvalidEntriesIsRefusedInsteadOfShiftingAttachments() {
+        // Dropping the bad entries (the old result, {0, 2}) moved the output at location 3 onto
+        // location 1; the whole list is refused and the program draws to colortex0, flagged unknown.
         ProgramDirectives directives = directivesForFragment(
                 "#version 120\n/* RENDERTARGETS: 0, -1, x, 2 */\nvoid main() {}\n");
-        assertArrayEquals(new int[]{0, 2}, directives.getDrawBuffers());
+        assertArrayEquals(new int[]{0}, directives.getDrawBuffers());
+        org.junit.jupiter.api.Assertions.assertTrue(directives.hasUnknownDrawBuffers());
     }
 
     @Test
-    void drawbuffersSkipsNonDigitCharacters() {
+    void drawbuffersWithANonDigitCharacterIsRefusedNotShifted() {
         // INT-13: Character.digit returns -1 for a non-digit, and the old
         // parse kept it in the array, so consumers named a "colortex-1"
         // target downstream.
         ProgramDirectives directives = directivesForFragment(
                 "#version 120\n/* DRAWBUFFERS:0N3 */\nvoid main() {}\n");
-        assertArrayEquals(new int[]{0, 3}, directives.getDrawBuffers());
+        assertArrayEquals(new int[]{0}, directives.getDrawBuffers());
+        org.junit.jupiter.api.Assertions.assertTrue(directives.hasUnknownDrawBuffers());
     }
 
     @Test
     void digitParsersNeverEmitNegativeIndices() {
-        assertArrayEquals(new int[]{0, 3}, ProgramDirectives.parseDigits("0N3".toCharArray()));
+        org.junit.jupiter.api.Assertions.assertNull(ProgramDirectives.parseDigits("0N3".toCharArray()));
         assertArrayEquals(new int[]{0, 1}, ProgramDirectives.parseDigitList("0, 1"));
         assertArrayEquals(new int[]{}, ProgramDirectives.parseDigitList(""));
     }
