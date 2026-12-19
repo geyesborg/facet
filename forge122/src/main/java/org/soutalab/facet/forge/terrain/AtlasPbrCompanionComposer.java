@@ -14,11 +14,17 @@ import org.soutalab.facet.shader.texture.mipmap.LinearBlendFunction;
 import org.soutalab.facet.shader.texture.mipmap.PixelImage;
 
 import javax.imageio.ImageIO;
+import javax.imageio.ImageReadParam;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.MemoryCacheImageInputStream;
+import java.awt.Rectangle;
 import java.awt.image.BufferedImage;
 import java.io.Closeable;
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Iterator;
 import java.util.List;
 
 /**
@@ -57,7 +63,10 @@ import java.util.List;
  * therefore refuses a stitch whose estimated peak prices over the composition budget
  * and publishes the empty offer instead: the supply is an enhancement of the pack
  * environment, never a load requirement, and a refusal degrades the two names to the
- * executor's constant defaults exactly as before the supply existed.
+ * executor's constant defaults exactly as before the supply existed. The companion
+ * PNGs themselves are likewise bounded: dimensions come from the header first, a
+ * source over {@link #MAX_COMPANION_SOURCE_PIXELS} is refused for that sprite only,
+ * and the decode reads the first frame subsampled toward the slot size.
  */
 public final class AtlasPbrCompanionComposer {
 
@@ -415,33 +424,90 @@ public final class AtlasPbrCompanionComposer {
         String fileLocation = String.format("%s/%s%s", basePath, icon.getPath(), ".png");
         ResourceLocation location = new ResourceLocation(icon.getNamespace(),
                 type.appendToFileLocation(fileLocation));
-        BufferedImage image;
         IResource resource = null;
         try {
             resource = resourceManager.getResource(location);
-            image = ImageIO.read(resource.getInputStream());
+            return decodeCompanionPixels(resource.getInputStream(), targetWidth, targetHeight);
         } catch (IOException | RuntimeException failure) {
             return null;
         } finally {
             IOUtils.closeQuietly((Closeable) resource);
         }
-        if (image == null) {
+    }
+
+    /**
+     * The most source pixels one companion PNG may carry: 4096x4096, or an animated
+     * strip of the same area. The composition budget prices atlas extent, not source
+     * size, so without this cap a pack could force a multi-hundred-MB decode for a
+     * 16x16 slot; with it, the decode below is additionally subsampled toward the
+     * slot, so the allocation is bounded by the slot rather than the authored PNG.
+     */
+    static final long MAX_COMPANION_SOURCE_PIXELS = 4096L * 4096L;
+
+    /** Whether a companion source of the given header dimensions may be decoded. */
+    static boolean companionSourceWithinCap(int width, int height) {
+        return width > 0 && height > 0
+                && (long) width * height <= MAX_COMPANION_SOURCE_PIXELS;
+    }
+
+    /**
+     * One companion's pixels from its PNG stream, at exactly the sprite's slot size,
+     * or {@code null} when the stream is unreadable or over the source cap. The
+     * dimensions are read from the image header before any pixel is decoded (the
+     * {@code ImageReader} pattern the pack font loader already uses); only the first
+     * frame of an animated companion is decoded, subsampled by the whole-number
+     * factor that still leaves about twice the slot's extent (so a companion authored
+     * at up to twice the slot decodes whole and keeps the exact bilinear downscale),
+     * and the result is then scaled to the slot exactly as before.
+     */
+    static int[] decodeCompanionPixels(InputStream stream, int targetWidth, int targetHeight) {
+        if (stream == null || targetWidth <= 0 || targetHeight <= 0) {
             return null;
         }
-        int pngWidth = image.getWidth();
-        int pngHeight = image.getHeight();
-        // An animated companion stacks its frames vertically; the frame height follows
-        // from the sprite's aspect. A height that does not split evenly is authored as a
-        // single frame and is taken whole.
-        int frameHeight = pngWidth * targetHeight / targetWidth;
-        if (frameHeight <= 0 || pngHeight % frameHeight != 0) {
-            frameHeight = pngHeight;
+        try (MemoryCacheImageInputStream input = new MemoryCacheImageInputStream(stream)) {
+            Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
+            if (!readers.hasNext()) {
+                return null;
+            }
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(input, true, true);
+                int pngWidth = reader.getWidth(0);
+                int pngHeight = reader.getHeight(0);
+                if (!companionSourceWithinCap(pngWidth, pngHeight)) {
+                    return null;
+                }
+                // An animated companion stacks its frames vertically; the frame height
+                // follows from the sprite's aspect. A height that does not split evenly
+                // is authored as a single frame and is taken whole.
+                long frameHeight = (long) pngWidth * targetHeight / targetWidth;
+                if (frameHeight <= 0 || pngHeight % frameHeight != 0) {
+                    frameHeight = pngHeight;
+                }
+                ImageReadParam param = reader.getDefaultReadParam();
+                param.setSourceRegion(new Rectangle(0, 0, pngWidth, (int) frameHeight));
+                param.setSourceSubsampling(
+                        (int) Math.max(1L, pngWidth / (2L * targetWidth)),
+                        (int) Math.max(1L, frameHeight / (2L * targetHeight)), 0, 0);
+                BufferedImage image = reader.read(0, param);
+                if (image == null) {
+                    return null;
+                }
+                int decodedWidth = image.getWidth();
+                int decodedHeight = image.getHeight();
+                int[] argb = image.getRGB(0, 0, decodedWidth, decodedHeight,
+                        null, 0, decodedWidth);
+                int[] abgr = argbToAbgr(argb);
+                if (decodedWidth == targetWidth && decodedHeight == targetHeight) {
+                    return abgr;
+                }
+                return scaleBilinear(abgr, decodedWidth, decodedHeight,
+                        targetWidth, targetHeight);
+            } finally {
+                reader.dispose();
+            }
+        } catch (IOException | RuntimeException failure) {
+            return null;
         }
-        int[] argb = image.getRGB(0, 0, pngWidth, frameHeight, null, 0, pngWidth);
-        int[] abgr = argbToAbgr(argb);
-        if (pngWidth == targetWidth && frameHeight == targetHeight) {
-            return abgr;
-        }
-        return scaleBilinear(abgr, pngWidth, frameHeight, targetWidth, targetHeight);
     }
 }
