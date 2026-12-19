@@ -67,8 +67,12 @@ public final class SkySmoothState {
             return value;
         }
 
+        // The weight moves at 1 / transition per second (the transition is the time to cross the
+        // whole 0..1 range), clamped to the remaining distance. Moving by a fraction of the
+        // remaining distance instead was exponential and frame-rate dependent: one 1 s step
+        // snapped to the target while sixty 1/60 s steps reached only about 0.63 of it.
         float step = (float) (dt / transitionSeconds);
-        value = value + diff * step;
+        value = Math.abs(diff) <= step ? target : value + Math.copySign(step, diff);
         return value;
     }
 }
