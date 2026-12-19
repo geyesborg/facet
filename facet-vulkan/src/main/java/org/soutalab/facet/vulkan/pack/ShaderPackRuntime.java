@@ -440,30 +440,70 @@ public final class ShaderPackRuntime {
     }
 
     /**
-     * The shallowest {@code shaders} directory under a folder pack, or null
-     * when it holds none. A double-nested unzip ({@code MyPack/MyPack/shaders})
-     * is listed as valid by the directory manager's walk, so activation must
-     * resolve the same nested root the zip form does; a top-level
-     * {@code shaders/} wins by depth. The pack folder itself never counts,
-     * mirroring the validity check.
+     * The shallowest {@code shaders} directory under a folder pack (or a zip
+     * archive root, which reaches this same search), or null when it holds
+     * none. A double-nested unzip ({@code MyPack/MyPack/shaders}) is listed
+     * as valid by the directory manager's walk, so activation must resolve
+     * the same nested root the zip form does; a top-level {@code shaders/}
+     * wins by depth. The pack folder itself never counts, mirroring the
+     * validity check.
+     *
+     * <p>The search is bounded by the answer's depth, not the pack's size:
+     * a top-level {@code shaders/} is unbeatable, so it returns without
+     * touching any sibling folder, and otherwise directories are scanned
+     * breadth-first by increasing depth, returning the first {@code shaders}
+     * directory found - the shallowest one, with same-depth ties settled in
+     * directory-listing order as the old whole-tree walk settled them. A
+     * huge sibling tree is therefore only ever listed down to the depth of
+     * the root it sits beside, and an unreadable sibling subtree is skipped
+     * instead of failing a pack whose {@code shaders/} is fine. Only the
+     * pack entry itself failing to list still propagates, as before.
+     * Symlinked directories are not descended into, matching the old walk
+     * without {@code FOLLOW_LINKS}; a symlink named {@code shaders} pointing
+     * at a directory still counts, as it did.
      */
     static Path findShadersRoot(Path packEntry) throws IOException {
-        Path best = null;
-        try (java.util.stream.Stream<Path> stream = Files.walk(packEntry)) {
-            java.util.Iterator<Path> it = stream
-                    .filter(Files::isDirectory)
-                    .filter(path -> !path.equals(packEntry))
-                    .filter(path -> path.getFileName() != null
-                            && path.getFileName().toString().equals("shaders"))
-                    .iterator();
-            while (it.hasNext()) {
-                Path candidate = it.next();
-                if (best == null || candidate.getNameCount() < best.getNameCount()) {
-                    best = candidate;
+        Path direct = packEntry.resolve("shaders");
+        if (Files.isDirectory(direct)) {
+            return direct;
+        }
+        if (Files.exists(packEntry) && !Files.isDirectory(packEntry)) {
+            // The old walk yielded a non-directory entry itself and filtered
+            // it out; keep resolving that to no root instead of listing it.
+            return null;
+        }
+        java.util.ArrayDeque<Path> level = new java.util.ArrayDeque<>();
+        level.add(packEntry);
+        boolean entryLevel = true;
+        while (!level.isEmpty()) {
+            java.util.ArrayDeque<Path> nextLevel = new java.util.ArrayDeque<>();
+            for (Path dir : level) {
+                try (java.util.stream.Stream<Path> children = Files.list(dir)) {
+                    java.util.Iterator<Path> it = children.iterator();
+                    while (it.hasNext()) {
+                        Path child = it.next();
+                        Path fileName = child.getFileName();
+                        if (fileName != null && fileName.toString().equals("shaders")
+                                && Files.isDirectory(child)) {
+                            return child;
+                        }
+                        if (Files.isDirectory(child,
+                                java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                            nextLevel.add(child);
+                        }
+                    }
+                } catch (IOException | java.nio.file.DirectoryIteratorException e) {
+                    if (entryLevel) {
+                        throw e;
+                    }
+                    // An unreadable sibling subtree holds no root this search
+                    // could use; skip it rather than fail the whole pack.
                 }
             }
+            entryLevel = false;
+            level = nextLevel;
         }
-        return best;
+        return null;
     }
 
     private static void closeQuietly(FileSystem fileSystem) {
