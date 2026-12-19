@@ -6,7 +6,9 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * MP-11 pack scanner: enumerates the MCPatcher rule files of one pack
@@ -29,7 +31,14 @@ public final class McPatcherPackScanner {
     private McPatcherPackScanner() {
     }
 
-    public record Result(McPatcherPackIndex index, List<String> skipped) {
+    /**
+     * {@code refusals} maps the path of each CIT rule that was refused to the reason, so a
+     * caller can log it; every refused path is also in {@code skipped}.
+     */
+    public record Result(McPatcherPackIndex index, List<String> skipped, Map<String, String> refusals) {
+        public Result(McPatcherPackIndex index, List<String> skipped) {
+            this(index, skipped, Map.of());
+        }
     }
 
     public static Result scan(PackResourceSource source) throws IOException {
@@ -46,6 +55,7 @@ public final class McPatcherPackScanner {
         CustomColors colors = null;
         List<String> scanned = new ArrayList<>();
         List<String> skipped = new ArrayList<>();
+        Map<String, String> refusals = new LinkedHashMap<>();
         for (String path : candidates) {
             Layout l = parseLayout(path);
             // mcpatcher/ shadows optifine/ for the same namespace + subpath.
@@ -125,12 +135,20 @@ public final class McPatcherPackScanner {
                                     || "cutout".equals(props.get("layer"))),
                         "vertical+horizontal".equalsIgnoreCase(props.get("method"))));
             } else {
+                // A CIT rule Facet cannot honor exactly is refused whole: the old fallbacks
+                // widened it to every item, or parsed it and then did nothing.
+                String refusal = CitRule.refusal(props);
+                if (refusal != null) {
+                    skipped.add(path);
+                    refusals.put(path, refusal);
+                    continue;
+                }
                 cit.add(CitRule.parse(props, path));
             }
         }
         return new Result(new McPatcherPackIndex(
                 List.copyOf(ctm), List.copyOf(cit), List.copyOf(scanned), colors),
-                List.copyOf(skipped));
+                List.copyOf(skipped), Map.copyOf(refusals));
     }
 
     /**

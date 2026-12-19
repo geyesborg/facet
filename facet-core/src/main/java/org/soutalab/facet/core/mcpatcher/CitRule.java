@@ -55,7 +55,9 @@ public record CitRule(
                 nbt.put(e.getKey().substring("nbt.".length()), e.getValue().get(e.getValue().size() - 1));
             }
         }
-        int[] damage = range(props.get("damage"), 0, Integer.MAX_VALUE);
+        String damageText = props.get("damage");
+        boolean damagePercent = damageText != null && damageText.trim().endsWith("%");
+        int[] damage = range(damagePercent ? stripPercent(damageText) : damageText, 0, Integer.MAX_VALUE);
         int[] stack = range(props.get("stackSize"), 0, Integer.MAX_VALUE);
         return new CitRule(
                 Type.parse(props.get("type")),
@@ -63,7 +65,7 @@ public record CitRule(
                 props.get("texture"),
                 props.get("model"),
                 damage[0], damage[1],
-                props.getBoolean("damagePercentage", false),
+                damagePercent || props.getBoolean("damagePercentage", false),
                 parseMask(props.get("damageMask")),
                 stack[0], stack[1],
                 ints(props.tokens("enchantmentIDs")),
@@ -71,6 +73,87 @@ public record CitRule(
                 Map.copyOf(nbt),
                 props.getInt("weight", 0),
                 sourceName);
+    }
+
+    private static String stripPercent(String s) {
+        String t = s.trim();
+        return t.substring(0, t.length() - 1).trim();
+    }
+
+    /**
+     * Why this rule must not be used, or null when every property it carries is honored
+     * exactly. Anything Facet cannot match exactly refuses the whole rule: a garbled
+     * value must never widen the match to every item, and an unimplemented condition must
+     * never be dropped. The scanner skips a refused rule and reports the reason.
+     */
+    public static String refusal(McPatcherProperties props) {
+        Type type = Type.parse(props.get("type"));
+        if (type != Type.ARMOR) {
+            String declared = props.get("type") == null ? "item" : props.get("type").trim();
+            return "type=" + declared + " is not supported (only type=armor is)";
+        }
+        if (props.tokens("items").isEmpty()) {
+            return "items= is missing, so the rule would match every item";
+        }
+        if (props.get("texture") == null || props.get("texture").isBlank()) {
+            return "texture= is missing (texture.<name> forms are not supported)";
+        }
+        String damage = props.get("damage");
+        if (damage != null) {
+            String d = damage.trim();
+            String body = d.endsWith("%") ? stripPercent(d) : d;
+            if (strictRange(body) == null) {
+                return "damage=" + d + " is not a single value or range (lists are not supported)";
+            }
+        }
+        String stack = props.get("stackSize");
+        if (stack != null && strictRange(stack.trim()) == null) {
+            return "stackSize=" + stack.trim() + " is not a single value or range";
+        }
+        String mask = props.get("damageMask");
+        if (mask != null && !mask.isBlank() && !validMask(mask)) {
+            return "damageMask=" + mask.trim() + " is not a decimal or 0x hex number";
+        }
+        if (props.contains("enchantments")) {
+            return "enchantments= is not supported (use enchantmentIDs)";
+        }
+        for (String token : props.tokens("enchantmentIDs")) {
+            if (strictRange(token) == null || token.trim().endsWith("-")) {
+                return "enchantmentIDs token " + token + " is not a number or range";
+            }
+        }
+        for (String token : props.tokens("enchantmentLevels")) {
+            if (strictRange(token) == null || token.trim().endsWith("-")) {
+                return "enchantmentLevels token " + token + " is not a number or closed range";
+            }
+        }
+        for (Map.Entry<String, List<String>> e : props.asMap().entrySet()) {
+            String key = e.getKey();
+            if (key.startsWith("components.")) {
+                return key + " is not supported";
+            }
+            if (key.startsWith("nbt.") && !e.getValue().isEmpty()) {
+                String reason = CitMatcher.nbtValueRefusal(e.getValue().get(e.getValue().size() - 1));
+                if (reason != null) {
+                    return key + ": " + reason;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean validMask(String s) {
+        String t = s.trim();
+        try {
+            if (t.startsWith("0x") || t.startsWith("0X")) {
+                Integer.parseInt(t.substring(2), 16);
+            } else {
+                Integer.parseInt(t);
+            }
+            return true;
+        } catch (NumberFormatException e) {
+            return false;
+        }
     }
 
     /** {@code damageMask}: decimal or {@code 0x}-hex bit mask; 0 (absent/garbled) means no masking. */
@@ -93,10 +176,25 @@ public record CitRule(
         if (s == null || s.isBlank()) {
             return new int[]{fallbackMin, fallbackMax};
         }
+        int[] parsed = strictRange(s);
+        if (parsed == null) {
+            return new int[]{fallbackMin, fallbackMax};
+        }
+        if (parsed[1] == Integer.MIN_VALUE) {
+            parsed[1] = fallbackMax;
+        }
+        return parsed;
+    }
+
+    /**
+     * {@code a}, {@code a-b} or {@code a-}; null when the text is anything else. An
+     * open end is reported as {@link Integer#MIN_VALUE} in slot 1 for the caller to replace.
+     */
+    private static int[] strictRange(String s) {
         String t = s.trim();
         try {
             if (t.endsWith("-")) {
-                return new int[]{Integer.parseInt(t.substring(0, t.length() - 1).trim()), fallbackMax};
+                return new int[]{Integer.parseInt(t.substring(0, t.length() - 1).trim()), Integer.MIN_VALUE};
             }
             int dash = t.indexOf('-', 1);
             if (dash > 0) {
@@ -106,7 +204,7 @@ public record CitRule(
             int v = Integer.parseInt(t);
             return new int[]{v, v};
         } catch (NumberFormatException e) {
-            return new int[]{fallbackMin, fallbackMax};
+            return null;
         }
     }
 
