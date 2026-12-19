@@ -1416,15 +1416,69 @@ public final class Discrim1494PresentProbe {
         k21JoinedGeneral = general;
     }
 
+    // --- #1494 K22 drain seat (PREREG-K22, issue #1494 comment 7857311809):
+    // the K21 capture drain used to run only from the diagnostics-summary
+    // print seat (BackendDiagnostics.textureCensusSummary ->
+    // Lane1TerrainFrontend.dumpK21Capture), which is not on the audit path,
+    // so the snapshot below could read the reset defaults while a drain
+    // landed in the next interval (or never). The frontend registers its
+    // drain here when the capture family is armed, and the audit snapshot
+    // invokes it before computing the K21 text, pinning drain -> snapshot
+    // ordering on the present path itself.
+    private static Runnable k21DrainHook;
+
+    /** K22 seat: registers the K21 capture drain invoked by every audit snapshot. */
+    public static synchronized void registerK21DrainHook(Runnable hook) {
+        k21DrainHook = hook;
+    }
+
     /** K21b seat: the joined batch's fragment capture aggregate. */
     public static synchronized void noteK21Capture(
             org.soutalab.facet.vulkan.terrain.lane1.K21FragmentCapture.Counts counts) {
         if (!enabled() || counts == null) return;
-        k21FragN = counts.fragN();
-        k21TexelBlack = counts.texelBlack();
-        k21FragColorBlack = counts.fragColorBlack();
-        k21Fogged = counts.fogged();
-        k21OutBlack = counts.outBlack();
+        applyK21Capture(counts);
+    }
+
+    /**
+     * K22 accumulation: a drain of a freshly filled / not-yet-completed
+     * buffer reads low and must not erase the interval's earlier reading,
+     * so each field keeps the per-interval maximum until the audit
+     * snapshot resets it. Package-private so the contract test can drive
+     * the accumulation without the probe enable gate.
+     */
+    static synchronized void applyK21Capture(
+            org.soutalab.facet.vulkan.terrain.lane1.K21FragmentCapture.Counts counts) {
+        if (counts == null) return;
+        k21FragN = Math.max(k21FragN, counts.fragN());
+        k21TexelBlack = Math.max(k21TexelBlack, counts.texelBlack());
+        k21FragColorBlack = Math.max(k21FragColorBlack, counts.fragColorBlack());
+        k21Fogged = Math.max(k21Fogged, counts.fogged());
+        k21OutBlack = Math.max(k21OutBlack, counts.outBlack());
+    }
+
+    /**
+     * K22 audit snapshot: drains the K21 capture (via the registered hook)
+     * BEFORE the K21 audit text is computed, then resets the K21 interval
+     * fields. Called from {@link #logPresentInstr} on the present path, so
+     * every BLACK_AUDIT snapshot is preceded by a drain in the same call.
+     */
+    static synchronized String snapshotK21AuditText() {
+        Runnable hook = k21DrainHook;
+        if (hook != null) {
+            hook.run();
+        }
+        auditK21Text = computeK21Text();
+        k21JoinedIndexCount = -1L;
+        k21JoinedFirstInstance = -1L;
+        k21JoinedKind = -1;
+        k21JoinedGeneral = false;
+        k21FragN = 0;
+        k21TexelBlack = 0;
+        k21FragColorBlack = 0;
+        k21Fogged = 0;
+        k21OutBlack = 0;
+        k21PostSinkBlack = -1L;
+        return auditK21Text;
     }
 
     /** K21c seat: post-sink black count over the 4096-pixel tile denominator. */
@@ -1939,17 +1993,7 @@ public final class Discrim1494PresentProbe {
         auditK18Text = computeK18Text();
         auditK19Text = computeK19Text();
         auditK20Text = computeK20Text();
-        auditK21Text = computeK21Text();
-        k21JoinedIndexCount = -1L;
-        k21JoinedFirstInstance = -1L;
-        k21JoinedKind = -1;
-        k21JoinedGeneral = false;
-        k21FragN = 0;
-        k21TexelBlack = 0;
-        k21FragColorBlack = 0;
-        k21Fogged = 0;
-        k21OutBlack = 0;
-        k21PostSinkBlack = -1L;
+        snapshotK21AuditText();
         k20DescUploaded.clear();
         k20DescExpected.clear();
         k20DescGens.clear();
