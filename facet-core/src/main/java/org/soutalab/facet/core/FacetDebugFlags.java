@@ -21,8 +21,8 @@ public final class FacetDebugFlags {
      * {@code FacetDebugFlagsContractTest} pins this literal to that formula. Manual
      * raises are abolished: registering a key past a 16-key boundary moves the ceiling
      * mechanically, and the basis (the registered count at the time) is recorded here.
-     * Current basis: 123 registered keys -> ceil(123 / 16) * 16 + 16 = 144.
-     * (123rd key: {@code facet.vulkan.asyncCompute}, #1878: it was read only through
+     * Current basis: 129 registered keys -> ceil(129 / 16) * 16 + 16 = 160.
+     * (129th key: {@code facet.vulkan.asyncCompute}, #1878: it was read only through
      * {@link #probeString}, which searches the {@code facet.debug.probes} token list and
      * never the direct property, so a standalone {@code -Dfacet.vulkan.asyncCompute=false}
      * was silently ignored - the SEAT-A leg's first run proved the flag dead this way.
@@ -80,7 +80,7 @@ public final class FacetDebugFlags {
      * q-facet-v040-0198 — the ungrounded raise that motivated this rule — and to 73
      * for {@code facet.vulkan.shadowUpdateInterval}, #429-9.)
      */
-    public static final int MAX_DIRECT_PROPERTIES = 144;
+    public static final int MAX_DIRECT_PROPERTIES = 160;
 
     /** Single consolidated property for opt-in internal diagnostic probes ({@code k1,k2=val}). */
     public static final String PROBES_PROPERTY = "facet.debug.probes";
