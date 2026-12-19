@@ -12,7 +12,10 @@ import java.util.Optional;
  * false}, negation and boolean composition ({@code FXAA && !RETRO_FILTER}), and
  * numeric comparisons over string options ({@code COLORED_LIGHTING == 0},
  * {@code SHADOW_QUALITY == -1}) with an option or a literal on either side of
- * the operator ({@code OPT_A == OPT_B}, {@code 0 < OPT}). The preprocessor
+ * the operator ({@code OPT_A == OPT_B}, {@code 0 < OPT}).
+ * Parentheses group a sub-expression, and a parenthesised operand keeps
+ * its numeric reading, so it can stand on either side of a comparison
+ * ({@code (QUALITY) == 2}, {@code QUALITY == (2)}). The preprocessor
  * form {@code defined(NAME)} (or {@code defined NAME}) tests whether the pack
  * declares the option at all, whatever its value. A sign in front of an
  * option reference negates its numeric value ({@code -OPT}); a sign is an
@@ -40,7 +43,7 @@ public final class ProgramEnablement {
 			return false;
 		}
 		Parser parser = new Parser(trimmed, values);
-		boolean result = parser.parseOr();
+		boolean result = parser.parseOr().truthy();
 		return result && parser.atEnd();
 	}
 
@@ -79,68 +82,80 @@ public final class ProgramEnablement {
 			return pos >= input.length();
 		}
 
-		boolean parseOr() {
-			boolean result = parseAnd();
+		Operand parseOr() {
+			Operand result = parseAnd();
 			while (true) {
 				skipWhitespace();
 				if (input.startsWith("||", pos)) {
 					pos += 2;
-					result = parseAnd() || result;
+					// The right side is always parsed, so the whole gate is
+					// consumed even when the left side already decides it.
+					result = Operand.ofBoolean(parseAnd().truthy() || result.truthy());
 				} else {
 					return result;
 				}
 			}
 		}
 
-		boolean parseAnd() {
-			boolean result = parseUnary();
+		Operand parseAnd() {
+			Operand result = parseUnary();
 			while (true) {
 				skipWhitespace();
 				if (input.startsWith("&&", pos)) {
 					pos += 2;
-					result = parseUnary() && result;
+					result = Operand.ofBoolean(parseUnary().truthy() && result.truthy());
 				} else {
 					return result;
 				}
 			}
 		}
 
-		boolean parseUnary() {
+		Operand parseUnary() {
 			skipWhitespace();
 			if (pos < input.length() && input.charAt(pos) == '!'
 					&& !input.startsWith("!=", pos)) {
 				pos++;
-				return !parseUnary();
+				return Operand.ofBoolean(!parseUnary().truthy());
 			}
 			return parseComparison();
 		}
 
-		boolean parseComparison() {
-			skipWhitespace();
-			if (pos < input.length() && input.charAt(pos) == '(') {
-				pos++;
-				boolean inner = parseOr();
-				skipWhitespace();
-				if (pos < input.length() && input.charAt(pos) == ')') {
-					pos++;
-				}
-				return inner;
-			}
+		Operand parseComparison() {
 			Operand lhs = parseOperand();
 			if (lhs == null) {
-				return false;
+				return new Operand(null, false);
 			}
 			skipWhitespace();
 			String operator = parseOperator();
 			if (operator == null) {
 				// A bare operand is the whole gate: nonzero / true is on.
-				return lhs.truthy();
+				return lhs;
 			}
 			Operand rhs = parseOperand();
 			if (rhs == null) {
-				return false;
+				return new Operand(null, false);
 			}
-			return lhs.compare(operator, rhs);
+			return Operand.ofBoolean(lhs.compare(operator, rhs));
+		}
+
+		/**
+		 * A parenthesised sub-expression as an operand. A lone operand
+		 * inside the parentheses keeps its numeric value, so
+		 * {@code (QUALITY) == 2} compares the option; a comparison or a
+		 * boolean composition inside reads as 1 / 0, so
+		 * {@code (QUALITY == 2) == true} compares its result. Returning
+		 * only the inner truthiness here used to strand a following
+		 * operator, fail the end-of-input check, and keep the program
+		 * off for every option value.
+		 */
+		private Operand parseParenthesised() {
+			pos++;
+			Operand inner = parseOr();
+			skipWhitespace();
+			if (pos < input.length() && input.charAt(pos) == ')') {
+				pos++;
+			}
+			return inner;
 		}
 
 		/**
@@ -151,6 +166,10 @@ public final class ProgramEnablement {
 		 * and its boolean reading for the bare form.
 		 */
 		private record Operand(Double numeric, boolean truthy) {
+			static Operand ofBoolean(boolean value) {
+				return new Operand(value ? 1.0 : 0.0, value);
+			}
+
 			boolean compare(String operator, Operand other) {
 				if (numeric == null || other.numeric == null) {
 					// An operand with no numeric value equals nothing: only != holds.
@@ -176,6 +195,20 @@ public final class ProgramEnablement {
 				return null;
 			}
 			char first = input.charAt(pos);
+			if (first == '(') {
+				return parseParenthesised();
+			}
+			if ((first == '-' || first == '+') && pos + 1 < input.length()
+					&& input.charAt(pos + 1) == '(') {
+				boolean negate = first == '-';
+				pos++;
+				Operand operand = parseParenthesised();
+				if (!negate || operand.numeric() == null) {
+					return operand;
+				}
+				double negated = -operand.numeric();
+				return new Operand(negated, negated != 0.0);
+			}
 			boolean startsNumber = Character.isDigit(first)
 					|| (first == '.' && pos + 1 < input.length() && Character.isDigit(input.charAt(pos + 1)))
 					|| ((first == '-' || first == '+') && pos + 1 < input.length()
