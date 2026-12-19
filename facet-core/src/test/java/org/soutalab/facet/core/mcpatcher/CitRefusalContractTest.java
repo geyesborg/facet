@@ -89,7 +89,6 @@ class CitRefusalContractTest {
     void enchantmentsKeyIsRefusedNotDropped() throws IOException {
         assertRefused(ARMOR + "enchantments=minecraft:protection\n", "enchantments=");
         assertRefused(ARMOR + "enchantmentIDs=protection\n", "enchantmentIDs");
-        assertRefused(ARMOR + "enchantmentIDs=0\nenchantmentLevels=3-\n", "enchantmentLevels");
         CitRule old = CitRule.parse(props(ARMOR + "enchantments=minecraft:protection\n"), "r");
         assertTrue(CitMatcher.matches(old, chest(0, 400)), "an unenchanted item matched before");
     }

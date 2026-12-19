@@ -69,7 +69,7 @@ public record CitRule(
                 parseMask(props.get("damageMask")),
                 stack[0], stack[1],
                 ints(props.tokens("enchantmentIDs")),
-                ints(props.tokens("enchantmentLevels")),
+                levels(props.tokens("enchantmentLevels")),
                 Map.copyOf(nbt),
                 props.getInt("weight", 0),
                 sourceName);
@@ -131,8 +131,8 @@ public record CitRule(
             }
         }
         for (String token : props.tokens("enchantmentLevels")) {
-            if (strictRange(token) == null || token.trim().endsWith("-")) {
-                return "enchantmentLevels token " + token + " is not a number or closed range";
+            if (strictRange(token) == null) {
+                return "enchantmentLevels token " + token + " is not a number or range";
             }
         }
         for (Map.Entry<String, List<String>> e : props.asMap().entrySet()) {
@@ -231,6 +231,30 @@ public record CitRule(
         } catch (NumberFormatException e) {
             return null;
         }
+    }
+
+    /**
+     * Level tokens expand like {@link #ints} (a closed {@code a-b} range is the
+     * levels it spans), except the documented open-ended {@code a-} form: it
+     * cannot expand, and the matcher treats a level as a minimum, so it
+     * contributes its start as the threshold for "level a or higher" instead of
+     * being dropped as an unparseable token.
+     */
+    private static List<Integer> levels(List<String> tokens) {
+        java.util.ArrayList<Integer> out = new java.util.ArrayList<>();
+        for (String t : tokens) {
+            int[] range = strictRange(t);
+            if (range != null && range[1] == Integer.MIN_VALUE) {
+                out.add(range[0]);
+            } else {
+                for (int v : TileRange.expand(List.of(t))) {
+                    if (v != TileRange.SKIP) {
+                        out.add(v);
+                    }
+                }
+            }
+        }
+        return List.copyOf(out);
     }
 
     private static List<Integer> ints(List<String> tokens) {
