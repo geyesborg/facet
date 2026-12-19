@@ -83,4 +83,25 @@ class CtmMatchBlocksMalformedPropertyContractTest {
         assertTrue(rule.blockPropertiesMatch("minecraft:wool", p -> "red"));
         assertFalse(rule.blockPropertiesMatch("minecraft:wool", p -> "blue"));
     }
+
+    @Test
+    void aTrailingColonMatchesNoStateInsteadOfWideningToThePlainBlock() throws IOException {
+        for (String entry : new String[] {"minecraft:wool:", "wool:", "minecraft:wool:color=white:"}) {
+            ScannedCtmRule rule = onlyRule(entry);
+            assertTrue(rule.matchesBlock("minecraft:wool"), entry + " still names the block");
+            assertFalse(rule.blockPropertiesMatch("minecraft:wool", p -> "white"), entry);
+            assertFalse(rule.blockPropertiesMatch("minecraft:wool", p -> null), entry);
+        }
+    }
+
+    @Test
+    void plainAndPropertyFormsAreUnchangedByTheTrailingColonRule() throws IOException {
+        ScannedCtmRule plain = onlyRule("minecraft:wool");
+        assertTrue(plain.blockPropertiesMatch("minecraft:wool", p -> "white"));
+        ScannedCtmRule bare = onlyRule("wool");
+        assertTrue(bare.blockPropertiesMatch("minecraft:wool", p -> "white"));
+        ScannedCtmRule props = onlyRule("minecraft:wool:color=white,red");
+        assertTrue(props.blockPropertiesMatch("minecraft:wool", p -> "red"));
+        assertFalse(props.blockPropertiesMatch("minecraft:wool", p -> "blue"));
+    }
 }
