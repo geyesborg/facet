@@ -56,6 +56,25 @@ public final class FrustumPlanes {
         return new FrustumPlanes(copy);
     }
 
+    /**
+     * Adopts {@code coefficients} as this frustum's own storage, without copying and
+     * without the finiteness scan {@link #of} performs. The caller transfers ownership
+     * of the array: it must not hand the array to anyone else, and may rewrite it in
+     * place only between uses of the returned frustum (the Lane 4 far-frustum reuse
+     * shape, #1822: one frontend-private scratch rewritten in full before each
+     * synchronous cull, never retained by the consumer). Callers that cannot uphold
+     * that discipline, or that hold untrusted coefficients, use {@link #of} instead.
+     *
+     * @throws IllegalArgumentException if the array is null or has a length other than 24
+     */
+    public static FrustumPlanes adopting(float[] coefficients) {
+        if (coefficients == null || coefficients.length != FLOAT_COUNT) {
+            throw new IllegalArgumentException(
+                    "a frustum is exactly " + FLOAT_COUNT + " coefficients (6 planes x abcd)");
+        }
+        return new FrustumPlanes(coefficients);
+    }
+
     /** An immutable frustum whose six plane evaluations are zero for every finite point. */
     public static FrustumPlanes permissive() {
         return PERMISSIVE;
