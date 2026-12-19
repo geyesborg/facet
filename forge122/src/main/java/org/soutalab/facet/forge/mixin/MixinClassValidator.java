@@ -50,7 +50,14 @@ public class MixinClassValidator {
             return false;
         }
 
-        return isMixinClass(fromBytecode(bytecode));
+        try {
+            return isMixinClass(fromBytecode(bytecode));
+        } catch (RuntimeException e) {
+            // ASM throws on a truncated or malformed class and on a class-file version it does
+            // not know. One such file must not hide the other mixins in the package.
+            System.err.println("[Facet] Skipping unreadable class file " + classPath + ": " + e);
+            return false;
+        }
     }
 
     public static ClassNode fromBytecode(byte[] bytecode) {
