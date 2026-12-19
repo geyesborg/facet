@@ -213,19 +213,38 @@ public final class TerrainBuildScheduler implements AutoCloseable {
         return future;
     }
 
-    /** Census fragment for the per-build timing instrument: averages/maxima in ms over completed builds. */
+    /**
+     * Census fragment for the per-build timing instrument: averages/maxima over completed builds, in
+     * whole ms (kept for existing readers) and in microseconds with one decimal ({@code ...Us...}).
+     * A mesh build is usually well under 1 ms, so the ms averages round to 0; the us fields carry
+     * the figure.
+     */
     public String buildTimingCensusFragment() {
         long done = timingDone.get();
         if (done == 0) {
             return " meshDone=0 meshCancelledQueued=" + timingCancelledQueued.get();
         }
+        long queueWait = timingQueueWaitNanos.get();
+        long preMesh = timingPreMeshNanos.get();
+        long service = timingMeshNanos.get();
         return " meshDone=" + done
-                + " meshQueueWaitMsAvg=" + (timingQueueWaitNanos.get() / done / 1_000_000L)
+                + " meshQueueWaitMsAvg=" + (queueWait / done / 1_000_000L)
                 + " meshQueueWaitMsMax=" + (timingQueueWaitMaxNanos.get() / 1_000_000L)
-                + " meshPreMeshMsAvg=" + (timingPreMeshNanos.get() / done / 1_000_000L)
-                + " meshServiceMsAvg=" + (timingMeshNanos.get() / done / 1_000_000L)
+                + " meshPreMeshMsAvg=" + (preMesh / done / 1_000_000L)
+                + " meshServiceMsAvg=" + (service / done / 1_000_000L)
                 + " meshServiceMsMax=" + (timingMeshMaxNanos.get() / 1_000_000L)
+                + " meshQueueWaitUsAvg=" + formatMicros(queueWait / done)
+                + " meshQueueWaitUsMax=" + formatMicros(timingQueueWaitMaxNanos.get())
+                + " meshPreMeshUsAvg=" + formatMicros(preMesh / done)
+                + " meshServiceUsAvg=" + formatMicros(service / done)
+                + " meshServiceUsMax=" + formatMicros(timingMeshMaxNanos.get())
                 + " meshCancelledQueued=" + timingCancelledQueued.get();
+    }
+
+    /** Nanoseconds as microseconds with one truncated decimal, e.g. 123_456 gives "123.4". */
+    static String formatMicros(long nanos) {
+        long tenths = Math.max(0L, nanos) / 100L;
+        return (tenths / 10L) + "." + (tenths % 10L);
     }
 
     /** Returns buffers to the pool after the consumer has copied the geometry out, bounded by {@link #maxPooledBuffers}. */
