@@ -113,19 +113,45 @@ class CtmMatchBlocksTileCountContractTest {
     }
 
     @Test
+    void overlayFixedParsesAsOverlayVariantAndSelectsItsSingleTile() throws IOException {
+        ScannedCtmRule rule = onlyRule(
+                "method=overlay_fixed\ntiles=0\nmatchBlocks=stone\n");
+        assertEquals(CtmRule.Method.OVERLAY_FIXED, rule.rule().method());
+        assertTrue(rule.rule().method().isOverlayVariant());
+        // The one tile wins on every face, position and neighbour mask.
+        for (int face = 0; face < 6; face++) {
+            assertEquals(0, CtmTileSelector.select(rule, 0xFF, face, 64, -face, face, 0, 0, 0));
+        }
+        // A <skip>/<default> tile falls through instead of suppressing lower rules.
+        for (String tile : new String[] {"<skip>", "<default>"}) {
+            ScannedCtmRule fallThrough = onlyRule(
+                    "method=overlay_fixed\ntiles=" + tile + "\nmatchBlocks=stone\n");
+            assertEquals(CtmTileSelector.NO_TILE,
+                    CtmTileSelector.select(fallThrough, 0, 0, 64, 0, 1, 0, 0, 0), tile);
+        }
+        // A tinted/translucent overlay is not drawn on the cutout second-quad route.
+        ScannedCtmRule tinted = onlyRule(
+                "method=overlay_fixed\ntiles=0\nmatchBlocks=stone\ntintIndex=0\n");
+        assertEquals(CtmTileSelector.NO_TILE,
+                CtmTileSelector.select(tinted, 0, 0, 64, 0, 1, 0, 0, 0));
+    }
+
+    @Test
     void wrongTileCountsAreRefusedAtScan() throws IOException {
-        var result = scan(Map.of(
-                "short-ctm.properties", "method=ctm\ntiles=0-45\nmatchBlocks=stone\n",
-                "long-horizontal.properties", "method=horizontal\ntiles=0-4\nmatchBlocks=stone\n",
-                "empty-fixed.properties", "method=fixed\nmatchBlocks=stone\n",
-                "unknown.properties", "method=overlay_bogus\ntiles=0-3\nmatchBlocks=stone\n",
-                "ok-overlay-random.properties", "method=overlay_random\ntiles=0-3\nmatchBlocks=stone\nweights=1 1 1 1\n",
-                "ok-ctm.properties", "method=ctm\ntiles=0-46\nmatchBlocks=stone\n",
-                "ok-compact.properties", "method=ctm_compact\ntiles=0-4\nmatchBlocks=stone\n",
-                "ok-random.properties", "method=random\ntiles=0-2\nmatchBlocks=stone\n",
-                "bad-overlay-repeat.properties", "method=overlay_repeat\nwidth=2\nheight=2\ntiles=0-2\nmatchBlocks=stone\n",
-                "ok-overlay-repeat.properties", "method=overlay_repeat\nwidth=2\nheight=1\ntiles=0-1\nmatchBlocks=stone\n"));
-        assertEquals(5, result.index().ctmRules().size());
-        assertEquals(5, result.skipped().size(), result.skipped().toString());
+        var result = scan(Map.ofEntries(
+                Map.entry("short-ctm.properties", "method=ctm\ntiles=0-45\nmatchBlocks=stone\n"),
+                Map.entry("long-horizontal.properties", "method=horizontal\ntiles=0-4\nmatchBlocks=stone\n"),
+                Map.entry("empty-fixed.properties", "method=fixed\nmatchBlocks=stone\n"),
+                Map.entry("unknown.properties", "method=overlay_bogus\ntiles=0-3\nmatchBlocks=stone\n"),
+                Map.entry("ok-overlay-random.properties", "method=overlay_random\ntiles=0-3\nmatchBlocks=stone\nweights=1 1 1 1\n"),
+                Map.entry("ok-ctm.properties", "method=ctm\ntiles=0-46\nmatchBlocks=stone\n"),
+                Map.entry("ok-compact.properties", "method=ctm_compact\ntiles=0-4\nmatchBlocks=stone\n"),
+                Map.entry("ok-random.properties", "method=random\ntiles=0-2\nmatchBlocks=stone\n"),
+                Map.entry("bad-overlay-repeat.properties", "method=overlay_repeat\nwidth=2\nheight=2\ntiles=0-2\nmatchBlocks=stone\n"),
+                Map.entry("ok-overlay-repeat.properties", "method=overlay_repeat\nwidth=2\nheight=1\ntiles=0-1\nmatchBlocks=stone\n"),
+                Map.entry("bad-overlay-fixed.properties", "method=overlay_fixed\ntiles=0-1\nmatchBlocks=stone\n"),
+                Map.entry("ok-overlay-fixed.properties", "method=overlay_fixed\ntiles=0\nmatchBlocks=stone\n")));
+        assertEquals(6, result.index().ctmRules().size());
+        assertEquals(6, result.skipped().size(), result.skipped().toString());
     }
 }
