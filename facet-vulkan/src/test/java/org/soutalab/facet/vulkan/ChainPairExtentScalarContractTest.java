@@ -15,9 +15,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * The #1822 next-seat contract for the two production readers of
  * {@link GllessFrameTarget#chainPairExtent}: the queued-clear replay in
  * {@code Lane2ImmediateRecorder.facet$recordQueuedClearsInPass} and the
- * chain-pair arm of {@code TextureCopyService.ownedImageExtent} read the
+ * chain-pair arm of {@code TextureCopyService.ownedImageExtentPacked} read the
  * extent's two components synchronously into locals / into the returned
- * {@code int[2]} and retain nothing, so both now read the existing scalar
+ * packed extent and retain nothing, so both now read the existing scalar
  * getters {@code chainPairWidth} / {@code chainPairHeight} instead of taking
  * a fresh {@code long[2]} on every call.
  * <p>
@@ -107,7 +107,7 @@ class ChainPairExtentScalarContractTest {
                 "the queued-clear replay must not take a fresh long[2] per replay");
 
         String extent = body(read(COPY_SERVICE),
-                "private int[] ownedImageExtent(long image)",
+                "private long ownedImageExtentPacked(long image)",
                 "private boolean facet$borrowedFrameImage(long image)");
         assertTrue(extent.contains("target.chainPairWidth(identity)"),
                 "the copy service's chain-pair arm must read the pair width through the scalar getter");

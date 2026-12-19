@@ -500,10 +500,10 @@ public final class TextureCopyService {
         }
         // Chain pairs can be smaller than the window. Never pass the window extent as the source extent of a
         // downsample framebuffer: a rectangle valid for the window can lie outside the actual Vulkan image.
-        int[] sourceExtent = ownedImageExtent(image);
-        if (sourceExtent == null) return refuseTextureCopy("the source image extent is unknown");
-        int sourceImageWidth = sourceExtent[0];
-        int sourceImageHeight = sourceExtent[1];
+        long sourceExtent = ownedImageExtentPacked(image);
+        if (sourceExtent < 0L) return refuseTextureCopy("the source image extent is unknown");
+        int sourceImageWidth = facet$ownedExtentWidth(sourceExtent);
+        int sourceImageHeight = facet$ownedExtentHeight(sourceExtent);
         if (!rectangleFits(x, y, width, height, sourceImageWidth, sourceImageHeight)) {
             return refuseTextureCopy("the source rectangle " + x + "," + y + " " + width + "x" + height
                     + " is not inside the " + sourceImageWidth + "x" + sourceImageHeight + " image");
@@ -1215,31 +1215,63 @@ public final class TextureCopyService {
         }
     }
 
-    /** Extent of the actual owned read image; unknown handles cannot safely be copied. */
-    private int[] ownedImageExtent(long image) {
-        if (image == 0L) return null;
+    /**
+     * {@return the extent of the actual owned read image packed into one long
+     * (width in the high half, height in the low half), or a negative value when
+     * the handle is unknown}; unknown handles cannot safely be copied. Every arm
+     * resolves through scalar getters and packs, so a resolution allocates
+     * nothing (#1822): the three callers only ever read the two components
+     * synchronously into locals and retain nothing. A packed extent's
+     * components are always positive - each arm refuses a non-positive
+     * component before packing, and a live pair's extent is positive by
+     * construction ({@code Pair.ensure} refuses a non-positive size) - so the
+     * negative sentinel is exactly the allocating form's null.
+     */
+    private long ownedImageExtentPacked(long image) {
+        if (image == 0L) return -1L;
         FrameImageTarget frame = this.host.frameTarget();
         if (frame != null && frame.colorImage() == image) {
             int width = this.host.targetWidth(), height = this.host.targetHeight();
-            return width > 0 && height > 0 ? new int[] {width, height} : null;
+            return width > 0 && height > 0 ? facet$packOwnedExtent(width, height) : -1L;
         }
         if (frame != null && frame.facet$lastPresentedColorImage() == image) {
             // The last presented frame's image (a released borrow, between frames) has the
             // frame target's extent even though the accessor no longer names it.
             int width = this.host.targetWidth(), height = this.host.targetHeight();
-            return width > 0 && height > 0 ? new int[] {width, height} : null;
+            return width > 0 && height > 0 ? facet$packOwnedExtent(width, height) : -1L;
         }
         GllessFrameTarget target = this.host.offTargetTarget();
-        if (target == null) return null;
-        if (target.offTargetColorImage() == image) return target.offTargetExtent();
+        if (target == null) return -1L;
+        if (target.offTargetColorImage() == image) {
+            // The allocating offTargetExtent form's int[2] was only ever read
+            // synchronously into this return value, so the scalar getters serve
+            // the seat instead (#1822): a width of 0 is exactly that form's null.
+            int offWidth = target.offTargetWidth();
+            return offWidth == 0 ? -1L : facet$packOwnedExtent(offWidth, target.offTargetHeight());
+        }
         long identity = target.chainPairIdentityForImage(image);
-        if (identity == Long.MIN_VALUE) return null;
+        if (identity == Long.MIN_VALUE) return -1L;
         // The allocating chainPairExtent form's long[2] was only ever read
         // synchronously into this return value, so the scalar getters serve
         // the seat instead (#1822): a live pair's width is always positive,
         // so a width of 0 is exactly the allocating form's null.
         int pairWidth = target.chainPairWidth(identity);
-        return pairWidth == 0 ? null : new int[] {pairWidth, target.chainPairHeight(identity)};
+        return pairWidth == 0 ? -1L : facet$packOwnedExtent(pairWidth, target.chainPairHeight(identity));
+    }
+
+    /** Packs a positive extent into one long: width in the high half, height in the low half. */
+    static long facet$packOwnedExtent(int width, int height) {
+        return ((long) width << 32) | (height & 0xFFFF_FFFFL);
+    }
+
+    /** The width component of a packed extent from {@link #facet$packOwnedExtent}. */
+    static int facet$ownedExtentWidth(long packed) {
+        return (int) (packed >> 32);
+    }
+
+    /** The height component of a packed extent from {@link #facet$packOwnedExtent}. */
+    static int facet$ownedExtentHeight(long packed) {
+        return (int) packed;
     }
 
     /**
@@ -1478,8 +1510,9 @@ public final class TextureCopyService {
             }
             return false;
         }
-        int[] extent = ownedImageExtent(image);
-        if (extent == null || !rectangleFits(x, y, width, height, extent[0], extent[1])) {
+        long extent = ownedImageExtentPacked(image);
+        if (extent < 0L || !rectangleFits(x, y, width, height,
+                facet$ownedExtentWidth(extent), facet$ownedExtentHeight(extent))) {
             return false;
         }
         // The draws the read must see, then the submission the wait must cover. Both were already the copy path's
@@ -1496,7 +1529,7 @@ public final class TextureCopyService {
         // caller is owed. An owned image is in GL order already and reads straight through.
         boolean borrowedRead = facet$borrowedFrameImage(image);
         int[] pixels = borrowedRead
-                ? readImageRectangle(image, x, PresentFlip.flipY(extent[1], y, height), width, height,
+                ? readImageRectangle(image, x, PresentFlip.flipY(facet$ownedExtentHeight(extent), y, height), width, height,
                         facet$readRestingLayout(image))
                 : readImageRectangle(image, x, y, width, height, facet$readRestingLayout(image));
         if (pixels == null) {
@@ -1694,14 +1727,15 @@ public final class TextureCopyService {
             noteGetTexImageRefusal("capacity", textureName, level, format, type);
             return false;
         }
-        int[] extent = ownedImageExtent(image);
-        if (extent == null || !rectangleFits(0, 0, width, height, extent[0], extent[1])) {
+        long extent = ownedImageExtentPacked(image);
+        if (extent < 0L || !rectangleFits(0, 0, width, height,
+                facet$ownedExtentWidth(extent), facet$ownedExtentHeight(extent))) {
             noteGetTexImageRefusal("extent", textureName, level, format, type);
             return false;
         }
         boolean borrowedRead = facet$borrowedFrameImage(image);
         int[] pixels = borrowedRead
-                ? readImageRectangle(image, 0, PresentFlip.flipY(extent[1], 0, height), width, height,
+                ? readImageRectangle(image, 0, PresentFlip.flipY(facet$ownedExtentHeight(extent), 0, height), width, height,
                         facet$readRestingLayout(image))
                 : readImageRectangle(image, 0, 0, width, height, facet$readRestingLayout(image));
         if (pixels == null) {
