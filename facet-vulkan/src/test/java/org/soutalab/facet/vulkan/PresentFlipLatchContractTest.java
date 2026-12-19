@@ -241,6 +241,50 @@ class PresentFlipLatchContractTest {
                 "both inline and deferred Lane 1 pass brackets must guard coalesce with !useTerrainWorker");
     }
 
+    // The three pins below are ported from PR #2281 (facet-2271fix-1219), whose
+    // per-seat granularity complements the combined pin above. #2281's Lane 2 pin
+    // is not ported: it asserted the static Any form in Lane 2, while the
+    // integrated tree keeps #2279's instance form (this.frame.mainTargetFlipLatched()),
+    // which the combined pin above covers.
+
+    @Test
+    void sinkFlipSeatsConsumeTheLatch() throws IOException {
+        // #2271 (from #2281): the DirectGL sink kept deciding every main-target
+        // flip from the live borrow - the dynamic-state viewport, the
+        // clear-rectangle Y conversion, the blit row-order decision and the
+        // census front-face reads. Source shape is the contract here because
+        // these seats only exist inside device-bound recording paths.
+        String sink = read(DIRECT_GL_SINK);
+        assertFalse(sink.contains("FrameCoordinator.mainTargetBorrowedAny()"),
+                "no sink seat may re-read the live borrow predicate for a flip decision");
+        assertEquals(7, countOccurrences(sink, "FrameCoordinator.mainTargetFlipLatchedAny()"),
+                "every sink flip seat (dynamic state, census x3, clear, blit x2) must consume the latch");
+    }
+
+    @Test
+    void packFlipSeatsConsumeTheLatch() throws IOException {
+        // #2271 (from #2281): the pack final-pass present flip read the live
+        // borrow, and the two snapshot-less fallbacks (depth seed, fullscreen
+        // chain) fell back to a live read when no snapshot was seated.
+        String pack = read(PACK_EXECUTOR);
+        assertFalse(pack.contains("mainTargetBorrowedAny()"),
+                "no pack seat may re-read the live borrow predicate for a flip decision");
+        assertEquals(3, countOccurrences(pack, "mainTargetFlipLatchedAny()"),
+                "the final-pass flip and both snapshot fallbacks must consume the latch");
+    }
+
+    @Test
+    void funnelViewportFollowsTheLatchForBorrowedWindows() throws IOException {
+        // #2271 (from #2281): the funnel must take the latched form for
+        // borrowed windows and stay positive for owned ones (the
+        // borrowed-view guard).
+        String funnel = read(DYNAMIC_RENDERING);
+        assertTrue(funnel.contains("FrameCoordinator.mainTargetFlipLatchedAny()"),
+                "the funnel viewport must consume the frame's latched flip");
+        assertTrue(funnel.contains("FrameCoordinator.facet$isBorrowedColorView("),
+                "the funnel flip must be guarded to windows over the borrowed image");
+    }
+
     private static int countOccurrences(String text, String needle) {
         int count = 0;
         int index = 0;
