@@ -69,7 +69,7 @@ public record CitRule(
                 parseMask(props.get("damageMask")),
                 stack[0], stack[1],
                 ints(props.tokens("enchantmentIDs")),
-                ints(props.tokens("enchantmentLevels")),
+                levels(props.tokens("enchantmentLevels")),
                 Map.copyOf(nbt),
                 props.getInt("weight", 0),
                 sourceName);
@@ -131,8 +131,8 @@ public record CitRule(
             }
         }
         for (String token : props.tokens("enchantmentLevels")) {
-            if (strictRange(token) == null || token.trim().endsWith("-")) {
-                return "enchantmentLevels token " + token + " is not a number or closed range";
+            if (strictRange(token) == null) {
+                return "enchantmentLevels token " + token + " is not a number or range";
             }
         }
         for (Map.Entry<String, List<String>> e : props.asMap().entrySet()) {
@@ -231,6 +231,25 @@ public record CitRule(
         } catch (NumberFormatException e) {
             return null;
         }
+    }
+
+    /**
+     * One level threshold per token: the matcher treats a level as a minimum, so
+     * {@code a}, {@code a-b} and the documented open-ended {@code a-} all mean
+     * "level a or higher" for the enchantment in the same position. Expanding a
+     * closed range into several entries (as {@link #ints} does for ids) would
+     * shift every later token's threshold onto the wrong enchantment, and the
+     * open-ended form does not expand at all.
+     */
+    private static List<Integer> levels(List<String> tokens) {
+        java.util.ArrayList<Integer> out = new java.util.ArrayList<>();
+        for (String t : tokens) {
+            int[] range = strictRange(t);
+            if (range != null) {
+                out.add(range[0]);
+            }
+        }
+        return List.copyOf(out);
     }
 
     private static List<Integer> ints(List<String> tokens) {
