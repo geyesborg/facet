@@ -42,6 +42,24 @@ public final class ClientArrayRange {
         return new long[] {slot[0], slot[1]};
     }
 
+    /**
+     * The allocation-free twin of {@link #peekPublished()} for the one
+     * production caller that reads the range synchronously (#1822 next88):
+     * {@return the calling thread's published slot itself as
+     * {address, bytes, pendingFlag}, or null when none is pending}. The
+     * returned array is the live publication slot - the caller must read
+     * slots 0 and 1 inside the call, must not retain the reference, and
+     * must not write it. Every other caller keeps the copy semantics of
+     * {@link #peekPublished()}.
+     */
+    static long[] facet$peekPublishedSlot() {
+        long[] slot = PUBLISHED.get();
+        if (slot[2] == 0L) {
+            return null;
+        }
+        return slot;
+    }
+
     /** {@return the published owned buffer as {address, bytes} once, or null when none is pending}. */
     public static long[] consumePublished() {
         long[] slot = PUBLISHED.get();
