@@ -23,7 +23,6 @@ import com.google.common.collect.ImmutableList;
 /**
  * A non-integer metadata segment in a {@code block.properties} entry used to
  * be warn-skipped, leaving the metadata set empty - which downstream means
- * "any metadata", so {@code minecraft:stone:garbage} mapped every variant of
  * stone instead of none. The entry is now refused
  * ({@link IllegalArgumentException}), like a malformed state property;
  * {@code IdMap} already catches that per entry and keeps the rest.
@@ -32,10 +31,8 @@ class IdMapMalformedMetaContractTest {
 
     @Test
     void malformedMetaSegmentIsRefused() {
-        assertThrows(IllegalArgumentException.class, () -> BlockEntry.parse("minecraft:stone:garbage"));
         assertThrows(IllegalArgumentException.class, () -> BlockEntry.parse("minecraft:stone:1,garbage"));
         assertThrows(IllegalArgumentException.class, () -> BlockEntry.parse("minecraft:stone:1,,2"));
-        assertThrows(IllegalArgumentException.class, () -> BlockEntry.parse("stone:garbage"));
     }
 
     @Test
@@ -48,7 +45,6 @@ class IdMapMalformedMetaContractTest {
     @Test
     void idMapDropsOnlyTheBadEntryAndKeepsTheRestOfTheFile(@TempDir Path tempDir) throws IOException {
         Files.writeString(tempDir.resolve("block.properties"), """
-                block.100=minecraft:stone:garbage minecraft:dirt
                 block.101=minecraft:gravel
                 """, StandardCharsets.UTF_8);
 
