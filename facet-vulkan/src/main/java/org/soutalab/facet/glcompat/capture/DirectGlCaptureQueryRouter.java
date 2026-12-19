@@ -40,6 +40,31 @@ final class DirectGlCaptureQueryRouter {
     private DirectGlCaptureQueryRouter() {
     }
 
+    /**
+     * Per-thread refill scratch for the {@code GL_COLOR_CLEAR_VALUE} float
+     * query (#1822 next, following the next87 sampler-marshalling precedent
+     * in this query family). {@code mainClearValues} rewrites all four
+     * components on every call and the router's sole use reads them
+     * synchronously into the guest's output buffer before returning, so one
+     * scratch per thread replaces a fresh {@code float[4]} on every query;
+     * the scratch is never handed out beyond that synchronous read.
+     */
+    private static final ThreadLocal<float[]> CLEAR_VALUE_SCRATCH =
+            ThreadLocal.withInitial(() -> new float[4]);
+
+    /**
+     * {@return the per-thread scratch refilled with the main clear colour} -
+     * the same four components {@code mainClearValues} writes into a fresh
+     * array, under the consume-synchronously, never-retain discipline of
+     * {@link #CLEAR_VALUE_SCRATCH}. Package-private so the contract test can
+     * drive the refill without a capture entry.
+     */
+    static float[] facet$mainClearValueScratch() {
+        float[] scratch = CLEAR_VALUE_SCRATCH.get();
+        FramebufferClearState.current().mainClearValues(scratch);
+        return scratch;
+    }
+
     /** {@return the scalar answer for a tracked pname}, or {@link Integer#MIN_VALUE} when untracked. */
     public static int getInteger(int pname) {
         DirectGlCaptureEntry entry = DirectGlCaptureEntry.installed();
@@ -553,8 +578,7 @@ final class DirectGlCaptureQueryRouter {
                 return;
             }
             case 0x0C22: { // GL_COLOR_CLEAR_VALUE
-                float[] clearScratch = new float[4];
-                FramebufferClearState.current().mainClearValues(clearScratch);
+                float[] clearScratch = facet$mainClearValueScratch();
                 for (int i = 0; i < 4; i++) {
                     putFloatOrDouble(out, i, clearScratch[i], asDouble);
                 }
