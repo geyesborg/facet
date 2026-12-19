@@ -163,7 +163,7 @@ public final class CtmAtlas {
             for (var rule : scanned.index().ctmRules()) {
                 if (rule.rule().method() == CtmRule.Method.OVERLAY
                         || rule.rule().method() == CtmRule.Method.UNKNOWN
-                        || (rule.rule().method() == CtmRule.Method.OVERLAY_CTM && !rule.cutoutOverlay())) {
+                        || (rule.rule().method().isOverlayVariant() && !rule.cutoutOverlay())) {
                     continue;
                 }
                 if (rule.rule().method() == CtmRule.Method.CTM_COMPACT) {
@@ -2100,7 +2100,7 @@ public final class CtmAtlas {
             return List.of();
         }
         TextureMap atlas = Minecraft.getMinecraft().getTextureMapBlocks();
-        return java.util.stream.Stream.concat(stitchedRules.stream(), modRules.values().stream()).filter(rule -> rule.rule().method() != CtmRule.Method.OVERLAY_CTM
+        return java.util.stream.Stream.concat(stitchedRules.stream(), modRules.values().stream()).filter(rule -> !rule.rule().method().isOverlayVariant()
                 && rule.tiles().stream().anyMatch(tile -> {
                     if (tile.kind() != TileRef.Kind.SPRITE) {
                         return false;

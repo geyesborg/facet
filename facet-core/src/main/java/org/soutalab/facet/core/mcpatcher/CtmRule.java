@@ -33,8 +33,19 @@ public record CtmRule(
         List<HeightRange> heights) {
 
     public enum Method {
-        CTM, CTM_COMPACT, OVERLAY, OVERLAY_CTM, RANDOM, REPEAT, FIXED,
+        CTM, CTM_COMPACT, OVERLAY, OVERLAY_CTM, OVERLAY_RANDOM, RANDOM, REPEAT, FIXED,
         HORIZONTAL, VERTICAL, HORIZONTAL_VERTICAL, TOP, ALL, SIDES, UNKNOWN;
+
+        /**
+         * Whether this method draws its tile as a second quad over the base face
+         * instead of replacing the base tile: the {@code overlay_*} variants.
+         * Every partition point (atlas registration, resolver split, general-pool
+         * forcing) keys off this, so a new variant cannot leak into the
+         * replacement route and swap the base texture for the overlay tile.
+         */
+        public boolean isOverlayVariant() {
+            return this == OVERLAY_CTM || this == OVERLAY_RANDOM;
+        }
 
         static Method parse(String s) {
             if (s == null) {
@@ -45,6 +56,7 @@ public record CtmRule(
                 case "ctm_compact", "compact" -> CTM_COMPACT;
                 case "overlay" -> OVERLAY;
                 case "overlay_ctm" -> OVERLAY_CTM;
+                case "overlay_random" -> OVERLAY_RANDOM;
                 case "random" -> RANDOM;
                 case "repeat" -> REPEAT;
                 case "fixed" -> FIXED;

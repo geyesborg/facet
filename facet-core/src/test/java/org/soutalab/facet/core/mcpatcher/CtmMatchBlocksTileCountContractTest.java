@@ -66,16 +66,39 @@ class CtmMatchBlocksTileCountContractTest {
     }
 
     @Test
+    void overlayRandomParsesAsOverlayVariantAndSelectsWeightedSlot() throws IOException {
+        ScannedCtmRule rule = onlyRule(
+                "method=overlay_random\ntiles=0 <skip> 2\nmatchBlocks=stone\nweights=0 0 5\n");
+        assertEquals(CtmRule.Method.OVERLAY_RANDOM, rule.rule().method());
+        assertTrue(rule.rule().method().isOverlayVariant());
+        // Only slot 2 has weight, so every position picks it.
+        for (int x = 0; x < 8; x++) {
+            assertEquals(2, CtmTileSelector.select(rule, 0, x, 64, -x, 1, 0, 0, 0));
+        }
+        // A <default> slot may not win for an overlay method: it falls through.
+        ScannedCtmRule withDefault = onlyRule(
+                "method=overlay_random\ntiles=<default>\nmatchBlocks=stone\n");
+        assertEquals(CtmTileSelector.NO_TILE,
+                CtmTileSelector.select(withDefault, 0, 0, 64, 0, 1, 0, 0, 0));
+        // A tinted/translucent overlay is not drawn on the cutout second-quad route.
+        ScannedCtmRule tinted = onlyRule(
+                "method=overlay_random\ntiles=0\nmatchBlocks=stone\ntintIndex=0\n");
+        assertEquals(CtmTileSelector.NO_TILE,
+                CtmTileSelector.select(tinted, 0, 0, 64, 0, 1, 0, 0, 0));
+    }
+
+    @Test
     void wrongTileCountsAreRefusedAtScan() throws IOException {
         var result = scan(Map.of(
                 "short-ctm.properties", "method=ctm\ntiles=0-45\nmatchBlocks=stone\n",
                 "long-horizontal.properties", "method=horizontal\ntiles=0-4\nmatchBlocks=stone\n",
                 "empty-fixed.properties", "method=fixed\nmatchBlocks=stone\n",
-                "unknown.properties", "method=overlay_random\ntiles=0-3\nmatchBlocks=stone\n",
+                "unknown.properties", "method=overlay_bogus\ntiles=0-3\nmatchBlocks=stone\n",
+                "ok-overlay-random.properties", "method=overlay_random\ntiles=0-3\nmatchBlocks=stone\nweights=1 1 1 1\n",
                 "ok-ctm.properties", "method=ctm\ntiles=0-46\nmatchBlocks=stone\n",
                 "ok-compact.properties", "method=ctm_compact\ntiles=0-4\nmatchBlocks=stone\n",
                 "ok-random.properties", "method=random\ntiles=0-2\nmatchBlocks=stone\n"));
-        assertEquals(3, result.index().ctmRules().size());
+        assertEquals(4, result.index().ctmRules().size());
         assertEquals(4, result.skipped().size(), result.skipped().toString());
     }
 }
