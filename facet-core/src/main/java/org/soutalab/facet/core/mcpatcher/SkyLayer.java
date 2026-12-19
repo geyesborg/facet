@@ -552,8 +552,13 @@ public final class SkyLayer {
     }
 
     /**
-     * Normalizes a biome name according to G5 rules: lowercased, whitespace removed,
-     * with {@code nether} aliased to {@code hell}.
+     * Normalizes a biome name for comparison: lowercased, with whitespace,
+     * underscores and hyphens removed and any {@code namespace:} prefix
+     * dropped, so the documented registry-id spelling ({@code extreme_hills},
+     * {@code minecraft:plains}) matches the camera biome's display name
+     * ({@code Extreme Hills}, {@code Plains}) the same way
+     * {@code MobRuleList.normalizeBiome} canonicalizes Random Entities
+     * biomes. {@code nether}/{@code the_nether} alias to {@code hell}.
      */
     public static String normalizeBiomeName(String raw) {
         if (raw == null) {
@@ -562,15 +567,19 @@ public final class SkyLayer {
         StringBuilder sb = new StringBuilder(raw.length());
         for (int i = 0; i < raw.length(); i++) {
             char c = raw.charAt(i);
-            if (!Character.isWhitespace(c)) {
+            if (!Character.isWhitespace(c) && c != '_' && c != '-') {
                 sb.append(Character.toLowerCase(c));
             }
         }
         String normalized = sb.toString();
+        int colon = normalized.indexOf(':');
+        if (colon >= 0) {
+            normalized = normalized.substring(colon + 1);
+        }
         if (normalized.isEmpty()) {
             return null;
         }
-        return "nether".equals(normalized) ? "hell" : normalized;
+        return "nether".equals(normalized) || "thenether".equals(normalized) ? "hell" : normalized;
     }
 
     /**
