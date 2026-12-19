@@ -97,6 +97,37 @@ class CitRefusalContractTest {
     }
 
     @Test
+    void impossibleNumericConditionsAreRefusedWithAReason() throws IOException {
+        assertRefused(ARMOR + "damage=-1\n", "damage=-1 is below 0");
+        assertRefused(ARMOR + "damage=-3-5\n", "below 0");
+        assertRefused(ARMOR + "damage=101%\n", "outside 0-100");
+        assertRefused(ARMOR + "damage=50-150%\n", "outside 0-100");
+        assertRefused(ARMOR + "damage=200\ndamagePercentage=true\n", "outside 0-100");
+        assertRefused(ARMOR + "stackSize=0\n", "stackSize=0 is below 1");
+        assertRefused(ARMOR + "stackSize=-2-4\n", "below 1");
+        assertRefused(ARMOR + "enchantmentIDs=-1\n", "enchantmentIDs token -1 is below 0");
+        assertRefused(ARMOR + "enchantmentIDs=16 -3\n", "enchantmentIDs token -3");
+        assertRefused(ARMOR + "enchantmentLevels=0\n", "enchantmentLevels token 0 is below 1");
+        assertRefused(ARMOR + "enchantmentLevels=0-3\n", "below 1");
+    }
+
+    @Test
+    void theBoundaryValuesOfThoseConditionsStillInstall() {
+        assertNull(CitRule.refusal(props(ARMOR + "damage=0\n")));
+        assertNull(CitRule.refusal(props(ARMOR + "damage=0-100%\n")));
+        assertNull(CitRule.refusal(props(ARMOR + "damage=100%\n")));
+        assertNull(CitRule.refusal(props(ARMOR + "damage=500\n")), "a plain damage past 100 is a raw value");
+        assertNull(CitRule.refusal(props(ARMOR + "damage=10-\n")));
+        assertNull(CitRule.refusal(props(ARMOR + "stackSize=1\n")));
+        assertNull(CitRule.refusal(props(ARMOR + "stackSize=1-64\n")));
+        assertNull(CitRule.refusal(props(ARMOR + "enchantmentIDs=0\n")), "id 0 (protection) is valid");
+        assertNull(CitRule.refusal(props(ARMOR + "enchantmentIDs=0-16\n")));
+        assertNull(CitRule.refusal(props(ARMOR + "enchantmentLevels=1\n")));
+        assertNull(CitRule.refusal(props(ARMOR + "enchantmentLevels=1-5\n")));
+        assertNull(CitRule.refusal(props(ARMOR + "enchantmentLevels=2-\n")));
+    }
+
+    @Test
     void enchantmentsKeyIsRefusedNotDropped() throws IOException {
         assertRefused(ARMOR + "enchantments=minecraft:protection\n", "enchantments=");
         assertRefused(ARMOR + "enchantmentIDs=protection\n", "enchantmentIDs");
