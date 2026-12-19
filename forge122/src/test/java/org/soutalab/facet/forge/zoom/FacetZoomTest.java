@@ -171,4 +171,61 @@ class FacetZoomTest {
         assertTrue(projCall > zoomCall,
                 "zoom FOV must be applied strictly before backend.applyDerivedProjection so culling and pack uniforms agree");
     }
+
+    @Test
+    void sensitivityOverrideRestoresBaseWhenFieldUntouched() {
+        FacetZoomState.SensitivityOverride override = new FacetZoomState.SensitivityOverride();
+        float field = override.apply(0.5f, 0.25f);
+        assertEquals(0.125f, field, 1e-6f);
+        assertTrue(override.isActive());
+        // Multiplier moves as zoom decays; base stays the pre-zoom value.
+        field = override.apply(field, 0.5f);
+        assertEquals(0.25f, field, 1e-6f);
+        assertEquals(0.5f, override.release(field), 1e-6f);
+        assertFalse(override.isActive());
+    }
+
+    @Test
+    void sensitivityOverrideAdoptsInterveningChangeInsteadOfClobberingIt() {
+        FacetZoomState.SensitivityOverride override = new FacetZoomState.SensitivityOverride();
+        float field = override.apply(0.5f, 0.25f);
+        // Another mod / command sets a new sensitivity while zoom is held:
+        // it becomes the base and is scaled from there, not overwritten.
+        field = override.apply(0.8f, 0.25f);
+        assertEquals(0.2f, field, 1e-6f);
+        assertEquals(0.8f, override.release(field), 1e-6f);
+
+        // Intervening change followed by release with no frame in between
+        // (non-smooth zoom, options edit at the title screen): kept as-is.
+        FacetZoomState.SensitivityOverride second = new FacetZoomState.SensitivityOverride();
+        second.apply(0.5f, 0.25f);
+        assertEquals(0.8f, second.release(0.8f), 1e-6f);
+        assertFalse(second.isActive());
+        // Release when never engaged leaves the field alone.
+        assertEquals(0.8f, second.release(0.8f), 1e-6f);
+    }
+
+    @Test
+    void smoothCameraOverrideAdoptsInterveningToggle() {
+        // Pre-zoom off, zoom forces on, release restores off.
+        FacetZoomState.SmoothCameraOverride override = new FacetZoomState.SmoothCameraOverride();
+        boolean field = override.apply(false);
+        assertTrue(field);
+        assertFalse(override.release(field));
+
+        // User toggles smooth camera off with its keybind while zoom holds
+        // it on: adopted as the base, still forced while held, off after.
+        FacetZoomState.SmoothCameraOverride toggled = new FacetZoomState.SmoothCameraOverride();
+        field = toggled.apply(true);
+        assertTrue(field);
+        field = toggled.apply(false);
+        assertTrue(field, "zoom still forces smooth camera while held");
+        assertFalse(toggled.release(field), "intervening toggle must survive release");
+
+        // Intervening toggle with no frame before release is kept as-is.
+        FacetZoomState.SmoothCameraOverride direct = new FacetZoomState.SmoothCameraOverride();
+        direct.apply(false);
+        assertFalse(direct.release(false));
+        assertFalse(direct.isActive());
+    }
 }
