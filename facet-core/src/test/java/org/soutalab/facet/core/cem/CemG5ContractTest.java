@@ -521,4 +521,88 @@ class CemG5ContractTest {
         assertEquals(1.25f, state.get(tipIdx, CemVariableType.TY), EPS);
         assertEquals(42.0f, state.get(tipIdx, CemVariableType.TZ), EPS);
     }
+
+    // ---- inert / unsupported program classification (warn-only surfacing) ----
+
+    private static final Set<String> HEAD_BODY = Set.of("head", "body");
+
+    @Test
+    void animationOnlyProgramsAreNotReported() {
+        String jem = """
+                {
+                  "models": [
+                    { "part": "head", "id": "h", "attach": true,
+                      "animations": [ { "this.ry": "head_yaw * 0.017" }, { "this.ty": "1" } ] },
+                    { "part": "body", "id": "b", "rotate": [10, 0, 0], "translate": [0, 1, 0],
+                      "animations": [ { "this.rx": "limb_swing" } ] }
+                  ]
+                }
+                """;
+        CemProgram program = CemModelParser.parse("anim_only", jem);
+        assertEquals(List.of(), program.unsupportedFeatures());
+        assertEquals(List.of(), program.inertReasons(HEAD_BODY), "attach and animations alone never warn");
+    }
+
+    @Test
+    void customGeometryIsReportedIncludingInASubmodel() {
+        String direct = """
+                { "models": [ { "part": "head", "id": "hat",
+                    "boxes": [ { "coordinates": [0, 0, 0, 2, 2, 2], "textureOffset": [0, 0] } ] } ] }
+                """;
+        List<String> reasons = CemModelParser.parse("direct", direct).unsupportedFeatures();
+        assertEquals(1, reasons.size());
+        assertTrue(reasons.get(0).startsWith("custom geometry is never drawn"), reasons.get(0));
+        assertTrue(reasons.get(0).contains("hat"), reasons.get(0));
+
+        String nested = """
+                { "models": [ { "part": "body", "id": "root",
+                    "submodels": [ { "id": "deep",
+                        "boxes": [ { "coordinates": [0, 0, 0, 1, 1, 1], "textureOffset": [0, 0] } ] } ] } ] }
+                """;
+        List<String> nestedReasons = CemModelParser.parse("nested", nested).unsupportedFeatures();
+        assertEquals(1, nestedReasons.size());
+        assertTrue(nestedReasons.get(0).contains("deep"), nestedReasons.get(0));
+        assertFalse(nestedReasons.get(0).contains("root"), "an empty parent is not geometry");
+    }
+
+    @Test
+    void scaleIsReportedFromAPartOrFromAnAnimationTarget() {
+        String partScale = """
+                { "models": [ { "part": "head", "id": "big", "scale": 2.0 } ] }
+                """;
+        List<String> a = CemModelParser.parse("part_scale", partScale).unsupportedFeatures();
+        assertEquals(1, a.size());
+        assertTrue(a.get(0).startsWith("scale is never applied"), a.get(0));
+
+        String animScale = """
+                { "models": [ { "part": "head", "id": "h", "animations": [ { "this.sx": "1.5" } ] } ] }
+                """;
+        List<String> b = CemModelParser.parse("anim_scale", animScale).unsupportedFeatures();
+        assertEquals(1, b.size());
+        assertTrue(b.get(0).contains("h.sx"), b.get(0));
+
+        String unit = """
+                { "models": [ { "part": "head", "id": "h", "scale": 1.0 } ] }
+                """;
+        assertEquals(List.of(), CemModelParser.parse("unit_scale", unit).unsupportedFeatures(),
+                "scale 1 is the default and not reported");
+    }
+
+    @Test
+    void inertReasonsNameAMissingAdapterAndMissingVanillaParts() {
+        String jem = """
+                { "models": [ { "part": "head", "id": "h" }, { "part": "tail", "id": "t" },
+                              { "part": "tail", "id": "t2" } ] }
+                """;
+        CemProgram program = CemModelParser.parse("kind", jem);
+        List<String> noAdapter = program.inertReasons(null);
+        assertEquals(1, noAdapter.size());
+        assertTrue(noAdapter.get(0).startsWith("no adapter for this model kind"), noAdapter.get(0));
+
+        List<String> missing = program.inertReasons(HEAD_BODY);
+        assertEquals(1, missing.size());
+        assertEquals("vanilla part(s) not in the adapter table: tail", missing.get(0),
+                "a part used twice is listed once, and known parts are not listed");
+        assertEquals(List.of(), program.inertReasons(Set.of("head", "tail")));
+    }
 }

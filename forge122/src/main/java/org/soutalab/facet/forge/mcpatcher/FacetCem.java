@@ -1,5 +1,6 @@
 package org.soutalab.facet.forge.mcpatcher;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -51,8 +52,22 @@ public final class FacetCem {
         CemRenderRuntime.invalidateAll();
         programs = Collections.unmodifiableMap(new LinkedHashMap<>(result.programs()));
         skipped = List.copyOf(result.skipped());
+        List<String> inert = new ArrayList<>();
+        for (Map.Entry<String, CemProgram> e : programs.entrySet()) {
+            CemAdapterRegistry.Adapter adapter = CemAdapterRegistry.adapterForModel(e.getKey());
+            List<String> reasons = e.getValue().inertReasons(adapter == null ? null : adapter.partFields().keySet());
+            if (!reasons.isEmpty()) {
+                inert.add(e.getKey() + " (" + String.join("; ", reasons) + ")");
+            }
+        }
         if (!programs.isEmpty()) {
-            LOGGER.info("Loaded {} G5 CEM program(s)", programs.size());
+            if (inert.isEmpty()) {
+                LOGGER.info("Loaded {} G5 CEM program(s)", programs.size());
+            } else {
+                LOGGER.info("Loaded {} G5 CEM program(s) ({} inert or partly unsupported)",
+                        programs.size(), inert.size());
+                LOGGER.warn("CEM program(s) that cannot fully apply, still installed: {}", String.join(", ", inert));
+            }
         }
         if (!skipped.isEmpty()) {
             LOGGER.debug("Rejected {} invalid CEM .jem file(s): {}", skipped.size(), skipped);
