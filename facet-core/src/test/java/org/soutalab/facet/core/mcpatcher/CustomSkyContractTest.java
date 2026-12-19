@@ -122,6 +122,31 @@ class CustomSkyContractTest {
     }
 
     @Test
+    void presentButUnparseableHeightsOrDaysRejectTheLayer() {
+        String base = "startFadeIn=6:00\nendFadeIn=7:00\nendFadeOut=18:00\n";
+        for (String bad : new String[]{"heights=high low\n", "days=a-b x\n", "heights=-\n"}) {
+            SkyLayer.ParseResult r = SkyLayer.parse(McPatcherProperties.parse(base + bad),
+                    G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
+            assertFalse(r.isValid(), bad + " must not widen the layer to every height or day");
+            assertTrue(r.rejectionReason().contains(bad.substring(0, bad.indexOf('='))), r.rejectionReason());
+        }
+        // One valid token among bad ones still narrows the layer: only an all-invalid list is refused.
+        SkyLayer some = parseValid(base + "heights=oops 60-80\n", G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
+        assertEquals(1.0f, SkyEvaluator.rawPositionWeight(some, frame(8000, 8000.0, 0f, 0f, 0f, null, 70)));
+        assertEquals(0.0f, SkyEvaluator.rawPositionWeight(some, frame(8000, 8000.0, 0f, 0f, 0f, null, 10)));
+        // A list past the entry cap would silently lose its tail, so it is refused too.
+        StringBuilder many = new StringBuilder("days=");
+        for (int i = 0; i <= SkyLayer.MAX_LIST_ENTRIES; i++) {
+            many.append(i).append(' ');
+        }
+        assertFalse(SkyLayer.parse(McPatcherProperties.parse(base + many + "\ndaysLoop=1000\n"),
+                G5_PATH, SkyLayer.Profile.OPTIFINE_G5).isValid());
+        // An absent key stays unconstrained.
+        SkyLayer none = parseValid(base, G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
+        assertEquals(1.0f, SkyEvaluator.rawPositionWeight(none, frame(8000, 8000.0, 0f, 0f, 0f, null, 10)));
+    }
+
+    @Test
     void daysGateUsesStartFadeInPhase() {
         // startFadeIn = 12:00 (tick 6000), endFadeIn = 13:00 (7000), endFadeOut = 18:00 (12000)
         SkyLayer layer = parseValid(
