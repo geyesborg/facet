@@ -110,48 +110,6 @@ public interface PackSpirvCompiler {
         }
     }
 
-    /**
-     * Converts fragment stage {@code layout(location = N) out ...} declarations in lowered
-     * Vulkan GLSL 450 source into plain local globals so {@code shaderc -O} dead-code-eliminates
-     * all colour/lighting/MRT computations while preserving every {@code discard} condition,
-     * every vertex-interface {@code in} location, and every {@code set/binding} descriptor index.
-     */
-    java.util.regex.Pattern FRAG_LAYOUT_OUT_PATTERN = java.util.regex.Pattern.compile(
-            "layout\\s*\\([^)]*\\blocation\\s*=\\s*\\d+[^)]*\\)\\s*out\\s+");
-
-    java.util.regex.Pattern TEXTURE_AF_CALL_PATTERN = java.util.regex.Pattern.compile(
-            "(?<![A-Za-z0-9_])textureAF\\s*\\((?!\\s*sampler2D\\b)");
-
-    java.util.regex.Pattern DITHER_DISCARD_PATTERN = java.util.regex.Pattern.compile(
-            "if\\s*\\([^;{}]*\\bdither\\b[^;{}]*\\)\\s*discard\\s*;");
-
-    static @Nullable String stripFragOutputsForDepthPrepass(String loweredFragment) {
-        if (loweredFragment == null || loweredFragment.isEmpty()) {
-            return null;
-        }
-        java.util.regex.Matcher m = FRAG_LAYOUT_OUT_PATTERN.matcher(loweredFragment);
-        if (!m.find()) {
-            return null;
-        }
-        String stripped = m.replaceAll("");
-        // Depth prepass only needs alpha-test discard; replacing software 8-tap
-        // anisotropic filtering call sites (e.g. Complementary's textureAF(tex, texCoord))
-        // with hardware texture() lets shaderc DCE the entire AF implementation.
-        if (stripped.contains("textureAF")) {
-            stripped = TEXTURE_AF_CALL_PATTERN.matcher(stripped).replaceAll("texture(");
-        }
-        // Secondary dither-fade discards (e.g. distant snow/border fade inside a giant
-        // material switch) keep thousands of material-branch words alive in the
-        // MAIN_CUTOUT depth prepass; strip them when an alpha-test discard remains.
-        if (stripped.contains("dither") && stripped.contains("discard")) {
-            String candidate = DITHER_DISCARD_PATTERN.matcher(stripped).replaceAll(";");
-            if (!candidate.equals(stripped) && candidate.contains("discard")) {
-                stripped = candidate;
-            }
-        }
-        return stripped;
-    }
-
     java.util.regex.Pattern FRAG_LAYOUT_OUT_LOC_PATTERN = java.util.regex.Pattern.compile(
             "layout\\s*\\([^)]*\\blocation\\s*=\\s*(\\d+)[^)]*\\)\\s*out\\s+");
 
@@ -289,7 +247,10 @@ public interface PackSpirvCompiler {
             if (wordCount <= 0 || i + wordCount > words.length) {
                 break;
             }
-            if (opcode == 252 || opcode == 4416) { // OpKill or OpTerminateInvocation
+            // OpKill (252), OpDemoteToHelperInvocation (238) or OpTerminateInvocation
+            // (4416): the same set PackFrameExecutor.fragmentHasDiscard scans, so a
+            // demote-only fragment also keeps the colour vertex for the prepass.
+            if (opcode == 252 || opcode == 238 || opcode == 4416) {
                 return true;
             }
             i += wordCount;
@@ -298,9 +259,23 @@ public interface PackSpirvCompiler {
     }
 
     /**
+     * The vertex-output locations a stripped depth-prepass vertex must keep, or
+     * {@code null} when no stripped vertex may replace the colour vertex: the
+     * colour pass tests depth with {@code EQUAL}, so a discard-carrying
+     * fragment's prepass must produce bit-identical depth - a separately
+     * compiled minimal vertex does not guarantee that for wind-displaced cutout
+     * geometry (Dec 19, 2026 leaf sky holes). Discard-free (and MAIN_SOLID
+     * depth-only) prepasses keep no varying at all.
+     */
+    static @Nullable java.util.Set<Integer> depthPrepassVertexLiveOutputs(boolean fragmentHasDiscard) {
+        return fragmentHasDiscard ? null : java.util.Set.of();
+    }
+
+    /**
      * As {@link #compileGraphics(String, String, String, String, PackUniformLayout)}, also
-     * compiling a dead-code-eliminated depth-prepass fragment module for opaque terrain
-     * passes ({@code MAIN_SOLID} / {@code MAIN_CUTOUT}) that carry {@code discard}.
+     * compiling a stripped depth-prepass vertex module for opaque terrain passes
+     * ({@code MAIN_SOLID} / {@code MAIN_CUTOUT}). The prepass fragment is not a separate
+     * module: discard-carrying programs run the colour fragment in the prepass.
      */
     default CompiledProgram compileGraphicsOpaqueTerrain(
             String programName,
@@ -308,16 +283,6 @@ public interface PackSpirvCompiler {
             String fragmentGlsl,
             @Nullable String geometryGlsl,
             @Nullable PackUniformLayout uniformLayout) {
-        return compileGraphicsOpaqueTerrain(programName, vertexGlsl, fragmentGlsl, geometryGlsl, uniformLayout, false);
-    }
-
-    default CompiledProgram compileGraphicsOpaqueTerrain(
-            String programName,
-            String vertexGlsl,
-            String fragmentGlsl,
-            @Nullable String geometryGlsl,
-            @Nullable PackUniformLayout uniformLayout,
-            boolean depthOnlyPrepass) {
         return compileGraphics(programName, vertexGlsl, fragmentGlsl, geometryGlsl, uniformLayout);
     }
 
@@ -686,12 +651,11 @@ public interface PackSpirvCompiler {
                 String vertexGlsl,
                 String fragmentGlsl,
                 @Nullable String geometryGlsl,
-                @Nullable PackUniformLayout uniformLayout,
-                boolean depthOnlyPrepass) {
+                @Nullable PackUniformLayout uniformLayout) {
             ModGlslTranslator.Result lowered = uniformLayout != null
                     ? ModGlslTranslator.translatePack(vertexGlsl, fragmentGlsl, geometryGlsl, uniformLayout)
                     : ModGlslTranslator.translatePack(vertexGlsl, fragmentGlsl, geometryGlsl);
-            return compileLowered(programName, lowered, geometryGlsl, false, true, depthOnlyPrepass);
+            return compileLowered(programName, lowered, geometryGlsl, false, true);
         }
 
         @Override
@@ -755,7 +719,7 @@ public interface PackSpirvCompiler {
             String strippedFrag = lowered.ok()
                     ? stripDeadFragOutputs(lowered.fragment(), deadOutputLocations)
                     : null;
-            return compileLowered(programName, lowered, geometryGlsl, false, false, false, strippedFrag);
+            return compileLowered(programName, lowered, geometryGlsl, false, false, strippedFrag);
         }
 
         /** Unwraps one stage-compile future, keeping the serial form's exception shape. */
@@ -776,21 +740,13 @@ public interface PackSpirvCompiler {
                 String programName, ModGlslTranslator.Result lowered,
                 @Nullable String geometryGlsl, boolean windowSupply,
                 boolean compileDepthPrepass) {
-            return compileLowered(programName, lowered, geometryGlsl, windowSupply, compileDepthPrepass, false);
+            return compileLowered(programName, lowered, geometryGlsl, windowSupply, compileDepthPrepass, null);
         }
 
         private CompiledProgram compileLowered(
                 String programName, ModGlslTranslator.Result lowered,
                 @Nullable String geometryGlsl, boolean windowSupply,
-                boolean compileDepthPrepass, boolean depthOnlyPrepass) {
-            return compileLowered(programName, lowered, geometryGlsl, windowSupply,
-                    compileDepthPrepass, depthOnlyPrepass, null);
-        }
-
-        private CompiledProgram compileLowered(
-                String programName, ModGlslTranslator.Result lowered,
-                @Nullable String geometryGlsl, boolean windowSupply,
-                boolean compileDepthPrepass, boolean depthOnlyPrepass,
+                boolean compileDepthPrepass,
                 @Nullable String fragmentOverride) {
             if (!lowered.ok()) {
                 throw new IllegalStateException(
@@ -837,23 +793,9 @@ public interface PackSpirvCompiler {
             java.util.concurrent.Future<byte[]> geomFuture = lowered.geometry() == null ? null
                     : STAGE_COMPILE_POOL.submit(
                             () -> ModShaderCompiler.compileGeometry(lowered.geometry()));
-            String strippedPrepass = compileDepthPrepass && !depthOnlyPrepass && lowered.geometry() == null
-                    ? stripFragOutputsForDepthPrepass(lowered.fragment()) : null;
-            java.util.concurrent.Future<byte[]> prepassFragFuture = strippedPrepass == null ? null
-                    : STAGE_COMPILE_POOL.submit(() -> {
-                        try {
-                            return ModShaderCompiler.compile(strippedPrepass, false);
-                        } catch (RuntimeException ignored) {
-                            // Defensive fallback: if any pack shader fails DCE prepass
-                            // compilation, skip the alpha-discard depth prepass for
-                            // that program.
-                            return null;
-                        }
-                    });
             byte[] vertBytes = null;
             byte[] fragBytes = null;
             byte[] geomBytes = null;
-            byte[] prepassBytes = null;
             RuntimeException stageFailure = null;
             try {
                 vertBytes = awaitStage(vertFuture);
@@ -875,11 +817,6 @@ public interface PackSpirvCompiler {
                         stageFailure = failure;
                     }
                 }
-            }
-            if (prepassFragFuture != null) {
-                // Never throws for a compile failure: the callable already
-                // swallowed it into a null (the prepass is optional).
-                prepassBytes = awaitStage(prepassFragFuture);
             }
             if (stageFailure != null) {
                 throw stageFailure;
@@ -999,28 +936,15 @@ public interface PackSpirvCompiler {
                 }
             }
 
-            int[] depthPrepassFragWords = null;
             int[] depthPrepassVertWords = null;
             if (compileDepthPrepass && geomWords == null) {
-                // The prepass fragment itself was already compiled concurrently
-                // above; only the prepass vertex still compiles here, because
-                // its stripped form depends on the prepass fragment's inputs
-                // and on the final fragment's discard use.
-                if (prepassBytes != null && prepassBytes.length >= 20) {
-                    depthPrepassFragWords = bytesToWords(prepassBytes);
-                }
-                boolean hasDiscard = !depthOnlyPrepass && spirvHasDiscardOp(fragWords);
-                java.util.Set<Integer> requiredVertOutputs = null;
-                if (!hasDiscard) {
-                    requiredVertOutputs = java.util.Set.of();
-                } else if (depthPrepassFragWords != null) {
-                    java.util.Set<Integer> locs = new java.util.HashSet<>();
-                    for (org.soutalab.facet.vulkan.pack.SpirvReflection.InputDetail in
-                            : org.soutalab.facet.vulkan.pack.SpirvReflection.inputDetails(depthPrepassFragWords)) {
-                        locs.add(in.location());
-                    }
-                    requiredVertOutputs = locs;
-                }
+                // Only the vertex still compiles here: the fragment side of the
+                // depth prepass no longer exists as a separate module - the
+                // executor runs the colour fragment for discard-carrying
+                // programs (the EQUAL colour depth test fails wherever the two
+                // modules' discard sets differ) and a null fragment otherwise.
+                java.util.Set<Integer> requiredVertOutputs = depthPrepassVertexLiveOutputs(
+                        spirvHasDiscardOp(fragWords));
                 if (requiredVertOutputs != null) {
                     String strippedVert = stripVertOutputsForDepthPrepass(lowered.vertex(), requiredVertOutputs);
                     if (strippedVert != null) {
@@ -1044,7 +968,7 @@ public interface PackSpirvCompiler {
                     : new SpirvModuleBundle(vertWords, fragWords, geomWords);
             DescriptorBindingPlan plan = buildDescriptorPlan(lowered, geometryGlsl != null,
                     windowSupply);
-            return new CompiledProgram(bundle, plan, named, depthPrepassFragWords, depthPrepassVertWords,
+            return new CompiledProgram(bundle, plan, named, null, depthPrepassVertWords,
                     stateVariantBaseWords, stateVariantLowered);
         }
 

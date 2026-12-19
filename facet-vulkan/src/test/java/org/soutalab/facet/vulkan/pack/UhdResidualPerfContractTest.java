@@ -21,7 +21,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * Contract tests for the UHD 630 residual gbuffers/composite optimizations:
  * <ol>
  *   <li>In-scope {@code MAIN_SOLID} depth-only prepass gating on integrated GPUs
- *       (discard, {@code gl_FragDepth}, blending, geometry stage, vertex storage safety).</li>
+ *       (discard, {@code gl_FragDepth}, blending, geometry stage, vertex storage safety),
+ *       and the discard-exact cutout prepass (colour fragment + colour vertex).</li>
  *   <li>SPIR-V fragment {@code DepthReplacing} and {@code Output} location mask scanning.</li>
  *   <li>Per-attachment fullscreen {@code LOAD_OP_DONT_CARE} and dead-MRT {@code VK_NULL_HANDLE}
  *       skipping in mixed-blend and partially-written composite/deferred passes.</li>
@@ -66,26 +67,26 @@ class UhdResidualPerfContractTest {
     }
 
     @Test
-    void depthPrepassAllowsDiscardProgramWhenSmallerDcePrepassFragmentExists() {
+    void depthPrepassAllowsDiscardProgramViaColourFragment() {
         int[] cleanVert = minimalSpirv();
-        // Full fragment with OpKill (opcode 252) and enough padding words to be > 2x prepass.
-        int[] fullDiscardFrag = minimalSpirv(
-                (1 << 16) | 252,
-                (1 << 16) | 0, (1 << 16) | 0, (1 << 16) | 0,
-                (1 << 16) | 0, (1 << 16) | 0, (1 << 16) | 0,
-                (1 << 16) | 0, (1 << 16) | 0, (1 << 16) | 0);
-        int[] smallPrepassFrag = minimalSpirv((1 << 16) | 252);
+        // Full fragment with OpKill (opcode 252).
+        int[] fullDiscardFrag = minimalSpirv((1 << 16) | 252);
 
         AttachmentFormatKey fmt = AttachmentFormatKey.of(new int[]{37}, 126, 0);
-        TerrainStageProgram cutoutWithPrepass = new TerrainStageProgram(
+        // The discard-exact prepass fix (Dec 19, 2026 leaf sky holes): a
+        // discard-carrying cutout program is prepass-eligible with no separate
+        // prepass fragment at all - the prepass runs the colour fragment
+        // module itself, so the old "stripped module under half size"
+        // eligibility bound is gone.
+        TerrainStageProgram cutoutDiscard = new TerrainStageProgram(
                 TerrainPassKind.MAIN_CUTOUT,
                 SpirvModuleBundle.of(cleanVert, fullDiscardFrag),
                 fmt, BlendStateSpec.opaque(1), 0.1f, true, true,
                 DescriptorBindingPlan.empty(), false, null,
-                DepthCompareOp.LESS_OR_EQUAL, smallPrepassFrag);
-        TerrainStageProgram cutoutWithoutPrepass = new TerrainStageProgram(
+                DepthCompareOp.LESS_OR_EQUAL, null);
+        TerrainStageProgram cutoutClean = new TerrainStageProgram(
                 TerrainPassKind.MAIN_CUTOUT,
-                SpirvModuleBundle.of(cleanVert, fullDiscardFrag),
+                SpirvModuleBundle.of(cleanVert, minimalSpirv()),
                 fmt, BlendStateSpec.opaque(1), 0.1f, true, true,
                 DescriptorBindingPlan.empty(), false, null,
                 DepthCompareOp.LESS_OR_EQUAL, null);
@@ -94,30 +95,35 @@ class UhdResidualPerfContractTest {
                 SpirvModuleBundle.of(cleanVert, fullDiscardFrag),
                 fmt, BlendStateSpec.opaque(1), 0.0001f, true, true,
                 DescriptorBindingPlan.empty(), false, null,
-                DepthCompareOp.LESS_OR_EQUAL, smallPrepassFrag);
+                DepthCompareOp.LESS_OR_EQUAL, null);
 
-        assertTrue(PackFrameExecutor.shouldUseOpaqueTerrainDepthPrepass(cutoutWithPrepass));
-        assertFalse(PackFrameExecutor.shouldUseOpaqueTerrainDepthPrepass(cutoutWithoutPrepass));
+        assertTrue(PackFrameExecutor.shouldUseOpaqueTerrainDepthPrepass(cutoutDiscard));
+        assertTrue(PackFrameExecutor.shouldUseOpaqueTerrainDepthPrepass(cutoutClean));
         assertFalse(PackFrameExecutor.shouldUseOpaqueTerrainDepthPrepass(translucent));
     }
 
     @Test
-    void stripFragOutputsForDepthPrepassStripsLayoutOutOnly() {
-        String glsl = """
-                #version 450
-                layout(location = 0) in vec2 texCoord;
-                layout(location = 0) out vec4 iris_FragData0;
-                layout (location = 1) out vec4 iris_FragData1;
-                void helper(out vec3 normal) { normal = vec3(0.0); }
-                void main() { iris_FragData0 = vec4(1.0); }
-                """;
-        String stripped = org.soutalab.facet.shader.compiler.PackSpirvCompiler
-                .stripFragOutputsForDepthPrepass(glsl);
-        assertNotNull(stripped);
-        assertTrue(stripped.contains("vec4 iris_FragData0;"));
-        assertTrue(stripped.contains("vec4 iris_FragData1;"));
-        assertFalse(stripped.contains("out vec4 iris_FragData0;"));
-        assertTrue(stripped.contains("void helper(out vec3 normal)"));
+    void discardCarryingProgramsRunColourFragmentInPrepass() {
+        // Discard-exactness is pinned by construction: the prepass selects the
+        // very module the EQUAL-tested colour pass draws with, so no rewrite
+        // (the removed textureAF->texture and dither-discard strips) can exist.
+        // A discard-carrying MAIN_SOLID never reaches the prepass at all - the
+        // safety gate refuses it (see the discard-solid rejection case in
+        // depthPrepassRejectedWhenFragmentDiscardsOrWritesDepthOrBlends).
+        assertTrue(PackFrameExecutor.depthPrepassUsesColourFragment(true));
+        assertFalse(PackFrameExecutor.depthPrepassUsesColourFragment(false));
+    }
+
+    @Test
+    void discardCarryingProgramsKeepColourVertexInPrepass() {
+        // Bit-identical depth: a wind-displaced cutout vertex must not be
+        // swapped for a separately compiled minimal vertex.
+        assertNull(org.soutalab.facet.shader.compiler.PackSpirvCompiler
+                .depthPrepassVertexLiveOutputs(true));
+        assertNotNull(org.soutalab.facet.shader.compiler.PackSpirvCompiler
+                .depthPrepassVertexLiveOutputs(false));
+        assertTrue(org.soutalab.facet.shader.compiler.PackSpirvCompiler
+                .depthPrepassVertexLiveOutputs(false).isEmpty());
     }
 
     @Test
@@ -187,8 +193,12 @@ class UhdResidualPerfContractTest {
         TerrainStageProgram withGeom = solidProgram(cleanVert, minimalSpirv(), minimalSpirv(), BlendStateSpec.opaque(1), true);
 
         int igpu = VK10.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
-        // MAIN_SOLID blocks are opaque and run depth-only (fs=null) prepass even when shared gbuffers_terrain has discard.
-        assertTrue(PackFrameExecutor.shouldUseMainSolidDepthPrepass(igpu, withDiscard));
+        // A discard-carrying MAIN_SOLID gets NO prepass: its null-fragment
+        // prepass held far depth where the solid colour pass then discarded
+        // (the measured residual sky hole, Dec 19, 2026), and paying the
+        // colour fragment on every opaque-solid fragment costs more than
+        // the fast-Z rate the null module bought.
+        assertFalse(PackFrameExecutor.shouldUseMainSolidDepthPrepass(igpu, withDiscard));
         assertFalse(PackFrameExecutor.shouldUseMainSolidDepthPrepass(igpu, withFragDepth));
         assertFalse(PackFrameExecutor.shouldUseMainSolidDepthPrepass(igpu, withBlend));
         assertFalse(PackFrameExecutor.shouldUseMainSolidDepthPrepass(igpu, withGeom));
