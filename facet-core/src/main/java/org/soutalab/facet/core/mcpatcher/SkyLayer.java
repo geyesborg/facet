@@ -352,7 +352,13 @@ public final class SkyLayer {
         Set<Weather> weather = parseWeather(props, warnings);
         Set<String> biomes = parseBiomes(props, warnings);
         List<IntRange> heights = parseRangeList(props.tokens("heights"), "heights", warnings);
+        if (heights == null) {
+            return ParseResult.rejected("heights has no valid range or is truncated", warnings);
+        }
         List<IntRange> days = parseRangeList(props.tokens("days"), "days", warnings);
+        if (days == null) {
+            return ParseResult.rejected("days has no valid range or is truncated", warnings);
+        }
 
         int daysLoop = DEFAULT_DAYS_LOOP;
         String rawDaysLoop = props.get("daysLoop");
@@ -704,6 +710,12 @@ public final class SkyLayer {
         return Collections.unmodifiableSet(out);
     }
 
+    /**
+     * Parses a {@code heights=}/{@code days=} list. An absent key is an empty (unconstrained) list. A
+     * key that is present but yields no valid range, or that overflows {@link #MAX_LIST_ENTRIES}, returns
+     * null: an empty list would silently widen the layer to every height or day, and a truncated one
+     * would silently drop the tail the pack asked for, so the caller rejects the layer instead.
+     */
     private static List<IntRange> parseRangeList(List<String> tokens, String key, List<String> warnings) {
         if (tokens.isEmpty()) {
             return List.of();
@@ -712,7 +724,7 @@ public final class SkyLayer {
         for (String token : tokens) {
             if (out.size() >= MAX_LIST_ENTRIES) {
                 warnings.add(key + " list truncated at " + MAX_LIST_ENTRIES);
-                break;
+                return null;
             }
             String t = token.trim();
             int dash = t.indexOf('-', 1);
@@ -729,7 +741,7 @@ public final class SkyLayer {
                 warnings.add("invalid " + key + " range token '" + token + "' ignored");
             }
         }
-        return List.copyOf(out);
+        return out.isEmpty() ? null : List.copyOf(out);
     }
 
     private static float parseFloat(String raw, float fallback, String key, List<String> warnings) {
