@@ -236,6 +236,31 @@ class ClsSplashContractTest {
         return ClsSplash.load(game, "en_us", (namespace, path) -> null);
     }
 
+    @Test
+    void forgeProgressBarFunctionsReadEachBarAndAnswerOutOfRangeIndexes() throws IOException {
+        // Each colour channel is one check, so a wrong or missing function shows as a missing channel
+        // (an unknown function makes the whole variable fail, leaving the element out).
+        root("""
+                {"renders":[
+                  {"image":{"parent":"builtin/image","image":"customloadingscreen:pixel.png","colour":"0xff000000 | paint",
+                            "position":{"width":"screen_width","height":"screen_height"}}}
+                ],"variables":{"paint":"(forge_progress_bar_count() == 2 && forge_progress_bar_title(0) == 'Mod Loading' ? 0xff0000 : 0) | (forge_progress_bar_message(1) == 'Second' && forge_progress_bar_title(2) == 'Invalid Index' && forge_progress_bar_message(-1) == 'Invalid Index' ? 0x00ff00 : 0) | (forge_progress_bar_percent(1) == 0.25 && forge_progress_bar_percent(0) == 0.5 && forge_progress_bar_percent(2) == 0 ? 0x0000ff : 0)"}}
+                """);
+        BufferedImage source = new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB);
+        source.setRGB(0, 0, 0xffffffff);
+        Path pixel = game.resolve("resources/customloadingscreen/pixel.png");
+        Files.createDirectories(pixel.getParent());
+        ImageIO.write(source, "png", pixel.toFile());
+        ClsSplash.ProgressBars bars = new ClsSplash.ProgressBars();
+        bars.add("Mod Loading", "First", 1, 2);
+        bars.add("Inner", "Second", 1, 4);
+        BufferedImage with = load().render(100, 100, 1, false, bars.snapshot(1.0));
+        assertEquals(0xffffffff, with.getRGB(0, 0), "all three checks hold with two bars");
+        // No bars reported: count is 0 and every index is out of range, so all three checks fail.
+        BufferedImage without = load().render(100, 100, 1, false, progress("Loading"));
+        assertEquals(0xff000000, without.getRGB(0, 0), "no bars: no check holds");
+    }
+
     private BufferedImage frame(ClsSplash splash) {
         return splash.render(100, 100, 1, false, progress("Loading"));
     }

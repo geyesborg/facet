@@ -5,6 +5,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.Supplier;
 
 /** The CLS attempt belongs to one Forge startup splash. */
@@ -16,7 +18,22 @@ public final class ClsSplash {
         InputStream open(String namespace, String path) throws IOException;
     }
 
-    public record Progress(String status, String subStatus, double percentage, double seconds) {}
+    /** One Forge progress bar, as the {@code forge_progress_bar_*} functions read it. */
+    public record Bar(String title, String message, int step, int total) {}
+
+    /**
+     * {@code bars} are Forge's bars in the order it reports them (the same order
+     * {@link ProgressBars} folds into {@code percentage}); the four-argument form carries none.
+     */
+    public record Progress(String status, String subStatus, double percentage, double seconds, List<Bar> bars) {
+        public Progress {
+            bars = bars == null ? List.of() : List.copyOf(bars);
+        }
+
+        public Progress(String status, String subStatus, double percentage, double seconds) {
+            this(status, subStatus, percentage, seconds, List.of());
+        }
+    }
 
     public static final class ProgressBars {
         private String status = "";
@@ -24,8 +41,10 @@ public final class ClsSplash {
         private double percentage;
         private double fraction = 1;
         private boolean first = true;
+        private final List<Bar> bars = new ArrayList<>();
 
         public void add(String title, String message, int step, int total) {
+            bars.add(new Bar(title == null ? "" : title, message == null ? "" : message, step, total));
             if (first) status = title == null ? "" : title;
             first = false;
             subStatus = message == null ? "" : message;
@@ -36,7 +55,7 @@ public final class ClsSplash {
         }
 
         public Progress snapshot(double elapsed) {
-            return new Progress(status, subStatus, Math.clamp(percentage, 0, 1), elapsed);
+            return new Progress(status, subStatus, Math.clamp(percentage, 0, 1), elapsed, bars);
         }
     }
 
@@ -85,7 +104,8 @@ public final class ClsSplash {
                 frame = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
             }
             furthestProgress = Math.max(progress.percentage(), furthestProgress);
-            Progress current = new Progress(progress.status(), progress.subStatus(), furthestProgress, progress.seconds());
+            Progress current = new Progress(progress.status(), progress.subStatus(), furthestProgress,
+                    progress.seconds(), progress.bars());
             return screen.draw(frame, Math.ceilDiv(width, scale), Math.ceilDiv(height, scale), scale, current) ? frame : null;
         });
     }
