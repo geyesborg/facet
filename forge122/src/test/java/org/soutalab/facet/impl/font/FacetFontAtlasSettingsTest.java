@@ -1,5 +1,7 @@
 package org.soutalab.facet.impl.font;
 
+import java.nio.file.Path;
+
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -13,7 +15,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * freely and raise it only within the atlas budget, the filter request's three-way
  * ruling over the raster-following AUTO behaviour PR #1278 landed, and the reload
  * gate's comparison that keeps a settings change from being skipped by the
- * unchanged-packs early return in {@code AtlasTexture.loadTexture}.
+ * unchanged-packs early return in {@code AtlasTexture.loadTexture} - including the
+ * resolved-file stamp comparison that sees the custom font file's contents being
+ * replaced at the same configured path (issue #2448).
  */
 class FacetFontAtlasSettingsTest {
 
@@ -78,17 +82,17 @@ class FacetFontAtlasSettingsTest {
     void reloadGateComparesBuiltAgainstPushedSettings() {
         assertFalse(FacetFontAtlas.fontSettingsReloadNeeded(0,
                 FacetFontAtlas.FontFilterRequest.AUTO,
-                0, FacetFontAtlas.FontFilterRequest.AUTO, "", ""));
+                0, FacetFontAtlas.FontFilterRequest.AUTO, "", "", null, null));
         assertFalse(FacetFontAtlas.fontSettingsReloadNeeded(2,
                 FacetFontAtlas.FontFilterRequest.SHARP,
-                2, FacetFontAtlas.FontFilterRequest.SHARP, "", ""));
+                2, FacetFontAtlas.FontFilterRequest.SHARP, "", "", null, null));
         // Either dial moving re-opens the gate; neither comparison is by name.
         assertTrue(FacetFontAtlas.fontSettingsReloadNeeded(0,
                 FacetFontAtlas.FontFilterRequest.AUTO,
-                4, FacetFontAtlas.FontFilterRequest.AUTO, "", ""));
+                4, FacetFontAtlas.FontFilterRequest.AUTO, "", "", null, null));
         assertTrue(FacetFontAtlas.fontSettingsReloadNeeded(0,
                 FacetFontAtlas.FontFilterRequest.AUTO,
-                0, FacetFontAtlas.FontFilterRequest.SMOOTH, "", ""));
+                0, FacetFontAtlas.FontFilterRequest.SMOOTH, "", "", null, null));
     }
 
     @Test
@@ -97,23 +101,64 @@ class FacetFontAtlasSettingsTest {
         // with the dials unmoved (issue #1319).
         assertTrue(FacetFontAtlas.fontSettingsReloadNeeded(0,
                 FacetFontAtlas.FontFilterRequest.AUTO,
-                0, FacetFontAtlas.FontFilterRequest.AUTO, "", "fonts/A.ttf"));
+                0, FacetFontAtlas.FontFilterRequest.AUTO, "", "fonts/A.ttf", null, null));
         assertTrue(FacetFontAtlas.fontSettingsReloadNeeded(0,
                 FacetFontAtlas.FontFilterRequest.AUTO,
-                0, FacetFontAtlas.FontFilterRequest.AUTO, "fonts/A.ttf", "fonts/B.ttf"));
+                0, FacetFontAtlas.FontFilterRequest.AUTO, "fonts/A.ttf", "fonts/B.ttf", null, null));
         assertTrue(FacetFontAtlas.fontSettingsReloadNeeded(0,
                 FacetFontAtlas.FontFilterRequest.AUTO,
-                0, FacetFontAtlas.FontFilterRequest.AUTO, "fonts/A.ttf", ""));
+                0, FacetFontAtlas.FontFilterRequest.AUTO, "fonts/A.ttf", "", null, null));
         assertFalse(FacetFontAtlas.fontSettingsReloadNeeded(0,
                 FacetFontAtlas.FontFilterRequest.AUTO,
-                0, FacetFontAtlas.FontFilterRequest.AUTO, "fonts/A.ttf", "fonts/A.ttf"));
+                0, FacetFontAtlas.FontFilterRequest.AUTO, "fonts/A.ttf", "fonts/A.ttf", null, null));
         // A null path is the built-in spelling, equal to "" on either side.
         assertFalse(FacetFontAtlas.fontSettingsReloadNeeded(0,
                 FacetFontAtlas.FontFilterRequest.AUTO,
-                0, FacetFontAtlas.FontFilterRequest.AUTO, null, ""));
+                0, FacetFontAtlas.FontFilterRequest.AUTO, null, "", null, null));
         assertFalse(FacetFontAtlas.fontSettingsReloadNeeded(0,
                 FacetFontAtlas.FontFilterRequest.AUTO,
-                0, FacetFontAtlas.FontFilterRequest.AUTO, "", null));
+                0, FacetFontAtlas.FontFilterRequest.AUTO, "", null, null, null));
+    }
+
+    @Test
+    void reloadGateReopensWhenTheCustomFontFileContentsChange() {
+        // Same configured path, same dials: only the resolved file's stamp can tell the
+        // contents were replaced in place (issue #2448).
+        FacetFontAtlas.CustomFontStamp built = new FacetFontAtlas.CustomFontStamp(
+                Path.of("game/fonts/A.ttf").toAbsolutePath(), 1000, 111);
+        assertFalse(FacetFontAtlas.fontSettingsReloadNeeded(0,
+                FacetFontAtlas.FontFilterRequest.AUTO,
+                0, FacetFontAtlas.FontFilterRequest.AUTO, "fonts/A.ttf", "fonts/A.ttf",
+                built, new FacetFontAtlas.CustomFontStamp(
+                        Path.of("game/fonts/A.ttf").toAbsolutePath(), 1000, 111)));
+        // A different size, a different modification time, or the same configured name
+        // now resolving to a different file each re-open the gate on their own.
+        assertTrue(FacetFontAtlas.fontSettingsReloadNeeded(0,
+                FacetFontAtlas.FontFilterRequest.AUTO,
+                0, FacetFontAtlas.FontFilterRequest.AUTO, "fonts/A.ttf", "fonts/A.ttf",
+                built, new FacetFontAtlas.CustomFontStamp(built.path(), 2000, 111)));
+        assertTrue(FacetFontAtlas.fontSettingsReloadNeeded(0,
+                FacetFontAtlas.FontFilterRequest.AUTO,
+                0, FacetFontAtlas.FontFilterRequest.AUTO, "fonts/A.ttf", "fonts/A.ttf",
+                built, new FacetFontAtlas.CustomFontStamp(built.path(), 1000, 222)));
+        assertTrue(FacetFontAtlas.fontSettingsReloadNeeded(0,
+                FacetFontAtlas.FontFilterRequest.AUTO,
+                0, FacetFontAtlas.FontFilterRequest.AUTO, "A.ttf", "A.ttf",
+                built, new FacetFontAtlas.CustomFontStamp(
+                        Path.of("game/A.ttf").toAbsolutePath(), 1000, 111)));
+        // Blank or unresolvable on either side stamps null and keeps today's behaviour:
+        // the path-string comparison is the whole gate, so an unchanged path stays shut.
+        assertFalse(FacetFontAtlas.fontSettingsReloadNeeded(0,
+                FacetFontAtlas.FontFilterRequest.AUTO,
+                0, FacetFontAtlas.FontFilterRequest.AUTO, "", "", null, null));
+        assertFalse(FacetFontAtlas.fontSettingsReloadNeeded(0,
+                FacetFontAtlas.FontFilterRequest.AUTO,
+                0, FacetFontAtlas.FontFilterRequest.AUTO, "fonts/A.ttf", "fonts/A.ttf",
+                built, null));
+        assertFalse(FacetFontAtlas.fontSettingsReloadNeeded(0,
+                FacetFontAtlas.FontFilterRequest.AUTO,
+                0, FacetFontAtlas.FontFilterRequest.AUTO, "fonts/A.ttf", "fonts/A.ttf",
+                null, built));
     }
 
     @Test
