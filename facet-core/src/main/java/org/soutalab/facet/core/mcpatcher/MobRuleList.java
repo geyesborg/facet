@@ -263,6 +263,13 @@ public final class MobRuleList {
             }
 
             List<Integer> weights = parseWeights(props.tokens("weights" + suffix));
+            if (weights != null && weights.isEmpty() && props.contains("weights" + suffix)) {
+                // Present but tokenless ("weights.1="): the pack tried to set weights and none
+                // can be read, so the entry must not fall back to uniform picking silently. Like
+                // the sibling skins/biomes/heights keys it fails closed, and says why.
+                neverMatches = true;
+                reasons.add("'weights" + suffix + "' has no weight");
+            }
             if (weights == null) {
                 // A non-numeric weight token cannot be skipped without moving the
                 // later weights onto the wrong skins: refuse the entry.

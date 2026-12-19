@@ -468,6 +468,28 @@ class RandomEntitiesContractTest {
     }
 
     @Test
+    void aPresentButBlankWeightsKeyFailsClosedInsteadOfGoingUniform() {
+        for (String blank : List.of("weights.1=", "weights.1=   ")) {
+            MobRuleList sole = MobRuleList.parse(McPatcherProperties.parse("skins.1=2 3\n" + blank + "\n"));
+            assertTrue(sole.entries().get(0).neverMatches(), blank);
+            assertEquals(List.of("entry .1 never matches: 'weights.1' has no weight"),
+                    sole.diagnostics(), blank);
+            // Seed 1 would pick v2 under uniform selection; base proves the entry no longer applies.
+            assertEquals("base.png", resolve(sole, 1, 64, "minecraft:plains"), blank);
+        }
+        // Absent weights stay uniform, a real weights key is unchanged, and a later good entry
+        // beside a blank one still applies.
+        MobRuleList absent = MobRuleList.parse(McPatcherProperties.parse("skins.1=2 3\n"));
+        assertFalse(absent.entries().get(0).neverMatches());
+        assertTrue(absent.diagnostics().isEmpty());
+        MobRuleList weighted = MobRuleList.parse(McPatcherProperties.parse("skins.1=2 3\nweights.1=1 2\n"));
+        assertFalse(weighted.entries().get(0).neverMatches());
+        MobRuleList mixed = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2\nweights.1=\nbiomes.1=plains\nskins.2=3\nbiomes.2=plains\n"));
+        assertEquals("v3.png", resolve(mixed, 0, 64, "minecraft:plains"));
+    }
+
+    @Test
     void failClosedEntriesCarryDiagnostics() {
         // Every seat that retains an entry as never-matching names the
         // reason, so the runtime WARN log can tell the pack author why.
