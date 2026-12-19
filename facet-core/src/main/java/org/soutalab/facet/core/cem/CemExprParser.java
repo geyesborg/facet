@@ -253,6 +253,7 @@ public final class CemExprParser {
             case "signum" -> mathCall(CemExpr.MathFn.SIGNUM, name, args, 1, 1);
             case "sqrt" -> mathCall(CemExpr.MathFn.SQRT, name, args, 1, 1);
             case "fmod" -> mathCall(CemExpr.MathFn.FMOD, name, args, 2, 2);
+            case "lerp" -> mathCall(CemExpr.MathFn.LERP, name, args, 3, 3);
             case "if" -> buildIf(args);
             case "between" -> {
                 requireArity(name, args, 3, 3);
