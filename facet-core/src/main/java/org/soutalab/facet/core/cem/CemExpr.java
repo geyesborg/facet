@@ -206,8 +206,11 @@ public sealed interface CemExpr permits
                 case CEIL -> (float) Math.ceil(args.get(0).evalFloat(state, ctx));
                 case EXP -> (float) Math.exp(args.get(0).evalFloat(state, ctx));
                 case FRAC -> {
+                    // Sign-preserving fractional part: frac(-9.99992) is
+                    // -0.99992 in OptiFine, so truncate toward zero rather
+                    // than flooring (which would give ~0.00008).
                     float x = args.get(0).evalFloat(state, ctx);
-                    yield x - (float) Math.floor(x);
+                    yield x - (float) (x < 0 ? Math.ceil(x) : Math.floor(x));
                 }
                 case LOG -> (float) Math.log(args.get(0).evalFloat(state, ctx));
                 case POW -> {
