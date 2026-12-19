@@ -15,7 +15,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * (a live {@code EntityLivingBase} in the render mixin), so the entity-state
  * wiring stays pinned at the source seam, explicitly. Expression evaluation
  * of these params is executed in {@code CemG5ContractTest}.
- * {@code partial_ticks} is deliberately not fed yet (seat question in #2154).
+ * {@code partial_ticks} is fed from {@code Minecraft.getRenderPartialTicks()}
+ * (seat judgment in #2154: that is the exact value the {@code renderModel}
+ * seat renders with, so no mixin signature change is needed).
  */
 class CemRenderRuntimeWiringTest {
 
@@ -35,6 +37,18 @@ class CemRenderRuntimeWiringTest {
                 "is_ridden must be fed from entity.isBeingRidden()");
         assertTrue(runtime.contains(".isWet(entity.isWet())"),
                 "is_wet must be fed from entity.isWet()");
+    }
+
+    @Test
+    void partialTicksIsFedFromTheClientTimer() throws Exception {
+        String runtime = readSource(
+                "org/soutalab/facet/forge/mcpatcher/CemRenderRuntime.java");
+        assertTrue(runtime.contains("minecraft.getRenderPartialTicks()"),
+                "partial_ticks must be fed from Minecraft.getRenderPartialTicks()");
+        assertTrue(runtime.contains(".partialTicks(partialTicks)"),
+                "partial_ticks must reach the CemRenderContext builder");
+        assertTrue(runtime.contains(".swingProgress(entity.getSwingProgress(partialTicks))"),
+                "swing_progress must be read with the same partial ticks, not a constant 0.0f");
     }
 
     private static String readSource(String relPath) throws Exception {

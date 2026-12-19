@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.WeakHashMap;
 
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.ModelBase;
 import net.minecraft.client.model.ModelRenderer;
 import net.minecraft.entity.EntityLivingBase;
@@ -104,6 +105,15 @@ public final class CemRenderRuntime {
             STATES.put(entity, entry);
         }
 
+        // partial_ticks seat (issue #2154): the RenderLivingBase.renderModel seat does not
+        // carry partial ticks in its own arguments, but the value it renders with is the
+        // client timer's render partial ticks — RenderLivingBase.doRender receives exactly
+        // Minecraft.getRenderPartialTicks() down the vanilla call chain, so reading it here
+        // feeds the same value without changing the mixin seat signature. The same value
+        // also drives swingProgress, which was previously read with a constant 0.0f.
+        Minecraft minecraft = Minecraft.getMinecraft();
+        float partialTicks = minecraft == null ? 0.0f : minecraft.getRenderPartialTicks();
+
         CemRenderContext ctx = CemRenderContext.builder()
                 .limbSwing(limbSwing)
                 .limbSpeed(limbSwingAmount)
@@ -117,8 +127,9 @@ public final class CemRenderRuntime {
                 .idleTime(entity.getIdleTime())
                 .moveForward(entity.moveForward)
                 .moveStrafing(entity.moveStrafing)
+                .partialTicks(partialTicks)
                 .revengeTime(entity.getRevengeTimer())
-                .swingProgress(entity.getSwingProgress(0.0f))
+                .swingProgress(entity.getSwingProgress(partialTicks))
                 .posX((float) entity.posX)
                 .posY((float) entity.posY)
                 .posZ((float) entity.posZ)
