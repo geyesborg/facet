@@ -57,6 +57,7 @@ public final class GLCommand {
     public static final int STENCIL_FUNC_SEPARATE = 43; // [cmd:4][face:4][func:4][ref:4][mask:4]
     public static final int STENCIL_OP_SEPARATE = 44; // [cmd:4][face:4][sfail:4][dpfail:4][dppass:4]
     public static final int SCISSOR = 45;             // [cmd:4][x:4][y:4][width:4][height:4]
+    public static final int BLEND_EQUATION = 46;      // [cmd:4][modeRgb:4][modeAlpha:4]
 
     public static final int POINT_SIZE = 50;         // [cmd:4][size:4f]
     public static final int LINE_WIDTH = 51;         // [cmd:4][width:4f]
@@ -100,6 +101,7 @@ public final class GLCommand {
     public static final int DRAW_ARRAYS = 110;       // [cmd:4][drawMode:4][start:4][count:4] = 20 bytes
     public static final int DRAW_BUFFER = 112;       // [cmd:4][mode:4] = 8 bytes
     public static final int DRAW_BUFFERS = 113;      // [cmd:4][count:4][bufs:4*8] = 40 bytes (up to 8 buffers)
+    public static final int READ_BUFFER = 114;       // [cmd:4][mode:4] = 8 bytes
     /**
      * Draw VBO range with attribute restoration after draw.
      * Used for immediate mode VBOs to restore GL current state (color, normal, texcoord).
@@ -148,6 +150,7 @@ public final class GLCommand {
             case VIEWPORT -> "VIEWPORT";
             case SCISSOR -> "SCISSOR";
             case BLEND_FUNC -> "BLEND_FUNC";
+            case BLEND_EQUATION -> "BLEND_EQUATION";
             case COLOR_MASK -> "COLOR_MASK";
             case STENCIL_FUNC_SEPARATE -> "STENCIL_FUNC_SEPARATE";
             case STENCIL_OP_SEPARATE -> "STENCIL_OP_SEPARATE";
@@ -183,6 +186,7 @@ public final class GLCommand {
             case CALL_LIST -> "CALL_LIST";
             case DRAW_BUFFER -> "DRAW_BUFFER";
             case DRAW_BUFFERS -> "DRAW_BUFFERS";
+            case READ_BUFFER -> "READ_BUFFER";
             case COMPLEX_REF -> "COMPLEX_REF";
             case DRAW_RANGE_RESTORE -> "DRAW_RANGE_RESTORE";
             case BIND_VAO -> "BIND_VAO";
@@ -209,7 +213,7 @@ public final class GLCommand {
             case GLCommand.BIND_TEXTURE, GLCommand.POLYGON_MODE, GLCommand.COLOR_MATERIAL,
                  GLCommand.LINE_STIPPLE, GLCommand.STENCIL_MASK_SEPARATE, GLCommand.FOGI,
                  GLCommand.HINT, GLCommand.POLYGON_OFFSET, GLCommand.ALPHA_FUNC, GLCommand.FOGF,
-                 GLCommand.LIGHT_MODELF, GLCommand.LIGHT_MODELI -> 12;
+                 GLCommand.LIGHT_MODELF, GLCommand.LIGHT_MODELI, GLCommand.BLEND_EQUATION -> 12;
 
             case GLCommand.STENCIL_FUNC, GLCommand.STENCIL_OP, GLCommand.TEX_PARAMETERI,
                  GLCommand.LIGHTF, GLCommand.LIGHTI,
@@ -223,7 +227,7 @@ public final class GLCommand {
 
             case GLCommand.DRAW_RANGE_RESTORE -> 28;
 
-            case GLCommand.DRAW_BUFFER -> 8;
+            case GLCommand.DRAW_BUFFER, GLCommand.READ_BUFFER -> 8;
 
             case GLCommand.DRAW_BUFFERS -> 40;
 

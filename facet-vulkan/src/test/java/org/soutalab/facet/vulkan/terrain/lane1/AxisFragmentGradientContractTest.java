@@ -49,6 +49,34 @@ class AxisFragmentGradientContractTest {
     }
 
     @Test
+    void singleCellFetchClampsLocalUvBelowTheNextSprite() {
+        // A single-cell quad's local UV reaches exactly 1.0 at the far edge;
+        // unclamped, edge fragments can sample the next atlas sprite (the
+        // stray wrong-colour pixels in the overlay_random/repeat legs).
+        for (String source : new String[]{
+                Lane1Shaders.TERRAIN_FRAGMENT, Lane1Shaders.TERRAIN_FRAGMENT_CUTOUT,
+                Lane1Shaders.TERRAIN_FRAGMENT_NO_DYNLIGHT}) {
+            assertTrue(source.contains(
+                    "clamp(fragLocalUv, vec2(0.0), vec2(0.9999)) * fog.invAtlasCells"),
+                    "single-cell local UV is clamped to [0, 1)");
+            assertFalse(source.contains("fragCellUv + fragLocalUv * fog.invAtlasCells"),
+                    "no unclamped single-cell fetch remains");
+        }
+        for (String source : new String[]{
+                Lane1Shaders.TERRAIN_FRAGMENT_CUTOUT_NO_DYNLIGHT,
+                Lane1Shaders.TERRAIN_FRAGMENT_OPAQUE_NO_DYNLIGHT}) {
+            assertTrue(source.contains(
+                    "texture(atlas, clamp(fragLocalUv, fragCellUv, fragCellUv + vec2(0.9999) * fog.invAtlasCells))"),
+                    "pre-composed single-cell atlas UV is clamped into its own cell on both sides");
+        }
+        String fp16 = Lane1Shaders.fp16NoDynLightFragment(
+                Lane1Shaders.TERRAIN_FRAGMENT_CUTOUT_NO_DYNLIGHT);
+        assertTrue(fp16.contains(
+                "f16vec4(texture(atlas, clamp(fragLocalUv, fragCellUv, fragCellUv + vec2(0.9999) * fog.invAtlasCells)))"),
+                "the fp16 transform still wraps the clamped fetch");
+    }
+
+    @Test
     void generalFragmentKeepsItsImplicitFetch() {
         // The general stream composes its atlas UV in the vertex stage and never
         // tiles with fract(), so it has no wrap-boundary spike to fix; changing

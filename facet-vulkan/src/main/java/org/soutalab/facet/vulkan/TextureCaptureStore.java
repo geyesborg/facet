@@ -1461,7 +1461,7 @@ public final class TextureCaptureStore {
                 case GL_RGBA, GL_BGRA -> 4;
                 case GL_RGB, 0x80E0 /* GL_BGR */ -> 3;
                 case 0x190A /* GL_LUMINANCE_ALPHA */, 0x8227 /* GL_RG */ -> 2;
-                case 0x1909 /* GL_LUMINANCE */, 0x1903 /* GL_RED */, 0x1906 /* GL_ALPHA */ -> 1;
+                case 0x1909 /* GL_LUMINANCE */, 0x1903 /* GL_RED */, 0x1906 /* GL_ALPHA */, 0x8049 /* GL_INTENSITY */ -> 1;
                 default -> 0;
             };
         }
@@ -1469,14 +1469,50 @@ public final class TextureCaptureStore {
                 && (format == GL_RGBA || format == GL_BGRA)) {
             return 4;
         }
+        if ((type == 0x8363 /* GL_UNSIGNED_SHORT_5_6_5 */ || type == 0x8364 /* GL_UNSIGNED_SHORT_5_6_5_REV */)
+                && format == GL_RGB) {
+            return 2;
+        }
+        if ((type == 0x8033 /* GL_UNSIGNED_SHORT_4_4_4_4 */ || type == 0x8365 /* GL_UNSIGNED_SHORT_4_4_4_4_REV */
+                || type == 0x8034 /* GL_UNSIGNED_SHORT_5_5_5_1 */ || type == 0x8366 /* GL_UNSIGNED_SHORT_1_5_5_5_REV */)
+                && (format == GL_RGBA || format == GL_BGRA)) {
+            return 2;
+        }
+        if (type == 0x1403 /* GL_UNSIGNED_SHORT */) {
+            return switch (format) {
+                case GL_RGBA, GL_BGRA -> 8;
+                case GL_RGB, 0x80E0 /* GL_BGR */ -> 6;
+                case 0x190A /* GL_LUMINANCE_ALPHA */, 0x8227 /* GL_RG */ -> 4;
+                case 0x1909 /* GL_LUMINANCE */, 0x1903 /* GL_RED */, 0x1906 /* GL_ALPHA */, 0x8049 /* GL_INTENSITY */ -> 2;
+                default -> 0;
+            };
+        }
         if (type == 0x1406 /* GL_FLOAT */) {
             return switch (format) {
-                case GL_RGBA -> 16;
-                case GL_RGB -> 12;
+                case GL_RGBA, GL_BGRA -> 16;
+                case GL_RGB, 0x80E0 /* GL_BGR */ -> 12;
+                case 0x190A /* GL_LUMINANCE_ALPHA */, 0x8227 /* GL_RG */ -> 8;
+                case 0x1909 /* GL_LUMINANCE */, 0x1903 /* GL_RED */, 0x1906 /* GL_ALPHA */, 0x8049 /* GL_INTENSITY */ -> 4;
                 default -> 0;
             };
         }
         return 0;
+    }
+
+    private static int ushortToByte(int s) {
+        return ((s & 0xFFFF) * 255 + 32767) / 65535;
+    }
+
+    private static int expand5To8(int v) {
+        return (v << 3) | (v >>> 2);
+    }
+
+    private static int expand6To8(int v) {
+        return (v << 2) | (v >>> 4);
+    }
+
+    private static int expand4To8(int v) {
+        return (v << 4) | v;
     }
 
     private static int clampFloatToByte(float v) {
@@ -1603,7 +1639,8 @@ public final class TextureCaptureStore {
             return out;
         }
         if (type == GL_UNSIGNED_BYTE
-                && (format == 0x1909 /* GL_LUMINANCE */ || format == 0x1903 /* GL_RED */ || format == 0x1906 /* GL_ALPHA */)) {
+                && (format == 0x1909 /* GL_LUMINANCE */ || format == 0x1903 /* GL_RED */
+                        || format == 0x1906 /* GL_ALPHA */ || format == 0x8049 /* GL_INTENSITY */)) {
             ByteBuffer out = ByteBuffer.allocateDirect((int) bytes);
             long outAddress = memAddress(out);
             for (int row = 0; row < height; row++) {
@@ -1614,6 +1651,7 @@ public final class TextureCaptureStore {
                     int word = switch (format) {
                         case 0x1909 -> v | (v << 8) | (v << 16) | 0xFF000000; // GL_LUMINANCE -> (L,L,L,1)
                         case 0x1906 -> v << 24;                               // GL_ALPHA     -> (0,0,0,A)
+                        case 0x8049 -> v | (v << 8) | (v << 16) | (v << 24);  // GL_INTENSITY -> (I,I,I,I)
                         default -> v | 0xFF000000;                            // GL_RED       -> (R,0,0,1)
                     };
                     MemoryUtil.memPutInt(to + (long) x * 4L, word);
@@ -1647,8 +1685,71 @@ public final class TextureCaptureStore {
             out.clear();
             return out;
         }
-        if (type == 0x1406 /* GL_FLOAT */ && (format == GL_RGBA || format == GL_RGB)) {
-            boolean hasAlpha = format == GL_RGBA;
+        if ((type == 0x8363 /* GL_UNSIGNED_SHORT_5_6_5 */ || type == 0x8364 /* GL_UNSIGNED_SHORT_5_6_5_REV */)
+                && format == GL_RGB) {
+            boolean rev16 = type == 0x8364;
+            ByteBuffer out = ByteBuffer.allocateDirect((int) bytes);
+            long outAddress = memAddress(out);
+            for (int row = 0; row < height; row++) {
+                long from = srcBase + (long) row * stride;
+                long to = outAddress + (long) row * outRowBytes;
+                for (int x = 0; x < width; x++) {
+                    int p = MemoryUtil.memGetShort(from + (long) x * 2L) & 0xFFFF;
+                    int r = expand5To8(rev16 ? (p & 0x1F) : ((p >>> 11) & 0x1F));
+                    int g = expand6To8((p >>> 5) & 0x3F);
+                    int b = expand5To8(rev16 ? ((p >>> 11) & 0x1F) : (p & 0x1F));
+                    MemoryUtil.memPutInt(to + (long) x * 4L, r | (g << 8) | (b << 16) | 0xFF000000);
+                }
+            }
+            out.clear();
+            return out;
+        }
+        if ((type == 0x8033 /* GL_UNSIGNED_SHORT_4_4_4_4 */ || type == 0x8365 /* GL_UNSIGNED_SHORT_4_4_4_4_REV */
+                || type == 0x8034 /* GL_UNSIGNED_SHORT_5_5_5_1 */ || type == 0x8366 /* GL_UNSIGNED_SHORT_1_5_5_5_REV */)
+                && (format == GL_RGBA || bgra)) {
+            ByteBuffer out = ByteBuffer.allocateDirect((int) bytes);
+            long outAddress = memAddress(out);
+            for (int row = 0; row < height; row++) {
+                long from = srcBase + (long) row * stride;
+                long to = outAddress + (long) row * outRowBytes;
+                for (int x = 0; x < width; x++) {
+                    int p = MemoryUtil.memGetShort(from + (long) x * 2L) & 0xFFFF;
+                    int c0, c1, c2, c3;
+                    switch (type) {
+                        case 0x8033 -> { // 4_4_4_4
+                            c0 = expand4To8((p >>> 12) & 0xF);
+                            c1 = expand4To8((p >>> 8) & 0xF);
+                            c2 = expand4To8((p >>> 4) & 0xF);
+                            c3 = expand4To8(p & 0xF);
+                        }
+                        case 0x8365 -> { // 4_4_4_4_REV
+                            c0 = expand4To8(p & 0xF);
+                            c1 = expand4To8((p >>> 4) & 0xF);
+                            c2 = expand4To8((p >>> 8) & 0xF);
+                            c3 = expand4To8((p >>> 12) & 0xF);
+                        }
+                        case 0x8034 -> { // 5_5_5_1
+                            c0 = expand5To8((p >>> 11) & 0x1F);
+                            c1 = expand5To8((p >>> 6) & 0x1F);
+                            c2 = expand5To8((p >>> 1) & 0x1F);
+                            c3 = (p & 1) != 0 ? 255 : 0;
+                        }
+                        default -> { // 0x8366: 1_5_5_5_REV
+                            c0 = expand5To8(p & 0x1F);
+                            c1 = expand5To8((p >>> 5) & 0x1F);
+                            c2 = expand5To8((p >>> 10) & 0x1F);
+                            c3 = (p & 0x8000) != 0 ? 255 : 0;
+                        }
+                    }
+                    int r = bgra ? c2 : c0;
+                    int b = bgra ? c0 : c2;
+                    MemoryUtil.memPutInt(to + (long) x * 4L, r | (c1 << 8) | (b << 16) | (c3 << 24));
+                }
+            }
+            out.clear();
+            return out;
+        }
+        if (type == 0x1403 /* GL_UNSIGNED_SHORT */) {
             ByteBuffer out = ByteBuffer.allocateDirect((int) bytes);
             long outAddress = memAddress(out);
             for (int row = 0; row < height; row++) {
@@ -1656,11 +1757,101 @@ public final class TextureCaptureStore {
                 long to = outAddress + (long) row * outRowBytes;
                 for (int x = 0; x < width; x++) {
                     long px = from + (long) x * bpp;
-                    int r = clampFloatToByte(MemoryUtil.memGetFloat(px));
-                    int g = clampFloatToByte(MemoryUtil.memGetFloat(px + 4L));
-                    int b = clampFloatToByte(MemoryUtil.memGetFloat(px + 8L));
-                    int a = hasAlpha ? clampFloatToByte(MemoryUtil.memGetFloat(px + 12L)) : 255;
-                    MemoryUtil.memPutInt(to + (long) x * 4L, r | (g << 8) | (b << 16) | (a << 24));
+                    int word = switch (format) {
+                        case GL_RGBA, GL_BGRA -> {
+                            int c0 = ushortToByte(MemoryUtil.memGetShort(px));
+                            int c1 = ushortToByte(MemoryUtil.memGetShort(px + 2L));
+                            int c2 = ushortToByte(MemoryUtil.memGetShort(px + 4L));
+                            int c3 = ushortToByte(MemoryUtil.memGetShort(px + 6L));
+                            int r = bgra ? c2 : c0;
+                            int b = bgra ? c0 : c2;
+                            yield r | (c1 << 8) | (b << 16) | (c3 << 24);
+                        }
+                        case GL_RGB, 0x80E0 /* GL_BGR */ -> {
+                            int c0 = ushortToByte(MemoryUtil.memGetShort(px));
+                            int c1 = ushortToByte(MemoryUtil.memGetShort(px + 2L));
+                            int c2 = ushortToByte(MemoryUtil.memGetShort(px + 4L));
+                            boolean bgr = format == 0x80E0;
+                            int r = bgr ? c2 : c0;
+                            int b = bgr ? c0 : c2;
+                            yield r | (c1 << 8) | (b << 16) | 0xFF000000;
+                        }
+                        case 0x190A /* GL_LUMINANCE_ALPHA */ -> {
+                            int l = ushortToByte(MemoryUtil.memGetShort(px));
+                            int a = ushortToByte(MemoryUtil.memGetShort(px + 2L));
+                            yield l | (l << 8) | (l << 16) | (a << 24);
+                        }
+                        case 0x8227 /* GL_RG */ -> {
+                            int r = ushortToByte(MemoryUtil.memGetShort(px));
+                            int g = ushortToByte(MemoryUtil.memGetShort(px + 2L));
+                            yield r | (g << 8) | 0xFF000000;
+                        }
+                        case 0x1909 /* GL_LUMINANCE */ -> {
+                            int l = ushortToByte(MemoryUtil.memGetShort(px));
+                            yield l | (l << 8) | (l << 16) | 0xFF000000;
+                        }
+                        case 0x1906 /* GL_ALPHA */ -> ushortToByte(MemoryUtil.memGetShort(px)) << 24;
+                        case 0x8049 /* GL_INTENSITY */ -> {
+                            int v = ushortToByte(MemoryUtil.memGetShort(px));
+                            yield v | (v << 8) | (v << 16) | (v << 24);
+                        }
+                        default -> ushortToByte(MemoryUtil.memGetShort(px)) | 0xFF000000; // GL_RED
+                    };
+                    MemoryUtil.memPutInt(to + (long) x * 4L, word);
+                }
+            }
+            out.clear();
+            return out;
+        }
+        if (type == 0x1406 /* GL_FLOAT */) {
+            ByteBuffer out = ByteBuffer.allocateDirect((int) bytes);
+            long outAddress = memAddress(out);
+            for (int row = 0; row < height; row++) {
+                long from = srcBase + (long) row * stride;
+                long to = outAddress + (long) row * outRowBytes;
+                for (int x = 0; x < width; x++) {
+                    long px = from + (long) x * bpp;
+                    int word = switch (format) {
+                        case GL_RGBA, GL_BGRA -> {
+                            int c0 = clampFloatToByte(MemoryUtil.memGetFloat(px));
+                            int c1 = clampFloatToByte(MemoryUtil.memGetFloat(px + 4L));
+                            int c2 = clampFloatToByte(MemoryUtil.memGetFloat(px + 8L));
+                            int c3 = clampFloatToByte(MemoryUtil.memGetFloat(px + 12L));
+                            int r = bgra ? c2 : c0;
+                            int b = bgra ? c0 : c2;
+                            yield r | (c1 << 8) | (b << 16) | (c3 << 24);
+                        }
+                        case GL_RGB, 0x80E0 /* GL_BGR */ -> {
+                            int c0 = clampFloatToByte(MemoryUtil.memGetFloat(px));
+                            int c1 = clampFloatToByte(MemoryUtil.memGetFloat(px + 4L));
+                            int c2 = clampFloatToByte(MemoryUtil.memGetFloat(px + 8L));
+                            boolean bgr = format == 0x80E0;
+                            int r = bgr ? c2 : c0;
+                            int b = bgr ? c0 : c2;
+                            yield r | (c1 << 8) | (b << 16) | 0xFF000000;
+                        }
+                        case 0x190A /* GL_LUMINANCE_ALPHA */ -> {
+                            int l = clampFloatToByte(MemoryUtil.memGetFloat(px));
+                            int a = clampFloatToByte(MemoryUtil.memGetFloat(px + 4L));
+                            yield l | (l << 8) | (l << 16) | (a << 24);
+                        }
+                        case 0x8227 /* GL_RG */ -> {
+                            int r = clampFloatToByte(MemoryUtil.memGetFloat(px));
+                            int g = clampFloatToByte(MemoryUtil.memGetFloat(px + 4L));
+                            yield r | (g << 8) | 0xFF000000;
+                        }
+                        case 0x1909 /* GL_LUMINANCE */ -> {
+                            int l = clampFloatToByte(MemoryUtil.memGetFloat(px));
+                            yield l | (l << 8) | (l << 16) | 0xFF000000;
+                        }
+                        case 0x1906 /* GL_ALPHA */ -> clampFloatToByte(MemoryUtil.memGetFloat(px)) << 24;
+                        case 0x8049 /* GL_INTENSITY */ -> {
+                            int v = clampFloatToByte(MemoryUtil.memGetFloat(px));
+                            yield v | (v << 8) | (v << 16) | (v << 24);
+                        }
+                        default -> clampFloatToByte(MemoryUtil.memGetFloat(px)) | 0xFF000000; // GL_RED
+                    };
+                    MemoryUtil.memPutInt(to + (long) x * 4L, word);
                 }
             }
             out.clear();

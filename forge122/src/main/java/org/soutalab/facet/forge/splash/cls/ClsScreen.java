@@ -33,6 +33,7 @@ final class ClsScreen {
     private static final int MAX_ELEMENTS = 64;
     private static final int MAX_HISTORY = 64;
     private static final Pattern SIGNATURE = Pattern.compile("([a-zA-Z_]\\w*)\\(([^()]*)\\)");
+    private static final Pattern IS_RELOADING = Pattern.compile("\\bis_reloading\\b");
     private static final ClsExpression ALWAYS = ClsExpression.literal(true);
     private static final ClsExpression ZERO = ClsExpression.literal(0L);
     private static final ClsExpression ONE = ClsExpression.literal(1L);
@@ -169,6 +170,7 @@ final class ClsScreen {
     private final Color background;
     private final List<BufferedImage> slides = new ArrayList<>();
     private int warnings;
+    private boolean warnedIsReloading;
 
     static ClsScreen load(ClsAssets assets, ClsSettings settings, String language) throws IOException {
         String root = settings.root();
@@ -202,6 +204,7 @@ final class ClsScreen {
         if (white) {
             data.getAsJsonArray("renders").get(0).getAsJsonObject().addProperty("colour", "0xff222222");
         }
+        checkIsReloading(data);
         this.variables = expressions(data.get("variables"));
         readFunctions(data.get("functions"));
         String tipFile = assets.config("customloadingscreen_tips.txt");
@@ -215,10 +218,17 @@ final class ClsScreen {
         if (factoriesJson != null && factoriesJson.isJsonArray()) {
             int factoryCount = 0;
             for (JsonElement item : factoriesJson.getAsJsonArray()) {
-                if (++factoryCount > MAX_ELEMENTS) break;
+                if (++factoryCount > MAX_ELEMENTS) {
+                    warn("factory list exceeds cap of " + MAX_ELEMENTS + "; extra entries ignored");
+                    break;
+                }
                 try {
                     JsonObject factory = item.getAsJsonObject();
-                    if (!property(factory, "parent", "").equals("builtin/change")) continue;
+                    String parent = property(factory, "parent", "");
+                    if (!parent.equals("builtin/change")) {
+                        warn("unsupported factory parent: " + parent);
+                        continue;
+                    }
                     factories.add(new Factory(expression(factory, "change", ALWAYS), expressions(factory.get("variables")),
                             expressions(factory.get("kept_variables")), element(factory.get("to_create"))));
                 } catch (IOException | IllegalArgumentException | IllegalStateException error) {
@@ -285,7 +295,10 @@ final class ClsScreen {
         if (data == null || !data.isJsonArray()) return;
         int count = 0;
         for (JsonElement value : data.getAsJsonArray()) {
-            if (++count > MAX_ELEMENTS) break;
+            if (++count > MAX_ELEMENTS) {
+                warn("render list exceeds cap of " + MAX_ELEMENTS + "; extra entries ignored");
+                break;
+            }
             try {
                 target.add(element(value));
             } catch (IOException | IllegalArgumentException | IllegalStateException error) {
@@ -301,6 +314,7 @@ final class ClsScreen {
             String resource = reference(assets, "image", ref);
             if (resource == null) throw new IOException("missing render " + ref);
             value = readJson(resource);
+            checkIsReloading(value);
         }
         JsonObject wrapper = value.getAsJsonObject();
         if (wrapper.has("parent")) return new Element(wrapper, ALWAYS, assets, fonts);
@@ -496,7 +510,50 @@ final class ClsScreen {
     }
 
     private void warn(Exception error) {
-        if (warnings++ < 8) System.out.println("[Facet] FACET_LOADING_SCREEN cls element skipped: " + error.getMessage());
+        warn(error.getMessage());
+    }
+
+    private void warn(String message) {
+        if (warnings++ < 8) System.out.println("[Facet] FACET_LOADING_SCREEN cls element skipped: " + message);
+    }
+
+    private void checkIsReloading(JsonElement element) {
+        if (warnedIsReloading || element == null) return;
+        if (element.isJsonPrimitive() && element.getAsJsonPrimitive().isString()) {
+            String unquoted = stripQuotedStrings(element.getAsString());
+            if (IS_RELOADING.matcher(unquoted).find()) {
+                warnedIsReloading = true;
+                warn("is_reloading is always false on startup splash");
+            }
+        } else if (element.isJsonArray()) {
+            for (JsonElement child : element.getAsJsonArray()) {
+                checkIsReloading(child);
+                if (warnedIsReloading) return;
+            }
+        } else if (element.isJsonObject()) {
+            for (var entry : element.getAsJsonObject().entrySet()) {
+                checkIsReloading(entry.getValue());
+                if (warnedIsReloading) return;
+            }
+        }
+    }
+
+    private static String stripQuotedStrings(String text) {
+        if (text.indexOf('\'') < 0 && text.indexOf('"') < 0) return text;
+        StringBuilder out = new StringBuilder(text.length());
+        char quote = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (quote != 0) {
+                if (c == '\\' && i + 1 < text.length()) i++;
+                else if (c == quote) quote = 0;
+            } else if (c == '\'' || c == '"') {
+                quote = c;
+            } else {
+                out.append(c);
+            }
+        }
+        return out.toString();
     }
 
     private static JsonObject object(JsonObject data, String key) {

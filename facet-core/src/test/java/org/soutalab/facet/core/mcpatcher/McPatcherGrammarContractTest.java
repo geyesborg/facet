@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -109,6 +110,23 @@ class McPatcherGrammarContractTest {
                 "method=ctm\ntiles=0-46\nbiomes=_\n"), "x");
         assertFalse(CtmResolver.biomeMatches(empty, "minecraft:plains"));
         assertFalse(CtmResolver.biomeMatches(empty, "_"));
+    }
+
+    @Test
+    void shortWeightsListPadsWithAverageOfDefined() {
+        // The grammar expands a short weights= list with the average of
+        // the defined weights, not 1: trailing tiles keep their share.
+        CtmRule r = CtmRule.parse(McPatcherProperties.parse(
+                "method=random\ntiles=0-3\nweights=10 2\n"), "x");
+        assertArrayEquals(new int[]{10, 2, 6, 6}, r.weights());
+        assertArrayEquals(new int[]{7, 7, 7}, TileRange.weights(List.of("7"), 3),
+                "a single defined weight is its own average");
+        assertArrayEquals(new int[]{10, 1, 5}, TileRange.weights(List.of("10", "1"), 3),
+                "the average is integer division");
+        assertArrayEquals(new int[]{1, 1, 1}, TileRange.weights(List.of(), 3),
+                "an absent list stays all 1s");
+        assertArrayEquals(new int[]{5, 1}, TileRange.weights(List.of("5", "1", "99"), 2),
+                "extra weights are ignored");
     }
 
     @Test

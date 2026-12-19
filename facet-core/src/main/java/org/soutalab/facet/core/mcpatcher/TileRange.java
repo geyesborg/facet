@@ -59,16 +59,27 @@ public final class TileRange {
         return out;
     }
 
-    /** Parses a {@code weights=} list; absent or short lists pad with 1. */
+    /**
+     * Parses a {@code weights=} list. An absent list is all 1s; a short
+     * list pads with the average of the defined weights (the grammar's
+     * expansion, integer division), so trailing tiles keep the pack's
+     * intended share instead of dropping to 1. Extra weights are ignored.
+     */
     public static int[] weights(List<String> tokens, int slots) {
         int[] w = new int[Math.max(slots, 0)];
         java.util.Arrays.fill(w, 1);
-        for (int i = 0; i < tokens.size() && i < w.length; i++) {
+        int defined = Math.min(tokens.size(), w.length);
+        long sum = 0;
+        for (int i = 0; i < defined; i++) {
             try {
                 w[i] = Math.max(0, Integer.parseInt(tokens.get(i).trim()));
             } catch (NumberFormatException e) {
                 w[i] = 1;
             }
+            sum += w[i];
+        }
+        if (defined > 0 && defined < w.length) {
+            java.util.Arrays.fill(w, defined, w.length, (int) (sum / defined));
         }
         return w;
     }

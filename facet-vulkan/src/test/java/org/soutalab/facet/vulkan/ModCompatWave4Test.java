@@ -200,9 +200,10 @@ final class ModCompatWave4Test {
         assertTrue(anchor >= 0);
         String body = src.substring(anchor, Math.min(src.length(), anchor + 2200));
         assertTrue(body.contains("this.deferredMainPreClear == null")
-                        && body.contains("!facet$queuedForTarget(this.activeImmediateTarget)"),
+                        && body.contains("facet$queuedForTarget(this.activeImmediateTarget)"),
                 "in-pass flushPendingBeforeGlDraw must skip when no groups are queued for activeImmediateTarget");
-        assertTrue(body.contains("!facet$queuedForTarget(this.targetRegistry.currentIdentity())"),
+        assertTrue(body.contains("boolean queuedForCurrent = facet$queuedForTarget(currentIdentity);")
+                        && body.contains("&& !queuedForCurrent"),
                 "out-of-pass flushPendingBeforeGlDraw must skip when no groups are queued for currentIdentity");
     }
 

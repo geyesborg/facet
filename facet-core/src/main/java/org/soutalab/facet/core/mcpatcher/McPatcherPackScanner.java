@@ -6,9 +6,12 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
 
 /**
  * MP-11 pack scanner: enumerates the MCPatcher rule files of one pack
@@ -24,7 +27,11 @@ import java.util.Map;
  * gives competing rules.</p>
  *
  * <p>Unparseable or unreadable files are skipped and stay visible in
- * {@link Result#skipped()}; nothing is silently half-parsed.</p>
+ * {@link Result#skipped()}; nothing is silently half-parsed. Known
+ * OptiFine/MCPatcher features Facet does not implement yet (natural
+ * textures, custom GUI/animations/lightmap, emissive textures) are
+ * recorded in {@link Result#unsupported()} so the caller can warn once
+ * per reload instead of the pack silently half-applying.</p>
  */
 public final class McPatcherPackScanner {
 
@@ -33,17 +40,21 @@ public final class McPatcherPackScanner {
 
     /**
      * {@code refusals} maps the path of each CIT rule that was refused to the reason, so a
-     * caller can log it; every refused path is also in {@code skipped}.
+     * caller can log it; every refused path is also in {@code skipped}. {@code unsupported}
+     * lists the known-but-unimplemented pack features found in the pack, aggregated per
+     * feature and root, so a caller can warn about them once per reload.
      */
-    public record Result(McPatcherPackIndex index, List<String> skipped, Map<String, String> refusals) {
+    public record Result(McPatcherPackIndex index, List<String> skipped, Map<String, String> refusals,
+                         List<String> unsupported) {
         public Result(McPatcherPackIndex index, List<String> skipped) {
-            this(index, skipped, Map.of());
+            this(index, skipped, Map.of(), List.of());
         }
     }
 
     public static Result scan(PackResourceSource source) throws IOException {
+        List<String> allPaths = source.paths();
         List<String> candidates = new ArrayList<>();
-        for (String path : source.paths()) {
+        for (String path : allPaths) {
             if (parseLayout(path) != null) {
                 candidates.add(path);
             }
@@ -155,7 +166,59 @@ public final class McPatcherPackScanner {
         }
         return new Result(new McPatcherPackIndex(
                 List.copyOf(ctm), List.copyOf(cit), List.copyOf(scanned), colors),
-                List.copyOf(skipped), Map.copyOf(refusals));
+                List.copyOf(skipped), Map.copyOf(refusals), unsupportedFeatures(allPaths));
+    }
+
+    /**
+     * Known OptiFine/MCPatcher pack features with no Facet consumer yet,
+     * aggregated per feature and root so one pack yields a handful of
+     * entries, sorted. Emissive sheets count only when the base texture
+     * sits beside the {@code *_e.png}, so an unrelated texture whose name
+     * merely ends in {@code _e} is not flagged. Supported kinds
+     * (ctm/cit/cem/sky/mob/random/font/colormap) are never reported.
+     */
+    static List<String> unsupportedFeatures(List<String> paths) {
+        Set<String> all = new HashSet<>(paths);
+        Map<String, Integer> counts = new TreeMap<>();
+        for (String path : paths) {
+            String[] seg = path.split("/");
+            if (seg.length < 4 || !seg[0].equals("assets")) {
+                continue;
+            }
+            if (seg[2].equals("textures") && path.endsWith("_e.png")) {
+                String base = path.substring(0, path.length() - "_e.png".length()) + ".png";
+                if (all.contains(base)) {
+                    counts.merge("emissive textures (assets/" + seg[1] + "/textures/, *_e.png)",
+                            1, Integer::sum);
+                }
+                continue;
+            }
+            if (!seg[2].equals("mcpatcher") && !seg[2].equals("optifine")) {
+                continue;
+            }
+            String root = "assets/" + seg[1] + "/" + seg[2];
+            if (seg.length == 4 && seg[3].equals("natural.properties")) {
+                counts.merge("natural textures (" + root + "/natural.properties)", 1, Integer::sum);
+            } else if (seg.length == 4 && seg[3].equals("emissive.properties")) {
+                counts.merge("emissive texture config (" + root + "/emissive.properties)",
+                        1, Integer::sum);
+            } else if (seg.length >= 5) {
+                String label = switch (seg[3]) {
+                    case "gui" -> "custom GUI";
+                    case "anim" -> "custom animations";
+                    case "lightmap" -> "custom lightmap";
+                    default -> null;
+                };
+                if (label != null) {
+                    counts.merge(label + " (" + root + "/" + seg[3] + "/)", 1, Integer::sum);
+                }
+            }
+        }
+        List<String> out = new ArrayList<>();
+        counts.forEach((entry, count) -> out.add(
+                entry.contains("natural.properties") || entry.contains("emissive.properties")
+                        ? entry : entry + " x" + count));
+        return List.copyOf(out);
     }
 
     /**

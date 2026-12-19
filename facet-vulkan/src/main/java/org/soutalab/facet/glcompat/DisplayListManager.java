@@ -350,6 +350,12 @@ public final class DisplayListManager {
         currentRecorder.recordBlendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha);
     }
 
+    public static void recordBlendEquation(int modeRgb, int modeAlpha) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordBlendEquation(modeRgb, modeAlpha);
+    }
+
     public static void recordAlphaFunc(int func, float ref) {
         if (currentRecorder == null) return;
         drawBarrier();
@@ -645,6 +651,12 @@ public final class DisplayListManager {
         if (currentRecorder == null) return;
         drawBarrier();
         currentRecorder.recordDrawBuffer(mode);
+    }
+
+    public static void recordReadBuffer(int mode) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordReadBuffer(mode);
     }
 
     public static void recordDrawBuffers(int count, int buf) {

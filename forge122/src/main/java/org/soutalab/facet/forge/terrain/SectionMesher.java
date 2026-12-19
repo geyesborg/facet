@@ -139,8 +139,18 @@ public final class SectionMesher {
     private TerrainCtm.Tile ctmOverlay(WorldSectionSnapshot snapshot, BlockFaceData data,
                                       MesherOptions options, int index, int dir, int original) {
         TerrainCtm ctm = data.terrainCtm();
-        if (ctm == null || options.packInUse()
-                || data.layer(snapshot.stateAt(index)) != TerrainLayer.SOLID.ordinal()) {
+        int state = snapshot.stateAt(index);
+        int layer = data.layer(state);
+        // The overlay quad draws in CUTOUT after SOLID, so the base must be
+        // emitted as SOLID. Grass maps to CUTOUT but its opaque sprite is
+        // promoted to SOLID at emit time (promoteAxisCutout), so test the
+        // emitted layer, not the block's declared layer.
+        boolean baseEmitsSolid = layer == TerrainLayer.SOLID.ordinal()
+                || (layer == TerrainLayer.CUTOUT.ordinal()
+                        && data.isSpriteOpaque(original)
+                        && !data.isLeaves(state)
+                        && data.faceAlpha(state, dir) == 255);
+        if (ctm == null || options.packInUse() || !baseEmitsSolid) {
             return null;
         }
         TerrainCtm.Tile tile = ctm.overlay(snapshot, data, index, dir, original);

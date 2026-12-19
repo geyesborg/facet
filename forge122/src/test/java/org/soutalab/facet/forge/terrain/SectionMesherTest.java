@@ -88,7 +88,13 @@ class SectionMesherTest {
         }
 
         final Row[] rows = new Row[16];
+        final java.util.Set<Integer> opaqueTextures = new java.util.HashSet<>();
         TerrainCtm ctm;
+
+        @Override
+        public boolean isSpriteOpaque(int textureIndex) {
+            return opaqueTextures.contains(textureIndex);
+        }
 
         @Override
         public TerrainCtm terrainCtm() {
@@ -597,6 +603,41 @@ class SectionMesherTest {
         assertEquals(1, overlays.size());
         assertEquals(1, overlays.getFirst().axis());
         assertEquals(7, overlays.getFirst().minY());
+    }
+
+    @Test
+    void overlayRandomDrawsOnCutoutBlockWithOpaqueSpriteLikeGrass() throws java.io.IOException {
+        // Grass declares CUTOUT but its opaque top sprite is promoted to SOLID
+        // at emit time, so the CUTOUT overlay quad still lands after the base.
+        Stub stub = new Stub();
+        stub.rows[STONE].layer = TerrainLayer.CUTOUT.ordinal();
+        stub.opaqueTextures.add(10);
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 6, 6, 6, STONE);
+        String root = "assets/minecraft/optifine/ctm/";
+        var rules = McPatcherPackScanner.scan(PackResourceSource.ofMap(java.util.Map.of(
+                root + "overlay.properties", ("matchBlocks=stone\nfaces=up\nmethod=overlay_random\n"
+                        + "tiles=0\n").getBytes(java.nio.charset.StandardCharsets.UTF_8)))).index();
+        stub.ctm = new TerrainCtm(rules, i -> null, i -> "minecraft:stone", i -> 0, i -> null,
+                java.util.Map.of(TileRef.sprite(root + "0.png"), new TerrainCtm.Tile(51, 4)));
+        MeshBuffers out = mesh(snap, stub, MesherOptions.PACK_OFF);
+        assertEquals(1, quadsWithTexture(out, TerrainLayer.CUTOUT.ordinal(), 51).size());
+    }
+
+    @Test
+    void overlayRandomSkipsCutoutBlockWithNonOpaqueSpriteLikeLeaves() throws java.io.IOException {
+        Stub stub = new Stub();
+        stub.rows[STONE].layer = TerrainLayer.CUTOUT.ordinal();
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 6, 6, 6, STONE);
+        String root = "assets/minecraft/optifine/ctm/";
+        var rules = McPatcherPackScanner.scan(PackResourceSource.ofMap(java.util.Map.of(
+                root + "overlay.properties", ("matchBlocks=stone\nfaces=up\nmethod=overlay_random\n"
+                        + "tiles=0\n").getBytes(java.nio.charset.StandardCharsets.UTF_8)))).index();
+        stub.ctm = new TerrainCtm(rules, i -> null, i -> "minecraft:stone", i -> 0, i -> null,
+                java.util.Map.of(TileRef.sprite(root + "0.png"), new TerrainCtm.Tile(51, 4)));
+        MeshBuffers out = mesh(snap, stub, MesherOptions.PACK_OFF);
+        assertEquals(0, quadsWithTexture(out, TerrainLayer.CUTOUT.ordinal(), 51).size());
     }
 
     @Test
