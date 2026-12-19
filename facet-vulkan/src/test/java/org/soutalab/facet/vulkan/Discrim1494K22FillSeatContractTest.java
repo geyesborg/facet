@@ -91,11 +91,11 @@ class Discrim1494K22FillSeatContractTest {
         String frontend = sourceOf("terrain/lane1/Lane1TerrainFrontend.java");
 
         String recordPass = methodBody(frontend, "void recordPass(");
-        assertFalse(recordPass.contains("vkCmdFillBuffer"),
+        assertFalse(recordPass.contains("vkCmdFillBuffer("),
                 "recordPass records inside the open render pass; no fill may live there");
 
         String fills = methodBody(frontend, "void recordCaptureFills(");
-        assertEquals(4, occurrences(fills, "vkCmdFillBuffer"),
+        assertEquals(4, occurrences(fills, "vkCmdFillBuffer("),
                 "recordCaptureFills must record exactly the four capture fills");
         for (String buffer : new String[]{
                 "sampleCaptureBuffer", "vertexCaptureBuffer", "fragmentCaptureBuffer", "k21CaptureBuffer"}) {
