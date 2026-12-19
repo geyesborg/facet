@@ -650,6 +650,31 @@ class RandomEntitiesContractTest {
     }
 
     @Test
+    void mixedGarbageHeightsTokenRefusesEntryInsteadOfNarrowing() {
+        // One valid token beside garbage used to install narrowed to the
+        // valid remainder, silently; sibling conditions refuse on any
+        // bad token, and heights must too.
+        for (String heights : List.of("64 abc", "abc 64", "64 100-", "64 (70", "60-70 xyz")) {
+            MobRuleList rules = MobRuleList.parse(McPatcherProperties.parse(
+                    "skins.1=2\nheights.1=" + heights + "\nskins.2=3\n"));
+            assertTrue(rules.entries().get(0).neverMatches(), heights);
+            assertEquals(1, rules.diagnostics().size(), heights);
+            assertTrue(rules.diagnostics().get(0).contains("'heights.1'"),
+                    heights + ": diagnostic names the key, got " + rules.diagnostics());
+            assertEquals("v3.png", resolve(rules, 0, 64, null),
+                    heights + ": refused entry falls through even at the valid height");
+        }
+        // All-valid multi-range lists still match, with no diagnostic.
+        MobRuleList valid = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2\nheights.1=64 60-70 (-3)-0\nskins.2=3\n"));
+        assertFalse(valid.entries().get(0).neverMatches());
+        assertTrue(valid.diagnostics().isEmpty());
+        assertEquals("v2.png", resolve(valid, 0, 64, null));
+        assertEquals("v2.png", resolve(valid, 0, -3, null));
+        assertEquals("v3.png", resolve(valid, 0, 71, null));
+    }
+
+    @Test
     void negatedBiomesExcludeAndNullBiomeStillFails() {
         MobRuleList negated = MobRuleList.parse(McPatcherProperties.parse(
                 "skins.1=2\nbiomes.1=!desert\nskins.2=3\n"));
