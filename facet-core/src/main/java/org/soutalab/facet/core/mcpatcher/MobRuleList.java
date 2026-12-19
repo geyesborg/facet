@@ -308,7 +308,14 @@ public final class MobRuleList {
             boolean heightsPresent = props.contains("heights" + suffix);
             if (heightsPresent) {
                 heights = parseHeights(props.tokens("heights" + suffix));
-                if (heights.isEmpty()) {
+                if (heights == null) {
+                    // A garbage token beside valid ones must not silently
+                    // narrow the entry to the valid remainder (the sibling
+                    // skins/weights/biomes keys all refuse on any bad token).
+                    heights = List.of();
+                    neverMatches = true;
+                    reasons.add("'heights" + suffix + "' has an unparseable height");
+                } else if (heights.isEmpty()) {
                     neverMatches = true;
                     reasons.add("'heights" + suffix + "' has no parseable height");
                 }
@@ -485,8 +492,9 @@ public final class MobRuleList {
     /**
      * The {@code heights.N=} list: single heights and inclusive ranges, with a
      * negative end in parentheses as the grammar writes it ({@code (-3)-64}),
-     * mirroring CTM. A token that does not parse is dropped; the caller refuses
-     * the entry when a present key yields no range at all.
+     * mirroring CTM. Returns {@code null} when any token does not parse, so
+     * the caller refuses the entry instead of installing it narrowed to the
+     * valid remainder; an empty token list stays an empty list.
      */
     private static List<HeightRange> parseHeights(List<String> tokens) {
         if (tokens.isEmpty()) {
@@ -495,9 +503,10 @@ public final class MobRuleList {
         List<HeightRange> out = new ArrayList<>(tokens.size());
         for (String token : tokens) {
             HeightRange range = parseHeightRange(token.trim());
-            if (range != null) {
-                out.add(range);
+            if (range == null) {
+                return null;
             }
+            out.add(range);
         }
         return out;
     }
