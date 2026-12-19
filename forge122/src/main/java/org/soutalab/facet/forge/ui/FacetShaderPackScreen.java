@@ -85,6 +85,11 @@ public class FacetShaderPackScreen extends GuiScreen {
         return ShaderPackAccess.runtime();
     }
 
+    /** The active pack's own text for {@code key} in the game language, or {@code raw}. */
+    private String packText(String key, String raw) {
+        return runtime().translate(mc.gameSettings.language, key, raw);
+    }
+
     /** The lang key naming one activation state on the state line. */
     private static String stateLangKey(PackActivationMachine.State state) {
         return switch (state) {
@@ -216,7 +221,7 @@ public class FacetShaderPackScreen extends GuiScreen {
             OptionValues values = bool.getPendingOptionValues(pending);
             boolean on = values.getBooleanValueOrDefault(bool.optionId);
             boolean changed = pending.containsKey(bool.optionId);
-            return addRow(px, pw, y, contentBottom, bool.option.getName(),
+            return addRow(px, pw, y, contentBottom, packText("option." + bool.optionId, bool.option.getName()),
                     I18n.format(on ? "options.on" : "options.off"),
                     false, changed,
                     () -> pending.put(bool.optionId, Boolean.toString(!on)));
@@ -225,7 +230,8 @@ public class FacetShaderPackScreen extends GuiScreen {
             OptionValues values = str.getPendingOptionValues(pending);
             String current = values.getStringValueOrDefault(str.optionId);
             boolean changed = pending.containsKey(str.optionId);
-            return addRow(px, pw, y, contentBottom, str.option.getName(), current, false, changed,
+            return addRow(px, pw, y, contentBottom, packText("option." + str.optionId, str.option.getName()),
+                    current, false, changed,
                     () -> {
                         // A sliders= option steps through its [min max step] range;
                         // cycling the bracket tokens themselves (the previous
@@ -250,7 +256,7 @@ public class FacetShaderPackScreen extends GuiScreen {
             OptionValues values = profile.getPendingOptionValues(pending);
             var result = profile.profiles.scan(profile.options, values);
             String currentName = result.current
-                    .map(p -> p.name)
+                    .map(p -> packText("profile." + p.name, p.name))
                     .orElse(I18n.format("facet.options.shaders.custom"));
             return addRow(px, pw, y, contentBottom,
                     I18n.format(ProfileElementTracker.isSecondProfileSet(profile)
@@ -265,7 +271,8 @@ public class FacetShaderPackScreen extends GuiScreen {
         if (element instanceof OptionMenuLinkElement link) {
             OptionMenuElementScreen target = menu.subScreens.get(link.targetScreenId);
             if (target != null) {
-                return addRow(px, pw, y, contentBottom, link.targetScreenId, ">", false, false,
+                return addRow(px, pw, y, contentBottom,
+                        packText("screen." + link.targetScreenId, link.targetScreenId), ">", false, false,
                         () -> screenStack.push(target));
             }
             return y;
