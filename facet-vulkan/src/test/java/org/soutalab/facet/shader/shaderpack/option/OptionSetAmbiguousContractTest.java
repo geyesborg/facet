@@ -87,4 +87,49 @@ class OptionSetAmbiguousContractTest {
         assertFalse(builder.build().getBooleanOptions().containsKey("FEATURE"),
                 "a name that conflicted in the merged set must not survive from this builder");
     }
+
+    private static StringOption list(String name, String defaultValue, String allowed) {
+        return StringOption.create(OptionType.DEFINE, name, "[" + allowed + "]", defaultValue);
+    }
+
+    @Test
+    void sameDefaultWithDifferentAllowedValuesIsAmbiguousInBothOrders() {
+        OptionSet.Builder shortFirst = OptionSet.builder();
+        shortFirst.addStringOption(location(0), list("QUALITY", "1", "0 1"));
+        shortFirst.addStringOption(location(1), list("QUALITY", "1", "0 1 2 3"));
+        assertFalse(shortFirst.build().getStringOptions().containsKey("QUALITY"),
+                "the first-seen list must not silently win");
+
+        OptionSet.Builder longFirst = OptionSet.builder();
+        longFirst.addStringOption(location(0), list("QUALITY", "1", "0 1 2 3"));
+        longFirst.addStringOption(location(1), list("QUALITY", "1", "0 1"));
+        assertFalse(longFirst.build().getStringOptions().containsKey("QUALITY"));
+
+        OptionSet.Builder third = OptionSet.builder();
+        third.addStringOption(location(0), list("QUALITY", "1", "0 1"));
+        third.addStringOption(location(1), list("QUALITY", "1", "0 1 2 3"));
+        third.addStringOption(location(2), list("QUALITY", "1", "0 1"));
+        assertFalse(third.build().getStringOptions().containsKey("QUALITY"),
+                "a third matching definition does not resurrect it");
+    }
+
+    @Test
+    void identicalAllowedValuesStillMergeWithBothLocations() {
+        OptionSet.Builder builder = OptionSet.builder();
+        builder.addStringOption(location(0), list("QUALITY", "1", "0 1 2 3"));
+        builder.addStringOption(location(1), list("QUALITY", "1", "0 1 2 3"));
+
+        OptionSet set = builder.build();
+        assertTrue(set.getStringOptions().containsKey("QUALITY"));
+        assertEquals(2, set.getStringOptions().get("QUALITY").getLocations().size());
+    }
+
+    @Test
+    void sameDefaultAndListWithADifferentTypeIsAmbiguous() {
+        OptionSet.Builder builder = OptionSet.builder();
+        builder.addStringOption(location(0), StringOption.create(OptionType.DEFINE, "QUALITY", "[0 1]", "1"));
+        builder.addStringOption(location(1), StringOption.create(OptionType.CONST, "QUALITY", "[0 1]", "1"));
+
+        assertFalse(builder.build().getStringOptions().containsKey("QUALITY"));
+    }
 }
