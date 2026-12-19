@@ -86,6 +86,17 @@ class CitRefusalContractTest {
     // 3. enchantments
 
     @Test
+    void anOverwideEnchantmentRangeIsRefusedNotDroppedIntoMatchAll() throws IOException {
+        assertRefused(ARMOR + "enchantmentIDs=0-100000\n", "enchantmentIDs");
+        assertRefused(ARMOR + "enchantmentLevels=1-70000\n", "enchantmentLevels");
+        assertRefused(ARMOR + "enchantmentLevels=70000-1\n", "enchantmentLevels");
+        // the cap itself, a narrow range and the open-ended levels form still load
+        assertNull(CitRule.refusal(props(ARMOR + "enchantmentIDs=0-65536\n")));
+        assertNull(CitRule.refusal(props(ARMOR + "enchantmentLevels=1-5\n")));
+        assertNull(CitRule.refusal(props(ARMOR + "enchantmentLevels=2-\n")));
+    }
+
+    @Test
     void enchantmentsKeyIsRefusedNotDropped() throws IOException {
         assertRefused(ARMOR + "enchantments=minecraft:protection\n", "enchantments=");
         assertRefused(ARMOR + "enchantmentIDs=protection\n", "enchantmentIDs");

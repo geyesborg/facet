@@ -13,6 +13,9 @@ public final class TileRange {
 
     public static final int SKIP = -1;
 
+    /** The widest closed {@code a-b} range {@link #expand} will expand; a wider one is SKIP. */
+    public static final long MAX_RANGE_SPAN = 65_536L;
+
     private TileRange() {
     }
 
@@ -31,7 +34,7 @@ public final class TileRange {
                     int a = Integer.parseInt(t.substring(0, dash).trim());
                     int b = Integer.parseInt(t.substring(dash + 1).trim());
                     long span = Math.abs((long) b - (long) a);
-                    if (span > 65_536L) {
+                    if (span > MAX_RANGE_SPAN) {
                         out.add(SKIP);
                         continue;
                     }
