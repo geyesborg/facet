@@ -347,7 +347,7 @@ public final class ShaderPackRuntime {
         FileSystem zipSystem = null;
         try {
             if (Files.isDirectory(packEntry)) {
-                shadersRoot = packEntry.resolve("shaders");
+                shadersRoot = findShadersRoot(packEntry);
             } else if (Files.isRegularFile(packEntry)
                     && packEntry.getFileName().toString().endsWith(".zip")) {
                 zipSystem = FileSystems.newFileSystem(packEntry,
@@ -412,17 +412,36 @@ public final class ShaderPackRuntime {
     private static Path findShadersRoot(FileSystem fileSystem) throws IOException {
         Path best = null;
         for (Path root : fileSystem.getRootDirectories()) {
-            try (java.util.stream.Stream<Path> stream = Files.walk(root)) {
-                java.util.Iterator<Path> it = stream
-                        .filter(Files::isDirectory)
-                        .filter(path -> path.getFileName() != null
-                                && path.getFileName().toString().equals("shaders"))
-                        .iterator();
-                while (it.hasNext()) {
-                    Path candidate = it.next();
-                    if (best == null || candidate.getNameCount() < best.getNameCount()) {
-                        best = candidate;
-                    }
+            Path candidate = findShadersRoot(root);
+            if (candidate != null
+                    && (best == null || candidate.getNameCount() < best.getNameCount())) {
+                best = candidate;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * The shallowest {@code shaders} directory under a folder pack, or null
+     * when it holds none. A double-nested unzip ({@code MyPack/MyPack/shaders})
+     * is listed as valid by the directory manager's walk, so activation must
+     * resolve the same nested root the zip form does; a top-level
+     * {@code shaders/} wins by depth. The pack folder itself never counts,
+     * mirroring the validity check.
+     */
+    static Path findShadersRoot(Path packEntry) throws IOException {
+        Path best = null;
+        try (java.util.stream.Stream<Path> stream = Files.walk(packEntry)) {
+            java.util.Iterator<Path> it = stream
+                    .filter(Files::isDirectory)
+                    .filter(path -> !path.equals(packEntry))
+                    .filter(path -> path.getFileName() != null
+                            && path.getFileName().toString().equals("shaders"))
+                    .iterator();
+            while (it.hasNext()) {
+                Path candidate = it.next();
+                if (best == null || candidate.getNameCount() < best.getNameCount()) {
+                    best = candidate;
                 }
             }
         }
