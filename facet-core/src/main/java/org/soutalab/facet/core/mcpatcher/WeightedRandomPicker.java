@@ -62,6 +62,19 @@ public final class WeightedRandomPicker {
     }
 
     public static int pickForPosition(int[] weights, int x, int y, int z, int face, long seed) {
-        return pick(weights, positionHash(x, y, z, face, seed));
+        return pickForPosition(weights, x, y, z, face, seed, 0);
+    }
+
+    /**
+     * As {@link #pickForPosition(int[], int, int, int, int, long)}, with
+     * {@code loops} extra {@link #mix64} rounds on the position hash (the rule's
+     * {@code randomLoops=}); 0 loops is the plain pick, bit for bit.
+     */
+    public static int pickForPosition(int[] weights, int x, int y, int z, int face, long seed, int loops) {
+        long hash = positionHash(x, y, z, face, seed);
+        for (int i = 0; i < loops; i++) {
+            hash = mix64(hash);
+        }
+        return pick(weights, hash);
     }
 }
