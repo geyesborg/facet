@@ -235,7 +235,7 @@ public class ShaderProperties {
 			handleIntDirective(key, value, "fallbackTex", val -> fallbackTex = val);
 
 			if ("weather".equals(key)) {
-				String[] parts = value.split(" ");
+				String[] parts = value.strip().split("\\s+");
 				weather = parts[0].equals("true") ? OptionalBoolean.TRUE : OptionalBoolean.FALSE;
 				if (parts.length > 1) {
 					weatherParticles = parts[1].equals("true") ? OptionalBoolean.TRUE : OptionalBoolean.FALSE;
@@ -289,7 +289,7 @@ public class ShaderProperties {
 			});
 
 			handlePassDirective("size.buffer.", key, value, pass -> {
-                final String[] parts = value.split(" ");
+                final String[] parts = value.strip().split("\\s+");
 
 				if (parts.length != 2) {
 					ShaderLogger.LOGGER.error("Unable to parse size.buffer directive for " + pass + ": " + value);
@@ -309,7 +309,7 @@ public class ShaderProperties {
 					return;
 				}
 
-                final String[] parts = value.split(" ");
+                final String[] parts = value.strip().split("\\s+");
 
 				if (parts.length > 2) {
 					ShaderLogger.LOGGER.warn("Weird alpha test directive for " + pass + " contains more parts than we expected: " + value);
@@ -359,7 +359,7 @@ public class ShaderProperties {
 					return;
 				}
 
-                final String[] modeArray = value.split(" ");
+                final String[] modeArray = value.strip().split("\\s+");
 
 				if (modeArray.length != 4) {
 					ShaderLogger.LOGGER.error("Unable to parse blend directive for " + pass + ", expected 4 blend functions but got " + modeArray.length + ": " + value);
@@ -390,7 +390,7 @@ public class ShaderProperties {
 
 			handlePassDirective("indirect.", key, value, pass -> {
 				try {
-					String[] locations = value.split(" ");
+					String[] locations = value.strip().split("\\s+");
 					indirectPointers.put(pass, new IndirectPointer(Integer.parseInt(locations[0]), Long.parseLong(locations[1])));
 				} catch (NumberFormatException | ArrayIndexOutOfBoundsException e) {
 					ShaderLogger.LOGGER.fatal("Failed to parse indirect command for " + pass + "! " + value);
