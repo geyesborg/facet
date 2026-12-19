@@ -27,8 +27,9 @@ import java.util.TreeSet;
  *
  * <p>Parsing fails closed: an entry carrying a condition Facet cannot
  * evaluate (any {@code *.N} key outside the allowlist above, e.g.
- * {@code baby.N} or {@code professions.N}), or a present-but-unparseable
- * condition, is retained as a never-matching entry. Retaining it matters:
+ * {@code baby.N} or {@code professions.N}), a present-but-unparseable
+ * condition, or conditions with no {@code skins.N}/{@code textures.N}
+ * at all, is retained as a never-matching entry. Retaining it matters:
  * keeping it without the flag would broaden it to every mob and shadow
  * later entries, while dropping a sole entry would fall back to uniform
  * selection across all variants. When a rule list has zero entries,
@@ -188,9 +189,11 @@ public final class MobRuleList {
                 continue;
             }
             String prefix = key.substring(0, dot);
-            if (prefix.equals("skins") || prefix.equals("textures")) {
-                indices.add(n);
-            } else if (!SUPPORTED_PREFIXES.contains(prefix)) {
+            // Any *.N key creates its entry, not only skins.N/textures.N:
+            // a condition-only entry (biomes.N, baby.N, ...) dropped here
+            // would broaden a sole entry to uniform selection.
+            indices.add(n);
+            if (!SUPPORTED_PREFIXES.contains(prefix)) {
                 unsupported.computeIfAbsent(n, k -> new ArrayList<>()).add(key);
             }
         }
@@ -231,11 +234,17 @@ public final class MobRuleList {
                 neverMatches = true;
             }
             if (!allSkins && skins.isEmpty()) {
-                // Present but unparseable skins: retain as never-matching
-                // rather than dropping the entry (a dropped sole entry
-                // would fall back to uniform selection).
+                // No skins at all (condition-only entry) or present but
+                // unparseable skins: retain as never-matching rather than
+                // dropping the entry (a dropped sole entry would fall
+                // back to uniform selection).
                 neverMatches = true;
-                reasons.add("'skins" + suffix + "' has no parseable skin index");
+                if (props.contains("skins" + suffix) || props.contains("textures" + suffix)) {
+                    reasons.add("'skins" + suffix + "' has no parseable skin index");
+                } else {
+                    reasons.add("no 'skins" + suffix + "'/'textures" + suffix
+                            + "' for its conditions");
+                }
             }
 
             List<Integer> weights = parseWeights(props.tokens("weights" + suffix));
