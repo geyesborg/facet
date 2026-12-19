@@ -1,0 +1,86 @@
+package org.soutalab.facet.shader.shaderpack;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.soutalab.facet.shader.shaderpack.texture.CustomTextureData;
+import org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData;
+
+/**
+ * A malformed, empty or wrong-typed texture {@code .mcmeta} logged "ignoring" but still aborted the
+ * whole pack: only IOException was caught, and Gson's syntax and state errors are runtime
+ * exceptions. Both texture sites now read the file through one helper that falls back to the
+ * defaults on anything it cannot use.
+ */
+class TextureMcMetaContractTest {
+
+    private static final String VSH = "#version 120\nvoid main() { gl_Position = ftransform(); }\n";
+    private static final String FSH = "#version 120\nvoid main() { gl_FragData[0] = vec4(1.0); }\n";
+
+    private static ShaderPack pack(Path shaders) throws IOException {
+        Files.writeString(shaders.resolve("gbuffers_basic.vsh"), VSH);
+        Files.writeString(shaders.resolve("gbuffers_basic.fsh"), FSH);
+        return new ShaderPack(shaders, Map.of(), List.of());
+    }
+
+    private static TextureFilteringData filtering(CustomTextureData data) {
+        return ((CustomTextureData.PngData) data).getFilteringData();
+    }
+
+    private static void assertDefaults(TextureFilteringData data) {
+        assertFalse(data.shouldBlur());
+        assertFalse(data.shouldClamp());
+    }
+
+    @Test
+    void aBadMcMetaBesideAPngLoadsWithDefaultFiltering(@TempDir Path shaders) throws IOException {
+        ShaderPack pack = pack(shaders);
+        Files.write(shaders.resolve("tex.png"), new byte[] {1, 2, 3});
+        for (String bad : new String[] {"{ not json", "", "[]", "\"text\"", "{\"texture\": 5}",
+                "{\"texture\": {\"blur\": \"yes\", \"clamp\": [1]}}", "{\"texture\": null}"}) {
+            Files.writeString(shaders.resolve("tex.png.mcmeta"), bad);
+            assertDefaults(filtering(pack.readTexture(shaders, "tex.png")));
+        }
+    }
+
+    @Test
+    void aBadMcMetaBesideARawTextureKeepsTheRawDefaults(@TempDir Path shaders) throws IOException {
+        // raw textures default to blur and clamp
+        Files.writeString(shaders.resolve("lut.mcmeta"), "{ not json");
+        TextureFilteringData data = ShaderPack.readMcMetaFiltering(shaders.resolve("lut.mcmeta"), "lut.mcmeta", true, true);
+        assertTrue(data.shouldBlur());
+        assertTrue(data.shouldClamp());
+        Files.writeString(shaders.resolve("lut.mcmeta"), "{\"texture\": []}");
+        data = ShaderPack.readMcMetaFiltering(shaders.resolve("lut.mcmeta"), "lut.mcmeta", true, true);
+        assertTrue(data.shouldBlur());
+        assertTrue(data.shouldClamp());
+    }
+
+    @Test
+    void aValidMcMetaStillApplies(@TempDir Path shaders) throws IOException {
+        ShaderPack pack = pack(shaders);
+        Files.write(shaders.resolve("tex.png"), new byte[] {1, 2, 3});
+        Files.writeString(shaders.resolve("tex.png.mcmeta"), "{\"texture\": {\"blur\": true, \"clamp\": true}}");
+        TextureFilteringData data = filtering(pack.readTexture(shaders, "tex.png"));
+        assertTrue(data.shouldBlur());
+        assertTrue(data.shouldClamp());
+        // one good key beside one bad key keeps the good one
+        Files.writeString(shaders.resolve("tex.png.mcmeta"), "{\"texture\": {\"blur\": true, \"clamp\": \"no\"}}");
+        data = filtering(pack.readTexture(shaders, "tex.png"));
+        assertTrue(data.shouldBlur());
+        assertFalse(data.shouldClamp());
+        // no mcmeta at all: defaults
+        Files.delete(shaders.resolve("tex.png.mcmeta"));
+        assertDefaults(filtering(pack.readTexture(shaders, "tex.png")));
+        assertEquals(true, ShaderPack.readMcMetaFiltering(shaders.resolve("none.mcmeta"), "none", true, true).shouldBlur());
+    }
+}

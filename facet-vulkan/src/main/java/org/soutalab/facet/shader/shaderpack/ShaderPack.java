@@ -2,6 +2,7 @@ package org.soutalab.facet.shader.shaderpack;
 
 import com.google.common.collect.ImmutableList;
 import com.google.gson.Gson;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.stream.JsonReader;
@@ -567,24 +568,9 @@ public class ShaderPack {
 		String mcMetaPath = path + ".mcmeta";
 		Path mcMetaResolvedPath = root.resolve(mcMetaPath);
 
-		if (Files.exists(mcMetaResolvedPath)) {
-			try {
-				JsonObject meta = loadMcMeta(mcMetaResolvedPath);
-				if (meta.get("texture") != null) {
-					if (meta.get("texture").getAsJsonObject().get("blur") != null) {
-						blur = meta.get("texture").getAsJsonObject().get("blur").getAsBoolean();
-					}
-					if (meta.get("texture").getAsJsonObject().get("clamp") != null) {
-						clamp = meta.get("texture").getAsJsonObject().get("clamp").getAsBoolean();
-					}
-				}
-			} catch (IOException e) {
-				ShaderLogger.LOGGER.error("Unable to read the custom texture mcmeta at " + mcMetaPath + ", ignoring: " + e);
-			}
-		}
+		TextureFilteringData filteringData = readMcMetaFiltering(mcMetaResolvedPath, mcMetaPath, blur, clamp);
 
 		byte[] content = Files.readAllBytes(root.resolve(path));
-		TextureFilteringData filteringData = new TextureFilteringData(blur, clamp);
 
 		return switch (rawDef.getTarget()) {
 			case TEXTURE_1D -> new CustomTextureData.RawData1D(content, filteringData,
@@ -658,30 +644,47 @@ public class ShaderPack {
 			String mcMetaPath = path + ".mcmeta";
 			Path mcMetaResolvedPath = root.resolve(mcMetaPath);
 
-			if (Files.exists(mcMetaResolvedPath)) {
-				try {
-					JsonObject meta = loadMcMeta(mcMetaResolvedPath);
-					if (meta.get("texture") != null) {
-						if (meta.get("texture").getAsJsonObject().get("blur") != null) {
-							blur = meta.get("texture").getAsJsonObject().get("blur").getAsBoolean();
-						}
-						if (meta.get("texture").getAsJsonObject().get("clamp") != null) {
-							clamp = meta.get("texture").getAsJsonObject().get("clamp").getAsBoolean();
-						}
-					}
-				} catch (IOException e) {
-					ShaderLogger.LOGGER.error("Unable to read the custom texture mcmeta at " + mcMetaPath + ", ignoring: " + e);
-				}
-			}
+			TextureFilteringData filteringData = readMcMetaFiltering(mcMetaResolvedPath, mcMetaPath, blur, clamp);
 
 			byte[] content = Files.readAllBytes(root.resolve(path));
 
-			customTextureData = new CustomTextureData.PngData(new TextureFilteringData(blur, clamp), content);
+			customTextureData = new CustomTextureData.PngData(filteringData, content);
 		}
 		return customTextureData;
 	}
 
-	private JsonObject loadMcMeta(Path mcMetaPath) throws IOException, JsonParseException {
+	/**
+	 * The filtering a texture's {@code .mcmeta} asks for, starting from the given defaults. Both
+	 * texture sites (raw and PNG) read it through here so they cannot drift. A missing file keeps
+	 * the defaults; so does a file that cannot be read or is not the expected shape (syntax error,
+	 * empty file, a {@code texture} that is not an object, a {@code blur}/{@code clamp} that is not
+	 * a boolean): the log says "ignoring" and the pack still loads. Only IOException used to be
+	 * caught, so Gson's runtime parse errors aborted the whole pack despite that message.
+	 */
+	static TextureFilteringData readMcMetaFiltering(Path mcMetaFile, String displayPath, boolean blur, boolean clamp) {
+		if (Files.exists(mcMetaFile)) {
+			try {
+				JsonObject meta = loadMcMeta(mcMetaFile);
+				JsonElement texture = meta == null ? null : meta.get("texture");
+				if (texture != null && texture.isJsonObject()) {
+					blur = booleanOr(texture.getAsJsonObject().get("blur"), blur);
+					clamp = booleanOr(texture.getAsJsonObject().get("clamp"), clamp);
+				}
+			} catch (IOException | RuntimeException e) {
+				ShaderLogger.LOGGER.error("Unable to read the custom texture mcmeta at " + displayPath + ", ignoring: " + e);
+			}
+		}
+		return new TextureFilteringData(blur, clamp);
+	}
+
+	private static boolean booleanOr(JsonElement value, boolean fallback) {
+		if (value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isBoolean()) {
+			return value.getAsBoolean();
+		}
+		return fallback;
+	}
+
+	private static JsonObject loadMcMeta(Path mcMetaPath) throws IOException, JsonParseException {
 		try (BufferedReader reader = new BufferedReader(new InputStreamReader(Files.newInputStream(mcMetaPath), StandardCharsets.UTF_8))) {
 			JsonReader jsonReader = new JsonReader(reader);
 			return GSON.getAdapter(JsonObject.class).read(jsonReader);
