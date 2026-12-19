@@ -142,12 +142,12 @@ public class ShaderProperties {
 
         final Properties preprocessed = new OrderBackedProperties();
         final Properties original = new OrderBackedProperties();
-		try {
-			preprocessed.load(new StringReader(preprocessedContents));
-			original.load(new StringReader(contents));
-		} catch (IOException e) {
-			ShaderLogger.LOGGER.error("Error loading shaders.properties!", e);
-		}
+		// Properties.load throws IllegalArgumentException for a malformed \\uXXXX escape (a Windows
+		// path such as textures\\users\\lut.png reads as one). That used to escape the constructor
+		// and abort the whole pack load, and the shared try also skipped the original load. Each
+		// load is guarded on its own and keeps whatever entries were read before the bad line.
+		loadProperties(preprocessed, preprocessedContents);
+		loadProperties(original, contents);
 
 		preprocessed.forEach((keyObject, valueObject) -> {
             final String key = (String) keyObject;
@@ -1018,6 +1018,18 @@ public class ShaderProperties {
 		} catch (NumberFormatException e) {
 			ShaderLogger.LOGGER.error("Failed to parse texture dimensions for {}: {}", key, e.getMessage());
 			return null;
+		}
+	}
+
+	/**
+	 * Loads {@code contents} into {@code target}, keeping the entries read before a bad line.
+	 * A malformed escape surfaces as {@link IllegalArgumentException}, not {@link IOException}.
+	 */
+	private static void loadProperties(Properties target, String contents) {
+		try {
+			target.load(new StringReader(contents));
+		} catch (IOException | IllegalArgumentException e) {
+			ShaderLogger.LOGGER.error("Error loading shaders.properties!", e);
 		}
 	}
 

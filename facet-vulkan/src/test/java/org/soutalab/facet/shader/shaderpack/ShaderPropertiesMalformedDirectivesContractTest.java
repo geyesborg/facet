@@ -115,4 +115,36 @@ class ShaderPropertiesMalformedDirectivesContractTest {
                 "a legacy target name still resolves");
         assertEquals(0, BufferBlendDirective.parse("blend.composite.gcolor", "off").index());
     }
+
+    @Test
+    void aMalformedUnicodeEscapeDoesNotAbortThePackLoad(@TempDir Path tempDir) {
+        // "\\u" followed by non-hex ("\\users") makes Properties.load throw
+        // IllegalArgumentException, which is not an IOException and used to escape the constructor.
+        ShaderProperties properties = properties(tempDir,
+                "size.buffer.colortex0 = 0.5 1.0\ncustomTexture.lut = textures\\C:\\users\\lut.png\nclouds = off\n");
+
+        assertTrue(properties.getTextureScaleOverrides().containsKey("colortex0"),
+                "the entries before the bad line are kept");
+    }
+
+    @Test
+    void aMalformedEscapeInDimensionAndIdMapPropertiesKeepsTheEntriesBeforeIt(@TempDir Path tempDir)
+            throws java.io.IOException {
+        java.nio.file.Files.writeString(tempDir.resolve("dimension.properties"),
+                "dimension.world0 = minecraft:overworld\ndimension.bad = textures\\users\\x\n",
+                java.nio.charset.StandardCharsets.ISO_8859_1);
+        Optional<java.util.Properties> dimension = ShaderPack.loadPropertiesFile(
+                tempDir, "dimension.properties", List.of());
+        assertTrue(dimension.isPresent(), "a malformed escape does not discard the file");
+        assertEquals("minecraft:overworld", dimension.get().getProperty("dimension.world0"));
+
+        java.nio.file.Files.writeString(tempDir.resolve("block.properties"),
+                "block.1 = stone\nblock.2 = textures\\users\\x\n",
+                java.nio.charset.StandardCharsets.ISO_8859_1);
+        IncludeGraph graph = new IncludeGraph(tempDir, ImmutableList.of());
+        Optional<java.util.Properties> blocks = IdMap.loadProperties(
+                tempDir, "block.properties", new ShaderPackOptions(graph, Map.of()), List.of());
+        assertTrue(blocks.isPresent());
+        assertEquals("stone", blocks.get().getProperty("block.1"));
+    }
 }

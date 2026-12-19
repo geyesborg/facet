@@ -138,7 +138,7 @@ public class IdMap {
         return hasLegacySection;
     }
 
-    private static Optional<Properties> loadProperties(
+    static Optional<Properties> loadProperties(
             Path shaderPath,
             String name,
             ShaderPackOptions shaderPackOptions,
@@ -166,6 +166,11 @@ public class IdMap {
         } catch (IOException e) {
             ShaderLogger.LOGGER.error("Error loading " + name + " at " + shaderPath, e);
             return Optional.empty();
+        } catch (IllegalArgumentException e) {
+            // A malformed escape (Properties.load throws IllegalArgumentException for one) must
+            // not abort the pack load: keep the entries read before the bad line.
+            ShaderLogger.LOGGER.error("Malformed escape in " + name + " at " + shaderPath
+                    + ", using the entries before it", e);
         }
 
         return Optional.of(properties);
