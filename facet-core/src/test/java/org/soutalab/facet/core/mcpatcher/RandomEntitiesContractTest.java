@@ -117,6 +117,41 @@ class RandomEntitiesContractTest {
     }
 
     @Test
+    void allZeroWeightsSelectNothingAndFallThroughToLaterEntries() {
+        List<String> variants = List.of("v1.png", "v2.png", "v3.png", "v4.png");
+        // Entry 1's skins have no chance; entry 2 must decide instead of
+        // entry 1 inventing skin 1 for every seed.
+        MobRuleList rules = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2 3\nweights.1=0 0\nskins.2=4\n"));
+        for (int seed = -8; seed < 8; seed++) {
+            assertEquals("v4.png",
+                    RandomEntityResolver.resolveWithSeed(seed, "v1.png", variants, rules, 0, 64, 0, null),
+                    "seed " + seed);
+        }
+        // Negative weights clamp to 0 and feed the same path.
+        MobRuleList negative = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2 3\nweights.1=-1 -2\nskins.2=4\n"));
+        assertEquals("v4.png",
+                RandomEntityResolver.resolveWithSeed(0, "v1.png", variants, negative, 0, 64, 0, null));
+        // No later entry: base texture, not skin 1 by invention. (Base is
+        // v2 here so the assertion cannot pass via variant 1.)
+        MobRuleList only = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=3 4\nweights.1=0 0\n"));
+        assertEquals("v2.png",
+                RandomEntityResolver.resolveWithSeed(0, "v2.png", variants, only, 0, 64, 0, null));
+        // skins.N=* with weights covering every variant at zero.
+        MobRuleList all = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=*\nweights.1=0 0 0 0\nskins.2=4\n"));
+        assertEquals("v4.png",
+                RandomEntityResolver.resolveWithSeed(1, "v1.png", variants, all, 0, 64, 0, null));
+        // A trailing variant past the weights list still defaults to 1.
+        MobRuleList trailing = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=*\nweights.1=0 0 0\n"));
+        assertEquals("v4.png",
+                RandomEntityResolver.resolveWithSeed(0, "v1.png", variants, trailing, 0, 64, 0, null));
+    }
+
+    @Test
     void hugeSkinRangeCollapsesToOneSkipSlotLikeTileRange() {
         // A typo'd range must not expand unboundedly during pack scan:
         // TileRange caps span at 65536 with one SKIP slot, and skins.N
