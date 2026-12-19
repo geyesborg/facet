@@ -660,4 +660,40 @@ class CemG5ContractTest {
         assertFalse(CemExprParser.parseBool(
                 "is_in_lava || is_ridden || is_wet", null).evalBool(state, defaults));
     }
+
+    @Test
+    void flatOperatorChainIsNotNestingButParenthesesStillAre() {
+        CemRenderContext ctx = CemRenderContext.defaults();
+        CemState state = new CemState(0, new float[0], new CemSmoother());
+
+        // 100-term flat sum: ~199 AST nodes, inside the 512-node budget.
+        // Binary-operator recursion must not charge nesting depth, or this
+        // rejected the whole .jem at 64 terms.
+        StringBuilder flat = new StringBuilder("1");
+        for (int i = 1; i < 100; i++) {
+            flat.append("+1");
+        }
+        assertEquals(100.0f, CemExprParser.parseFloat(flat.toString(), null)
+                .evalFloat(state, ctx), EPS);
+
+        // Mixed-precedence flat chain likewise parses and evaluates.
+        StringBuilder mixed = new StringBuilder("1");
+        for (int i = 1; i < 40; i++) {
+            mixed.append("+2*3");
+        }
+        assertEquals(235.0f, CemExprParser.parseFloat(mixed.toString(), null)
+                .evalFloat(state, ctx), EPS);
+
+        // Genuine nesting still rejects past MAX_EXPR_DEPTH.
+        StringBuilder nested = new StringBuilder();
+        for (int i = 0; i < 100; i++) {
+            nested.append('(');
+        }
+        nested.append('1');
+        for (int i = 0; i < 100; i++) {
+            nested.append(')');
+        }
+        assertThrows(CemParseException.class,
+                () -> CemExprParser.parseFloat(nested.toString(), null));
+    }
 }
