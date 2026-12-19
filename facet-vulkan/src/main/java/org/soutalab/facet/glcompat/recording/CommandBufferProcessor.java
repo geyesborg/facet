@@ -68,6 +68,7 @@ public final class CommandBufferProcessor {
             case GLCommand.VIEWPORT -> out.writeViewport(raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt());
             case GLCommand.SCISSOR -> out.writeScissor(raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt());
             case GLCommand.BLEND_FUNC -> out.writeBlendFunc(raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt());
+            case GLCommand.BLEND_EQUATION -> out.writeBlendEquation(raw.readInt(), raw.readInt());
             case GLCommand.COLOR_MASK -> out.writeColorMask(raw.readInt() != 0, raw.readInt() != 0, raw.readInt() != 0, raw.readInt() != 0);
             case GLCommand.STENCIL_FUNC_SEPARATE -> out.writeStencilFuncSeparate(raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt());
             case GLCommand.STENCIL_OP_SEPARATE -> out.writeStencilOpSeparate(raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt());
@@ -113,6 +114,15 @@ public final class CommandBufferProcessor {
             case GLCommand.DRAW_RANGE -> out.writeDrawRange(raw.readInt());
             case GLCommand.CALL_LIST -> out.writeCallList(raw.readInt());
             case GLCommand.DRAW_ARRAYS -> out.writeDrawArrays(raw.readInt(), raw.readInt(), raw.readInt());
+            case GLCommand.DRAW_BUFFER -> out.writeDrawBuffer(raw.readInt());
+            case GLCommand.READ_BUFFER -> out.writeReadBuffer(raw.readInt());
+            case GLCommand.DRAW_BUFFERS -> {
+                final int count = raw.readInt();
+                final java.nio.IntBuffer bufs = java.nio.IntBuffer.allocate(8);
+                for (int i = 0; i < 8; i++) bufs.put(raw.readInt());
+                bufs.flip();
+                out.writeDrawBuffers(count, bufs);
+            }
             case GLCommand.BIND_VBO -> out.writeBindVBO(raw.readInt());
             case GLCommand.BIND_VAO -> out.writeBindVAO(raw.readInt());
 

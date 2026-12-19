@@ -18065,23 +18065,26 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // into an FBO before it is sampled, so close the coalesced pass and take the window branch
         // for the bound target instead. Measured FACET_1880B: skip-inpass with coalesced=true and
         // COMBINE4 tiles queued for the bound target, composite ownerQueued=19-21.
+        boolean inRenderPass = this.frame.commandState != null && this.frame.commandState.inRenderPass();
+        long currentIdentity = this.targetRegistry.currentIdentity();
+        boolean currentIsActive = currentIdentity == this.activeImmediateTarget;
+        boolean queuedForCurrent = facet$queuedForTarget(currentIdentity);
         boolean serveBoundOffTarget = facet$serveBoundOffTargetBeforeSample(
                 this.frame.deferredFrameActive,
-                this.frame.commandState != null && this.frame.commandState.inRenderPass(),
+                inRenderPass,
                 this.frame.mainCoalescedPassOpen,
-                facet$queuedForTarget(this.targetRegistry.currentIdentity()),
-                this.targetRegistry.currentIdentity() == this.activeImmediateTarget);
+                queuedForCurrent,
+                currentIsActive);
         if (serveBoundOffTarget) {
             this.frame.closeMainCoalescedPassIfOpen();
         }
-        if (!serveBoundOffTarget && !this.frame.deferredFrameActive
-                && this.frame.commandState != null && this.frame.commandState.inRenderPass()) {
+        if (!serveBoundOffTarget && !this.frame.deferredFrameActive && inRenderPass) {
             if (this.deferredMainPreClear == null
-                    && !facet$queuedForTarget(this.activeImmediateTarget)) {
+                    && !(currentIsActive ? queuedForCurrent : facet$queuedForTarget(this.activeImmediateTarget))) {
                 return;
             }
         } else if (!serveBoundOffTarget && (this.pendingRawWrites == null || this.pendingRawWrites.isEmpty())
-                && !facet$queuedForTarget(this.targetRegistry.currentIdentity())) {
+                && !queuedForCurrent) {
             return;
         }
         if (this.frame.deferredFrameActive && this.frame.activeDeferredPacket != null) {

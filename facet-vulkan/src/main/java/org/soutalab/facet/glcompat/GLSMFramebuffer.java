@@ -100,8 +100,12 @@ public final class GLSMFramebuffer {
 
     public static void glReadBuffer(int mode) {
         rejectExitCapture();
-        if (DisplayListManager.isRecording()) {
-            throw new UnsupportedOperationException("glReadBuffer in display lists not yet implemented - if you see this, please report!");
+        final RecordMode recordMode = DisplayListManager.getRecordMode();
+        if (recordMode != RecordMode.NONE) {
+            DisplayListManager.recordReadBuffer(mode);
+            if (recordMode == RecordMode.COMPILE) {
+                return;
+            }
         }
         EXECUTOR.readBuffer(mode);
     }

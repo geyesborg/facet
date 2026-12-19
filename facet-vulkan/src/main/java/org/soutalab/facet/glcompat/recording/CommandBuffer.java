@@ -275,6 +275,13 @@ public final class CommandBuffer {
         writeInt(dstAlpha);
     }
 
+    public void writeBlendEquation(int modeRgb, int modeAlpha) {
+        ensureCapacity(12);
+        writeInt(GLCommand.BLEND_EQUATION);
+        writeInt(modeRgb);
+        writeInt(modeAlpha);
+    }
+
     public void writeColorMask(boolean red, boolean green, boolean blue, boolean alpha) {
         ensureCapacity(20);
         writeInt(GLCommand.COLOR_MASK);
@@ -606,6 +613,12 @@ public final class CommandBuffer {
     public void writeDrawBuffer(int mode) {
         ensureCapacity(8);
         writeInt(GLCommand.DRAW_BUFFER);
+        writeInt(mode);
+    }
+
+    public void writeReadBuffer(int mode) {
+        ensureCapacity(8);
+        writeInt(GLCommand.READ_BUFFER);
         writeInt(mode);
     }
 
