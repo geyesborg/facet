@@ -40,6 +40,7 @@ public class CustomUniforms implements FunctionContext {
     private final Set<String> exportedUniformNames = new ObjectOpenHashSet<>();
     private final CustomUniformFixedInputUniformsHolder inputHolder;
     private final List<CachedUniform> uniformOrder;
+    private final List<String> droppedVariableNames;
 
     private CustomUniforms(CustomUniformFixedInputUniformsHolder inputHolder, Map<String, Builder.Variable> variableSpecs) {
         this.inputHolder = inputHolder;
@@ -137,6 +138,28 @@ public class CustomUniforms implements FunctionContext {
         }
 
         this.uniformOrder = Collections.unmodifiableList(ordered);
+
+        // Anything declared but never ordered is a cycle member, broken by an
+        // unresolvable dependency, or a dependent of one of those. It exports
+        // nothing, so name every dropped variable instead of vanishing silently.
+        Set<CachedUniform> orderedSet = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        orderedSet.addAll(ordered);
+        List<String> dropped = new ArrayList<>();
+        for (CachedUniform variable : this.variables.values()) {
+            if (!orderedSet.contains(variable)) {
+                dropped.add(variable.getName());
+            }
+        }
+        this.droppedVariableNames = Collections.unmodifiableList(dropped);
+        if (!dropped.isEmpty()) {
+            ShaderLogger.LOGGER.warn(
+                    "Dropping custom uniform variable(s) with cyclic or broken dependencies: {}", dropped);
+        }
+    }
+
+    /** Declared variables dropped by the topological sort, in declaration order. */
+    public List<String> getDroppedVariableNames() {
+        return droppedVariableNames;
     }
 
     public void updateAll() {
