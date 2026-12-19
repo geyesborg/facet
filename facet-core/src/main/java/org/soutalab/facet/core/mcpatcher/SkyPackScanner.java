@@ -228,17 +228,17 @@ public final class SkyPackScanner {
         if (!allPaths.contains(path)) {
             return;
         }
-        byte[] bytes = source.read(path);
-        if (bytes == null) {
-            rejected.add(new RejectedEntry(path, "unreadable properties file"));
-            return;
-        }
         McPatcherProperties props;
         try {
+            byte[] bytes = source.read(path);
+            if (bytes == null) {
+                rejected.add(new RejectedEntry(path, "unreadable properties file"));
+                return;
+            }
             props = McPatcherProperties.parse(new InputStreamReader(
                     new ByteArrayInputStream(bytes), StandardCharsets.UTF_8));
         } catch (IOException | RuntimeException e) {
-            rejected.add(new RejectedEntry(path, "properties parse error: " + e.getMessage()));
+            rejected.add(new RejectedEntry(path, "unreadable or unparseable properties file: " + e.getMessage()));
             return;
         }
         SkyLayer.ParseResult parsed = SkyLayer.parse(props, path, profile);
@@ -261,17 +261,18 @@ public final class SkyPackScanner {
         if (!allPaths.contains(path)) {
             return null;
         }
-        byte[] bytes = source.read(path);
-        if (bytes == null) {
-            rejected.add(new RejectedEntry(path, "unreadable celestial properties file"));
-            return null;
-        }
         McPatcherProperties props;
         try {
+            byte[] bytes = source.read(path);
+            if (bytes == null) {
+                rejected.add(new RejectedEntry(path, "unreadable celestial properties file"));
+                return null;
+            }
             props = McPatcherProperties.parse(new InputStreamReader(
                     new ByteArrayInputStream(bytes), StandardCharsets.UTF_8));
         } catch (IOException | RuntimeException e) {
-            rejected.add(new RejectedEntry(path, "celestial properties parse error: " + e.getMessage()));
+            rejected.add(new RejectedEntry(path,
+                    "unreadable or unparseable celestial properties file: " + e.getMessage()));
             return null;
         }
         String resolved = SkyLayer.resolveSource(props.get("source"), path);

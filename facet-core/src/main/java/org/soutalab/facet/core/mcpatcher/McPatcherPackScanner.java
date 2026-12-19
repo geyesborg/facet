@@ -73,16 +73,19 @@ public final class McPatcherPackScanner {
             if (l.root().equals("optifine") && hasMcpatcherTwin(candidates, l)) {
                 continue;
             }
-            byte[] bytes = source.read(path);
-            if (bytes == null) {
-                skipped.add(path);
-                continue;
-            }
             McPatcherProperties props;
             try {
+                byte[] bytes = source.read(path);
+                if (bytes == null) {
+                    skipped.add(path);
+                    continue;
+                }
                 props = McPatcherProperties.parse(new InputStreamReader(
                         new ByteArrayInputStream(bytes), StandardCharsets.UTF_8));
             } catch (IOException | RuntimeException e) {
+                // Unreadable (e.g. corrupt zip entry) or unparseable: skip
+                // this file only, per the class contract, instead of
+                // abandoning every remaining candidate.
                 skipped.add(path);
                 continue;
             }
