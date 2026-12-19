@@ -3829,6 +3829,27 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * HEAD hook already fed the mirror) from being applied twice. In forward
      * mode and for MODELVIEW/TEXTURE nothing changes.
      */
+    /**
+     * The one shared conversion scratch for the double form of
+     * {@link #propagateMatrixToLane2Mirror}: refilled from the guest's double
+     * buffer on every call and consumed synchronously by the mirror's
+     * {@code loadMatrix}/{@code multiplyMatrix}, which copy the sixteen floats
+     * into their own stacks on both the table and non-table paths and never
+     * retain the argument. The GL dispatch that reaches this seat is confined
+     * to the render thread, and neither consumer re-enters this conversion, so
+     * one static scratch is safe and removes one {@code float[16]} allocation
+     * per mirrored double matrix call.
+     */
+    private static final float[] MATRIX_MIRROR_DOUBLE_SCRATCH = new float[16];
+
+    /** {@return the shared scratch refilled with {@code doubles} narrowed to floats}. */
+    static float[] facet$matrixMirrorDoubleScratch(java.nio.DoubleBuffer doubles) {
+        for (int i = 0; i < 16; i++) {
+            MATRIX_MIRROR_DOUBLE_SCRATCH[i] = (float) doubles.get(i);
+        }
+        return MATRIX_MIRROR_DOUBLE_SCRATCH;
+    }
+
     private static void propagateMatrixToLane2Mirror(GlFn fn, long address, boolean load) {
         if (org.soutalab.facet.vulkan.ClipControlState.current().depthMode()
                 != org.soutalab.facet.vulkan.ClipControlState.ZERO_TO_ONE) {
@@ -3839,11 +3860,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             return;
         }
         if (fn.name.endsWith("d")) {
-            java.nio.DoubleBuffer doubles = MemoryUtil.memDoubleBuffer(address, 16);
-            float[] floats = new float[16];
-            for (int i = 0; i < 16; i++) {
-                floats[i] = (float) doubles.get(i);
-            }
+            float[] floats = facet$matrixMirrorDoubleScratch(MemoryUtil.memDoubleBuffer(address, 16));
             if (load) {
                 mirror.immediate().loadMatrix(floats);
             } else {
