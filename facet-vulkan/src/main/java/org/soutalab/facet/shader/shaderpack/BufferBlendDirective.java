@@ -80,7 +80,7 @@ record BufferBlendDirective(String key, String value, String program, BufferBlen
 	}
 
 	private static GlBlendState parseFactors(String key, String value) {
-		String[] factors = value.split(" ");
+		String[] factors = value.strip().split("\\s+");
 		if (factors.length != 4) {
 			ShaderLogger.LOGGER.warn("Dropping blend directive '{}': expected four factors, found {} in '{}'",
 				key, factors.length, value);
