@@ -243,12 +243,12 @@ public class ShaderProperties {
 				}
 			}
 
-			if (key.startsWith("particles.ordering")) {
+			if ("particles.ordering".equals(key)) {
 				Optional<ParticleRenderingSettings> settings = ParticleRenderingSettings.fromString(value.trim().toUpperCase(Locale.ROOT));
 				if (settings.isPresent()) {
 					particleRenderingSettings = settings;
 				} else {
-					throw new RuntimeException("Failed to parse particle rendering order! " + value);
+					ShaderLogger.LOGGER.error("Dropping particles.ordering directive with unknown value: " + value);
 				}
 			}
 
@@ -282,7 +282,11 @@ public class ShaderProperties {
 					return;
 				}
 
-				textureScaleOverrides.put(pass, new TextureScaleOverride(parts[0], parts[1]));
+				try {
+					textureScaleOverrides.put(pass, new TextureScaleOverride(parts[0], parts[1]));
+				} catch (NumberFormatException e) {
+					ShaderLogger.LOGGER.error("Unable to parse size.buffer directive for " + pass + ": " + value, e);
+				}
 			});
 
 			handlePassDirective("alphaTest.", key, value, pass -> {

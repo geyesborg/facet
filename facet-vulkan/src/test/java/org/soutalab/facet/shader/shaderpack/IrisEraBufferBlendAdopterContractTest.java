@@ -2,7 +2,6 @@ package org.soutalab.facet.shader.shaderpack;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -85,11 +84,10 @@ class IrisEraBufferBlendAdopterContractTest {
     }
 
     @Test
-    void invalidTargetPropagatesWhenRendererSupportsAttachmentBlending() {
-        RuntimeException failure = assertThrows(RuntimeException.class, () ->
-            IrisEraBufferBlendAdopter.create(() -> true).adopt(
-                NEWER_BUFFER.replace("colortex4", "colortexInvalid"), options(), LEGACY, Map.of()));
-        assertEquals("Failed to parse buffer blend!", failure.getMessage());
+    void invalidTargetDropsWhenRendererSupportsAttachmentBlending() {
+        assertTrue(IrisEraBufferBlendAdopter.create(() -> true).adopt(
+                NEWER_BUFFER.replace("colortex4", "colortexInvalid"), options(), LEGACY, Map.of()).isEmpty(),
+            "an unresolvable blend target drops that directive instead of aborting pack load (#2224)");
     }
 
     private ShaderPackOptions options() {

@@ -1,0 +1,118 @@
+package org.soutalab.facet.shader.shaderpack;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.soutalab.facet.shader.model.BufferBlendInformation;
+import org.soutalab.facet.shader.model.TextureScaleOverride;
+import org.soutalab.facet.shader.shaderpack.include.IncludeGraph;
+import org.soutalab.facet.shader.shaderpack.option.ShaderPackOptions;
+
+import com.google.common.collect.ImmutableList;
+
+/**
+ * Malformed {@code shaders.properties} directives degrade to a log line plus that one directive
+ * being dropped, like the neighbouring {@code scale.}/{@code alphaTest.}/blend-factor handlers.
+ * The pre-fix seats threw out of the {@link ShaderProperties} constructor for an unknown
+ * {@code particles.ordering} value, a non-numeric {@code size.buffer.*} token, and an
+ * unresolvable per-buffer blend target, so one typo aborted the whole pack load; a negative
+ * {@code colortex-2} target was even accepted as buffer index -2.
+ */
+class ShaderPropertiesMalformedDirectivesContractTest {
+
+    private static ShaderProperties properties(Path tempDir, String contents) {
+        IncludeGraph graph = new IncludeGraph(tempDir, ImmutableList.of());
+        return new ShaderProperties(contents, new ShaderPackOptions(graph, Map.of()), List.of(), () -> true);
+    }
+
+    @Test
+    void unknownParticlesOrderingDropsOnlyThatDirective(@TempDir Path tempDir) {
+        ShaderProperties properties = properties(tempDir, """
+                particles.ordering = bogus
+                size.buffer.colortex0 = 0.5 1.0
+                """);
+
+        assertEquals(Optional.empty(), properties.getParticleRenderingSettings(),
+                "an unknown ordering value is dropped, not fatal");
+        assertTrue(properties.getTextureScaleOverrides().containsKey("colortex0"),
+                "the well-formed directive after it still lands");
+    }
+
+    @Test
+    void particlesOrderingKeyNeedsAnExactMatch(@TempDir Path tempDir) {
+        ShaderProperties properties = properties(tempDir, "particles.orderingXYZ = before\n");
+
+        assertEquals(Optional.empty(), properties.getParticleRenderingSettings(),
+                "a key that merely starts with particles.ordering is not the directive");
+    }
+
+    @Test
+    void validParticlesOrderingIsUnchanged(@TempDir Path tempDir) {
+        ShaderProperties properties = properties(tempDir, "particles.ordering = before\n");
+
+        assertEquals(Optional.of(ParticleRenderingSettings.BEFORE), properties.getParticleRenderingSettings());
+    }
+
+    @Test
+    void nonNumericSizeBufferDropsOnlyThatDirective(@TempDir Path tempDir) {
+        ShaderProperties properties = properties(tempDir, """
+                size.buffer.colortex0 = abc 1.0
+                size.buffer.colortex1 = 1e-1 1.0
+                size.buffer.colortex2 = 0.5 256
+                """);
+
+        assertFalse(properties.getTextureScaleOverrides().containsKey("colortex0"),
+                "a non-numeric size token is dropped, not fatal");
+        assertFalse(properties.getTextureScaleOverrides().containsKey("colortex1"),
+                "an exponent-form size token is dropped, not fatal");
+        TextureScaleOverride valid = properties.getTextureScaleOverrides().get("colortex2");
+        assertNotNull(valid, "the well-formed size.buffer directive still lands");
+        assertTrue(valid.isXRelative);
+        assertEquals(0.5f, valid.relativeX);
+        assertFalse(valid.isYRelative);
+        assertEquals(256, valid.sizeY);
+    }
+
+    @Test
+    void unknownPerBufferBlendTargetDropsOnlyThatDirective(@TempDir Path tempDir) {
+        ShaderProperties properties = properties(tempDir, """
+                blend.composite.foo = off
+                blend.composite.shadowcolor0 = off
+                blend.composite.colortex-1 = off
+                blend.composite.colortex-2 = off
+                blend.composite.colortex0 = off
+                blend.composite.colortex1 = SRC_ALPHA ONE_MINUS_SRC_ALPHA ZERO ONE
+                """);
+
+        List<BufferBlendInformation> overrides = properties.getBufferBlendOverrides().get("composite");
+        assertNotNull(overrides, "the well-formed per-buffer directives still land");
+        assertEquals(2, overrides.size(), "only the well-formed directives survive");
+        assertEquals(0, overrides.get(0).getIndex());
+        assertNull(overrides.get(0).getBlendMode(), "off stays off");
+        assertEquals(1, overrides.get(1).getIndex());
+        assertNotNull(overrides.get(1).getBlendMode());
+    }
+
+    @Test
+    void malformedPerBufferBlendTargetParsesToNull() {
+        assertNull(BufferBlendDirective.parse("blend.composite.foo", "off"),
+                "an unknown target name drops the directive instead of throwing");
+        assertNull(BufferBlendDirective.parse("blend.composite.colortex", "off"),
+                "a target with no index drops the directive instead of throwing");
+        assertNull(BufferBlendDirective.parse("blend.composite.colortex-2", "off"),
+                "a negative target index is rejected, not stored");
+        assertNotNull(BufferBlendDirective.parse("blend.composite.gcolor", "off"),
+                "a legacy target name still resolves");
+        assertEquals(0, BufferBlendDirective.parse("blend.composite.gcolor", "off").index());
+    }
+}

@@ -23,7 +23,10 @@ record BufferBlendDirective(String key, String value, String program, BufferBlen
 
 		int nextDot = key.indexOf('.', separator + 1);
 		String target = key.substring(separator + 1, nextDot < 0 ? key.length() : nextDot);
-		int targetIndex = resolveTarget(target);
+		int targetIndex = resolveTarget(key, target);
+		if (targetIndex < 0) {
+			return null;
+		}
 
 		GlBlendState blend = null;
 		if (!value.equals("off")) {
@@ -45,19 +48,24 @@ record BufferBlendDirective(String key, String value, String program, BufferBlen
 		return key.startsWith(PREFIX) ? key.indexOf('.', PREFIX.length()) : -1;
 	}
 
-	private static int resolveTarget(String target) {
+	/** The buffer index for a target name, or -1 (after logging) when it does not resolve. */
+	private static int resolveTarget(String key, String target) {
 		int index = PackRenderTargetDirectives.LEGACY_RENDER_TARGETS.indexOf(target);
-		if (index == -1 && target.startsWith(COLOR_TARGET)) {
+		if (index != -1) {
+			return index;
+		}
+		if (target.startsWith(COLOR_TARGET)) {
 			try {
 				index = Integer.parseInt(target, COLOR_TARGET.length(), target.length(), 10);
 			} catch (NumberFormatException e) {
-				throw new RuntimeException("Failed to parse buffer blend!", e);
+				index = -1;
+			}
+			if (index >= 0) {
+				return index;
 			}
 		}
-		if (index == -1) {
-			throw new RuntimeException("Failed to parse buffer blend! index = " + index);
-		}
-		return index;
+		ShaderLogger.LOGGER.warn("Dropping blend directive '{}': unknown buffer target '{}'", key, target);
+		return -1;
 	}
 
 	private static GlBlendState parseFactors(String key, String value) {
