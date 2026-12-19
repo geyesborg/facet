@@ -30,6 +30,13 @@ import java.util.Set;
  *   <li>{@code ctmv} (or {@code pillar}) - a cap sprite plus one quarter of a
  *       2x2 sheet, chosen from the same-state neighbours (and theirs) by
  *       {@link #pillarFace}, with the quad rotation the mod applies;</li>
+ *   <li>{@code edges} - a special case of {@code ctm} for a block that changes
+ *       based on its surroundings: two extra textures, a sheet of 16 submap
+ *       cells and one texture for a fully obscured face. Drawn as a
+ *       {@link CtmRule.Method#CTM_COMPACT} rule over tiles composed from the
+ *       base sprite and the sheet by {@link #edgesQuadrants}, with the
+ *       obscured tile drawn whole when the facing neighbour joins the face.
+ *       {@code edges_full} is a different kind and stays with the mod;</li>
  *   <li>{@code normal} (or no type) - the plain sprite;</li>
  *   <li>a {@code proxy} key instead of a type - the face draws another
  *       texture entirely, with that texture's own {@code "ctm"} section
@@ -64,7 +71,7 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
      * Chisel's {@code sctm}: both draw one quarter of a 2x2 sheet, chosen from the face's
      * neighbours.
      */
-    public enum Type { PLAIN, CTM, PATTERN, RANDOM, ALTERNATE, HORIZONTAL, SIMPLE, PILLAR, PROXY }
+    public enum Type { PLAIN, CTM, PATTERN, RANDOM, ALTERNATE, HORIZONTAL, SIMPLE, PILLAR, PROXY, EDGES }
 
     /** The {@code extra} keys the CTM mod reads for every texture type, which Facet carries too. */
     private static final Set<String> ANY_TYPE_KEYS = Set.of("light");
@@ -137,6 +144,7 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
         return switch (name) {
             case "normal" -> ANY_TYPE_KEYS.containsAll(extraKeys) && textures == 0 ? Type.PLAIN : null;
             case "ctm" -> JOINED_KEYS.containsAll(extraKeys) && textures == 1 ? Type.CTM : null;
+            case "edges" -> JOINED_KEYS.containsAll(extraKeys) && textures == 2 ? Type.EDGES : null;
             case "ctmh", "ctm_horizontal" -> JOINED_KEYS.containsAll(extraKeys) && textures == 0
                     ? Type.HORIZONTAL : null;
             case "sctm" -> JOINED_KEYS.containsAll(extraKeys) && textures == 0 ? Type.SIMPLE : null;
@@ -272,9 +280,80 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
         return row * 2 + (even ? 0 : 1);
     }
 
-    /** Whether the texture joins its neighbours: {@code ctm}, {@code ctmh} and {@code sctm}. */
+    /** Whether the texture joins its neighbours: {@code ctm}, {@code ctmh}, {@code sctm} and {@code edges}. */
     public boolean isJoined() {
-        return type == Type.CTM || type == Type.HORIZONTAL || type == Type.SIMPLE;
+        return type == Type.CTM || type == Type.HORIZONTAL || type == Type.SIMPLE || type == Type.EDGES;
+    }
+
+    // CTMLogic's submap tables, in its quadrant order (bottom-left, bottom-right,
+    // top-right, top-left): the sheet cell a fully connected quadrant uses, and
+    // the base-sprite quadrant (16..19 in CTMLogic.uvs) an unconnected one uses.
+    private static final int[] EDGES_OFFSETS = {4, 5, 1, 0};
+    private static final int[] EDGES_BASE = {18, 19, 17, 16};
+    // Per CTMLogic quadrant: the face-plane edge bits (CtmNeighbourhood) of its
+    // first edge, second edge and diagonal, in submapMap order.
+    private static final int[][] EDGES_DIRS = {
+            {CtmNeighbourhood.S, CtmNeighbourhood.W, CtmNeighbourhood.SW},
+            {CtmNeighbourhood.S, CtmNeighbourhood.E, CtmNeighbourhood.SE},
+            {CtmNeighbourhood.N, CtmNeighbourhood.E, CtmNeighbourhood.NE},
+            {CtmNeighbourhood.N, CtmNeighbourhood.W, CtmNeighbourhood.NW}};
+
+    /**
+     * The submap index (CTM 1.0.2.31 {@code CTMLogic.uvs}: 0..15 a cell of the
+     * edges sheet, 16..19 a quadrant of the base sprite) that an {@code edges}
+     * texture draws in one quadrant of one face, from the face's neighbour
+     * mask. This is {@code CTMLogic.fillSubmaps} with
+     * {@code TextureTypeEdges.CTMLogicEdges.fillSubmaps} on top: a quadrant
+     * connected along both edges and its diagonal, or - the edges special
+     * case - along its diagonal alone, uses its offset cell; a quadrant
+     * connected along one or both edges (but not all three) uses the offset
+     * plus 2 for its first edge and 8 for its second; an unconnected quadrant
+     * keeps its base-sprite quadrant.
+     *
+     * @param quadrant CTMLogic's quadrant order: 0 bottom-left, 1 bottom-right,
+     *                 2 top-right, 3 top-left
+     * @param mask     face-plane neighbour mask ({@link CtmNeighbourhood})
+     */
+    public static int edgesSubmap(int quadrant, int mask) {
+        int[] dirs = EDGES_DIRS[quadrant];
+        boolean first = (mask & dirs[0]) != 0;
+        boolean second = (mask & dirs[1]) != 0;
+        boolean diagonal = (mask & dirs[2]) != 0;
+        if (!first && !second) {
+            return diagonal ? EDGES_OFFSETS[quadrant] : EDGES_BASE[quadrant];
+        }
+        if (first && second && diagonal) {
+            return EDGES_OFFSETS[quadrant];
+        }
+        return EDGES_OFFSETS[quadrant] + (first ? 2 : 0) + (second ? 8 : 0);
+    }
+
+    /**
+     * The four submap indices of one face of an {@code edges} texture, in
+     * Facet's quadrant order (top-left, top-right, bottom-left, bottom-right,
+     * as {@link CtmNeighbourhood#compactTile} numbers them), for the
+     * neighbourhood slot's mask ({@link CtmNeighbourhood#slotMask}). The slot
+     * system reduces the mask first, so a diagonal with neither adjacent edge
+     * connected is cleared before this is called and its quadrant keeps the
+     * base sprite - the same reduction every other joined type in Facet
+     * applies; the reference's diagonal-alone cell is the one case that
+     * reduction cannot express.
+     */
+    public static int[] edgesQuadrants(int slot) {
+        int mask = CtmNeighbourhood.slotMask(slot);
+        return new int[]{
+                edgesSubmap(3, mask), edgesSubmap(2, mask),
+                edgesSubmap(0, mask), edgesSubmap(1, mask)};
+    }
+
+    /**
+     * The tile an {@code edges} texture shows on a fully obscured face (the
+     * face's facing neighbour joins it, so the mod draws its third sprite
+     * whole): for a texture whose {@link #tiles()} are its 47 composed tiles
+     * plus the obscured tile at index 47, that last tile; null otherwise.
+     */
+    public TileRef edgesObscuredTile() {
+        return type == Type.EDGES && tiles.size() == 48 ? tiles.get(47) : null;
     }
 
     /**
@@ -461,14 +540,19 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
         }
         boolean joined = isJoined();
         boolean pillar = type == Type.PILLAR;
+        // An edges texture's stitched list is its 47 composed tiles plus its
+        // obscured tile (index 47, see edgesObscuredTile): the rule selects
+        // among the 47, the obscured tile is not a slot.
+        List<TileRef> ruleTiles = type == Type.EDGES && stitched.size() == 48
+                ? stitched.subList(0, 47) : stitched;
         var rule = new CtmRule(joined ? CtmRule.Method.CTM_COMPACT
                         : pillar ? CtmRule.Method.FIXED : CtmRule.Method.REPEAT,
                 joined || pillar ? List.of(0, 1, 2, 3, 4) : List.of(),
                 joined ? CtmRule.Connect.STATE : CtmRule.Connect.NONE,
                 List.of(), List.of(sprite), List.of(), List.of(), List.of(),
-                Integer.MIN_VALUE, Integer.MAX_VALUE, TileRange.weights(List.of(), stitched.size()),
+                Integer.MIN_VALUE, Integer.MAX_VALUE, TileRange.weights(List.of(), ruleTiles.size()),
                 "ctm-mod:" + sprite, joined && !connectInside, 1, false, 0, List.of(), 0);
-        return new ScannedCtmRule(rule, stitched, joined || pillar ? 0 : width,
+        return new ScannedCtmRule(rule, ruleTiles, joined || pillar ? 0 : width,
                 joined || pillar ? 0 : height, List.of(), sprite + ".png.mcmeta");
     }
 }

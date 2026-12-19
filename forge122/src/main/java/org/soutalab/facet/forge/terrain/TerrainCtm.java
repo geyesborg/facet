@@ -211,11 +211,23 @@ final class TerrainCtm {
         if (mod.texture().type() == ModCtmTexture.Type.PILLAR) {
             return pillarTile(mod, snapshot, i, dir);
         }
+        if ((mod.texture().type() == ModCtmTexture.Type.CTM
+                || mod.texture().type() == ModCtmTexture.Type.EDGES) && modSettings.disabled()) {
+            return null;
+        }
+        if (mod.texture().type() == ModCtmTexture.Type.EDGES) {
+            // TextureEdges.transformQuad: a face whose facing neighbour joins
+            // it is fully obscured and draws the texture's third sprite whole.
+            TileRef obscured = mod.texture().edgesObscuredTile();
+            if (obscured != null && edgesObscured(mod, snapshot, data, i, dir)) {
+                Tile obscuredTile = tileFor(obscured);
+                if (obscuredTile != null) {
+                    return obscuredTile;
+                }
+            }
+        }
         if (mod.joined() == null) {
             return gridTile(mod, snapshot, i, dir);
-        }
-        if (mod.texture().type() == ModCtmTexture.Type.CTM && modSettings.disabled()) {
-            return null;
         }
         ModCtmTexture.Joins joins = mod.texture().joins();
         return resolve(joins.connectsInside(modSettings.connectInside()) ? mod.joinedInside() : mod.joined(),
@@ -236,6 +248,18 @@ final class TerrainCtm {
         int cell = grid.texture().gridTile(dir, x, y, z, positionRandom);
         List<TileRef> cells = grid.texture().tiles();
         return cell < 0 || cell >= cells.size() ? null : tileFor(cells.get(cell));
+    }
+
+    /**
+     * Whether an {@code edges} face at {@code i} facing {@code dir} is fully
+     * obscured in {@code CTMLogicEdges}' sense: the cell the face points into
+     * holds a state the texture joins to (its {@code connect_to} list when it
+     * has one, else the state comparison, as in {@link #modConnects}).
+     */
+    private boolean edgesObscured(ModTexture mod, WorldSectionSnapshot snapshot, BlockFaceData data,
+                                  int i, int dir) {
+        int other = snapshot.stateAt(i + WorldSectionSnapshot.offset(dir));
+        return !data.isAir(other) && modConnects(mod.texture().joins(), snapshot.stateAt(i), other);
     }
 
     /** Whether the sprite {@code original} shows a pillar texture Facet draws itself. */
