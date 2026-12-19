@@ -16,6 +16,8 @@ import org.soutalab.facet.shader.model.Tri;
 import org.soutalab.facet.shader.shaderpack.texture.TextureStage;
 import org.joml.Vector2i;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -209,25 +211,39 @@ public class PackDirectives {
 	}
 
 	public ImmutableMap<String, Boolean> getExplicitFlips(String pass) {
-		final ImmutableMap.Builder<String, Boolean> explicitFlips = ImmutableMap.builder();
-
 		Object2BooleanMap<String> explicitFlipsStr = this.explicitFlips.get(pass);
 
 		if (explicitFlipsStr == null) {
 			explicitFlipsStr = Object2BooleanMaps.emptyMap();
 		}
 
-		explicitFlipsStr.forEach((buffer, shouldFlip) -> {
-			String target = canonicalFlipTarget(buffer);
+		// Merge through a plain map so a target named by both its legacy
+		// and modern spellings (gcolor and colortex0) resolves to one
+		// entry instead of throwing on the duplicate key an ImmutableMap
+		// builder rejects. The legacy spelling wins on conflict, matching
+		// getTextureScaleOverride and render-target directive acceptance,
+		// where the legacy name is applied after the modern one.
+		final Map<String, Boolean> explicitFlips = new LinkedHashMap<>();
 
-			if (target != null) {
-				explicitFlips.put(target, shouldFlip);
-			} else {
-				ShaderLogger.LOGGER.warn("Unknown buffer with ID " + buffer + " specified in flip directive for pass " + pass);
-			}
-		});
+		for (boolean legacyPass : new boolean[]{false, true}) {
+			explicitFlipsStr.forEach((buffer, shouldFlip) -> {
+				boolean legacy = PackRenderTargetDirectives.LEGACY_RENDER_TARGETS.contains(buffer);
 
-		return explicitFlips.build();
+				if (legacy != legacyPass) {
+					return;
+				}
+
+				String target = canonicalFlipTarget(buffer);
+
+				if (target != null) {
+					explicitFlips.put(target, shouldFlip);
+				} else {
+					ShaderLogger.LOGGER.warn("Unknown buffer with ID " + buffer + " specified in flip directive for pass " + pass);
+				}
+			});
+		}
+
+		return ImmutableMap.copyOf(explicitFlips);
 	}
 
 	/**

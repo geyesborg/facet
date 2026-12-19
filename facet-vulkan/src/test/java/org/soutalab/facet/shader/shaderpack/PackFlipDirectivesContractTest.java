@@ -62,6 +62,37 @@ class PackFlipDirectivesContractTest {
     }
 
     @Test
+    void legacyAndModernSpellingsOfOneTargetDedupe(@TempDir Path tempDir) throws IOException {
+        PackDirectives directives = directives(tempDir, """
+                flip.composite.gcolor = true
+                flip.composite.colortex0 = true
+                flip.composite.gaux2 = false
+                flip.composite.colortex5 = false
+                """);
+
+        assertEquals(ImmutableMap.of("colortex0", true, "colortex5", false),
+                directives.getExplicitFlips("composite"),
+                "agreeing legacy+modern spellings of one target collapse to "
+                        + "one entry instead of throwing on the duplicate key");
+    }
+
+    @Test
+    void legacySpellingWinsOnConflictingAlias(@TempDir Path tempDir) throws IOException {
+        PackDirectives directives = directives(tempDir, """
+                flip.composite.gcolor = false
+                flip.composite.colortex0 = true
+                flip.composite.colortex5 = true
+                flip.composite.gaux2 = false
+                """);
+
+        assertEquals(ImmutableMap.of("colortex0", false, "colortex5", false),
+                directives.getExplicitFlips("composite"),
+                "conflicting legacy+modern spellings resolve to the legacy "
+                        + "value regardless of declaration order, matching "
+                        + "texture-scale and render-target precedence");
+    }
+
+    @Test
     void passesWithoutDirectivesHaveNoFlips(@TempDir Path tempDir) throws IOException {
         PackDirectives directives = directives(tempDir, """
                 flip.composite.colortex0 = true
