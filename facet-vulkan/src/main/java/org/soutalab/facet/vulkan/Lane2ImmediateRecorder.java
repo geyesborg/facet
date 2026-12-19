@@ -6112,7 +6112,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // over-budget atlas of a large pack is the shape that was measured). An announcement is a whole surface by
             // definition, so it is asked for before the failure is allowed to leave the mirror empty - but only when
             // it describes the surface this name has now, because the atlas is announced once and re-stitched later.
-            int[] current = textureSize(glTextureId);
+            int[] current = textureSizeInto(glTextureId, this.supplyExtentScratch);
             if (this.textureRegistry == null
                     || !this.textureRegistry.hasAnnouncedImageOfExtent(glTextureId, current[0], current[1])
                     || !this.textureRegistry.applyAnnouncedTo(image, glTextureId)) {
@@ -10406,7 +10406,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         long identity = RenderTargetRegistry.rawTargetIdentity(framebuffer, glTextureName, depth);
         int width = 0;
         int height = 0;
-        int[] size = textureSize(glTextureName);
+        int[] size = textureSizeInto(glTextureName, this.supplyExtentScratch);
         if (size != null && size.length >= 2 && size[0] > 0 && size[1] > 0) {
             width = size[0];
             height = size[1];
@@ -10540,7 +10540,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         int slot = this.publishedTextures.slotIndexForColorTexture(glTextureName);
         long slotIdentity = this.publishedTextures.slotIdentityForColorTexture(glTextureName);
         if (slot > 0 && slotIdentity != Long.MIN_VALUE) {
-            int[] size = textureSize(glTextureName);
+            int[] size = textureSizeInto(glTextureName, this.supplyExtentScratch);
             return facet$publishFramebufferColorTextureAt(glTextureName, slotIdentity, slot,
                     size != null && size.length >= 2 ? size[0] : 0,
                     size != null && size.length >= 2 ? size[1] : 0);
@@ -21586,7 +21586,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (this.textureRegistry == null || !this.textureRegistry.wantsMirrorDeferredLine()) {
             return;
         }
-        int[] size = textureSize(glTextureId);
+        int[] size = textureSizeInto(glTextureId, this.supplyExtentScratch);
         this.textureRegistry.noteMirrorDeferred(glTextureId, size[0], size[1], why);
     }
 
@@ -29342,6 +29342,22 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     private final int[] rawColorExtentScratch = new int[2];
     private final int[] rawDepthExtentScratch = new int[2];
+
+    /**
+     * Extent scratch for the recorder's remaining synchronous {@code textureSize}
+     * readers (#1822 next): the announced-fallback arm of
+     * {@code facet$establishAtlasImage}, {@code facet$adoptRawFramebufferColorTexture},
+     * the extra-slot arm of {@code facet$publishFramebufferColorTexture} and
+     * {@code facet$noteMirrorDeferred}. Each of those seats reads both components
+     * synchronously - as call arguments or into locals - in the statements right
+     * after the fill and retains nothing, and no call between a fill and its last
+     * read asks for another extent, so one recorder-owned scratch serves all
+     * four instead of a fresh {@code int[2]} per call. The seats that hold an
+     * extent across further calls (the lightmap supply's stub size) and the one
+     * that waits for the full-frame worker between fill and read (the lazy
+     * mirror supply) deliberately keep the allocating form.
+     */
+    private final int[] supplyExtentScratch = new int[2];
 
     /**
      * Scratches for a window's depth record (#1822 next58): {@link #facet$depthTextureForTarget} refills
