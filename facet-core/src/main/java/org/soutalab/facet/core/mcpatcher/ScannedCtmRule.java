@@ -128,8 +128,10 @@ public record ScannedCtmRule(
 
     /** The block name of a {@code matchBlocks} entry, without its property restrictions. */
     static String blockEntryName(String entry) {
-        String[] seg = entry.split(":");
-        if (seg.length >= 2 && !seg[1].contains("=")) {
+        // Limit -1 keeps a trailing empty segment ("minecraft:wool:"), so it reaches the
+        // property check instead of vanishing and reading as the plain block name.
+        String[] seg = entry.split(":", -1);
+        if (seg.length >= 2 && !seg[1].isEmpty() && !seg[1].contains("=")) {
             return seg[0] + ":" + seg[1];
         }
         return seg[0];
@@ -141,8 +143,8 @@ public record ScannedCtmRule(
      * written more than once keeps only the values every spelling allows.
      */
     static java.util.Map<String, java.util.Set<String>> blockEntryProperties(String entry) {
-        String[] seg = entry.split(":");
-        int first = seg.length >= 2 && !seg[1].contains("=") ? 2 : 1;
+        String[] seg = entry.split(":", -1);
+        int first = seg.length >= 2 && !seg[1].isEmpty() && !seg[1].contains("=") ? 2 : 1;
         var properties = new java.util.LinkedHashMap<String, java.util.Set<String>>();
         for (int i = first; i < seg.length; i++) {
             int eq = seg[i].indexOf('=');
