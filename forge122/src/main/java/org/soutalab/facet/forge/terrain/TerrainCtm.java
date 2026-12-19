@@ -220,9 +220,9 @@ final class TerrainCtm {
             // it is fully obscured and draws the texture's third sprite whole.
             TileRef obscured = mod.texture().edgesObscuredTile();
             if (obscured != null && edgesObscured(mod, snapshot, data, i, dir)) {
-                Tile tile = tileFor(obscured);
-                if (tile != null) {
-                    return tile;
+                Tile obscuredTile = tileFor(obscured);
+                if (obscuredTile != null) {
+                    return obscuredTile;
                 }
             }
         }
