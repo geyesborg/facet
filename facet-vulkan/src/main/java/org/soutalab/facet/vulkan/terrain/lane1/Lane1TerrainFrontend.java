@@ -2071,66 +2071,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             org.soutalab.facet.vulkan.DrawSampleAudit.notePass(slot, atlasView, atlasKey,
                     lightmapView, lightmapKey, lightmapSampler, false);
         }
-        if (sampleCaptureArmed && this.frameId != sampleCaptureFillFrame) {
-            // R-125 sampling instrument Part A: the capture buffer is zero-filled once
-            // per frame, ahead of the frame's first terrain pass, so the drain at the
-            // census' print seat reads exactly one frame's fragments (stream word 0 =
-            // unwritten). The barrier orders the fill before the fragment writes.
-            sampleCaptureFillFrame = this.frameId;
-            try (MemoryStack stack = MemoryStack.stackPush()) {
-                VK10.vkCmdFillBuffer(commandBuffer, sampleCaptureBuffer.buffer(), 0L,
-                        SampledTexelCapture.BUFFER_BYTES, 0);
-                VkBufferMemoryBarrier.Buffer barrier = VkBufferMemoryBarrier.calloc(1, stack);
-                bufferBarrier(barrier.get(0), sampleCaptureBuffer.buffer(),
-                        SampledTexelCapture.BUFFER_BYTES, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
-                        VK10.VK_ACCESS_SHADER_READ_BIT | VK10.VK_ACCESS_SHADER_WRITE_BIT);
-                VK10.vkCmdPipelineBarrier(commandBuffer, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                        VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, null, barrier, null);
-                org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
-            }
-        }
-        if (vertexCaptureArmed && this.frameId != vertexCaptureFillFrame) {
-            vertexCaptureFillFrame = this.frameId;
-            try (MemoryStack stack = MemoryStack.stackPush()) {
-                VK10.vkCmdFillBuffer(commandBuffer, vertexCaptureBuffer.buffer(), 0L,
-                        VertexLightCapture.BUFFER_BYTES, 0);
-                VkBufferMemoryBarrier.Buffer barrier = VkBufferMemoryBarrier.calloc(1, stack);
-                bufferBarrier(barrier.get(0), vertexCaptureBuffer.buffer(),
-                        VertexLightCapture.BUFFER_BYTES, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
-                        VK10.VK_ACCESS_SHADER_READ_BIT | VK10.VK_ACCESS_SHADER_WRITE_BIT);
-                VK10.vkCmdPipelineBarrier(commandBuffer, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                        VK10.VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0, null, barrier, null);
-                org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
-            }
-        }
-        if (fragmentCaptureArmed && this.frameId != fragmentCaptureFillFrame) {
-            fragmentCaptureFillFrame = this.frameId;
-            try (MemoryStack stack = MemoryStack.stackPush()) {
-                VK10.vkCmdFillBuffer(commandBuffer, fragmentCaptureBuffer.buffer(), 0L,
-                        FragmentLightCapture.BUFFER_BYTES, 0);
-                VkBufferMemoryBarrier.Buffer barrier = VkBufferMemoryBarrier.calloc(1, stack);
-                bufferBarrier(barrier.get(0), fragmentCaptureBuffer.buffer(),
-                        FragmentLightCapture.BUFFER_BYTES, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
-                        VK10.VK_ACCESS_SHADER_READ_BIT | VK10.VK_ACCESS_SHADER_WRITE_BIT);
-                VK10.vkCmdPipelineBarrier(commandBuffer, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                        VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, null, barrier, null);
-                org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
-            }
-        }
-        if (k21CaptureArmed && this.frameId != k21CaptureFillFrame) {
-            k21CaptureFillFrame = this.frameId;
-            try (MemoryStack stack = MemoryStack.stackPush()) {
-                VK10.vkCmdFillBuffer(commandBuffer, k21CaptureBuffer.buffer(), 0L,
-                        K21FragmentCapture.BUFFER_BYTES, 0);
-                VkBufferMemoryBarrier.Buffer barrier = VkBufferMemoryBarrier.calloc(1, stack);
-                bufferBarrier(barrier.get(0), k21CaptureBuffer.buffer(),
-                        K21FragmentCapture.BUFFER_BYTES, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
-                        VK10.VK_ACCESS_SHADER_READ_BIT | VK10.VK_ACCESS_SHADER_WRITE_BIT);
-                VK10.vkCmdPipelineBarrier(commandBuffer, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                        VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, null, barrier, null);
-                org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
-            }
-        }
+        // #1494 K22: the capture-family zero-fills used to be recorded here, inside
+        // the already-open dynamic rendering pass - a buffer fill and its transfer
+        // barrier are illegal inside a render pass instance (the K21 run logged
+        // VUID-vkCmdFillBuffer-renderpass x20), so the counter reset the capture
+        // design relies on was never guaranteed. The fills now record at the cull
+        // dispatch seat (recordCaptureFills, called from recordCullDispatch),
+        // which runs once per frame ahead of the first terrain pass, outside any
+        // render pass. Do not move them back into this method.
         // #1822 next30: one reusable ShellStream per frontend. recordPass is
         // synchronized and the draw stage consumes the stream synchronously
         // inside this call (nothing retains it past the return), so reuse
@@ -3562,7 +3510,88 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * Records the main-view cull outside rendering, before the terrain passes in this command
      * buffer. The caller has acquired the scheduler slot for recording.
      */
+    /**
+     * #1494 K22 fill seat: zero-fills the armed capture buffers (sampled-texel,
+     * vertex-light, fragment-light and the K21 per-draw fragment capture) once
+     * per frame and barriers each fill ahead of the shader stages that append
+     * to the buffer. This must be recorded outside any render pass instance:
+     * vkCmdFillBuffer is illegal inside one (VUID-vkCmdFillBuffer-renderpass;
+     * the K21 run's in-pass fills fired exactly that error 20 times, so the
+     * reset was never guaranteed). The caller is recordCullDispatch, which the
+     * backend records once per frame into the frame command buffer ahead of
+     * the first terrain pass, with no pass open. The per-frame gate lives here
+     * (not in the caller) so the reset still lands on frames where the cull
+     * dispatch itself disarms to the CPU fallback below.
+     */
+    private void recordCaptureFills(VkCommandBuffer commandBuffer) {
+        if (sampleCaptureArmed && this.frameId != sampleCaptureFillFrame) {
+            // R-125 sampling instrument Part A: the capture buffer is zero-filled once
+            // per frame, ahead of the frame's first terrain pass, so the drain at the
+            // census' print seat reads exactly one frame's fragments (stream word 0 =
+            // unwritten). The barrier orders the fill before the fragment writes.
+            sampleCaptureFillFrame = this.frameId;
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                VK10.vkCmdFillBuffer(commandBuffer, sampleCaptureBuffer.buffer(), 0L,
+                        SampledTexelCapture.BUFFER_BYTES, 0);
+                VkBufferMemoryBarrier.Buffer barrier = VkBufferMemoryBarrier.calloc(1, stack);
+                bufferBarrier(barrier.get(0), sampleCaptureBuffer.buffer(),
+                        SampledTexelCapture.BUFFER_BYTES, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+                        VK10.VK_ACCESS_SHADER_READ_BIT | VK10.VK_ACCESS_SHADER_WRITE_BIT);
+                VK10.vkCmdPipelineBarrier(commandBuffer, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, null, barrier, null);
+                org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
+            }
+        }
+        if (vertexCaptureArmed && this.frameId != vertexCaptureFillFrame) {
+            vertexCaptureFillFrame = this.frameId;
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                VK10.vkCmdFillBuffer(commandBuffer, vertexCaptureBuffer.buffer(), 0L,
+                        VertexLightCapture.BUFFER_BYTES, 0);
+                VkBufferMemoryBarrier.Buffer barrier = VkBufferMemoryBarrier.calloc(1, stack);
+                bufferBarrier(barrier.get(0), vertexCaptureBuffer.buffer(),
+                        VertexLightCapture.BUFFER_BYTES, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+                        VK10.VK_ACCESS_SHADER_READ_BIT | VK10.VK_ACCESS_SHADER_WRITE_BIT);
+                VK10.vkCmdPipelineBarrier(commandBuffer, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK10.VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0, null, barrier, null);
+                org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
+            }
+        }
+        if (fragmentCaptureArmed && this.frameId != fragmentCaptureFillFrame) {
+            fragmentCaptureFillFrame = this.frameId;
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                VK10.vkCmdFillBuffer(commandBuffer, fragmentCaptureBuffer.buffer(), 0L,
+                        FragmentLightCapture.BUFFER_BYTES, 0);
+                VkBufferMemoryBarrier.Buffer barrier = VkBufferMemoryBarrier.calloc(1, stack);
+                bufferBarrier(barrier.get(0), fragmentCaptureBuffer.buffer(),
+                        FragmentLightCapture.BUFFER_BYTES, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+                        VK10.VK_ACCESS_SHADER_READ_BIT | VK10.VK_ACCESS_SHADER_WRITE_BIT);
+                VK10.vkCmdPipelineBarrier(commandBuffer, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, null, barrier, null);
+                org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
+            }
+        }
+        if (k21CaptureArmed && this.frameId != k21CaptureFillFrame) {
+            k21CaptureFillFrame = this.frameId;
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                VK10.vkCmdFillBuffer(commandBuffer, k21CaptureBuffer.buffer(), 0L,
+                        K21FragmentCapture.BUFFER_BYTES, 0);
+                VkBufferMemoryBarrier.Buffer barrier = VkBufferMemoryBarrier.calloc(1, stack);
+                bufferBarrier(barrier.get(0), k21CaptureBuffer.buffer(),
+                        K21FragmentCapture.BUFFER_BYTES, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+                        VK10.VK_ACCESS_SHADER_READ_BIT | VK10.VK_ACCESS_SHADER_WRITE_BIT);
+                VK10.vkCmdPipelineBarrier(commandBuffer, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, null, barrier, null);
+                org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
+            }
+        }
+    }
+
     public synchronized void recordCullDispatch(VkCommandBuffer commandBuffer, int frameSlot) {
+        // #1494 K22: the capture-family zero-fills record at this seat, before
+        // any guard below can return - this dispatch is recorded once per frame
+        // ahead of the first terrain pass and outside any render pass, which is
+        // the only legal seat for vkCmdFillBuffer (see recordCaptureFills).
+        recordCaptureFills(commandBuffer);
         // A-9: the run split can emit up to MAX_AXIS_RUNS_PER_SECTION commands
         // per section into each axis region; if the device's indirect-count
         // limit cannot draw them all, the tail runs would silently not draw,
