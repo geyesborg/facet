@@ -437,28 +437,62 @@ public final class MobRuleList {
         return null;
     }
 
+    /**
+     * The {@code heights.N=} list: single heights and inclusive ranges, with a
+     * negative end in parentheses as the grammar writes it ({@code (-3)-64}),
+     * mirroring CTM. A token that does not parse is dropped; the caller refuses
+     * the entry when a present key yields no range at all.
+     */
     private static List<HeightRange> parseHeights(List<String> tokens) {
         if (tokens.isEmpty()) {
             return List.of();
         }
         List<HeightRange> out = new ArrayList<>(tokens.size());
         for (String token : tokens) {
-            // Find '-' separator after index 0 so negative min values like "-10-20" parse cleanly.
-            int dash = token.indexOf('-', 1);
-            if (dash > 0 && dash + 1 < token.length()) {
-                Integer a = parseSignedInt(token.substring(0, dash));
-                Integer b = parseSignedInt(token.substring(dash + 1));
-                if (a != null && b != null) {
-                    out.add(new HeightRange(Math.min(a, b), Math.max(a, b)));
-                }
-            } else {
-                Integer single = parseSignedInt(token);
-                if (single != null) {
-                    out.add(new HeightRange(single, single));
-                }
+            HeightRange range = parseHeightRange(token.trim());
+            if (range != null) {
+                out.add(range);
             }
         }
         return out;
+    }
+
+    private static HeightRange parseHeightRange(String token) {
+        // A parenthesised end is one number, sign included: (-3)-64, (-3)-(-1).
+        int dash;
+        if (token.startsWith("(")) {
+            int close = token.indexOf(')');
+            if (close < 0) {
+                return null;
+            }
+            if (close == token.length() - 1) {
+                Integer single = parseHeightEnd(token);
+                return single == null ? null : new HeightRange(single, single);
+            }
+            if (token.charAt(close + 1) != '-') {
+                return null;
+            }
+            dash = close + 1;
+        } else {
+            // Find the separator after index 0 so "-10-20" keeps its sign.
+            dash = token.indexOf('-', 1);
+            if (dash < 0) {
+                Integer single = parseHeightEnd(token);
+                return single == null ? null : new HeightRange(single, single);
+            }
+        }
+        Integer min = parseHeightEnd(token.substring(0, dash));
+        Integer max = parseHeightEnd(token.substring(dash + 1));
+        return min == null || max == null ? null
+                : new HeightRange(Math.min(min, max), Math.max(min, max));
+    }
+
+    private static Integer parseHeightEnd(String text) {
+        String t = text.trim();
+        if (t.startsWith("(") && t.endsWith(")") && t.length() > 2) {
+            t = t.substring(1, t.length() - 1);
+        }
+        return parseSignedInt(t);
     }
 
     private static Integer parseNonNegativeInt(String s) {
