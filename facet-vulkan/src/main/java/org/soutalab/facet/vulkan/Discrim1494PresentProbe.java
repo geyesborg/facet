@@ -1483,6 +1483,11 @@ public final class Discrim1494PresentProbe {
         k31BranchCaptured = false;
         k31PairCaptured = false;
         k31PublishCaptured = false;
+        k32CensusCount = 0;
+        k32CensusOverflow = false;
+        k32ProvByHandle.clear();
+        k32ProvClassByHandle.clear();
+        k32ProvSnapshotDone = false;
         return auditK21Text;
     }
 
@@ -1788,7 +1793,8 @@ public final class Discrim1494PresentProbe {
                 + " k31Branch=" + k31BranchText
                 + " k31Borrowed=" + k31BorrowedText
                 + " k31Owned=" + k31OwnedText
-                + " k31Publish=" + k31PublishText;
+                + " k31Publish=" + k31PublishText
+                + " " + computeK32Text(floor, lane3Now);
     }
 
     // --- #1494 K25 instruments (facet-1494k25impl-1219, PREREG-K25 comment
@@ -2511,6 +2517,332 @@ public final class Discrim1494PresentProbe {
         k31PublishCaptured = true;
         k31PublishText = k29EntryText(guest, image, pixels);
     }
+
+    // --- #1494 K32 instruments (PREREG-K32 in issue #1494 comment
+    // 7869542968): K31-D left the K29 seat's full-black third handle
+    // (guest 568, a Pair colour image by elimination) unattributed:
+    // the K29 seat is last-write-wins and not audit-tied, so its
+    // reading may not witness the audit frame's publication at all.
+    // K32 censuses EVERY publication in the audit interval instead:
+    // M32-A (k32Census) at the publish door, for every door call -
+    // guest, handle, view, extent, route class, owner identity/slot,
+    // the assumed layout, the image's true resting layout, the
+    // same-image early-return flag, and a readback under the true
+    // layout; M32-B the same entry form at the two republication
+    // seats that bypass the door (prune / sync); M32-C (k32Prov) a
+    // handle-keyed provenance registry snapshotted from the target's
+    // live pairs when the interval's first census entry lands;
+    // M32-D the last writer of each censused pair image, joined at
+    // audit time from the K13 ledger, the pair's transparent-black
+    // clear record and the K18 touch census; M32-E (k32Join) the
+    // K25 arm ring's tex0 handles joined to the census by handle.
+    // All seats are recording-only and capture only inside the audit
+    // interval (after the K21 joined batch is noted, before the
+    // audit snapshot); the census and registry reset with the K21
+    // interval in snapshotK21AuditText. The K29 seat stays as-is for
+    // continuity but is EXCLUDED from the K32 verdict (PREREG-K32
+    // section 2, M32-A).
+    static final String K32_FRAME_BORROWED = "FRAME_BORROWED";
+    static final String K32_FRAME_OWNED = "FRAME_OWNED";
+    static final String K32_CHAIN_PAIR = "CHAIN_PAIR";
+    static final String K32_CHAIN_PAIR_SLOT = "CHAIN_PAIR_SLOT";
+    static final String K32_DEFAULT_PAIR = "DEFAULT_PAIR";
+    static final String K32_REPUBLISH_PRUNE = "REPUBLISH_PRUNE";
+    static final String K32_REPUBLISH_SYNC = "REPUBLISH_SYNC";
+    static final String K32_UNKNOWN = "UNKNOWN";
+    /** M32-D writer kinds for the K32 band. */
+    static final int K32_WRITER_NA = 0;
+    static final int K32_WRITER_STORE_NONBLACK = 1;
+    static final int K32_WRITER_ALREADY_BLACK = 2;
+    static final int K32_WRITER_STORE_UNKNOWN = 3;
+
+    private static final int K32_CENSUS_CAP = 64;
+    private static final int[] k32Guests = new int[K32_CENSUS_CAP];
+    private static final long[] k32Images = new long[K32_CENSUS_CAP];
+    private static final long[] k32Views = new long[K32_CENSUS_CAP];
+    private static final int[] k32Widths = new int[K32_CENSUS_CAP];
+    private static final int[] k32Heights = new int[K32_CENSUS_CAP];
+    private static final String[] k32Routes = new String[K32_CENSUS_CAP];
+    private static final long[] k32Identities = new long[K32_CENSUS_CAP];
+    private static final int[] k32Slots = new int[K32_CENSUS_CAP];
+    private static final int[] k32AssumedLayouts = new int[K32_CENSUS_CAP];
+    private static final int[] k32TrueLayouts = new int[K32_CENSUS_CAP];
+    private static final boolean[] k32EarlyReturns = new boolean[K32_CENSUS_CAP];
+    private static final long[] k32Blacks = new long[K32_CENSUS_CAP];
+    private static final long[] k32Totals = new long[K32_CENSUS_CAP];
+    private static final boolean[] k32ClearedFlags = new boolean[K32_CENSUS_CAP];
+    private static int k32CensusCount;
+    private static boolean k32CensusOverflow;
+    private static int k32Readbacks;
+    private static final java.util.HashMap<Long, String> k32ProvByHandle =
+            new java.util.HashMap<>();
+    private static final java.util.HashMap<Long, String> k32ProvClassByHandle =
+            new java.util.HashMap<>();
+    private static boolean k32ProvSnapshotDone;
+    private static String auditK32Text = "k32Census=none k32Prov=none k32Join=none k32Band=K32-E";
+
+    /** Pure: whether a route class is a Pair provenance class. */
+    static boolean k32IsPairClass(String route) {
+        return K32_CHAIN_PAIR.equals(route) || K32_CHAIN_PAIR_SLOT.equals(route)
+                || K32_DEFAULT_PAIR.equals(route);
+    }
+
+    /** Pure: one M32-C provenance registry entry's text form. */
+    static String k32ProvText(long handle, String route, long identity, int slot,
+            int width, int height, int format, long serial) {
+        return "0x" + Long.toHexString(handle) + ":" + route
+                + ":id=" + (identity == Long.MIN_VALUE ? "none" : "0x" + Long.toHexString(identity))
+                + ":slot=" + slot + ":" + width + "x" + height
+                + ":fmt=" + format + ":serial=" + serial;
+    }
+
+    /** Pure: one M32-A/B census entry's text form. */
+    static String k32EntryText(int guest, long image, long view, int width, int height,
+            String route, long identity, int slot, int assumedLayout, int trueLayout,
+            boolean earlyReturn, long black, long total, String writer) {
+        return guest + ":0x" + Long.toHexString(image) + ":0x" + Long.toHexString(view)
+                + ":" + width + "x" + height + ":" + route
+                + ":id=" + (identity == Long.MIN_VALUE ? "none" : "0x" + Long.toHexString(identity))
+                + ":slot=" + slot
+                + ":assumed=" + layoutName(assumedLayout) + ":true=" + layoutName(trueLayout)
+                + ":early=" + earlyReturn + ":rb=" + black + "/" + total
+                + ":writer=" + writer;
+    }
+
+    /**
+     * Pure: the M32-D writer form for one pair image. A producing
+     * window in the K13 ledger is a STORE of its load op; a pair the
+     * ledger never wrote but the target records as cleared
+     * transparent-black is CLEAR_ONLY; a pair with neither record was
+     * never written since allocation (NONE).
+     */
+    static String k32WriterText(boolean hasWindow, int loadOp, long draws,
+            boolean clearedTransparentBlack, boolean windowKnown) {
+        if (!windowKnown) return "NA";
+        if (hasWindow) return "STORE:" + loadOpName(loadOp) + ":draws=" + draws;
+        return clearedTransparentBlack ? "CLEAR_ONLY" : "NONE";
+    }
+
+    /** Pure: the M32-D writer kind the K32 band consumes. */
+    static int k32WriterKind(boolean hasWindow, int loadOp, long draws,
+            boolean clearedTransparentBlack, boolean windowKnown) {
+        if (!windowKnown) return K32_WRITER_NA;
+        if (!hasWindow) return K32_WRITER_ALREADY_BLACK;
+        if (clearedTransparentBlack || draws <= 0L) return K32_WRITER_ALREADY_BLACK;
+        if (loadOp == LOADOP_CLEAR) return K32_WRITER_STORE_UNKNOWN;
+        return K32_WRITER_STORE_NONBLACK;
+    }
+
+    /**
+     * Pure: the PREREG-K32 verdict band, applied mechanically.
+     * K32-A when the 568-class entry is a Pair publication, full-black
+     * at the door, whose producing window stored non-black content;
+     * K32-B when that pair's content was already full-black at its
+     * producing window; K32-C when no 568-class entry exists at the
+     * door or the republication seats yet a K29-form slot or an M32-E
+     * arm still names a full-black third handle; K32-D when the
+     * 568-class entry is a frame image published under an alias name;
+     * K32-E when any required seat is missing (instrument fault).
+     */
+    static String k32Band(boolean censusEmpty, boolean has568, boolean provKnown,
+            String provClass, boolean doorFullBlack, int writerKind, boolean thirdNamed) {
+        if (censusEmpty) return "K32-E";
+        if (!has568) return thirdNamed ? "K32-C" : "K32-E";
+        if (!provKnown || writerKind == K32_WRITER_NA) return "K32-E";
+        if (K32_FRAME_OWNED.equals(provClass) || K32_FRAME_BORROWED.equals(provClass)) {
+            return "K32-D";
+        }
+        if (!k32IsPairClass(provClass)) return "K32-E";
+        if (writerKind == K32_WRITER_STORE_NONBLACK) {
+            return doorFullBlack ? "K32-A" : "K32-E";
+        }
+        if (writerKind == K32_WRITER_ALREADY_BLACK) return "K32-B";
+        return "K32-E";
+    }
+
+    /** Pure: the 568-class predicate - a censused handle equal to neither frame handle. */
+    static boolean k32IsThirdHandle(long image, long borrowed, long owned) {
+        return image != 0L && image != borrowed && image != owned;
+    }
+
+    /** M32 seat gate: the audit interval is open (joined batch noted, snapshot not yet taken). */
+    public static synchronized boolean k32ShouldCensus() {
+        return enabled() && k21JoinedIndexCount >= 0L && k32Readbacks < 512;
+    }
+
+    /** Whether the interval's M32-C snapshot still has to be taken by the caller. */
+    public static synchronized boolean k32ProvSnapshotPending() {
+        return enabled() && k21JoinedIndexCount >= 0L && !k32ProvSnapshotDone;
+    }
+
+    /** M32-C seat: one provenance registry entry (snapshot or census-time). */
+    public static synchronized void noteK32Provenance(long handle, String route, long identity,
+            int slot, int width, int height, int format, long serial) {
+        if (!enabled() || handle == 0L) return;
+        k32ProvByHandle.put(handle, k32ProvText(handle, route, identity, slot,
+                width, height, format, serial));
+        k32ProvClassByHandle.put(handle, route);
+    }
+
+    /** M32-C seat: marks the interval's live-pair snapshot complete. */
+    public static synchronized void noteK32ProvSnapshotDone() {
+        k32ProvSnapshotDone = true;
+    }
+
+    /** M32-A/B seat: one census entry with its true-layout readback. */
+    public static synchronized void noteK32Census(int guest, long image, long view,
+            int width, int height, String route, long identity, int slot,
+            int assumedLayout, int trueLayout, boolean earlyReturn, int[] pixels,
+            boolean clearedTransparentBlack) {
+        if (!enabled()) return;
+        k32Readbacks++;
+        int idx;
+        if (k32CensusCount < K32_CENSUS_CAP) {
+            idx = k32CensusCount++;
+        } else {
+            idx = K32_CENSUS_CAP - 1;
+            k32CensusOverflow = true;
+        }
+        k32Guests[idx] = guest;
+        k32Images[idx] = image;
+        k32Views[idx] = view;
+        k32Widths[idx] = width;
+        k32Heights[idx] = height;
+        k32Routes[idx] = route;
+        k32Identities[idx] = identity;
+        k32Slots[idx] = slot;
+        k32AssumedLayouts[idx] = assumedLayout;
+        k32TrueLayouts[idx] = trueLayout;
+        k32EarlyReturns[idx] = earlyReturn;
+        k32Blacks[idx] = pixels == null || pixels.length == 0 ? -1L : k17CountBlackPixels(pixels);
+        k32Totals[idx] = pixels == null ? 0L : pixels.length;
+        k32ClearedFlags[idx] = clearedTransparentBlack;
+        if (!k32ProvByHandle.containsKey(image)) {
+            noteK32Provenance(image, route, identity, slot, width, height, -1, -1L);
+        }
+    }
+
+    /** The M32-D writer text for census entry {@code idx}, joined from the K13 ledger. */
+    private static String k32WriterFor(int idx) {
+        if (!k32IsPairClass(k32Routes[idx])) return "NA";
+        long image = k32Images[idx];
+        for (int i = k13LedgerCount - 1; i >= 0; i--) {
+            if (k16Images[i] != image) continue;
+            long end = i + 1 < k13LedgerCount ? k13Snapshots[i + 1] : DrawCounters.recordedDraws();
+            long draws = Math.max(0L, end - k13Snapshots[i]);
+            return k32WriterText(true, k13LoadOps[i], draws, k32ClearedFlags[idx], true);
+        }
+        return k32WriterText(false, LOADOP_LOAD, 0L, k32ClearedFlags[idx], true);
+    }
+
+    private static int k32WriterKindFor(int idx) {
+        if (!k32IsPairClass(k32Routes[idx])) return K32_WRITER_NA;
+        long image = k32Images[idx];
+        for (int i = k13LedgerCount - 1; i >= 0; i--) {
+            if (k16Images[i] != image) continue;
+            long end = i + 1 < k13LedgerCount ? k13Snapshots[i + 1] : DrawCounters.recordedDraws();
+            long draws = Math.max(0L, end - k13Snapshots[i]);
+            return k32WriterKind(true, k13LoadOps[i], draws, k32ClearedFlags[idx], true);
+        }
+        return k32WriterKind(false, LOADOP_LOAD, 0L, k32ClearedFlags[idx], true);
+    }
+
+    /** Pure: the M32-E join text - arm tex0 handles matched against census handles. */
+    static String k32JoinText(long[] censusImages, int[] censusGuests,
+            long[] armTex0s, int armCount) {
+        StringBuilder out = new StringBuilder();
+        for (int a = 0; a < armCount; a++) {
+            if (armTex0s[a] == 0L) continue;
+            int match = -1;
+            for (int c = 0; c < censusImages.length; c++) {
+                if (censusImages[c] == armTex0s[a]) { match = c; break; }
+            }
+            if (out.length() > 0) out.append(',');
+            out.append("0x").append(Long.toHexString(armTex0s[a])).append(':')
+                    .append(match >= 0 ? "guest=" + censusGuests[match] : "no-census");
+        }
+        return out.length() == 0 ? "none" : out.toString();
+    }
+
+    private static String computeK32Text(long floor, long now) {
+        if (k32CensusCount <= 0) {
+            auditK32Text = "k32Census=none k32Prov=" + k32ProvTextAll()
+                    + " k32Join=none k32Band=K32-E";
+            return auditK32Text;
+        }
+        // The audit frame's borrowed / owned handles, from the M31 seats
+        // when they fired and from the live borrow record otherwise.
+        long borrowed = currentBorrowImage;
+        long owned = 0L;
+        // The owned handle rides in the M31-B seat text ("0:0x<handle>:...").
+        if (k31OwnedText != null && k31OwnedText.startsWith("0:0x")) {
+            int end = k31OwnedText.indexOf(':', 2);
+            if (end > 4) {
+                try {
+                    owned = Long.parseLong(k31OwnedText.substring(4, end), 16);
+                } catch (NumberFormatException ignored) {
+                    owned = 0L;
+                }
+            }
+        }
+        StringBuilder census = new StringBuilder();
+        for (int i = 0; i < k32CensusCount; i++) {
+            if (i > 0) census.append(',');
+            census.append(k32EntryText(k32Guests[i], k32Images[i], k32Views[i],
+                    k32Widths[i], k32Heights[i], k32Routes[i], k32Identities[i], k32Slots[i],
+                    k32AssumedLayouts[i], k32TrueLayouts[i], k32EarlyReturns[i],
+                    k32Blacks[i], k32Totals[i], k32WriterFor(i)));
+        }
+        if (k32CensusOverflow) census.append(",+overflow");
+        // M32-E: the K25 arm ring's tex0 handles over the post-content span.
+        int n = k24ArmSize;
+        long[] armTex0s = new long[n];
+        for (int i = 0; i < n; i++) {
+            int s = (k24ArmHead + K24_ARM_RING_CAP - n + i) % K24_ARM_RING_CAP;
+            armTex0s[i] = k24ArmOrdinals[s] > floor && k24ArmOrdinals[s] <= now
+                    ? k25ArmTex0[s] : 0L;
+        }
+        long[] censusImages = new long[k32CensusCount];
+        int[] censusGuests = new int[k32CensusCount];
+        System.arraycopy(k32Images, 0, censusImages, 0, k32CensusCount);
+        System.arraycopy(k32Guests, 0, censusGuests, 0, k32CensusCount);
+        String join = k32JoinText(censusImages, censusGuests, armTex0s, n);
+        // The 568-class entry: an arm-sampled third handle (M32-E) that the
+        // census also witnessed, per PREREG-K32 section 3.
+        int s568 = -1;
+        for (int a = 0; a < n; a++) {
+            if (armTex0s[a] == 0L || !k32IsThirdHandle(armTex0s[a], borrowed, owned)) continue;
+            for (int c = 0; c < k32CensusCount; c++) {
+                if (k32Images[c] == armTex0s[a]) { s568 = c; break; }
+            }
+            if (s568 >= 0) break;
+        }
+        boolean thirdNamed = !"NA".equals(k29PrePublishText) || s568 >= 0;
+        String band;
+        if (s568 < 0) {
+            band = k32Band(false, false, false, K32_UNKNOWN, false, K32_WRITER_NA, thirdNamed);
+        } else {
+            String provClass = k32ProvClassByHandle.get(k32Images[s568]);
+            boolean fullBlack = k32Totals[s568] > 0L && k32Blacks[s568] == k32Totals[s568];
+            band = k32Band(false, true, provClass != null,
+                    provClass == null ? k32Routes[s568] : provClass,
+                    fullBlack, k32WriterKindFor(s568), thirdNamed);
+        }
+        auditK32Text = "k32Census=" + census + " k32Prov=" + k32ProvTextAll()
+                + " k32Join=" + join + " k32Band=" + band;
+        return auditK32Text;
+    }
+
+    private static String k32ProvTextAll() {
+        if (k32ProvByHandle.isEmpty()) return "none";
+        StringBuilder out = new StringBuilder();
+        for (java.util.Map.Entry<Long, String> e : k32ProvByHandle.entrySet()) {
+            if (out.length() > 0) out.append(',');
+            out.append(e.getValue());
+        }
+        return out.toString();
+    }
+
 
     /** Pure: names a VkAttachmentLoadOp value. */
     static String loadOpName(int vkLoadOp) {
