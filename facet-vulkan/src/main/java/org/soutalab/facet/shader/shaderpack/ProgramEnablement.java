@@ -24,7 +24,9 @@ import java.util.Optional;
  * value the pack declared for it. An identifier the option set does not define
  * evaluates to false: a gate can only be opened by an option the pack itself
  * declares, so an unresolved gate keeps its program off instead of running it
- * unconditionally.
+ * unconditionally. A malformed expression likewise evaluates to false,
+ * negated or not: a missing operand or closing parenthesis never opens
+ * the gate.
  */
 public final class ProgramEnablement {
 
@@ -44,7 +46,7 @@ public final class ProgramEnablement {
 		}
 		Parser parser = new Parser(trimmed, values);
 		boolean result = parser.parseOr().truthy();
-		return result && parser.atEnd();
+		return !parser.malformed && result && parser.atEnd();
 	}
 
 	/**
@@ -71,6 +73,10 @@ public final class ProgramEnablement {
 		private final String input;
 		private final OptionValues values;
 		private int pos;
+		// Set when an operand or closing parenthesis is missing. The parse
+		// still returns a synthetic false operand so it can run to the end,
+		// but a negation must not turn that false into an open gate.
+		private boolean malformed;
 
 		Parser(String input, OptionValues values) {
 			this.input = input;
@@ -123,6 +129,7 @@ public final class ProgramEnablement {
 		Operand parseComparison() {
 			Operand lhs = parseOperand();
 			if (lhs == null) {
+				malformed = true;
 				return new Operand(null, false);
 			}
 			skipWhitespace();
@@ -133,6 +140,7 @@ public final class ProgramEnablement {
 			}
 			Operand rhs = parseOperand();
 			if (rhs == null) {
+				malformed = true;
 				return new Operand(null, false);
 			}
 			return Operand.ofBoolean(lhs.compare(operator, rhs));
@@ -154,6 +162,8 @@ public final class ProgramEnablement {
 			skipWhitespace();
 			if (pos < input.length() && input.charAt(pos) == ')') {
 				pos++;
+			} else {
+				malformed = true;
 			}
 			return inner;
 		}
