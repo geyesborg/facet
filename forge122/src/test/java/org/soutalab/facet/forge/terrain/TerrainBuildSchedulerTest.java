@@ -54,6 +54,39 @@ class TerrainBuildSchedulerTest {
     }
 
     @Test
+    void timingCensusReportsSubMillisecondAveragesInMicroseconds() throws Exception {
+        assertEquals("0.0", TerrainBuildScheduler.formatMicros(0L));
+        assertEquals("0.0", TerrainBuildScheduler.formatMicros(99L));
+        assertEquals("0.1", TerrainBuildScheduler.formatMicros(100L));
+        assertEquals("123.4", TerrainBuildScheduler.formatMicros(123_456L));
+        assertEquals("1500.0", TerrainBuildScheduler.formatMicros(1_500_000L));
+        assertEquals("0.0", TerrainBuildScheduler.formatMicros(-5L), "a negative clock step never prints");
+        WorldSectionSnapshot snap = new WorldSectionSnapshot();
+        snap.fill(0, 0, 0);
+        java.util.Arrays.fill(snap.skyLight(), (byte) 15);
+        snap.states()[WorldSectionSnapshot.index(8, 8, 8)] = 1;
+        try (TerrainBuildScheduler scheduler = new TerrainBuildScheduler(2)) {
+            assertEquals(" meshDone=0 meshCancelledQueued=0", scheduler.buildTimingCensusFragment());
+            MeshBuffers out = scheduler.build(snap, new SectionMesherTest.Stub(),
+                    MesherOptions.PACK_OFF).get(30, TimeUnit.SECONDS);
+            scheduler.releaseBuffers(out);
+            String fragment = scheduler.buildTimingCensusFragment();
+            assertTrue(fragment.startsWith(" meshDone=1 "), fragment);
+            for (String key : new String[]{"meshQueueWaitMsAvg=", "meshServiceMsAvg=",
+                    "meshQueueWaitUsAvg=", "meshQueueWaitUsMax=", "meshPreMeshUsAvg=",
+                    "meshServiceUsAvg=", "meshServiceUsMax="}) {
+                assertTrue(fragment.contains(key), key + " in " + fragment);
+            }
+            // A real build takes longer than zero time, so the us average is not the 0.0 the
+            // whole-ms average cannot tell apart from "not measured".
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("meshServiceUsAvg=(\\d+)\\.(\\d)").matcher(fragment);
+            assertTrue(m.find(), fragment);
+            assertTrue(Double.parseDouble(m.group(1) + "." + m.group(2)) > 0.0, fragment);
+        }
+    }
+
+    @Test
     void ioRunsOnVirtualThreads() throws Exception {
         try (TerrainBuildScheduler scheduler = new TerrainBuildScheduler(2)) {
             Boolean virtual = scheduler.io(() -> Thread.currentThread().isVirtual())
