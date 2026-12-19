@@ -305,6 +305,27 @@ class CustomSkyContractTest {
     }
 
     @Test
+    void registryIdBiomeSpellingMatchesCameraDisplayName() {
+        // OptiDocs lists biomes by id; extreme_hills / minecraft:plains must
+        // match the camera biome display names "Extreme Hills" / "Plains".
+        SkyLayer layer = parseValid(
+                "startFadeIn=6:00\nendFadeIn=7:00\nendFadeOut=18:00\n"
+                        + "biomes=extreme_hills minecraft:plains the_nether\n",
+                G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
+
+        assertEquals(1.0f, SkyEvaluator.rawPositionWeight(layer, frame(6000, 6000.0, 0f, 0f, 0f, "Extreme Hills", 64)));
+        assertEquals(1.0f, SkyEvaluator.rawPositionWeight(layer, frame(6000, 6000.0, 0f, 0f, 0f, "Plains", 64)));
+        assertEquals(1.0f, SkyEvaluator.rawPositionWeight(layer, frame(6000, 6000.0, 0f, 0f, 0f, "Hell", 64)));
+        assertEquals(0.0f, SkyEvaluator.rawPositionWeight(layer, frame(6000, 6000.0, 0f, 0f, 0f, "Desert", 64)));
+
+        // Legacy spaceless display spelling keeps matching.
+        SkyLayer legacy = parseValid(
+                "startFadeIn=6:00\nendFadeIn=7:00\nendFadeOut=18:00\nbiomes=ExtremeHills\n",
+                G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
+        assertEquals(1.0f, SkyEvaluator.rawPositionWeight(legacy, frame(6000, 6000.0, 0f, 0f, 0f, "Extreme Hills", 64)));
+    }
+
+    @Test
     void scannerEnforcesGapTerminationAndProfileRules() throws IOException {
         Map<String, byte[]> files = new LinkedHashMap<>();
         String validG5 = "startFadeIn=6:00\nendFadeIn=7:00\nendFadeOut=18:00\n";
