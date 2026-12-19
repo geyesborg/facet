@@ -7,9 +7,12 @@ import java.util.List;
 import javax.imageio.ImageIO;
 
 import net.minecraft.block.Block;
+import net.minecraft.block.BlockDoublePlant;
 import net.minecraft.block.BlockGrass;
 import net.minecraft.block.BlockLeaves;
 import net.minecraft.block.BlockLiquid;
+import net.minecraft.block.BlockTallGrass;
+import net.minecraft.block.BlockVine;
 import net.minecraft.block.material.Material;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.entity.Entity;
@@ -169,22 +172,42 @@ public final class McPatcherRuntime {
         if (colors == null || colors.isEmpty() || world == null || pos == null) {
             return vanilla;
         }
-        CustomColors.Channel channel = channelFor(state.getBlock());
+        CustomColors.Channel channel = channelFor(state);
         if (channel == null) {
             return vanilla;
         }
-        Biome biome = world.getBiome(pos);
+        // Vanilla's double-plant handler samples the biome at the lower
+        // half; mirror it so both halves resolve to the same colour.
+        BlockPos biomePos = state.getBlock() instanceof BlockDoublePlant
+                && state.getValue(BlockDoublePlant.HALF) == BlockDoublePlant.EnumBlockHalf.UPPER
+                ? pos.down() : pos;
+        Biome biome = world.getBiome(biomePos);
         String biomeName = biome.getRegistryName() == null ? null : biome.getRegistryName().toString();
         return colors.resolve(channel, biomeName,
-                biome.getTemperature(pos), biome.getRainfall(), vanilla);
+                biome.getTemperature(biomePos), biome.getRainfall(), vanilla);
     }
 
-    /** The channel a block's vanilla tint belongs to, or null when Custom Colors never governs it. */
-    static CustomColors.Channel channelFor(Block block) {
-        if (block instanceof BlockGrass) {
+    /**
+     * The channel a state's vanilla tint belongs to, or null when Custom
+     * Colors never governs it. Mirrors the vanilla 1.12.2
+     * {@code BlockColors} registrations that sample the grass/foliage
+     * tables: tall grass samples the grass table in-world for every type,
+     * double plants only for the grass/fern variants (the flower variants'
+     * handler returns -1, so they stay vanilla), and vines sample the
+     * foliage table like leaves.
+     */
+    static CustomColors.Channel channelFor(IBlockState state) {
+        Block block = state.getBlock();
+        if (block instanceof BlockGrass || block instanceof BlockTallGrass) {
             return CustomColors.Channel.GRASS;
         }
-        if (block instanceof BlockLeaves) {
+        if (block instanceof BlockDoublePlant) {
+            BlockDoublePlant.EnumPlantType variant = state.getValue(BlockDoublePlant.VARIANT);
+            return variant == BlockDoublePlant.EnumPlantType.GRASS
+                    || variant == BlockDoublePlant.EnumPlantType.FERN
+                    ? CustomColors.Channel.GRASS : null;
+        }
+        if (block instanceof BlockLeaves || block instanceof BlockVine) {
             return CustomColors.Channel.FOLIAGE;
         }
         if (block instanceof BlockLiquid && block.getDefaultState().getMaterial() == Material.WATER) {
