@@ -355,6 +355,16 @@ public final class AsyncComputeQueue {
     }
 
     /**
+     * Pure predicate for the #1878 Hi-Z serialization gate (unit-testable without
+     * native Vulkan): a previous submission needs no wait when nothing was ever
+     * submitted for the pyramid (value 0) or the queue's completed counter has
+     * already reached it.
+     */
+    public static boolean previousComplete(long completedValue, long previousValue) {
+        return previousValue <= 0L || completedValue >= previousValue;
+    }
+
+    /**
      * Issue #1878 instrument (PREREG-1878-SUBMITSEAT, instrument 1): every path that first
      * learns the device is lost funnels through here, and the first transition prints one
      * {@code FACET_ACQ_DEVICE_LOST_FLIP} line with the transition time and the compute
