@@ -256,17 +256,32 @@ public class ShaderProperties {
 
 			handlePassDirective("scale.", key, value, pass -> {
 				float scale, offsetX = 0.0f, offsetY = 0.0f;
-				String[] parts = value.split(" ");
+				String[] parts = value.strip().split("\\s+");
+
+				// The grammar is "scale" or "scale offsetX offsetY", each 0.0 to 1.0.
+				// Any other token count used to apply the first three and ignore the
+				// rest, and NaN or an out-of-range value was stored unchecked.
+				if (parts.length != 1 && parts.length != 3) {
+					ShaderLogger.LOGGER.error("Unable to parse scale directive for " + pass
+							+ ": expected 1 or 3 values, got " + parts.length + ": " + value);
+					return;
+				}
 
 				try {
 					scale = Float.parseFloat(parts[0]);
 
-					if (parts.length > 1) {
+					if (parts.length == 3) {
 						offsetX = Float.parseFloat(parts[1]);
 						offsetY = Float.parseFloat(parts[2]);
 					}
-				} catch (NumberFormatException | ArrayIndexOutOfBoundsException e) {
+				} catch (NumberFormatException e) {
 					ShaderLogger.LOGGER.error("Unable to parse scale directive for " + pass + ": " + value, e);
+					return;
+				}
+
+				if (!inUnitRange(scale) || !inUnitRange(offsetX) || !inUnitRange(offsetY)) {
+					ShaderLogger.LOGGER.error("Unable to use scale directive for " + pass
+							+ ": values must be finite and between 0.0 and 1.0: " + value);
 					return;
 				}
 
@@ -984,5 +999,9 @@ public class ShaderProperties {
 			ShaderLogger.LOGGER.error("Failed to parse texture dimensions for {}: {}", key, e.getMessage());
 			return null;
 		}
+	}
+
+	private static boolean inUnitRange(float value) {
+		return Float.isFinite(value) && value >= 0.0f && value <= 1.0f;
 	}
 }
