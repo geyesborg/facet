@@ -102,10 +102,15 @@ public record ScannedCtmRule(
                 continue;
             }
             var properties = blockEntryProperties(entry);
-            if (properties.isEmpty()) {
+            if (properties != null && properties.isEmpty()) {
                 return true;
             }
             restricted = true;
+            if (properties == null) {
+                // An unreadable property: this entry matches no state, instead of
+                // reading as the plain block name and widening the rule.
+                continue;
+            }
             boolean all = true;
             for (var property : properties.entrySet()) {
                 String value = propertyValue.apply(property.getKey());
@@ -130,7 +135,11 @@ public record ScannedCtmRule(
         return seg[0];
     }
 
-    /** The property restrictions of a {@code matchBlocks} entry: property to allowed values. */
+    /**
+     * The property restrictions of a {@code matchBlocks} entry: property to allowed values, or
+     * null when one of them cannot be read (no {@code =}, a name or no value at all). A property
+     * written more than once keeps only the values every spelling allows.
+     */
     static java.util.Map<String, java.util.Set<String>> blockEntryProperties(String entry) {
         String[] seg = entry.split(":");
         int first = seg.length >= 2 && !seg[1].contains("=") ? 2 : 1;
@@ -138,7 +147,7 @@ public record ScannedCtmRule(
         for (int i = first; i < seg.length; i++) {
             int eq = seg[i].indexOf('=');
             if (eq <= 0) {
-                continue;
+                return null;
             }
             var values = new java.util.LinkedHashSet<String>();
             for (String value : seg[i].substring(eq + 1).split(",")) {
@@ -146,9 +155,14 @@ public record ScannedCtmRule(
                     values.add(value);
                 }
             }
-            if (!values.isEmpty()) {
-                properties.put(seg[i].substring(0, eq), java.util.Set.copyOf(values));
+            if (values.isEmpty()) {
+                return null;
             }
+            properties.merge(seg[i].substring(0, eq), java.util.Set.copyOf(values), (a, c) -> {
+                var both = new java.util.LinkedHashSet<>(a);
+                both.retainAll(c);
+                return java.util.Set.copyOf(both);
+            });
         }
         return properties;
     }
