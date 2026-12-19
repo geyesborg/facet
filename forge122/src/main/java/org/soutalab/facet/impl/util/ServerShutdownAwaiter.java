@@ -16,8 +16,12 @@ public final class ServerShutdownAwaiter {
             for (;;) {
                 // Minecraft sets this after stopServer/handleServerStopped, when no further tick can run the task.
                 if (!task.isDone() && serverStopped.getAsBoolean()) {
-                    task.cancel(false);
-                    return null;
+                    if (task.cancel(false)) {
+                        return null;
+                    }
+                    // The cancel was refused: the task finished meanwhile. Go round again so
+                    // the get below returns its result or throws its failure.
+                    continue;
                 }
                 try {
                     return task.get(50, TimeUnit.MILLISECONDS);
