@@ -1,6 +1,9 @@
 package org.soutalab.facet.core.mcpatcher;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -10,8 +13,12 @@ import java.util.Map;
  * colour resolution the terrain/item colour paths consult instead of
  * the vanilla tables.
  *
- * <p>Grammar (OptiFine {@code color.properties} form, the form real
- * 1.12.2 packs ship):</p>
+ * <p>Grammar currently honoured by Facet. Note this is not the
+ * OptiFine {@code color.properties} grammar real packs ship
+ * ({@code particle.*}, {@code potion.*}, {@code lilypad},
+ * {@code palette.format}, fixed-name {@code colormap/*.png}, ...);
+ * those keys are recorded by {@link #unsupportedKeys()} instead of
+ * being dropped silently, pending real spec support:</p>
  * <ul>
  *   <li>{@code grass}, {@code foliage}, {@code water}, {@code sky},
  *       {@code fog} — one fixed hex colour for the whole game.</li>
@@ -45,6 +52,7 @@ public final class CustomColors {
     private final Map<Channel, String> palettePaths = new HashMap<>();
     private final Map<Channel, Map<String, Integer>> biomeFixed = new HashMap<>();
     private final Map<Channel, Colormap> palettes = new HashMap<>();
+    private final List<String> unsupportedKeys = new ArrayList<>();
     private Integer sky;
     private Integer fog;
 
@@ -81,6 +89,7 @@ public final class CustomColors {
         }
         out.sky = parseHex(props.get("sky"));
         out.fog = parseHex(props.get("fog"));
+        out.collectUnsupportedKeys(props);
         return out;
     }
 
@@ -141,6 +150,43 @@ public final class CustomColors {
         }
         Integer colour = fixed.get(channel);
         return colour != null ? colour : vanillaFallback;
+    }
+
+    /**
+     * Keys present in the file that Facet does not honour, in file
+     * order, de-duplicated: real OptiFine spec keys, {@code sky}/
+     * {@code fog} (parsed but no consumer yet), and honoured keys
+     * whose value is garbled. Empty when everything was honoured.
+     */
+    public List<String> unsupportedKeys() {
+        return List.copyOf(unsupportedKeys);
+    }
+
+    private void collectUnsupportedKeys(McPatcherProperties props) {
+        LinkedHashSet<String> unsupported = new LinkedHashSet<>();
+        for (Map.Entry<String, List<String>> e : props.asMap().entrySet()) {
+            String key = e.getKey();
+            String value = e.getValue().isEmpty() ? null : e.getValue().get(e.getValue().size() - 1);
+            if (!isHonoured(key, value)) {
+                unsupported.add(key);
+            }
+        }
+        unsupportedKeys.addAll(unsupported);
+    }
+
+    private boolean isHonoured(String key, String value) {
+        for (Channel channel : Channel.values()) {
+            if (key.equals(channel.key)) {
+                return parseHex(value) != null;
+            }
+            if (key.equals(channel.key + ".palette")) {
+                return value != null && !value.isBlank();
+            }
+            if (key.startsWith(channel.key + ".")) {
+                return parseHex(value) != null;
+            }
+        }
+        return false;
     }
 
     public Integer sky() {
