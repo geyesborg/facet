@@ -825,6 +825,47 @@ class FacetTerrainDriverTest {
                 "the carrier holds the buffers' concatenated mid column itself");
     }
 
+    @Test
+    void toRawSharesTheBuffersOwnWrapperArrays() throws Exception {
+        // facet-perfnext-1220 (#1822 census candidate 3): toRaw used to allocate
+        // twelve fresh wrapper arrays per section upload - ten per-layer tables
+        // plus the two int[3] count arrays - just to re-wrap the wrappers MeshBuffers
+        // already maintains. The carrier must now share those wrappers themselves,
+        // under the raw's existing borrowed-array contract (consumed synchronously
+        // by uploadRaw before the buffers return to the pool).
+        MeshBuffers buffers = new MeshBuffers();
+        buffers.reset(true, true, true);
+        PackedAxisQuad quad = PackedAxisQuad.of(0, 0, 0, 1, false, 1, 1, 3, 0, 0, 15, 15,
+                255, 0, 0, 0, 0);
+        buffers.addAxisQuad(0, quad, (short) 0, 1000, 1001, 0.10f, 0.11f);
+        float[] positions = new float[12];
+        int[] uv = new int[4];
+        buffers.addGeneralQuad(2, positions, 1, 0, 0, 0, uv, 255, 2200, 2201, 0.50f, 0.51f);
+        buffers.prepareTranslucentMeta();
+
+        SectionGeometryRaw raw = toRaw(buffers);
+        assertSame(buffers.axisWordsByLayer(), raw.axisWords(), "axis words wrapper");
+        assertSame(buffers.axisCounts(), raw.axisCounts(), "axis counts array");
+        assertSame(buffers.axisAuxByLayer(), raw.axisAux(), "axis aux wrapper");
+        assertSame(buffers.generalCounts(), raw.generalCounts(), "general counts array");
+        assertSame(buffers.axisLightByLayer(), raw.axisLight(), "axis light wrapper");
+        assertSame(buffers.generalLightByLayer(), raw.generalLight(), "general light wrapper");
+        assertSame(buffers.axisMidByLayer(), raw.axisMid(), "axis mid wrapper");
+        assertSame(buffers.generalMidByLayer(), raw.generalMid(), "general mid wrapper");
+        assertSame(buffers.generalAuxByLayer(), raw.generalAux(), "general aux wrapper");
+        assertSame(buffers.axisMidBlockByLayer(), raw.axisMidBlock(), "axis mid-block wrapper");
+        assertSame(buffers.generalMidBlockByLayer(), raw.generalMidBlock(),
+                "general mid-block wrapper");
+        assertSame(buffers.generalWordsByLayer(), raw.generalWords(), "general words wrapper");
+        assertEquals(1, raw.axisQuadCount());
+        assertEquals(1, raw.generalQuadCount());
+        // The shared counts are live: a later append on the same buffers is visible
+        // through the array the carrier holds, which is exactly why the contract
+        // forbids retaining the carrier past the synchronous upload.
+        buffers.addAxisQuad(1, quad, (short) 0, 1100, 1101, 0.30f, 0.31f);
+        assertEquals(2, raw.axisQuadCount(), "shared count array tracks the buffers");
+    }
+
     // ------------------------------------------------------------------
     // Bundle M (R4-20 / R4-22): the scheduleBuilds top-K selection and the
     // block-entity index's containment rule.

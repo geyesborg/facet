@@ -353,6 +353,76 @@ public final class MeshBuffers {
     // reset on the next build, so a reader must consume them synchronously and retain
     // nothing - the upload chain does exactly that before the buffers return to the pool.
 
+    // The per-layer wrapper arrays themselves, for FacetTerrainDriver.toRaw: the raw
+    // carrier's components are exactly these wrappers, so handing them over directly
+    // saves the twelve fresh wrapper arrays (ten T[][] layer tables plus the two
+    // int[3] count arrays, ~0.5 KB) the driver used to allocate per section upload to
+    // re-wrap what already exists in this shape. Same borrowed-array contract as the
+    // per-layer accessors below: live, consumed synchronously by uploadRaw, never
+    // retained - and the record constructor's null-filling cannot fire here because
+    // every layer slot is initialised in the constructor and only ever replaced by a
+    // grown array, never by null.
+
+    /** All layers' packed axis words, indexed by layer. */
+    public int[][] axisWordsByLayer() {
+        return axisWords;
+    }
+
+    /** The per-layer axis quad counts, indexed by layer (live; reset on the next build). */
+    public int[] axisCounts() {
+        return axisCounts;
+    }
+
+    /** All layers' axis auxiliary columns, indexed by layer. */
+    public short[][] axisAuxByLayer() {
+        return axisAux;
+    }
+
+    /** All layers' axis per-corner light columns, indexed by layer. */
+    public int[][] axisLightByLayer() {
+        return axisLight;
+    }
+
+    /** All layers' axis mid-texcoord columns, indexed by layer. */
+    public float[][] axisMidByLayer() {
+        return axisMid;
+    }
+
+    /** All layers' axis mid-block columns, indexed by layer. */
+    public int[][] axisMidBlockByLayer() {
+        return axisMidBlock;
+    }
+
+    /** All layers' packed general quads, indexed by layer. */
+    public int[][] generalWordsByLayer() {
+        return generalWords;
+    }
+
+    /** All layers' general auxiliary columns, indexed by layer. */
+    public short[][] generalAuxByLayer() {
+        return generalAux;
+    }
+
+    /** All layers' general per-corner light columns, indexed by layer. */
+    public int[][] generalLightByLayer() {
+        return generalLight;
+    }
+
+    /** All layers' general mid-texcoord columns, indexed by layer. */
+    public float[][] generalMidByLayer() {
+        return generalMid;
+    }
+
+    /** All layers' general mid-block columns, indexed by layer. */
+    public int[][] generalMidBlockByLayer() {
+        return generalMidBlock;
+    }
+
+    /** The per-layer general quad counts, indexed by layer (live; reset on the next build). */
+    public int[] generalCounts() {
+        return generalCounts;
+    }
+
     /** One layer's packed axis words: {@code axisCount(layer) * 4} valid entries. */
     public int[] axisWords(int layer) {
         return axisWords[layer];
