@@ -58,8 +58,8 @@ public class CommentDirectiveParser {
 			if (indexOfPrefix == -1) {
 				return Optional.empty();
 			}
-			String before = haystack.substring(0, indexOfPrefix).trim();
-			if (before.endsWith("/*") && !openerInLineComment(haystack, indexOfPrefix)) {
+			int opener = openerStart(haystack, indexOfPrefix);
+			if (opener != -1 && !openerInLineComment(haystack, opener)) {
 				String rest = haystack.substring(indexOfPrefix + prefix.length());
 				int indexOfSuffix = rest.indexOf(suffix);
 				if (indexOfSuffix != -1) {
@@ -72,8 +72,33 @@ public class CommentDirectiveParser {
 	}
 
 	/**
-	 * Whether the {@code /*} opener of the candidate at {@code indexOfPrefix}
-	 * (only whitespace sits between the opener and the key) is itself inside
+	 * Start of the block-comment opener of the candidate at
+	 * {@code indexOfPrefix}, or -1 when the key is not the first token in
+	 * its comment. Only whitespace may sit between the opener and the key,
+	 * and the opener may carry extra {@code *} decoration, as in the
+	 * doc-style {@code /** DRAWBUFFERS:0 *}{@code /}: in GLSL that is an
+	 * ordinary block comment with the key first, and the closing side
+	 * already tolerates the extra star ({@code /* DRAWBUFFERS:0 **}{@code /}).
+	 * Prose before the key, even ending in a star, is not an opener.
+	 */
+	private static int openerStart(String haystack, int indexOfPrefix) {
+		int index = indexOfPrefix;
+		while (index > 0 && Character.isWhitespace(haystack.charAt(index - 1))) {
+			index--;
+		}
+		int stars = 0;
+		while (index > 0 && haystack.charAt(index - 1) == '*') {
+			index--;
+			stars++;
+		}
+		if (stars == 0 || index == 0 || haystack.charAt(index - 1) != '/') {
+			return -1;
+		}
+		return index - 1;
+	}
+
+	/**
+	 * Whether the block-comment opener at {@code opener} is itself inside
 	 * a {@code //} line comment, as in a commented-out directive:
 	 * {@code // /* DRAWBUFFERS:12 *}{@code /}. Such an occurrence is not a
 	 * directive, matching the bare {@code // DRAWBUFFERS:12} form this scan
@@ -81,15 +106,7 @@ public class CommentDirectiveParser {
 	 * count, and a candidate inside a block comment stays a directive:
 	 * block-comment-declared directives are the pack convention.
 	 */
-	private static boolean openerInLineComment(String haystack, int indexOfPrefix) {
-		int opener = indexOfPrefix;
-		while (opener > 0 && Character.isWhitespace(haystack.charAt(opener - 1))) {
-			opener--;
-		}
-		opener -= 2;
-		if (opener < 0 || !haystack.startsWith("/*", opener)) {
-			return false;
-		}
+	private static boolean openerInLineComment(String haystack, int opener) {
 
 		int index = 0;
 		while (index < opener) {
