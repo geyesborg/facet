@@ -306,4 +306,36 @@ class ProgramEnablementTest {
         // Negative literals still parse as numbers, not signed identifiers.
         assertTrue(ProgramEnablement.evaluate("SHADOW_QUALITY == -1", defaults));
     }
+
+    @Test
+    void parenthesisedOperandKeepsItsNumericReading() {
+        // A parenthesised operand used to return only its truthiness, so
+        // the trailing operator failed the end-of-input check and the gate
+        // read off for every option value.
+        OptionValues defaults = atDefaults();
+        assertTrue(ProgramEnablement.evaluate("(COLORED_LIGHTING) == 2", defaults));
+        assertFalse(ProgramEnablement.evaluate("(COLORED_LIGHTING) == 0", defaults));
+        assertTrue(ProgramEnablement.evaluate("((COLORED_LIGHTING)) == 2", defaults));
+        // A comparison inside the parentheses compares by its result.
+        assertTrue(ProgramEnablement.evaluate("(COLORED_LIGHTING == 2) == true", defaults));
+        assertFalse(ProgramEnablement.evaluate("(COLORED_LIGHTING == 0) == true", defaults));
+        // A signed operand inside the parentheses keeps its sign.
+        assertTrue(ProgramEnablement.evaluate("(-COLORED_LIGHTING) < 0", defaults));
+        assertTrue(ProgramEnablement.evaluate("(-COLORED_LIGHTING) == -2", defaults));
+        assertTrue(ProgramEnablement.evaluate("-(COLORED_LIGHTING) == -2", defaults));
+        // Parentheses on the right side, and boolean options in parentheses.
+        assertTrue(ProgramEnablement.evaluate("COLORED_LIGHTING == (2)", defaults));
+        assertTrue(ProgramEnablement.evaluate("COLORED_LIGHTING == (WATER_QUALITY)", defaults));
+        assertTrue(ProgramEnablement.evaluate("2 == (COLORED_LIGHTING)", defaults));
+        assertTrue(ProgramEnablement.evaluate("(MOTION_BLUR) == true", defaults));
+        assertTrue(ProgramEnablement.evaluate("(DOF) == false", defaults));
+        // Composition around a parenthesised comparison still applies.
+        assertTrue(ProgramEnablement.evaluate("(COLORED_LIGHTING) == 2 && !DOF", defaults));
+        assertTrue(ProgramEnablement.evaluate("!(COLORED_LIGHTING == 0)", defaults));
+        assertTrue(ProgramEnablement.evaluate("(MOTION_BLUR)", defaults));
+        assertFalse(ProgramEnablement.evaluate("(DOF)", defaults));
+        // An undefined parenthesised operand still equals nothing.
+        assertFalse(ProgramEnablement.evaluate("(UNDEFINED_LEVEL) == 0", defaults));
+        assertTrue(ProgramEnablement.evaluate("(UNDEFINED_LEVEL) != 0", defaults));
+    }
 }
