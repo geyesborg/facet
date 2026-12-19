@@ -81,6 +81,38 @@ class McPatcherGrammarContractTest {
     }
 
     @Test
+    void ctmBiomeSpellingsCanonicalizeAgainstRegistryId() {
+        // The query biome is the registry id the scanner captures; pack
+        // legacy spellings must match it (Random Entities #2142 pattern).
+        for (String packSpelling : List.of(
+                "ExtremeHills", "extreme_hills", "minecraft:extreme_hills",
+                "minecraft:ExtremeHills", "Extreme-Hills", "EXTREMEHILLS")) {
+            CtmRule r = CtmRule.parse(McPatcherProperties.parse(
+                    "method=ctm\ntiles=0-46\nbiomes=" + packSpelling + "\n"), "x");
+            assertTrue(CtmResolver.biomeMatches(r, "minecraft:extreme_hills"), packSpelling);
+            assertTrue(CtmResolver.biomeMatches(r, "extreme_hills"), packSpelling);
+            assertFalse(CtmResolver.biomeMatches(r, "minecraft:plains"), packSpelling);
+            assertFalse(CtmResolver.biomeMatches(r, null), packSpelling);
+        }
+        // Whole-list inversion canonicalizes the excluded spellings too.
+        CtmRule inverted = CtmRule.parse(McPatcherProperties.parse(
+                "method=ctm\ntiles=0-46\nbiomes=!ExtremeHills Desert\n"), "x");
+        assertFalse(CtmResolver.biomeMatches(inverted, "minecraft:extreme_hills"));
+        assertFalse(CtmResolver.biomeMatches(inverted, "minecraft:desert"));
+        assertTrue(CtmResolver.biomeMatches(inverted, "minecraft:plains"));
+        // No biomes= restriction matches anywhere; a separator-only entry
+        // canonicalizes to empty and matches nothing.
+        CtmRule unrestricted = CtmRule.parse(McPatcherProperties.parse(
+                "method=ctm\ntiles=0-46\n"), "x");
+        assertTrue(CtmResolver.biomeMatches(unrestricted, "minecraft:plains"));
+        assertTrue(CtmResolver.biomeMatches(unrestricted, null));
+        CtmRule empty = CtmRule.parse(McPatcherProperties.parse(
+                "method=ctm\ntiles=0-46\nbiomes=_\n"), "x");
+        assertFalse(CtmResolver.biomeMatches(empty, "minecraft:plains"));
+        assertFalse(CtmResolver.biomeMatches(empty, "_"));
+    }
+
+    @Test
     void shortWeightsListPadsWithAverageOfDefined() {
         // The grammar expands a short weights= list with the average of
         // the defined weights, not 1: trailing tiles keep their share.
