@@ -1905,6 +1905,28 @@ final class DirectGlResourceStore {
         return range == null ? null : range.clone();
     }
 
+    /** The one refill scratch {@link #indexedBufferRangeScratch} hands out; never retained by its caller. */
+    private final long[] indexedBufferRangeScratch = new long[2];
+
+    /**
+     * The refill-scratch form of {@link #getIndexedBufferRange}: the store's one shared
+     * {@code long[2]} refilled with the recorded {offset, size}, or null when the point
+     * carries the base form. The sole production caller, {@code DirectGlBlockBuffers.resolve},
+     * runs per block per direct-GL draw and reads the two elements synchronously before the
+     * next resolution, never retaining the array, so the per-draw clone the copying getter
+     * paid is removed; the copying getter keeps its copy semantics for every other caller.
+     * The recorded array itself is copied in, never handed out.
+     */
+    long[] indexedBufferRangeScratch(int target, int index) {
+        long[] range = this.boundIndexedRanges.get(indexedKey(target, index));
+        if (range == null) {
+            return null;
+        }
+        this.indexedBufferRangeScratch[0] = range[0];
+        this.indexedBufferRangeScratch[1] = range[1];
+        return this.indexedBufferRangeScratch;
+    }
+
     private static long indexedKey(int target, int index) {
         return ((long) target << 32) | (index & 0xFFFFFFFFL);
     }
