@@ -129,10 +129,16 @@ public record CitRule(
             if (strictRange(token) == null || token.trim().endsWith("-")) {
                 return "enchantmentIDs token " + token + " is not a number or range";
             }
+            if (overspan(token)) {
+                return "enchantmentIDs token " + token + " spans more than " + TileRange.MAX_RANGE_SPAN;
+            }
         }
         for (String token : props.tokens("enchantmentLevels")) {
             if (strictRange(token) == null) {
                 return "enchantmentLevels token " + token + " is not a number or range";
+            }
+            if (overspan(token)) {
+                return "enchantmentLevels token " + token + " spans more than " + TileRange.MAX_RANGE_SPAN;
             }
         }
         for (Map.Entry<String, List<String>> e : props.asMap().entrySet()) {
@@ -157,6 +163,18 @@ public record CitRule(
             }
         }
         return null;
+    }
+
+    /**
+     * Whether a closed {@code a-b} token is wider than {@link TileRange#expand} will expand. Such
+     * a range expands to nothing, and an empty id or level list reads as "no restriction", so the
+     * rule would match unenchanted stacks; the open-ended {@code a-} form is exempt (it keeps its
+     * start as a threshold).
+     */
+    private static boolean overspan(String token) {
+        int[] range = strictRange(token);
+        return range != null && range[1] != Integer.MIN_VALUE
+                && Math.abs((long) range[1] - (long) range[0]) > TileRange.MAX_RANGE_SPAN;
     }
 
     private static boolean validMask(String s) {
