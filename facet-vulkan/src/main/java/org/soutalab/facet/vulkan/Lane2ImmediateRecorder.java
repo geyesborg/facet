@@ -18999,17 +18999,20 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             return;
         }
         try {
-            int[] stubSize = textureSize(this.lightmapGlId);
+            // Scalar components, not the allocating pair and not a shared scratch: the extent is
+            // held across the resolve, the logging and the mirror creation below (#1822).
+            int stubWidth = textureWidth(this.lightmapGlId);
+            int stubHeight = textureHeight(this.lightmapGlId);
             int[] ownerPixels = LightmapIdSource.lightmapPixels();
             int ownerSide = LightmapExtent.squareSide(ownerPixels);
-            int[] size = LightmapExtent.resolve(stubSize[0], stubSize[1], ownerSide);
-            if (ownerSide > 0 && stubSize[0] < LightmapExtent.MINIMUM_SIDE) {
+            int[] size = LightmapExtent.resolve(stubWidth, stubHeight, ownerSide);
+            if (ownerSide > 0 && stubWidth < LightmapExtent.MINIMUM_SIDE) {
                 // The size came from the pixels, not from a recorded allocation: the light map's write path is the one
                 // the state manager can skip, so a leg has to be able to tell this from the ordinary case.
                 if (this.lightmapExtentFromOwner++ == 0) {
                     System.out.println("[Facet] FACET_LIGHTMAP_EXTENT id=" + this.lightmapGlId
                             + " owner=" + ownerSide + "x" + ownerSide
-                            + " stubRecorded=" + stubSize[0] + "x" + stubSize[1]
+                            + " stubRecorded=" + stubWidth + "x" + stubHeight
                             + " (the level's own pixels answer what the stub did not record)");
                 }
             }
@@ -19019,7 +19022,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             if (facet$lightmapReports++ < 8) {
                 System.out.println("[Facet] FACET_LIGHTMAP id=" + this.lightmapGlId
                         + " size=" + size[0] + "x" + size[1]
-                        + " stub=" + stubSize[0] + "x" + stubSize[1]
+                        + " stub=" + stubWidth + "x" + stubHeight
                         + " ownerSide=" + ownerSide
                         + " texture=" + (this.lightmapTexture == null ? "null"
                                 : this.lightmapTexture.width() + "x" + this.lightmapTexture.height()
@@ -19029,8 +19032,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // Nothing answers the size: no record and no whole-level array. The decision is recorded against this
                 // content so the pass does not ask again until a write lands; the mirror stays absent, which is what
                 // the caller's pass-skip guard reads, instead of an image created at a placeholder extent.
-                this.lastLightmapSupplyFailure = "no extent for the light map: the stub recorded " + stubSize[0] + "x"
-                        + stubSize[1] + " and the owner's array " + (ownerPixels == null ? "was absent"
+                this.lastLightmapSupplyFailure = "no extent for the light map: the stub recorded " + stubWidth + "x"
+                        + stubHeight + " and the owner's array " + (ownerPixels == null ? "was absent"
                                 : "is " + ownerPixels.length + " texels, not a square level-0 image");
                 this.lightmapSupplyAttempts.note(this.lightmapGlId, contentSerial);
                 return;
@@ -21542,8 +21545,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     "the stub holds no captured record and no patch backlog for level 0");
             return existing != null;
         }
-        int[] size = textureSize(glTextureId);
-        if (size[0] > 0 && size[1] > 0) {
+        // The components ride as locals across the full-frame worker wait below, so neither the
+        // allocating pair nor a shared scratch can serve this seat; the scalar getters can (#1822).
+        int sizeWidth = textureWidth(glTextureId);
+        int sizeHeight = textureHeight(glTextureId);
+        if (sizeWidth > 0 && sizeHeight > 0) {
             // Read before imageFor can create the entry: whether this attempt is the one that creates the name's
             // mirror decides what a failure below may undo. The registry half of the check stays inside the try, so
             // a caller that reaches here before the registry exists fails exactly as the imageFor below it would.
@@ -21552,7 +21558,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             facet$awaitFullFrameWorkerIdleIfActive("supply-mirror");
             try {
                 entryPreExisted |= this.textureRegistry.hasMirrorEntry(glTextureId);
-                created = this.textureRegistry.imageFor(glTextureId, size[0], size[1], true);
+                created = this.textureRegistry.imageFor(glTextureId, sizeWidth, sizeHeight, true);
                 created.uploadFromGlTexture(glTextureId, org.lwjgl.opengl.GL11C.GL_TEXTURE_2D);
                 this.textureRegistry.markFullyInitialized(glTextureId);
                 facet$noteMirrorCurrent(glTextureId);
@@ -25387,6 +25393,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     static int[] textureSize(int texture) {
         return CopyReadSide.textureSize(texture);
+    }
+
+    static int textureWidth(int texture) {
+        return CopyReadSide.textureWidth(texture);
+    }
+
+    static int textureHeight(int texture) {
+        return CopyReadSide.textureHeight(texture);
     }
 
     static int[] textureSizeInto(int texture, int[] out) {
