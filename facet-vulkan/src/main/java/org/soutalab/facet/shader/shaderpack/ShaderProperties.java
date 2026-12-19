@@ -383,7 +383,7 @@ public class ShaderProperties {
 			});
 
 			handleTwoArgDirective("texture.", key, value, (stageName, samplerName) -> {
-				String[] parts = value.split(" ");
+				String[] parts = value.strip().split("\\s+");
 				// Handle sampler names with dots by taking only the first part
 				samplerName = samplerName.split("\\.")[0];
 
@@ -857,7 +857,9 @@ public class ShaderProperties {
 	 * - Raw 3D: path type format sizeX sizeY sizeZ pixelFormat pixelType
 	 */
 	private TextureDefinition parseTextureDefinition(String key, String value) {
-		final String[] parts = value.split(" ");
+		// Any run of whitespace separates the tokens, as in parseCustomImage and
+		// parseBufferObject: a double space or a tab no longer shifts the fields.
+		final String[] parts = value.strip().split("\\s+");
 
 		if (parts.length == 1) {
 			// PNG texture - just a path
@@ -891,8 +893,14 @@ public class ShaderProperties {
 					return null;
 				}
 
+				final int sizeX = Integer.parseInt(parts[3]);
+				if (sizeX <= 0) {
+					ShaderLogger.LOGGER.error("Invalid texture size for {}: {} (must be positive)", key, value);
+					return null;
+				}
+
 				return new TextureDefinition.RawDefinition(parts[0], targetOpt.get(), internalFormatOpt.get(),
-						Integer.parseInt(parts[3]), 0, 0, formatOpt.get(), pixelTypeOpt.get());
+						sizeX, 0, 0, formatOpt.get(), pixelTypeOpt.get());
 
 			} else if (parts.length == 7) {
 				// 2D raw texture: path type format sizeX sizeY pixelFormat pixelType
@@ -920,8 +928,15 @@ public class ShaderProperties {
 					return null;
 				}
 
+				final int sizeX = Integer.parseInt(parts[3]);
+				final int sizeY = Integer.parseInt(parts[4]);
+				if (sizeX <= 0 || sizeY <= 0) {
+					ShaderLogger.LOGGER.error("Invalid texture size for {}: {} (must be positive)", key, value);
+					return null;
+				}
+
 				return new TextureDefinition.RawDefinition(parts[0], targetOpt.get(), internalFormatOpt.get(),
-						Integer.parseInt(parts[3]), Integer.parseInt(parts[4]), 0, formatOpt.get(), pixelTypeOpt.get());
+						sizeX, sizeY, 0, formatOpt.get(), pixelTypeOpt.get());
 
 			} else if (parts.length == 8) {
 				// 3D raw texture: path type format sizeX sizeY sizeZ pixelFormat pixelType
@@ -949,9 +964,16 @@ public class ShaderProperties {
 					return null;
 				}
 
+				final int sizeX = Integer.parseInt(parts[3]);
+				final int sizeY = Integer.parseInt(parts[4]);
+				final int sizeZ = Integer.parseInt(parts[5]);
+				if (sizeX <= 0 || sizeY <= 0 || sizeZ <= 0) {
+					ShaderLogger.LOGGER.error("Invalid texture size for {}: {} (must be positive)", key, value);
+					return null;
+				}
+
 				return new TextureDefinition.RawDefinition(parts[0], targetOpt.get(), internalFormatOpt.get(),
-						Integer.parseInt(parts[3]), Integer.parseInt(parts[4]), Integer.parseInt(parts[5]),
-						formatOpt.get(), pixelTypeOpt.get());
+						sizeX, sizeY, sizeZ, formatOpt.get(), pixelTypeOpt.get());
 
 			} else {
 				ShaderLogger.LOGGER.warn("Unknown texture directive format for {}: {} (expected 1, 6, 7, or 8 parts, got {})",
