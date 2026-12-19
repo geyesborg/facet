@@ -48,27 +48,51 @@ public class CommentDirectiveParser {
 
 	private static Optional<CommentScan> scanComment(String haystack, String needle) {
 		String prefix = needle + ":";
-		String suffix = "*/";
 
-		// Search backward from the end so the last valid /* KEY:VALUE */ takes precedence,
-		// skipping any non-directive occurrences (e.g. prose or line comments) that follow it.
-		int searchFrom = haystack.length();
-		while (searchFrom >= 0) {
-			int indexOfPrefix = haystack.lastIndexOf(prefix, searchFrom);
-			if (indexOfPrefix == -1) {
-				return Optional.empty();
+		// One forward pass: candidates in source order, keeping the last
+		// live one that is complete. A candidate is complete when a "*/"
+		// follows its key, which is exactly when its key ends at or before
+		// the last "*/" in the source; its value then runs to the first
+		// "*/" after the key. The lexical scanner classifies each opener
+		// once, carrying its line-comment / block-comment / string state
+		// forward, instead of rescanning from offset 0 per candidate:
+		// that rescan made the scan quadratic in line-commented-out
+		// directives (// /* DRAWBUFFERS:0 */ repeated), per directive key.
+		int lastSuffix = haystack.lastIndexOf("*/");
+		if (lastSuffix == -1) {
+			return Optional.empty();
+		}
+		OpenerScanner scanner = new OpenerScanner(haystack);
+		int lastOpener = -1;
+		int best = -1;
+		int searchFrom = 0;
+		while (true) {
+			int indexOfPrefix = haystack.indexOf(prefix, searchFrom);
+			if (indexOfPrefix == -1 || indexOfPrefix + prefix.length() > lastSuffix) {
+				break;
 			}
 			int opener = openerStart(haystack, indexOfPrefix);
-			if (opener != -1 && !openerInLineComment(haystack, opener)) {
-				String rest = haystack.substring(indexOfPrefix + prefix.length());
-				int indexOfSuffix = rest.indexOf(suffix);
-				if (indexOfSuffix != -1) {
-					return Optional.of(new CommentScan(rest.substring(0, indexOfSuffix).trim(), indexOfPrefix));
+			if (opener != -1) {
+				if (opener < lastOpener) {
+					// Openers increase with candidates for any ordinary
+					// directive key; a key starting with whitespace or
+					// '*' could break that, so restart rather than
+					// classify from stale scanner state.
+					scanner = new OpenerScanner(haystack);
+				}
+				lastOpener = opener;
+				if (!scanner.openerInLineComment(opener)) {
+					best = indexOfPrefix;
 				}
 			}
-			searchFrom = indexOfPrefix - 1;
+			searchFrom = indexOfPrefix + 1;
 		}
-		return Optional.empty();
+		if (best == -1) {
+			return Optional.empty();
+		}
+		int indexOfSuffix = haystack.indexOf("*/", best + prefix.length());
+		String value = haystack.substring(best + prefix.length(), indexOfSuffix).trim();
+		return Optional.of(new CommentScan(value, best));
 	}
 
 	/**
@@ -98,44 +122,91 @@ public class CommentDirectiveParser {
 	}
 
 	/**
-	 * Whether the block-comment opener at {@code opener} is itself inside
-	 * a {@code //} line comment, as in a commented-out directive:
+	 * Whether a block-comment opener is itself inside a {@code //}
+	 * line comment, as in a commented-out directive:
 	 * {@code // /* DRAWBUFFERS:12 *}{@code /}. Such an occurrence is not a
 	 * directive, matching the bare {@code // DRAWBUFFERS:12} form this scan
 	 * already skips. A {@code //} inside an earlier block comment does not
 	 * count, and a candidate inside a block comment stays a directive:
 	 * block-comment-declared directives are the pack convention.
+	 * <p>
+	 * Queries must arrive with non-decreasing opener offsets (the caller
+	 * restarts the scanner otherwise): the scan state - position, the
+	 * region it last jumped over, and the next newline - only moves
+	 * forward, so classifying every opener in a source costs one pass
+	 * over it in total.
 	 */
-	private static boolean openerInLineComment(String haystack, int opener) {
+	private static final class OpenerScanner {
+		private final String haystack;
+		private int index;
+		// The line/block/string region the scan last jumped over: openers
+		// before regionEnd sit inside it and share its classification;
+		// scanning resumes at resumeIndex once a query passes it.
+		private int regionEnd = -1;
+		private boolean regionInLineComment;
+		private int resumeIndex;
+		// First '\n' at or after the last position it was computed for,
+		// -1 when none remains, -2 before first use. Cached so string
+		// handling does not rescan to end-of-line per quote.
+		private int nextNewline = -2;
 
-		int index = 0;
-		while (index < opener) {
-			if (haystack.startsWith("//", index)) {
-				int lineEnd = haystack.indexOf('\n', index);
-				if (lineEnd == -1 || lineEnd >= opener) {
-					return true;
-				}
-				index = lineEnd + 1;
-			} else if (haystack.startsWith("/*", index)) {
-				int blockEnd = haystack.indexOf("*/", index + 2);
-				if (blockEnd == -1 || blockEnd + 2 > opener) {
-					// The candidate sits inside this block comment.
-					return false;
-				}
-				index = blockEnd + 2;
-			} else if (haystack.charAt(index) == '"') {
-				int stringEnd = haystack.indexOf('"', index + 1);
-				int lineEnd = haystack.indexOf('\n', index);
-				if (stringEnd == -1 || (lineEnd != -1 && lineEnd < stringEnd)) {
-					index++;
-				} else {
-					index = stringEnd + 1;
-				}
-			} else {
-				index++;
-			}
+		OpenerScanner(String haystack) {
+			this.haystack = haystack;
 		}
-		return false;
+
+		boolean openerInLineComment(int opener) {
+			if (regionEnd != -1) {
+				if (opener < regionEnd) {
+					return regionInLineComment;
+				}
+				index = resumeIndex;
+				regionEnd = -1;
+			}
+			while (index < opener) {
+				if (haystack.startsWith("//", index)) {
+					int lineEnd = newlineFrom(index);
+					if (lineEnd == -1 || lineEnd >= opener) {
+						regionEnd = lineEnd == -1 ? haystack.length() : lineEnd;
+						regionInLineComment = true;
+						resumeIndex = lineEnd == -1 ? haystack.length() : lineEnd + 1;
+						return true;
+					}
+					index = lineEnd + 1;
+				} else if (haystack.startsWith("/*", index)) {
+					int blockEnd = haystack.indexOf("*/", index + 2);
+					if (blockEnd == -1 || blockEnd + 2 > opener) {
+						regionEnd = blockEnd == -1 ? haystack.length() : blockEnd + 2;
+						regionInLineComment = false;
+						resumeIndex = regionEnd;
+						return false;
+					}
+					index = blockEnd + 2;
+				} else if (haystack.charAt(index) == '"') {
+					int stringEnd = haystack.indexOf('"', index + 1);
+					int lineEnd = newlineFrom(index);
+					if (stringEnd == -1 || (lineEnd != -1 && lineEnd < stringEnd)) {
+						index++;
+					} else if (stringEnd + 1 > opener) {
+						regionEnd = stringEnd + 1;
+						regionInLineComment = false;
+						resumeIndex = regionEnd;
+						return false;
+					} else {
+						index = stringEnd + 1;
+					}
+				} else {
+					index++;
+				}
+			}
+			return false;
+		}
+
+		private int newlineFrom(int from) {
+			if (nextNewline != -1 && nextNewline < from) {
+				nextNewline = haystack.indexOf('\n', from);
+			}
+			return nextNewline;
+		}
 	}
 
 	// Test code for directive parsing. It's a bit homegrown but it works.
