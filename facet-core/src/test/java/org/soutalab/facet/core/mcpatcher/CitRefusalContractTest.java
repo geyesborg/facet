@@ -212,4 +212,28 @@ class CitRefusalContractTest {
         assertEquals("assets/minecraft/optifine/cit/b_good.properties", r.index().citRules().get(0).sourceName());
         assertEquals(List.of("assets/minecraft/optifine/cit/a_bad.properties"), r.skipped());
     }
+
+    // 6. unknown keys
+
+    @Test
+    void unknownConditionKeysAreRefusedNamingTheKey() throws IOException {
+        // The singular typo used to install and match unenchanted chestplates.
+        assertRefused(ARMOR + "enchantmentID=16\n", "enchantmentID=");
+        assertRefused(ARMOR + "damagePercent=50\n", "damagePercent=");
+        assertRefused(ARMOR + "nbt=display.Name\n", "nbt=");
+        assertRefused(ARMOR + "texture.diamond_layer_1=a\n", "texture.diamond_layer_1=");
+        CitRule old = CitRule.parse(props(ARMOR + "enchantmentID=16\n"), "r");
+        assertTrue(CitMatcher.matches(old, chest(0, 400)), "the widening this refusal prevents");
+    }
+
+    @Test
+    void everyHonouredKeyStillInstalls() throws IOException {
+        String text = ARMOR
+                + "model=diamond\n"
+                + "damage=10-20\ndamagePercentage=true\ndamageMask=0x0F\nstackSize=1-2\n"
+                + "enchantmentIDs=0 16\nenchantmentLevels=1-3\nweight=7\n"
+                + "nbt.display.Name=pattern:*Excal*\n";
+        assertNull(CitRule.refusal(props(text)));
+        assertEquals(1, scan("ok", text).index().citRules().size());
+    }
 }
