@@ -34,6 +34,19 @@ public final class SkyLayer {
     public static final float DEFAULT_TRANSITION_SECONDS = 1.0f;
     public static final int MAX_LIST_ENTRIES = 256;
 
+    /**
+     * Every key either profile's grammar reads. A key outside this set is
+     * warned about by name instead of silently dropped: a typo'd condition
+     * key ({@code biome=} for {@code biomes=}) would otherwise widen the
+     * layer to every biome with no diagnostic. Known-but-profile-
+     * inapplicable keys (e.g. {@code fade=} in a G5 layer) are deliberately
+     * not warned about here.
+     */
+    private static final Set<String> KNOWN_KEYS = Set.of(
+            "source", "blend", "rotate", "speed", "axis",
+            "startFadeIn", "endFadeIn", "startFadeOut", "endFadeOut", "fade",
+            "weather", "biomes", "heights", "days", "daysLoop", "transition");
+
     /** Effective default rotation axis corresponding to input {@code 0 0 1} -> {@code [1, 0, 0]}. */
     public static final Axis DEFAULT_AXIS = new Axis(1.0f, 0.0f, 0.0f);
 
@@ -283,6 +296,11 @@ public final class SkyLayer {
         Objects.requireNonNull(profile, "profile");
 
         List<String> warnings = new ArrayList<>();
+        for (String key : props.asMap().keySet()) {
+            if (!KNOWN_KEYS.contains(key)) {
+                warnings.add("unknown key '" + key + "' ignored");
+            }
+        }
 
         String source = resolveSource(props.get("source"), propertiesPath);
         if (source == null || source.isBlank()) {
