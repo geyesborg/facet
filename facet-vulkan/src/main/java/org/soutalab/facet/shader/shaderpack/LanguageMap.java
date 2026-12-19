@@ -22,7 +22,12 @@ public class LanguageMap {
 	public LanguageMap(Path root) throws IOException {
 		this.translationMaps = new HashMap<>();
 
-		if (!Files.exists(root)) {
+		if (!Files.isDirectory(root)) {
+			// A regular file where the lang folder should be: Files.list would throw
+			// NotDirectoryException out of the pack load. The pack just has no translations.
+			if (Files.exists(root)) {
+				ShaderLogger.LOGGER.warn("Ignoring shader pack language folder '{}': it is a file, not a folder", root);
+			}
 			return;
 		}
 
