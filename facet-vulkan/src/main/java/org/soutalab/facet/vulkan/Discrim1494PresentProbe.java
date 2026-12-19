@@ -1716,6 +1716,7 @@ public final class Discrim1494PresentProbe {
         k25ArmNdcKnown[slot] = false;
         k25ArmVcolKnown[slot] = false;
         k25ArmTex0[slot] = 0L;
+        k26ArmTex0Black[slot] = null;
     }
 
     /** Package-private held mark, keyed by ordinal (see {@link #applyK24Lane3Draw}). */
@@ -1765,7 +1766,9 @@ public final class Discrim1494PresentProbe {
                 k13LedgerCount, currentBorrowImage);
         return "k24PostLane3Windows=" + windows
                 + " k24PostLane3Arms=" + k24RingText(floor, lane3Now)
-                + " k25PostLane3Arms=" + k25RingText(floor, lane3Now);
+                + " k25PostLane3Arms=" + k25RingText(floor, lane3Now)
+                + " k26ArmStacks=" + k26StacksRingText(floor, lane3Now)
+                + " k26ArmTex0Black=" + k26Tex0BlackRingText(floor, lane3Now);
     }
 
     // --- #1494 K25 instruments (facet-1494k25impl-1219, PREREG-K25 comment
@@ -1899,6 +1902,156 @@ public final class Discrim1494PresentProbe {
         }
         return k25ArmsText(ordinals, main, held, topology, counts, indexed, depthTest,
                 blend, masks, targets, progs, ndcs, vcols, tex0s, n, floor, now);
+    }
+
+    // --- #1494 K26 instruments (facet-1494k27-1219, PREREG-K26 in
+    // night-queue/facet-1494k26-1219/PREREG-K26.md): K25 separated the two
+    // post-content main quads by program (prog=9 vs prog=11) but neither the
+    // guest call site nor the sampled texture's content at sink-accept time
+    // was recorded, and no existing census shares a join key with the arm
+    // ring. K26 adds, at the same sink seat and probe-enabled only:
+    // (1) k26ArmStacks - the guest caller stack (top 6 frames above the
+    // sink) for draws whose resolved tex0 image is the presented borrow
+    // image or whose program differs from the previous sink draw,
+    // rate-limited to the first 4 occurrences per (prog, stack) pair per
+    // frame; (2) per-arm tex0Black - the black-texel count of the draw's
+    // tex0 image at sink-accept time. A synchronous host readback cannot
+    // execute at this seat (the frame's command buffer is still open and
+    // the image may be attached to the in-progress pass; the K19 seat
+    // documents the same constraint), so an image that is not
+    // host-readable here records tex0Black=NA plus its reason class
+    // (layout / ownership / none) - NA is a measured outcome, per PREREG.
+    // Recording only; both fields are absent when the probe is disabled.
+    private static final String[] k26ArmTex0Black = new String[K24_ARM_RING_CAP];
+    private static final int K26_STACK_CAP = 64;
+    private static final int K26_STACK_RATE_LIMIT = 4;
+    private static final long[] k26StackOrdinals = new long[K26_STACK_CAP];
+    private static final long[] k26StackProgs = new long[K26_STACK_CAP];
+    private static final int[] k26StackHashes = new int[K26_STACK_CAP];
+    private static final String[] k26StackTops = new String[K26_STACK_CAP];
+    private static int k26StackSize;
+    private static int k26StackHead;
+    private static long k26PrevProg;
+    private static boolean k26PrevProgKnown;
+    private static long k26RateFrame = Long.MIN_VALUE;
+    private static final java.util.HashMap<String, Integer> k26StackRate =
+            new java.util.HashMap<>();
+
+    /** Pure: the stable hash of one captured stack's joined frame text. */
+    static int k26StackHash(String joinedFrames) {
+        return joinedFrames.hashCode();
+    }
+
+    /** Pure: whether the (prog, stack) pair may still record in this frame (first 4). */
+    static boolean k26RateAllows(int alreadyRecordedThisFrame) {
+        return alreadyRecordedThisFrame < K26_STACK_RATE_LIMIT;
+    }
+
+    /** Pure: one K26 stack entry's text form. */
+    static String k26StackEntryText(long ordinal, long prog, int stackHash, String stackTop) {
+        return ordinal + ":" + prog + ":" + Integer.toHexString(stackHash) + ":" + stackTop;
+    }
+
+    /** Pure: the K26 stack entries whose ordinals fall in (floor, now], oldest first, or NONE. */
+    static String k26StacksText(long[] ordinals, long[] progs, int[] hashes, String[] tops,
+            int n, long floor, long now) {
+        if (floor < 0L) return "NONE";
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            if (ordinals[i] <= floor || ordinals[i] > now) continue;
+            if (out.length() > 0) out.append(',');
+            out.append(k26StackEntryText(ordinals[i], progs[i], hashes[i], tops[i]));
+        }
+        return out.length() == 0 ? "NONE" : out.toString();
+    }
+
+    /** Pure: the per-arm tex0Black entries whose ordinals fall in (floor, now], or NONE. */
+    static String k26Tex0BlackText(long[] ordinals, String[] values, int n, long floor, long now) {
+        if (floor < 0L) return "NONE";
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            if (ordinals[i] <= floor || ordinals[i] > now || values[i] == null) continue;
+            if (out.length() > 0) out.append(',');
+            out.append(ordinals[i]).append(":tex0Black=").append(values[i]);
+        }
+        return out.length() == 0 ? "NONE" : out.toString();
+    }
+
+    /**
+     * K26 gate, asked by the sink before it pays a stack capture: the draw's
+     * tex0 is the presented borrow image, or its program differs from the
+     * previous sink draw's. Pure read; {@link #noteK26Arm} owns the state.
+     */
+    public static synchronized boolean k26ShouldCaptureStack(long prog, long tex0) {
+        if (!enabled()) return false;
+        if (tex0 != 0L && tex0 == currentBorrowImage) return true;
+        return k26PrevProgKnown && prog != k26PrevProg;
+    }
+
+    /** K26 seat: one sink draw's tex0Black value and, when captured, its guest stack. */
+    public static synchronized void noteK26Arm(long prog, String tex0Black,
+            String[] stackFrames, long frameId) {
+        if (!enabled()) return;
+        applyK26Arm(BackendCallCounters.lane3Draws() + 1L, prog, tex0Black, stackFrames, frameId);
+    }
+
+    /** Package-private so the contract test can drive K26 without the probe enable gate. */
+    static synchronized void applyK26Arm(long ordinal, long prog, String tex0Black,
+            String[] stackFrames, long frameId) {
+        k26PrevProg = prog;
+        k26PrevProgKnown = true;
+        for (int i = 0; i < k24ArmSize; i++) {
+            int s = (k24ArmHead + K24_ARM_RING_CAP - 1 - i) % K24_ARM_RING_CAP;
+            if (k24ArmOrdinals[s] == ordinal) { k26ArmTex0Black[s] = tex0Black; break; }
+        }
+        if (stackFrames == null || stackFrames.length == 0) return;
+        String joined = String.join(";", stackFrames);
+        int hash = k26StackHash(joined);
+        if (frameId != k26RateFrame) {
+            k26StackRate.clear();
+            k26RateFrame = frameId;
+        }
+        String key = prog + ":" + hash;
+        int seen = k26StackRate.getOrDefault(key, 0);
+        if (!k26RateAllows(seen)) return;
+        k26StackRate.put(key, seen + 1);
+        int slot = k26StackHead;
+        k26StackHead = (k26StackHead + 1) % K26_STACK_CAP;
+        if (k26StackSize < K26_STACK_CAP) k26StackSize++;
+        k26StackOrdinals[slot] = ordinal;
+        k26StackProgs[slot] = prog;
+        k26StackHashes[slot] = hash;
+        k26StackTops[slot] = stackFrames[0];
+    }
+
+    /** The live stack ring's text form over the ordinal span (floor, now]. */
+    static synchronized String k26StacksRingText(long floor, long now) {
+        int n = k26StackSize;
+        long[] ordinals = new long[n];
+        long[] progs = new long[n];
+        int[] hashes = new int[n];
+        String[] tops = new String[n];
+        for (int i = 0; i < n; i++) {
+            int s = (k26StackHead + K26_STACK_CAP - n + i) % K26_STACK_CAP;
+            ordinals[i] = k26StackOrdinals[s];
+            progs[i] = k26StackProgs[s];
+            hashes[i] = k26StackHashes[s];
+            tops[i] = k26StackTops[s];
+        }
+        return k26StacksText(ordinals, progs, hashes, tops, n, floor, now);
+    }
+
+    /** The live arm ring's per-arm tex0Black text form over the ordinal span (floor, now]. */
+    static synchronized String k26Tex0BlackRingText(long floor, long now) {
+        int n = k24ArmSize;
+        long[] ordinals = new long[n];
+        String[] values = new String[n];
+        for (int i = 0; i < n; i++) {
+            int s = (k24ArmHead + K24_ARM_RING_CAP - n + i) % K24_ARM_RING_CAP;
+            ordinals[i] = k24ArmOrdinals[s];
+            values[i] = k26ArmTex0Black[s];
+        }
+        return k26Tex0BlackText(ordinals, values, n, floor, now);
     }
 
     /** Pure: names a VkAttachmentLoadOp value. */

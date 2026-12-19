@@ -498,6 +498,21 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     armFirstVertexColor(program, vertexBuffer, vertices, draw,
                             indexBuffer, indices),
                     samplers != null && samplers.length > 0 ? samplers[0].image() : 0L);
+            // #1494 K26: the same seat records the guest caller stack for the
+            // draws the probe selects (tex0 is the presented borrow image, or
+            // the program changed) and the per-arm tex0Black value. A
+            // synchronous host readback cannot execute at this seat (the
+            // frame's command buffer is still open), so tex0Black records NA
+            // with its reason class: none (no sampler-0 image), ownership
+            // (a sink-held sampled image), or layout (a registry texture
+            // resting in a pass layout). Recording only.
+            long k26Tex0 = samplers != null && samplers.length > 0 ? samplers[0].image() : 0L;
+            String[] k26Stack = Discrim1494PresentProbe.k26ShouldCaptureStack(
+                    state.programHandle(), k26Tex0) ? k26GuestStack() : null;
+            String k26Tex0Black = k26Tex0 == 0L ? "NA:none"
+                    : samplers[0].externalTexture() == null ? "NA:ownership" : "NA:layout";
+            Discrim1494PresentProbe.noteK26Arm(state.programHandle(), k26Tex0Black, k26Stack,
+                    FrameCoordinator.currentFrameIdAny());
         }
         if (mainTarget) {
             // The C-03 arm census's seat (facet-c03seat2-1213 section 3), at the same
@@ -1568,6 +1583,26 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
      * vertex at or behind the camera. The census counts a null as unknown rather
      * than letting the seat invent a number.
      */
+    /**
+     * #1494 K26: the guest caller stack above this sink, top 6 frames, as
+     * {@code class#method} text. Frames of the sink and the probe itself are
+     * skipped, so the first frame is the seat that submitted the draw.
+     */
+    private static String[] k26GuestStack() {
+        StackTraceElement[] trace = new Throwable().getStackTrace();
+        java.util.List<String> frames = new java.util.ArrayList<>(6);
+        for (StackTraceElement element : trace) {
+            String className = element.getClassName();
+            if (className.equals(VulkanDirectGlSink.class.getName())
+                    || className.startsWith(Discrim1494PresentProbe.class.getName())) {
+                continue;
+            }
+            frames.add(className + "#" + element.getMethodName());
+            if (frames.size() == 6) break;
+        }
+        return frames.toArray(new String[0]);
+    }
+
     private static float[] armNdcBounds(ProgramRec program, BufferRec vertexBuffer,
                                         VertexBindingSpan vertices, DrawCommand draw) {
         if (program == null || vertexBuffer == null || vertices == null
