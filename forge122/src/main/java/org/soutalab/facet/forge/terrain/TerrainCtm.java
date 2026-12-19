@@ -139,11 +139,11 @@ final class TerrainCtm {
                Map<String, ModTexture> pairs, Function<TileRef, Tile> modTiles, ModSettings modSettings,
                StateProperties properties) {
         var overlayRules = rules.ctmRules().stream()
-                .filter(rule -> rule.rule().method() == CtmRule.Method.OVERLAY_CTM && rule.cutoutOverlay()).toList();
+                .filter(rule -> rule.rule().method().isOverlayVariant() && rule.cutoutOverlay()).toList();
         overlays = overlayRules.isEmpty() ? null
                 : new CtmResolver(new McPatcherPackIndex(overlayRules, List.of(), List.of()));
         this.resolver = new CtmResolver(new McPatcherPackIndex(rules.ctmRules().stream()
-                .filter(rule -> rule.rule().method() != CtmRule.Method.OVERLAY_CTM).toList(),
+                .filter(rule -> !rule.rule().method().isOverlayVariant()).toList(),
                 List.of(), List.of()));
         this.spriteNames = spriteNames;
         this.blockNames = blockNames;
@@ -155,7 +155,7 @@ final class TerrainCtm {
         this.modTiles = modTiles;
         this.modSettings = modSettings;
         this.properties = properties;
-        this.packRules = rules.ctmRules().stream().anyMatch(rule -> rule.rule().method() != CtmRule.Method.OVERLAY_CTM);
+        this.packRules = rules.ctmRules().stream().anyMatch(rule -> !rule.rule().method().isOverlayVariant());
         usesBiomes = rules.ctmRules().stream().anyMatch(rule -> !rule.rule().biomes().isEmpty());
         hasPillars = mods.values().stream()
                 .anyMatch(mod -> mod.texture().type() == ModCtmTexture.Type.PILLAR);
@@ -486,7 +486,7 @@ final class TerrainCtm {
     private int neighbours(WorldSectionSnapshot snapshot, BlockFaceData data, ScannedCtmRule scanned,
                            int i, int dir, int state, int original, ModCtmTexture.Joins joins) {
         switch (scanned.rule().method()) {
-            case FIXED, REPEAT, RANDOM, ALL, SIDES -> { return 0; }
+            case FIXED, REPEAT, RANDOM, OVERLAY_RANDOM, ALL, SIDES -> { return 0; }
             default -> { }
         }
         int right = WorldSectionSnapshot.offset(RIGHT[dir]);

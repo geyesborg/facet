@@ -56,14 +56,22 @@ public final class CtmTileSelector {
             case TOP -> face >= 2 && (mask & CtmNeighbourhood.N) != 0 ? 0 : NO_TILE;
             case ALL, FIXED -> 0;
             case SIDES -> face >= 2 ? 0 : NO_TILE;
-            case RANDOM -> {
+            case RANDOM, OVERLAY_RANDOM -> {
+                if (rule.method() == CtmRule.Method.OVERLAY_RANDOM && !scanned.cutoutOverlay()) {
+                    yield NO_TILE;
+                }
                 int slot = rule.linked()
                         ? rule.randomSlot(linkedX, linkedY, linkedZ, face, seed)
                         : rule.randomSlot(x, y, z, face, seed);
                 // A <skip> slot picked at random does not win, as in every
-                // other method: the resolver walks to the next rule.
+                // other method: the resolver walks to the next rule. An
+                // overlay rule may not use <default> (the grammar forbids it
+                // for overlay methods), so it falls through the same way
+                // instead of winning and suppressing lower overlay rules.
                 yield slot < 0 || slot >= scanned.tiles().size()
                         || scanned.tiles().get(slot).kind() == TileRef.Kind.SKIP
+                        || (rule.method().isOverlayVariant()
+                            && scanned.tiles().get(slot).kind() == TileRef.Kind.DEFAULT)
                         ? NO_TILE : slot;
             }
             case REPEAT -> {
