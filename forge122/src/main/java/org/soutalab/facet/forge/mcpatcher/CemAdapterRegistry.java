@@ -1,13 +1,16 @@
 package org.soutalab.facet.forge.mcpatcher;
 
 import java.lang.reflect.Field;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 import net.minecraft.client.model.ModelBase;
 import net.minecraft.client.model.ModelRenderer;
 import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.entity.monster.EntityCaveSpider;
 import net.minecraft.entity.monster.EntityCreeper;
 import net.minecraft.entity.monster.EntityEnderman;
 import net.minecraft.entity.monster.EntityHusk;
@@ -20,6 +23,7 @@ import net.minecraft.entity.monster.EntityZombie;
 import net.minecraft.entity.monster.EntityZombieVillager;
 import net.minecraft.entity.passive.EntityChicken;
 import net.minecraft.entity.passive.EntityCow;
+import net.minecraft.entity.passive.EntityMooshroom;
 import net.minecraft.entity.passive.EntityPig;
 import net.minecraft.entity.passive.EntitySheep;
 import net.minecraft.entity.passive.EntityWolf;
@@ -88,6 +92,9 @@ public final class CemAdapterRegistry {
         register("creeper", EntityCreeper.class, quadruped);
         register("pig", EntityPig.class, quadruped);
         register("cow", EntityCow.class, quadruped);
+        // Subclass kind (issue #2456): EntityMooshroom extends EntityCow and renders with
+        // ModelCow, so it shares the quadruped table under its own OptiFine kind name.
+        register("mooshroom", EntityMooshroom.class, quadruped);
         register("sheep", EntitySheep.class, quadruped);
 
         // Dedicated tables (field names verified against the OptiFine ModelAdapter
@@ -100,6 +107,9 @@ public final class CemAdapterRegistry {
             spider.put("leg" + i, "spiderLeg" + i);
         }
         register("spider", EntitySpider.class, spider);
+        // Subclass kind (issue #2456): EntityCaveSpider extends EntitySpider and renders
+        // with ModelSpider, so it shares the spider table under its own kind name.
+        register("cave_spider", EntityCaveSpider.class, spider);
 
         Map<String, String> chicken = new LinkedHashMap<>();
         chicken.put("head", "head");
@@ -138,18 +148,32 @@ public final class CemAdapterRegistry {
 
     /** CEM model name for {@code entity}'s kind, walking superclasses; {@code null} if unregistered. */
     public static String modelNameForEntity(EntityLivingBase entity) {
-        if (entity == null) {
-            return null;
-        }
-        Class<?> cls = entity.getClass();
+        List<String> names = modelNamesForEntity(entity);
+        return names.isEmpty() ? null : names.get(0);
+    }
+
+    /**
+     * Registered CEM model names for {@code entity}'s class chain, exact class first, then
+     * each registered superclass kind (issue #2456). The render seat tries these in order, so
+     * a subclass kind's own program wins and the parent kind's program remains the fallback
+     * when the subclass has none — the inheritance behaviour from before subclass kinds such
+     * as {@code cave_spider}/{@code mooshroom} were registered.
+     */
+    public static List<String> modelNamesForEntity(EntityLivingBase entity) {
+        return entity == null ? List.of() : modelNamesForClass(entity.getClass());
+    }
+
+    /** Registered CEM model names for {@code cls}'s chain, exact class first; see above. */
+    public static List<String> modelNamesForClass(Class<?> cls) {
+        List<String> names = new ArrayList<>();
         while (cls != null) {
             String name = MODEL_NAME_BY_ENTITY.get(cls);
             if (name != null) {
-                return name;
+                names.add(name);
             }
             cls = cls.getSuperclass();
         }
-        return null;
+        return Collections.unmodifiableList(names);
     }
 
     public static Map<String, Adapter> adapters() {
