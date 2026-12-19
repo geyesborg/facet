@@ -6,6 +6,11 @@ on:
   # identical head SHA, and the post-merge push on main ran the same suite a third
   # time. Branch validation now runs exactly once, via pull_request; push runs are
   # kept for main only (post-merge evidence). Jobs are unchanged.
+  # Superseded in part on 2026-12-20 (Souta ruling, #1981): the
+  # vulkan (macos-latest) job was removed. MoltenVK does not support
+  # Vulkan 1.3, so that leg could not validate this renderer, and GitHub's
+  # macOS queue cancelled it at ~900 s without a runner often enough to
+  # block merges. The one-run-per-tree rule above is unchanged.
   push:
     branches:
       - main
@@ -16,7 +21,7 @@ permissions:
   contents: read
 
 jobs:
-  # Docs-only changes do not need the Gradle builds or the Windows/macOS legs:
+  # Docs-only changes do not need the Gradle builds or the Windows leg:
   # they were saturating the macOS runner queue behind README edits
   # (2026-12-11). This gate classifies the diff once on Ubuntu; the heavy
   # jobs below run only when a non-docs file changed. A job skipped by its
@@ -308,7 +313,7 @@ jobs:
             forge122/build/test-results/test/*.xml
             plugins/facet-remapper/build/test-results/test/*.xml
 
-  # The renderer's own suite on the other desktop OSes. Until v0.2.2-rc1 every job ran on Ubuntu, and a Linux-only
+  # The renderer's own suite on the other desktop OS. Until v0.2.2-rc1 every job ran on Ubuntu, and a Linux-only
   # assumption in the GL stub (its readable-range guard read /proc/self/maps, which exists only on Linux) shipped to
   # Windows users as entity models that never rendered. This job exists so the next OS assumption fails here instead:
   # :facet-vulkan:test loads the host OS's real LWJGL/shaderc natives and runs the provider-selection code for the
@@ -317,9 +322,10 @@ jobs:
   # this job verifies.
   # Split into one job per OS (was a matrix): a skipped matrix job reports a
   # single check under the unexpanded name, so the required
-  # vulkan (windows-latest) / vulkan (macos-latest) checks never report on
-  # docs-only PRs and the PR stays BLOCKED (measured on PR #1112). Named
-  # jobs report their own skipped status. Steps are identical on purpose.
+  # vulkan (windows-latest) check never reports on docs-only PRs and the PR
+  # stays BLOCKED (measured on PR #1112). A named job reports its own
+  # skipped status. The matching macOS job was removed on 2026-12-20
+  # (#1981, see the header note).
   vulkan-windows:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -335,7 +341,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.x'
-      # The shader compiler is pinned to the same upstream release on both legs (Khronos glslang 16.6.0, the official
+      # The shader compiler is pinned to an upstream release (Khronos glslang 16.6.0, the official
       # release archives) and put on PATH. The build is deliberately NOT handed -Pglslang_validator: its own candidate
       # resolution - the PATH lookup, including the Windows .exe probe - is what runs, so this job is also the
       # regression test for that lookup. The Windows archive ships only glslang.exe (upstream renamed the validator
@@ -350,15 +356,6 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\glslang-bin" | Out-Null
           Copy-Item glslang-dist\bin\glslang.exe "$env:RUNNER_TEMP\glslang-bin\glslangValidator.exe"
           echo "$env:RUNNER_TEMP\glslang-bin" >> $env:GITHUB_PATH
-      - name: Install the shader compiler (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          # --fail/--retry: a transient release-CDN error otherwise saves an error page as glslang.zip and
-          # unzip fails the whole job (2026-12-11: PR #975/#978 macOS legs died exactly this way).
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o glslang.zip 'https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-macos-universal-release.zip'
-          unzip -q glslang.zip -d glslang-dist
-          chmod +x glslang-dist/bin/*
-          echo "$PWD/glslang-dist/bin" >> "$GITHUB_PATH"
       - name: Test facet-vulkan
         shell: bash
         run: ./gradlew -p build-1122 :facet-vulkan:test --console=plain --stacktrace
@@ -381,56 +378,3 @@ jobs:
             **/hs_err_pid*.mdmp
           if-no-files-found: ignore
 
-  vulkan-macos:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    name: vulkan (macos-latest)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: |
-            25
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.x'
-      # The shader compiler is pinned to the same upstream release on both legs (Khronos glslang 16.6.0, the official
-      # release archives) and put on PATH. The build is deliberately NOT handed -Pglslang_validator: its own candidate
-      # resolution - the PATH lookup, including the Windows .exe probe - is what runs, so this job is also the
-      # regression test for that lookup. The Windows archive ships only glslang.exe (upstream renamed the validator
-      # binary in glslang 15), so it is staged under the historical name the build tries first; the build's final
-      # candidate would find it under its new name as well.
-      - name: Install the shader compiler (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          Invoke-WebRequest -MaximumRetryCount 5 -RetryIntervalSec 5 -Uri 'https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-windows-x86_64-release.zip' -OutFile glslang.zip
-          Expand-Archive glslang.zip -DestinationPath glslang-dist
-          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\glslang-bin" | Out-Null
-          Copy-Item glslang-dist\bin\glslang.exe "$env:RUNNER_TEMP\glslang-bin\glslangValidator.exe"
-          echo "$env:RUNNER_TEMP\glslang-bin" >> $env:GITHUB_PATH
-      - name: Install the shader compiler (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          # --fail/--retry: a transient release-CDN error otherwise saves an error page as glslang.zip and
-          # unzip fails the whole job (2026-12-11: PR #975/#978 macOS legs died exactly this way).
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o glslang.zip 'https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-macos-universal-release.zip'
-          unzip -q glslang.zip -d glslang-dist
-          chmod +x glslang-dist/bin/*
-          echo "$PWD/glslang-dist/bin" >> "$GITHUB_PATH"
-      - name: Test facet-vulkan
-        shell: bash
-        run: ./gradlew -p build-1122 :facet-vulkan:test --console=plain --stacktrace
-      # Same crash-report upload as the Windows job above: steps in these two
-      # jobs are identical on purpose.
-      - name: Upload JVM crash reports
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: facet-vulkan-crash-${{ runner.os }}
-          path: |
-            **/hs_err_pid*.log
-            **/hs_err_pid*.mdmp
-          if-no-files-found: ignore
