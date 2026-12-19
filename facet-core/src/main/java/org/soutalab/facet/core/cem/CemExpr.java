@@ -265,7 +265,8 @@ public sealed interface CemExpr permits
             float x = a.evalFloat(state, ctx);
             float y = b.evalFloat(state, ctx);
             float eps = epsilon.evalFloat(state, ctx);
-            return Math.abs(x - y) <= eps;
+            // OptiFine documents a strict inequality: |x - y| < margin.
+            return Math.abs(x - y) < eps;
         }
     }
 
