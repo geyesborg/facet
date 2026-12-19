@@ -1498,6 +1498,95 @@ public final class Discrim1494PresentProbe {
                 + " k21PostSinkBlack=" + k21PostSinkBlack + "/4096";
     }
 
+    // --- #1494 K23 instruments (facet-1494k23-1219, PREREG-K23 on issue
+    // #1494): the K22-D downstream split. The K13 ledger's per-window draw
+    // deltas count only the recorded-draw census (Lane 1 + Lane 2 + pack);
+    // Lane 3 (DirectGL) draws and the depth side of a window were invisible
+    // to it, and the K20 occlusion value printed on an audit line belongs
+    // to the previous frame's batch (the poll runs one frame after the
+    // query), so it could never be claimed for the black frame itself.
+    // K23a: each ledger window also carries the Lane 3 draw total at its
+    // begin; the audit sums the deltas of the windows after the content
+    // window, attributing any post-sink Lane 3 writer to its window.
+    // K23b: each ledger window also carries its depth attachment's loadOp
+    // and clear depth; the audit names the content window's declaration,
+    // the one declaration no earlier instrument recorded.
+    // K23c: the occlusion poll result is tagged with the identity of the
+    // batch it queried (recording frame, indexCount, firstInstance), so
+    // the value printed on the NEXT frame's audit line can be joined back
+    // to the black frame's own joined batch instead of read as its own.
+    private static final int[] k23DepthLoadOps = new int[K13_LEDGER_CAP];
+    private static final int[] k23DepthClearMillis = new int[K13_LEDGER_CAP];
+    private static final long[] k23Lane3Snapshots = new long[K13_LEDGER_CAP];
+    // K23c standing tuple: updated only by a successful poll, never reset
+    // by the per-interval snapshot (the value it carries belongs to an
+    // earlier frame by construction and must survive the boundary).
+    private static long k23OccFrame = -1L;
+    private static long k23OccIndexCount = -1L;
+    private static long k23OccFirstInstance = -1L;
+    private static long k23OccValue = -1L;
+    private static String auditK23Text = "k23PostContentLane3=-1 k23ContentDepth=NONE/-1"
+            + " k23OccPrev=(-1,-1,-1,-1)";
+
+    /** Pure: Lane 3 draws recorded into the windows after the content window, or -1 when there is none (K23a). */
+    static long k23PostContentLane3(long[] draws, long[] images, long[] lane3Snapshots,
+            int count, long presented, long lane3Now) {
+        int content = k17ContentWindowIndex(draws, images, count, presented);
+        if (content < 0) return -1L;
+        long total = 0L;
+        for (int i = content + 1; i < count; i++) {
+            long end = i + 1 < count ? lane3Snapshots[i + 1] : lane3Now;
+            total += Math.max(0L, end - lane3Snapshots[i]);
+        }
+        return total;
+    }
+
+    /** Pure: the content window's depth declaration text (loadOp name / clear depth), or the NONE form (K23b). */
+    static String k23DepthText(int depthLoadOp, int clearMilli) {
+        if (depthLoadOp < 0) return "NONE/-1";
+        return loadOpName(depthLoadOp) + "/" + (clearMilli < 0 ? "-1"
+                : Float.toString(clearMilli / 1000.0f));
+    }
+
+    /** Pure: one tagged occlusion poll's text form (frame, indexCount, firstInstance, value) (K23c). */
+    static String k23OccText(long frame, long indexCount, long firstInstance, long value) {
+        return "(" + frame + "," + indexCount + "," + firstInstance + "," + value + ")";
+    }
+
+    /** K23c seat: one successful occlusion poll, tagged with the batch it queried. */
+    public static synchronized void noteK23Occlusion(long frameId, long indexCount,
+            long firstInstance, long value) {
+        if (!enabled() || value < 0L) return;
+        applyK23Occlusion(frameId, indexCount, firstInstance, value);
+    }
+
+    /** Package-private so the contract test can drive the standing tuple without the probe enable gate. */
+    static synchronized void applyK23Occlusion(long frameId, long indexCount,
+            long firstInstance, long value) {
+        k23OccFrame = frameId;
+        k23OccIndexCount = indexCount;
+        k23OccFirstInstance = firstInstance;
+        k23OccValue = value;
+    }
+
+    /** The standing tagged-occlusion tuple's text form (K23c). */
+    static synchronized String k23OccTupleText() {
+        return k23OccText(k23OccFrame, k23OccIndexCount, k23OccFirstInstance, k23OccValue);
+    }
+
+    private static String computeK23Text() {
+        long[] draws = k17LedgerDraws();
+        int content = k17ContentWindowIndex(draws, k16Images, k13LedgerCount, currentBorrowImage);
+        long postLane3 = k23PostContentLane3(draws, k16Images, k23Lane3Snapshots,
+                k13LedgerCount, currentBorrowImage, BackendCallCounters.lane3Draws());
+        String depth = content >= 0
+                ? k23DepthText(k23DepthLoadOps[content], k23DepthClearMillis[content])
+                : "NONE/-1";
+        return "k23PostContentLane3=" + postLane3
+                + " k23ContentDepth=" + depth
+                + " k23OccPrev=" + k23OccTupleText();
+    }
+
     /** Pure: names a VkAttachmentLoadOp value. */
     static String loadOpName(int vkLoadOp) {
         switch (vkLoadOp) {
@@ -1606,6 +1695,20 @@ public final class Discrim1494PresentProbe {
      */
     public static synchronized void noteBorrowPassBeginLoadOp(int vkLoadOp, int seat, long cbHandle,
             int initialLayout, int storeOp, long image) {
+        noteBorrowPassBeginLoadOp(vkLoadOp, seat, cbHandle, initialLayout, storeOp, image, -1, -1.0f);
+    }
+
+    /**
+     * K23: as {@link #noteBorrowPassBeginLoadOp(int, int, long, int, int, long)},
+     * with the window's depth attachment declaration (its VkAttachmentLoadOp
+     * and the clear depth the begin would use, -1 / -1.0 when the window has
+     * no depth attachment) recorded in the same ledger window, and the Lane 3
+     * (DirectGL) draw total sampled at the begin, so the audit can attribute
+     * the writers the recorded-draw census cannot see (Lane 3 is not in
+     * {@code DrawCounters.recordedDraws}) to individual windows.
+     */
+    public static synchronized void noteBorrowPassBeginLoadOp(int vkLoadOp, int seat, long cbHandle,
+            int initialLayout, int storeOp, long image, int depthLoadOp, float clearDepth) {
         noteBorrowPassBegin(vkLoadOp == LOADOP_CLEAR, seat, cbHandle);
         if (enabled()) noteK20BracketBegin(cbHandle);
         if (!enabled()) return;
@@ -1631,6 +1734,9 @@ public final class Discrim1494PresentProbe {
             System.arraycopy(k18ViewportAreas, 1, k18ViewportAreas, 0, K13_LEDGER_CAP - 1);
             System.arraycopy(k18ScissorAreas, 1, k18ScissorAreas, 0, K13_LEDGER_CAP - 1);
             System.arraycopy(k13Snapshots, 1, k13Snapshots, 0, K13_LEDGER_CAP - 1);
+            System.arraycopy(k23DepthLoadOps, 1, k23DepthLoadOps, 0, K13_LEDGER_CAP - 1);
+            System.arraycopy(k23DepthClearMillis, 1, k23DepthClearMillis, 0, K13_LEDGER_CAP - 1);
+            System.arraycopy(k23Lane3Snapshots, 1, k23Lane3Snapshots, 0, K13_LEDGER_CAP - 1);
             idx = K13_LEDGER_CAP - 1;
             k13LedgerOverflow = true;
         }
@@ -1644,6 +1750,9 @@ public final class Discrim1494PresentProbe {
         k18ViewportAreas[idx] = 0L;
         k18ScissorAreas[idx] = 0L;
         k13Snapshots[idx] = DrawCounters.recordedDraws();
+        k23DepthLoadOps[idx] = depthLoadOp;
+        k23DepthClearMillis[idx] = clearDepth < 0.0f ? -1 : Math.round(clearDepth * 1000.0f);
+        k23Lane3Snapshots[idx] = BackendCallCounters.lane3Draws();
     }
 
     private static String computeK13Text() {
@@ -1701,7 +1810,7 @@ public final class Discrim1494PresentProbe {
         return auditK7Text + " " + auditK8Text + " " + auditK9Text + " " + auditK10Text
                 + " " + auditK11Text + " " + auditK12Text + " " + auditK13Text
                 + " " + auditK17Text + " " + auditK18Text + " " + auditK19Text
-                + " " + auditK20Text + " " + auditK21Text;
+                + " " + auditK20Text + " " + auditK21Text + " " + auditK23Text;
     }
 
     /** Pure: whether a folded entry's recording generation is the presented frame's (K4 verdict). */
@@ -1993,6 +2102,7 @@ public final class Discrim1494PresentProbe {
         auditK18Text = computeK18Text();
         auditK19Text = computeK19Text();
         auditK20Text = computeK20Text();
+        auditK23Text = computeK23Text();
         snapshotK21AuditText();
         k20DescUploaded.clear();
         k20DescExpected.clear();

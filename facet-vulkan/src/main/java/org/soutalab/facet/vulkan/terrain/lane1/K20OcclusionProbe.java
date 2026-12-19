@@ -25,6 +25,14 @@ final class K20OcclusionProbe {
     private long pool;
     private boolean begun;
     private boolean pendingPoll;
+    // #1494 K23c: the identity of the batch the open/last query wraps, set
+    // by tag() at the begin seat, so the poll one frame later can report
+    // the value under the batch it actually measured (the untagged
+    // k20Fragments value on an audit line belongs to the previous frame's
+    // batch and was therefore never claimable for the black frame).
+    private long tagFrame = -1L;
+    private long tagIndexCount = -1L;
+    private long tagFirstInstance = -1L;
 
     K20OcclusionProbe(VulkanContext context) {
         this.context = context;
@@ -56,11 +64,20 @@ final class K20OcclusionProbe {
                         Long.BYTES, VK10.VK_QUERY_RESULT_64_BIT);
                 if (rc == VK10.VK_SUCCESS) {
                     Discrim1494PresentProbe.noteK20Fragments(data.get(0));
+                    Discrim1494PresentProbe.noteK23Occlusion(tagFrame, tagIndexCount,
+                            tagFirstInstance, data.get(0));
                 }
             }
             pendingPoll = false;
         }
         VK10.vkCmdResetQueryPool(cmd, p, 0, 1);
+    }
+
+    /** K23c seat: names the batch the query opened by {@link #begin} wraps. */
+    void tag(long frameId, long indexCount, long firstInstance) {
+        tagFrame = frameId;
+        tagIndexCount = indexCount;
+        tagFirstInstance = firstInstance;
     }
 
     /** Sink seat: open the query around the first sink-indirect batch of the frame. */
