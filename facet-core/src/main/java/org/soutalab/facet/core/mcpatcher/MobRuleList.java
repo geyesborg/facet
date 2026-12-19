@@ -15,14 +15,23 @@ import java.util.TreeSet;
  * order. Each entry accepts both {@code skins.N} (MCPatcher primary spelling,
  * preferred when both are present) and {@code textures.N} (OptiFine
  * compatibility spelling), optional {@code weights.N} (defaulting to 1 per
- * skin), optional {@code biomes.N} (normalized to lowercase with whitespace
- * removed), and optional {@code heights.N} (inclusive single-value or
- * {@code min-max} ranges). A skin range spanning more than 65536 collapses
+ * skin), optional {@code biomes.N} (canonicalized by {@link #normalizeBiome},
+ * {@code !name} tokens exclude a biome), optional {@code heights.N}
+ * (inclusive single-value or {@code min-max} ranges), and optional legacy
+ * {@code minHeight.N}/{@code maxHeight.N} bounds intersected with
+ * {@code heights.N}. A skin range spanning more than 65536 collapses
  * to one {@link TileRange#SKIP} slot, mirroring {@link TileRange}, instead
  * of expanding unboundedly during pack scan.</p>
  *
- * <p>When a rule list has zero entries, {@link RandomEntityResolver} falls
- * back to plain uniform selection across all enumerated variants.</p>
+ * <p>Parsing fails closed: an entry carrying a condition Facet cannot
+ * evaluate (any {@code *.N} key outside the allowlist above, e.g.
+ * {@code baby.N} or {@code professions.N}), or a present-but-unparseable
+ * condition, is retained as a never-matching entry. Retaining it matters:
+ * keeping it without the flag would broaden it to every mob and shadow
+ * later entries, while dropping a sole entry would fall back to uniform
+ * selection across all variants. When a rule list has zero entries,
+ * {@link RandomEntityResolver} falls back to plain uniform selection
+ * across all enumerated variants.</p>
  */
 public final class MobRuleList {
 
@@ -35,38 +44,42 @@ public final class MobRuleList {
         }
     }
 
-    /** One {@code .N} rule entry in ascending numeric order. */
+    /**
+     * One {@code .N} rule entry in ascending numeric order.
+     * {@code neverMatches} marks an entry retained only so it cannot
+     * broaden or shadow: it carried an unsupported or unparseable
+     * condition, so it matches nothing and later entries still apply.
+     */
     public record Entry(
             int index,
             boolean allSkins,
             List<Integer> skins,
             List<Integer> weights,
             Set<String> biomes,
-            List<HeightRange> heights) {
+            Set<String> excludedBiomes,
+            List<HeightRange> heights,
+            boolean neverMatches) {
 
         public Entry {
             skins = List.copyOf(skins);
             weights = List.copyOf(weights);
             biomes = Collections.unmodifiableSet(new LinkedHashSet<>(biomes));
+            excludedBiomes = Collections.unmodifiableSet(new LinkedHashSet<>(excludedBiomes));
             heights = List.copyOf(heights);
         }
 
         public boolean matchesBiome(String biomeId) {
-            if (biomes.isEmpty()) {
+            if (biomes.isEmpty() && excludedBiomes.isEmpty()) {
                 return true;
             }
             if (biomeId == null || biomeId.isBlank()) {
                 return false;
             }
-            String normalized = normalizeBiome(biomeId);
-            if (biomes.contains(normalized)) {
-                return true;
+            String biome = stripNamespace(normalizeBiome(biomeId));
+            if (biome.isEmpty() || excludedBiomes.contains(biome)) {
+                return false;
             }
-            int colon = normalized.indexOf(':');
-            if (colon >= 0 && colon + 1 < normalized.length()) {
-                return biomes.contains(normalized.substring(colon + 1));
-            }
-            return false;
+            return biomes.isEmpty() || biomes.contains(biome);
         }
 
         public boolean matchesHeight(int y) {
@@ -82,7 +95,7 @@ public final class MobRuleList {
         }
 
         public boolean matches(String biomeId, int y) {
-            return matchesBiome(biomeId) && matchesHeight(y);
+            return !neverMatches && matchesBiome(biomeId) && matchesHeight(y);
         }
     }
 
@@ -100,7 +113,13 @@ public final class MobRuleList {
         return entries.isEmpty();
     }
 
-    /** Normalizes a biome identifier: lowercase (root locale) with all whitespace removed. */
+    /**
+     * Canonicalizes a biome identifier: lowercase (root locale) with
+     * whitespace, {@code _}, and {@code -} removed, so the legacy pack
+     * spelling {@code ExtremeHills} and the registry id
+     * {@code minecraft:extreme_hills} compare equal once the namespace is
+     * stripped (see {@link #stripNamespace}).
+     */
     public static String normalizeBiome(String biome) {
         if (biome == null) {
             return "";
@@ -108,30 +127,48 @@ public final class MobRuleList {
         StringBuilder out = new StringBuilder(biome.length());
         for (int i = 0; i < biome.length(); i++) {
             char c = biome.charAt(i);
-            if (!Character.isWhitespace(c)) {
+            if (!Character.isWhitespace(c) && c != '_' && c != '-') {
                 out.append(Character.toLowerCase(c));
             }
         }
         return out.toString();
     }
 
+    /** Drops a {@code namespace:} prefix from a normalized biome id. */
+    private static String stripNamespace(String normalized) {
+        int colon = normalized.indexOf(':');
+        return colon >= 0 ? normalized.substring(colon + 1) : normalized;
+    }
+
+    /**
+     * The {@code *.N} keys Facet can evaluate. Any other {@code *.N} key on
+     * an entry ({@code baby.N}, {@code professions.N}, a misspelling, a
+     * future condition) makes that entry never match instead of being
+     * silently dropped and broadening the rule.
+     */
+    private static final Set<String> SUPPORTED_PREFIXES = Set.of(
+            "skins", "textures", "weights", "biomes", "heights", "minHeight", "maxHeight");
+
     public static MobRuleList parse(McPatcherProperties props) {
         if (props == null || props.asMap().isEmpty()) {
             return EMPTY;
         }
         TreeSet<Integer> indices = new TreeSet<>();
+        Set<Integer> unsupported = new LinkedHashSet<>();
         for (String key : props.asMap().keySet()) {
             int dot = key.lastIndexOf('.');
             if (dot <= 0 || dot + 1 >= key.length()) {
                 continue;
             }
-            String prefix = key.substring(0, dot);
-            if (!prefix.equals("skins") && !prefix.equals("textures")) {
+            Integer n = parseNonNegativeInt(key.substring(dot + 1));
+            if (n == null) {
                 continue;
             }
-            Integer n = parseNonNegativeInt(key.substring(dot + 1));
-            if (n != null) {
+            String prefix = key.substring(0, dot);
+            if (prefix.equals("skins") || prefix.equals("textures")) {
                 indices.add(n);
+            } else if (!SUPPORTED_PREFIXES.contains(prefix)) {
+                unsupported.add(n);
             }
         }
         if (indices.isEmpty()) {
@@ -141,13 +178,11 @@ public final class MobRuleList {
         List<Entry> parsed = new ArrayList<>(indices.size());
         for (int n : indices) {
             String suffix = "." + n;
+            boolean neverMatches = unsupported.contains(n);
             // skins.N takes precedence over textures.N when both are present.
             List<String> skinTokens = props.tokens("skins" + suffix);
             if (skinTokens.isEmpty()) {
                 skinTokens = props.tokens("textures" + suffix);
-            }
-            if (skinTokens.isEmpty()) {
-                continue;
             }
             boolean allSkins = false;
             List<Integer> skins = new ArrayList<>();
@@ -160,15 +195,82 @@ public final class MobRuleList {
                 parseSkinToken(token, skins);
             }
             if (!allSkins && skins.isEmpty()) {
-                continue;
+                // Present but unparseable skins: retain as never-matching
+                // rather than dropping the entry (a dropped sole entry
+                // would fall back to uniform selection).
+                neverMatches = true;
             }
 
             List<Integer> weights = parseWeights(props.tokens("weights" + suffix));
-            Set<String> biomes = parseBiomes(props.tokens("biomes" + suffix));
-            List<HeightRange> heights = parseHeights(props.tokens("heights" + suffix));
-            parsed.add(new Entry(n, allSkins, allSkins ? List.of() : skins, weights, biomes, heights));
+
+            Set<String> biomes = new LinkedHashSet<>();
+            Set<String> excludedBiomes = new LinkedHashSet<>();
+            if (props.contains("biomes" + suffix)) {
+                parseBiomes(props.tokens("biomes" + suffix), biomes, excludedBiomes);
+                if (biomes.isEmpty() && excludedBiomes.isEmpty()) {
+                    neverMatches = true;
+                }
+            }
+
+            List<HeightRange> heights = List.of();
+            boolean heightsPresent = props.contains("heights" + suffix);
+            if (heightsPresent) {
+                heights = parseHeights(props.tokens("heights" + suffix));
+                if (heights.isEmpty()) {
+                    neverMatches = true;
+                }
+            }
+            HeightRange bounds = parseHeightBounds(props, suffix);
+            if (bounds == INVALID_BOUNDS) {
+                neverMatches = true;
+            } else if (bounds != null && !heightsPresent) {
+                heights = List.of(bounds);
+            } else if (bounds != null && !heights.isEmpty()) {
+                heights = intersect(heights, bounds);
+                if (heights.isEmpty()) {
+                    // heights.N and the bounds are disjoint: no y matches.
+                    neverMatches = true;
+                }
+            }
+
+            parsed.add(new Entry(n, allSkins, allSkins ? List.of() : skins, weights,
+                    biomes, excludedBiomes, heights, neverMatches));
         }
-        return parsed.isEmpty() ? EMPTY : new MobRuleList(parsed);
+        return new MobRuleList(parsed);
+    }
+
+    /** Sentinel for a present-but-unparseable minHeight/maxHeight pair. */
+    private static final HeightRange INVALID_BOUNDS = new HeightRange(1, 0);
+
+    /**
+     * The legacy {@code minHeight.N}/{@code maxHeight.N} bound as one range,
+     * {@code null} when neither key is present, or {@link #INVALID_BOUNDS}
+     * when a present value is unparseable or min exceeds max.
+     */
+    private static HeightRange parseHeightBounds(McPatcherProperties props, String suffix) {
+        String minText = props.get("minHeight" + suffix);
+        String maxText = props.get("maxHeight" + suffix);
+        if (minText == null && maxText == null) {
+            return null;
+        }
+        Integer min = minText == null ? Integer.valueOf(Integer.MIN_VALUE) : parseSignedInt(minText);
+        Integer max = maxText == null ? Integer.valueOf(Integer.MAX_VALUE) : parseSignedInt(maxText);
+        if (min == null || max == null || min > max) {
+            return INVALID_BOUNDS;
+        }
+        return new HeightRange(min, max);
+    }
+
+    private static List<HeightRange> intersect(List<HeightRange> ranges, HeightRange bounds) {
+        List<HeightRange> out = new ArrayList<>(ranges.size());
+        for (HeightRange range : ranges) {
+            int min = Math.max(range.min(), bounds.min());
+            int max = Math.min(range.max(), bounds.max());
+            if (min <= max) {
+                out.add(new HeightRange(min, max));
+            }
+        }
+        return out;
     }
 
     private static void parseSkinToken(String token, List<Integer> out) {
@@ -217,18 +319,15 @@ public final class MobRuleList {
         return out;
     }
 
-    private static Set<String> parseBiomes(List<String> tokens) {
-        if (tokens.isEmpty()) {
-            return Set.of();
-        }
-        Set<String> out = new LinkedHashSet<>();
+    /** Splits {@code biomes.N} tokens into positive and {@code !}-excluded canonical names. */
+    private static void parseBiomes(List<String> tokens, Set<String> biomes, Set<String> excludedBiomes) {
         for (String token : tokens) {
-            String norm = normalizeBiome(token);
+            boolean excluded = token.startsWith("!");
+            String norm = stripNamespace(normalizeBiome(excluded ? token.substring(1) : token));
             if (!norm.isEmpty()) {
-                out.add(norm);
+                (excluded ? excludedBiomes : biomes).add(norm);
             }
         }
-        return out;
     }
 
     private static List<HeightRange> parseHeights(List<String> tokens) {

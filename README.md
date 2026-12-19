@@ -48,7 +48,7 @@ Facet owns the entire rendering pipeline, so the renderer and shader mods in its
 
 - **OptiFine** — the renderer, shader packs, and video settings. Facet renders everything itself, interprets Iris-format shader packs natively, and ships its own video settings UI (including an OptiFine-style FOV zoom). The OptiFine / MCPatcher resource-pack features are built in as well — packs in either the `mcpatcher/` or the `optifine/` layout are read, and Facet interprets natively:
   - **CTM** — connected textures: `.properties` tile rules, tile selection, and overlays, applied while terrain is meshed.
-  - **CIT** — custom item textures, including custom armor textures.
+  - **CIT** — custom armor textures (`type=armor`). The other CIT types (`item`, `enchantment`, `elytra`) are not implemented: those rules are refused with a warning in the log. A CIT rule using something Facet cannot match exactly (a damage list, `enchantments=`, `nbt` forms other than plain, `pattern:` and `regex:`) is refused whole, never applied loosely.
   - **CEM** — custom entity models: `.jem` models with the OptiFine expression and animation system.
   - **Custom skies** — layered sky definitions, including replacement sun and moon textures.
   - **Custom colors** — `color.properties` definitions and colormap palettes.

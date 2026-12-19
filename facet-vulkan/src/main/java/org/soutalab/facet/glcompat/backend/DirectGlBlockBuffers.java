@@ -78,7 +78,9 @@ final class DirectGlBlockBuffers {
                 DirectGlRecords.Buffer rec = store.buffers.get(guestBuffer);
                 if (rec != null && rec.sinkCreated) {
                     sinkBuffer = rec.sinkId;
-                    long[] range = store.getIndexedBufferRange(target, point);
+                    // The scratch form: the two elements are read synchronously just below and
+                    // nothing between here and those reads can re-enter this resolution.
+                    long[] range = store.indexedBufferRangeScratch(target, point);
                     if (range != null) {
                         offset = range[0];
                         size = range[1];

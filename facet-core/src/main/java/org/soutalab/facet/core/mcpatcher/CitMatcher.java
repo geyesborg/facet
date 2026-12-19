@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 
 /**
  * Live CIT matching (q-facet-v041-0045): decides whether a
@@ -150,6 +151,9 @@ public final class CitMatcher {
      * optionally negated by a leading {@code !} (OptiFine form, D6).
      */
     static boolean nbtConditionMatches(Map<String, Object> nbt, String path, String expected) {
+        if (nbtValueRefusal(expected) != null) {
+            return false;
+        }
         boolean negate = expected != null && expected.startsWith("!");
         String want = negate ? expected.substring(1) : expected;
         List<Object> values = new ArrayList<>();
@@ -191,6 +195,31 @@ public final class CitMatcher {
                 }
             }
         }
+    }
+
+    /**
+     * Why an {@code nbt.*} value cannot be matched exactly, or null when it can. The value
+     * forms Facet implements are plain text, {@code pattern:} and {@code regex:}, each
+     * optionally negated with a leading {@code !}; a {@code regex:} must compile.
+     */
+    static String nbtValueRefusal(String expected) {
+        if (expected == null) {
+            return null;
+        }
+        String want = expected.startsWith("!") ? expected.substring(1) : expected;
+        for (String unsupported : new String[]{"ipattern:", "iregex:", "range:", "exists:", "raw:"}) {
+            if (want.startsWith(unsupported)) {
+                return unsupported + " values are not supported";
+            }
+        }
+        if (want.startsWith("regex:")) {
+            try {
+                Pattern.compile(want.substring("regex:".length()));
+            } catch (PatternSyntaxException e) {
+                return "invalid regex (" + e.getDescription() + ")";
+            }
+        }
+        return null;
     }
 
     private static boolean valueMatches(Object value, String want) {
