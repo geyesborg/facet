@@ -11,6 +11,7 @@ public sealed interface CemExpr permits
         CemExpr.BoolConst,
         CemExpr.Time,
         CemExpr.Random,
+        CemExpr.SeededRandom,
         CemExpr.RenderFloat,
         CemExpr.RenderBool,
         CemExpr.ModelVar,
@@ -61,6 +62,24 @@ public sealed interface CemExpr permits
         INSTANCE;
         @Override public Type type() { return Type.FLOAT; }
         @Override public float evalFloat(CemState state, CemRenderContext ctx) { return ctx.nextRandom(); }
+    }
+
+    /**
+     * Documented seeded {@code random(seed)}: the same seed always
+     * returns the same result, in [0, 1). The exact OptiFine sequence
+     * is not documented, so the seed bits are run through a splitmix64
+     * finalizer and the top 24 bits form the fraction.
+     */
+    record SeededRandom(CemExpr seed) implements CemExpr {
+        @Override public Type type() { return Type.FLOAT; }
+        @Override public float evalFloat(CemState state, CemRenderContext ctx) {
+            long z = (Float.floatToIntBits(seed.evalFloat(state, ctx)) & 0xFFFF_FFFFL)
+                    + 0x9E37_79B9_7F4A_7C15L;
+            z = (z ^ (z >>> 30)) * 0xBF58_476D_1CE4_E5B9L;
+            z = (z ^ (z >>> 27)) * 0x94D0_49BB_1331_11EBL;
+            z = z ^ (z >>> 31);
+            return (z >>> 40) * (1.0f / 16_777_216.0f);
+        }
     }
 
     record RenderFloat(CemRenderContext.FloatParam param) implements CemExpr {
