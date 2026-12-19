@@ -253,7 +253,7 @@ public class PackShadowDirectives {
 		// Get the default base value for the hardware filtering setting
 		directives.acceptConstBooleanDirective("shadowHardwareFiltering", hardwareFiltering -> {
 			for (DepthSamplingSettings samplerSettings : samplers) {
-				samplerSettings.setHardwareFiltering(hardwareFiltering);
+				samplerSettings.setHardwareFilteringBase(hardwareFiltering);
 			}
 		});
 
@@ -269,7 +269,7 @@ public class PackShadowDirectives {
 		// Get the default base value for the shadow depth mipmap setting
 		directives.acceptConstBooleanDirective("generateShadowMipmap", mipmap -> {
 			for (SamplingSettings samplerSettings : samplers) {
-				samplerSettings.setMipmap(mipmap);
+				samplerSettings.setMipmapBase(mipmap);
 			}
 		});
 
@@ -292,7 +292,7 @@ public class PackShadowDirectives {
 		// Get the default base value for the shadow color mipmap setting
 		directives.acceptConstBooleanDirective("generateShadowColorMipmap", mipmap -> {
 			for (SamplingSettings samplerSettings : samplers) {
-				samplerSettings.setMipmap(mipmap);
+				samplerSettings.setMipmapBase(mipmap);
 			}
 		});
 
@@ -384,6 +384,7 @@ public class PackShadowDirectives {
 		 * Whether mipmaps should be generated before sampling. Disabled by default.
 		 */
 		private boolean mipmap;
+		private boolean mipmapOverridden;
 
 		/**
 		 * Whether nearest texture filtering should be used in place of linear filtering. By default, linear filtering
@@ -414,8 +415,21 @@ public class PackShadowDirectives {
 			format = InternalTextureFormat.RGBA;
 		}
 
+		/** Per-sampler override ({@code shadowtex<i>Mipmap} / {@code shadowcolor<i>Mipmap}). */
 		protected void setMipmap(boolean mipmap) {
 			this.mipmap = mipmap;
+			this.mipmapOverridden = true;
+		}
+
+		/**
+		 * Base value ({@code generateShadowMipmap} / {@code generateShadowColorMipmap}):
+		 * applies only where no per-sampler override was declared, so the override
+		 * survives regardless of which program file declares the base value first.
+		 */
+		protected void setMipmapBase(boolean mipmap) {
+			if (!this.mipmapOverridden) {
+				this.mipmap = mipmap;
+			}
 		}
 
 		protected void setNearest(boolean nearest) {
@@ -469,14 +483,29 @@ public class PackShadowDirectives {
 	public static class DepthSamplingSettings extends SamplingSettings {
 		private boolean hardwareFiltering;
 		private boolean hardwareFilteringSpecified;
+		private boolean hardwareFilteringOverridden;
 
 		public DepthSamplingSettings() {
 			hardwareFiltering = false;
 		}
 
+		/** Per-sampler override ({@code shadowHardwareFiltering<i>}). */
 		private void setHardwareFiltering(boolean hardwareFiltering) {
 			this.hardwareFiltering = hardwareFiltering;
 			this.hardwareFilteringSpecified = true;
+			this.hardwareFilteringOverridden = true;
+		}
+
+		/**
+		 * Base value ({@code shadowHardwareFiltering}): applies only where no
+		 * per-sampler override was declared, so the override survives regardless
+		 * of which program file declares the base value first.
+		 */
+		private void setHardwareFilteringBase(boolean hardwareFiltering) {
+			this.hardwareFilteringSpecified = true;
+			if (!this.hardwareFilteringOverridden) {
+				this.hardwareFiltering = hardwareFiltering;
+			}
 		}
 
 		public boolean getHardwareFiltering() {
