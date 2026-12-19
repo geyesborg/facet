@@ -683,12 +683,13 @@ public final class SkyLayer {
                 warnings.add("axis components are not finite numbers: '" + raw + "'; using default");
                 return DEFAULT_AXIS;
             }
-            // Any non-zero vector names an axis: "2 0 0" is the x axis, not a malformed value that
-            // is replaced by the default one. The magnitude is measured in double so that large
-            // components cannot overflow it.
+            // Any non-zero vector names an axis: "2 0 0" is the x axis, and a tiny vector such as
+            // "0.001 0 0" still names a direction the rotate call normalises, not a malformed value
+            // that is replaced by the default one. The magnitude is measured in double so that large
+            // components cannot overflow it and small ones cannot underflow it.
             double lenSq = (double) x * x + (double) y * y + (double) z * z;
-            if (lenSq < 1e-5) {
-                warnings.add("axis magnitude too small: '" + raw + "'; using default");
+            if (lenSq == 0.0) {
+                warnings.add("zero axis '" + raw + "'; using default");
                 return DEFAULT_AXIS;
             }
             if (x < -1.0f || x > 1.0f || y < -1.0f || y > 1.0f || z < -1.0f || z > 1.0f) {
