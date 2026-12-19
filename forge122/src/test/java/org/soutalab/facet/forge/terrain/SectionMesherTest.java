@@ -680,6 +680,55 @@ class SectionMesherTest {
     }
 
     @Test
+    void overlayRandomAddsGeneralQuadForNonAxisModelFace() throws java.io.IOException {
+        // #2113 completion: a general-pool (non-axis) face with a defined
+        // facing gets the overlay as a second general quad following its own
+        // geometry, not an axis quad and not a replacement.
+        Stub stub = new Stub();
+        stub.rows[MODEL].quadCullFaces = new int[]{TerrainDirs.UP};
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 6, 6, 6, MODEL);
+        String root = "assets/minecraft/optifine/ctm/";
+        var rules = McPatcherPackScanner.scan(PackResourceSource.ofMap(java.util.Map.of(
+                root + "overlay.properties", ("matchBlocks=stone\nfaces=up\nmethod=overlay_random\n"
+                        + "tiles=0\n").getBytes(java.nio.charset.StandardCharsets.UTF_8)))).index();
+        stub.ctm = new TerrainCtm(rules, i -> null, i -> "minecraft:stone", i -> 0, i -> null,
+                java.util.Map.of(TileRef.sprite(root + "0.png"), new TerrainCtm.Tile(51, 4)));
+        MeshBuffers out = mesh(snap, stub, MesherOptions.PACK_OFF);
+        assertEquals(1, out.generalCount(TerrainLayer.SOLID.ordinal()));
+        assertEquals(60, out.generalQuad(TerrainLayer.SOLID.ordinal(), 0).textureIndex());
+        assertEquals(1, out.generalCount(TerrainLayer.CUTOUT.ordinal()));
+        GeneralQuad overlay = out.generalQuad(TerrainLayer.CUTOUT.ordinal(), 0);
+        assertEquals(51, overlay.textureIndex());
+        // Same geometry as the base quad (the MODEL quad at cell 6,6,6).
+        GeneralQuad base = out.generalQuad(TerrainLayer.SOLID.ordinal(), 0);
+        for (int c = 0; c < 4; c++) {
+            assertEquals(base.cornerX(c), overlay.cornerX(c));
+            assertEquals(base.cornerY(c), overlay.cornerY(c));
+            assertEquals(base.cornerZ(c), overlay.cornerZ(c));
+        }
+        assertEquals(0, out.axisCount(TerrainLayer.CUTOUT.ordinal()));
+    }
+
+    @Test
+    void overlayRandomSkipsGeneralQuadWithNoFacing() throws java.io.IOException {
+        // An internal quad (cullFace -1, e.g. a cross plant) has no face for a
+        // rule to resolve against: refused, no second quad.
+        Stub stub = new Stub();
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 6, 6, 6, MODEL);
+        String root = "assets/minecraft/optifine/ctm/";
+        var rules = McPatcherPackScanner.scan(PackResourceSource.ofMap(java.util.Map.of(
+                root + "overlay.properties", ("matchBlocks=stone\nfaces=up\nmethod=overlay_random\n"
+                        + "tiles=0\n").getBytes(java.nio.charset.StandardCharsets.UTF_8)))).index();
+        stub.ctm = new TerrainCtm(rules, i -> null, i -> "minecraft:stone", i -> 0, i -> null,
+                java.util.Map.of(TileRef.sprite(root + "0.png"), new TerrainCtm.Tile(51, 4)));
+        MeshBuffers out = mesh(snap, stub, MesherOptions.PACK_OFF);
+        assertEquals(1, out.generalTotal());
+        assertEquals(0, out.generalCount(TerrainLayer.CUTOUT.ordinal()));
+    }
+
+    @Test
     void overlayRandomDrawsOnCutoutBlockWithOpaqueSpriteLikeGrass() throws java.io.IOException {
         // Grass declares CUTOUT but its opaque top sprite is promoted to SOLID
         // at emit time, so the CUTOUT overlay quad still lands after the base.
