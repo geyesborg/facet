@@ -1,0 +1,61 @@
+package org.soutalab.facet.shader.shaderpack.option;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.List;
+
+import org.junit.jupiter.api.Test;
+
+/**
+ * Spacing inside an option's allowed-values bracket must not change the
+ * values: the single-space split turned a leading or doubled space into
+ * an empty allowed value the menu could cycle to (blanking the define),
+ * and shifted the {@code [min max step]} tokens {@code sliderRange()}
+ * reads back.
+ */
+class StringOptionAllowedValuesContractTest {
+
+    private static List<String> allowed(String comment, String defaultValue) {
+        return StringOption.create(OptionType.DEFINE, "QUALITY", comment, defaultValue)
+                .getAllowedValues();
+    }
+
+    @Test
+    void extraSpacesDoNotInsertAnEmptyValue() {
+        assertEquals(List.of("0", "1", "2"), allowed("[0 1 2]", "1"));
+        assertEquals(List.of("0", "1", "2"), allowed("[0  1 2]", "1"),
+                "a doubled space is still one separator");
+        assertEquals(List.of("0", "1", "2"), allowed("[ 0 1 2]", "1"),
+                "a leading space is not an empty first value");
+        assertEquals(List.of("0", "1", "2"), allowed("[0 1 2 ]", "1"));
+        assertEquals(List.of("0", "1", "2"), allowed("[0\t1  2]", "1"),
+                "tabs separate values the same way spaces do");
+        assertEquals(List.of("LOW", "HIGH"), allowed("Quality [ LOW  HIGH ]", "LOW"));
+    }
+
+    @Test
+    void emptyBracketAndAppendedDefaultStayClean() {
+        assertEquals(List.of("1"), allowed("[]", "1"),
+                "an empty bracket declares no values, so only the default remains");
+        assertEquals(List.of("1"), allowed("[  ]", "1"));
+        assertEquals(List.of("0", "2", "1"), allowed("[0  2]", "1"),
+                "a default outside the bracket is still appended, with no empty value");
+    }
+
+    @Test
+    void sliderRangeSurvivesBracketSpacing() {
+        StringOption slider = StringOption.create(
+                OptionType.DEFINE, "EXPOSURE", "[0  10 1]", "5");
+        assertTrue(slider.sliderRange().isPresent(),
+                "a doubled space must not shift the [min max step] tokens");
+        assertEquals(0.0, slider.sliderRange().get().min());
+        assertEquals(10.0, slider.sliderRange().get().max());
+        assertEquals(1.0, slider.sliderRange().get().step());
+
+        StringOption leading = StringOption.create(
+                OptionType.DEFINE, "EXPOSURE", "[ 0.0 1.0 0.1]", "0.5");
+        assertTrue(leading.sliderRange().isPresent());
+        assertEquals(0.1, leading.sliderRange().get().step());
+    }
+}
