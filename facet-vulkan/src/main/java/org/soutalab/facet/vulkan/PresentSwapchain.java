@@ -2703,12 +2703,14 @@ final class PresentSwapchain {
                 VulkanGlTexture republished;
                 if (depthKey != 0L) {
                     long liveView = offTarget.sharedDepthView(depthKey);
-                    int[] liveExtent = offTarget.sharedDepthExtent(depthKey);
+                    int liveWidth = offTarget.sharedDepthWidth(depthKey);
+                    int liveHeight = offTarget.sharedDepthHeight(depthKey);
                     int liveLayout = offTarget.sharedDepthLayout(depthKey);
-                    republished = liveView == 0L || liveExtent == null
+                    republished = liveView == 0L
+                            || !GllessFrameTarget.facet$sharedDepthExtentPresent(liveWidth, liveHeight)
                             || liveLayout == org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_UNDEFINED ? null
                                     : seatOwner.facet$registry().publishExternalDepthImage(name, live, liveView,
-                                            liveExtent[0], liveExtent[1], liveLayout);
+                                            liveWidth, liveHeight, liveLayout);
                 } else {
                     // The name went stale because its pair was recreated, and a recreated pair's
                     // image is born UNDEFINED: the wrapper below is marked as a pair image, whose
