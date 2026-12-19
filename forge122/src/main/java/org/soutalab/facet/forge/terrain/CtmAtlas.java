@@ -786,6 +786,61 @@ public final class CtmAtlas {
                 && tileFrames <= MAX_COMPOSED_FRAME_BYTES / 4L / size / size;
     }
 
+    /**
+     * One compact slot's composition decision: a uniform slot keeps naming its one source, a
+     * mixed slot either composes from the distinct sources its quadrants use (in first-use
+     * order, on {@code plan}) or is skipped when those sources still cannot compose together.
+     */
+    record CompactSlotPlan(Kind kind, List<Integer> sources, AnimationPlan plan) {
+        enum Kind { UNIFORM, COMPOSED, SKIP }
+
+        /** Composed frames this slot pins; uniform and skipped slots compose nothing. */
+        int frameCount() {
+            return kind == Kind.COMPOSED ? plan.frameCount() : 0;
+        }
+    }
+
+    /**
+     * The per-slot decisions for composing five compact sources into the 47 tiles. Each mixed
+     * slot plans animation over just the sources its quadrants use, so a timeline conflict
+     * between two sources leaves only the slots that use both uncomposed instead of dropping
+     * every mixed slot; a slot whose own sources conflict, or whose composed tile would carry
+     * animation the atlas cannot register ({@code animatedSupported} false), is skipped and
+     * falls through in the resolver exactly as an uncomposed mixed slot does today.
+     */
+    static List<CompactSlotPlan> compactSlotPlans(List<SourceImage> images, int size,
+                                                  boolean animatedSupported) {
+        var plans = new ArrayList<CompactSlotPlan>(CtmNeighbourhood.distinctTiles());
+        for (int slot = 0; slot < CtmNeighbourhood.distinctTiles(); slot++) {
+            int first = CtmNeighbourhood.compactTile(slot, 0);
+            boolean uniform = true;
+            var sources = new ArrayList<Integer>(4);
+            for (int q = 0; q < 4; q++) {
+                int source = CtmNeighbourhood.compactTile(slot, q);
+                uniform &= source == first;
+                if (!sources.contains(source)) {
+                    sources.add(source);
+                }
+            }
+            if (uniform) {
+                plans.add(new CompactSlotPlan(CompactSlotPlan.Kind.UNIFORM,
+                        List.of(first), null));
+                continue;
+            }
+            var subset = new ArrayList<SourceImage>(sources.size());
+            for (int source : sources) {
+                subset.add(images.get(source));
+            }
+            AnimationPlan plan = animationPlan(subset, size);
+            boolean skip = plan.conflict()
+                    || (plan.composed() != null && !animatedSupported);
+            plans.add(new CompactSlotPlan(
+                    skip ? CompactSlotPlan.Kind.SKIP : CompactSlotPlan.Kind.COMPOSED,
+                    List.copyOf(sources), plan));
+        }
+        return List.copyOf(plans);
+    }
+
     private static List<TileRef> composeCompact(TextureMap atlas, IResourceManager resources,
                                                 List<TileRef> sources, int set) {
         if (sources.stream().anyMatch(tile -> tile.kind() != TileRef.Kind.SPRITE)) {
@@ -808,13 +863,38 @@ public final class CtmAtlas {
             }
         }
         AnimationPlan plan = animationPlan(images, size);
-        if (plan.conflict() || (plan.composed() != null && !animatedTilesSupported())
-                || !composedFits(47L * plan.frameCount(), size)) {
-            return sources;
+        // A valid plan that is simply too large keeps returning the sources: composing a
+        // subset of slots to fit the per-texture guard is a different change. A conflict (or
+        // animation the atlas cannot register) instead composes per slot, so the slots whose
+        // own quadrant sources agree still render; the frame-byte guard then sums the
+        // composed slots' frame counts, and if no mixed slot composes the sources return
+        // untouched, exactly as before.
+        boolean partial = plan.conflict()
+                || (plan.composed() != null && !animatedTilesSupported());
+        List<CompactSlotPlan> slotPlans = null;
+        if (!partial) {
+            if (!composedFits(47L * plan.frameCount(), size)) {
+                return sources;
+            }
+        } else {
+            slotPlans = compactSlotPlans(images, size, animatedTilesSupported());
+            long tileFrames = 0;
+            int composedMixed = 0;
+            for (var slotPlan : slotPlans) {
+                tileFrames += slotPlan.frameCount();
+                if (slotPlan.kind() == CompactSlotPlan.Kind.COMPOSED) {
+                    composedMixed++;
+                }
+            }
+            if (composedMixed == 0 || !composedFits(tileFrames, size)) {
+                return sources;
+            }
         }
         var scope = new ComposedScope(atlas::setTextureEntry, sources.get(0).path());
         try {
-            var tiles = composeImages(scope, sources, images, size, String.valueOf(set));
+            var tiles = partial
+                    ? composeSlotPlans(scope, sources, images, size, String.valueOf(set), slotPlans)
+                    : composeImages(scope, sources, images, size, String.valueOf(set));
             scope.commit();
             return tiles;
         } catch (RuntimeException e) {
@@ -828,12 +908,39 @@ public final class CtmAtlas {
         }
     }
 
+    /** The 47 tiles for per-slot {@code slotPlans}: uniform sources, generated tiles, skips. */
+    private static List<TileRef> composeSlotPlans(ComposedScope scope, List<TileRef> sources,
+                                                  List<SourceImage> images, int size, String set,
+                                                  List<CompactSlotPlan> slotPlans) {
+        var tiles = new ArrayList<TileRef>(slotPlans.size());
+        for (int slot = 0; slot < slotPlans.size(); slot++) {
+            var slotPlan = slotPlans.get(slot);
+            switch (slotPlan.kind()) {
+                case UNIFORM -> tiles.add(sources.get(slotPlan.sources().get(0)));
+                case SKIP -> tiles.add(TileRef.SKIP_REF);
+                case COMPOSED -> {
+                    var subset = new ArrayList<SourceImage>(slotPlan.sources().size());
+                    for (int source : slotPlan.sources()) {
+                        subset.add(images.get(source));
+                    }
+                    int[] quadrants = new int[4];
+                    for (int q = 0; q < 4; q++) {
+                        quadrants[q] = slotPlan.sources()
+                                .indexOf(CtmNeighbourhood.compactTile(slot, q));
+                    }
+                    tiles.add(composeTile(scope, set, slot, subset, quadrants,
+                            slotPlan.plan().composed(), size));
+                }
+            }
+        }
+        return List.copyOf(tiles);
+    }
+
     /** The 47 {@code method=ctm} tiles composed from five compact sources (see CtmNeighbourhood). */
     private static List<TileRef> composeImages(ComposedScope scope, List<TileRef> sources,
                                                List<SourceImage> images, int size, String set) {
         ComposedAnimation composed = animationPlan(images, size).composed();
         var tiles = new ArrayList<TileRef>(47);
-        int half = size / 2;
         for (int slot = 0; slot < CtmNeighbourhood.distinctTiles(); slot++) {
             int first = CtmNeighbourhood.compactTile(slot, 0);
             if (first == CtmNeighbourhood.compactTile(slot, 1)
@@ -842,49 +949,65 @@ public final class CtmAtlas {
                 tiles.add(sources.get(first));
                 continue;
             }
-            var tile = TileRef.sprite("assets/facet/ctm_generated/" + set + "/" + slot + ".png");
-            if (composed == null) {
-                int[] pixels = new int[size * size];
-                for (int q = 0; q < 4; q++) {
-                    int x = (q & 1) * half;
-                    int y = (q >> 1) * half;
-                    images.get(CtmNeighbourhood.compactTile(slot, q)).frameFor(0)
-                            .getRGB(x, y, half, half, pixels, y * size + x, size);
-                }
-                tile = scope.register(tile, size, List.of(pixels), null);
-            } else {
-                var framePixels = new ArrayList<int[]>(composed.frameCount());
-                for (var frame : composed.frames()) {
-                    int[] pixels = new int[size * size];
-                    for (int q = 0; q < 4; q++) {
-                        int x = (q & 1) * half;
-                        int y = (q >> 1) * half;
-                        int source = CtmNeighbourhood.compactTile(slot, q);
-                        var selection = frame.get(source);
-                        if (!selection.blended()) {
-                            images.get(source).frameFor(selection.frame())
-                                    .getRGB(x, y, half, half, pixels, y * size + x, size);
-                        } else {
-                            int[] quadrant = new int[half * half];
-                            int[] next = new int[half * half];
-                            images.get(source).frameFor(selection.frame())
-                                    .getRGB(x, y, half, half, quadrant, 0, half);
-                            images.get(source).frameFor(selection.nextFrame())
-                                    .getRGB(x, y, half, half, next, 0, half);
-                            blendPixels(quadrant, next, selection);
-                            for (int row = 0; row < half; row++) {
-                                System.arraycopy(quadrant, row * half, pixels,
-                                        (y + row) * size + x, half);
-                            }
-                        }
-                    }
-                    framePixels.add(pixels);
-                }
-                tile = scope.register(tile, size, framePixels, composed);
+            int[] quadrants = new int[4];
+            for (int q = 0; q < 4; q++) {
+                quadrants[q] = CtmNeighbourhood.compactTile(slot, q);
             }
-            tiles.add(tile);
+            tiles.add(composeTile(scope, set, slot, images, quadrants, composed, size));
         }
         return List.copyOf(tiles);
+    }
+
+    /**
+     * One generated compact tile: each quadrant copied from {@code images.get(quadrants[q])},
+     * per composed frame when {@code composed} carries the sources' animation (a quadrant
+     * source's selection is {@code frame.get(quadrants[q])}, blended where it interpolates),
+     * or from the still sources' one frame when it is null. The generated name is the set and
+     * slot alone, so dedup aliasing sees the same tile whichever path composed it.
+     */
+    private static TileRef composeTile(ComposedScope scope, String set, int slot,
+                                       List<SourceImage> images, int[] quadrants,
+                                       ComposedAnimation composed, int size) {
+        var tile = TileRef.sprite("assets/facet/ctm_generated/" + set + "/" + slot + ".png");
+        int half = size / 2;
+        if (composed == null) {
+            int[] pixels = new int[size * size];
+            for (int q = 0; q < 4; q++) {
+                int x = (q & 1) * half;
+                int y = (q >> 1) * half;
+                images.get(quadrants[q]).frameFor(0)
+                        .getRGB(x, y, half, half, pixels, y * size + x, size);
+            }
+            return scope.register(tile, size, List.of(pixels), null);
+        }
+        var framePixels = new ArrayList<int[]>(composed.frameCount());
+        for (var frame : composed.frames()) {
+            int[] pixels = new int[size * size];
+            for (int q = 0; q < 4; q++) {
+                int x = (q & 1) * half;
+                int y = (q >> 1) * half;
+                int source = quadrants[q];
+                var selection = frame.get(source);
+                if (!selection.blended()) {
+                    images.get(source).frameFor(selection.frame())
+                            .getRGB(x, y, half, half, pixels, y * size + x, size);
+                } else {
+                    int[] quadrant = new int[half * half];
+                    int[] next = new int[half * half];
+                    images.get(source).frameFor(selection.frame())
+                            .getRGB(x, y, half, half, quadrant, 0, half);
+                    images.get(source).frameFor(selection.nextFrame())
+                            .getRGB(x, y, half, half, next, 0, half);
+                    blendPixels(quadrant, next, selection);
+                    for (int row = 0; row < half; row++) {
+                        System.arraycopy(quadrant, row * half, pixels,
+                                (y + row) * size + x, half);
+                    }
+                }
+            }
+            framePixels.add(pixels);
+        }
+        return scope.register(tile, size, framePixels, composed);
     }
 
     /**
