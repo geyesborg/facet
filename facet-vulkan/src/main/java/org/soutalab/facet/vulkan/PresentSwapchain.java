@@ -1779,6 +1779,127 @@ final class PresentSwapchain {
         return width <= 0 || height <= 0 ? "extent-nonpositive" : null;
     }
 
+    // #1494 K32 (PREREG-K32, issue #1494 comment 7869542968): the
+    // M32-C provenance snapshot - the off target's live pairs, the
+    // owned image and the live borrow, registered in the probe when
+    // the audit interval's first census entry lands. Recording only;
+    // no production allocation path is touched.
+    private void k32SnapshotProvenance(GllessFrameTarget offTarget) {
+        if (!Discrim1494PresentProbe.k32ProvSnapshotPending()) {
+            return;
+        }
+        if (offTarget != null) {
+            long defaultImage = offTarget.offTargetColorImage();
+            if (defaultImage != 0L) {
+                Discrim1494PresentProbe.noteK32Provenance(defaultImage,
+                        Discrim1494PresentProbe.K32_DEFAULT_PAIR, Long.MIN_VALUE, 0,
+                        funnel.targetWidth, funnel.targetHeight,
+                        offTarget.colorFormat(), -1L);
+            }
+            for (long identity : offTarget.chainPairIdentities()) {
+                int slots = Math.max(1, offTarget.chainPairColorCount(identity));
+                for (int slot = 0; slot < slots; slot++) {
+                    long image = slot == 0 ? offTarget.chainPairColorImage(identity)
+                            : offTarget.chainPairColorImageAt(identity, slot);
+                    if (image == 0L) continue;
+                    Discrim1494PresentProbe.noteK32Provenance(image,
+                            slot > 0 ? Discrim1494PresentProbe.K32_CHAIN_PAIR_SLOT
+                                    : Discrim1494PresentProbe.K32_CHAIN_PAIR,
+                            identity, slot, offTarget.chainPairWidth(identity),
+                            offTarget.chainPairHeight(identity),
+                            offTarget.chainPairFormatClass(identity).vkFormat(),
+                            offTarget.chainPairGeneration(identity));
+                }
+            }
+        }
+        if (funnel.frameTarget instanceof GllessFrameTarget gft) {
+            long owned = gft.facet$ownedColorImage();
+            if (owned != 0L) {
+                Discrim1494PresentProbe.noteK32Provenance(owned,
+                        Discrim1494PresentProbe.K32_FRAME_OWNED, Long.MIN_VALUE, 0,
+                        funnel.targetWidth, funnel.targetHeight,
+                        gft.colorFormat(), -1L);
+            }
+            if (gft.hasLivePresentBorrow()) {
+                long borrowed = funnel.frameTarget.colorImage();
+                if (borrowed != 0L) {
+                    Discrim1494PresentProbe.noteK32Provenance(borrowed,
+                            Discrim1494PresentProbe.K32_FRAME_BORROWED, Long.MIN_VALUE, 0,
+                            funnel.targetWidth, funnel.targetHeight,
+                            gft.colorFormat(), -1L);
+                }
+            }
+        }
+        Discrim1494PresentProbe.noteK32ProvSnapshotDone();
+    }
+
+    // #1494 K32 M32-A: one door census entry - route class and true
+    // resting layout computed from the same comparisons the door
+    // itself makes below, then a readback under the true layout.
+    // Recording only; the K29 seat above stays for continuity but is
+    // excluded from the K32 verdict.
+    private void k32CensusDoor(int glTextureName, long image, long view, int width, int height,
+            boolean earlyReturn) {
+        if (!Discrim1494PresentProbe.k32ShouldCensus()) {
+            return;
+        }
+        GllessFrameTarget offTarget = funnel.offTargetTarget();
+        k32SnapshotProvenance(offTarget);
+        boolean borrowed = funnel.frameTarget instanceof GllessFrameTarget gft
+                && gft.hasLivePresentBorrow() && image == funnel.frameTarget.colorImage();
+        boolean owned = funnel.frameTarget instanceof GllessFrameTarget gft2
+                && image == gft2.facet$ownedColorImage();
+        long identity = offTarget == null ? Long.MIN_VALUE : offTarget.chainPairIdentityForImage(image);
+        int slot = identity == Long.MIN_VALUE ? 0 : offTarget.chainPairColorSlotForImage(identity, image);
+        String route;
+        int trueLayout;
+        if (borrowed) {
+            route = Discrim1494PresentProbe.K32_FRAME_BORROWED;
+            trueLayout = funnel.frameTarget.colorImageLayout();
+        } else if (owned) {
+            route = Discrim1494PresentProbe.K32_FRAME_OWNED;
+            trueLayout = ((GllessFrameTarget) funnel.frameTarget).facet$ownedColorImageLayout();
+        } else if (offTarget != null && image == offTarget.offTargetColorImage()) {
+            route = Discrim1494PresentProbe.K32_DEFAULT_PAIR;
+            trueLayout = org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL;
+        } else if (identity != Long.MIN_VALUE) {
+            route = slot > 0 ? Discrim1494PresentProbe.K32_CHAIN_PAIR_SLOT
+                    : Discrim1494PresentProbe.K32_CHAIN_PAIR;
+            trueLayout = slot > 0 ? offTarget.chainPairColorLayoutAt(identity, slot)
+                    : offTarget.chainPairColorLayout(identity);
+        } else {
+            route = Discrim1494PresentProbe.K32_UNKNOWN;
+            trueLayout = facet$publishedDeclaredLayout(false);
+        }
+        int[] pixels = seatOwner.facet$readImageRectangle(image, 0, 0, width, height, trueLayout);
+        Discrim1494PresentProbe.noteK32Census(glTextureName, image, view, width, height, route,
+                identity, slot, facet$publishedDeclaredLayout(borrowed || owned), trueLayout,
+                earlyReturn, pixels,
+                identity != Long.MIN_VALUE && offTarget.isChainPairClearedTransparentBlack(identity));
+    }
+
+    // #1494 K32 M32-B: one republication census entry, same form as
+    // the door census, at a direct publishExternalImage seat.
+    private void k32CensusRepublish(String route, int name, long image, long view,
+            long identity, int slot) {
+        if (!Discrim1494PresentProbe.k32ShouldCensus()) {
+            return;
+        }
+        GllessFrameTarget offTarget = funnel.offTargetTarget();
+        if (offTarget == null || identity == Long.MIN_VALUE) {
+            return;
+        }
+        k32SnapshotProvenance(offTarget);
+        int trueLayout = slot > 0 ? offTarget.chainPairColorLayoutAt(identity, slot)
+                : offTarget.chainPairColorLayout(identity);
+        int[] pixels = seatOwner.facet$readImageRectangle(image, 0, 0,
+                funnel.targetWidth, funnel.targetHeight, trueLayout);
+        Discrim1494PresentProbe.noteK32Census(name, image, view,
+                funnel.targetWidth, funnel.targetHeight, route, identity, slot,
+                org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL, trueLayout, false, pixels,
+                offTarget.isChainPairClearedTransparentBlack(identity));
+    }
+
     void facet$publishFrameTexture(int glTextureName, long image, long view, int width, int height) {
         String refusal = facet$publishFrameTextureRefusal(glTextureName, image, width, height);
         if (refusal != null) {
@@ -1818,6 +1939,11 @@ final class PresentSwapchain {
                     k31Layout);
             Discrim1494PresentProbe.noteK31Publish(glTextureName, image, k31Pixels);
         }
+        // #1494 K32 M32-A: census every door call in the interval,
+        // including the same-image early return below.
+        k32CensusDoor(glTextureName, image, view, width, height,
+                funnel.publishedTextures.published(glTextureName) != null
+                        && this.publishedFrameImages.get(glTextureName) == image);
         VulkanGlTexture current = funnel.publishedTextures.published(glTextureName);
         // One lookup: image is non-zero here (the guard above), so 0 is the absent sentinel.
         if (current != null && this.publishedFrameImages.get(glTextureName) == image) {
@@ -2606,6 +2732,12 @@ final class PresentSwapchain {
                     funnel.publishedTextures.setPublishedValueAt(idx, republished);
                     this.publishedFrameImages.put(name, live);
                     funnel.publishedTextures.noteRepublished();
+                    if (depthKey == 0L) {
+                        k32CensusRepublish(Discrim1494PresentProbe.K32_REPUBLISH_PRUNE, name, live,
+                                offTarget.chainPairColorViewAt(owner,
+                                        this.publishedFrameImageSlots.get(name)),
+                                owner, this.publishedFrameImageSlots.get(name));
+                    }
                     continue;
                 }
             }
@@ -2704,6 +2836,8 @@ final class PresentSwapchain {
                     funnel.publishedTextures.setPublishedValueAt(idx, republished);
                     this.publishedFrameImages.put(name, slotImage);
                     funnel.publishedTextures.noteRepublished();
+                    k32CensusRepublish(Discrim1494PresentProbe.K32_REPUBLISH_SYNC, name,
+                            slotImage, slotView, identity, nameSlot);
                     continue;
                 }
                 }
