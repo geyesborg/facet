@@ -107,7 +107,7 @@ public final class CtmResolver {
                     q.x(), q.y(), q.z(), q.faceOrdinal(), ruleSeed, q.patternU(), q.patternV(),
                     q.linkedX(), q.linkedY(), q.linkedZ(),
                     q.patternUOpposite(), q.patternVOpposite());
-            if (slot == CtmTileSelector.NO_TILE || slot >= s.tiles().size()) {
+            if (slot < 0 || slot >= s.tiles().size()) {
                 continue;
             }
             TileRef ref = s.tiles().get(slot);

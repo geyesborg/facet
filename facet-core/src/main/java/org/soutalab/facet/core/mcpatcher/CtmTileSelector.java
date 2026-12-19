@@ -86,7 +86,7 @@ public final class CtmTileSelector {
                 // As with overlay_random, a <skip>/<default> pattern cell does
                 // not win for an overlay method: lower overlay rules may draw.
                 yield rule.method().isOverlayVariant()
-                        && (slot >= scanned.tiles().size()
+                        && (slot < 0 || slot >= scanned.tiles().size()
                             || scanned.tiles().get(slot).kind() == TileRef.Kind.SKIP
                             || scanned.tiles().get(slot).kind() == TileRef.Kind.DEFAULT)
                         ? NO_TILE : slot;

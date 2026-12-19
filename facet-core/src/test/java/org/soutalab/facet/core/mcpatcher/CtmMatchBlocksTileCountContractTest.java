@@ -137,6 +137,23 @@ class CtmMatchBlocksTileCountContractTest {
     }
 
     @Test
+    void repeatDimensionsWhoseProductOverflowsIntAreRefusedAtScan() throws IOException {
+        // 1073741825 * 4 wraps to 4 in 32-bit int, so this 4-tile rule
+        // used to pass the tile-count check; the selector then computed
+        // a negative slot at patternV=2 and meshing threw
+        // IndexOutOfBoundsException. Both repeat forms refuse it now.
+        var result = scan(Map.ofEntries(
+                Map.entry("overflow-repeat.properties",
+                        "method=repeat\nwidth=1073741825\nheight=4\ntiles=0-3\nmatchBlocks=stone\n"),
+                Map.entry("overflow-overlay-repeat.properties",
+                        "method=overlay_repeat\nwidth=1073741825\nheight=4\ntiles=0-3\nmatchBlocks=stone\n"),
+                Map.entry("ok-repeat.properties",
+                        "method=repeat\nwidth=2\nheight=2\ntiles=0-3\nmatchBlocks=stone\n")));
+        assertEquals(1, result.index().ctmRules().size(), result.skipped().toString());
+        assertEquals(2, result.skipped().size(), result.skipped().toString());
+    }
+
+    @Test
     void wrongTileCountsAreRefusedAtScan() throws IOException {
         var result = scan(Map.ofEntries(
                 Map.entry("short-ctm.properties", "method=ctm\ntiles=0-45\nmatchBlocks=stone\n"),

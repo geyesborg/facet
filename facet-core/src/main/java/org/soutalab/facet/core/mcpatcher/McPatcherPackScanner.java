@@ -126,10 +126,13 @@ public final class McPatcherPackScanner {
                 // count differs from width*height. Silently clamping to 1x1
                 // (the old behaviour here) renders a broken pack wrong
                 // instead of not at all, so the rule is skipped instead.
+                // Compare in long: width=1073741825, height=4 wraps to 4 in
+                // int, so a 4-tile rule passed this check and the selector
+                // later computed a negative slot and crashed meshing.
                 if ((parsed.method() == CtmRule.Method.REPEAT
                         || parsed.method() == CtmRule.Method.OVERLAY_REPEAT)
                         && (repeatWidth <= 0 || repeatHeight <= 0
-                            || tiles.size() != repeatWidth * repeatHeight)) {
+                            || tiles.size() != (long) repeatWidth * repeatHeight)) {
                     skipped.add(path);
                     continue;
                 }
