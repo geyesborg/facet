@@ -37,6 +37,9 @@ public abstract class OptionEntry<T> {
 
     private T originalValue;
     private T pendingValue;
+    private T appliedFrom;
+    private T appliedValue;
+    private boolean hasApplied;
     private BooleanSupplier enabledWhen = () -> true;
 
     protected OptionEntry(String nameKey, String tooltipKey, ConfigTarget target,
@@ -122,9 +125,27 @@ public abstract class OptionEntry<T> {
         if (!hasChanged()) {
             return;
         }
+        this.appliedFrom = this.originalValue;
+        this.appliedValue = this.pendingValue;
+        this.hasApplied = true;
         this.setter.accept(this.pendingValue);
         this.originalValue = this.getter.get();
         this.pendingValue = this.originalValue;
+    }
+
+    /**
+     * Puts back what the last {@link #apply()} replaced and makes the applied value pending again,
+     * for a save that failed after the entry was applied: the stored value goes back to what is
+     * on disk and the change stays on screen as an unsaved one. Does nothing if nothing was applied.
+     */
+    public void unapply() {
+        if (!this.hasApplied) {
+            return;
+        }
+        this.hasApplied = false;
+        this.setter.accept(this.appliedFrom);
+        this.originalValue = this.getter.get();
+        this.pendingValue = this.appliedValue;
     }
 
     public abstract String getDisplayValue();
