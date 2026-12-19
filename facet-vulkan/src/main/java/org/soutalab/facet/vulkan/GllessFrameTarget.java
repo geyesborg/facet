@@ -2677,9 +2677,14 @@ public final class GllessFrameTarget implements FrameImageTarget {
         return this.defaultPair.colorImage;
     }
 
-    /** The default pair's actual extent, or null before allocation. */
-    public int[] offTargetExtent() {
-        return this.defaultPair.exists() ? new int[] {this.defaultPair.width, this.defaultPair.height} : null;
+    /** Zero-allocation width getter for the default pair; returns 0 before the pair exists. */
+    public int offTargetWidth() {
+        return this.defaultPair.exists() ? this.defaultPair.width : 0;
+    }
+
+    /** Zero-allocation height getter for the default pair; returns 0 before the pair exists. */
+    public int offTargetHeight() {
+        return this.defaultPair.exists() ? this.defaultPair.height : 0;
     }
 
     public long offTargetColorView() {
