@@ -10643,6 +10643,22 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     image = gllessTarget.facet$ownedColorImage();
                     view = gllessTarget.facet$ownedColorView();
                     materializedBorrow = true;
+                    // #1494 K31 M31-B: the paired readbacks at materialize
+                    // exit - the borrowed input under its tracked layout
+                    // (while the borrow is live, colorImage() names it) and
+                    // the owned output under its true resting layout, in
+                    // the K29/K30 synchronous form. Recording only.
+                    if (Discrim1494PresentProbe.k31ShouldReadbackPair()) {
+                        long k31BorrowedImage = gllessTarget.colorImage();
+                        int[] k31BorrowedPixels = this.owner.facet$readImageRectangle(
+                                k31BorrowedImage, 0, 0, this.targetWidth, this.targetHeight,
+                                gllessTarget.colorImageLayout());
+                        int[] k31OwnedPixels = this.owner.facet$readImageRectangle(
+                                image, 0, 0, this.targetWidth, this.targetHeight,
+                                gllessTarget.facet$ownedColorImageLayout());
+                        Discrim1494PresentProbe.noteK31Pair(k31BorrowedImage, k31BorrowedPixels,
+                                image, k31OwnedPixels);
+                    }
                 } else {
                     this.mainColorSampledBorrowClosedFrame = this.frame.frameId;
                     if (this.fboPublishRefusalLogs < 16) {
