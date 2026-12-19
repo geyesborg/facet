@@ -21326,6 +21326,16 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.frame.commandState.endPass();
             facet$resetOpenPassFormats();
             org.soutalab.facet.vulkan.VulkanDisplayListCensus.setRenderPassOpen(false);
+            // #1494 K30 P1: the frame colour image's readback right after
+            // this pass's real endRendering, when this window's pass is the
+            // first main-target close after the sink joined batch was
+            // noted (the probe gate carries that join). Recording only.
+            if (Discrim1494PresentProbe.k30ShouldReadbackStore()
+                    && this.frameTarget != null && this.targetRegistry.currentIsMain()) {
+                int[] k30Pixels = this.owner.facet$readImageRectangle(this.frameTarget.colorImage(), 0, 0,
+                        this.targetWidth, this.targetHeight, this.frameTarget.colorImageLayout());
+                Discrim1494PresentProbe.noteK30Store(0, this.frameTarget.colorImage(), k30Pixels);
+            }
             if (offTarget != null && windowSharedDepthUsed && windowDepthKey != 0L) {
                 offTarget.recordChainPairAttachRelease(windowChainIdentity, windowDepthKey);
             }
