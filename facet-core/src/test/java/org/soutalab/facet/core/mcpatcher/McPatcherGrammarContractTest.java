@@ -29,6 +29,17 @@ class McPatcherGrammarContractTest {
     }
 
     @Test
+    void everyTokenOfAnInvertedBiomeListIsExcluded() {
+        for (String spelling : new String[] {"!jungle !deep_ocean", "!jungle deep_ocean", "!Jungle !DeepOcean"}) {
+            CtmRule r = CtmRule.parse(McPatcherProperties.parse(
+                    "method=ctm\ntiles=0-46\nbiomes=" + spelling + "\n"), "x");
+            assertFalse(CtmResolver.biomeMatches(r, "minecraft:jungle"), spelling);
+            assertFalse(CtmResolver.biomeMatches(r, "minecraft:deep_ocean"), spelling);
+            assertTrue(CtmResolver.biomeMatches(r, "minecraft:plains"), spelling);
+        }
+    }
+
+    @Test
     void propertiesContinuationAndEscapes() {
         McPatcherProperties p = McPatcherProperties.parse("tiles=0-3 \\\n 4-6\nname=a\\tb\n");
         assertEquals(List.of("0-3", "4-6"), p.tokens("tiles"), "backslash joins the next line");

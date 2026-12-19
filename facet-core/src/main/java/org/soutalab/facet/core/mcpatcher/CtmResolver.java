@@ -153,9 +153,15 @@ public final class CtmResolver {
         }
         String first = biomes.get(0);
         if (first.startsWith("!")) {
-            // Whole-list inversion: matches when the biome is in none of them.
+            // Whole-list inversion: matches when the biome is in none of them. The legacy
+            // spelling "!jungle !deep_ocean" marks every token, so the leading "!" is
+            // stripped from each one; only token 0 used to be, and "!deep_ocean" never
+            // equalled the wanted biome, so the rule still matched there.
             for (int i = 0; i < biomes.size(); i++) {
-                String b = i == 0 ? first.substring(1) : biomes.get(i);
+                String b = biomes.get(i);
+                if (b.startsWith("!")) {
+                    b = b.substring(1);
+                }
                 if (canonicalBiome(b).equals(wanted)) {
                     return false;
                 }
