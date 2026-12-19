@@ -34,24 +34,24 @@ public class OptionMenuProfileElement extends OptionMenuElement {
 	}
 
 	/**
-	 * Applies a profile to the pending values with replacement semantics: every
-	 * option of this element's option set first returns to its default (its
-	 * pending entry is dropped), then the profile's own values are put in.
+	 * Applies a profile to the pending values with replacement semantics
+	 * scoped to this element's own profile set: every option any profile in
+	 * the set constrains first returns to its default (its pending entry is
+	 * dropped), then the chosen profile's own values are put in.
 	 *
-	 * <p>Merging the profile's values into whatever pending already held (the
-	 * previous behavior) left the previous profile's - and the user's manual -
-	 * values in place for every option the new profile does not constrain, so
-	 * the screen showed the new profile's name while the pack compiled with the
-	 * old profile's values (BH8-3). Values naming options outside the set are
-	 * dropped instead of being carried into the saved overrides, where they
-	 * would outlive the pack they were written for.
+	 * <p>Merging the profile's values into whatever pending already held
+	 * left the previous profile's values in place for every option the new
+	 * profile does not constrain, so the screen showed the new profile's
+	 * name while the pack compiled with the old profile's values (BH8-3).
+	 * Resetting the whole option set instead went too far the other way:
+	 * with two selectors (<profile> and <profile2>), cycling one wiped the
+	 * other selector's values and every manual edit. The set's constrained
+	 * union is the scope both fixes need. Values naming options outside the
+	 * option set are dropped instead of being carried into the saved
+	 * overrides, where they would outlive the pack they were written for.
 	 */
 	public void applyProfile(Profile profile, java.util.Map<String, String> pendingValues) {
-		for (String name : options.getBooleanOptions().keySet()) {
-			pendingValues.remove(name);
-		}
-
-		for (String name : options.getStringOptions().keySet()) {
+		for (String name : profiles.constrainedOptionNames()) {
 			pendingValues.remove(name);
 		}
 

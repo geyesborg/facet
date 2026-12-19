@@ -10,7 +10,9 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.HashSet;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.BiConsumer;
 
 public class ProfileSet {
@@ -110,6 +112,19 @@ public class ProfileSet {
 		}
 
 		return builder.build();
+	}
+
+	/**
+	 * Every option name any profile in this set constrains. Applying a profile
+	 * from this set resets exactly these options, so the other profile
+	 * selector's values and manual edits outside this set survive.
+	 */
+	public Set<String> constrainedOptionNames() {
+		Set<String> names = new HashSet<>();
+		for (Profile profile : orderedProfiles.values()) {
+			names.addAll(profile.optionValues.keySet());
+		}
+		return names;
 	}
 
 	public int size() {

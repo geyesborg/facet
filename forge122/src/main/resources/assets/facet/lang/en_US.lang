@@ -157,6 +157,7 @@ facet.options.shaders.apply=Apply
 facet.options.shaders.back=Back
 facet.options.shaders.none=No shader packs found in the shaderpacks folder
 facet.options.shaders.profile=Profile
+facet.options.shaders.profile2=Profile 2
 facet.options.shaders.custom=Custom
 facet.options.shaders.openPacks=Pack Options...
 facet.options.shaders.files.open=Open Folder

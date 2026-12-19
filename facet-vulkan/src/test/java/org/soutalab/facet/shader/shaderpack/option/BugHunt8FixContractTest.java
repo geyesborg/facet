@@ -127,14 +127,20 @@ class BugHunt8FixContractTest {
     }
 
     @Test
-    void applyingAProfileReplacesThePendingValuesOfTheWholeOptionSet() {
+    void applyingAProfileReplacesThePendingValuesItsProfileSetConstrains() {
         OptionSet options = optionSet();
         Profile profile = new Profile.Builder("Performance")
                 .option("QUALITY", "HIGH")
                 .option("NOT_AN_OPTION", "1")
                 .build();
+        // SHADOWS is constrained by another profile in the same set, so
+        // switching to Performance must clear the previous profile's value.
+        Profile shadowsOff = new Profile.Builder("NoShadows").option("SHADOWS", "false").build();
+        java.util.LinkedHashMap<String, Profile> profiles = new java.util.LinkedHashMap<>();
+        profiles.put(profile.name, profile);
+        profiles.put(shadowsOff.name, shadowsOff);
         OptionMenuProfileElement element =
-                new OptionMenuProfileElement(new ProfileSet(new java.util.LinkedHashMap<>()),
+                new OptionMenuProfileElement(new ProfileSet(profiles),
                         options, new org.soutalab.facet.shader.shaderpack.option.values.MutableOptionValues(options, Map.of()));
 
         Map<String, String> pending = new HashMap<>();

@@ -11,6 +11,7 @@ import org.soutalab.facet.shader.shaderpack.option.menu.OptionMenuLinkElement;
 import org.soutalab.facet.shader.shaderpack.option.menu.OptionMenuOptionElement;
 import org.soutalab.facet.shader.shaderpack.option.menu.OptionMenuProfileElement;
 import org.soutalab.facet.shader.shaderpack.option.menu.OptionMenuStringOptionElement;
+import org.soutalab.facet.shader.shaderpack.option.menu.ProfileElementTracker;
 import org.soutalab.facet.shader.shaderpack.option.values.OptionValues;
 import org.soutalab.facet.vulkan.pack.PackActivationMachine;
 import org.soutalab.facet.vulkan.pack.ShaderPackRuntime;
@@ -252,7 +253,9 @@ public class FacetShaderPackScreen extends GuiScreen {
                     .map(p -> p.name)
                     .orElse(I18n.format("facet.options.shaders.custom"));
             return addRow(px, pw, y, contentBottom,
-                    I18n.format("facet.options.shaders.profile"), currentName, false, false,
+                    I18n.format(ProfileElementTracker.isSecondProfileSet(profile)
+                            ? "facet.options.shaders.profile2"
+                            : "facet.options.shaders.profile"), currentName, false, false,
                     () -> {
                         if (result.next != null) {
                             profile.applyProfile(result.next, pending);
