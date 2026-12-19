@@ -48,6 +48,13 @@ public final class ShaderPackAccess {
     private static FacetConfig config;
     private static String syncedSelection;
     /**
+     * Why the last pack selection / option apply could not be saved, shown in the pack
+     * screens' status line until the next select/apply; null when it saved. Mirrors the
+     * settings Apply failure (#2386): a change that cannot be saved is reported and put
+     * back, never thrown out of the click handler.
+     */
+    private static String lastSaveFailure;
+    /**
      * The on-disk fingerprint of the selection whose compile failed (T1-5g): while
      * the fingerprint is unchanged the synced marker keeps its meaning and no retry
      * happens; when the pack's files change on disk the marker is invalidated for
@@ -110,15 +117,23 @@ public final class ShaderPackAccess {
     public static synchronized boolean selectPack(String packName) {
         FacetConfig cfg = config();
         String wanted = packName == null ? "" : packName;
-        cfg.shaders.shaderPack = wanted;
-        cfg.save();
-        if (runtime != null && isRedundantReselection(wanted, syncedSelection,
-                runtime.activePackName(), runtime.activationMachine().state())) {
-            // Re-clicking the pack that is already synced and ACTIVE changes
-            // nothing: the forced re-sync below would clear the pending
+        lastSaveFailure = null;
+        if (runtime != null && wanted.equals(cfg.shaders.shaderPack)
+                && isRedundantReselection(wanted, syncedSelection,
+                        runtime.activePackName(), runtime.activationMachine().state())) {
+            // Re-clicking the pack that is already persisted, synced and ACTIVE
+            // changes nothing: the forced re-sync below would clear the pending
             // option values (discarding unapplied edits) and recompile the
-            // pack for no state change. Apply is the explicit recompile.
+            // pack for no state change. Apply is the explicit recompile. The
+            // check runs before any save, so the no-op cannot crash on an
+            // unsavable config either.
             return true;
+        }
+        if (!persistSelection(cfg, wanted)) {
+            // The selection could not be saved: the previous persisted
+            // selection stays in force and the runtime is not synced to a
+            // choice that would be gone after a restart.
+            return false;
         }
         // Any other explicit selection on the screen - including re-selecting
         // a FAILED / COMPILE_FAILED pack - invalidates the synced marker and
@@ -148,8 +163,73 @@ public final class ShaderPackAccess {
                 && wanted.equals(activePackName);
     }
 
+    /** Why the last select/apply could not be saved, or null when it saved. */
+    public static synchronized String lastSaveFailure() {
+        return lastSaveFailure;
+    }
+
+    /**
+     * Persists {@code wanted} as the selected pack. A save that throws - a read-only
+     * config quarantined at startup, or one that became unwritable mid-session - puts
+     * the previous selection back and records the failure for the status line instead
+     * of escaping the click handler, mirroring settings Apply (#2386). Split out taking
+     * the config so the contract is testable without a live runtime.
+     *
+     * @return whether the selection was saved
+     */
+    static boolean persistSelection(FacetConfig cfg, String wanted) {
+        String previous = cfg.shaders.shaderPack;
+        cfg.shaders.shaderPack = wanted;
+        try {
+            cfg.save();
+        } catch (RuntimeException e) {
+            cfg.shaders.shaderPack = previous;
+            lastSaveFailure = "Couldn't save Facet settings (" + e.getMessage()
+                    + "), pack selection not applied.";
+            LOGGER.warn("Pack selection not applied: {}", lastSaveFailure);
+            return false;
+        }
+        lastSaveFailure = null;
+        return true;
+    }
+
+    /**
+     * Persists {@code pending} as {@code packName}'s saved option overrides, with the
+     * same put-back-and-report contract as {@link #persistSelection}: on a failed save
+     * the previous saved overrides are restored exactly (including removing an entry
+     * this call created), so a later unrelated save cannot flush values the user was
+     * told did not apply.
+     *
+     * @return whether the overrides were saved
+     */
+    static boolean persistOptionOverrides(FacetConfig cfg, String packName,
+                                          java.util.Map<String, String> pending) {
+        boolean existed = cfg.shaders.shaderPackOptionOverrides.containsKey(packName);
+        java.util.Map<String, String> saved = cfg.shaders.optionOverridesFor(packName);
+        java.util.Map<String, String> previous = new java.util.LinkedHashMap<>(saved);
+        saved.clear();
+        saved.putAll(pending);
+        try {
+            cfg.save();
+        } catch (RuntimeException e) {
+            if (existed) {
+                saved.clear();
+                saved.putAll(previous);
+            } else {
+                cfg.shaders.shaderPackOptionOverrides.remove(packName);
+            }
+            lastSaveFailure = "Couldn't save Facet settings (" + e.getMessage()
+                    + "), pack options not saved.";
+            LOGGER.warn("Pack options not saved: {}", lastSaveFailure);
+            return false;
+        }
+        lastSaveFailure = null;
+        return true;
+    }
+
     /** Applies the runtime's pending option values: recompiles the pack and persists them. */
     public static synchronized boolean applyPendingOptions() {
+        lastSaveFailure = null;
         ShaderPackRuntime rt = runtime();
         boolean applied = rt.applyPendingOptions();
         if (applied && rt.compiledPack() != null) {
@@ -170,12 +250,14 @@ public final class ShaderPackAccess {
             // only that pack's entry: writing them into a pack-independent map
             // replays them into every other pack on its next activation (BH8-2).
             String packName = rt.activePackName();
-            if (packName != null && !packName.isEmpty()) {
-                FacetConfig cfg = config();
-                java.util.Map<String, String> saved = cfg.shaders.optionOverridesFor(packName);
-                saved.clear();
-                saved.putAll(rt.pendingOptionValues());
-                cfg.save();
+            if (packName != null && !packName.isEmpty()
+                    && !persistOptionOverrides(config(), packName, rt.pendingOptionValues())) {
+                // The recompile already happened and the runtime runs the new
+                // values, but they could not be saved: the previous saved
+                // overrides stay in force, the pending values stay pending for
+                // a retry, and the failure shows in the status line instead of
+                // crashing out of the Apply click.
+                return false;
             }
         }
         return applied;
