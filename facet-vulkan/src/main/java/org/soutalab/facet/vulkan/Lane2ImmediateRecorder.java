@@ -23440,9 +23440,17 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (glless == null) {
             return;
         }
-        long[] extent = glless.chainPairExtent(identity);
-        int w = extent == null ? this.targetWidth : (int) extent[0];
-        int h = extent == null ? this.targetHeight : (int) extent[1];
+        // The extent is read into these two locals and retained nowhere, so the
+        // scalar getters serve it instead of a fresh long[2] from
+        // chainPairExtent on every replay (#1822): a live pair's extent is
+        // always positive, so a component of 0 is exactly the allocating
+        // form's null (no pair yet) and takes the target fallback. No scratch
+        // field could serve here anyway - the replay also runs on the
+        // deferred frame's worker thread (see the clearRect note below).
+        int w = GllessFrameTarget.facet$chainPairComponentOrFallback(
+                glless.chainPairWidth(identity), this.targetWidth);
+        int h = GllessFrameTarget.facet$chainPairComponentOrFallback(
+                glless.chainPairHeight(identity), this.targetHeight);
         // The rows a scissored clear covers are the rows a scissored draw in this pass would
         // cover (#1822): the same flip predicate the group scissor issuance reads. A pair pass
         // answers false (owned, GL-order image), so its box rows are used unchanged.

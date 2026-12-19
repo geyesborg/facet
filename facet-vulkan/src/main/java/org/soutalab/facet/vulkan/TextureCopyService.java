@@ -1234,8 +1234,12 @@ public final class TextureCopyService {
         if (target.offTargetColorImage() == image) return target.offTargetExtent();
         long identity = target.chainPairIdentityForImage(image);
         if (identity == Long.MIN_VALUE) return null;
-        long[] extent = target.chainPairExtent(identity);
-        return extent == null ? null : new int[] {(int) extent[0], (int) extent[1]};
+        // The allocating chainPairExtent form's long[2] was only ever read
+        // synchronously into this return value, so the scalar getters serve
+        // the seat instead (#1822): a live pair's width is always positive,
+        // so a width of 0 is exactly the allocating form's null.
+        int pairWidth = target.chainPairWidth(identity);
+        return pairWidth == 0 ? null : new int[] {pairWidth, target.chainPairHeight(identity)};
     }
 
     /**
