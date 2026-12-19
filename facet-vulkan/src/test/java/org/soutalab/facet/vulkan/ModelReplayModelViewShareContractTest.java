@@ -117,15 +117,38 @@ final class ModelReplayModelViewShareContractTest {
     void modelReplayResolvesItsGroupModelViewsThroughTheShareSeat() throws IOException {
         // Source pin (shape contract, per this class's header): both
         // group-creation sites in ModelReplay resolve the model view through
-        // facet$shareMatrix(..., false), and no per-draw clone remains there.
+        // facet$shareMatrix(..., false), and no per-draw clone remains at
+        // either of those two sites. The no-clone check is scoped to the two
+        // group-creation method bodies, not the whole file: the capture seat
+        // in facet$captureModelInput is a different contract - its
+        // Lane2CaptureSession.Payload is retained in the session's payload
+        // list, so it must keep its own copy of the scratch matrices, and
+        // that clone is pinned present below so the scoping cannot be read
+        // as licence to remove it. (Fix recorded on PR #2135: the original
+        // file-wide pin failed on exactly that capture clone, at the
+        // facet$captureModelInput Payload construction, while both group
+        // sites already resolved through the share seat.)
         String source = read(MODEL_REPLAY);
-        assertFalse(source.contains("modelView.clone()"),
-                "ModelReplay must not clone the model view per draw anymore");
+        // Window bounds are the method declarations, not the bare names:
+        // both methods are also called from earlier in the file.
+        String enqueueBody = source.substring(
+                source.indexOf("boolean facet$enqueueModelMesh("),
+                source.indexOf("boolean facet$appendModelInstance("));
+        String instancesBody = source.substring(
+                source.indexOf("boolean facet$appendModelInstance("),
+                source.indexOf("private boolean facet$tryModelReplayFastPath("));
+        assertFalse(enqueueBody.contains("modelView.clone()"),
+                "the queue path must not clone the model view per draw anymore");
+        assertFalse(instancesBody.contains("modelView.clone()"),
+                "the model-instances path must not clone the model view per draw anymore");
         org.junit.jupiter.api.Assertions.assertTrue(
-                source.contains("modelView = b.facet$shareMatrix(modelView, false);"),
+                enqueueBody.contains("modelView = b.facet$shareMatrix(modelView, false);"),
                 "the queue path must resolve its model view through the share seat");
         org.junit.jupiter.api.Assertions.assertTrue(
-                source.contains("b.facet$shareMatrix(modelView, false), VulkanImmediateFormats.ITEM,"),
+                instancesBody.contains("b.facet$shareMatrix(modelView, false), VulkanImmediateFormats.ITEM,"),
                 "the model-instances path must resolve its model view through the share seat");
+        org.junit.jupiter.api.Assertions.assertTrue(
+                source.contains("modelView.clone(), projection.clone(),"),
+                "the capture seat must keep cloning into its retained Payload");
     }
 }
