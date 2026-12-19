@@ -315,8 +315,10 @@ class CustomSkyContractTest {
         files.put("assets/minecraft/optifine/sky/world0/sky1.properties", validG5.getBytes(StandardCharsets.UTF_8));
         files.put("assets/minecraft/optifine/sky/world0/sky2.properties", validG5.getBytes(StandardCharsets.UTF_8));
         files.put("assets/minecraft/optifine/sky/world0/sky4.properties", validG5.getBytes(StandardCharsets.UTF_8));
-        // G5 world10: out of 0..9 -> recorded in rejected
+        // G5 world10: out of -1..9 -> recorded in rejected
         files.put("assets/minecraft/optifine/sky/world10/sky1.properties", validG5.getBytes(StandardCharsets.UTF_8));
+        // G5 world-1 (the nether): in range, loads alongside MCPatcher layers below
+        files.put("assets/minecraft/optifine/sky/world-1/sky1.properties", validG5.getBytes(StandardCharsets.UTF_8));
 
         // MCPatcher world-1: sky.properties (absent), sky0, sky1, gap at sky2 -> sky3 NOT loaded
         // plus sun.properties & moon_phases.properties
@@ -339,9 +341,11 @@ class CustomSkyContractTest {
         assertTrue(result.rejected().stream().anyMatch(r -> r.path().contains("world10")));
 
         List<SkyLayer> dimNether = result.layersFor(-1);
-        assertEquals(2, dimNether.size());
+        assertEquals(3, dimNether.size());
         assertEquals("assets/minecraft/mcpatcher/sky/world-1/sky0.properties", dimNether.get(0).propertiesPath());
         assertEquals("assets/minecraft/mcpatcher/sky/world-1/sky1.properties", dimNether.get(1).propertiesPath());
+        assertEquals("assets/minecraft/optifine/sky/world-1/sky1.properties", dimNether.get(2).propertiesPath());
+        assertTrue(result.rejected().stream().noneMatch(r -> r.path().contains("optifine/sky/world-1")));
 
         assertNotNull(result.sunByDimension().get(-1));
         assertEquals("assets/minecraft/mcpatcher/sky/world-1/custom_sun.png",
