@@ -1043,16 +1043,52 @@ public final class GLSMTextures {
         EXECUTOR.samplerParameterfv(sampler, pname, params);
     }
 
-    private static int[] readInts(IntBuffer params, int n) {
-        int[] values = new int[n];
+    // The sampler vector marshalling scratch pair (#1822 next87): the Buffer
+    // forms below and the capture name router's glSamplerParameter cases used
+    // to allocate a fresh int[n] / float[n] on every call. The sole consumer
+    // chain (DirectGlExecutor -> DirectGlResourceStore.samplerParameteriv /
+    // samplerParameterfv) reads params[0] for scalar pnames and copies four
+    // components for the border color, synchronously, and never retains the
+    // array, so both marshalling families refill this shared pair instead.
+    // The width is fixed at four: samplerParamCount never exceeds it, and
+    // the border branch of the consumer only runs for the pname whose
+    // marshalling width is four. Thread-local because capture arrivals are
+    // not confined to one thread (the ClientArrayRange precedent).
+    private static final ThreadLocal<int[]> SAMPLER_INT_SCRATCH =
+            ThreadLocal.withInitial(() -> new int[4]);
+    private static final ThreadLocal<float[]> SAMPLER_FLOAT_SCRATCH =
+            ThreadLocal.withInitial(() -> new float[4]);
+
+    /** The shared int scratch the sampler vector marshalling sites refill. */
+    public static int[] facet$samplerIntScratch() {
+        return SAMPLER_INT_SCRATCH.get();
+    }
+
+    /** The shared float scratch the sampler vector marshalling sites refill. */
+    public static float[] facet$samplerFloatScratch() {
+        return SAMPLER_FLOAT_SCRATCH.get();
+    }
+
+    /** Refills the int scratch from a guest buffer without moving its position. */
+    public static int[] facet$fillSamplerInts(IntBuffer params, int n) {
+        int[] values = SAMPLER_INT_SCRATCH.get();
         for (int i = 0; i < n && i < params.remaining(); i++) values[i] = params.get(params.position() + i);
         return values;
     }
 
-    private static float[] readFloats(FloatBuffer params, int n) {
-        float[] values = new float[n];
+    /** Refills the float scratch from a guest buffer without moving its position. */
+    public static float[] facet$fillSamplerFloats(FloatBuffer params, int n) {
+        float[] values = SAMPLER_FLOAT_SCRATCH.get();
         for (int i = 0; i < n && i < params.remaining(); i++) values[i] = params.get(params.position() + i);
         return values;
+    }
+
+    private static int[] readInts(IntBuffer params, int n) {
+        return facet$fillSamplerInts(params, n);
+    }
+
+    private static float[] readFloats(FloatBuffer params, int n) {
+        return facet$fillSamplerFloats(params, n);
     }
 
     public static int glGetSamplerParameteri(int sampler, int pname) {

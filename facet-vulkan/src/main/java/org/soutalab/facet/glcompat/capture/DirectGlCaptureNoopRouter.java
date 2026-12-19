@@ -332,7 +332,7 @@ final class DirectGlCaptureNoopRouter {
             case "glSamplerParameteriv": case "glSamplerParameterIiv": case "glSamplerParameterIuiv":
                 if (c[2] != 0L) {
                     int n = (int) c[1] == 0x1004 ? 4 : 1;
-                    int[] values = new int[n];
+                    int[] values = GLSMTextures.facet$samplerIntScratch();
                     for (int i = 0; i < n; i++) values[i] = MemoryUtil.memGetInt(c[2] + 4L * i);
                     GLSMTextures.glSamplerParameteriv((int) c[0], (int) c[1], values);
                 }
@@ -340,7 +340,7 @@ final class DirectGlCaptureNoopRouter {
             case "glSamplerParameterfv":
                 if (c[2] != 0L) {
                     int n = (int) c[1] == 0x1004 ? 4 : 1;
-                    float[] values = new float[n];
+                    float[] values = GLSMTextures.facet$samplerFloatScratch();
                     for (int i = 0; i < n; i++) values[i] = MemoryUtil.memGetFloat(c[2] + 4L * i);
                     GLSMTextures.glSamplerParameterfv((int) c[0], (int) c[1], values);
                 }
