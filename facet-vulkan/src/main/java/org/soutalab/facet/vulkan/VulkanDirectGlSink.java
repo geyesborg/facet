@@ -480,6 +480,14 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         // (writer x CB x target image), joined against the fold at audit time.
         Discrim1494PresentProbe.noteK12Lane3Draw(cmd.address(),
                 lane3MainImages == null ? 0L : lane3MainImages.colorImage());
+        // #1494 K24b: the same seat feeds the ordinal-keyed arm ring; the
+        // entry starts as direct and the held path re-marks it held at its
+        // counting point below, so the audit can separate a draw counted
+        // after the content window from a held draw emitted after it.
+        Discrim1494PresentProbe.noteK24Lane3Draw(mainTarget, state.topology().name(),
+                draw.indexed() ? draw.indexCount() : draw.vertexCount(), draw.indexed(),
+                state.renderState().depthTestEnabled(), state.renderState().blendEnabled(),
+                state.renderState().colorWriteMask(), state.renderTargetId());
         if (mainTarget) {
             // The C-03 arm census's seat (facet-c03seat2-1213 section 3), at the same
             // point for the same reason: the fixed state this main draw records under
@@ -547,6 +555,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                             blockBuffer.hold.pin();
                         }
                     }
+                    Discrim1494PresentProbe.noteK24Lane3Held();
                     BackendCallCounters.noteLane3Draw();
                     Lane3FrameTargetCensus.noteHeldMainDraw();
                     return;
