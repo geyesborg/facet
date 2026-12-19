@@ -21,6 +21,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class FacetZoomTest {
 
     @Test
+    void theWheelIsLeftAloneWhenAScreenIsOpenEvenIfZoomLooksActive() {
+        // The "actively zooming" flag only decays through the per-frame FOV call, which does not
+        // run behind the pause or options menu, so it can be stale there.
+        assertFalse(FacetZoom.scrollAdjustsZoom(true, true, 1), "pause/options menu: not consumed");
+        assertFalse(FacetZoom.scrollAdjustsZoom(true, true, -1));
+        assertTrue(FacetZoom.scrollAdjustsZoom(true, false, 1), "in game while zooming: consumed");
+        assertTrue(FacetZoom.scrollAdjustsZoom(true, false, -120));
+        assertFalse(FacetZoom.scrollAdjustsZoom(false, false, 1), "not zooming: never consumed");
+        assertFalse(FacetZoom.scrollAdjustsZoom(true, false, 0), "no wheel movement");
+    }
+
+    @Test
     void defaultsAreOffAndUnboundSoGameplayIsUntouched() {
         FacetConfig config = new FacetConfig();
         assertFalse(config.zoom.enabled, "zoom must default to OFF");

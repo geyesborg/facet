@@ -175,10 +175,25 @@ public final class FacetZoom {
      * zooming (NEON-FEATURE-TRIO-RULING §3.3); never intercepts scroll
      * events unless zoom is enabled, bound, and currently held.
      */
+    /**
+     * Whether a wheel event adjusts the zoom (and is consumed): only while a zoom is active and
+     * no screen is open. The zoom state only decays through the per-frame FOV call, which does not
+     * run behind a paused game's menus, so the "actively zooming" flag can stay set there: without
+     * the screen test the wheel in the pause or options menu was cancelled and stepped the factor.
+     */
+    static boolean scrollAdjustsZoom(boolean activelyZooming, boolean screenOpen, int dwheel) {
+        return dwheel != 0 && activelyZooming && !screenOpen;
+    }
+
     public static final class Listener {
         @SubscribeEvent
         public void onMouseScroll(MouseEvent event) {
-            if (event == null || event.getDwheel() == 0 || !STATE.isActivelyZooming()) {
+            if (event == null) {
+                return;
+            }
+            Minecraft client = Minecraft.getMinecraft();
+            boolean screenOpen = client == null || client.currentScreen != null;
+            if (!scrollAdjustsZoom(STATE.isActivelyZooming(), screenOpen, event.getDwheel())) {
                 return;
             }
             FacetConfig config;
