@@ -234,19 +234,24 @@ public record CitRule(
     }
 
     /**
-     * One level threshold per token: the matcher treats a level as a minimum, so
-     * {@code a}, {@code a-b} and the documented open-ended {@code a-} all mean
-     * "level a or higher" for the enchantment in the same position. Expanding a
-     * closed range into several entries (as {@link #ints} does for ids) would
-     * shift every later token's threshold onto the wrong enchantment, and the
-     * open-ended form does not expand at all.
+     * Level tokens expand like {@link #ints} (a closed {@code a-b} range is the
+     * levels it spans), except the documented open-ended {@code a-} form: it
+     * cannot expand, and the matcher treats a level as a minimum, so it
+     * contributes its start as the threshold for "level a or higher" instead of
+     * being dropped as an unparseable token.
      */
     private static List<Integer> levels(List<String> tokens) {
         java.util.ArrayList<Integer> out = new java.util.ArrayList<>();
         for (String t : tokens) {
             int[] range = strictRange(t);
-            if (range != null) {
+            if (range != null && range[1] == Integer.MIN_VALUE) {
                 out.add(range[0]);
+            } else {
+                for (int v : TileRange.expand(List.of(t))) {
+                    if (v != TileRange.SKIP) {
+                        out.add(v);
+                    }
+                }
             }
         }
         return List.copyOf(out);
