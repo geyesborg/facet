@@ -37,6 +37,30 @@ class SettingsApplyFailureContractTest {
         return new Fixture(entry, backing);
     }
 
+    private static void unwritable(Path file) throws IOException {
+        Files.deleteIfExists(file);
+        Files.createDirectories(file);
+        Files.writeString(file.resolve("keep"), "x");
+    }
+
+    /**
+     * A FACET entry modelled on Present Mode: applying it also moves the vanilla
+     * {@code enableVsync} flag as the mode's mapping, and unapplying it moves the flag back.
+     */
+    private record PresentModeLike(ToggleOption entry, AtomicBoolean mode, AtomicBoolean vsyncFlag) {}
+
+    private static PresentModeLike presentModeLike(boolean vsyncBefore) {
+        AtomicBoolean mode = new AtomicBoolean(false);
+        AtomicBoolean vsyncFlag = new AtomicBoolean(vsyncBefore);
+        ToggleOption entry = new ToggleOption("test.present", "test.tooltip", ConfigTarget.FACET,
+                EnumSet.noneOf(OptionFlag.class), mode::get,
+                v -> {
+                    mode.set(v);
+                    vsyncFlag.set(!v);
+                });
+        entry.setValue(true);
+        return new PresentModeLike(entry, mode, vsyncFlag);
+    }
 
     @Test
     void aReadOnlyConfigKeepsTheChangePendingAndSaysSo(@TempDir Path dir) throws IOException {
@@ -108,5 +132,87 @@ class SettingsApplyFailureContractTest {
         assertTrue(vanilla.get());
         assertEquals(1, saves.get());
         assertNull(result.failure());
+    }
+
+    /**
+     * The Present Mode entry is FACET-targeted but moves the vanilla enableVsync flag with it.
+     * When the Facet save then fails, options.txt must not be written at all: the flag it would
+     * carry (the rolled-back change's) contradicts the mode still on disk, and the next launch's
+     * option push drops the explicit request over it (VulkanSwapchain.setVSyncRequested).
+     */
+    @Test
+    void aFailedFacetSaveNeverWritesTheRolledBackVsyncFlag(@TempDir Path dir) throws IOException {
+        Path file = dir.resolve("facet-options.json");
+        FacetConfig config = FacetConfig.load(file);
+        unwritable(file);
+        PresentModeLike pm = presentModeLike(true);
+        AtomicInteger saves = new AtomicInteger();
+
+        FacetVideoSettingsScreen.ApplyResult result = FacetVideoSettingsScreen.applyEntries(
+                List.of(pm.entry()), config, pm.vsyncFlag()::get, true, saves::incrementAndGet);
+
+        assertEquals(0, saves.get(), "options.txt was not written around a failed Facet save");
+        assertTrue(pm.vsyncFlag().get(), "the flag is back to what the persisted mode implies");
+        assertFalse(pm.mode().get());
+        assertNotNull(result.failure());
+    }
+
+    /**
+     * A vanilla-target change in the same Apply still saves options.txt when the Facet save
+     * fails - but the flag it writes must be the restored one, not the rolled-back change's.
+     */
+    @Test
+    void aFailedFacetSaveWritesOptionsTxtWithTheRestoredVsyncFlag(@TempDir Path dir) throws IOException {
+        Path file = dir.resolve("facet-options.json");
+        FacetConfig config = FacetConfig.load(file);
+        unwritable(file);
+        PresentModeLike pm = presentModeLike(true);
+        AtomicBoolean vanilla = new AtomicBoolean(false);
+        ToggleOption vanillaEntry = new ToggleOption("test.vanilla", "test.tooltip", ConfigTarget.VANILLA,
+                EnumSet.noneOf(OptionFlag.class), vanilla::get, vanilla::set);
+        vanillaEntry.setValue(true);
+        AtomicBoolean flagAtSave = new AtomicBoolean();
+        AtomicInteger saves = new AtomicInteger();
+
+        FacetVideoSettingsScreen.ApplyResult result = FacetVideoSettingsScreen.applyEntries(
+                List.of(pm.entry(), vanillaEntry), config, pm.vsyncFlag()::get, true,
+                () -> {
+                    flagAtSave.set(pm.vsyncFlag().get());
+                    saves.incrementAndGet();
+                });
+
+        assertTrue(vanilla.get());
+        assertEquals(1, saves.get(), "the vanilla change still flushes options.txt");
+        assertTrue(flagAtSave.get(), "the file carries the flag the persisted mode implies");
+        assertTrue(pm.vsyncFlag().get());
+        assertNotNull(result.failure());
+    }
+
+    /**
+     * On a successful Facet save the moved flag still reaches options.txt, and only after
+     * facet-options.json exists - the file pair never disagrees about the mode on disk.
+     */
+    @Test
+    void aMovedVsyncFlagStillReachesOptionsTxtOnSuccess(@TempDir Path dir) throws IOException {
+        Path file = dir.resolve("facet-options.json");
+        FacetConfig config = FacetConfig.load(file);
+        PresentModeLike pm = presentModeLike(true);
+        AtomicBoolean flagAtSave = new AtomicBoolean(true);
+        AtomicBoolean facetFileAtSave = new AtomicBoolean();
+        AtomicInteger saves = new AtomicInteger();
+
+        FacetVideoSettingsScreen.ApplyResult result = FacetVideoSettingsScreen.applyEntries(
+                List.of(pm.entry()), config, pm.vsyncFlag()::get, true,
+                () -> {
+                    flagAtSave.set(pm.vsyncFlag().get());
+                    facetFileAtSave.set(Files.exists(file));
+                    saves.incrementAndGet();
+                });
+
+        assertNull(result.failure());
+        assertEquals(1, saves.get(), "a mode change still flushes the flag to options.txt");
+        assertTrue(facetFileAtSave.get(), "options.txt is written only after facet-options.json landed");
+        assertFalse(flagAtSave.get(), "the file carries the new flag matching the persisted mode");
+        assertFalse(pm.vsyncFlag().get());
     }
 }

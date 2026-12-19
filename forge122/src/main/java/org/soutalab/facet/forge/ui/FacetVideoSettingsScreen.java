@@ -527,9 +527,6 @@ public class FacetVideoSettingsScreen extends GuiScreen {
             entry.apply();
         }
 
-        if (needsVanillaSave(dirtyVanilla, vsyncBefore, vsyncNow.getAsBoolean())) {
-            saveVanilla.run();
-        }
         String failure = null;
         if (blocked > 0) {
             failure = "Facet settings are read-only (the config file was unusable and has been set aside), "
@@ -546,6 +543,15 @@ public class FacetVideoSettingsScreen extends GuiScreen {
                 failure = "Couldn't save Facet settings (" + e.getMessage() + "), " + appliedFacet.size()
                         + " change(s) not applied.";
             }
+        }
+        // options.txt is written only after the Facet config landed: a failed save puts the
+        // applied entries back, the Present Mode entry's enableVsync write included, so the flag
+        // evaluated here always agrees with the persisted mode. Written first it could carry the
+        // new flag beside the old mode - and on the next launch the frame-drive push would see a
+        // flag contradicting the explicit request and drop it (VulkanSwapchain.setVSyncRequested),
+        // silently clearing the mode the player saved.
+        if (needsVanillaSave(dirtyVanilla, vsyncBefore, vsyncNow.getAsBoolean())) {
+            saveVanilla.run();
         }
         return new ApplyResult(flags, failure);
     }
