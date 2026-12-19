@@ -135,6 +135,43 @@ class EarlyGpuDevicePreferenceTest {
     }
 
     @Test
+    void theFirstExistingFileIsAuthoritativeEvenWithoutAPreference(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        java.nio.file.Path first = dir.resolve("first.json");
+        java.nio.file.Path sibling = dir.resolve("sibling.json");
+        java.nio.file.Files.writeString(sibling, "{\"presentation\":{\"gpu_device\":\"integrated\"}}");
+
+        // present but without gpu_device, blank, malformed, or without a presentation section:
+        // none of them may fall through to the sibling instance's choice
+        for (String content : new String[] {"{\"presentation\":{}}", "{\"presentation\":{\"gpu_device\":\"  \"}}",
+                "not json", "{}", ""}) {
+            java.nio.file.Files.writeString(first, content);
+            assertNull(EarlyGpuDevicePreference.loadFrom(first, sibling), "first file content: " + content);
+        }
+
+        // an oversized first file is still the first existing file
+        java.nio.file.Files.write(first, new byte[4 * 1024 * 1024 + 1]);
+        assertNull(EarlyGpuDevicePreference.loadFrom(first, sibling));
+    }
+
+    @Test
+    void theSiblingIsUsedOnlyWhenTheFirstPathDoesNotExist(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        java.nio.file.Path sibling = dir.resolve("sibling.json");
+        java.nio.file.Files.writeString(sibling, "{\"presentation\":{\"gpu_device\":\"integrated\"}}");
+        assertEquals("integrated", EarlyGpuDevicePreference.loadFrom(dir.resolve("absent.json"), sibling));
+
+        // a first file that carries a preference still wins over the sibling
+        java.nio.file.Path first = dir.resolve("first.json");
+        java.nio.file.Files.writeString(first, "{\"presentation\":{\"gpu_device\":\"discrete\"}}");
+        assertEquals("discrete", EarlyGpuDevicePreference.loadFrom(first, sibling));
+
+        // a directory at the first path is not a regular file, so the sibling is tried
+        java.nio.file.Path directory = java.nio.file.Files.createDirectory(dir.resolve("asdir"));
+        assertEquals("integrated", EarlyGpuDevicePreference.loadFrom(directory, sibling));
+    }
+
+    @Test
     void seatSurvivesASecondClassLoaderCopy() {
         // The coremod copy seats the preference; the mod copy's own field stays null and
         // only the JVM-wide mirror carries the value across.

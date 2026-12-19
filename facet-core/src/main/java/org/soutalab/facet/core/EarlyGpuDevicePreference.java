@@ -103,21 +103,27 @@ public final class EarlyGpuDevicePreference {
         return earlyPreference();
     }
 
-    /** The first candidate file that yields a preference, or null; never throws. */
+    /**
+     * The preference of the first candidate file that exists, or null; never throws. The first
+     * existing regular file is authoritative even when it yields no preference (no
+     * {@code gpu_device}, blank, malformed, oversized or unreadable): the later candidates are
+     * only an alternate location of the same instance's file, not another instance's config
+     * to fall back on, so they are tried only when the earlier paths do not exist.
+     */
     static String loadFrom(java.nio.file.Path... candidates) {
         for (java.nio.file.Path candidate : candidates) {
             try {
-                if (!java.nio.file.Files.isRegularFile(candidate)
-                        || java.nio.file.Files.size(candidate) > 4L * 1024 * 1024) {
+                if (!java.nio.file.Files.isRegularFile(candidate)) {
                     continue;
                 }
-                String preference = parse(java.nio.file.Files.readString(
-                        candidate, java.nio.charset.StandardCharsets.UTF_8));
-                if (preference != null) {
-                    return preference;
+                if (java.nio.file.Files.size(candidate) > 4L * 1024 * 1024) {
+                    return null;
                 }
+                return parse(java.nio.file.Files.readString(
+                        candidate, java.nio.charset.StandardCharsets.UTF_8));
             } catch (Throwable ignored) {
                 // A config that cannot be read seats nothing; selection falls back to auto.
+                return null;
             }
         }
         return null;
