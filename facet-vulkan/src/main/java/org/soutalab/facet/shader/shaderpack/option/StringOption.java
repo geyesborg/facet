@@ -42,7 +42,13 @@ public class StringOption extends BaseOption {
 			return null;
 		}
 
-		String[] allowedValues = comment.substring(openingBracket + 1, closingBracket).split(" ");
+		// Split on whitespace runs and drop empties: a leading or doubled
+		// space in the bracket must not insert an empty allowed value the
+		// menu can cycle to (or shift the slider-range tokens).
+		String[] allowedValues = java.util.Arrays
+				.stream(comment.substring(openingBracket + 1, closingBracket).split("\\s+"))
+				.filter(value -> !value.isEmpty())
+				.toArray(String[]::new);
 		comment = comment.substring(0, openingBracket) + comment.substring(closingBracket + 1);
 		boolean allowedValuesContainsDefaultValue = false;
 
