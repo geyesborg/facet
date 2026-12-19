@@ -565,4 +565,51 @@ class RandomEntitiesContractTest {
                     props + ": later plain entry still applies");
         }
     }
+
+    @Test
+    void conditionOnlyEntriesFailClosedInsteadOfUniform() {
+        // Conditions with no skins.N/textures.N used to create no entry at
+        // all, so a sole such entry returned EMPTY and selection broadened
+        // to uniform across all variants, with no diagnostic.
+        for (String props : List.of(
+                "biomes.1=desert\n",
+                "baby.1=true\n",
+                "heights.1=60-70\n",
+                "minHeight.1=60\n",
+                "weights.1=5\n")) {
+            MobRuleList sole = MobRuleList.parse(McPatcherProperties.parse(props));
+            assertEquals(1, sole.entries().size(), props + ": entry retained, not dropped");
+            assertFalse(sole.isEmpty(), props + ": must not collapse to EMPTY/uniform");
+            assertTrue(sole.entries().get(0).neverMatches(), props);
+            assertTrue(sole.diagnostics().stream()
+                            .anyMatch(d -> d.contains("no 'skins.1'/'textures.1'")),
+                    props + ": diagnostic names the missing skins, got " + sole.diagnostics());
+            // Seed 1 would pick v2 under uniform fallback, in any biome.
+            assertEquals("base.png", resolve(sole, 1, 64, "minecraft:desert"), props);
+            assertEquals("base.png", resolve(sole, 1, 64, "minecraft:plains"), props);
+
+            MobRuleList thenPlain = MobRuleList.parse(McPatcherProperties.parse(props + "skins.2=3\n"));
+            assertEquals(2, thenPlain.entries().size(), props);
+            assertEquals("v3.png", resolve(thenPlain, 0, 64, "minecraft:desert"),
+                    props + ": later plain entry still applies");
+        }
+
+        // The unsupported-condition reason is kept alongside the missing
+        // skins, so the author sees both problems.
+        MobRuleList baby = MobRuleList.parse(McPatcherProperties.parse("baby.1=true\n"));
+        assertEquals(List.of(
+                "entry .1 never matches: unsupported condition key 'baby.1'",
+                "entry .1 never matches: no 'skins.1'/'textures.1' for its conditions"),
+                baby.diagnostics());
+
+        // A condition-only entry before a matching entry does not shadow it,
+        // and a skins entry is unaffected by the wider index collection.
+        MobRuleList mixed = MobRuleList.parse(McPatcherProperties.parse(
+                "biomes.1=desert\nskins.2=2\nbiomes.2=desert\n"));
+        assertEquals(2, mixed.entries().size());
+        assertTrue(mixed.entries().get(0).neverMatches());
+        assertFalse(mixed.entries().get(1).neverMatches());
+        assertEquals("v2.png", resolve(mixed, 0, 64, "minecraft:desert"));
+        assertEquals("base.png", resolve(mixed, 0, 64, "minecraft:plains"));
+    }
 }
