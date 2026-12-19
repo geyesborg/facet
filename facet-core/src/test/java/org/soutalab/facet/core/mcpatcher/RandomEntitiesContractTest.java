@@ -163,7 +163,43 @@ class RandomEntitiesContractTest {
         );
         List<String> variants = RandomEntityVariants.enumerate("mob/cow.png", present::contains);
         assertEquals(List.of("mob/cow.png", "mob/cow_2.png", "mob/cow_3.png"), variants,
-                "enumeration must stop at the first missing number and ignore _5.png");
+                "legacy _N enumeration must stop at the first missing number and ignore _5.png");
+    }
+
+    @Test
+    void variantEnumerationUsesOptiFineSpecNamingFirst() {
+        Set<String> present = Set.of(
+                "mob/cow2.png",
+                "mob/cow3.png",
+                // cow4.png intentionally absent; the legacy twin must not fill the gap
+                "mob/cow_4.png",
+                "mob/cow5.png"
+        );
+        assertEquals(List.of("mob/cow.png", "mob/cow2.png", "mob/cow3.png"),
+                RandomEntityVariants.enumerate("mob/cow.png", present::contains),
+                "spec naming wins and schemes never mix within one sequence");
+
+        Set<String> bothSchemes = Set.of("mob/cow2.png", "mob/cow_2.png", "mob/cow_3.png");
+        assertEquals(List.of("mob/cow.png", "mob/cow2.png"),
+                RandomEntityVariants.enumerate("mob/cow.png", bothSchemes::contains),
+                "spec skin 2 chooses the scheme; legacy _3 must not extend it");
+    }
+
+    @Test
+    void variantEnumerationUsesDotSeparatorWhenStemEndsInDigit() {
+        Set<String> present = Set.of(
+                "mob/slime16.2.png",
+                "mob/slime16.3.png",
+                "mob/slime162.png"
+        );
+        assertEquals(List.of("mob/slime16.png", "mob/slime16.2.png", "mob/slime16.3.png"),
+                RandomEntityVariants.enumerate("mob/slime16.png", present::contains),
+                "digit-ending stems use the .N separator, not bare concatenation");
+
+        Set<String> legacyOnly = Set.of("mob/slime16_2.png");
+        assertEquals(List.of("mob/slime16.png", "mob/slime16_2.png"),
+                RandomEntityVariants.enumerate("mob/slime16.png", legacyOnly::contains),
+                "legacy _N fallback still applies to digit-ending stems");
     }
 
     @Test
@@ -214,18 +250,24 @@ class RandomEntitiesContractTest {
     }
 
     @Test
-    void mobPackScannerRewritesEntityPathsAndPrefersMcpatcherOverOptifine() throws IOException {
+    void mobPackScannerRootPrecedenceRandomOverOptifineMobOverMcpatcher() throws IOException {
         byte[] dummyPng = new byte[]{1, 2, 3};
-        PackResourceSource source = PackResourceSource.ofMap(Map.of(
-                "assets/minecraft/mcpatcher/mob/zombie/zombie_2.png", dummyPng,
-                "assets/minecraft/mcpatcher/mob/zombie/zombie.properties",
-                "skins.1=2\nbiomes.1=plains\n".getBytes(StandardCharsets.UTF_8),
-                "assets/minecraft/optifine/mob/zombie/zombie_2.png", dummyPng,
-                "assets/minecraft/optifine/mob/creeper/creeper_2.png", dummyPng,
-                "assets/minecraft/optifine/mob/creeper/creeper_3.png", dummyPng,
-                "assets/minecraft/mcpatcher/mob/spider_eyes_2.png", dummyPng,
-                "assets/minecraft/mcpatcher/mob/spider.properties",
-                "skins.1=2\n".getBytes(StandardCharsets.UTF_8)
+        PackResourceSource source = PackResourceSource.ofMap(Map.ofEntries(
+                Map.entry("assets/minecraft/optifine/random/entity/zombie/zombie2.png", dummyPng),
+                Map.entry("assets/minecraft/optifine/random/entity/zombie/zombie3.png", dummyPng),
+                Map.entry("assets/minecraft/optifine/random/entity/zombie/zombie.properties",
+                        "skins.1=2\nbiomes.1=plains\n".getBytes(StandardCharsets.UTF_8)),
+                Map.entry("assets/minecraft/optifine/mob/zombie/zombie_2.png", dummyPng),
+                Map.entry("assets/minecraft/mcpatcher/mob/zombie/zombie_2.png", dummyPng),
+                Map.entry("assets/minecraft/mcpatcher/mob/zombie/zombie.properties",
+                        "skins.1=2\n".getBytes(StandardCharsets.UTF_8)),
+                Map.entry("assets/minecraft/optifine/mob/creeper/creeper2.png", dummyPng),
+                Map.entry("assets/minecraft/optifine/mob/creeper/creeper3.png", dummyPng),
+                Map.entry("assets/minecraft/mcpatcher/mob/creeper/creeper_2.png", dummyPng),
+                Map.entry("assets/minecraft/mcpatcher/mob/pig/pig_2.png", dummyPng),
+                Map.entry("assets/minecraft/mcpatcher/mob/spider_eyes_2.png", dummyPng),
+                Map.entry("assets/minecraft/mcpatcher/mob/spider.properties",
+                        "skins.1=2\n".getBytes(StandardCharsets.UTF_8))
         ));
 
         MobPackScanner.Result scanned = MobPackScanner.scan(source);
@@ -236,26 +278,37 @@ class RandomEntitiesContractTest {
         assertNotNull(zombie);
         assertEquals(List.of(
                 "assets/minecraft/textures/entity/zombie/zombie.png",
-                "assets/minecraft/mcpatcher/mob/zombie/zombie_2.png"), zombie.variants(),
-                "mcpatcher/mob takes precedence over optifine/mob");
-        assertEquals("assets/minecraft/mcpatcher/mob/zombie/zombie.properties", zombie.propertiesPath());
+                "assets/minecraft/optifine/random/entity/zombie/zombie2.png",
+                "assets/minecraft/optifine/random/entity/zombie/zombie3.png"), zombie.variants(),
+                "optifine/random takes precedence over both mob roots, spec naming enumerated");
+        assertEquals("assets/minecraft/optifine/random/entity/zombie/zombie.properties", zombie.propertiesPath());
 
         MobPackScanner.MobAsset creeper = scanned.index().lookup("assets/minecraft/textures/entity/creeper/creeper.png");
         assertNotNull(creeper);
         assertEquals(List.of(
                 "assets/minecraft/textures/entity/creeper/creeper.png",
-                "assets/minecraft/optifine/mob/creeper/creeper_2.png",
-                "assets/minecraft/optifine/mob/creeper/creeper_3.png"), creeper.variants());
+                "assets/minecraft/optifine/mob/creeper/creeper2.png",
+                "assets/minecraft/optifine/mob/creeper/creeper3.png"), creeper.variants(),
+                "optifine/mob takes precedence over mcpatcher/mob");
         assertTrue(creeper.rules().isEmpty());
+
+        MobPackScanner.MobAsset pig = scanned.index().lookup("assets/minecraft/textures/entity/pig/pig.png");
+        assertNotNull(pig);
+        assertEquals(List.of(
+                "assets/minecraft/textures/entity/pig/pig.png",
+                "assets/minecraft/mcpatcher/mob/pig/pig_2.png"), pig.variants(),
+                "mcpatcher/mob legacy root and _N naming still load");
 
         MobPackScanner.MobAsset spiderEyes = scanned.index().lookup("assets/minecraft/textures/entity/spider_eyes.png");
         assertNotNull(spiderEyes);
         assertEquals("assets/minecraft/mcpatcher/mob/spider.properties", spiderEyes.propertiesPath(),
                 "spider_eyes falls back to parent spider.properties");
 
-        assertNull(scanned.index().lookup("assets/minecraft/textures/entity/pig/pig.png"));
+        assertNull(scanned.index().lookup("assets/minecraft/textures/entity/cow/cow.png"));
         assertNull(scanned.index().lookup("assets/minecraft/textures/blocks/stone.png"));
         assertNull(MobPackScanner.toMobPath("assets/minecraft/textures/blocks/stone.png", "mcpatcher"));
+        assertEquals("assets/minecraft/optifine/mob/zombie/zombie.png",
+                MobPackScanner.toMobPath("assets/minecraft/textures/entity/zombie/zombie.png", "optifine"));
     }
 
     @Test
