@@ -207,12 +207,15 @@ final class CopyReadSide {
             return "the depth copy's source texture " + sourceDepthTexture + " and destination texture "
                     + destDepthTexture + " resolve to the same shared depth image";
         }
-        int[] sourceExtent = target.sharedDepthExtent(sourceKey);
-        int[] destExtent = target.sharedDepthExtent(destKey);
-        if (sourceExtent == null || destExtent == null
-                || x < 0 || y < 0 || x + width > sourceExtent[0] || y + height > sourceExtent[1]
-                || xoffset < 0 || yoffset < 0 || xoffset + width > destExtent[0]
-                || yoffset + height > destExtent[1]) {
+        int sourceWidth = target.sharedDepthWidth(sourceKey);
+        int sourceHeight = target.sharedDepthHeight(sourceKey);
+        int destWidth = target.sharedDepthWidth(destKey);
+        int destHeight = target.sharedDepthHeight(destKey);
+        if (!GllessFrameTarget.facet$sharedDepthExtentPresent(sourceWidth, sourceHeight)
+                || !GllessFrameTarget.facet$sharedDepthExtentPresent(destWidth, destHeight)
+                || x < 0 || y < 0 || x + width > sourceWidth || y + height > sourceHeight
+                || xoffset < 0 || yoffset < 0 || xoffset + width > destWidth
+                || yoffset + height > destHeight) {
             return "the depth copy rectangle " + x + "," + y + " " + width + "x" + height + " -> "
                     + xoffset + "," + yoffset + " is not inside the shared depth images";
         }

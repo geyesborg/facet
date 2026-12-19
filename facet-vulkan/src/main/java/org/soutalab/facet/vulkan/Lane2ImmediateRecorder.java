@@ -10762,7 +10762,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * retries. Static and pure so the split is pinned without a device.
      */
     static String facet$depthPublishRefusalReason(long image, long view, int[] extent, int layout) {
-        boolean layoutOnly = image != 0L && view != 0L && extent != null
+        return facet$depthPublishRefusalReason(image, view, extent != null, layout);
+    }
+
+    static String facet$depthPublishRefusalReason(long image, long view, boolean extentPresent, int layout) {
+        boolean layoutOnly = image != 0L && view != 0L && extentPresent
                 && layout == org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_UNDEFINED;
         return layoutOnly ? "depth-layout-unrecorded" : "depth-not-in-store";
     }
@@ -10929,18 +10933,21 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             image = target.sharedDepthImage(depthKey);
         }
         long view = target.sharedDepthView(depthKey);
-        int[] extent = target.sharedDepthExtent(depthKey);
+        int extentWidth = target.sharedDepthWidth(depthKey);
+        int extentHeight = target.sharedDepthHeight(depthKey);
+        boolean extentPresent =
+                GllessFrameTarget.facet$sharedDepthExtentPresent(extentWidth, extentHeight);
         int layout = target.sharedDepthLayout(depthKey);
-        if (image == 0L || view == 0L || extent == null
+        if (image == 0L || view == 0L || !extentPresent
                 || layout == org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_UNDEFINED) {
             if (this.fboPublishRefusalLogs < 16) {
                 this.fboPublishRefusalLogs++;
                 System.out.println("[Facet] FACET_FBO_PUBLISH_REFUSED name=" + glTextureName
-                        + " reason=" + facet$depthPublishRefusalReason(image, view, extent, layout)
+                        + " reason=" + facet$depthPublishRefusalReason(image, view, extentPresent, layout)
                         + " identity=0x" + Long.toHexString(identity)
                         + " key=0x" + Long.toHexString(depthKey)
                         + " image=0x" + Long.toHexString(image) + " view=0x" + Long.toHexString(view)
-                        + " extent=" + (extent == null ? "none" : extent[0] + "x" + extent[1])
+                        + " extent=" + (!extentPresent ? "none" : extentWidth + "x" + extentHeight)
                         + " layout=" + layout);
             }
             return false;
@@ -10949,19 +10956,19 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 glTextureName, 0, 0x1000);
         int levelHeight = VulkanTextureRegistry.captureStore().textureLevelParameter(
                 glTextureName, 0, 0x1001);
-        if ((levelWidth > 0 && levelWidth != extent[0]) || (levelHeight > 0 && levelHeight != extent[1])) {
+        if ((levelWidth > 0 && levelWidth != extentWidth) || (levelHeight > 0 && levelHeight != extentHeight)) {
             // The colour publication's size rule, for the same reason: a reused GL name must not be taken for a
             // deleted framebuffer's depth attachment.
             if (this.fboPublishRefusalLogs < 16) {
                 this.fboPublishRefusalLogs++;
                 System.out.println("[Facet] FACET_FBO_PUBLISH_REFUSED name=" + glTextureName
                         + " reason=depth-size identity=0x" + Long.toHexString(identity)
-                        + " store=" + extent[0] + "x" + extent[1]
+                        + " store=" + extentWidth + "x" + extentHeight
                         + " level0=" + levelWidth + "x" + levelHeight);
             }
             return false;
         }
-        this.owner.facet$publishFrameDepthTexture(glTextureName, image, view, extent[0], extent[1],
+        this.owner.facet$publishFrameDepthTexture(glTextureName, image, view, extentWidth, extentHeight,
                 layout, depthKey);
         if (this.publishedTextures.published(glTextureName) == null) {
             return false;
@@ -10970,7 +10977,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.fboDepthPublishLogs++;
             System.out.println("[Facet] FACET_FBO_DEPTH_PUBLISHED name=" + glTextureName
                     + " identity=0x" + Long.toHexString(identity) + " key=0x" + Long.toHexString(depthKey)
-                    + " image=0x" + Long.toHexString(image) + " size=" + extent[0] + "x" + extent[1]
+                    + " image=0x" + Long.toHexString(image) + " size=" + extentWidth + "x" + extentHeight
                     + " layout=" + layout);
         }
         return true;

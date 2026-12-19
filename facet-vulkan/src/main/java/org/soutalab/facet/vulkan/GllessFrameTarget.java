@@ -2995,10 +2995,30 @@ public final class GllessFrameTarget implements FrameImageTarget {
         return entry == null ? 0L : entry.view;
     }
 
-    /** {@return the shared depth image's extent as {width, height}}, or null when none exists. */
-    public int[] sharedDepthExtent(long depthKey) {
+    /** {@return the shared depth image's width}, or 0 when none exists. */
+    public int sharedDepthWidth(long depthKey) {
         SharedDepth entry = this.sharedDepths.get(depthKey);
-        return entry == null ? null : new int[] {entry.width, entry.height};
+        return entry == null ? 0 : entry.width;
+    }
+
+    /** {@return the shared depth image's height}, or 0 when none exists. */
+    public int sharedDepthHeight(long depthKey) {
+        SharedDepth entry = this.sharedDepths.get(depthKey);
+        return entry == null ? 0 : entry.height;
+    }
+
+    /**
+     * {@return whether the scalar components from {@link #sharedDepthWidth} /
+     * {@link #sharedDepthHeight} name a live shared depth entry}. A live entry's
+     * extent is always positive (the only production path that creates one,
+     * {@link #ensureChainPairSharedDepth}, refuses a non-positive depth size),
+     * so a component of 0 means exactly what the former allocating form's null
+     * meant: no entry for the key. Callers that only need the two components as
+     * locals read them through the scalar getters and this predicate instead of
+     * taking a fresh {@code int[2]} on every call (#1822).
+     */
+    static boolean facet$sharedDepthExtentPresent(int width, int height) {
+        return width > 0 && height > 0;
     }
 
     /** {@return where the shared depth image for {@code depthKey} is}, UNDEFINED when none exists. */
