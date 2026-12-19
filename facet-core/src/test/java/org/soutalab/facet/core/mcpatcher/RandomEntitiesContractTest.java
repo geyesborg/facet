@@ -525,17 +525,52 @@ class RandomEntitiesContractTest {
         assertEquals("base.png", resolve(allNegated, 0, 64, "desert"));
         assertEquals("base.png", resolve(allNegated, 0, 64, "minecraft:savanna"));
 
+        // A '!' token in a non-inverted list is not the documented
+        // grammar (only a leading '!' inverts the whole list), so the
+        // entry fails closed instead of guessing positive+exclusion.
         MobRuleList mixed = MobRuleList.parse(McPatcherProperties.parse(
-                "skins.1=2\nbiomes.1=desert !savanna\n"));
-        assertEquals("v2.png", resolve(mixed, 0, 64, "desert"));
-        assertEquals("base.png", resolve(mixed, 0, 64, "savanna"));
-        assertEquals("base.png", resolve(mixed, 0, 64, "plains"));
+                "skins.1=2\nbiomes.1=desert !savanna\nskins.2=3\n"));
+        assertTrue(mixed.entries().get(0).neverMatches(), "misplaced '!' refuses the entry");
+        assertEquals(List.of("entry .1 never matches: 'biomes.1' has a misplaced '!'"
+                        + " (only the first token may start with '!')"),
+                mixed.diagnostics());
+        assertEquals("v3.png", resolve(mixed, 0, 64, "desert"),
+                "refused entry must not shadow the later plain entry");
 
         // Exclusions canonicalize like positives.
         MobRuleList excludedLegacy = MobRuleList.parse(McPatcherProperties.parse(
                 "skins.1=2\nbiomes.1=!ExtremeHills\n"));
         assertEquals("base.png", resolve(excludedLegacy, 0, 64, "minecraft:extreme_hills"));
         assertEquals("v2.png", resolve(excludedLegacy, 0, 64, "minecraft:plains"));
+    }
+
+    @Test
+    void leadingBangInvertsTheWholeBiomeList() {
+        // Documented form: biomes.1=!jungle deep_ocean birch_forest
+        // matches any biome NOT in the list. Per-token reading made it
+        // match only deep_ocean/birch_forest - the inverse.
+        MobRuleList inverted = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2\nbiomes.1=!jungle deep_ocean birch_forest\n"));
+        assertFalse(inverted.entries().get(0).neverMatches());
+        assertTrue(inverted.entries().get(0).biomes().isEmpty(),
+                "inverted list has no positive biomes");
+        assertEquals(Set.of("jungle", "deepocean", "birchforest"),
+                inverted.entries().get(0).excludedBiomes());
+        assertEquals("v2.png", resolve(inverted, 0, 64, "minecraft:plains"));
+        assertEquals("base.png", resolve(inverted, 0, 64, "minecraft:jungle"));
+        assertEquals("base.png", resolve(inverted, 0, 64, "deep_ocean"));
+        assertEquals("base.png", resolve(inverted, 0, 64, "minecraft:birch_forest"));
+        assertEquals("base.png", resolve(inverted, 0, 64, null),
+                "unknown biome fails any biome condition");
+
+        // Empty or doubled '!' names refuse the entry, not broaden it.
+        for (String value : List.of("!", "!jungle !", "!jungle !!desert")) {
+            MobRuleList bad = MobRuleList.parse(McPatcherProperties.parse(
+                    "skins.1=2\nbiomes.1=" + value + "\n"));
+            assertTrue(bad.entries().get(0).neverMatches(), value);
+            assertEquals(1, bad.diagnostics().size(), value);
+            assertEquals("base.png", resolve(bad, 1, 64, "minecraft:plains"), value);
+        }
     }
 
     @Test
