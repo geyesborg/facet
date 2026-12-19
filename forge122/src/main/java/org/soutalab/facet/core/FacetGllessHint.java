@@ -5654,10 +5654,10 @@ public final class FacetGllessHint {
         }
         if (pname == 0x1004) { // GL_TEXTURE_BORDER_COLOR, four components
             if (asFloat) {
-                float[] v = org.soutalab.facet.glcompat.GLSMTextures.glGetSamplerBorderColor(sampler);
+                float[] v = org.soutalab.facet.glcompat.GLSMTextures.facet$getSamplerBorderColorScratch(sampler);
                 for (int i = 0; i < 4; i++) org.lwjgl.system.MemoryUtil.memPutFloat(out + 4L * i, v[i]);
             } else {
-                int[] v = org.soutalab.facet.glcompat.GLSMTextures.glGetSamplerBorderColorI(sampler);
+                int[] v = org.soutalab.facet.glcompat.GLSMTextures.facet$getSamplerBorderColorIScratch(sampler);
                 for (int i = 0; i < 4; i++) org.lwjgl.system.MemoryUtil.memPutInt(out + 4L * i, v[i]);
             }
         } else if (asFloat) {

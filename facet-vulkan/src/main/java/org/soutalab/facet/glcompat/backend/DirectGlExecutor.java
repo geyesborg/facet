@@ -589,6 +589,16 @@ public final class DirectGlExecutor {
         return this.runtime.resourceStore.getSamplerBorderColor(sampler);
     }
 
+    /** The refill-scratch form of {@link #getSamplerBorderColorI(int)}; see the store. */
+    public int[] getSamplerBorderColorIScratch(int sampler) {
+        return this.runtime.resourceStore.samplerBorderColorIScratch(sampler);
+    }
+
+    /** The refill-scratch form of {@link #getSamplerBorderColor(int)}; see the store. */
+    public float[] getSamplerBorderColorScratch(int sampler) {
+        return this.runtime.resourceStore.samplerBorderColorScratch(sampler);
+    }
+
     public int genFramebuffers() {
         return this.runtime.framebufferController.genFramebuffers();
     }
