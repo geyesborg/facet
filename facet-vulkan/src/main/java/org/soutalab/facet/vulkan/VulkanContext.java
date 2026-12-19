@@ -617,6 +617,14 @@ public final class VulkanContext {
      */
     private SharedBatch lastSubmittedBatch;
     private SharedBatch lastAbandonedBatch;
+    /**
+     * Issue #1878 instrument (PREREG-1878-SUBMITSEAT, instrument 2): the last 64 batches the
+     * queue accepted, recorded at {@link #submitBatch}'s success tail and printed by
+     * {@link #abandonFailedBatch} as {@code FACET_LAST_ACCEPTED_BATCHES}, so the range between
+     * the last accepted serial and a failed batch's serial names the submissions that can
+     * hold the fault. Record-only; the submit path never reads it back.
+     */
+    private final AcceptedBatchRing acceptedBatchRing = new AcceptedBatchRing();
     private long timelineCompletedCacheSubmits = -1L;
     private long deferredReclaims;
     private long deferredWaits;
@@ -4261,6 +4269,7 @@ public final class VulkanContext {
         // time is what a later loss measures the fence's outstanding time from.
         batch.submittedNanos = System.nanoTime();
         this.lastSubmittedBatch = batch;
+        this.acceptedBatchRing.record(batch.serial, batch.timelineValue, batch.submittedNanos);
         int frameEntries = this.submitChunkFrameEntries;
         int semaphoreEntries = this.submitChunkSemaphoreEntries;
         batch.frameEntries = frameEntries;
@@ -4312,6 +4321,11 @@ public final class VulkanContext {
         }
         System.err.println("[Facet] FACET_VULKAN_DEVICE_LOST: quarantined "
                 + entries.size() + " deferred entries without calling the native driver.");
+        // Issue #1878 instrument (PREREG-1878-SUBMITSEAT, instrument 2): the accepted-batch
+        // ring goes on record on this same path, so the fault-candidate range (last accepted
+        // serial + 1 .. failed serial) survives even when no failure detail line describes it.
+        System.err.println("[Facet] " + this.acceptedBatchRing.format()
+                + " failedSerial=" + (batch == null ? -1L : batch.serial));
         // Issue #1878 instrument: the burst window the loss landed in goes on record here,
         // on the one path every failed batched submit passes, so the census survives a loss
         // that no failure detail line describes (PREREG Band B).
