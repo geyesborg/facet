@@ -412,10 +412,19 @@ public class FacetVideoSettingsScreen extends GuiScreen {
         return mouseX >= controlX;
     }
 
+    /** Whether {@code options.txt} must be written: a vanilla-target entry changed, or an apply moved the vsync flag. */
+    static boolean needsVanillaSave(boolean dirtyVanilla, boolean vsyncBefore, boolean vsyncAfter) {
+        return dirtyVanilla || vsyncBefore != vsyncAfter;
+    }
+
     public void applyChanges() {
         Set<OptionFlag> flags = EnumSet.noneOf(OptionFlag.class);
         boolean dirtyVanilla = false;
         boolean dirtyFacet = false;
+        // Present Mode writes the vanilla vsync flag as the mode's mapping although its own target is
+        // FACET, so a changed flag must reach options.txt even when no vanilla-target entry changed;
+        // a stale flag there can clear the explicit mode on the next launch.
+        boolean vsyncBefore = this.vanillaOpts.getData().enableVsync;
 
         for (OptionPage page : this.pages) {
             for (OptionGroup group : page.getGroups()) {
@@ -430,7 +439,7 @@ public class FacetVideoSettingsScreen extends GuiScreen {
             }
         }
 
-        if (dirtyVanilla) {
+        if (needsVanillaSave(dirtyVanilla, vsyncBefore, this.vanillaOpts.getData().enableVsync)) {
             this.vanillaOpts.save();
         }
         if (dirtyFacet && !this.facetOpts.isReadOnly()) {

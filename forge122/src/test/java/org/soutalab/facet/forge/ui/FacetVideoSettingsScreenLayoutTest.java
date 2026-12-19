@@ -475,4 +475,19 @@ class FacetVideoSettingsScreenLayoutTest {
         assertTrue(text.contains("if (!grabsSlider(mouseX, layout.controlX()))"),
                 "the mouse-down seat asks before it starts a drag");
     }
+
+    @Test
+    void presentModeApplyWritesTheVsyncFlagItMovedEvenWithoutAVanillaEntry() throws IOException {
+        // Present Mode is a FACET entry that also moves the vanilla vsync flag: that alone must save options.txt.
+        assertTrue(FacetVideoSettingsScreen.needsVanillaSave(false, false, true));
+        assertTrue(FacetVideoSettingsScreen.needsVanillaSave(false, true, false));
+        assertTrue(FacetVideoSettingsScreen.needsVanillaSave(true, true, true), "a vanilla entry still saves");
+        assertEquals(false, FacetVideoSettingsScreen.needsVanillaSave(false, true, true),
+                "nothing changed, no write");
+        // The apply path asks that question instead of reading the entry flag alone.
+        Path source = Path.of("src/main/java/org/soutalab/facet/forge/ui/FacetVideoSettingsScreen.java");
+        String text = Files.readString(source);
+        assertTrue(text.contains("needsVanillaSave(dirtyVanilla, vsyncBefore, this.vanillaOpts.getData().enableVsync)"),
+                "applyChanges decides the options.txt write through needsVanillaSave");
+    }
 }
