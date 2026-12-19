@@ -113,10 +113,10 @@ public class ProfileSet {
 				builder.option(option.substring(1), "false");
 			} else if (option.contains("=")) {
 				int splitPoint = option.indexOf("=");
-				builder.option(option.substring(0, splitPoint), option.substring(splitPoint + 1));
+				addValue(builder, optionSet, option.substring(0, splitPoint), option.substring(splitPoint + 1));
 			} else if (option.contains(":")) {
 				int splitPoint = option.indexOf(":");
-				builder.option(option.substring(0, splitPoint), option.substring(splitPoint + 1));
+				addValue(builder, optionSet, option.substring(0, splitPoint), option.substring(splitPoint + 1));
 			} else if (optionSet.isBooleanOption(option)) {
 				builder.option(option, "true");
 			} else {
@@ -125,6 +125,29 @@ public class ProfileSet {
 		}
 
 		return builder.build();
+	}
+
+	/**
+	 * Records an {@code name=value} / {@code name:value} profile entry. The bare and {@code !}
+	 * forms store the canonical "true"/"false", but a boolean option written with an explicit
+	 * value kept its raw token, so {@code SHADOWS=1} never matched (the matcher compares
+	 * "true") and never applied (the value reads as invalid, so the default). A boolean option
+	 * accepts the spellings the {@code shaders.properties} boolean directives do (true/1,
+	 * false/0) and any other value is dropped with a warning instead of being stored.
+	 */
+	private static void addValue(Profile.Builder builder, OptionSet optionSet, String name, String value) {
+		if (optionSet.isBooleanOption(name)) {
+			if (value.equals("true") || value.equals("1")) {
+				value = "true";
+			} else if (value.equals("false") || value.equals("0")) {
+				value = "false";
+			} else {
+				ShaderLogger.LOGGER.warn("Invalid value for boolean pack option " + name + " in a profile: got " + value
+						+ ", but expected true, false, 1 or 0; ignoring it");
+				return;
+			}
+		}
+		builder.option(name, value);
 	}
 
 	/**
