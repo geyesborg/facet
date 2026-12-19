@@ -450,7 +450,10 @@ public final class OptionAnnotatedSource {
 		OptionSet.Builder builder = OptionSet.builder();
 
 		booleanOptions.forEach((lineIndex, option) -> {
-			if (booleanDefineReferences.contains(option.getName())) {
+			// Reference confirmation gates boolean #define options only; a
+			// const bool is used as a variable and is never #ifdef-tested.
+			if (option.getType() == OptionType.CONST
+					|| booleanDefineReferences.contains(option.getName())) {
 				OptionLocation location = new OptionLocation(filePath, lineIndex);
 				builder.addBooleanOption(location, option);
 			}
