@@ -142,6 +142,11 @@ public class FacetShaderPackScreen extends GuiScreen {
             stateLine += " - " + I18n.format("facet.options.shaders.state.reason",
                     machine.lastTransitionReason());
         }
+        String saveFailure = ShaderPackAccess.lastSaveFailure();
+        if (saveFailure != null) {
+            stateLine += " - " + saveFailure;
+            failed = true;
+        }
         drawString(fontRenderer, stateLine, px + 12, top + 24, failed ? TEXT_ERROR : TEXT_MUTED);
 
         rows.clear();
