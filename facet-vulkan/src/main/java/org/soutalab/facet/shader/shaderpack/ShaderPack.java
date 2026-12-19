@@ -89,7 +89,7 @@ public class ShaderPack {
 	private final Function<AbsolutePackPath, String> sourceProvider;
 	private final List<String> disabledPrograms;
 	private final ImmutableList<AbsolutePackPath> sourceFiles;
-	private final ShaderProperties shaderProperties;
+	@Getter(lombok.AccessLevel.PACKAGE) private final ShaderProperties shaderProperties;
 	private boolean hasLoggedCacheLimitReached = false;
 
 	@Getter private final IdMap idMap;
@@ -688,10 +688,16 @@ public class ShaderPack {
 		}
 	}
 
-	private static String readProperties(Path shaderPath, String name) {
+	static String readProperties(Path shaderPath, String name) {
 		try {
 			// Property files should be encoded in ISO_8859_1.
-			return new String(Files.readAllBytes(shaderPath.resolve(name)), StandardCharsets.ISO_8859_1);
+			byte[] bytes = Files.readAllBytes(shaderPath.resolve(name));
+			// An editor that saves UTF-8 with a signature puts EF BB BF first; read as ISO_8859_1
+			// those are three stray characters glued to the first key, so BOM+clouds=off set a key
+			// named "\u00ef\u00bb\u00bfclouds" and BOM+#ifdef was no longer a directive.
+			int skip = bytes.length >= 3 && (bytes[0] & 0xFF) == 0xEF && (bytes[1] & 0xFF) == 0xBB
+					&& (bytes[2] & 0xFF) == 0xBF ? 3 : 0;
+			return new String(bytes, skip, bytes.length - skip, StandardCharsets.ISO_8859_1);
 		} catch (NoSuchFileException e) {
 			ShaderLogger.LOGGER.debug("An " + name + " file was not found in the current shaderpack");
 
