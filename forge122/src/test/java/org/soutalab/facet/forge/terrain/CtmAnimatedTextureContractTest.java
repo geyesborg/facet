@@ -247,6 +247,106 @@ class CtmAnimatedTextureContractTest {
         assertTrue(CtmAtlas.animationPlan(List.of(frozen, moving), 4).conflict());
     }
 
+    private static CtmAtlas.SourceImage stillSource() {
+        return CtmAtlas.parseSourceImage(
+                new BufferedImage(4, 4, BufferedImage.TYPE_INT_ARGB), null);
+    }
+
+    private static long countKind(List<CtmAtlas.CompactSlotPlan> plans,
+                                  CtmAtlas.CompactSlotPlan.Kind kind) {
+        return plans.stream().filter(plan -> plan.kind() == kind).count();
+    }
+
+    @Test
+    void compactSlotsComposePerSlotWhenTwoSourceTimelinesConflict() {
+        // Sources 1 and 4 animate on periods of 65 and 64 ticks: combined over 4160 ticks,
+        // past the cap, so the five sources together conflict. A mixed slot using only one
+        // of them (beside still sources) composes on that source's timeline alone; only the
+        // slots using both stay uncomposed.
+        var slow = CtmAtlas.parseSourceImage(strip(4, 1, 2),
+                section(1, false, new AnimationFrame(0, 64), new AnimationFrame(1, 1)));
+        var fast = CtmAtlas.parseSourceImage(strip(4, 3, 4),
+                section(1, false, new AnimationFrame(0, 63), new AnimationFrame(1, 1)));
+        var images = List.of(stillSource(), slow, stillSource(), stillSource(), fast);
+        assertTrue(CtmAtlas.animationPlan(images, 4).conflict(),
+                "the five sources together cannot be combined");
+
+        var plans = CtmAtlas.compactSlotPlans(images, 4, true);
+        assertEquals(47, plans.size());
+        assertEquals(5, countKind(plans, CtmAtlas.CompactSlotPlan.Kind.UNIFORM),
+                "one uniform slot per source keeps naming that source");
+        assertEquals(22, countKind(plans, CtmAtlas.CompactSlotPlan.Kind.SKIP),
+                "every mixed slot using both animated sources is skipped");
+        assertEquals(20, countKind(plans, CtmAtlas.CompactSlotPlan.Kind.COMPOSED),
+                "the remaining mixed slots compose");
+        // Slot 25 draws quadrants from sources 2 and 1 only, slot 6 from 2 and 4 only,
+        // slot 1 from still sources 0 and 3, slot 10 from both animated sources.
+        assertEquals(List.of(2, 1), plans.get(25).sources());
+        assertEquals(65, plans.get(25).plan().composed().periodTicks());
+        assertEquals(2, plans.get(25).frameCount());
+        assertEquals(List.of(2, 4), plans.get(6).sources());
+        assertEquals(64, plans.get(6).plan().composed().periodTicks());
+        assertNull(plans.get(1).plan().composed(), "still sources compose a still tile");
+        assertEquals(1, plans.get(1).frameCount());
+        assertEquals(CtmAtlas.CompactSlotPlan.Kind.SKIP, plans.get(10).kind());
+        assertTrue(plans.get(10).plan().conflict());
+        assertEquals(0, plans.get(10).frameCount(), "a skipped slot pins no frames");
+        assertEquals(CtmAtlas.CompactSlotPlan.Kind.UNIFORM, plans.get(26).kind());
+        assertEquals(List.of(1), plans.get(26).sources());
+        long tileFrames = plans.stream().mapToLong(CtmAtlas.CompactSlotPlan::frameCount).sum();
+        assertEquals(36, tileFrames,
+                "16 one-animated slots at 2 frames plus 4 still slots at 1 frame");
+        assertTrue(CtmAtlas.composedFits(tileFrames, 4),
+                "the per-texture guard sums the composed slots' frame counts");
+    }
+
+    @Test
+    void compactSlotsAllComposeWithAtMostOneAnimatedSource() {
+        // Control: still sources beside one animated source never conflict, per slot or
+        // together, so every mixed slot composes and none is skipped.
+        var animated = CtmAtlas.parseSourceImage(strip(4, 1, 2),
+                section(2, false, new AnimationFrame(0), new AnimationFrame(1)));
+        var images = List.of(stillSource(), animated, stillSource(), stillSource(),
+                stillSource());
+        assertFalse(CtmAtlas.animationPlan(images, 4).conflict());
+        var plans = CtmAtlas.compactSlotPlans(images, 4, true);
+        assertEquals(5, countKind(plans, CtmAtlas.CompactSlotPlan.Kind.UNIFORM));
+        assertEquals(42, countKind(plans, CtmAtlas.CompactSlotPlan.Kind.COMPOSED));
+        assertEquals(0, countKind(plans, CtmAtlas.CompactSlotPlan.Kind.SKIP));
+        assertEquals(72, plans.stream().mapToLong(CtmAtlas.CompactSlotPlan::frameCount).sum(),
+                "30 slots using the animated source at 2 frames, 12 still slots at 1");
+
+        var stillPlans = CtmAtlas.compactSlotPlans(
+                List.of(stillSource(), stillSource(), stillSource(), stillSource(),
+                        stillSource()), 4, true);
+        assertEquals(42, countKind(stillPlans, CtmAtlas.CompactSlotPlan.Kind.COMPOSED));
+        assertTrue(stillPlans.stream()
+                        .filter(plan -> plan.kind() == CtmAtlas.CompactSlotPlan.Kind.COMPOSED)
+                        .allMatch(plan -> plan.plan().composed() == null
+                                && plan.frameCount() == 1),
+                "all-still sources compose still tiles, one frame each");
+    }
+
+    @Test
+    void compactSlotsSkipAnimationTheAtlasCannotRegister() {
+        // Without animated-tile support a mixed slot that would carry animation is skipped,
+        // but a still-only mixed slot still composes instead of dropping with the rest.
+        var animated = CtmAtlas.parseSourceImage(strip(4, 1, 2),
+                section(2, false, new AnimationFrame(0), new AnimationFrame(1)));
+        var images = List.of(stillSource(), animated, stillSource(), stillSource(),
+                stillSource());
+        var plans = CtmAtlas.compactSlotPlans(images, 4, false);
+        assertEquals(5, countKind(plans, CtmAtlas.CompactSlotPlan.Kind.UNIFORM));
+        assertEquals(12, countKind(plans, CtmAtlas.CompactSlotPlan.Kind.COMPOSED),
+                "only the still-only mixed slots compose");
+        assertEquals(30, countKind(plans, CtmAtlas.CompactSlotPlan.Kind.SKIP),
+                "every mixed slot using the animated source is skipped");
+        assertEquals(CtmAtlas.CompactSlotPlan.Kind.COMPOSED, plans.get(1).kind(),
+                "slot 1 uses still sources 0 and 3");
+        assertEquals(CtmAtlas.CompactSlotPlan.Kind.SKIP, plans.get(25).kind(),
+                "slot 25 uses the animated source 1");
+    }
+
     @Test
     void aComposedTileCarriesTheSourcesTimingAndInterpolation() {
         var source = CtmAtlas.parseSourceImage(strip(16, 1, 2, 3), section(4, true,
