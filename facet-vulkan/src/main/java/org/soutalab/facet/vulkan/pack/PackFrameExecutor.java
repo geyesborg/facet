@@ -280,8 +280,9 @@ public final class PackFrameExecutor implements AutoCloseable {
      * {@code MAIN_CUTOUT}). Eliminates solid and cutout overdraw (notably Late-Z foliage /
      * grass / unsorted GPU-cull sections) before running heavy pack {@code gbuffers_terrain}
      * fragment shaders, with zero render-pass split. Programs without {@code discard} use a
-     * NULL fragment shader; programs with {@code discard} use their DCE-stripped
-     * {@code depthPrepassFragmentWords} with {@code colorWriteMask = 0}.
+     * NULL fragment shader; programs with {@code discard} run the frame bucket's
+     * state-folded colour fragment module with {@code colorWriteMask = 0}, so the
+     * prepass discards exactly where the EQUAL-tested colour pass does.
      */
     private enum TerrainBindMode { NORMAL, DEPTH_PREPASS, EQUAL_COLOR }
     private boolean mainSolidDepthPrepass;
@@ -1062,7 +1063,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.handActiveColors = gbufferActive.hand();
         boolean depthPrepassProbe = org.soutalab.facet.core.FacetDebugFlags.probeBool(
                 "facet.debug.packDepthPrepass", true);
-        this.mainSolidDepthPrepass = depthPrepassProbe && shouldUseOpaqueTerrainDepthPrepass(
+        this.mainSolidDepthPrepass = depthPrepassProbe
+                && shouldUseOpaqueTerrainDepthPrepass(
                 pack.terrainPrograms().programOrNull(TerrainPassKind.MAIN_SOLID));
         this.mainCutoutDepthPrepass = depthPrepassProbe && shouldUseOpaqueTerrainDepthPrepass(
                 pack.terrainPrograms().programOrNull(TerrainPassKind.MAIN_CUTOUT));
@@ -1076,9 +1078,15 @@ public final class PackFrameExecutor implements AutoCloseable {
      * <p>
      * Enabled across all Vulkan devices whenever both axis and general variants are provably
      * depth-prepass-safe: no geometry shader, no {@code gl_FragDepth} replacement, no blending,
-     * no vertex- or fragment-stage writable storage, and (when the fragment shader contains
-     * {@code discard}) a DCE-stripped {@code depthPrepassFragmentWords} module that is strictly
-     * smaller than half the full fragment module.
+     * no vertex- or fragment-stage writable storage. A fragment that contains
+     * {@code discard} is not stripped down: the prepass runs the colour fragment
+     * module itself ({@link #depthPrepassUsesColourFragment}), so it discards
+     * exactly where the EQUAL-tested colour pass does. The exception is
+     * {@code MAIN_SOLID}: a discard-carrying solid program gets no prepass
+     * at all ({@link #isTerrainVariantDepthPrepassSafe}) - its null-fragment
+     * prepass held far depth where the solid colour pass then discarded
+     * (the measured residual sky hole), and a colour-fragment prepass over
+     * every opaque-solid fragment costs more than the fast-Z rate it saves.
      */
     static boolean shouldUseOpaqueTerrainDepthPrepass(TerrainStageProgram program) {
         if (program == null
@@ -1103,6 +1111,22 @@ public final class PackFrameExecutor implements AutoCloseable {
                 && shouldUseOpaqueTerrainDepthPrepass(solidProgram);
     }
 
+    /**
+     * Whether a depth-prepass draw runs the colour fragment module (the frame
+     * bucket's state-folded variant) instead of no fragment at all. The
+     * colour pass depth test is {@code EQUAL}: a prepass that discards
+     * anywhere the colour pass does not leaves far depth behind and the
+     * colour fragment then fails the test - so a discard-carrying program's
+     * prepass must run the identical fragment. A discard-free program
+     * keeps the NULL-fragment fast-Z prepass; a discard-carrying
+     * {@code MAIN_SOLID} never reaches here - the safety gate refuses it
+     * ({@link #isTerrainVariantDepthPrepassSafe}), so {@code fragmentHasDiscard}
+     * alone decides.
+     */
+    static boolean depthPrepassUsesColourFragment(boolean fragmentHasDiscard) {
+        return fragmentHasDiscard;
+    }
+
     private static boolean isTerrainVariantDepthPrepassSafe(TerrainStageProgram program) {
         var spirv = program.spirv();
         if (spirv == null || spirv.vertexWords() == null || spirv.fragmentWords() == null
@@ -1117,10 +1141,19 @@ public final class PackFrameExecutor implements AutoCloseable {
                 || SpirvReflection.declaresWritableStorage(spirv.fragmentWords())) {
             return false;
         }
-        if (program.passKind() != TerrainPassKind.MAIN_SOLID
+        // A discard-carrying MAIN_SOLID gets no depth prepass: its null-fragment
+        // prepass wrote depth for every fragment the solid colour pass then
+        // discarded (the shared terrain shader's fades), and those writes hold
+        // far depth where every EQUAL-tested colour fragment fails - sky through
+        // solid (the residual leaf-hole contributor, measured Dec 19, 2026:
+        // disabling it took the pinned-canopy sky metric to zero). The only
+        // discard-exact prepass fragment is the colour fragment itself, and
+        // paying a full fragment pass over every opaque-solid fragment costs
+        // more than the fast-Z rate the null module bought - so this program
+        // draws solid terrain without a prepass, as before the feature.
+        if (program.passKind() == TerrainPassKind.MAIN_SOLID
                 && fragmentHasDiscard(spirv.fragmentWords())) {
-            int[] prepassFrag = program.depthPrepassFragmentWords();
-            return prepassFrag != null && prepassFrag.length * 2 < spirv.fragmentWords().length;
+            return false;
         }
         return true;
     }
@@ -3783,7 +3816,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                     terrainScopeColorFormats, depthFormat,
                     effectiveDepthWrite, program.faceCullEnabled(), effectiveDepthOp.ordinal());
         }
-        boolean bucketKeyed = stateSpecEnabled && mode != TerrainBindMode.DEPTH_PREPASS;
+        boolean bucketKeyed = stateSpecEnabled
+                && (mode != TerrainBindMode.DEPTH_PREPASS
+                        || program.passKind() != TerrainPassKind.MAIN_SOLID);
         shapeKey ^= ((long) mode.ordinal() << 48)
                 ^ stateBucketKeyMix(bucketKeyed, currentFrameBucket);
         it.unimi.dsi.fastutil.longs.Long2LongMap byShape = terrainPipelines.get(key);
@@ -3795,21 +3830,35 @@ public final class PackFrameExecutor implements AutoCloseable {
             // contribute to shapeKey, so steady-state cache hits skip all of them.
             int[] effectiveFragmentWords;
             BlendStateSpec effectiveBlendSpec;
+            boolean colourFragPrepass = depthPrepass
+                    && depthPrepassUsesColourFragment(
+                            fragmentHasDiscard(program.spirv().fragmentWords()));
             if (depthPrepass) {
-                // MAIN_SOLID blocks are opaque; running a NULL fragment shader in the depth
-                // prepass enables hardware 2x fast-Z depth-only rate even when the shared
-                // gbuffers_terrain shader contains a far-horizon fade discard.
-                effectiveFragmentWords = (program.passKind() != TerrainPassKind.MAIN_SOLID
-                        && fragmentHasDiscard(program.spirv().fragmentWords()))
-                        ? program.depthPrepassFragmentWords()
-                        : null;
+                if (colourFragPrepass) {
+                    // Discard-carrying (cutout) prepass runs the frame bucket's
+                    // state-folded colour fragment module - the same words the
+                    // EQUAL-tested colour pass draws with, so the two discard
+                    // exactly the same fragments. The removed DCE-stripped module
+                    // under-sampled the alpha test and dropped fade discards,
+                    // holding far depth where the colour pass then failed EQUAL
+                    // (the Dec 19 leaf sky holes).
+                    effectiveFragmentWords = stateVariantFragmentWords(
+                            key, program.spirv().fragmentWords());
+                } else {
+                    // The colour fragment provably cannot discard here (see the
+                    // safety gate for the MAIN_SOLID exclusion), so a NULL
+                    // fragment shader keeps the hardware 2x fast-Z depth-only
+                    // rate without any discard divergence.
+                    effectiveFragmentWords = null;
+                }
                 effectiveBlendSpec = noWriteBlendSpec(program.targetFormats().colorAttachmentCount());
             } else {
                 // The (program, bucket) variant is the colour pass' fragment
                 // module (q-0487); the EQUAL colour pass' early-fragment-tests
                 // injection composes on top of whichever variant was selected.
-                // The depth prepass keeps its own DCE module in the branch above
-                // and stays bucket-independent.
+                // The depth prepass branch above runs this same state-folded
+                // colour fragment for discard-carrying programs, so its
+                // discard set is identical to the EQUAL colour pass'.
                 effectiveFragmentWords = stateVariantFragmentWords(key, program.spirv().fragmentWords());
                 if (equalColor && effectiveFragmentWords != null
                         && !noAnvOpt) {
@@ -3834,7 +3883,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                     + "/" + effectiveDepthWrite + "/" + program.faceCullEnabled()
                     + "/" + effectiveDepthOp + "/" + mode
                     + stateBucketKeySuffix(bucketKeyed, currentFrameBucket);
-            int[] effectiveVertexWords = (depthPrepass && program.depthPrepassVertexWords() != null)
+            int[] effectiveVertexWords = (depthPrepass && !colourFragPrepass
+                    && program.depthPrepassVertexWords() != null)
                     ? program.depthPrepassVertexWords()
                     : program.spirv().vertexWords();
             PackPipelineFactory.GraphicsRequest request = new PackPipelineFactory.GraphicsRequest(
