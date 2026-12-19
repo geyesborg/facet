@@ -19005,7 +19005,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             int stubHeight = textureHeight(this.lightmapGlId);
             int[] ownerPixels = LightmapIdSource.lightmapPixels();
             int ownerSide = LightmapExtent.squareSide(ownerPixels);
-            int[] size = LightmapExtent.resolve(stubWidth, stubHeight, ownerSide);
+            // The resolved extent rides as scalar components too, for the same reason.
+            int sizeWidth = LightmapExtent.resolveWidth(stubWidth, stubHeight, ownerSide);
+            int sizeHeight = LightmapExtent.resolveHeight(stubWidth, stubHeight, ownerSide);
             if (ownerSide > 0 && stubWidth < LightmapExtent.MINIMUM_SIDE) {
                 // The size came from the pixels, not from a recorded allocation: the light map's write path is the one
                 // the state manager can skip, so a leg has to be able to tell this from the ordinary case.
@@ -19021,14 +19023,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // is the one that fires; the size, the source that answered it and the id together say which.
             if (facet$lightmapReports++ < 8) {
                 System.out.println("[Facet] FACET_LIGHTMAP id=" + this.lightmapGlId
-                        + " size=" + size[0] + "x" + size[1]
+                        + " size=" + sizeWidth + "x" + sizeHeight
                         + " stub=" + stubWidth + "x" + stubHeight
                         + " ownerSide=" + ownerSide
                         + " texture=" + (this.lightmapTexture == null ? "null"
                                 : this.lightmapTexture.width() + "x" + this.lightmapTexture.height()
                                         + " full=" + this.lightmapTexture.hasFullContent()));
             }
-            if (size[0] < LightmapExtent.MINIMUM_SIDE || size[1] < LightmapExtent.MINIMUM_SIDE) {
+            if (sizeWidth < LightmapExtent.MINIMUM_SIDE || sizeHeight < LightmapExtent.MINIMUM_SIDE) {
                 // Nothing answers the size: no record and no whole-level array. The decision is recorded against this
                 // content so the pass does not ask again until a write lands; the mirror stays absent, which is what
                 // the caller's pass-skip guard reads, instead of an image created at a placeholder extent.
@@ -19057,7 +19059,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             facet$awaitFullFrameWorkerIdleIfActive("supply-lightmap");
             facet$lightmapStage("imageFor");
             org.soutalab.facet.vulkan.VulkanGlTexture established =
-                    this.owner.facet$registry().imageFor(this.lightmapGlId, size[0], size[1], false);
+                    this.owner.facet$registry().imageFor(this.lightmapGlId, sizeWidth, sizeHeight, false);
             boolean supplied = false;
             if (captureHasPixels) {
                 facet$lightmapStage("upload");

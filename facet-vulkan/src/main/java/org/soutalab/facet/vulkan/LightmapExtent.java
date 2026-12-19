@@ -66,12 +66,33 @@ final class LightmapExtent {
      *                   the stub because it sizes the upload that is about to fill the image
      */
     static int[] resolve(int stubWidth, int stubHeight, int ownerSide) {
+        return new int[] { resolveWidth(stubWidth, stubHeight, ownerSide),
+                resolveHeight(stubWidth, stubHeight, ownerSide) };
+    }
+
+    /**
+     * {@return the width component of {@link #resolve}, without allocating the pair}: the light map supply seat
+     * holds the extent across the full-frame worker wait and the mirror creation, so a shared scratch could be
+     * clobbered between the fill and the last reads; the components ride as locals instead (#1822).
+     */
+    static int resolveWidth(int stubWidth, int stubHeight, int ownerSide) {
         if (ownerSide >= MINIMUM_SIDE) {
-            return new int[] { ownerSide, ownerSide };
+            return ownerSide;
         }
         if (stubWidth >= MINIMUM_SIDE && stubHeight >= MINIMUM_SIDE) {
-            return new int[] { stubWidth, stubHeight };
+            return stubWidth;
         }
-        return new int[] { 0, 0 };
+        return 0;
+    }
+
+    /** {@return the height component of {@link #resolve}, under the same no-allocation discipline}. */
+    static int resolveHeight(int stubWidth, int stubHeight, int ownerSide) {
+        if (ownerSide >= MINIMUM_SIDE) {
+            return ownerSide;
+        }
+        if (stubWidth >= MINIMUM_SIDE && stubHeight >= MINIMUM_SIDE) {
+            return stubHeight;
+        }
+        return 0;
     }
 }
