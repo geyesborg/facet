@@ -103,8 +103,11 @@ public final class CemExprParser {
                 break;
             }
             advance();
-            // prec + 1 gives left-associativity for equal-precedence operators
-            CemExpr right = parseBinary(prec + 1, depth + 1);
+            // prec + 1 gives left-associativity for equal-precedence operators.
+            // A flat operator chain is not nesting, so the right operand keeps
+            // this depth; parentheses, calls and unary operators still charge
+            // depth, and the node budget bounds total parser recursion.
+            CemExpr right = parseBinary(prec + 1, depth);
             left = makeBinary(tok.text(), left, right);
         }
         return left;
