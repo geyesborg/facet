@@ -133,9 +133,10 @@ class RandomEntitiesContractTest {
                 "skins.1=2\nbiomes.1=ExtremeHills Desert\nheights.1=10 60-70\n"));
         List<String> variants = List.of("base.png", "alt.png");
 
-        // Exact single height and normalized biome (case + spaces removed).
+        // Exact single height; legacy pack spelling ExtremeHills must match
+        // the registry id the runtime actually passes.
         assertEquals("alt.png",
-                RandomEntityResolver.resolveWithSeed(0, "base.png", variants, rules, 0, 10, 0, "Extreme Hills"));
+                RandomEntityResolver.resolveWithSeed(0, "base.png", variants, rules, 0, 10, 0, "minecraft:extreme_hills"));
         // Range bounds inclusive.
         assertEquals("alt.png",
                 RandomEntityResolver.resolveWithSeed(0, "base.png", variants, rules, 0, 60, 0, "minecraft:desert"));
@@ -321,5 +322,134 @@ class RandomEntitiesContractTest {
         MobRuleList outOfRange = MobRuleList.parse(McPatcherProperties.parse("skins.1=99\n"));
         assertEquals(asset.baseTexturePath(),
                 RandomEntityResolver.resolveWithSeed(0, asset.baseTexturePath(), asset.variants(), outOfRange, 0, 0, 0, null));
+    }
+
+    private static String resolve(MobRuleList rules, int seed, int y, String biome) {
+        return RandomEntityResolver.resolveWithSeed(
+                seed, "base.png", List.of("base.png", "v2.png", "v3.png"), rules, 0, y, 0, biome);
+    }
+
+    @Test
+    void unsupportedConditionsFailClosedInsteadOfBroadening() {
+        // Conditions Facet cannot evaluate yet, an unknown key, and a
+        // case-misspelling: none may be dropped, or the gated skin would
+        // match every mob and shadow the later plain entry.
+        List<String> conditions = List.of(
+                "baby.1=true", "name.1=Bob", "professions.1=0", "colors.1=red",
+                "health.1=50", "moonPhase.1=0", "sizes.1=2", "frobnicate.1=x", "Baby.1=true");
+        for (String condition : conditions) {
+            MobRuleList gatedThenPlain = MobRuleList.parse(McPatcherProperties.parse(
+                    "skins.1=2\n" + condition + "\nskins.2=3\n"));
+            assertEquals(2, gatedThenPlain.entries().size(), condition + ": entry retained, not dropped");
+            assertTrue(gatedThenPlain.entries().get(0).neverMatches(), condition);
+            assertEquals("v3.png", resolve(gatedThenPlain, 0, 64, "minecraft:plains"),
+                    condition + ": gated entry must not shadow the later plain entry");
+
+            MobRuleList soleGated = MobRuleList.parse(McPatcherProperties.parse(
+                    "skins.1=2\n" + condition + "\n"));
+            // Seed 1 would pick v2 under uniform fallback; base proves the
+            // retained entry suppresses it.
+            assertEquals("base.png", resolve(soleGated, 1, 64, "minecraft:plains"),
+                    condition + ": sole gated entry returns base, not a uniform variant");
+        }
+    }
+
+    @Test
+    void minAndMaxHeightBoundAndIntersectHeights() {
+        MobRuleList bounded = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2\nminHeight.1=60\nmaxHeight.1=70\nskins.2=3\n"));
+        assertEquals("v3.png", resolve(bounded, 0, 59, null));
+        assertEquals("v2.png", resolve(bounded, 0, 60, null), "min bound inclusive");
+        assertEquals("v2.png", resolve(bounded, 0, 70, null), "max bound inclusive");
+        assertEquals("v3.png", resolve(bounded, 0, 71, null));
+
+        MobRuleList minOnly = MobRuleList.parse(McPatcherProperties.parse("skins.1=2\nminHeight.1=60\n"));
+        assertEquals("base.png", resolve(minOnly, 0, 59, null));
+        assertEquals("v2.png", resolve(minOnly, 0, 200, null));
+        MobRuleList maxOnly = MobRuleList.parse(McPatcherProperties.parse("skins.1=2\nmaxHeight.1=70\n"));
+        assertEquals("v2.png", resolve(maxOnly, 0, -10, null));
+        assertEquals("base.png", resolve(maxOnly, 0, 71, null));
+
+        // heights.N and the bounds intersect (AND), they do not union.
+        MobRuleList intersected = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2\nheights.1=50-65\nminHeight.1=60\nmaxHeight.1=70\nskins.2=3\n"));
+        assertEquals("v3.png", resolve(intersected, 0, 59, null));
+        assertEquals("v2.png", resolve(intersected, 0, 60, null));
+        assertEquals("v2.png", resolve(intersected, 0, 65, null));
+        assertEquals("v3.png", resolve(intersected, 0, 66, null));
+
+        // Disjoint heights/bounds, bad values, and min > max never match.
+        for (String props : List.of(
+                "skins.1=2\nheights.1=10-20\nminHeight.1=60\n",
+                "skins.1=2\nminHeight.1=abc\n",
+                "skins.1=2\nmaxHeight.1=\n",
+                "skins.1=2\nminHeight.1=70\nmaxHeight.1=60\n")) {
+            MobRuleList rules = MobRuleList.parse(McPatcherProperties.parse(props));
+            assertTrue(rules.entries().get(0).neverMatches(), props);
+            assertEquals("base.png", resolve(rules, 1, 64, null), props);
+        }
+    }
+
+    @Test
+    void negatedBiomesExcludeAndNullBiomeStillFails() {
+        MobRuleList negated = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2\nbiomes.1=!desert\nskins.2=3\n"));
+        assertEquals("v2.png", resolve(negated, 0, 64, "minecraft:plains"));
+        assertEquals("v3.png", resolve(negated, 0, 64, "minecraft:desert"), "excluded biome falls through");
+        assertEquals("v3.png", resolve(negated, 0, 64, null), "unknown biome fails any biome condition");
+
+        MobRuleList allNegated = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2\nbiomes.1=!desert !savanna\n"));
+        assertEquals("v2.png", resolve(allNegated, 0, 64, "plains"));
+        assertEquals("base.png", resolve(allNegated, 0, 64, "desert"));
+        assertEquals("base.png", resolve(allNegated, 0, 64, "minecraft:savanna"));
+
+        MobRuleList mixed = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2\nbiomes.1=desert !savanna\n"));
+        assertEquals("v2.png", resolve(mixed, 0, 64, "desert"));
+        assertEquals("base.png", resolve(mixed, 0, 64, "savanna"));
+        assertEquals("base.png", resolve(mixed, 0, 64, "plains"));
+
+        // Exclusions canonicalize like positives.
+        MobRuleList excludedLegacy = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2\nbiomes.1=!ExtremeHills\n"));
+        assertEquals("base.png", resolve(excludedLegacy, 0, 64, "minecraft:extreme_hills"));
+        assertEquals("v2.png", resolve(excludedLegacy, 0, 64, "minecraft:plains"));
+    }
+
+    @Test
+    void biomeSpellingsCanonicalizeAcrossNamespaceAndSeparators() {
+        for (String packSpelling : List.of(
+                "ExtremeHills", "extreme_hills", "minecraft:extreme_hills",
+                "minecraft:ExtremeHills", "Extreme-Hills")) {
+            MobRuleList rules = MobRuleList.parse(McPatcherProperties.parse(
+                    "skins.1=2\nbiomes.1=" + packSpelling + "\n"));
+            assertEquals("v2.png", resolve(rules, 0, 64, "minecraft:extreme_hills"), packSpelling);
+            assertEquals("v2.png", resolve(rules, 0, 64, "extreme_hills"), packSpelling);
+            assertEquals("base.png", resolve(rules, 0, 64, "minecraft:plains"), packSpelling);
+        }
+    }
+
+    @Test
+    void presentButUnparseableConditionsFailClosed() {
+        // Each of these used to parse to an empty condition (match-all) or
+        // drop the entry (uniform fallback for a sole entry).
+        for (String props : List.of(
+                "skins.1=2\nheights.1=abc\n",
+                "skins.1=2\nheights.1=\n",
+                "skins.1=2\nbiomes.1=_\n",
+                "skins.1=2\nbiomes.1=!\n",
+                "skins.1=2\nbiomes.1=\n",
+                "skins.1=abc\n",
+                "skins.1=\n")) {
+            MobRuleList sole = MobRuleList.parse(McPatcherProperties.parse(props));
+            assertEquals(1, sole.entries().size(), props + ": entry retained");
+            assertTrue(sole.entries().get(0).neverMatches(), props);
+            assertEquals("base.png", resolve(sole, 1, 64, "minecraft:plains"), props);
+
+            MobRuleList thenPlain = MobRuleList.parse(McPatcherProperties.parse(props + "skins.2=3\n"));
+            assertEquals("v3.png", resolve(thenPlain, 0, 64, "minecraft:plains"),
+                    props + ": later plain entry still applies");
+        }
     }
 }
