@@ -33,7 +33,7 @@ public record CtmRule(
         List<HeightRange> heights) {
 
     public enum Method {
-        CTM, CTM_COMPACT, OVERLAY, OVERLAY_CTM, OVERLAY_RANDOM, RANDOM, REPEAT, FIXED,
+        CTM, CTM_COMPACT, OVERLAY, OVERLAY_CTM, OVERLAY_RANDOM, OVERLAY_REPEAT, RANDOM, REPEAT, FIXED,
         HORIZONTAL, VERTICAL, HORIZONTAL_VERTICAL, TOP, ALL, SIDES, UNKNOWN;
 
         /**
@@ -44,7 +44,7 @@ public record CtmRule(
          * replacement route and swap the base texture for the overlay tile.
          */
         public boolean isOverlayVariant() {
-            return this == OVERLAY_CTM || this == OVERLAY_RANDOM;
+            return this == OVERLAY_CTM || this == OVERLAY_RANDOM || this == OVERLAY_REPEAT;
         }
 
         static Method parse(String s) {
@@ -57,6 +57,7 @@ public record CtmRule(
                 case "overlay" -> OVERLAY;
                 case "overlay_ctm" -> OVERLAY_CTM;
                 case "overlay_random" -> OVERLAY_RANDOM;
+                case "overlay_repeat" -> OVERLAY_REPEAT;
                 case "random" -> RANDOM;
                 case "repeat" -> REPEAT;
                 case "fixed" -> FIXED;
