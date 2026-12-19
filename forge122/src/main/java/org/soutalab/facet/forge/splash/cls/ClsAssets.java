@@ -47,6 +47,8 @@ final class ClsAssets {
                 JsonArray names = ClsScreen.readJson(line.substring("resourcePacks:".length())).getAsJsonArray();
                 for (var name : names) {
                     String fileName = name.getAsString();
+                    // Options carried from 1.13+ store file/<name>; vanilla 1.12.2 stores the bare name.
+                    if (fileName.startsWith("file/")) fileName = fileName.substring("file/".length());
                     if (safe(fileName) && fileName.indexOf('/') < 0) packs.add(game.resolve("resourcepacks").resolve(fileName));
                     if (packs.size() == 128) break;
                 }
