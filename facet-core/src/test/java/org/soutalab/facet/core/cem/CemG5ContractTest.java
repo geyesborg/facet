@@ -137,6 +137,37 @@ class CemG5ContractTest {
     }
 
     @Test
+    void numericAnimationValuesInExponentFormParseAsPlainNumbers() {
+        // A JSON number that Double.toString writes in exponent form used to be fed to the
+        // expression tokenizer as "1.0E-4", which it rejects, failing the whole file. The
+        // string spelling "1e5" stays rejected.
+        String jem = """
+                {
+                  "models": [
+                    {
+                      "part": "head",
+                      "id": "h",
+                      "animations": [
+                        { "this.tx": 0.0001, "this.ty": 10000000, "this.tz": -0.0001, "this.rx": 0.5 }
+                      ]
+                    }
+                  ]
+                }
+                """;
+        CemProgram program = CemModelParser.parse("test", jem);
+        CemPart part = program.models().get(0).customPart();
+        CemState state = program.createState();
+        program.updateAll(state, CemRenderContext.defaults());
+        assertEquals(0.0001f, state.get(part.index(), CemVariableType.TX), 1e-9f);
+        assertEquals(10000000f, state.get(part.index(), CemVariableType.TY), 1f);
+        assertEquals(-0.0001f, state.get(part.index(), CemVariableType.TZ), 1e-9f);
+        assertEquals(0.5f, state.get(part.index(), CemVariableType.RX), EPS);
+
+        String stringForm = jem.replace("\"this.tx\": 0.0001", "\"this.tx\": \"1e5\"");
+        assertThrows(CemParseException.class, () -> CemModelParser.parse("string_exp", stringForm));
+    }
+
+    @Test
     void evaluationOrderReadAfterWriteVsReverseOrder() {
         String forwardJem = """
                 {

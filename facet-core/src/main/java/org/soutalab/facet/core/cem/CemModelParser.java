@@ -464,7 +464,13 @@ public final class CemModelParser {
                 return s.value();
             }
             if (value instanceof CemJson.Num n) {
-                return Double.toString(n.value());
+                // Double.toString writes 0.0001 as "1.0E-4" and 10000000 as "1.0E7", which the
+                // expression grammar rejects (no scientific notation), so one small or large
+                // numeric animation value rejected the whole .jem. Spell it out in plain digits.
+                if (!Double.isFinite(n.value())) {
+                    throw new CemParseException("Animation value for '" + key + "' must be a finite number");
+                }
+                return new java.math.BigDecimal(Double.toString(n.value())).toPlainString();
             }
             throw new CemParseException("Animation value for '" + key + "' must be a string or number");
         }
