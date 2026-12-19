@@ -169,6 +169,22 @@ public final class FacetFontAtlas {
     private static int builtSupersampleOverride;
     private static FontFilterRequest builtFilterOverride = FontFilterRequest.AUTO;
     private static String builtCustomFontFile = "";
+    private static CustomFontStamp builtCustomFontStamp;
+
+    /**
+     * Identity of the resolved custom font file a raster was built from: where
+     * {@link CustomFont#resolve} found it, and its size and modification time when it was
+     * read. The configured path string alone cannot see the file's contents being replaced
+     * at the same path (issue #2448), so both reload gates compare this stamp as well.
+     * A null stamp - blank setting, or a file that does not resolve - compares as
+     * unchanged, which is the behaviour those cases have always had.
+     */
+    record CustomFontStamp(java.nio.file.Path path, long size, long modifiedMillis) {
+    }
+
+    /** The custom font a raster loaded (null for the built-in raster) and its file stamp. */
+    private record LoadedCustomFont(java.awt.Font font, CustomFontStamp stamp) {
+    }
 
     /** Pushes the player's supersample request: 0 = automatic, otherwise 1, 2 or 4. */
     public static void setSupersampleOverride(int requestedFactor) {
@@ -206,11 +222,51 @@ public final class FacetFontAtlas {
      */
     static boolean fontSettingsReloadNeeded(int builtSupersample, FontFilterRequest builtFilter,
                                             int currentSupersample, FontFilterRequest currentFilter,
-                                            String builtFontFile, String currentFontFile) {
+                                            String builtFontFile, String currentFontFile,
+                                            CustomFontStamp builtStamp, CustomFontStamp currentStamp) {
         return builtSupersample != currentSupersample || builtFilter != currentFilter
                 || !java.util.Objects.equals(
                         builtFontFile == null ? "" : builtFontFile,
-                        currentFontFile == null ? "" : currentFontFile);
+                        currentFontFile == null ? "" : currentFontFile)
+                || customFontStampChanged(builtStamp, currentStamp);
+    }
+
+    /**
+     * {@return whether the resolved custom font file changed since the raster was built}.
+     * Only a stamp on both sides can say so: a blank setting or an unresolvable file stamps
+     * null, and either side being null keeps today's behaviour (the path-string comparison
+     * above is then the whole gate). Pure, like the gate it feeds.
+     */
+    static boolean customFontStampChanged(CustomFontStamp builtStamp, CustomFontStamp currentStamp) {
+        return builtStamp != null && currentStamp != null && !builtStamp.equals(currentStamp);
+    }
+
+    /** {@return the stamp of the custom font file as it stands now, or null when there is none}. */
+    private static CustomFontStamp currentCustomFontStamp(Minecraft mc) {
+        String configured = customFontFile;
+        if (configured == null || configured.isBlank()) {
+            return null;
+        }
+        java.nio.file.Path gameDir = mc != null && mc.gameDir != null ? mc.gameDir.toPath() : null;
+        try {
+            return stampOf(CustomFont.resolve(configured, gameDir));
+        } catch (RuntimeException unresolvable) {
+            return null;
+        }
+    }
+
+    /** {@return the stamp of {@code file}, or null when it is absent or cannot be stat'ed}. */
+    private static CustomFontStamp stampOf(java.nio.file.Path file) {
+        if (file == null) {
+            return null;
+        }
+        try {
+            return new CustomFontStamp(file.toAbsolutePath().normalize(),
+                    java.nio.file.Files.size(file),
+                    java.nio.file.Files.getLastModifiedTime(file).toMillis());
+        } catch (IOException | RuntimeException unreadable) {
+            return null;
+        }
     }
 
     /**
@@ -374,6 +430,7 @@ public final class FacetFontAtlas {
         }
         if (atlasTexture instanceof AtlasTexture built && built.uploaded && built.content == null
                 && builtCustomFontFile.equals(customFontFile)
+                && !customFontStampChanged(builtCustomFontStamp, currentCustomFontStamp(mc))
                 && sameFontRendering(atlasW, atlasH, supersample, asciiLinear, builtFilterOverride,
                         supersampleOverride, filterOverride)) {
             builtSupersampleOverride = supersampleOverride;
@@ -619,7 +676,8 @@ public final class FacetFontAtlas {
         // logical font. An unset setting resolves to null without touching the disk,
         // so the default build is unchanged; a set-but-unusable file also resolves to
         // null (counted below) and the build keeps the built-in raster.
-        java.awt.Font customFont = loadCustomFont(mc);
+        LoadedCustomFont loadedCustomFont = loadCustomFont(mc);
+        java.awt.Font customFont = loadedCustomFont.font();
         boolean vectorFont = VECTOR_FONT || customFont != null;
         boolean vectorAscii = vectorFont && (packAscii == null || packAscii.metrics() == null);
         BufferedImage image = rasteriseGrayAlpha(mc, asciiSheet, vectorAscii, vectorFont, customFont);
@@ -630,6 +688,7 @@ public final class FacetFontAtlas {
         builtSupersampleOverride = supersampleOverride;
         builtFilterOverride = filterOverride;
         builtCustomFontFile = customFontFile;
+        builtCustomFontStamp = loadedCustomFont.stamp();
         atlasImageBytes = (long) image.getColorModel().getPixelSize() / 8 * atlasW * atlasH;
         // Diagnostics: write the rasterised sheet where a probe asks for it, so "the atlas cell a glyph samples
         // holds what the resource manager served" is a picture and not an assumption.
@@ -655,25 +714,30 @@ public final class FacetFontAtlas {
     }
 
     /**
-     * {@return the player's custom font, loaded from the pushed path, or null when the
-     * setting is blank or the file cannot be used}. A configured-but-unusable file is
+     * {@return the player's custom font, loaded from the pushed path with the resolved
+     * file's stamp; the font is null when the setting is blank or the file cannot be
+     * used, and the stamp is null when no file resolves}. A configured-but-unusable file is
      * counted like a sheet load failure (#436), so the fallback is diagnosable instead
      * of silent; the build then proceeds with the built-in raster exactly as if the
      * setting were blank.
      */
-    private static java.awt.Font loadCustomFont(Minecraft mc) {
+    private static LoadedCustomFont loadCustomFont(Minecraft mc) {
         String configured = customFontFile;
         if (configured == null || configured.isBlank()) {
-            return null;
+            return new LoadedCustomFont(null, null);
         }
         java.nio.file.Path gameDir = mc.gameDir != null ? mc.gameDir.toPath() : null;
         java.nio.file.Path file = CustomFont.resolve(configured, gameDir);
+        // Stamp before reading the bytes: a replacement landing mid-load then differs from
+        // the built stamp and re-rasterises on the next reload, instead of being stamped as
+        // the file the glyphs came from.
+        CustomFontStamp stamp = stampOf(file);
         java.awt.Font font = file == null ? null : CustomFont.load(file);
         if (font == null) {
             noteLoadFailure("custom font " + configured,
                     new java.io.FileNotFoundException("unresolvable or unreadable font file"));
         }
-        return font;
+        return new LoadedCustomFont(font, stamp);
     }
 
     /**
@@ -1179,7 +1243,8 @@ public final class FacetFontAtlas {
                         && !VectorGlyphRaster.reloadNeeded(VECTOR_FONT, builtVectorFont)
                         && !fontSettingsReloadNeeded(builtSupersampleOverride, builtFilterOverride,
                                 supersampleOverride, filterOverride,
-                                builtCustomFontFile, customFontFile)
+                                builtCustomFontFile, customFontFile,
+                                builtCustomFontStamp, currentCustomFontStamp(mc))
                         && (page == null || page.metrics() == null)) {
                     return;
                 }
