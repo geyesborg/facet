@@ -163,6 +163,12 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     /** Size of the zero stand-in buffer an unbound guest block reads through. */
     private static final int DUMMY_BYTES = 65536;
 
+    // Scratch for DirectGlBarrierMapping.mapInto on the memoryBarrier entrance:
+    // filled and consumed synchronously inside that one call, on the guest's
+    // recording thread like all of this sink's frame state, so one instance
+    // array replaces a fresh long[4] per guest glMemoryBarrier.
+    private final long[] barrierMaskScratch = new long[4];
+
     private final VulkanContext context;
     private final VkDevice device;
     private final VulkanTextureRegistry textures;
@@ -1481,7 +1487,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         // ordering intact and puts the barrier outside any instance; the
         // next main entrance reopens through the resume construction.
         closeOpenMainRendering(cmd);
-        long[] masks = DirectGlBarrierMapping.map(barrierBits);
+        long[] masks = DirectGlBarrierMapping.mapInto(barrierBits, barrierMaskScratch);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkMemoryBarrier2.Buffer barriers = VkMemoryBarrier2.calloc(1, stack);
             barriers.get(0).sType$Default()
