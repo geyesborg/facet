@@ -1123,6 +1123,7 @@ public final class CtmAtlas {
             ModCtmTexture texture = read.texture();
             if (texture.type() == ModCtmTexture.Type.PATTERN || texture.type() == ModCtmTexture.Type.RANDOM
                     || texture.type() == ModCtmTexture.Type.ALTERNATE
+                    || texture.type() == ModCtmTexture.Type.ELDRITCH
                     || texture.type() == ModCtmTexture.Type.PILLAR) {
                 drawn.put(sprite, texture);
                 rules.put(sprite, texture.rule(texture.tiles()));
@@ -1322,6 +1323,15 @@ public final class CtmAtlas {
         }
         if (supported == ModCtmTexture.Type.PLAIN) {
             return new ReadModTexture(new ModCtmTexture(supported, sprite, 1, 1, List.of()), null);
+        }
+        if (supported == ModCtmTexture.Type.ELDRITCH) {
+            // Eldritch draws its base sprite whole on every face: the mod's
+            // centre-vertex UV warp (ModCtmTexture's eldritchCentreOffset)
+            // needs a mesher subdivision seat and is not applied yet (#2114),
+            // so the face draws unwarped, as it does without the CTM mod.
+            var texture = new ModCtmTexture(supported, sprite, 1, 1,
+                    List.of(TileRef.sprite(png)));
+            return new ReadModTexture(texture, null);
         }
         if (extra.has("light") && !lightValue(extra.get("light"))) {
             return null;

@@ -48,13 +48,57 @@ class ModCtmTextureContractTest {
         // supported type, ctmh/sctm/ctmv included: its tiles are composed per frame and
         // registered as animated sprites (CtmAtlas), which refuses only what it cannot compose.
         assertNull(ModCtmTexture.supportedType("pattern", 0, Set.of("size", "x_offset")));
-        for (String other : List.of("edges_full", "eldritch", "map")) {
+        // "map" names no type CTM registers (TextureTypeMap registers only
+        // "r"/"random" and "v"/"pattern"), so it stays with the mod, as does
+        // an edges_full section missing its one extra texture.
+        for (String other : List.of("edges_full", "map")) {
             assertNull(ModCtmTexture.supportedType(other, 0, Set.of()), other);
         }
         // edges needs exactly its two extra textures (sheet + obscured).
         assertNull(ModCtmTexture.supportedType("edges", 0, Set.of()));
         assertNull(ModCtmTexture.supportedType("edges", 1, Set.of()));
         assertNull(ModCtmTexture.supportedType("edges", 3, Set.of()));
+    }
+
+    @Test
+    void eldritchIsSupportedWithNoTexturesAndLightOnly() {
+        assertEquals(ModCtmTexture.Type.ELDRITCH,
+                ModCtmTexture.supportedType("eldritch", 0, Set.of()));
+        assertEquals(ModCtmTexture.Type.ELDRITCH,
+                ModCtmTexture.supportedType("eldritch", 0, Set.of("light")));
+        assertNull(ModCtmTexture.supportedType("eldritch", 1, Set.of()));
+        assertNull(ModCtmTexture.supportedType("eldritch", 0, Set.of("offset")));
+        assertNull(ModCtmTexture.supportedType("eldritch", 0, Set.of("connect_to")));
+        // The face draws the base sprite whole (tile 0) on every face.
+        var texture = new ModCtmTexture(ModCtmTexture.Type.ELDRITCH, "chisel:blocks/temple", 1, 1,
+                List.of(TileRef.sprite("assets/chisel/textures/blocks/temple.png")));
+        for (int face = 0; face < 6; face++) {
+            assertEquals(0, texture.gridTile(face, 3, 64, 3, 0L));
+        }
+        assertFalse(texture.isJoined());
+    }
+
+    @Test
+    void eldritchCentreOffsetFollowsTextureEldritch() {
+        // TextureEldritch: seed = position random of the wrapped position +
+        // facing ordinal; two gaussian draws, each scaled by 0.08, u then v.
+        for (long positionRandom : new long[]{0L, 0x1234_5678L, -987_654_321L}) {
+            for (int face = 0; face < 6; face++) {
+                Random random = new Random(positionRandom + face);
+                float expectedU = (float) random.nextGaussian() * 0.08f;
+                float expectedV = (float) random.nextGaussian() * 0.08f;
+                float[] offset = ModCtmTexture.eldritchCentreOffset(positionRandom, face);
+                assertEquals(expectedU, offset[0], 0.0f, "u face " + face);
+                assertEquals(expectedV, offset[1], 0.0f, "v face " + face);
+                // The warp is a perturbation, never a shift by a full texel row:
+                // |gaussian| stays well under 12.5 sigma in these fixed seeds.
+                assertTrue(Math.abs(offset[0]) < 1.0f && Math.abs(offset[1]) < 1.0f);
+            }
+        }
+        // Different faces of the same block draw different offsets.
+        float[] north = ModCtmTexture.eldritchCentreOffset(42L, NORTH);
+        float[] south = ModCtmTexture.eldritchCentreOffset(42L, SOUTH);
+        assertTrue(north[0] != south[0] || north[1] != south[1]);
     }
 
     @Test
