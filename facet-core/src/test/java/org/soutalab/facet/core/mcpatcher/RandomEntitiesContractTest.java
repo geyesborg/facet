@@ -569,6 +569,32 @@ class RandomEntitiesContractTest {
     }
 
     @Test
+    void parenthesisedNegativeHeightsParseLikeCtm() {
+        // The documented form: a parenthesised end is one signed number.
+        MobRuleList rules = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2\nheights.1=(-3)-64\nskins.2=3\n"));
+        assertEquals(List.of(new MobRuleList.HeightRange(-3, 64)), rules.entries().get(0).heights());
+        assertEquals("v2.png", resolve(rules, 0, -3, null));
+        assertEquals("v2.png", resolve(rules, 0, 64, null));
+        assertEquals("v3.png", resolve(rules, 0, -4, null), "below the range falls through");
+        assertEquals("v3.png", resolve(rules, 0, 65, null), "above the range falls through");
+        // Both ends parenthesised, a parenthesised single, and a parenthesised trailing end.
+        MobRuleList forms = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2\nheights.1=(-64)-(-1) (-3) 0-(-3)\n"));
+        assertEquals(List.of(new MobRuleList.HeightRange(-64, -1), new MobRuleList.HeightRange(-3, -3),
+                new MobRuleList.HeightRange(-3, 0)), forms.entries().get(0).heights());
+        assertEquals("v2.png", resolve(forms, 0, -64, null));
+        assertEquals("base.png", resolve(forms, 0, 1, null));
+        // Malformed parenthesis forms stay unparseable: alone, they refuse the entry.
+        for (String bad : List.of("(-3", "(-3)x64", "()-64", "(-3)-")) {
+            MobRuleList refused = MobRuleList.parse(McPatcherProperties.parse(
+                    "skins.1=2\nheights.1=" + bad + "\n"));
+            assertTrue(refused.entries().get(0).neverMatches(), bad);
+            assertEquals(1, refused.diagnostics().size(), bad);
+        }
+    }
+
+    @Test
     void negatedBiomesExcludeAndNullBiomeStillFails() {
         MobRuleList negated = MobRuleList.parse(McPatcherProperties.parse(
                 "skins.1=2\nbiomes.1=!desert\nskins.2=3\n"));
