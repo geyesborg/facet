@@ -305,6 +305,37 @@ class CustomSkyContractTest {
     }
 
     @Test
+    void smoothingDoesNotDependOnTheFrameRate() {
+        // transition = 1 s: one 1 s step and sixty 1/60 s steps must land on the same value, at
+        // the end and halfway, going up and coming back down.
+        for (float target : new float[] {1.0f, 0.0f}) {
+            for (double span : new double[] {1.0, 0.5, 0.25}) {
+                float start = 1.0f - target;
+                SkySmoothState coarse = new SkySmoothState();
+                coarse.update(start, 1.0f, 100.0);
+                coarse.update(target, 1.0f, 100.0 + span);
+
+                SkySmoothState fine = new SkySmoothState();
+                fine.update(start, 1.0f, 100.0);
+                int steps = (int) Math.round(span * 60);
+                for (int i = 1; i <= steps; i++) {
+                    fine.update(target, 1.0f, 100.0 + i / 60.0);
+                }
+                float expected = start + (target - start) * (float) span;
+                assertEquals(expected, coarse.currentValue(), 1e-4f, "one step, span " + span);
+                assertEquals(expected, fine.currentValue(), 1e-3f, "sixty-hz steps, span " + span);
+            }
+        }
+        // a longer transition and a partial distance: reaches the target and stops there
+        SkySmoothState s = new SkySmoothState();
+        s.update(0.25f, 2.0f, 0.0);
+        for (int i = 1; i <= 600; i++) {
+            s.update(1.0f, 2.0f, i / 60.0);
+        }
+        assertEquals(1.0f, s.currentValue(), 1e-6f);
+    }
+
+    @Test
     void registryIdBiomeSpellingMatchesCameraDisplayName() {
         // OptiDocs lists biomes by id; extreme_hills / minecraft:plains must
         // match the camera biome display names "Extreme Hills" / "Plains".
