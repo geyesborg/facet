@@ -91,6 +91,15 @@ public final class CtmTileSelector {
                             || scanned.tiles().get(slot).kind() == TileRef.Kind.DEFAULT)
                         ? NO_TILE : slot;
             }
+            case OVERLAY_FIXED -> {
+                // method=fixed's single tile, drawn over the base face. A
+                // <skip>/<default> tile does not win for an overlay method:
+                // lower overlay rules may draw, as with overlay_random/repeat.
+                yield scanned.cutoutOverlay() && !scanned.tiles().isEmpty()
+                        && scanned.tiles().get(0).kind() != TileRef.Kind.SKIP
+                        && scanned.tiles().get(0).kind() != TileRef.Kind.DEFAULT
+                        ? 0 : NO_TILE;
+            }
             case CTM_COMPACT -> compactSlot(scanned, mask);
             case OVERLAY_CTM -> scanned.cutoutOverlay() ? CtmNeighbourhood.tileIndex47(mask) : NO_TILE;
             case OVERLAY, UNKNOWN -> NO_TILE;

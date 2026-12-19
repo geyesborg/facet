@@ -326,4 +326,30 @@ class CustomSkyContractTest {
                 result.moonByDimension().get(-1).sourceTexture());
         assertNull(result.sunByDimension().get(0));
     }
+
+    @Test
+    void scannerRecordsParseWarningsForValidAndRejectedLayers() throws IOException {
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        String validG5 = "startFadeIn=6:00\nendFadeIn=7:00\nendFadeOut=18:00\n";
+        // Valid layer: blend=color falls back to add in OPTIFINE_G5 with a warning.
+        files.put("assets/minecraft/optifine/sky/world0/sky1.properties",
+                (validG5 + "blend=color\n").getBytes(StandardCharsets.UTF_8));
+        // Rejected layer: blend warning recorded before the missing-fade-times rejection.
+        files.put("assets/minecraft/optifine/sky/world0/sky2.properties",
+                "blend=color\n".getBytes(StandardCharsets.UTF_8));
+
+        SkyPackScanner.Result result = SkyPackScanner.scan(PackResourceSource.ofMap(files));
+
+        assertEquals(1, result.layersFor(0).size());
+        assertEquals(SkyLayer.BlendMode.ADD, result.layersFor(0).get(0).blend().mode());
+        assertTrue(result.warnings().stream().anyMatch(w ->
+                w.path().equals("assets/minecraft/optifine/sky/world0/sky1.properties")
+                        && w.warning().contains("blend=color")));
+        assertTrue(result.rejected().stream().anyMatch(r ->
+                r.path().equals("assets/minecraft/optifine/sky/world0/sky2.properties")));
+        assertTrue(result.warnings().stream().anyMatch(w ->
+                w.path().equals("assets/minecraft/optifine/sky/world0/sky2.properties")
+                        && w.warning().contains("blend=color")));
+    }
+
 }

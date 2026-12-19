@@ -64,6 +64,9 @@ public final class FacetCustomSky {
         try {
             SkyPackScanner.Result scanned = SkyPackScanner.scan(source);
             installResult(scanned);
+            if (!scanned.warnings().isEmpty()) {
+                LOGGER.warn("Custom Sky parse warnings: {}", scanned.warnings());
+            }
             if (!scanned.rejected().isEmpty()) {
                 LOGGER.debug("Rejected Custom Sky entries: {}", scanned.rejected());
             }
