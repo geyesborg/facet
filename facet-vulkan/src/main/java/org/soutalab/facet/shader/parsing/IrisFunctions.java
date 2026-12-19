@@ -940,6 +940,81 @@ public class IrisFunctions {
 				}
 			});
 
+			// GLSL splat constructors: vec4(0.0), ivec3(1) repeat the one scalar in every component
+			// (only the full-arity forms were registered, so a custom uniform written this way
+			// could not resolve). Mixed forms such as vec4(vec3, float) are not covered here.
+			add("vec2", new AbstractTypedFunction(
+				VectorType.VEC2,
+				new Type[]{Type.Float}
+			) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float v = functionReturn.floatReturn;
+					functionReturn.objectReturn = new Vector2f(v);
+				}
+			});
+
+			add("vec3", new AbstractTypedFunction(
+				VectorType.VEC3,
+				new Type[]{Type.Float}
+			) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float v = functionReturn.floatReturn;
+					functionReturn.objectReturn = new Vector3f(v, v, v);
+				}
+			});
+
+			add("vec4", new AbstractTypedFunction(
+				VectorType.VEC4,
+				new Type[]{Type.Float}
+			) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float v = functionReturn.floatReturn;
+					functionReturn.objectReturn = new Vector4f(v, v, v, v);
+				}
+			});
+
+			add("ivec2", new AbstractTypedFunction(
+				VectorType.I_VEC2,
+				new Type[]{Type.Int}
+			) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					int v = functionReturn.intReturn;
+					functionReturn.objectReturn = new Vector2i(v, v);
+				}
+			});
+
+			add("ivec3", new AbstractTypedFunction(
+				VectorType.I_VEC3,
+				new Type[]{Type.Int}
+			) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					int v = functionReturn.intReturn;
+					functionReturn.objectReturn = new Vector3i(v, v, v);
+				}
+			});
+
+			add("ivec4", new AbstractTypedFunction(
+				VectorType.I_VEC4,
+				new Type[]{Type.Int}
+			) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					int v = functionReturn.intReturn;
+					functionReturn.objectReturn = new Vector4i(v, v, v, v);
+				}
+			});
+
 			// Matrix constructors (hunt H4-04): the diagonal form of each size
 			// and the mat4 -> mat3 truncation, the shapes a pack can use to
 			// give a mat* custom uniform a value. Same-type copies resolve

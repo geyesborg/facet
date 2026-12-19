@@ -42,11 +42,11 @@ class VecConstructorDirectiveRobustnessTest {
     }
 
     @Test
-    void computeWorkGroupsRelativeWithOneArgumentIsDropped() {
+    void computeWorkGroupsRelativeWithTooManyArgumentsIsDropped() {
         ComputeSource source = new ComputeSource("comp", "", null);
 
         assertDoesNotThrow(() -> ComputeDirectiveParser.setComputeWorkGroupsRelative(source,
-                directive(ConstDirectiveParser.Type.VEC2, "workGroupsRender", "vec2(0.5)")));
+                directive(ConstDirectiveParser.Type.VEC2, "workGroupsRender", "vec2(0.5, 0.5, 0.5)")));
         assertNull(source.getWorkGroupRelative());
     }
 
@@ -65,8 +65,9 @@ class VecConstructorDirectiveRobustnessTest {
         AtomicReference<Object> seen = new AtomicReference<>();
         holder.acceptConstVec4Directive("someClearColor", seen::set);
 
+        // one argument is a splat (see VecSplatConstructorContractTest); two or three are not valid
         assertDoesNotThrow(() -> holder.processDirective(
-                directive(ConstDirectiveParser.Type.VEC4, "someClearColor", "vec4(1.0)")));
+                directive(ConstDirectiveParser.Type.VEC4, "someClearColor", "vec4(1.0, 0.5)")));
         assertNull(seen.get());
     }
 

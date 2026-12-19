@@ -26,6 +26,13 @@ public class ComputeDirectiveParser {
 			parts[i] = parts[i].trim();
 		}
 
+		if (parts.length == 1) {
+			// GLSL splat: ivec3(1) repeats the one scalar in every component.
+			String only = parts[0];
+			parts = new String[3];
+			java.util.Arrays.fill(parts, only);
+		}
+
 		if (parts.length != 3) {
 			ShaderLogger.LOGGER.error("Failed to process " + directive +
 				": expected 3 arguments to a ivec3 constructor, got " + parts.length);
@@ -61,6 +68,13 @@ public class ComputeDirectiveParser {
 
 		for (int i = 0; i < parts.length; i++) {
 			parts[i] = parts[i].trim();
+		}
+
+		if (parts.length == 1) {
+			// GLSL splat: vec2(1) repeats the one scalar in every component.
+			String only = parts[0];
+			parts = new String[2];
+			java.util.Arrays.fill(parts, only);
 		}
 
 		if (parts.length != 2) {
