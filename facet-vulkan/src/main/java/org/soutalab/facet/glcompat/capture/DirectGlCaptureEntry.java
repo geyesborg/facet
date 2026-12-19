@@ -3900,7 +3900,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         if (pointer == 0L || GLStateManager.getBoundVBO() != 0) {
             return null;
         }
-        final long[] range = ClientArrayRange.peekPublished();
+        // #1822 next88: the range is read synchronously below and never
+        // retained, so the peek goes through the allocation-free slot view
+        // instead of the copying peekPublished().
+        final long[] range = ClientArrayRange.facet$peekPublishedSlot();
         if (range == null || !ClientArrayRange.covers(range[0], range[1], pointer, 1)) {
             return null;
         }
