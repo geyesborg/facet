@@ -187,7 +187,7 @@ public final class SectionMesher {
         out.setSectionFlags(visibilityBaker.bake(snapshot, occl));
         applySolidify(snapshot, data, options);
         emitAxisFaces(snapshot, data, options, out);
-        emitGeneralQuads(snapshot, data, out);
+        emitGeneralQuads(snapshot, data, options, out);
         emitBlockEntityQuads(snapshot, data, out);
         emitFluids(snapshot, data, out);
         flushFlatWater(out);
@@ -1462,7 +1462,8 @@ public final class SectionMesher {
         return r << 16 | g << 8 | b;
     }
 
-    private void emitGeneralQuads(WorldSectionSnapshot snapshot, BlockFaceData data, MeshBuffers out) {
+    private void emitGeneralQuads(WorldSectionSnapshot snapshot, BlockFaceData data,
+                                  MesherOptions options, MeshBuffers out) {
         if (!hasGeneral) {
             return;
         }
@@ -1487,7 +1488,7 @@ public final class SectionMesher {
                 if (!WorldSectionSnapshot.isInner(x, y, z)) {
                     continue;
                 }
-                emitGeneralCell(snapshot, data, out, x, y, z, i);
+                emitGeneralCell(snapshot, data, options, out, x, y, z, i);
             }
         }
     }
@@ -1520,7 +1521,8 @@ public final class SectionMesher {
     }
 
     /** Emits every baked-model quad (or synthesised fluid surface) of one inner cell. */
-    private void emitGeneralCell(WorldSectionSnapshot snapshot, BlockFaceData data, MeshBuffers out,
+    private void emitGeneralCell(WorldSectionSnapshot snapshot, BlockFaceData data,
+                                 MesherOptions options, MeshBuffers out,
                                  int x, int y, int z, int i) {
         int state = snapshot.stateAt(i);
         if (state == BlockFaceData.AIR || data.isAir(state)) {
@@ -1647,6 +1649,12 @@ public final class SectionMesher {
                     : (quadView.layerFace >= 0 && quadView.layerFace < TerrainDirs.COUNT)
                             ? quadView.layerFace : -1;
             int texture = quadView.textureIndex;
+            int originalTexture = texture;
+            // The quad's own UVs, before a replacement tile's orientation turns
+            // them: a general-pool overlay (below) follows the quad's geometry
+            // and UV mapping, not the replacement's rotation.
+            int[] originalUv = {quadView.uvPacked[0], quadView.uvPacked[1],
+                    quadView.uvPacked[2], quadView.uvPacked[3]};
             TerrainCtm.Tile tile = liquid ? null : ctmTile(snapshot, data, i, faceDir, texture);
             if (tile != null) {
                 texture = tile.texture();
@@ -1767,6 +1775,46 @@ public final class SectionMesher {
                         fullbright, fullbright, emissiveMidU, emissiveMidV,
                         aux, midBlockFields);
                 noteEmittedGeneral(state, emissive.texture(), true);
+            }
+            // Non-axis second quad (#2113 completion): the overlay trio's
+            // emission seat is geometry-generic at the resolver level - it
+            // takes only a facing, a position and the base sprite - so a
+            // general-pool quad with a defined facing gets its overlay as a
+            // duplicate of its own geometry in CUTOUT, following its real
+            // positions, normal and UV mapping (sloped, rotated and partial
+            // faces included). Quads with no facing (internal / cross quads,
+            // faceDir -1) have no face for a rule's faces= or neighbourhood
+            // to resolve against and are refused here, as are liquids; both
+            // keep the dynamic route. The gates are the axis route's own
+            // (ctmOverlay: SOLID base or promoted opaque CUTOUT base, no
+            // shader pack), so a general quad pays only when an overlay rule
+            // actually matches it.
+            if (!liquid && faceDir >= 0) {
+                TerrainCtm.Tile overlayTile = ctmOverlay(snapshot, data, options, i, faceDir,
+                        originalTexture);
+                if (overlayTile != null) {
+                    int overlayTex = overlayTile.texture();
+                    float overlayMidU = 0.0f;
+                    float overlayMidV = 0.0f;
+                    if (out.midEnabled()) {
+                        data.spriteRect(overlayTex, spriteRect);
+                        float localU = 0.0f;
+                        float localV = 0.0f;
+                        for (int c = 0; c < 4; c++) {
+                            localU += GeneralQuad.unpackUvU(originalUv[c]);
+                            localV += GeneralQuad.unpackUvV(originalUv[c]);
+                        }
+                        overlayMidU = spriteRect[0] + spriteRect[2] * (localU * 0.25f);
+                        overlayMidV = spriteRect[1] + spriteRect[3] * (localV * 0.25f);
+                    }
+                    out.addGeneralQuad(TerrainLayer.CUTOUT.ordinal(), generalPositions, overlayTex,
+                            lightWord, quadView.normalPacked, 0, originalUv,
+                            quadView.shade, 255,
+                            cornerFields[0] | (cornerFields[1] << 16),
+                            cornerFields[2] | (cornerFields[3] << 16), overlayMidU, overlayMidV,
+                            aux, midBlockFields);
+                    noteEmittedGeneral(state, overlayTex, true);
+                }
             }
         }
     }
