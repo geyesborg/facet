@@ -18,6 +18,10 @@ import org.soutalab.facet.shader.parsing.IrisOptions;
 import org.soutalab.facet.shader.parsing.MatrixType;
 import org.soutalab.facet.shader.parsing.VectorType;
 import org.soutalab.facet.shader.stareval.element.ExpressionElement;
+import org.soutalab.facet.shader.stareval.element.tree.AccessExpressionElement;
+import org.soutalab.facet.shader.stareval.element.tree.BinaryExpressionElement;
+import org.soutalab.facet.shader.stareval.element.tree.FunctionCall;
+import org.soutalab.facet.shader.stareval.element.tree.UnaryExpressionElement;
 import org.soutalab.facet.shader.stareval.expression.Expression;
 import org.soutalab.facet.shader.stareval.expression.VariableExpression;
 import org.soutalab.facet.shader.stareval.function.FunctionContext;
@@ -27,6 +31,7 @@ import org.soutalab.facet.shader.stareval.parser.Parser;
 import org.soutalab.facet.shader.stareval.resolver.ExpressionResolver;
 import org.soutalab.facet.shader.uniforms.custom.cached.CachedUniform;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -240,10 +245,60 @@ public class CustomUniforms implements FunctionContext {
             }
             try {
                 ExpressionElement element = Parser.parse(expression, IrisOptions.options);
+                if (expressionDepth(element) > MAX_EXPRESSION_DEPTH) {
+                    // Resolution, evaluation and listVariables all recurse over this
+                    // tree, so an over-deep expression (e.g. tens of thousands of
+                    // unary minuses, which the iterative parser accepts) would escape
+                    // as StackOverflowError - an Error the per-variable catch cannot
+                    // see - instead of dropping this one uniform like every other
+                    // unresolvable declaration. Refuse it here, at parse time.
+                    ShaderLogger.LOGGER.warn(
+                            "Dropping custom uniform {}: expression nested deeper than {} levels",
+                            name, MAX_EXPRESSION_DEPTH);
+                    return;
+                }
                 variables.put(name, new Variable(parsedType, name, element, isUniform));
             } catch (Exception e) {
                 ShaderLogger.LOGGER.warn("Failed to parse custom uniform {} = {}: {}", name, expression, e.getMessage());
             }
+        }
+
+        /** Deepest expression tree resolution/evaluation will recurse over. */
+        private static final int MAX_EXPRESSION_DEPTH = 256;
+
+        /** Iterative tree depth, so measuring a hostile tree cannot overflow either. */
+        private static int expressionDepth(ExpressionElement root) {
+            int max = 0;
+            ArrayDeque<ExpressionElement> stack = new ArrayDeque<>();
+            ArrayDeque<Integer> depths = new ArrayDeque<>();
+            stack.push(root);
+            depths.push(1);
+            while (!stack.isEmpty()) {
+                ExpressionElement element = stack.pop();
+                int depth = depths.pop();
+                if (depth > MAX_EXPRESSION_DEPTH) {
+                    return depth;
+                }
+                max = Math.max(max, depth);
+                if (element instanceof UnaryExpressionElement unary) {
+                    stack.push(unary.inner());
+                    depths.push(depth + 1);
+                } else if (element instanceof BinaryExpressionElement binary) {
+                    stack.push(binary.left());
+                    depths.push(depth + 1);
+                    stack.push(binary.right());
+                    depths.push(depth + 1);
+                } else if (element instanceof FunctionCall call) {
+                    for (ExpressionElement arg : call.args()) {
+                        stack.push(arg);
+                        depths.push(depth + 1);
+                    }
+                } else if (element instanceof AccessExpressionElement access) {
+                    stack.push(access.base());
+                    depths.push(depth + 1);
+                }
+            }
+            return max;
         }
 
         private static Type parseType(String type) {
