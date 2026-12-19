@@ -71,7 +71,7 @@ class Discrim1494K32ContractTest {
     @Test
     void writerFormsAndKindsCoverStoreClearOnlyNoneAndNa() {
         assertEquals("STORE:LOAD:draws=7", Discrim1494PresentProbe.k32WriterText(
-                true, 1, 7L, false, true));
+                true, Discrim1494PresentProbe.LOADOP_LOAD, 7L, false, true));
         assertEquals("CLEAR_ONLY", Discrim1494PresentProbe.k32WriterText(
                 false, 1, 0L, true, true));
         assertEquals("NONE", Discrim1494PresentProbe.k32WriterText(
@@ -79,7 +79,7 @@ class Discrim1494K32ContractTest {
         assertEquals("NA", Discrim1494PresentProbe.k32WriterText(
                 true, 1, 7L, false, false));
         assertEquals(Discrim1494PresentProbe.K32_WRITER_STORE_NONBLACK,
-                Discrim1494PresentProbe.k32WriterKind(true, 1, 7L, false, true));
+                Discrim1494PresentProbe.k32WriterKind(true, Discrim1494PresentProbe.LOADOP_LOAD, 7L, false, true));
         assertEquals(Discrim1494PresentProbe.K32_WRITER_ALREADY_BLACK,
                 Discrim1494PresentProbe.k32WriterKind(false, 1, 0L, true, true));
         assertEquals(Discrim1494PresentProbe.K32_WRITER_ALREADY_BLACK,
