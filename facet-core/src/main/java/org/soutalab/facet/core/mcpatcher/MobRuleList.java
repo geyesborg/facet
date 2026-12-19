@@ -185,10 +185,24 @@ public final class MobRuleList {
                 continue;
             }
             Integer n = parseNonNegativeInt(key.substring(dot + 1));
-            if (n == null) {
-                continue;
-            }
             String prefix = key.substring(0, dot);
+            if (n == null) {
+                // Documented nbt.N.TAG conditions end in the tag name,
+                // not the entry index. A numeric second segment still
+                // names an entry; no supported key has that shape, so
+                // it records as unsupported below instead of being
+                // silently dropped and broadening the entry.
+                int firstDot = key.indexOf('.');
+                int secondDot = firstDot < 0 ? -1 : key.indexOf('.', firstDot + 1);
+                if (firstDot <= 0 || secondDot < 0 || secondDot + 1 >= key.length()) {
+                    continue;
+                }
+                n = parseNonNegativeInt(key.substring(firstDot + 1, secondDot));
+                if (n == null) {
+                    continue;
+                }
+                prefix = key;
+            }
             // Any *.N key creates its entry, not only skins.N/textures.N:
             // a condition-only entry (biomes.N, baby.N, ...) dropped here
             // would broaden a sole entry to uniform selection.
