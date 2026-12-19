@@ -48,9 +48,50 @@ class ModCtmTextureContractTest {
         // supported type, ctmh/sctm/ctmv included: its tiles are composed per frame and
         // registered as animated sprites (CtmAtlas), which refuses only what it cannot compose.
         assertNull(ModCtmTexture.supportedType("pattern", 0, Set.of("size", "x_offset")));
-        for (String other : List.of("edges", "edges_full", "eldritch", "map")) {
+        for (String other : List.of("edges_full", "eldritch", "map")) {
             assertNull(ModCtmTexture.supportedType(other, 0, Set.of()), other);
         }
+        // edges needs exactly its two extra textures (sheet + obscured).
+        assertNull(ModCtmTexture.supportedType("edges", 0, Set.of()));
+        assertNull(ModCtmTexture.supportedType("edges", 1, Set.of()));
+        assertNull(ModCtmTexture.supportedType("edges", 3, Set.of()));
+    }
+
+    @Test
+    void edgesIsSupportedWithItsTwoTexturesAndJoinOptions() {
+        assertEquals(ModCtmTexture.Type.EDGES, ModCtmTexture.supportedType("edges", 2, Set.of()));
+        assertEquals(ModCtmTexture.Type.EDGES, ModCtmTexture.supportedType("edges", 2,
+                Set.of("light", "ignore_states", "connect_inside", "connect_to")));
+        assertNull(ModCtmTexture.supportedType("edges", 2, Set.of("offset")));
+    }
+
+    @Test
+    void edgesSubmapsFollowCtmLogicEdges() {
+        int n = CtmNeighbourhood.N;
+        int e = CtmNeighbourhood.E;
+        int s = CtmNeighbourhood.S;
+        int w = CtmNeighbourhood.W;
+        int ne = CtmNeighbourhood.NE;
+        int sw = CtmNeighbourhood.SW;
+        // Quadrant order is CTMLogic's: 0 BL, 1 BR, 2 TR, 3 TL.
+        // Unconnected quadrants keep their base-sprite quadrants (18, 19, 17, 16).
+        assertEquals(18, ModCtmTexture.edgesSubmap(0, 0));
+        assertEquals(19, ModCtmTexture.edgesSubmap(1, 0));
+        assertEquals(17, ModCtmTexture.edgesSubmap(2, 0));
+        assertEquals(16, ModCtmTexture.edgesSubmap(3, 0));
+        // Fully connected quadrants use their offset cells (4, 5, 1, 0).
+        assertEquals(4, ModCtmTexture.edgesSubmap(0, s | w | sw));
+        assertEquals(1, ModCtmTexture.edgesSubmap(2, n | e | ne));
+        // One edge only: offset + 2 for the first edge, + 8 for the second.
+        assertEquals(4 + 2, ModCtmTexture.edgesSubmap(0, s));
+        assertEquals(4 + 8, ModCtmTexture.edgesSubmap(0, w));
+        // Both edges without the diagonal: offset + 2 + 8.
+        assertEquals(4 + 10, ModCtmTexture.edgesSubmap(0, s | w));
+        // The edges special case: diagonal alone uses the offset cell.
+        assertEquals(4, ModCtmTexture.edgesSubmap(0, sw));
+        // Facet quadrant order (TL, TR, BL, BR) for an empty mask is the base.
+        org.junit.jupiter.api.Assertions.assertArrayEquals(new int[]{16, 17, 18, 19},
+                ModCtmTexture.edgesQuadrants(0));
     }
 
     @Test

@@ -1130,7 +1130,8 @@ public final class CtmAtlas {
                     || texture.type() == ModCtmTexture.Type.SIMPLE) {
                 drawn.put(sprite, texture);
                 rules.put(sprite, texture.rule(texture.slotTiles()));
-            } else if (texture.type() == ModCtmTexture.Type.CTM) {
+            } else if (texture.type() == ModCtmTexture.Type.CTM
+                    || texture.type() == ModCtmTexture.Type.EDGES) {
                 for (TileRef tile : read.composed()) {
                     atlas.setTextureEntry(new PackSprite(location(tile.path()), mipLevels));
                 }
@@ -1325,6 +1326,32 @@ public final class CtmAtlas {
             return null;
         }
         SourceImage image = readSourceImage(resources, location(png));
+        if (supported == ModCtmTexture.Type.EDGES) {
+            ModCtmTexture.Joins joins = joinsOf(extra);
+            if (joins == null || image == null) {
+                return null;
+            }
+            var scope = new ComposedScope(atlas::setTextureEntry, sprite);
+            try {
+                var composed = composeEdges(atlas, resources, image, png, sprite,
+                        textures.get(0).getAsString(), textures.get(1).getAsString(),
+                        set, mipLevels, scope);
+                if (composed == null) {
+                    scope.abort();
+                    return null;
+                }
+                var texture = new ModCtmTexture(ModCtmTexture.Type.EDGES, sprite, 1, 1,
+                        composed, joins);
+                scope.commit();
+                return new ReadModTexture(texture, composed);
+            } catch (IOException | RuntimeException e) {
+                scope.abort();
+                if (e instanceof ComposedBudgetExceeded) {
+                    return null;
+                }
+                throw e;
+            }
+        }
         if (supported == ModCtmTexture.Type.CTM || supported == ModCtmTexture.Type.PILLAR) {
             // A pillar reads no join options: its extra keys were already held to light
             // alone, and anything else left it with the mod in supportedType.
@@ -1987,6 +2014,88 @@ public final class CtmAtlas {
                     "CTM sources whose animation timelines cannot be combined in set " + set + ".");
         }
         return composeImages(scope, texture.tiles(), images, size, set);
+    }
+
+    /**
+     * The 47 tiles of a CTM mod {@code edges} texture, plus its obscured tile
+     * at index 47: each slot's tile is composed quadrant by quadrant from the
+     * base sprite and the sheet's 16 submap cells, per
+     * {@link ModCtmTexture#edgesQuadrants} (CTM 1.0.2.31's {@code CTMLogic} /
+     * {@code CTMLogicEdges}). A slot whose quadrants are exactly the base
+     * sprite's four quadrants keeps naming the base sprite itself. Null -
+     * the texture stays with the CTM mod - when a picture is missing, the
+     * shapes do not fit (base square and even, sheet square divisible by 4,
+     * obscured sprite enlarging whole-factor to the base size), any source
+     * is animated (an animated edges texture stays with the mod in this
+     * form), or the composed tiles do not fit the per-texture guard.
+     */
+    private static List<TileRef> composeEdges(TextureMap atlas, IResourceManager resources,
+                                              SourceImage image, String png, String sprite,
+                                              String sheet, String obscured, String set,
+                                              int mipLevels, ComposedScope scope)
+            throws IOException {
+        ResourceLocation sheetName = new ResourceLocation(sheet);
+        SourceImage sheetImage = readSourceImage(resources, new ResourceLocation(
+                sheetName.getNamespace(), "textures/" + sheetName.getPath() + ".png"));
+        ResourceLocation obscuredName = new ResourceLocation(obscured);
+        SourceImage obscuredImage = readSourceImage(resources, new ResourceLocation(
+                obscuredName.getNamespace(), "textures/" + obscuredName.getPath() + ".png"));
+        if (sheetImage == null || obscuredImage == null
+                || image.animation() != null || sheetImage.animation() != null
+                || obscuredImage.animation() != null) {
+            return null;
+        }
+        int size = image.width();
+        if (size <= 0 || size != image.height() || size % 2 != 0
+                || sheetImage.width() != sheetImage.height() || sheetImage.width() % 4 != 0
+                || obscuredImage.width() != obscuredImage.height()
+                || obscuredImage.width() <= 0 || size % obscuredImage.width() != 0
+                || !composedFits(47L, size)) {
+            return null;
+        }
+        int half = size / 2;
+        int cell = sheetImage.width() / 4;
+        BufferedImage base = image.frameFor(0);
+        BufferedImage sheetPixels = sheetImage.frameFor(0);
+        var tiles = new ArrayList<TileRef>(48);
+        boolean baseDeferred = false;
+        for (int slot = 0; slot < CtmNeighbourhood.distinctTiles(); slot++) {
+            int[] quadrants = ModCtmTexture.edgesQuadrants(slot);
+            if (quadrants[0] == 16 && quadrants[1] == 17 && quadrants[2] == 18 && quadrants[3] == 19) {
+                if (!baseDeferred) {
+                    scope.defer(() -> atlas.setTextureEntry(new PackSprite(location(png), mipLevels)));
+                    baseDeferred = true;
+                }
+                tiles.add(TileRef.sprite(png));
+                continue;
+            }
+            int[] pixels = new int[size * size];
+            for (int q = 0; q < 4; q++) {
+                int x = (q & 1) * half;
+                int y = (q >> 1) * half;
+                int submap = quadrants[q];
+                if (submap >= 16) {
+                    int bx = submap == 17 || submap == 19 ? half : 0;
+                    int by = submap >= 18 ? half : 0;
+                    base.getRGB(bx, by, half, half, pixels, y * size + x, size);
+                } else {
+                    int cx = (submap % 4) * cell;
+                    int cy = (submap / 4) * cell;
+                    int[] source = new int[cell * cell];
+                    sheetPixels.getRGB(cx, cy, cell, cell, source, 0, cell);
+                    for (int row = 0; row < half; row++) {
+                        for (int column = 0; column < half; column++) {
+                            pixels[(y + row) * size + x + column] =
+                                    source[(row * cell / half) * cell + column * cell / half];
+                        }
+                    }
+                }
+            }
+            var tile = TileRef.sprite("assets/facet/ctm_generated/" + set + "/edges" + slot + ".png");
+            tiles.add(scope.register(tile, size, List.of(pixels), null));
+        }
+        tiles.add(cellSprite(scope, obscuredImage, 0, 0, obscuredImage.width(), size, set, "obscured"));
+        return List.copyOf(tiles);
     }
 
     /**

@@ -246,6 +246,44 @@ class TerrainCtmModTextureContractTest {
     }
 
     @Test
+    void anEdgesTextureComposesLikeAJoinedOneAndDrawsItsObscuredTileWhenCovered() {
+        int edgesSprite = 12;
+        var tiles = new HashMap<TileRef, TerrainCtm.Tile>();
+        var composed = new ArrayList<TileRef>();
+        for (int slot = 0; slot < CtmNeighbourhood.distinctTiles(); slot++) {
+            var ref = TileRef.sprite("assets/facet/ctm_generated/edges/" + slot + ".png");
+            composed.add(ref);
+            tiles.put(ref, new TerrainCtm.Tile(300 + slot, slot));
+        }
+        var obscured = TileRef.sprite("assets/facet/ctm_mod/edges/obscured.png");
+        composed.add(obscured);
+        tiles.put(obscured, new TerrainCtm.Tile(399, 47));
+        var edges = new ModCtmTexture(ModCtmTexture.Type.EDGES, "chisel:blocks/edges", 1, 1, composed);
+        var rule = edges.rule(composed);
+        var insideRule = edges.rule(composed, true);
+        var mods = Map.of(edgesSprite, new TerrainCtm.ModTexture(edges, composed,
+                new CtmResolver(new McPatcherPackIndex(List.of(rule), List.of(), List.of())),
+                new CtmResolver(new McPatcherPackIndex(List.of(insideRule), List.of(), List.of()))));
+        var ctm = new TerrainCtm(new McPatcherPackIndex(List.of(), List.of(), List.of()),
+                i -> i == edgesSprite ? "chisel:blocks/edges" : "minecraft:blocks/stone",
+                i -> i == CHISEL ? "chisel:factory" : "minecraft:stone",
+                i -> 0, i -> null, Map.of(), mods, Map.of(), tiles::get,
+                TerrainCtm.ModSettings.DEFAULT);
+        WorldSectionSnapshot snap = row();
+        int middle = WorldSectionSnapshot.index(6, 6, 6);
+        // No facing neighbour: the composed tile for the face's mask (the row
+        // joins east and west, as for a joined texture).
+        int eastAndWest = (1 << 2) | (1 << 6);
+        assertEquals(new TerrainCtm.Tile(300 + CtmNeighbourhood.tileIndex47(eastAndWest),
+                        CtmNeighbourhood.tileIndex47(eastAndWest)),
+                ctm.replacement(snap, new FakeData(), middle, SOUTH, edgesSprite));
+        // A joining block in front of the face: fully obscured, third sprite whole.
+        snap.states()[WorldSectionSnapshot.index(6, 6, 7)] = CHISEL;
+        assertEquals(new TerrainCtm.Tile(399, 47),
+                ctm.replacement(snap, new FakeData(), middle, SOUTH, edgesSprite));
+    }
+
+    @Test
     void aSpriteWithoutAModTextureIsLeftAlone() {
         assertNull(ctm().replacement(row(), new FakeData(), WorldSectionSnapshot.index(6, 6, 6), SOUTH, 3));
     }
