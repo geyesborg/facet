@@ -53,6 +53,42 @@ class OptionEntryTest {
     }
 
     @Test
+    void untouchedSliderDoesNotRewriteOffStepOrOutOfRangeStoredValue() {
+        // #2170: the constructor snaps the displayed value; that normalization
+        // alone must not report a change or be persisted on apply.
+        AtomicInteger offStep = new AtomicInteger(45);
+        SliderOption fps = new SliderOption(
+                "test.fps", "test.tooltip", ConfigTarget.VANILLA,
+                EnumSet.noneOf(OptionFlag.class),
+                10, 260, 10, v -> v + " FPS",
+                offStep::get, offStep::set);
+        assertEquals(50, fps.getValue(), "display value is snapped to the step");
+        assertFalse(fps.hasChanged(), "an untouched slider is not a change");
+        fps.apply();
+        assertEquals(45, offStep.get(), "apply must not rewrite an untouched value");
+
+        AtomicInteger outOfRange = new AtomicInteger(512);
+        SliderOption logLimit = new SliderOption(
+                "test.log", "test.tooltip", ConfigTarget.FACET,
+                EnumSet.noneOf(OptionFlag.class),
+                0, 256, 1, v -> Integer.toString(v),
+                outOfRange::get, outOfRange::set);
+        assertEquals(256, logLimit.getValue(), "display value is clamped to the range");
+        assertFalse(logLimit.hasChanged());
+        logLimit.apply();
+        assertEquals(512, outOfRange.get(), "apply must not cap an untouched value");
+
+        // Actually moving the slider is a change, and Undo returns to the
+        // displayed (snapped) value without touching storage.
+        fps.setFromFraction(0.5f);
+        assertTrue(fps.hasChanged());
+        fps.reset();
+        assertFalse(fps.hasChanged());
+        assertEquals(50, fps.getValue());
+        assertEquals(45, offStep.get());
+    }
+
+    @Test
     void toggleTracksPendingStateAndApplies() {
         AtomicBoolean backing = new AtomicBoolean(true);
         ToggleOption toggle = new ToggleOption(
