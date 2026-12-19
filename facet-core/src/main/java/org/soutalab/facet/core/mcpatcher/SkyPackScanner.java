@@ -49,6 +49,10 @@ public final class SkyPackScanner {
     public record RejectedEntry(String path, String reason) {
     }
 
+    /** A non-fatal parse warning (fallback applied) recorded during scanning. */
+    public record WarningEntry(String path, String warning) {
+    }
+
     /** MCPatcher-only celestial texture override ({@code sun.properties} / {@code moon_phases.properties}). */
     public record CelestialOverride(int dimension, String propertiesPath, String sourceTexture) {
     }
@@ -58,9 +62,18 @@ public final class SkyPackScanner {
             Map<Integer, List<SkyLayer>> layersByDimension,
             Map<Integer, CelestialOverride> sunByDimension,
             Map<Integer, CelestialOverride> moonByDimension,
-            List<RejectedEntry> rejected) {
+            List<RejectedEntry> rejected,
+            List<WarningEntry> warnings) {
 
-        public static final Result EMPTY = new Result(Map.of(), Map.of(), Map.of(), List.of());
+        public static final Result EMPTY = new Result(Map.of(), Map.of(), Map.of(), List.of(), List.of());
+
+        public Result(
+                Map<Integer, List<SkyLayer>> layersByDimension,
+                Map<Integer, CelestialOverride> sunByDimension,
+                Map<Integer, CelestialOverride> moonByDimension,
+                List<RejectedEntry> rejected) {
+            this(layersByDimension, sunByDimension, moonByDimension, rejected, List.of());
+        }
 
         public List<SkyLayer> layersFor(int dimension) {
             return layersByDimension.getOrDefault(dimension, List.of());
@@ -113,6 +126,7 @@ public final class SkyPackScanner {
         Map<Integer, CelestialOverride> suns = new TreeMap<>();
         Map<Integer, CelestialOverride> moons = new TreeMap<>();
         List<RejectedEntry> rejected = new ArrayList<>();
+        List<WarningEntry> warnings = new ArrayList<>();
 
         for (WorldDir wd : worldDirs) {
             SkyLayer.Profile profile = "mcpatcher".equals(wd.root())
@@ -129,9 +143,9 @@ public final class SkyPackScanner {
 
             List<SkyLayer> dimLayers = byDim.computeIfAbsent(wd.dimension(), k -> new ArrayList<>());
             if (profile == SkyLayer.Profile.MCPATCHER) {
-                scanMcpatcherDir(source, allPaths, wd, dimLayers, suns, moons, rejected);
+                scanMcpatcherDir(source, allPaths, wd, dimLayers, suns, moons, rejected, warnings);
             } else {
-                scanG5Dir(source, allPaths, wd, dimLayers, rejected);
+                scanG5Dir(source, allPaths, wd, dimLayers, rejected, warnings);
             }
         }
 
@@ -145,7 +159,8 @@ public final class SkyPackScanner {
                 Collections.unmodifiableMap(frozen),
                 Collections.unmodifiableMap(suns),
                 Collections.unmodifiableMap(moons),
-                List.copyOf(rejected));
+                List.copyOf(rejected),
+                List.copyOf(warnings));
     }
 
     private static void scanMcpatcherDir(
@@ -155,12 +170,13 @@ public final class SkyPackScanner {
             List<SkyLayer> outLayers,
             Map<Integer, CelestialOverride> suns,
             Map<Integer, CelestialOverride> moons,
-            List<RejectedEntry> rejected) throws IOException {
+            List<RejectedEntry> rejected,
+            List<WarningEntry> warnings) throws IOException {
         // Optional sky.properties (i = -1) and sky0.properties (i = 0): missing does NOT terminate.
         tryLoadLayer(source, allPaths, wd.dirPath() + "/sky.properties",
-                SkyLayer.Profile.MCPATCHER, outLayers, rejected);
+                SkyLayer.Profile.MCPATCHER, outLayers, rejected, warnings);
         tryLoadLayer(source, allPaths, wd.dirPath() + "/sky0.properties",
-                SkyLayer.Profile.MCPATCHER, outLayers, rejected);
+                SkyLayer.Profile.MCPATCHER, outLayers, rejected, warnings);
 
         // sky1.properties .. sky999.properties: terminate at the first missing index.
         for (int i = 1; i <= MAX_SKY_INDEX; i++) {
@@ -168,7 +184,7 @@ public final class SkyPackScanner {
             if (!allPaths.contains(path)) {
                 break;
             }
-            tryLoadLayer(source, allPaths, path, SkyLayer.Profile.MCPATCHER, outLayers, rejected);
+            tryLoadLayer(source, allPaths, path, SkyLayer.Profile.MCPATCHER, outLayers, rejected, warnings);
         }
 
         // MCPatcher-only sun.properties and moon_phases.properties overrides.
@@ -189,14 +205,15 @@ public final class SkyPackScanner {
             Set<String> allPaths,
             WorldDir wd,
             List<SkyLayer> outLayers,
-            List<RejectedEntry> rejected) throws IOException {
+            List<RejectedEntry> rejected,
+            List<WarningEntry> warnings) throws IOException {
         // OptiFine G5 enumerates sky1..sky999 only and terminates at the first missing index.
         for (int k = 1; k <= MAX_SKY_INDEX; k++) {
             String path = wd.dirPath() + "/sky" + k + ".properties";
             if (!allPaths.contains(path)) {
                 break;
             }
-            tryLoadLayer(source, allPaths, path, SkyLayer.Profile.OPTIFINE_G5, outLayers, rejected);
+            tryLoadLayer(source, allPaths, path, SkyLayer.Profile.OPTIFINE_G5, outLayers, rejected, warnings);
         }
     }
 
@@ -206,7 +223,8 @@ public final class SkyPackScanner {
             String path,
             SkyLayer.Profile profile,
             List<SkyLayer> outLayers,
-            List<RejectedEntry> rejected) throws IOException {
+            List<RejectedEntry> rejected,
+            List<WarningEntry> warnings) throws IOException {
         if (!allPaths.contains(path)) {
             return;
         }
@@ -224,6 +242,9 @@ public final class SkyPackScanner {
             return;
         }
         SkyLayer.ParseResult parsed = SkyLayer.parse(props, path, profile);
+        for (String warning : parsed.warnings()) {
+            warnings.add(new WarningEntry(path, warning));
+        }
         if (!parsed.isValid()) {
             rejected.add(new RejectedEntry(path, parsed.rejectionReason()));
             return;
