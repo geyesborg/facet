@@ -8,6 +8,9 @@ import org.soutalab.facet.shader.shaderpack.error.RusticError;
 import org.soutalab.facet.shader.shaderpack.transform.line.LineTransform;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
@@ -20,6 +23,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 /**
@@ -78,12 +84,22 @@ public class IncludeGraph {
 	 * failures (see {@link #getFailures()}), which the caller already turns into a failed pack load, and a
 	 * log line names the budget and its value. Loading stops at the breach; the partial graph is discarded
 	 * by the caller along with the rest of the failed load.
+	 *
+	 * <p>The line and character budgets are enforced while reading, not after: each file is stream-decoded
+	 * and counted against the shared totals chunk by chunk, aborting as soon as a total passes its budget,
+	 * and at most {@link #MAX_IN_FLIGHT_READS} reads run at once. Accounting only finished reads would let
+	 * one decompression-bomb source (or many large files read in parallel) allocate its whole expanded
+	 * text before any check ran, which is the input this budget exists to refuse. One consequence: line
+	 * breaks are also counted as they stream, with one trailing break per file allowed past the line
+	 * budget, so a file padded with more trailing blank lines than the whole line budget is refused
+	 * instead of being read to the end to discover they would have been discarded.
 	 */
 	static final class LoadBudget {
 		static final int MAX_FILES = 8192;
 		static final long MAX_TOTAL_LINES = 4_000_000L;
 		static final long MAX_TOTAL_CHARS = 268_435_456L;
 		static final long MAX_INCLUDE_RESOLUTIONS = 1_000_000L;
+		static final int MAX_IN_FLIGHT_READS = 8;
 
 		final int maxFiles;
 		final long maxTotalLines;
@@ -138,15 +154,45 @@ public class IncludeGraph {
 			budgetBreached = true;
 		}
 
+		// Shared by every read in this load: the streaming counters the readers abort against, and the
+		// in-flight bound. Each distinct file is submitted once, so its characters are counted once.
+		ReadBudget readBudget = new ReadBudget(budget);
+		Semaphore inFlight = new Semaphore(LoadBudget.MAX_IN_FLIGHT_READS);
+
 		Map<AbsolutePackPath, CompletableFuture<ReadResult>> reads = new HashMap<>();
-		for (AbsolutePackPath start : startingPaths) {
-			reads.put(start, readLater(root, start));
+		if (!budgetBreached) {
+			for (AbsolutePackPath start : startingPaths) {
+				if (!reads.containsKey(start)) {
+					reads.put(start, readLater(root, start, readBudget, inFlight));
+				}
+			}
 		}
 
 		while (!queue.isEmpty() && !budgetBreached) {
 			AbsolutePackPath next = queue.remove(queue.size() - 1);
 
 			final ReadResult read = reads.remove(next).join();
+
+			if (read.breach() != null) {
+				// The streaming reader aborted past a budget; the file was never materialised whole,
+				// so there is no bad line to quote from it.
+				BudgetBreach breach = read.breach();
+				AbsolutePackPath src = cameFrom.get(next);
+
+				if (src == null) {
+					failures.put(next, budgetError(next, breach.what(), breach.actual(), breach.limit(),
+						next.getPathString(), 1, ""));
+				} else {
+					int includeLine = lineNumberInclude.get(next);
+					failures.put(next, budgetError(next, breach.what(), breach.actual(), breach.limit(),
+						src.getPathString(), includeLine + 1,
+						nodes.get(src).getLines().get(includeLine).trim()));
+				}
+
+				budgetBreached = true;
+				break;
+			}
+
 			final IOException e = read.failure();
 
 			if (e != null) {
@@ -237,7 +283,7 @@ public class IncludeGraph {
 
 					queue.add(included);
 					seen.add(included);
-					reads.put(included, readLater(root, included));
+					reads.put(included, readLater(root, included, readBudget, inFlight));
 					cameFrom.put(included, next);
 					lineNumberInclude.put(included, line);
 				}
@@ -251,6 +297,10 @@ public class IncludeGraph {
 				nodes.put(next, node);
 			}
 		}
+
+		// The walk is done joining reads; any still queued or running belong to a breached load and
+		// should stop at their next chunk instead of reading on in the background.
+		readBudget.stop();
 
 		this.nodes = ImmutableMap.copyOf(nodes);
 		this.failures = ImmutableMap.copyOf(failures);
@@ -407,39 +457,241 @@ public class IncludeGraph {
 		return failures;
 	}
 
-	private record ReadResult(ImmutableList<String> lines, IOException failure) {}
+	private record BudgetBreach(String what, long actual, long limit) {}
+
+	private record ReadResult(ImmutableList<String> lines, IOException failure, BudgetBreach breach) {}
+
+	/** Carries a budget breach out of the streaming reader to {@link #read}. */
+	private static final class BudgetExceeded extends RuntimeException {
+		final BudgetBreach breach;
+
+		BudgetExceeded(BudgetBreach breach) {
+			super(breach.what());
+			this.breach = breach;
+		}
+	}
+
+	/**
+	 * The streaming side of the load budget, shared by every read in one load. Readers add each chunk's
+	 * characters, line breaks and confirmed lines to these totals before materialising the chunk, and
+	 * abort the moment a total passes its budget, so the text held across all in-flight and finished
+	 * reads stays within the budget (plus one chunk per in-flight read) instead of growing to the
+	 * pack's full expanded size first. The first breach is remembered so sibling reads stop at their
+	 * next chunk and report the same named refusal rather than reading on.
+	 */
+	private static final class ReadBudget {
+		private final LoadBudget budget;
+		private final long maxBreaks;
+		private final AtomicLong chars = new AtomicLong();
+		private final AtomicLong lines = new AtomicLong();
+		private final AtomicLong breaks = new AtomicLong();
+		private final AtomicReference<BudgetBreach> breach = new AtomicReference<>();
+		private volatile boolean stopped;
+
+		ReadBudget(LoadBudget budget) {
+			this.budget = budget;
+			// A file within the line budget has at most one more break than lines (its final
+			// newline), so breaks past the line budget plus one per budgeted file mean either
+			// too many lines or trailing blank lines beyond the whole line budget.
+			this.maxBreaks = budget.maxTotalLines > Long.MAX_VALUE - budget.maxFiles
+				? Long.MAX_VALUE
+				: budget.maxTotalLines + budget.maxFiles;
+		}
+
+		/** Throws if this load has already breached or the walk has stopped joining reads. */
+		void checkLive() {
+			BudgetBreach existing = breach.get();
+			if (existing != null) {
+				throw new BudgetExceeded(existing);
+			}
+			if (stopped) {
+				throw new BudgetExceeded(new BudgetBreach("total characters", chars.get(),
+					budget.maxTotalChars));
+			}
+		}
+
+		void addChars(long count) {
+			long total = chars.addAndGet(count);
+			if (total > budget.maxTotalChars) {
+				throw fail(new BudgetBreach("total characters", total, budget.maxTotalChars));
+			}
+		}
+
+		void addBreaks(long count) {
+			long total = breaks.addAndGet(count);
+			if (total > maxBreaks) {
+				throw fail(new BudgetBreach("total lines", total - budget.maxFiles,
+					budget.maxTotalLines));
+			}
+		}
+
+		void addLines(long count) {
+			long total = lines.addAndGet(count);
+			if (total > budget.maxTotalLines) {
+				throw fail(new BudgetBreach("total lines", total, budget.maxTotalLines));
+			}
+		}
+
+		private BudgetExceeded fail(BudgetBreach newBreach) {
+			breach.compareAndSet(null, newBreach);
+			return new BudgetExceeded(breach.get());
+		}
+
+		void stop() {
+			stopped = true;
+		}
+	}
 
 	/**
 	 * Queues a file read on the worker pool. Reading every file a pack references is pure I/O, and the graph is
-	 * built from the main thread, so the reads overlap instead of blocking one by one.
+	 * built from the main thread, so the reads overlap instead of blocking one by one. At most
+	 * {@link LoadBudget#MAX_IN_FLIGHT_READS} reads run at once; the rest wait, so a pack with hundreds of
+	 * starting programs cannot put hundreds of expanding files in flight ahead of the budget.
 	 *
 	 * <p>A caller that already runs on a worker reads inline: the pool is bounded, and blocking a worker on a
-	 * future queued behind the other workers would starve the pool when every worker builds a graph.
+	 * future queued behind the other workers would starve the pool when every worker builds a graph. Inline
+	 * reads need no in-flight permit because the constructing thread runs them one at a time.
 	 */
-	private static CompletableFuture<ReadResult> readLater(Path root, AbsolutePackPath path) {
+	private static CompletableFuture<ReadResult> readLater(Path root, AbsolutePackPath path,
+														   ReadBudget readBudget, Semaphore inFlight) {
 		if ((Thread.currentThread() instanceof ForkJoinWorkerThread)) {
-			return CompletableFuture.completedFuture(read(root, path));
+			return CompletableFuture.completedFuture(read(root, path, readBudget));
 		}
 
-		return CompletableFuture.supplyAsync(() -> read(root, path));
+		return CompletableFuture.supplyAsync(() -> {
+			try {
+				inFlight.acquire();
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+				return new ReadResult(null, new IOException("interrupted waiting to read shader source"), null);
+			}
+			try {
+				return read(root, path, readBudget);
+			} finally {
+				inFlight.release();
+			}
+		});
 	}
 
-	private static ReadResult read(Path root, AbsolutePackPath path) {
+	private static ReadResult read(Path root, AbsolutePackPath path, ReadBudget readBudget) {
 		try {
-			return new ReadResult(ImmutableList.copyOf(readFile(path.resolved(root)).split("\\R")), null);
+			readBudget.checkLive();
+			try (InputStream in = Files.newInputStream(path.resolved(root));
+				 Reader reader = new InputStreamReader(in, StandardCharsets.UTF_8)) {
+				return new ReadResult(readLines(reader, readBudget), null, null);
+			}
+		} catch (BudgetExceeded e) {
+			return new ReadResult(null, null, e.breach);
 		} catch (IOException e) {
-			return new ReadResult(null, e);
+			return new ReadResult(null, e, null);
 		}
 	}
 
-	private static String readFile(Path path) throws IOException {
-		String text = new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
-		// A UTF-8 byte order mark (Windows editors write one) decodes to U+FEFF, which is not
-		// whitespace: it stayed in front of the first line, so a first-line #include never
-		// started with "#include" and a first-line #define was not recognised.
-		if (!text.isEmpty() && text.charAt(0) == '\uFEFF') {
-			text = text.substring(1);
+	/** The line-break characters of the {@code \R} the whole-file read used to split on. */
+	private static boolean isLineBreak(char c) {
+		return c == '\n' || c == '\r' || c == '\u000B' || c == '\f'
+			|| c == '\u0085' || c == '\u2028' || c == '\u2029';
+	}
+
+	/**
+	 * Stream-decodes one source file into lines, counting against the shared budget as it goes. The
+	 * result matches splitting the whole decoded text on {@code \R}: break characters are dropped,
+	 * {@code \r\n} is one break, trailing empty lines are discarded, and an empty file is one empty
+	 * line. Empty lines are only materialised once a later non-empty line confirms they are not
+	 * trailing, so a file of nothing but line breaks is counted, not stored, until the line budget
+	 * refuses it.
+	 */
+	private static ImmutableList<String> readLines(Reader reader, ReadBudget readBudget) throws IOException {
+		List<String> lines = new ArrayList<>();
+		StringBuilder current = new StringBuilder();
+		long pendingEmptyLines = 0;
+		boolean currentCounted = false;
+		boolean firstChar = true;
+		boolean afterCarriageReturn = false;
+		boolean sawAnyChar = false;
+
+		char[] chunk = new char[8192];
+		int read;
+		while ((read = reader.read(chunk)) != -1) {
+			readBudget.checkLive();
+
+			// Count the chunk before materialising any of it, so an over-budget chunk is refused
+			// without first growing the line storage by its size.
+			long chunkChars = 0;
+			long chunkBreaks = 0;
+			boolean scanFirst = firstChar;
+			boolean scanAfterCr = afterCarriageReturn;
+			for (int i = 0; i < read; i++) {
+				char c = chunk[i];
+				if (scanFirst) {
+					scanFirst = false;
+					// A UTF-8 byte order mark (Windows editors write one) decodes to U+FEFF, which
+					// is not whitespace: it stayed in front of the first line, so a first-line
+					// #include never started with "#include" and a first-line #define was not
+					// recognised. It is neither stored nor counted.
+					if (c == '\uFEFF') {
+						continue;
+					}
+				}
+				if (scanAfterCr && c == '\n') {
+					scanAfterCr = false;
+					continue;
+				}
+				scanAfterCr = c == '\r';
+				if (isLineBreak(c)) {
+					chunkBreaks++;
+				} else {
+					chunkChars++;
+				}
+			}
+			readBudget.addChars(chunkChars);
+			readBudget.addBreaks(chunkBreaks);
+
+			for (int i = 0; i < read; i++) {
+				char c = chunk[i];
+				if (firstChar) {
+					firstChar = false;
+					if (c == '\uFEFF') {
+						continue;
+					}
+				}
+				sawAnyChar = true;
+				if (afterCarriageReturn && c == '\n') {
+					afterCarriageReturn = false;
+					continue;
+				}
+				afterCarriageReturn = c == '\r';
+
+				if (isLineBreak(c)) {
+					if (current.length() > 0) {
+						lines.add(current.toString());
+						current.setLength(0);
+					} else {
+						pendingEmptyLines++;
+					}
+					currentCounted = false;
+				} else {
+					if (!currentCounted) {
+						// This line and every empty line before it are confirmed lines now;
+						// count them before materialising the empty ones.
+						readBudget.addLines(pendingEmptyLines + 1);
+						for (long empty = 0; empty < pendingEmptyLines; empty++) {
+							lines.add("");
+						}
+						pendingEmptyLines = 0;
+						currentCounted = true;
+					}
+					current.append(c);
+				}
+			}
 		}
-		return text;
+
+		if (current.length() > 0) {
+			lines.add(current.toString());
+		} else if (!sawAnyChar) {
+			readBudget.addLines(1);
+			lines.add("");
+		}
+		return ImmutableList.copyOf(lines);
 	}
 }
