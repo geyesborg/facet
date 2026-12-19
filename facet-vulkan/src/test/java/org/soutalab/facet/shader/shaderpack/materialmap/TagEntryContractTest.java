@@ -29,9 +29,12 @@ class TagEntryContractTest {
     }
 
     @Test
-    void malformedPredicatesDoNotDiscardValidNeighbors() {
-        assertEquals(new TagEntry(new NamespacedId("forge", "logs"), Map.of("axis", "y", "waterlogged", "false")),
-            TagEntry.parse("forge:logs:axis=y:broken:value=:too=many=parts:waterlogged=false"));
+    void malformedPredicateRefusesTheEntryInsteadOfWideningIt() {
+        // Skipping a predicate that is not key=value widened the tag to every member.
+        for (String malformed : new String[] {"broken", "value=", "too=many=parts"}) {
+            assertThrows(IllegalArgumentException.class,
+                () -> TagEntry.parse("forge:logs:axis=y:" + malformed + ":waterlogged=false"), malformed);
+        }
     }
 
     @Test

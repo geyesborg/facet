@@ -1,7 +1,5 @@
 package org.soutalab.facet.shader.shaderpack.materialmap;
 
-import org.soutalab.facet.shader.ShaderLogger;
-
 import java.util.HashMap;
 import java.util.Map;
 
@@ -34,7 +32,10 @@ public record TagEntry(NamespacedId id, Map<String, String> propertyPredicates) 
 			if (assignment.length == 2) {
 				predicates.put(assignment[0], assignment[1]);
 			} else {
-				ShaderLogger.LOGGER.warn("Skipping property filter '{}' in material tag '{}'. Expected key=value", fields[i], entry);
+				// Skipping it would widen the tag to every member the author meant to
+				// narrow, so the whole entry is refused (IdMap logs and drops it).
+				throw new IllegalArgumentException("Malformed property filter '" + fields[i]
+					+ "' in material tag '" + entry + "'. Expected key=value.");
 			}
 		}
 		return new TagEntry(id, predicates);
