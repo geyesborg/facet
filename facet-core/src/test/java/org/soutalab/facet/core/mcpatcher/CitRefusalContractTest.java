@@ -1,0 +1,164 @@
+package org.soutalab.facet.core.mcpatcher;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+/**
+ * A CIT rule Facet cannot honor exactly is refused whole instead of matching more than its
+ * file says or silently doing nothing. Every case runs the production parser, the scanner
+ * or the matcher and judges by what they return.
+ */
+class CitRefusalContractTest {
+
+    private static final String ARMOR = "type=armor\nitems=minecraft:diamond_chestplate\ntexture=diamond\n";
+
+    private static McPatcherProperties props(String text) {
+        return McPatcherProperties.parse(text);
+    }
+
+    private static CitItemView chest(int damage, int maxDamage) {
+        return new CitItemView("minecraft:diamond_chestplate", damage, maxDamage, 1, Map.of(), Map.of());
+    }
+
+    private static McPatcherPackScanner.Result scan(String name, String text) throws IOException {
+        Map<String, byte[]> pack = new HashMap<>();
+        pack.put("assets/minecraft/optifine/cit/" + name + ".properties", text.getBytes(StandardCharsets.UTF_8));
+        return McPatcherPackScanner.scan(PackResourceSource.ofMap(pack));
+    }
+
+    private static void assertRefused(String text, String reasonPart) throws IOException {
+        String reason = CitRule.refusal(props(text));
+        assertNotNull(reason, "must be refused: " + text);
+        assertTrue(reason.contains(reasonPart), reason);
+        McPatcherPackScanner.Result result = scan("rule", text);
+        assertTrue(result.index().citRules().isEmpty(), "a refused rule is not installed: " + text);
+        assertEquals(1, result.skipped().size());
+        assertEquals(reason, result.refusals().get(result.skipped().get(0)));
+    }
+
+    // 1. damage
+
+    @Test
+    void damagePercentRangeIsParsedNotWidened() {
+        CitRule rule = CitRule.parse(props(ARMOR + "damage=0-50%\n"), "r");
+        assertNull(CitRule.refusal(props(ARMOR + "damage=0-50%\n")));
+        assertTrue(rule.damagePercent());
+        assertTrue(CitMatcher.matches(rule, chest(100, 400)), "25% matches 0-50%");
+        assertFalse(CitMatcher.matches(rule, chest(300, 400)), "75% must not match 0-50%");
+    }
+
+    @Test
+    void damageListsAndGarbageAreRefused() throws IOException {
+        assertRefused(ARMOR + "damage=1 3 5-7\n", "damage=");
+        assertRefused(ARMOR + "damage=abc\n", "damage=");
+        assertRefused(ARMOR + "damage=10-20 50%\n", "damage=");
+        assertRefused(ARMOR + "stackSize=two\n", "stackSize=");
+        assertRefused(ARMOR + "damageMask=0xZZ\n", "damageMask=");
+    }
+
+    @Test
+    void plainDamageRangesStillWork() throws IOException {
+        assertNull(CitRule.refusal(props(ARMOR + "damage=10-20\nstackSize=2-\ndamageMask=0x0F\n")));
+        assertEquals(1, scan("ok", ARMOR + "damage=100-\n").index().citRules().size());
+        assertTrue(scan("ok", ARMOR + "damage=100-\n").refusals().isEmpty());
+    }
+
+    // 2. items
+
+    @Test
+    void missingItemsIsRefusedNotMatchAll() throws IOException {
+        assertRefused("type=armor\ntexture=diamond\n", "items=");
+        // What the old parser did with it: a rule that matched every item.
+        CitRule old = CitRule.parse(props("type=armor\ntexture=diamond\n"), "r");
+        assertTrue(CitMatcher.matches(old, chest(0, 400)), "the broadening this refusal prevents");
+    }
+
+    // 3. enchantments
+
+    @Test
+    void enchantmentsKeyIsRefusedNotDropped() throws IOException {
+        assertRefused(ARMOR + "enchantments=minecraft:protection\n", "enchantments=");
+        assertRefused(ARMOR + "enchantmentIDs=protection\n", "enchantmentIDs");
+        assertRefused(ARMOR + "enchantmentIDs=0\nenchantmentLevels=3-\n", "enchantmentLevels");
+        CitRule old = CitRule.parse(props(ARMOR + "enchantments=minecraft:protection\n"), "r");
+        assertTrue(CitMatcher.matches(old, chest(0, 400)), "an unenchanted item matched before");
+    }
+
+    @Test
+    void enchantmentIdsStillMatch() throws IOException {
+        String text = ARMOR + "enchantmentIDs=0\nenchantmentLevels=2\n";
+        assertNull(CitRule.refusal(props(text)));
+        CitRule rule = scan("e", text).index().citRules().get(0);
+        assertFalse(CitMatcher.matches(rule, chest(0, 400)));
+        assertTrue(CitMatcher.matches(rule, new CitItemView("minecraft:diamond_chestplate", 0, 400, 1,
+                Map.of(0, 3), Map.of())));
+    }
+
+    // 4. nbt
+
+    @Test
+    void badNbtRegexIsRefusedAtParseAndCannotThrowAtMatch() throws IOException {
+        assertRefused(ARMOR + "nbt.display.Name=regex:[\n", "invalid regex");
+        assertRefused(ARMOR + "nbt.display.Name=!regex:(\n", "invalid regex");
+        // A rule built by hand with the same pattern, as a caller of the matcher could.
+        CitItemView named = new CitItemView("minecraft:diamond_chestplate", 0, 400, 1, Map.of(),
+                Map.of("display", Map.of("Name", "x")));
+        assertFalse(CitMatcher.nbtConditionMatches(named.nbt(), "display.Name", "regex:["));
+        assertFalse(CitMatcher.nbtConditionMatches(named.nbt(), "display.Name", "!regex:["),
+                "a negated bad pattern must not turn into match-all");
+    }
+
+    @Test
+    void unimplementedNbtFormsAreRefused() throws IOException {
+        for (String form : List.of("ipattern:*a*", "iregex:a", "range:1-5", "exists:true", "raw:x", "!ipattern:*a*")) {
+            assertRefused(ARMOR + "nbt.display.Name=" + form + "\n", "not supported");
+        }
+        assertRefused(ARMOR + "components.custom_name=x\n", "components.custom_name");
+    }
+
+    @Test
+    void supportedNbtFormsStayAccepted() {
+        assertNull(CitRule.refusal(props(ARMOR + "nbt.display.Name=pattern:*Excal*\n"
+                + "nbt.a.b=regex:^[0-9]+$\nnbt.c=!plain\n")));
+        assertTrue(CitMatcher.nbtConditionMatches(Map.of("n", "42"), "n", "regex:^[0-9]+$"));
+    }
+
+    // 5. types
+
+    @Test
+    void typesOtherThanArmorAreRefusedWithAReason() throws IOException {
+        assertRefused("type=item\nitems=minecraft:stick\ntexture=x\n", "type=item");
+        assertRefused("items=minecraft:stick\ntexture=x\n", "type=item");
+        assertRefused("type=enchantment\ntexture=x\n", "type=enchantment");
+        assertRefused("type=elytra\nitems=minecraft:elytra\ntexture=x\n", "type=elytra");
+        assertRefused("type=banana\nitems=minecraft:stick\ntexture=x\n", "type=banana");
+    }
+
+    @Test
+    void armorWithoutAPlainTextureIsRefused() throws IOException {
+        assertRefused("type=armor\nitems=minecraft:diamond_chestplate\ntexture.diamond_layer_1=a\n", "texture=");
+    }
+
+    @Test
+    void oneRefusedRuleDoesNotDropItsNeighbours() throws IOException {
+        Map<String, byte[]> pack = new HashMap<>();
+        pack.put("assets/minecraft/optifine/cit/a_bad.properties",
+                "type=item\nitems=minecraft:stick\n".getBytes(StandardCharsets.UTF_8));
+        pack.put("assets/minecraft/optifine/cit/b_good.properties",
+                ARMOR.getBytes(StandardCharsets.UTF_8));
+        McPatcherPackScanner.Result r = McPatcherPackScanner.scan(PackResourceSource.ofMap(pack));
+        assertEquals(1, r.index().citRules().size());
+        assertEquals("assets/minecraft/optifine/cit/b_good.properties", r.index().citRules().get(0).sourceName());
+        assertEquals(List.of("assets/minecraft/optifine/cit/a_bad.properties"), r.skipped());
+    }
+}

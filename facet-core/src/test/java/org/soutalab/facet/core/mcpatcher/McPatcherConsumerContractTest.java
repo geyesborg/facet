@@ -40,7 +40,7 @@ class McPatcherConsumerContractTest {
         pack.put("assets/minecraft/optifine/ctm/block_sand.properties", text(
                 "method=horizontal\ntiles=left mid right both\n"));
         pack.put("assets/minecraft/optifine/cit/sword.properties", text(
-                "type=item\nitems=minecraft:diamond_sword\ndamage=100-\n"));
+                "type=armor\nitems=minecraft:diamond_chestplate\ntexture=diamond\ndamage=100-\n"));
         pack.put("assets/minecraft/optifine/ctm/readme.txt", text("not a rule"));
         pack.put("pack.mcmeta", text("{}"));
         return pack;

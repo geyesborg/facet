@@ -182,6 +182,8 @@ public final class CtmAtlas {
                 rules.add(rule);
             }
             stitchedRules = List.copyOf(rules);
+            scanned.refusals().forEach((path, reason) ->
+                    LOGGER.warn("CIT rule {} refused: {}", path, reason));
             if (!scanned.skipped().isEmpty()) {
                 LOGGER.debug("Skipped CTM/CIT properties: {}", scanned.skipped());
             }
