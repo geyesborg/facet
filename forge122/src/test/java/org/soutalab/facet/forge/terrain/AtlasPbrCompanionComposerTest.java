@@ -6,9 +6,16 @@ import org.soutalab.facet.forge.terrain.AtlasPbrCompanionComposer.SpriteRect;
 import org.soutalab.facet.shader.texture.AtlasPbrCompanionSource;
 import org.soutalab.facet.shader.texture.PBRType;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.util.List;
+import java.util.zip.CRC32;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -227,6 +234,107 @@ class AtlasPbrCompanionComposerTest {
         assertEquals(1, offer.normalsSprites());
         assertTrue(!offer.hasSpecular(), "no sprite carried a specular companion");
         assertEquals(ATLAS_W * ATLAS_H * 4, offer.normalsLevels()[0].length);
+    }
+
+    // ------------------------------------------------------- companion decode cap
+
+    /** A solid-colour PNG of the given size, as a pack would ship it. */
+    private static byte[] png(int width, int height, int argb) throws IOException {
+        BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                image.setRGB(x, y, argb);
+            }
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ImageIO.write(image, "png", out);
+        return out.toByteArray();
+    }
+
+    /** A PNG header (IHDR + IEND, no pixel data) claiming the given dimensions. */
+    private static byte[] pngHeaderOnly(int width, int height) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(new byte[]{(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A});
+        ByteArrayOutputStream ihdr = new ByteArrayOutputStream();
+        ihdr.write("IHDR".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        for (int value : new int[]{width, height}) {
+            ihdr.write(value >>> 24);
+            ihdr.write(value >>> 16);
+            ihdr.write(value >>> 8);
+            ihdr.write(value);
+        }
+        ihdr.write(new byte[]{8, 6, 0, 0, 0});
+        byte[] ihdrBytes = ihdr.toByteArray();
+        CRC32 crc = new CRC32();
+        crc.update(ihdrBytes);
+        out.write(new byte[]{0, 0, 0, 13});
+        out.write(ihdrBytes);
+        int crcValue = (int) crc.getValue();
+        out.write(crcValue >>> 24);
+        out.write(crcValue >>> 16);
+        out.write(crcValue >>> 8);
+        out.write(crcValue);
+        out.write(new byte[]{0, 0, 0, 0, 'I', 'E', 'N', 'D',
+                (byte) 0xAE, 0x42, 0x60, (byte) 0x82});
+        return out.toByteArray();
+    }
+
+    @Test
+    void companionSourceCapBoundary() {
+        assertTrue(AtlasPbrCompanionComposer.companionSourceWithinCap(4096, 4096),
+                "the cap itself decodes");
+        assertTrue(AtlasPbrCompanionComposer.companionSourceWithinCap(512, 32768),
+                "an animated strip of the same area decodes");
+        assertTrue(!AtlasPbrCompanionComposer.companionSourceWithinCap(4097, 4096));
+        assertTrue(!AtlasPbrCompanionComposer.companionSourceWithinCap(16384, 16384),
+                "the oversized companion for a small slot is refused");
+        assertTrue(!AtlasPbrCompanionComposer.companionSourceWithinCap(0, 16));
+        assertTrue(!AtlasPbrCompanionComposer.companionSourceWithinCap(16, -1));
+    }
+
+    @Test
+    void oversizedCompanionDecodesToTheSlotAndOverCapHeaderIsRefused() throws IOException {
+        // 2048x2048 authored for a 16x16 slot: decoded subsampled, scaled to the slot.
+        int[] pixels = AtlasPbrCompanionComposer.decodeCompanionPixels(
+                new ByteArrayInputStream(png(2048, 2048, 0xFF204060)), 16, 16);
+        assertEquals(16 * 16, pixels.length);
+        assertEquals(abgr(0x20, 0x40, 0x60, 0xFF), pixels[0]);
+        assertEquals(abgr(0x20, 0x40, 0x60, 0xFF), pixels[255]);
+        // A header claiming 16384x16384 is refused before any pixel decode.
+        assertNull(AtlasPbrCompanionComposer.decodeCompanionPixels(
+                new ByteArrayInputStream(pngHeaderOnly(16384, 16384)), 16, 16));
+        // Unreadable and absent streams stay the ordinary null.
+        assertNull(AtlasPbrCompanionComposer.decodeCompanionPixels(
+                new ByteArrayInputStream(new byte[]{1, 2, 3}), 16, 16));
+        assertNull(AtlasPbrCompanionComposer.decodeCompanionPixels(null, 16, 16));
+    }
+
+    @Test
+    void animatedCompanionContributesItsFirstFrameOnly() throws IOException {
+        // 32 wide, two 32-tall frames for a 16x16 slot: red over blue.
+        BufferedImage image = new BufferedImage(32, 64, BufferedImage.TYPE_INT_ARGB);
+        for (int y = 0; y < 64; y++) {
+            for (int x = 0; x < 32; x++) {
+                image.setRGB(x, y, y < 32 ? 0xFFFF0000 : 0xFF0000FF);
+            }
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ImageIO.write(image, "png", out);
+        int[] pixels = AtlasPbrCompanionComposer.decodeCompanionPixels(
+                new ByteArrayInputStream(out.toByteArray()), 16, 16);
+        assertEquals(16 * 16, pixels.length);
+        for (int pixel : pixels) {
+            assertEquals(abgr(255, 0, 0, 255), pixel, "first frame only, no blue frame");
+        }
+    }
+
+    @Test
+    void equalSizeCompanionDecodesUnchanged() throws IOException {
+        int[] pixels = AtlasPbrCompanionComposer.decodeCompanionPixels(
+                new ByteArrayInputStream(png(16, 16, 0xFF102030)), 16, 16);
+        assertEquals(16 * 16, pixels.length);
+        assertEquals(abgr(0x10, 0x20, 0x30, 0xFF), pixels[0]);
+        assertEquals(abgr(0x10, 0x20, 0x30, 0xFF), pixels[255]);
     }
 
     @Test
