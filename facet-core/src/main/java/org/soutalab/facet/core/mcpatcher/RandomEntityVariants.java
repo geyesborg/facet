@@ -37,9 +37,13 @@ public final class RandomEntityVariants {
     }
 
     /**
-     * Enumerates consecutive numbered variants {@code <stem>_2.png},
-     * {@code <stem>_3.png}, ... starting after {@code basePath} (skin 1),
-     * stopping at the first missing number (gaps terminate enumeration).
+     * Enumerates consecutive numbered variants starting after
+     * {@code basePath} (skin 1), stopping at the first missing number
+     * (gaps terminate enumeration). OptiFine spec naming
+     * ({@code <stem>2.png}, {@code <stem>3.png}, ...; {@code <stem>.2.png}
+     * when the stem ends in a digit) is tried first, with the legacy
+     * {@code <stem>_2.png} scheme as fallback. The scheme is chosen by
+     * skin 2 and never mixed within one sequence.
      */
     public static List<String> enumerate(String basePath, Predicate<String> exists) {
         return enumerate(basePath, basePath, exists);
@@ -52,9 +56,12 @@ public final class RandomEntityVariants {
      * {@code assets/minecraft/mcpatcher/mob/zombie/zombie.png}).
      *
      * <p>Slot 0 (1-based skin 1) is {@code variantBasePath} if it exists in
-     * the pack, otherwise {@code baseTexturePath}. Subsequent slots are
-     * {@code <variantStem>_2.png}, {@code <variantStem>_3.png}, ... until
-     * the first gap.</p>
+     * the pack, otherwise {@code baseTexturePath}. Subsequent slots follow
+     * the OptiFine spec naming ({@code <variantStem>2.png}, ...;
+     * {@code <variantStem>.2.png} when the stem ends in a digit), falling
+     * back to the legacy {@code <variantStem>_2.png} scheme when no
+     * spec-named skin 2 exists. The scheme is chosen by skin 2 and never
+     * mixed within one sequence; enumeration stops at the first gap.</p>
      */
     public static List<String> enumerate(
             String baseTexturePath, String variantBasePath, Predicate<String> exists) {
@@ -70,8 +77,18 @@ public final class RandomEntityVariants {
                 ? variantBasePath
                 : baseTexturePath;
         variants.add(skin1);
+        String specSeparator = (!stem.isEmpty()
+                && Character.isDigit(stem.charAt(stem.length() - 1))) ? "." : "";
+        String separator;
+        if (exists.test(stem + specSeparator + 2 + PNG_SUFFIX)) {
+            separator = specSeparator;
+        } else if (exists.test(stem + "_2" + PNG_SUFFIX)) {
+            separator = "_";
+        } else {
+            return List.copyOf(variants);
+        }
         for (int i = 2; ; i++) {
-            String candidate = stem + "_" + i + PNG_SUFFIX;
+            String candidate = stem + separator + i + PNG_SUFFIX;
             if (!exists.test(candidate)) {
                 break;
             }

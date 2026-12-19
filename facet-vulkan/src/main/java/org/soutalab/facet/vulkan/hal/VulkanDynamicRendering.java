@@ -161,7 +161,13 @@ public final class VulkanDynamicRendering {
                     loadOp(targets.colorAttachments().get(0).loadOp()),
                     org.soutalab.facet.vulkan.Discrim1494PresentProbe.declareSeatHint(), cmd.address(),
                     colorLayout, storeOp(targets.colorAttachments().get(0).storeOp()),
-                    org.soutalab.facet.vulkan.FrameCoordinator.facet$borrowedColorImage());
+                    org.soutalab.facet.vulkan.FrameCoordinator.facet$borrowedColorImage(),
+                    // #1494 K23b: the window's depth declaration (loadOp and the
+                    // clear depth this begin carries), recorded with the window
+                    // so the audit can name the content window's own depth side.
+                    targets.depthAttachment() != null
+                            ? loadOp(targets.depthAttachment().loadOp()) : -1,
+                    targets.depthAttachment() != null ? clearDepth : -1.0f);
             // #1494 K18c: a funnel window's draw state is the full render area
             // this begin just established as its viewport/scissor (Band B fix
             // above). Until this wiring existed the K18c seat lived only in

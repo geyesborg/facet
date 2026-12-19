@@ -2764,6 +2764,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     // identity it opened on (first sink-indirect batch).
                     org.soutalab.facet.vulkan.Discrim1494PresentProbe.noteK21Joined(
                             firstIndexCount, firstInstance, kind.ordinal(), general);
+                    // #1494 K23c: tag the query with the same identity, so its
+                    // result, polled one frame later, names this batch.
+                    k20Occlusion.tag(this.frameId, firstIndexCount, firstInstance);
                 }
                 for (int submitted = 0; submitted < drawCount;) {
                     int batch = indirectBatchSize(drawCount - submitted, maxDrawCount);

@@ -486,7 +486,7 @@ final class TerrainCtm {
     private int neighbours(WorldSectionSnapshot snapshot, BlockFaceData data, ScannedCtmRule scanned,
                            int i, int dir, int state, int original, ModCtmTexture.Joins joins) {
         switch (scanned.rule().method()) {
-            case FIXED, REPEAT, RANDOM, OVERLAY_RANDOM, OVERLAY_REPEAT, ALL, SIDES -> { return 0; }
+            case FIXED, REPEAT, RANDOM, OVERLAY_RANDOM, OVERLAY_REPEAT, OVERLAY_FIXED, ALL, SIDES -> { return 0; }
             default -> { }
         }
         int right = WorldSectionSnapshot.offset(RIGHT[dir]);

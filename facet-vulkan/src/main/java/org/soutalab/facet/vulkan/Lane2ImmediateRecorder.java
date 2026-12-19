@@ -1407,13 +1407,15 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
     /**
-     * The vanilla fast path's own matrix caches: the last projection and model view a taken
-     * batch's snapshot holds. Distinct from the replay's and the close path's caches for the
-     * reason {@link #lastReplayProjection} gives. Read-only once handed out.
+     * The vanilla fast path's own caches: the last projection, model view and state array a
+     * taken batch's snapshot holds. Distinct from the replay's and the close path's caches
+     * for the reason {@link #lastReplayProjection} gives. Read-only once handed out.
      */
     float[] lastFastPathProjection;
 
     float[] lastFastPathModelView;
+
+    int[] lastFastPathState;
 
     /** The model view a pre-transformed fast-path snapshot carries; never written after this initializer. */
     static final float[] FAST_PATH_IDENTITY = {
@@ -1429,6 +1431,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * free to move after the capture.
      */
     static float[] facet$reuseOrCopy(float[] last, float[] source) {
+        if (last != null && java.util.Arrays.equals(last, source)) {
+            return last;
+        }
+        return source.clone();
+    }
+
+    /** The {@code int[]} form of {@link #facet$reuseOrCopy(float[], float[])}, for the state scratch. */
+    static int[] facet$reuseOrCopy(int[] last, int[] source) {
         if (last != null && java.util.Arrays.equals(last, source)) {
             return last;
         }
@@ -12473,10 +12483,19 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // previous taken batch's keeps that batch's arrays instead of cloning two
         // fresh float[16]s per offer - the projection is constant through a pass and
         // GUI batches mostly share one model view. Same rule as facet$shareScissor.
+        // The snapshot's state array is under the same rule (#1822 next92): it is
+        // read-only after capture (the executor re-prepares from it and copies it
+        // into the group's own state array, and the one asynchronous reader, the
+        // pipeline prewarm, clones what it is handed), so a batch whose state
+        // equals the previous taken batch's keeps that batch's array instead of
+        // cloning the state scratch per offer - consecutive batches mostly share
+        // one GL state.
         float[] projection = facet$reuseOrCopy(this.lastFastPathProjection, this.glProjection);
         this.lastFastPathProjection = projection;
         float[] liveModelView = facet$reuseOrCopy(this.lastFastPathModelView, this.glModelView);
         this.lastFastPathModelView = liveModelView;
+        int[] snapshotState = facet$reuseOrCopy(this.lastFastPathState, state);
+        this.lastFastPathState = snapshotState;
         float[] modelView;
         float[] bakeModelView = null;
         if (preTransformed) {
@@ -12503,7 +12522,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         int[] liveScissor = this.rasterState.scissorBoxScratch();
         org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath.StateSnapshot snapshot =
                 new org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath.StateSnapshot(
-                        stateKey, state.clone(), boundTexture, live,
+                        stateKey, snapshotState, boundTexture, live,
                         projection, modelView, bakeModelView,
                         org.soutalab.facet.vulkan.ClipControlState.current().depthMode(),
                         this.fog.snapshot(), null, color, null,
@@ -21166,7 +21185,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     Discrim1494PresentProbe.SEAT_LANE2, this.frame.commandBuffer.address(),
                     begin.pColorAttachments().get(0).imageLayout(),
                     begin.pColorAttachments().get(0).storeOp(),
-                    this.frameTarget.borrowedPresentImage().image());
+                    this.frameTarget.borrowedPresentImage().image(),
+                    // #1494 K23b: this window's depth declaration, from the same
+                    // rendering info, recorded with the window (see the funnel seat).
+                    begin.pDepthAttachment() != null ? begin.pDepthAttachment().loadOp() : -1,
+                    begin.pDepthAttachment() != null
+                            ? begin.pDepthAttachment().clearValue().depthStencil().depth() : -1.0f);
             // #1494 K11: this window begin does not pass through the shared
             // funnel, so it enters the CB attribution table here, with the
             // borrowed image and view it attaches.
