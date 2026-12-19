@@ -605,4 +605,28 @@ class CemG5ContractTest {
                 "a part used twice is listed once, and known parts are not listed");
         assertEquals(List.of(), program.inertReasons(Set.of("head", "tail")));
     }
+
+    @Test
+    void entityStateParamsEvaluateFromContextValues() {
+        // The 6 params fed from entity state by CemRenderRuntime (issue #2154):
+        // expressions must see the context values, not builder defaults.
+        CemRenderContext ctx = CemRenderContext.builder()
+                .idleTime(40.0f)
+                .moveForward(0.5f)
+                .moveStrafing(-0.25f)
+                .isInLava(true)
+                .isRidden(true)
+                .isWet(true)
+                .build();
+        CemState state = new CemState(0, new float[0], new CemSmoother());
+        assertEquals(40.25f, CemExprParser.parseFloat(
+                "idle_time + move_forward + move_strafing", null).evalFloat(state, ctx), EPS);
+        assertTrue(CemExprParser.parseBool(
+                "is_in_lava && is_ridden && is_wet", null).evalBool(state, ctx));
+        CemRenderContext defaults = CemRenderContext.defaults();
+        assertEquals(0.0f, CemExprParser.parseFloat(
+                "idle_time + move_forward + move_strafing", null).evalFloat(state, defaults), EPS);
+        assertFalse(CemExprParser.parseBool(
+                "is_in_lava || is_ridden || is_wet", null).evalBool(state, defaults));
+    }
 }
