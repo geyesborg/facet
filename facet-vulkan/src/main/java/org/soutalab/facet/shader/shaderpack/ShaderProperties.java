@@ -611,12 +611,32 @@ public class ShaderProperties {
 		}
 	}
 
+	// The documented form is exactly program.<program>.enabled=<expression>,
+	// with a dimension folder allowed in <program> (world0/composite). A key
+	// missing the .enabled suffix used to throw out of the constructor (the
+	// substring end index was -1), aborting the whole pack load, and any
+	// other suffix (program.composite.foo, program.composite.enabled.extra)
+	// was silently stored as composite's gate, overwriting the genuine entry
+	// depending on file order. Malformed keys log-and-drop like the
+	// neighbouring directive handlers.
 	private static void handleProgramEnabledDirective(String prefix, String key, String value, Consumer<String> handler) {
-		if (key.startsWith(prefix)) {
-            final String program = key.substring(prefix.length(), key.indexOf(".", prefix.length()));
-
-			handler.accept(program);
+		if (!key.startsWith(prefix)) {
+			return;
 		}
+		final String suffix = ".enabled";
+		if (!key.endsWith(suffix) || key.length() <= prefix.length() + suffix.length()) {
+			ShaderLogger.LOGGER.warn("Ignoring malformed program directive \"" + key
+					+ "\" in shaders.properties: expected program.<program>.enabled");
+			return;
+		}
+		final String program = key.substring(prefix.length(), key.length() - suffix.length());
+		if (program.isEmpty() || program.indexOf('.') >= 0
+				|| program.startsWith("/") || program.endsWith("/")) {
+			ShaderLogger.LOGGER.warn("Ignoring malformed program directive \"" + key
+					+ "\" in shaders.properties: bad program name \"" + program + "\"");
+			return;
+		}
+		handler.accept(program);
 	}
 
 	// "".split(" +") is [""] and a leading space yields a leading "",
