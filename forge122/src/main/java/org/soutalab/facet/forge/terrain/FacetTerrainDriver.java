@@ -3423,30 +3423,30 @@ public final class FacetTerrainDriver {
             // it, so re-prepare against the final counts before the raw is built.
             buffers.prepareTranslucentMeta();
         }
+        // The carrier's per-layer components are the buffers' own wrapper arrays,
+        // handed over by reference through the ByLayer accessors: re-wrapping them
+        // here used to allocate twelve small arrays (~0.5 KB) per section upload
+        // (#1822 census, facet-perfalloc-1220 candidate 3). The raw's borrowed-array
+        // contract already covers this shape - it is consumed synchronously by
+        // uploadRaw before the buffers return to the pool, and the backing arrays
+        // were always shared this way; only the wrappers are new in being shared.
         return new SectionGeometryRaw(
-                new int[][]{buffers.axisWords(0), buffers.axisWords(1), buffers.axisWords(2)},
-                new int[]{buffers.axisCount(0), buffers.axisCount(1), buffers.axisCount(2)},
-                new short[][]{buffers.axisAuxArray(0), buffers.axisAuxArray(1), buffers.axisAuxArray(2)},
+                buffers.axisWordsByLayer(),
+                buffers.axisCounts(),
+                buffers.axisAuxByLayer(),
                 buffers.auxEnabled(),
                 null, null,
-                new int[]{buffers.generalCount(0), buffers.generalCount(1), buffers.generalCount(2)},
-                new int[][]{buffers.axisLightArray(0), buffers.axisLightArray(1),
-                        buffers.axisLightArray(2)},
-                new int[][]{buffers.generalLightArray(0), buffers.generalLightArray(1),
-                        buffers.generalLightArray(2)},
-                new float[][]{buffers.axisMidArray(0), buffers.axisMidArray(1),
-                        buffers.axisMidArray(2)},
-                new float[][]{buffers.generalMidArray(0), buffers.generalMidArray(1),
-                        buffers.generalMidArray(2)},
+                buffers.generalCounts(),
+                buffers.axisLightByLayer(),
+                buffers.generalLightByLayer(),
+                buffers.axisMidByLayer(),
+                buffers.generalMidByLayer(),
                 buffers.midEnabled(),
-                new short[][]{buffers.generalAuxArray(0), buffers.generalAuxArray(1),
-                        buffers.generalAuxArray(2)},
-                new int[][]{buffers.axisMidBlockArray(0), buffers.axisMidBlockArray(1),
-                        buffers.axisMidBlockArray(2)},
-                new int[][]{buffers.generalMidBlockArray(0), buffers.generalMidBlockArray(1),
-                        buffers.generalMidBlockArray(2)},
+                buffers.generalAuxByLayer(),
+                buffers.axisMidBlockByLayer(),
+                buffers.generalMidBlockByLayer(),
                 buffers.midBlockEnabled(),
-                new int[][]{buffers.generalWords(0), buffers.generalWords(1), buffers.generalWords(2)},
+                buffers.generalWordsByLayer(),
                 buffers.translucentMeta(),
                 buffers.preparedFaceCounts(),
                 buffers.sectionFlags());
