@@ -384,10 +384,10 @@ public final class CemModelParser {
                             sizeAdd, false, uv[0], uv[1], null, mirrorU, mirrorV));
                 } else {
                     CemBox.FaceUvs faceUvs = new CemBox.FaceUvs(
-                            optionalFaceUv(bObj, "uvNorth"),
-                            optionalFaceUv(bObj, "uvSouth"),
-                            optionalFaceUv(bObj, "uvEast"),
-                            optionalFaceUv(bObj, "uvWest"),
+                            optionalFaceUv(bObj, "uvNorth", "uvFront"),
+                            optionalFaceUv(bObj, "uvSouth", "uvBack"),
+                            optionalFaceUv(bObj, "uvEast", "uvRight"),
+                            optionalFaceUv(bObj, "uvWest", "uvLeft"),
                             optionalFaceUv(bObj, "uvUp"),
                             optionalFaceUv(bObj, "uvDown"));
                     out.add(new CemBox(
@@ -664,6 +664,19 @@ public final class CemModelParser {
                 out[i] = n.floatValue();
             }
             return out;
+        }
+
+        /**
+         * The documented alias spellings ({@code uvFront}/{@code uvBack}/{@code uvRight}/
+         * {@code uvLeft}) read as their canonical face when that key is absent; when both
+         * are present the canonical key wins and the alias is not read.
+         */
+        private static CemBox.FaceUv optionalFaceUv(CemJson.Obj obj, String key, String aliasKey) {
+            CemJson canonical = obj.get(key);
+            if (canonical == null || canonical instanceof CemJson.Null) {
+                return optionalFaceUv(obj, aliasKey);
+            }
+            return optionalFaceUv(obj, key);
         }
 
         private static CemBox.FaceUv optionalFaceUv(CemJson.Obj obj, String key) {
