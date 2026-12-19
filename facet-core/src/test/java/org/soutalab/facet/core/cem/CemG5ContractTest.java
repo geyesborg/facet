@@ -86,8 +86,8 @@ class CemG5ContractTest {
         assertEquals(0.5f, minRand.evalFloat(state, ctx), EPS);
         assertEquals(3, calls.get());
 
-        // Seeded random(seed) is NOT in G5
-        assertThrows(CemParseException.class, () -> CemExprParser.parseFloat("random(1)", null));
+        // Seeded random(seed) is documented OptiFine vocabulary and
+        // parses; its determinism contract is in CemRandomSeedContractTest.
     }
 
     @Test
