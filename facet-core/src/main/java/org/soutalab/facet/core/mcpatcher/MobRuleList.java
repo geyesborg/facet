@@ -213,6 +213,7 @@ public final class MobRuleList {
                 skinTokens = props.tokens("textures" + suffix);
             }
             boolean allSkins = false;
+            boolean skinsUnparseable = false;
             List<Integer> skins = new ArrayList<>();
             for (String token : skinTokens) {
                 String lower = token.toLowerCase(Locale.ROOT);
@@ -220,7 +221,14 @@ public final class MobRuleList {
                     allSkins = true;
                     break;
                 }
-                parseSkinToken(token, skins);
+                if (!parseSkinToken(token, skins)) {
+                    // A dropped token would shift every later weights.N slot onto
+                    // the wrong skin, so the whole entry is refused instead.
+                    skinsUnparseable = true;
+                }
+            }
+            if (!allSkins && skinsUnparseable) {
+                neverMatches = true;
             }
             if (!allSkins && skins.isEmpty()) {
                 // Present but unparseable skins: retain as never-matching
@@ -231,6 +239,12 @@ public final class MobRuleList {
             }
 
             List<Integer> weights = parseWeights(props.tokens("weights" + suffix));
+            if (weights == null) {
+                // A non-numeric weight token cannot be skipped without moving the
+                // later weights onto the wrong skins: refuse the entry.
+                weights = List.of();
+                neverMatches = true;
+            }
 
             Set<String> biomes = new LinkedHashSet<>();
             Set<String> excludedBiomes = new LinkedHashSet<>();
@@ -311,7 +325,7 @@ public final class MobRuleList {
         return out;
     }
 
-    private static void parseSkinToken(String token, List<Integer> out) {
+    private static boolean parseSkinToken(String token, List<Integer> out) {
         int dash = token.indexOf('-');
         if (dash > 0 && dash + 1 < token.length()) {
             Integer start = parsePositiveInt(token.substring(0, dash));
@@ -323,7 +337,7 @@ public final class MobRuleList {
                     // alignment for later tokens; the resolver treats it as
                     // an out-of-range skin and falls back to the base texture.
                     out.add(TileRange.SKIP);
-                    return;
+                    return true;
                 }
                 int step = start <= end ? 1 : -1;
                 for (int v = start; ; v += step) {
@@ -332,13 +346,16 @@ public final class MobRuleList {
                         break;
                     }
                 }
+                return true;
             }
-            return;
+            return false;
         }
         Integer single = parsePositiveInt(token);
         if (single != null) {
             out.add(single);
+            return true;
         }
+        return false;
     }
 
     private static List<Integer> parseWeights(List<String> tokens) {
@@ -351,7 +368,7 @@ public final class MobRuleList {
                 int w = Integer.parseInt(token.trim());
                 out.add(Math.max(0, w));
             } catch (NumberFormatException ignored) {
-                // Skip non-numeric weight tokens.
+                return null;
             }
         }
         return out;
