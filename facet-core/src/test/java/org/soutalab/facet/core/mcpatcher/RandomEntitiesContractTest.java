@@ -411,7 +411,10 @@ class RandomEntitiesContractTest {
         // match every mob and shadow the later plain entry.
         List<String> conditions = List.of(
                 "baby.1=true", "name.1=Bob", "professions.1=0", "colors.1=red",
-                "health.1=50", "moonPhase.1=0", "sizes.1=2", "frobnicate.1=x", "Baby.1=true");
+                "health.1=50", "moonPhase.1=0", "sizes.1=2", "frobnicate.1=x", "Baby.1=true",
+                // Documented nbt.N.TAG ends in the tag name, not the
+                // entry index; it must fail closed like the rest.
+                "nbt.1.Potion=minecraft:strength", "nbt.1.display.Name=Bob");
         for (String condition : conditions) {
             MobRuleList gatedThenPlain = MobRuleList.parse(McPatcherProperties.parse(
                     "skins.1=2\n" + condition + "\nskins.2=3\n"));
@@ -437,6 +440,11 @@ class RandomEntitiesContractTest {
                 "skins.1=2\nbaby.1=true\nskins.2=3\n"));
         assertEquals(List.of("entry .1 never matches: unsupported condition key 'baby.1'"),
                 unsupported.diagnostics());
+
+        MobRuleList nbt = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2\nnbt.1.Potion=minecraft:strength\nskins.2=3\n"));
+        assertEquals(List.of("entry .1 never matches: unsupported condition key 'nbt.1.Potion'"),
+                nbt.diagnostics());
 
         MobRuleList clean = MobRuleList.parse(McPatcherProperties.parse("skins.1=2\nbiomes.1=plains\n"));
         assertTrue(clean.diagnostics().isEmpty(), "a fully supported rule list stays silent");
