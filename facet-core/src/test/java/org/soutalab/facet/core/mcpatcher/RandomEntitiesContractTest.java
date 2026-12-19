@@ -71,6 +71,28 @@ class RandomEntitiesContractTest {
     }
 
     @Test
+    void unparseableSkinOrWeightTokenRefusesTheEntryInsteadOfShiftingWeights() {
+        // "x" used to be dropped, leaving skins [1, 3] against weights [10, 20, 30]: skin 3 got 20.
+        MobRuleList badSkin = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=1 x 3\nweights.1=10 20 30\n"));
+        assertTrue(badSkin.entries().get(0).neverMatches(), "a dropped skin token refuses the entry");
+        MobRuleList badRange = MobRuleList.parse(McPatcherProperties.parse("skins.1=1 a-b 3\n"));
+        assertTrue(badRange.entries().get(0).neverMatches(), "an unparseable range refuses the entry");
+        MobRuleList halfRange = MobRuleList.parse(McPatcherProperties.parse("skins.1=1 3-\n"));
+        assertTrue(halfRange.entries().get(0).neverMatches(), "an open-ended range refuses the entry");
+        // A dropped weight token has the same effect on the later weights.
+        MobRuleList badWeight = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=1 2 3\nweights.1=10 x 30\n"));
+        assertTrue(badWeight.entries().get(0).neverMatches(), "a dropped weight token refuses the entry");
+        // Well-formed entries, the SKIP sentinel for oversized spans, and a negative weight are unchanged.
+        MobRuleList fine = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=1 2 3\nweights.1=10 20 30\nskins.2=1-200000\nweights.2=-4\n"));
+        assertFalse(fine.entries().get(0).neverMatches());
+        assertEquals(List.of(1, 2, 3), fine.entries().get(0).skins());
+        assertFalse(fine.entries().get(1).neverMatches());
+    }
+
+    @Test
     void weightedSelectionRespectsCumulativeBoundariesAndDefaults() {
         MobRuleList rules = MobRuleList.parse(McPatcherProperties.parse(
                 "skins.1=1 2 3\nweights.1=1 3 2\n"));
