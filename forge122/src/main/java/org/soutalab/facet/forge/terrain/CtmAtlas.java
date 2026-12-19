@@ -53,6 +53,8 @@ public final class CtmAtlas {
     private static final Logger LOGGER = LogManager.getLogger("FacetCTM");
     // Written during block-atlas reload and bound to a new face table on the client thread.
     private static List<ScannedCtmRule> stitchedRules = List.of();
+    /** Emissive pairs of the winning pack scan (#2158): base texture path to its {@code *_e.png}. */
+    private static Map<String, String> stitchedEmissive = Map.of();
     /** The CTM mod textures Facet draws itself and their stitched-tile rules, by original sprite name. */
     private static Map<String, ModCtmTexture> modDrawn = Map.of();
     private static Map<String, ScannedCtmRule> modRules = Map.of();
@@ -98,6 +100,7 @@ public final class CtmAtlas {
 
     public static void register(TextureMap atlas, IResourceManager resources, int mipLevels) {
         stitchedRules = List.of();
+        stitchedEmissive = Map.of();
         modDrawn = Map.of();
         modRules = Map.of();
         modTextures = Map.of();
@@ -182,6 +185,13 @@ public final class CtmAtlas {
                 rules.add(rule);
             }
             stitchedRules = List.copyOf(rules);
+            // Emissive sheets (#2158): every *_e.png paired with a base texture in
+            // the pack is stitched as its own sprite, under the same PackSprite
+            // naming as a CTM tile, so bind() can number it beside its base.
+            stitchedEmissive = scanned.index().emissiveTextures();
+            for (String emissivePath : stitchedEmissive.values()) {
+                atlas.setTextureEntry(new PackSprite(location(emissivePath), mipLevels));
+            }
             scanned.refusals().forEach((path, reason) ->
                     LOGGER.warn("CIT rule {} refused: {}", path, reason));
             if (!scanned.skipped().isEmpty()) {
@@ -2252,7 +2262,8 @@ public final class CtmAtlas {
     static TerrainCtm bind(AtlasSpriteIndex sprites, ForgeBlockFaceData data) {
         boundMods = Set.of();
         boundPairs = Set.of();
-        if (stitchedRules.isEmpty() && modRules.isEmpty() && modPairRules.isEmpty()) {
+        if (stitchedRules.isEmpty() && modRules.isEmpty() && modPairRules.isEmpty()
+                && stitchedEmissive.isEmpty()) {
             return null;
         }
         TextureMap atlas = Minecraft.getMinecraft().getTextureMapBlocks();
@@ -2292,7 +2303,8 @@ public final class CtmAtlas {
             }
         }
         boundPairs = Set.copyOf(pairs.keySet());
-        if (tiles.isEmpty() && mods.isEmpty() && pairs.isEmpty()) {
+        Map<Integer, TerrainCtm.Tile> emissiveTiles = emissiveTiles(atlas, sprites);
+        if (tiles.isEmpty() && mods.isEmpty() && pairs.isEmpty() && emissiveTiles.isEmpty()) {
             return null;
         }
         var numbered = new java.util.concurrent.ConcurrentHashMap<TileRef, TerrainCtm.Tile>();
@@ -2307,7 +2319,59 @@ public final class CtmAtlas {
                     TextureAtlasSprite sprite = sprites.spriteAt(i);
                     return sprite == null ? null : sprite.getIconName();
                 }, data::ctmBlockName, data::ctmMetadata, data::ctmMaterial, tiles, mods, pairs, modTiles,
-                modSettings == null ? TerrainCtm.ModSettings.DEFAULT : modSettings, data::ctmProperty);
+                modSettings == null ? TerrainCtm.ModSettings.DEFAULT : modSettings, data::ctmProperty,
+                emissiveTiles);
+    }
+
+    /**
+     * Numbers the emissive sheets beside their base sprites (#2158). A base
+     * texture is found under either of its two atlas names: the model sprite
+     * name ({@code <namespace>:<path under textures/>}) for an ordinary block
+     * texture, or the CTM tile sprite name for a tile Facet stitches itself -
+     * so a CTM tile glows only from a sheet paired with the tile's own file.
+     * A pair whose base or sheet sprite is missing from the atlas (an
+     * unreadable sheet is refused by {@link PackSprite#load}) binds nothing
+     * and the base renders plain, as before.
+     */
+    private static Map<Integer, TerrainCtm.Tile> emissiveTiles(TextureMap atlas, AtlasSpriteIndex sprites) {
+        if (stitchedEmissive.isEmpty()) {
+            return Map.of();
+        }
+        Map<Integer, TerrainCtm.Tile> out = new HashMap<>();
+        for (var pair : stitchedEmissive.entrySet()) {
+            TextureAtlasSprite sheet = atlas.getAtlasSprite(spriteName(location(pair.getValue())));
+            if (sheet == atlas.getMissingSprite()) {
+                continue;
+            }
+            TerrainCtm.Tile tile = new TerrainCtm.Tile(sprites.indexFor(sheet),
+                    !fitsAxis(sheet) || sprites.cellOutOfGrid(sheet) ? -1 : sprites.cellFor(sheet));
+            for (String baseName : baseSpriteNames(pair.getKey())) {
+                TextureAtlasSprite base = atlas.getAtlasSprite(baseName);
+                if (base != atlas.getMissingSprite()) {
+                    out.put(sprites.indexFor(base), tile);
+                }
+            }
+        }
+        return Map.copyOf(out);
+    }
+
+    /** The atlas names a pack texture file can be stitched under (see {@link #emissiveTiles}). */
+    private static List<String> baseSpriteNames(String basePath) {
+        var names = new ArrayList<String>(2);
+        names.add(spriteName(location(basePath)));
+        String[] seg = basePath.split("/");
+        if (seg.length >= 4 && seg[0].equals("assets") && seg[2].equals("textures")) {
+            StringBuilder icon = new StringBuilder(seg[1]).append(':');
+            for (int i = 3; i < seg.length; i++) {
+                if (i > 3) {
+                    icon.append('/');
+                }
+                icon.append(seg[i]);
+            }
+            String name = icon.toString();
+            names.add(name.endsWith(".png") ? name.substring(0, name.length() - ".png".length()) : name);
+        }
+        return names;
     }
 
     /** A CTM mod texture with every tile's sprite found (added to {@code found}); null otherwise. */

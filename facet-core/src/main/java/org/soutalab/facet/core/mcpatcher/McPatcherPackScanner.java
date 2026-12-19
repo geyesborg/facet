@@ -6,7 +6,6 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,9 +28,11 @@ import java.util.TreeMap;
  * <p>Unparseable or unreadable files are skipped and stay visible in
  * {@link Result#skipped()}; nothing is silently half-parsed. Known
  * OptiFine/MCPatcher features Facet does not implement yet (natural
- * textures, custom GUI/animations/lightmap, emissive textures) are
+ * textures, custom GUI/animations/lightmap) are
  * recorded in {@link Result#unsupported()} so the caller can warn once
- * per reload instead of the pack silently half-applying.</p>
+ * per reload instead of the pack silently half-applying. Emissive
+ * {@code *_e.png} sheets are implemented (#2158) and ride the index as
+ * {@link McPatcherPackIndex#emissiveTextures()} pairs instead.</p>
  */
 public final class McPatcherPackScanner {
 
@@ -184,32 +185,25 @@ public final class McPatcherPackScanner {
             }
         }
         return new Result(new McPatcherPackIndex(
-                List.copyOf(ctm), List.copyOf(cit), List.copyOf(scanned), colors),
+                List.copyOf(ctm), List.copyOf(cit), List.copyOf(scanned), colors,
+                EmissiveTextures.pairs(allPaths)),
                 List.copyOf(skipped), Map.copyOf(refusals), unsupportedFeatures(allPaths));
     }
 
     /**
      * Known OptiFine/MCPatcher pack features with no Facet consumer yet,
      * aggregated per feature and root so one pack yields a handful of
-     * entries, sorted. Emissive sheets count only when the base texture
-     * sits beside the {@code *_e.png}, so an unrelated texture whose name
-     * merely ends in {@code _e} is not flagged. Supported kinds
-     * (ctm/cit/cem/sky/mob/random/font/colormap) are never reported.
+     * entries, sorted. Supported kinds
+     * (ctm/cit/cem/sky/mob/random/font/colormap and emissive
+     * {@code *_e.png} sheets, #2158) are never reported; an
+     * {@code emissive.properties} still counts, because it can declare a
+     * non-default suffix Facet does not honour.
      */
     static List<String> unsupportedFeatures(List<String> paths) {
-        Set<String> all = new HashSet<>(paths);
         Map<String, Integer> counts = new TreeMap<>();
         for (String path : paths) {
             String[] seg = path.split("/");
             if (seg.length < 4 || !seg[0].equals("assets")) {
-                continue;
-            }
-            if (seg[2].equals("textures") && path.endsWith("_e.png")) {
-                String base = path.substring(0, path.length() - "_e.png".length()) + ".png";
-                if (all.contains(base)) {
-                    counts.merge("emissive textures (assets/" + seg[1] + "/textures/, *_e.png)",
-                            1, Integer::sum);
-                }
                 continue;
             }
             if (!seg[2].equals("mcpatcher") && !seg[2].equals("optifine")) {

@@ -102,6 +102,7 @@ public final class SectionMesher {
     private final long[] gridKeyB = new long[256];
     private final long[] gridKeyC = new long[256];
     private final int[] gridOverlay = new int[256];
+    private final int[] gridEmissive = new int[256];
     private final int[] gridBakedOverlay = new int[256];
     private final int[] gridBakedOverlayTint = new int[256];
     private final int[] gridBakedOverlayAlpha = new int[256];
@@ -134,6 +135,21 @@ public final class SectionMesher {
                                    int index, int dir, int original) {
         TerrainCtm ctm = data.terrainCtm();
         return ctm == null ? null : ctm.replacement(snapshot, data, index, dir, original);
+    }
+
+    /** One corner's fullbright light field: both channels at their maximum sum, AO step 15. */
+    static final int FULLBRIGHT_CORNER_FIELD = 60 | (60 << 6) | (15 << 12);
+
+    /**
+     * The emissive tile drawn over a face showing {@code texture} (its final
+     * texture, after any CTM replacement), or null (#2158). Under a shader
+     * pack the second quad is not emitted: packs run their own emissive/PBR
+     * handling over the base quad, and an extra fullbright quad would fight
+     * it - the same guard the CTM overlay takes in {@link #ctmOverlay}.
+     */
+    private TerrainCtm.Tile emissiveTile(BlockFaceData data, MesherOptions options, int texture) {
+        TerrainCtm ctm = data.terrainCtm();
+        return ctm == null || options.packInUse() ? null : ctm.emissiveFor(texture);
     }
 
     private TerrainCtm.Tile ctmOverlay(WorldSectionSnapshot snapshot, BlockFaceData data,
@@ -612,6 +628,7 @@ public final class SectionMesher {
                     long keyB = gridKeyB[g];
                     long keyC = gridKeyC[g];
                     int overlay = gridOverlay[g];
+                    int emissive = gridEmissive[g];
                     int bakedOverlay = gridBakedOverlay[g];
                     int bakedOverlayTint = gridBakedOverlayTint[g];
                     int bakedOverlayAlpha = gridBakedOverlayAlpha[g];
@@ -627,7 +644,7 @@ public final class SectionMesher {
                         while (u + width < WorldSectionSnapshot.INNER) {
                             int n = v * 16 + u + width;
                             if (!gridFilled[n] || gridUsed[n] || gridKeyA[n] != keyA || gridKeyB[n] != keyB
-                                    || gridKeyC[n] != keyC || gridOverlay[n] != overlay
+                                    || gridKeyC[n] != keyC || gridOverlay[n] != overlay || gridEmissive[n] != emissive
                                     || gridBakedOverlay[n] != bakedOverlay
                                     || gridBakedOverlayTint[n] != bakedOverlayTint
                                     || gridBakedOverlayAlpha[n] != bakedOverlayAlpha) {
@@ -640,7 +657,7 @@ public final class SectionMesher {
                             for (int du = 0; du < width; du++) {
                                 int n = (v + height) * 16 + u + du;
                                 if (!gridFilled[n] || gridUsed[n] || gridKeyA[n] != keyA || gridKeyB[n] != keyB
-                                        || gridKeyC[n] != keyC || gridOverlay[n] != overlay
+                                        || gridKeyC[n] != keyC || gridOverlay[n] != overlay || gridEmissive[n] != emissive
                                         || gridBakedOverlay[n] != bakedOverlay
                                         || gridBakedOverlayTint[n] != bakedOverlayTint
                                         || gridBakedOverlayAlpha[n] != bakedOverlayAlpha) {
@@ -670,7 +687,7 @@ public final class SectionMesher {
                             while (u + width < WorldSectionSnapshot.INNER) {
                                 int n = v * 16 + u + width;
                                 if (!gridFilled[n] || gridUsed[n] || gridKeyA[n] != keyA || gridKeyB[n] != keyB
-                                        || gridOverlay[n] != overlay
+                                        || gridOverlay[n] != overlay || gridEmissive[n] != emissive
                                         || gridBakedOverlay[n] != bakedOverlay
                                         || gridBakedOverlayTint[n] != bakedOverlayTint
                                         || gridBakedOverlayAlpha[n] != bakedOverlayAlpha
@@ -685,7 +702,7 @@ public final class SectionMesher {
                                 for (int du = 0; du < width; du++) {
                                     int n = (v + height) * 16 + u + du;
                                     if (!gridFilled[n] || gridUsed[n] || gridKeyA[n] != keyA || gridKeyB[n] != keyB
-                                            || gridOverlay[n] != overlay
+                                            || gridOverlay[n] != overlay || gridEmissive[n] != emissive
                                             || gridBakedOverlay[n] != bakedOverlay
                                             || gridBakedOverlayTint[n] != bakedOverlayTint
                                             || gridBakedOverlayAlpha[n] != bakedOverlayAlpha
@@ -776,6 +793,8 @@ public final class SectionMesher {
                 int texture = look == null ? data.faceTexture(state, dir) : look.texture();
                 TerrainCtm.Tile overlay = ctmOverlay(snapshot, data, options, i, dir, texture);
                 gridOverlay[g] = overlay == null ? -1 : overlay.texture();
+                // The emissive merge key follows the face's final texture (the CTM
+                // tile below may replace it), so it is filled after the replacement.
                 int cellKey = look == null ? data.faceCell(state, dir) : look.cell();
                 int orientation = look == null ? 0 : look.orientation();
                 TerrainCtm.Tile tile = ctmTile(snapshot, data, i, dir, texture);
@@ -788,6 +807,9 @@ public final class SectionMesher {
                     orientation = tile.orientation() == 0 ? 0
                             : FaceVariants.compose(tile.orientation(), orientation);
                 }
+                TerrainCtm.Tile emissiveTile = emissiveTile(data, options, texture);
+                gridEmissive[g] = emissiveTile == null || emissiveTile.cell() < 0
+                        ? -1 : emissiveTile.texture();
                 int bakedOverlayTex = (tile == null || tile.cell() < 0)
                         ? data.faceOverlayTexture(state, dir) : -1;
                 gridBakedOverlay[g] = bakedOverlayTex;
@@ -1020,6 +1042,33 @@ public final class SectionMesher {
             }
             out.addAxisQuadWords(TerrainLayer.CUTOUT.ordinal(), dw0, dw1, dw2, dw3, overlayTex, aux,
                     lightLo, lightHi, midU, midV, midBlockFields);
+        }
+        // Emissive sheet (#2158): a second quad over the base face, in CUTOUT
+        // after SOLID like the CTM overlay, but fullbright - word 2 carries
+        // sky/block 15/15 and every corner field is the fullbright field, so
+        // the sheet glows at full brightness in darkness. The axis form needs
+        // the sheet on the cell grid; a sheet that does not fit it (cell -1)
+        // is left to the general path.
+        TerrainCtm.Tile emissive = emissiveTile(data, options, texture);
+        if (emissive != null && emissive.cell() >= 0) {
+            int emissiveCellU = PackedAxisQuad.cellU(emissive.cell());
+            int emissiveCellV = PackedAxisQuad.cellV(emissive.cell());
+            int ew0 = PackedAxisQuad.packWord0(cornerX, cornerY, cornerZ, axis, negativeFacing,
+                    emissiveCellU, emissiveCellV, 255);
+            int ew1 = PackedAxisQuad.packWord1(extentU, extentV, emissive.texture());
+            int ew2 = PackedAxisQuad.packWord2(emissiveCellU, emissiveCellV, 15, 15, shade);
+            int ew3 = PackedAxisQuad.packWord3(0, 0, 0, 0, 255);
+            float emissiveMidU = 0.0f;
+            float emissiveMidV = 0.0f;
+            if (options.requirements().midTexCoord()) {
+                data.spriteRect(emissive.texture(), spriteRect);
+                emissiveMidU = spriteRect[0] + spriteRect[2] * 0.5f;
+                emissiveMidV = spriteRect[1] + spriteRect[3] * 0.5f;
+            }
+            int fullbright = FULLBRIGHT_CORNER_FIELD | (FULLBRIGHT_CORNER_FIELD << 16);
+            out.addAxisQuadWords(TerrainLayer.CUTOUT.ordinal(), ew0, ew1, ew2, ew3,
+                    emissive.texture(), aux, fullbright, fullbright,
+                    emissiveMidU, emissiveMidV, midBlockFields);
         }
     }
 
@@ -1689,6 +1738,36 @@ public final class SectionMesher {
                     aux, midBlockFields);
             noteEmittedGeneral(state, texture, true);
             countPath(state, false);
+            // Emissive sheet (#2158): the same quad again with the *_e sprite,
+            // fullbright (light word and corner fields at maximum), on CUTOUT
+            // when the base was solid so it draws after it. Skipped under a
+            // shader pack, whose own emissive handling owns the base quad.
+            TerrainCtm.Tile emissive = liquid || this.currentPackInUse || data.terrainCtm() == null
+                    ? null : data.terrainCtm().emissiveFor(texture);
+            if (emissive != null) {
+                float emissiveMidU = 0.0f;
+                float emissiveMidV = 0.0f;
+                if (out.midEnabled()) {
+                    data.spriteRect(emissive.texture(), spriteRect);
+                    float localU = 0.0f;
+                    float localV = 0.0f;
+                    for (int c = 0; c < 4; c++) {
+                        localU += GeneralQuad.unpackUvU(quadView.uvPacked[c]);
+                        localV += GeneralQuad.unpackUvV(quadView.uvPacked[c]);
+                    }
+                    emissiveMidU = spriteRect[0] + spriteRect[2] * (localU * 0.25f);
+                    emissiveMidV = spriteRect[1] + spriteRect[3] * (localV * 0.25f);
+                }
+                int fullbright = FULLBRIGHT_CORNER_FIELD | (FULLBRIGHT_CORNER_FIELD << 16);
+                int emissiveLayer = emitLayer == TerrainLayer.SOLID.ordinal()
+                        ? TerrainLayer.CUTOUT.ordinal() : emitLayer;
+                out.addGeneralQuad(emissiveLayer, generalPositions, emissive.texture(),
+                        (15 * 17) | ((15 * 17) << 8), quadView.normalPacked, 0,
+                        quadView.uvPacked, quadView.shade, quadView.alpha,
+                        fullbright, fullbright, emissiveMidU, emissiveMidV,
+                        aux, midBlockFields);
+                noteEmittedGeneral(state, emissive.texture(), true);
+            }
         }
     }
 
