@@ -58,9 +58,25 @@ class McPatcherGrammarContractTest {
 
     @Test
     void ctmDefaultsAreTheGrammarDefaults() {
-        CtmRule r = CtmRule.parse(McPatcherProperties.parse("tiles=0\n"), "x");
-        assertEquals(CtmRule.Method.CTM, r.method(), "method defaults to ctm");
-        assertEquals(CtmRule.Connect.BLOCK, r.connect(), "connect defaults to block");
+        CtmRule r = CtmRule.parse(McPatcherProperties.parse("method=ctm\ntiles=0\n"), "x");
+        assertEquals(CtmRule.Method.CTM, r.method());
+        assertEquals(CtmRule.Connect.BLOCK, r.connect(), "absent connect defaults to block");
+        // method= is required and an unknown connect= must not broaden:
+        // both parse as UNKNOWN, which the scanner refuses.
+        assertEquals(CtmRule.Method.UNKNOWN,
+                CtmRule.parse(McPatcherProperties.parse("tiles=0-46\n"), "x").method(),
+                "missing method does not default to ctm");
+        assertEquals(CtmRule.Method.UNKNOWN,
+                CtmRule.parse(McPatcherProperties.parse("method=\ntiles=0-46\n"), "x").method(),
+                "blank method does not default to ctm");
+        assertEquals(CtmRule.Connect.UNKNOWN,
+                CtmRule.parse(McPatcherProperties.parse(
+                        "method=ctm\ntiles=0-46\nconnect=statee\n"), "x").connect(),
+                "unknown connect does not default to block");
+        assertEquals(CtmRule.Connect.UNKNOWN,
+                CtmRule.parse(McPatcherProperties.parse(
+                        "method=ctm\ntiles=0-46\nconnect=\n"), "x").connect(),
+                "blank connect does not default to block");
     }
 
     @Test
