@@ -1589,6 +1589,16 @@ public final class TerrainSectionStore {
 
     private SlotView cachedImmutableSlotView;
     private long cachedImmutableSlotViewKey = Long.MIN_VALUE;
+    // #1822: the SlotView built over the arrays of the current
+    // captureSlotTableSnapshot clone, and the snapshot it was built from.
+    // Both snapshot seats clone the same eight slot-table arrays under the
+    // same monitor; while a capture clone for the current mutation key
+    // exists, the view seat wraps those arrays instead of cloning a second
+    // set, and a view-seat clone seeds the capture cache so a later capture
+    // in the same epoch reuses it. The shared arrays are private clones no
+    // consumer mutates, exactly like each seat's own clone was.
+    private SlotView sharedSnapshotView;
+    private SlotTableSnapshot sharedSnapshotViewSource;
 
     /**
      * Returns an immutable, thread-safe {@link SlotView} whose backing arrays never alias the
@@ -1602,6 +1612,38 @@ public final class TerrainSectionStore {
         SlotView cached = cachedImmutableSlotView;
         if (cached != null && cachedImmutableSlotViewKey == key) {
             return cached;
+        }
+        // The capture seat's key is this seat's key plus the translucent
+        // generation term, so a capture clone valid under its key holds
+        // exactly the tables this call would clone; wrapping it is never
+        // staler than this seat's own cache could be.
+        long captureKey = key ^ (translucentGeneration * 0xC2B2AE3D27D4EB4FL);
+        SlotTableSnapshot snap = cachedSlotTableSnapshot;
+        if (snap != null && cachedSlotTableSnapshotKey == captureKey) {
+            if (sharedSnapshotViewSource != snap) {
+                SlotView v = new SlotView();
+                v.generation = snap.generation();
+                v.translucentGeneration = snap.translucentGeneration();
+                v.descs = snap.descs();
+                v.layers = snap.layers();
+                v.axisFaceCounts = snap.axisFaceCounts();
+                v.translucentCentroids = snap.translucentCentroids();
+                v.translucentCoplanar = snap.translucentCoplanar();
+                v.sectionCoords = snap.sectionCoords();
+                v.activeSlots = snap.activeSlots();
+                v.activeCount = snap.activeCount();
+                v.translucentSlots = snap.translucentSlots();
+                v.translucentCount = snap.translucentCount();
+                v.slotHighWater = snap.slotHighWater();
+                v.regionLiveBlocks = LOGICAL_REGIONS ? regionSlots.liveBlockCount() : 0;
+                v.regionPooledBlocks = LOGICAL_REGIONS ? regionSlots.pooledBlockCount() : 0;
+                v.regionOverflowSections = LOGICAL_REGIONS ? regionSlots.overflowCount() : 0;
+                sharedSnapshotView = v;
+                sharedSnapshotViewSource = snap;
+            }
+            cachedImmutableSlotView = sharedSnapshotView;
+            cachedImmutableSlotViewKey = key;
+            return sharedSnapshotView;
         }
         int hw = slotHighWater;
         int ac = activeCount;
@@ -1625,6 +1667,17 @@ public final class TerrainSectionStore {
         v.regionOverflowSections = LOGICAL_REGIONS ? regionSlots.overflowCount() : 0;
         cachedImmutableSlotView = v;
         cachedImmutableSlotViewKey = key;
+        // Seed the capture seat with this clone (see the shared-view fields
+        // above): a capture later in this mutation epoch returns a snapshot
+        // over these same arrays instead of cloning a second set. The
+        // capture counter only counts clones a capture itself pays for, so
+        // a seeded epoch reads as a capture cache hit there.
+        cachedSlotTableSnapshot = new SlotTableSnapshot(
+                generation, translucentGeneration, slotMutationSeq,
+                v.descs, v.layers, v.axisFaceCounts, v.translucentCentroids,
+                v.translucentCoplanar, v.sectionCoords, v.activeSlots, ac,
+                v.translucentSlots, tc, hw);
+        cachedSlotTableSnapshotKey = key ^ (translucentGeneration * 0xC2B2AE3D27D4EB4FL);
         return v;
     }
 
