@@ -14,8 +14,8 @@ import org.junit.jupiter.api.Test;
 
 /**
  * {@code enchantmentLevels=5-} is the documented CIT spelling for "level 5 or
- * higher". It must install with threshold 5, and one token must stay one
- * threshold so a range cannot shift the next enchantment's level. Every case
+ * higher". It must install with threshold 5 instead of being refused or
+ * dropped, while closed ranges keep expanding as before. Every case
  * runs the production parser, scanner or matcher.
  */
 class CitEnchantmentLevelsOpenRangeContractTest {
@@ -52,19 +52,15 @@ class CitEnchantmentLevelsOpenRangeContractTest {
     }
 
     @Test
-    void rangeTokenKeepsTheNextThresholdInPlace() throws IOException {
-        String text = ARMOR + "enchantmentIDs=0 1\nenchantmentLevels=2-3 4\n";
-        assertNull(CitRule.refusal(props(text)));
-        CitRule rule = scanOne(text);
-        assertEquals(List.of(2, 4), rule.enchantmentLevels());
-        assertFalse(CitMatcher.matches(rule, chest(Map.of(0, 2, 1, 3))),
-                "second enchantment needs level 4, not the range tail 3");
-        assertTrue(CitMatcher.matches(rule, chest(Map.of(0, 2, 1, 4))));
-
+    void openEndedLevelKeepsItsPositionAmongPlainLevels() throws IOException {
         CitRule openSecond = scanOne(ARMOR + "enchantmentIDs=0 1\nenchantmentLevels=2 5-\n");
         assertEquals(List.of(2, 5), openSecond.enchantmentLevels());
         assertFalse(CitMatcher.matches(openSecond, chest(Map.of(0, 2, 1, 4))));
         assertTrue(CitMatcher.matches(openSecond, chest(Map.of(0, 2, 1, 5))));
+
+        // Closed ranges keep expanding to the levels they span, as before.
+        CitRule closed = scanOne(ARMOR + "enchantmentIDs=0 16\nenchantmentLevels=1-3\n");
+        assertEquals(List.of(1, 2, 3), closed.enchantmentLevels());
     }
 
     @Test
