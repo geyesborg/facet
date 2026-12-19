@@ -91,7 +91,7 @@ class ClsSplashContractTest {
 
     @Test
     void resolvesEarlyAssetsInPriorityOrder() throws IOException {
-        write("options.txt", "resourcePacks:[\"low\",\"high.zip\"]\n");
+        write("options.txt", "resourcePacks:[\"file/low\",\"file/high.zip\",\"file/../escape\",\"other/pack\"]\n");
         Path config = write("config/customloadingscreen/image/test.json", "config");
         Path resources = write("resources/customloadingscreen/image/test.json", "resources");
         Path low = write("resourcepacks/low/assets/customloadingscreen/image/test.json", "directory");
