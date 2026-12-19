@@ -147,6 +147,34 @@ class CustomSkyContractTest {
     }
 
     @Test
+    void parenthesisedNegativeHeightsParseLikeCtm() {
+        String base = "startFadeIn=6:00\nendFadeIn=7:00\nendFadeOut=18:00\n";
+        // The documented form: a parenthesised end is one signed number.
+        SkyLayer layer = parseValid(base + "heights=(-3)-64\n", G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
+        assertEquals(List.of(new SkyLayer.IntRange(-3, 64)), layer.heights());
+        assertEquals(1.0f, SkyEvaluator.rawPositionWeight(layer, frame(8000, 8000.0, 0f, 0f, 0f, null, 0)));
+        assertEquals(0.0f, SkyEvaluator.rawPositionWeight(layer, frame(8000, 8000.0, 0f, 0f, 0f, null, -10)));
+        assertEquals(0.0f, SkyEvaluator.rawPositionWeight(layer, frame(8000, 8000.0, 0f, 0f, 0f, null, 70)));
+        // Both ends parenthesised, a parenthesised single, and a parenthesised trailing end.
+        SkyLayer forms = parseValid(base + "heights=(-64)-(-1) (-3) 0-(-3)\n",
+                G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
+        assertEquals(List.of(new SkyLayer.IntRange(-64, -1), new SkyLayer.IntRange(-3, -3),
+                new SkyLayer.IntRange(-3, 0)), forms.heights());
+        // The unparenthesised negative form is unchanged.
+        SkyLayer plain = parseValid(base + "heights=-10-20\n", G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
+        assertEquals(List.of(new SkyLayer.IntRange(-10, 20)), plain.heights());
+        // Malformed parenthesis forms stay invalid tokens: alone, they reject the layer.
+        for (String bad : new String[]{"heights=(-3\n", "heights=(-3)x64\n", "heights=()-64\n",
+                "heights=(-3)-\n"}) {
+            assertFalse(SkyLayer.parse(McPatcherProperties.parse(base + bad),
+                    G5_PATH, SkyLayer.Profile.OPTIFINE_G5).isValid(), bad);
+        }
+        // days= shares the list parser but not the documented heights form.
+        assertFalse(SkyLayer.parse(McPatcherProperties.parse(base + "days=(-1)-2\n"),
+                G5_PATH, SkyLayer.Profile.OPTIFINE_G5).isValid());
+    }
+
+    @Test
     void daysGateUsesStartFadeInPhase() {
         // startFadeIn = 12:00 (tick 6000), endFadeIn = 13:00 (7000), endFadeOut = 18:00 (12000)
         SkyLayer layer = parseValid(

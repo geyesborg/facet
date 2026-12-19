@@ -723,34 +723,70 @@ public final class SkyLayer {
      * Parses a {@code heights=}/{@code days=} list. An absent key is an empty (unconstrained) list. A
      * key that is present but yields no valid range, or that overflows {@link #MAX_LIST_ENTRIES}, returns
      * null: an empty list would silently widen the layer to every height or day, and a truncated one
-     * would silently drop the tail the pack asked for, so the caller rejects the layer instead.
+     * would silently drop the tail the pack asked for, so the caller rejects the layer instead. A
+     * {@code heights=} end may be parenthesised as the grammar writes a negative height
+     * ({@code (-3)-64}), mirroring CTM; {@code days=} keeps the plain form.
      */
     private static List<IntRange> parseRangeList(List<String> tokens, String key, List<String> warnings) {
         if (tokens.isEmpty()) {
             return List.of();
         }
+        boolean parenthesisedEnds = "heights".equals(key);
         List<IntRange> out = new ArrayList<>();
         for (String token : tokens) {
             if (out.size() >= MAX_LIST_ENTRIES) {
                 warnings.add(key + " list truncated at " + MAX_LIST_ENTRIES);
                 return null;
             }
-            String t = token.trim();
-            int dash = t.indexOf('-', 1);
-            try {
-                if (dash > 0) {
-                    int a = Integer.parseInt(t.substring(0, dash).trim());
-                    int b = Integer.parseInt(t.substring(dash + 1).trim());
-                    out.add(new IntRange(a, b));
-                } else {
-                    int v = Integer.parseInt(t);
-                    out.add(new IntRange(v, v));
-                }
-            } catch (NumberFormatException e) {
+            IntRange range = parseRange(token.trim(), parenthesisedEnds);
+            if (range == null) {
                 warnings.add("invalid " + key + " range token '" + token + "' ignored");
+            } else {
+                out.add(range);
             }
         }
         return out.isEmpty() ? null : List.copyOf(out);
+    }
+
+    private static IntRange parseRange(String token, boolean parenthesisedEnds) {
+        // A parenthesised end is one number, sign included: (-3)-64, (-3)-(-1).
+        int dash;
+        if (parenthesisedEnds && token.startsWith("(")) {
+            int close = token.indexOf(')');
+            if (close < 0) {
+                return null;
+            }
+            if (close == token.length() - 1) {
+                Integer single = parseRangeEnd(token, true);
+                return single == null ? null : new IntRange(single, single);
+            }
+            if (token.charAt(close + 1) != '-') {
+                return null;
+            }
+            dash = close + 1;
+        } else {
+            // Find the separator after index 0 so "-10-20" keeps its sign.
+            dash = token.indexOf('-', 1);
+            if (dash < 0) {
+                Integer single = parseRangeEnd(token, parenthesisedEnds);
+                return single == null ? null : new IntRange(single, single);
+            }
+        }
+        Integer min = parseRangeEnd(token.substring(0, dash), parenthesisedEnds);
+        Integer max = parseRangeEnd(token.substring(dash + 1), parenthesisedEnds);
+        return min == null || max == null ? null : new IntRange(min, max);
+    }
+
+    private static Integer parseRangeEnd(String text, boolean parenthesised) {
+        String t = text.trim();
+        if (parenthesised && t.startsWith("(") && t.endsWith(")") && t.length() > 2) {
+            t = t.substring(1, t.length() - 1);
+        }
+        try {
+            return Integer.parseInt(t);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     private static float parseFloat(String raw, float fallback, String key, List<String> warnings) {
