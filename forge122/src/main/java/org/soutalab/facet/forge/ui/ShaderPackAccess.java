@@ -109,14 +109,43 @@ public final class ShaderPackAccess {
      */
     public static synchronized boolean selectPack(String packName) {
         FacetConfig cfg = config();
-        cfg.shaders.shaderPack = packName == null ? "" : packName;
+        String wanted = packName == null ? "" : packName;
+        cfg.shaders.shaderPack = wanted;
         cfg.save();
-        // An explicit selection on the screen - even of the pack already selected -
-        // invalidates the synced marker and forces a re-sync (ruling Q-A): this is
-        // one of the only three releases of a FAILED / COMPILE_FAILED pack, and the
-        // automatic per-frame sync must never perform it.
+        if (runtime != null && isRedundantReselection(wanted, syncedSelection,
+                runtime.activePackName(), runtime.activationMachine().state())) {
+            // Re-clicking the pack that is already synced and ACTIVE changes
+            // nothing: the forced re-sync below would clear the pending
+            // option values (discarding unapplied edits) and recompile the
+            // pack for no state change. Apply is the explicit recompile.
+            return true;
+        }
+        // Any other explicit selection on the screen - including re-selecting
+        // a FAILED / COMPILE_FAILED pack - invalidates the synced marker and
+        // forces a re-sync (ruling Q-A): this is one of the only three
+        // releases of a FAILED / COMPILE_FAILED pack, and the automatic
+        // per-frame sync must never perform it.
         syncedSelection = null;
         return syncSelection();
+    }
+
+    /**
+     * Whether selecting {@code wanted} again is a no-op: it is the selection
+     * already synced, it is the pack the runtime holds active, and the
+     * activation machine is ACTIVE. Every other state keeps the forced
+     * re-sync - FAILED and COMPILE_FAILED are released by explicit
+     * re-selection (ruling Q-A), and BACKOFF, OFF, a different pack, or a
+     * selection that was never synced must still go through
+     * {@link #syncSelection()}. Pure decision, split out so the contract is
+     * testable without a device or a live runtime.
+     */
+    static boolean isRedundantReselection(String wanted, String syncedSelection,
+                                          String activePackName,
+                                          PackActivationMachine.State state) {
+        return state == PackActivationMachine.State.ACTIVE
+                && wanted != null && !wanted.isEmpty()
+                && wanted.equals(syncedSelection)
+                && wanted.equals(activePackName);
     }
 
     /** Applies the runtime's pending option values: recompiles the pack and persists them. */
