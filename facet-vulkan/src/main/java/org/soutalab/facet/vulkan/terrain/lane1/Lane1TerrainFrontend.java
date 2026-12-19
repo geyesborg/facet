@@ -1114,6 +1114,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         this.vertexCaptureArmed = VertexLightCapture.armed();
         this.fragmentCaptureArmed = FragmentLightCapture.armed();
         this.k21CaptureArmed = org.soutalab.facet.vulkan.Discrim1494PresentProbe.enabled();
+        if (k21CaptureArmed) {
+            // #1494 K22 (PREREG-K22): register this frontend's capture drain
+            // on the probe so every present-path audit snapshot drains the
+            // K21 buffer before its text is computed. dumpK21Capture is a
+            // no-op until the buffer exists, so registering here (before the
+            // buffer is created below) is safe.
+            org.soutalab.facet.vulkan.Discrim1494PresentProbe.registerK21DrainHook(
+                    this::dumpK21Capture);
+        }
         if (captureFamilyArmed()) {
             this.sampleCaptureBuffer = sampleCaptureArmed
                     ? new VulkanHostBuffer(context, SampledTexelCapture.BUFFER_BYTES,
