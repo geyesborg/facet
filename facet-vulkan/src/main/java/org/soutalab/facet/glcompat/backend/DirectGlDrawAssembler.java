@@ -1849,6 +1849,12 @@ final class DirectGlDrawAssembler {
         }
         Discrim1494PresentProbe.noteK27CallSiteCapture(upload,
                 Discrim1494PresentProbe.k27GuestText(guest0, mirrorSource));
+        // #1494 K28 M1: the writer record of this guest's latest capture-store
+        // upload, stashed beside the K27 capture for the same arm join.
+        if (guest0 != 0) {
+            String writer = VulkanTextureRegistry.captureStore().k28UploadWriter(guest0, 0);
+            Discrim1494PresentProbe.noteK28CallSiteWriter(writer == null ? "NA:no-capture" : writer);
+        }
     }
 
     /**

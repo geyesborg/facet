@@ -1365,6 +1365,17 @@ final class PresentSwapchain {
                     Discrim1494PresentProbe.logK19SourceCensus(k19SourcePixels);
                 }
             }
+            // #1494 K28 M2b: the published image's readback at this present
+            // seat, after the frame's arms consumed it (the declared fallback
+            // seat for the PREREG's call-site point; see the probe's K28 note).
+            if (Discrim1494PresentProbe.k17ShouldReadback(seatOwner.framePresentedFromVulkan + 1)) {
+                long[] k28Pub = Discrim1494PresentProbe.k28PublishedImageForReadback();
+                if (k28Pub != null && k28Pub[2] > 0 && k28Pub[3] > 0) {
+                    int[] k28Pixels = seatOwner.facet$readImageRectangle(k28Pub[1], 0, 0,
+                            (int) k28Pub[2], (int) k28Pub[3]);
+                    Discrim1494PresentProbe.noteK28CallSiteReadback((int) k28Pub[0], k28Pixels);
+                }
+            }
             // #1494 K17 RB-A: the pre-present readback census of the image this
             // direct present is about to serve, taken at the last seat before
             // presentDirect transitions it to PRESENT_SRC. Direct presents
@@ -1795,6 +1806,15 @@ final class PresentSwapchain {
         }
         funnel.publishedTextures.putPublished(glTextureName, published);
         this.publishedFrameImages.put(glTextureName, image);
+        // #1494 K28 M2a: the published image's own device readback, taken at
+        // this publish seat immediately after the publish succeeded (probe
+        // gated and capped in the probe). The declared layout is the image's
+        // resting layout at this seat.
+        if (Discrim1494PresentProbe.k28ShouldReadbackPublish()) {
+            int[] k28Pixels = seatOwner.facet$readImageRectangle(image, 0, 0, width, height,
+                    facet$publishedDeclaredLayout(frameImage));
+            Discrim1494PresentProbe.noteK28Publish(glTextureName, image, width, height, k28Pixels);
+        }
         funnel.publishedTextures.noteCreated();
         // Which image this name stands for decides the layout a descriptor from it declares: a pair image is attached
         // by a pass that declares GENERAL, and pair images stay in GENERAL, so it must declare GENERAL too.

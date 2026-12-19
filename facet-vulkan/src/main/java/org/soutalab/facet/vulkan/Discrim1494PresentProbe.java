@@ -1719,6 +1719,7 @@ public final class Discrim1494PresentProbe {
         k26ArmTex0Black[slot] = null;
         k27ArmTex0Upload[slot] = null;
         k27ArmTex0Guest[slot] = null;
+        k28ArmUploadWriter[slot] = null;
     }
 
     /** Package-private held mark, keyed by ordinal (see {@link #applyK24Lane3Draw}). */
@@ -1772,7 +1773,10 @@ public final class Discrim1494PresentProbe {
                 + " k26ArmStacks=" + k26StacksRingText(floor, lane3Now)
                 + " k26ArmTex0Black=" + k26Tex0BlackRingText(floor, lane3Now)
                 + " k27ArmTex0Upload=" + k27Tex0UploadRingText(floor, lane3Now)
-                + " k27ArmTex0Guest=" + k27Tex0GuestRingText(floor, lane3Now);
+                + " k27ArmTex0Guest=" + k27Tex0GuestRingText(floor, lane3Now)
+                + " k28ArmUploadWriter=" + k28WriterRingText(floor, lane3Now)
+                + " k28M2Publish=" + k28M2PublishText
+                + " k28M2CallSite=" + k28M2CallSiteText;
     }
 
     // --- #1494 K25 instruments (facet-1494k25impl-1219, PREREG-K25 comment
@@ -2173,6 +2177,107 @@ public final class Discrim1494PresentProbe {
             values[i] = k27ArmTex0Guest[s];
         }
         return k27FieldText(ordinals, values, "tex0Guest", n, floor, now);
+    }
+
+    // --- #1494 K28 instruments (PREREG-K28 in
+    // night-queue/facet-1494k28-1219/PREREG-K28.md): K27-A showed the
+    // call-site host upload of the published-image guest is full-black.
+    // K28 separates the capture-store writer (M1) from the published
+    // VkImage's own content (M2). M1 rides the K27 stash: the assembler
+    // also reads TextureCaptureStore's per-key writer record for the
+    // guest and the sink seat joins it to the arm as k28ArmUploadWriter.
+    // M2 records two device readbacks of the published image: (a) at the
+    // publish seat, immediately after publishExternalImage succeeds in
+    // PresentSwapchain.facet$publishFrameTexture, and (b) at the present
+    // seat beside the K19 readbacks (the declared fallback seat for the
+    // call-site point: a synchronous readback cannot execute at the sink
+    // or call-site seat while the frame's command buffer is open, the
+    // same constraint K19b disclosed). Both are black/sampled over the
+    // readback's ARGB texels. Recording only; absent stays NA.
+    private static final String[] k28ArmUploadWriter = new String[K24_ARM_RING_CAP];
+    private static String k28PendingWriter;
+    private static String k28M2PublishText = "NA";
+    private static String k28M2CallSiteText = "NA";
+    private static long k28PublishedImage;
+    private static int k28PublishedGuest;
+    private static int k28PublishedWidth;
+    private static int k28PublishedHeight;
+    private static int k28PublishReadbacks;
+
+    /** Pure: the black/sampled form of one ARGB readback (K28 M2). */
+    public static String k28ReadbackValue(int[] pixels) {
+        if (pixels == null || pixels.length == 0) return "NA:no-readback";
+        return k17CountBlackPixels(pixels) + "/" + pixels.length;
+    }
+
+    /** Call-site seat (K28): stash the M1 writer record beside the K27 capture. */
+    public static synchronized void noteK28CallSiteWriter(String writer) {
+        if (!enabled()) return;
+        k28PendingWriter = writer;
+    }
+
+    /** Sink seat: take the pending M1 writer record, or null when this draw had none. */
+    public static synchronized String takeK28CallSiteWriter() {
+        String writer = k28PendingWriter;
+        k28PendingWriter = null;
+        return writer;
+    }
+
+    /** K28 seat: join the M1 writer record to this sink draw's arm entry. */
+    public static synchronized void noteK28Arm(String writer) {
+        if (!enabled()) return;
+        applyK28Arm(BackendCallCounters.lane3Draws() + 1L, writer);
+    }
+
+    static synchronized void applyK28Arm(long ordinal, String writer) {
+        for (int i = 0; i < k24ArmSize; i++) {
+            int s = (k24ArmHead + K24_ARM_RING_CAP - 1 - i) % K24_ARM_RING_CAP;
+            if (k24ArmOrdinals[s] == ordinal) {
+                k28ArmUploadWriter[s] = writer;
+                return;
+            }
+        }
+    }
+
+    static synchronized String k28WriterRingText(long floor, long now) {
+        int n = k24ArmSize;
+        long[] ordinals = new long[n];
+        String[] values = new String[n];
+        for (int i = 0; i < n; i++) {
+            int s = (k24ArmHead + K24_ARM_RING_CAP - n + i) % K24_ARM_RING_CAP;
+            ordinals[i] = k24ArmOrdinals[s];
+            values[i] = k28ArmUploadWriter[s];
+        }
+        return k27FieldText(ordinals, values, "writer", n, floor, now);
+    }
+
+    /** Publish seat gate (K28 M2a): at most 512 publish readbacks per run. */
+    public static synchronized boolean k28ShouldReadbackPublish() {
+        return enabled() && k28PublishReadbacks < 512;
+    }
+
+    /** Publish seat (K28 M2a): the published image's readback right after publish. */
+    public static synchronized void noteK28Publish(int guest, long image, int width, int height,
+            int[] pixels) {
+        if (!enabled()) return;
+        k28PublishReadbacks++;
+        k28PublishedGuest = guest;
+        k28PublishedImage = image;
+        k28PublishedWidth = width;
+        k28PublishedHeight = height;
+        k28M2PublishText = guest + ":" + k28ReadbackValue(pixels);
+    }
+
+    /** The last published image identity for the K28 M2b present-seat readback, or null. */
+    public static synchronized long[] k28PublishedImageForReadback() {
+        if (!enabled() || k28PublishedImage == 0L) return null;
+        return new long[]{k28PublishedGuest, k28PublishedImage, k28PublishedWidth, k28PublishedHeight};
+    }
+
+    /** Present seat (K28 M2b): the published image's readback after the arms consumed it. */
+    public static synchronized void noteK28CallSiteReadback(int guest, int[] pixels) {
+        if (!enabled()) return;
+        k28M2CallSiteText = guest + ":" + k28ReadbackValue(pixels);
     }
 
     /** Pure: names a VkAttachmentLoadOp value. */
