@@ -66,6 +66,37 @@ public class LanguageMap {
 		return Collections.unmodifiableSet(translationMaps.keySet());
 	}
 
+	/** The language every lookup falls back to when the requested one lacks the key. */
+	static final String FALLBACK_LANGUAGE = "en_us";
+
+	/**
+	 * The pack's text for {@code key}: the requested language first (compared case-insensitively,
+	 * {@code -} read as {@code _}, so {@code en_US}, {@code EN_us} and {@code en-us} are one
+	 * language), then {@code en_us}, otherwise empty so the caller keeps its own label. The pack
+	 * files were loaded but nothing read them, so the options screen showed raw option names.
+	 */
+	public java.util.Optional<String> translate(String language, String key) {
+		if (key == null) {
+			return java.util.Optional.empty();
+		}
+		if (language != null) {
+			String value = lookup(normaliseLanguage(language), key);
+			if (value != null) {
+				return java.util.Optional.of(value);
+			}
+		}
+		return java.util.Optional.ofNullable(lookup(FALLBACK_LANGUAGE, key));
+	}
+
+	private String lookup(String language, String key) {
+		Map<String, String> map = translationMaps.get(language);
+		return map == null ? null : map.get(key);
+	}
+
+	private static String normaliseLanguage(String language) {
+		return language.trim().toLowerCase(Locale.ROOT).replace('-', '_');
+	}
+
 	public Map<String, String> getTranslations(String language) {
 		// We're returning an immutable map, so the caller can't modify it.
 		return translationMaps.get(language);

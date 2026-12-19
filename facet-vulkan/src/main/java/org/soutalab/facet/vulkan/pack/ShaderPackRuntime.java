@@ -311,6 +311,24 @@ public final class ShaderPackRuntime {
         return pendingOptionValues;
     }
 
+    /**
+     * The active pack's own text for {@code key} in {@code language} (falling back to its
+     * {@code en_us} file), or {@code fallback} when no pack is active or the pack has no such
+     * entry. The option menu labels its rows with this ({@code option.<NAME>},
+     * {@code screen.<NAME>}, {@code profile.<NAME>}).
+     */
+    public String translate(String language, String key, String fallback) {
+        CompiledShaderPack pack = compiledPack;
+        if (pack == null) {
+            return fallback;
+        }
+        org.soutalab.facet.shader.shaderpack.LanguageMap map = pack.sourcePack().getLanguageMap();
+        if (map == null) {
+            return fallback;
+        }
+        return map.translate(language, key).filter(text -> !text.isBlank()).orElse(fallback);
+    }
+
     /** The active pack's option menu tree, or null when no pack is active. */
     public OptionMenuContainer optionMenu() {
         return compiledPack == null ? null : compiledPack.sourcePack().getMenuContainer();
