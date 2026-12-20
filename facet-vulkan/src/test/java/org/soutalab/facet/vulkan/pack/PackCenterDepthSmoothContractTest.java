@@ -375,7 +375,7 @@ class PackCenterDepthSmoothContractTest {
     void packHalfLifeDirectiveReachesTheSamplerThroughItsGuard() throws IOException {
         String executor = source("org/soutalab/facet/vulkan/pack/PackFrameExecutor.java");
         assertTrue(executor.contains(
-                        "builtCenterDepthSampler.setHalfLifeSeconds(pack.centerDepthHalfLife());"),
+                        "builtCenterDepthSampler.setHalfLifeSeconds(pack.centerDepthHalfLifeSeconds());"),
                 "the executor applies the pack's centre-depth half-life directive");
         String sampler = source("org/soutalab/facet/vulkan/pack/PackCenterDepthSampler.java");
         assertTrue(sampler.contains("if (Float.isFinite(seconds) && seconds > 0.0f)"),
