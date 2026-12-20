@@ -21,7 +21,7 @@ class ClsSplashContractTest {
 
     @Test
     void evaluatesPackExpressionsAndShortCircuits() {
-        var functions = Map.of("twice", new ClsExpression.Function(List.of("n"), ClsExpression.compile("n * 2")));
+        var functions = Map.of("twice", Map.of(1, new ClsExpression.Function(List.of("n"), ClsExpression.compile("n * 2"))));
         ClsExpression expression = ClsExpression.compile(
                 "status == 'Loading' & 10 > 0 ? 'step ' + twice(3) + '-' + (0xFF_00 | 1) : 1 / 0");
         assertEquals("step 6-65281", expression.evaluate(Map.of("status", "Loading"), functions, this::builtin));
@@ -35,8 +35,8 @@ class ClsSplashContractTest {
         assertEquals(32L, evaluate("1+".repeat(31) + "1"));
         assertThrows(IllegalArgumentException.class, () -> ClsExpression.compile("1+".repeat(32) + "1"));
         assertThrows(IllegalArgumentException.class, () -> ClsExpression.compile("(".repeat(33) + "1" + ")".repeat(33)));
-        var functions = Map.of(
-                "twice", new ClsExpression.Function(List.of("n"), ClsExpression.compile("n <= 0 ? 1 : twice(n-1) + twice(n-1)")));
+        var functions = Map.of("twice", Map.of(1,
+                new ClsExpression.Function(List.of("n"), ClsExpression.compile("n <= 0 ? 1 : twice(n-1) + twice(n-1)"))));
         assertEquals(8L, ClsExpression.compile("twice(3)").evaluate(Map.of(), functions, this::builtin));
         var failure = assertThrows(IllegalArgumentException.class,
                 () -> ClsExpression.compile("twice(15)").evaluate(Map.of(), functions, this::builtin));
@@ -256,6 +256,39 @@ class ClsSplashContractTest {
 
     private ClsSplash load() {
         return ClsSplash.load(game, "en_us", (namespace, path) -> null);
+    }
+
+    @Test
+    void sameNameFunctionsOfDifferentArityBothDispatch() throws IOException {
+        // Each colour channel is one call: shade/1 paints red, shade/2 green and blue's low
+        // byte, and the user min/1 (shadowing the builtin name) gates blue. Keying functions
+        // by name alone kept only shade/2, so shade(0x11) failed wrong-arity and the whole
+        // variable (and element) was dropped. The later shade/1 declaration replaces the
+        // earlier one, as same-name redefinition always has.
+        root("""
+                {"renders":[
+                  {"image":{"parent":"builtin/image","image":"customloadingscreen:pixel.png","colour":"0xff000000 | paint",
+                            "position":{"width":"screen_width","height":"screen_height"}}}
+                ],"variables":{"paint":"shade(0x11) | shade(0x22, 0x33) | (min(5) == 105 ? 0x0000ff : 0)"},
+                  "functions":{"shade(int a)":"a","shade(int a, int b)":"a << 8 | b","shade(int c)":"c << 16",
+                               "min(int a)":"a + 100"}}
+                """);
+        BufferedImage source = new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB);
+        source.setRGB(0, 0, 0xffffffff);
+        Path pixel = game.resolve("resources/customloadingscreen/pixel.png");
+        Files.createDirectories(pixel.getParent());
+        ImageIO.write(source, "png", pixel.toFile());
+        assertEquals(0xff1122ff, frame(load()).getRGB(0, 0), "both shade overloads and user min/1 dispatch");
+    }
+
+    @Test
+    void aCallWithNoMatchingOverloadFailsInsteadOfFallingThroughToTheBuiltin() {
+        var functions = Map.of("min", Map.of(1,
+                new ClsExpression.Function(List.of("a"), ClsExpression.compile("a + 100"))));
+        assertEquals(105L, ClsExpression.compile("min(5)").evaluate(Map.of(), functions, this::builtin));
+        var failure = assertThrows(IllegalArgumentException.class,
+                () -> ClsExpression.compile("min(1, 2)").evaluate(Map.of(), functions, this::builtin));
+        assertTrue(failure.getMessage().contains("wrong arity"));
     }
 
     @Test
