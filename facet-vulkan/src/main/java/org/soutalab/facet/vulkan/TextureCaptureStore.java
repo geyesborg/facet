@@ -626,6 +626,14 @@ public final class TextureCaptureStore {
         return this.parameters.isRecorded(textureName, pname);
     }
 
+    /**
+     * {@return whether a border colour was recorded for this texture}, filling
+     * {@code out[0..3]} with it or with GL's initial transparent black (#2760).
+     */
+    public boolean textureBorderColor(int textureName, float[] out) {
+        return this.parameters.borderColor(textureName, out);
+    }
+
     /** The parameter record's version for one texture; the mirror's change detector reads it. */
     public int textureParameterVersion(int textureName) {
         return this.parameters.version(textureName);
