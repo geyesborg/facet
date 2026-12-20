@@ -52,6 +52,15 @@ public record CitRule(
                 enchantmentLevelRanges, nbt, weight, sourceName, Map.of());
     }
 
+    /** This rule with its items rewritten (legacy numeric ids resolved at scan time). */
+    public CitRule withItems(List<String> replacement) {
+        return new CitRule(type, List.copyOf(replacement), texture, layerTextures, model,
+                damageMin, damageMax, damagePercent, damageMask, stackMin, stackMax,
+                damageRanges, stackRanges, enchantmentIds, enchantmentLevels,
+                enchantmentIdRanges, enchantmentLevelRanges, nbt, weight, sourceName,
+                enchantmentNameLevels);
+    }
+
     /** A closed id/level interval too wide to expand into {@link #enchantmentIds}. */
     public record IntRange(int min, int max) {
         public boolean contains(int value) {
