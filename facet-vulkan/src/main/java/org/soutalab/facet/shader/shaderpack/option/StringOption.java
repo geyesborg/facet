@@ -61,13 +61,39 @@ public class StringOption extends BaseOption {
 
 		ImmutableList.Builder<String> builder = ImmutableList.builder();
 
-		builder.add(allowedValues);
+		// A repeated bracket value traps menu cycling, which advances via
+		// indexOf(current): [1 1 2] cycles 1 -> 1 forever and 2 is
+		// unreachable. Dedupe preserving first-seen order - except a valid
+		// slider bracket [min max step], which can legitimately repeat a
+		// token ([1 3 1]) and whose three tokens sliderRange() reads back.
+		if (isSliderBracket(allowedValues)) {
+			builder.add(allowedValues);
+		} else {
+			builder.add(java.util.Arrays.stream(allowedValues).distinct().toArray(String[]::new));
+		}
 
 		if (!allowedValuesContainsDefaultValue) {
 			builder.add(defaultValue);
 		}
 
 		return new StringOption(type, name, comment.trim(), defaultValue, builder.build());
+	}
+
+	/** Whether the bracket tokens are a valid {@code [min max step]} slider range. */
+	private static boolean isSliderBracket(String[] tokens) {
+		if (tokens.length != 3) {
+			return false;
+		}
+
+		try {
+			double min = Double.parseDouble(tokens[0]);
+			double max = Double.parseDouble(tokens[1]);
+			double step = Double.parseDouble(tokens[2]);
+
+			return min < max && step > 0 && step <= max - min && (max - min) / step <= 100_000;
+		} catch (NumberFormatException notNumeric) {
+			return false;
+		}
 	}
 
 	@NotNull
