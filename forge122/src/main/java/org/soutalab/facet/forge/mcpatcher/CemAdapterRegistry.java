@@ -188,14 +188,15 @@ public final class CemAdapterRegistry {
 
         // Magma cube batch (round 23 F35, left separate by F12): OptiFine
         // cem_model.txt part ids are core + segment1..segment8. Vanilla
-        // fields: ModelMagmaCube magmaCubeCore + magmaCubeSegments[].
+        // fields (MCP 1.12.2 names, per the Forge 1.12.2 javadoc):
+        // ModelMagmaCube core + segments[].
         // Registering its own kind means a magma_cube.jem program wins over
         // the inherited slime fallback, which remains for packs with only a
         // slime program (exact class first, then superclass chain).
         Map<String, String> magmaCube = new LinkedHashMap<>();
-        magmaCube.put("core", "magmaCubeCore");
+        magmaCube.put("core", "core");
         for (int i = 1; i <= 8; i++) {
-            magmaCube.put("segment" + i, "magmaCubeSegments[" + (i - 1) + "]");
+            magmaCube.put("segment" + i, "segments[" + (i - 1) + "]");
         }
         register("magma_cube", EntityMagmaCube.class, magmaCube);
     }
