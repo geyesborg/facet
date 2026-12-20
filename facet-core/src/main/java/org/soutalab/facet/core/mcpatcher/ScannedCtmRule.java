@@ -1,6 +1,7 @@
 package org.soutalab.facet.core.mcpatcher;
 
 import java.util.List;
+import java.util.Locale;
 
 /**
  * A {@link CtmRule} plus the consumer-side data the grammar record does
@@ -53,7 +54,9 @@ public record ScannedCtmRule(
         }
         String sprite = namespaced(tileName);
         for (String entry : entries) {
-            String name = entry.endsWith(".png") ? entry.substring(0, entry.length() - 4) : entry;
+            String name = entry.length() >= 4
+                    && entry.regionMatches(true, entry.length() - 4, ".png", 0, 4)
+                    ? entry.substring(0, entry.length() - 4) : entry;
             name = namespaced(name);
             int colon = name.indexOf(':');
             String namespace = name.substring(0, colon + 1);
@@ -169,8 +172,16 @@ public record ScannedCtmRule(
         return properties;
     }
 
+    /**
+     * Registry and sprite names are lower-case, and every sibling grammar
+     * canonicalises, so a mixed-case entry names the same block or tile
+     * rather than a different one. Lower-casing here covers the entry and
+     * the candidate alike; state-property restrictions never pass through
+     * this method and stay verbatim.
+     */
     private static String namespaced(String name) {
-        return name.indexOf(':') < 0 ? "minecraft:" + name : name;
+        String lower = name.toLowerCase(Locale.ROOT);
+        return lower.indexOf(':') < 0 ? "minecraft:" + lower : lower;
     }
 
     /**
