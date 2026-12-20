@@ -616,6 +616,11 @@ public final class TextureCaptureStore {
         return this.parameters.recordedValue(textureName, pname);
     }
 
+    /** {@return the exact float recorded for this texture and pname, or {@code fallback} when unset}. */
+    public float recordedTextureParameterFloat(int textureName, int pname, float fallback) {
+        return this.parameters.floatValueOr(textureName, pname, fallback);
+    }
+
     /** {@return whether the game set this pname on this texture} - false for the GL defaults. */
     public boolean textureParameterRecorded(int textureName, int pname) {
         return this.parameters.isRecorded(textureName, pname);

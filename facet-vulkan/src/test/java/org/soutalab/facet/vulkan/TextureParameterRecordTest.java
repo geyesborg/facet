@@ -23,6 +23,10 @@ class TextureParameterRecordTest {
     private static final int GL_NEAREST_MIPMAP_LINEAR = 0x2702;
     private static final int GL_REPEAT = 0x2901;
     private static final int GL_CLAMP_TO_EDGE = 0x812F;
+    private static final int GL_TEXTURE_MIN_LOD = 0x813A;
+    private static final int GL_TEXTURE_MAX_LOD = 0x813B;
+    private static final int GL_TEXTURE_LOD_BIAS = 0x8501;
+    private static final int GL_TEXTURE_MAX_ANISOTROPY_EXT = 0x84FE;
 
     @Test
     void unsetPnamesAnswerGlDefaultsAndAreNotRecorded() {
@@ -99,6 +103,59 @@ class TextureParameterRecordTest {
         assertTrue(summary.startsWith("texture params: recorded=2 textures=1"), summary);
         assertTrue(summary.contains("wrapRepeat=1 wrapClamp=1"), summary);
         assertTrue(summary.contains("calls=2"), summary);
+    }
+
+    @Test
+    void fractionalFloatParametersSurviveUnrounded() {
+        TextureParameterRecord record = new TextureParameterRecord();
+        record.setFloat(7, GL_TEXTURE_LOD_BIAS, -0.5f, "test");
+        record.setFloat(7, GL_TEXTURE_MAX_LOD, 2.5f, "test");
+        record.setFloat(7, GL_TEXTURE_MAX_ANISOTROPY_EXT, 1.5f, "test");
+        record.setFloat(7, GL_TEXTURE_MIN_LOD, 0.25f, "test");
+        assertEquals(-0.5f, record.floatValueOr(7, GL_TEXTURE_LOD_BIAS, 0.0f));
+        assertEquals(2.5f, record.floatValueOr(7, GL_TEXTURE_MAX_LOD, 1000.0f));
+        assertEquals(1.5f, record.floatValueOr(7, GL_TEXTURE_MAX_ANISOTROPY_EXT, 1.0f));
+        assertEquals(0.25f, record.floatValueOr(7, GL_TEXTURE_MIN_LOD, -1000.0f));
+        // Int readers keep the rounded seat, and the recorded distinction still holds.
+        assertEquals(0, record.recordedValue(7, GL_TEXTURE_LOD_BIAS));
+        assertTrue(record.isRecorded(7, GL_TEXTURE_LOD_BIAS));
+        assertEquals(4, record.version(7));
+        assertTrue(record.summary().contains("floatRecorded=4"), record.summary());
+    }
+
+    @Test
+    void lastWriteWinsAcrossIntAndFloatSpellings() {
+        TextureParameterRecord record = new TextureParameterRecord();
+        record.setFloat(7, GL_TEXTURE_LOD_BIAS, -0.5f, "test");
+        record.set(7, GL_TEXTURE_LOD_BIAS, -2, "test");
+        assertEquals(-2.0f, record.floatValueOr(7, GL_TEXTURE_LOD_BIAS, 0.0f));
+        record.setFloat(7, GL_TEXTURE_LOD_BIAS, 0.75f, "test");
+        assertEquals(0.75f, record.floatValueOr(7, GL_TEXTURE_LOD_BIAS, 0.0f));
+        assertEquals(1, record.recordedValue(7, GL_TEXTURE_LOD_BIAS));
+    }
+
+    @Test
+    void floatSpellingOfAnEnumPnameRecordsAsIntAndUnsetFloatsAnswerFallback() {
+        TextureParameterRecord record = new TextureParameterRecord();
+        record.setFloat(7, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE, "test");
+        assertEquals(GL_CLAMP_TO_EDGE, record.recordedValue(7, GL_TEXTURE_WRAP_S));
+        assertEquals(1.0f, record.floatValueOr(7, GL_TEXTURE_MAX_ANISOTROPY_EXT, 1.0f));
+        assertEquals(-1000.0f, TextureParameterRecord.defaultFloatValue(GL_TEXTURE_MIN_LOD));
+        assertEquals(1000.0f, TextureParameterRecord.defaultFloatValue(GL_TEXTURE_MAX_LOD));
+        assertEquals(1.0f, TextureParameterRecord.defaultFloatValue(GL_TEXTURE_MAX_ANISOTROPY_EXT));
+        assertEquals(0.0f, TextureParameterRecord.defaultFloatValue(GL_TEXTURE_LOD_BIAS));
+        record.setFloat(0, GL_TEXTURE_LOD_BIAS, -0.5f, "test");
+        assertEquals(0.0f, record.floatValueOr(0, GL_TEXTURE_LOD_BIAS, 0.0f));
+    }
+
+    @Test
+    void forgetDropsFloatValuesToo() {
+        TextureParameterRecord record = new TextureParameterRecord();
+        record.setFloat(7, GL_TEXTURE_LOD_BIAS, -0.5f, "test");
+        record.setFloat(8, GL_TEXTURE_LOD_BIAS, -0.5f, "test");
+        record.forget(7);
+        assertEquals(0.0f, record.floatValueOr(7, GL_TEXTURE_LOD_BIAS, 0.0f));
+        assertEquals(-0.5f, record.floatValueOr(8, GL_TEXTURE_LOD_BIAS, 0.0f));
     }
 
     @Test

@@ -35,6 +35,17 @@ public final class TextureParameterRecord {
     private static final int GL_REPEAT = 0x2901;
     private static final int GL_CLAMP_TO_EDGE = 0x812F;
     private static final int GL_NEAREST = 0x2600;
+    /** The four pnames GL defines as floats; their fractional values live in the float side-record. */
+    private static final int GL_TEXTURE_MIN_LOD = 0x813A;
+    private static final int GL_TEXTURE_MAX_LOD = 0x813B;
+    private static final int GL_TEXTURE_LOD_BIAS = 0x8501;
+    private static final int GL_TEXTURE_MAX_ANISOTROPY_EXT = 0x84FE;
+
+    /** {@return whether {@code pname} is one of the float-valued texture parameters} */
+    public static boolean isFloatPname(int pname) {
+        return pname == GL_TEXTURE_MIN_LOD || pname == GL_TEXTURE_MAX_LOD
+                || pname == GL_TEXTURE_LOD_BIAS || pname == GL_TEXTURE_MAX_ANISOTROPY_EXT;
+    }
 
     /**
      * Per-texture counter of recorded parameter changes, so a consumer can skip re-reading four parameters it already
@@ -70,6 +81,16 @@ public final class TextureParameterRecord {
     /** Recorded values, keyed {@code (textureName << 32) | pname}. Bounded: past the limit the call is counted. */
     private final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap texParams =
             new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
+    /**
+     * The float side-record for {@link #isFloatPname} pnames, same key shape and cap as the int
+     * record. A fractional bias (-0.5), LOD bound (2.5) or anisotropy (1.5) rounded into the int
+     * record built the mirror sampler from a value the game never set; here the exact float
+     * survives for the mirror readers. The int record still receives the rounded value, so int
+     * readers and the recorded/absent distinction are unchanged, and the last write wins across
+     * int and float spellings because each setter updates both seats.
+     */
+    private final it.unimi.dsi.fastutil.longs.Long2FloatOpenHashMap texParamsFloat =
+            new it.unimi.dsi.fastutil.longs.Long2FloatOpenHashMap();
     private final java.util.concurrent.atomic.AtomicInteger texParamCalls =
             new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.concurrent.atomic.AtomicInteger texParamUnbound =
@@ -148,6 +169,9 @@ public final class TextureParameterRecord {
             return;
         }
         this.texParams.put(key, value);
+        if (isFloatPname(pname)) {
+            this.texParamsFloat.put(key, value);
+        }
         facet$bumpTextureParameterVersion((int) (key >>> 32));
         int calls = this.texParamCalls.incrementAndGet();
         if (org.soutalab.facet.vulkan.VulkanDiagnostics.withinLimit(TEX_PARAM_SHAPES.size(), 24)) {
@@ -160,6 +184,71 @@ public final class TextureParameterRecord {
                         + " site=[" + site + "]");
             }
         }
+    }
+
+    /**
+     * Records one float-spelled texture parameter. A float pname keeps its exact value in the
+     * side-record (and the rounded value in the int record); any other pname is an enum the float
+     * spelling merely carried, so it records exactly as {@link #set} always has.
+     */
+    public void setFloat(int textureName, int pname, float value, String site) {
+        if (!isFloatPname(pname)) {
+            set(textureName, pname, Math.round(value), site);
+            return;
+        }
+        if (textureName <= 0) {
+            this.texParamUnbound.incrementAndGet();
+            return;
+        }
+        long key = texParamKey(textureName, pname);
+        if (!this.texParamsFloat.containsKey(key)
+                && this.texParamsFloat.size() >= TEX_PARAM_RECORD_LIMIT) {
+            this.texParamOverflow.incrementAndGet();
+            return;
+        }
+        this.texParamsFloat.put(key, value);
+        this.texParams.put(key, Math.round(value));
+        facet$bumpTextureParameterVersion(textureName);
+        int calls = this.texParamCalls.incrementAndGet();
+        if (org.soutalab.facet.vulkan.VulkanDiagnostics.withinLimit(TEX_PARAM_SHAPES.size(), 24)) {
+            String shape = textureName + "/" + pname + "=" + value;
+            if (TEX_PARAM_SHAPES.add(shape)) {
+                System.out.println("[Facet] FACET_TEX_PARAM texture=" + textureName
+                        + " pname=0x" + Integer.toHexString(pname) + " (" + texParamPname(pname) + ")"
+                        + " value=" + value
+                        + " calls=" + calls + " distinct=" + TEX_PARAM_SHAPES.size()
+                        + " site=[" + site + "]");
+            }
+        }
+    }
+
+    /** GL's initial value for a float pname: -1000/1000/0/1, and 0 for everything else. */
+    public static float defaultFloatValue(int pname) {
+        switch (pname) {
+            case GL_TEXTURE_MIN_LOD:
+                return -1000.0f;
+            case GL_TEXTURE_MAX_LOD:
+                return 1000.0f;
+            case GL_TEXTURE_MAX_ANISOTROPY_EXT:
+                return 1.0f;
+            default:
+                return 0.0f;
+        }
+    }
+
+    /**
+     * {@return the exact float recorded for this texture and pname, or {@code fallback} when the
+     * game never set it} - the mirror's door to the side-record, so a fractional request reaches
+     * the sampler instead of its rounding.
+     */
+    public float floatValueOr(int textureName, int pname, float fallback) {
+        if (textureName > 0) {
+            long key = texParamKey(textureName, pname);
+            if (this.texParamsFloat.containsKey(key)) {
+                return this.texParamsFloat.get(key);
+            }
+        }
+        return fallback;
     }
 
     /** GL's own initial state for a pname: the answer when the game never set it on the texture. */
@@ -235,9 +324,18 @@ public final class TextureParameterRecord {
         if (name > 0 && name < this.texParamVersions.length) {
             this.texParamVersions[name]++;
         }
+        long keySpace = ((long) name) << 32;
         if (!this.texParams.isEmpty()) {
-            long keySpace = ((long) name) << 32;
             it.unimi.dsi.fastutil.longs.LongIterator keys = this.texParams.keySet().iterator();
+            while (keys.hasNext()) {
+                long key = keys.nextLong();
+                if ((key & 0xFFFFFFFF00000000L) == keySpace) {
+                    keys.remove();
+                }
+            }
+        }
+        if (!this.texParamsFloat.isEmpty()) {
+            it.unimi.dsi.fastutil.longs.LongIterator keys = this.texParamsFloat.keySet().iterator();
             while (keys.hasNext()) {
                 long key = keys.nextLong();
                 if ((key & 0xFFFFFFFF00000000L) == keySpace) {
@@ -269,6 +367,7 @@ public final class TextureParameterRecord {
         }
         return "texture params: recorded=" + this.texParams.size() + " textures=" + textures.size()
                 + " wrapRepeat=" + repeat + " wrapClamp=" + clamp
+                + " floatRecorded=" + this.texParamsFloat.size()
                 + " calls=" + this.texParamCalls.get() + " unbound=" + this.texParamUnbound.get()
                 + " overflow=" + this.texParamOverflow.get() + " queries=" + this.texParamQueries.get()
                 + " wrapClampControl=" + false;

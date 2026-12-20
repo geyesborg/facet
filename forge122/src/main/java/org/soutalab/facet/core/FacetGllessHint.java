@@ -608,30 +608,38 @@ public final class FacetGllessHint {
     }
 
     public static void glTextureParameterf(int texture, int pname, float value) {
-        org.soutalab.facet.vulkan.CaptureUploadContext.current().setTextureParameter(texture, pname, Math.round(value), "transformer");
+        org.soutalab.facet.vulkan.CaptureUploadContext.current().setTextureParameterFloat(texture, pname, value, "transformer");
     }
 
     public static void glTextureParameterPointer(int texture, int pname, long values, boolean floats) {
         if (values == 0L) {
             return;
         }
-        int value = floats ? Math.round(org.lwjgl.system.MemoryUtil.memGetFloat(values))
-                : org.lwjgl.system.MemoryUtil.memGetInt(values);
-        org.soutalab.facet.vulkan.CaptureUploadContext.current().setTextureParameter(texture, pname, value, "transformer");
+        if (floats) {
+            org.soutalab.facet.vulkan.CaptureUploadContext.current().setTextureParameterFloat(texture, pname,
+                    org.lwjgl.system.MemoryUtil.memGetFloat(values), "transformer");
+        } else {
+            org.soutalab.facet.vulkan.CaptureUploadContext.current().setTextureParameter(texture, pname,
+                    org.lwjgl.system.MemoryUtil.memGetInt(values), "transformer");
+        }
     }
 
     /** The float and pointer spellings of the texture-parameter setter, as glTexParameterf/iv/fv/Iiv/Iuiv. */
     public static void glTexParameterf(int target, int pname, float value) {
-        org.soutalab.facet.vulkan.CaptureUploadContext.current().setTextureParameterBound(target, pname, Math.round(value), "transformer");
+        org.soutalab.facet.vulkan.CaptureUploadContext.current().setTextureParameterBoundFloat(target, pname, value, "transformer");
     }
 
     public static void glTexParameterPointer(int target, int pname, long values, boolean floats) {
         if (values == 0L) {
             return;
         }
-        int value = floats ? Math.round(org.lwjgl.system.MemoryUtil.memGetFloat(values))
-                : org.lwjgl.system.MemoryUtil.memGetInt(values);
-        org.soutalab.facet.vulkan.CaptureUploadContext.current().setTextureParameterBound(target, pname, value, "transformer");
+        if (floats) {
+            org.soutalab.facet.vulkan.CaptureUploadContext.current().setTextureParameterBoundFloat(target, pname,
+                    org.lwjgl.system.MemoryUtil.memGetFloat(values), "transformer");
+        } else {
+            org.soutalab.facet.vulkan.CaptureUploadContext.current().setTextureParameterBound(target, pname,
+                    org.lwjgl.system.MemoryUtil.memGetInt(values), "transformer");
+        }
     }
 
     /** Raw buffer readback into the caller's address. */
