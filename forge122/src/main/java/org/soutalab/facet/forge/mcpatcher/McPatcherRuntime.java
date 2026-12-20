@@ -178,7 +178,9 @@ public final class McPatcherRuntime {
             return vanilla;
         }
         // lilypad= is a fixed colour: it needs no biome, so it answers
-        // even where the caller has no world/pos (round 23 F39).
+        // even where the caller has no world/pos (round 23 F39) — that
+        // null-world call is the held/inventory item form delegating
+        // through BlockColors (round 23 F47).
         if (state.getBlock() instanceof BlockLilyPad && colors.lilypad() != null) {
             return colors.lilypad();
         }
