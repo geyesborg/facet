@@ -9,6 +9,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -34,7 +35,9 @@ import java.util.TreeMap;
  * recorded in {@link Result#unsupported()} so the caller can warn once
  * per reload instead of the pack silently half-applying. Emissive
  * {@code *_e.png} sheets are implemented (#2158) and ride the index as
- * {@link McPatcherPackIndex#emissiveTextures()} pairs instead.</p>
+ * {@link McPatcherPackIndex#emissiveTextures()} pairs instead, as is a
+ * valid custom suffix declared in {@code emissive.properties} (#2605);
+ * an invalid declaration keeps the default pairing and stays reported.</p>
  */
 public final class McPatcherPackScanner {
 
@@ -196,11 +199,12 @@ public final class McPatcherPackScanner {
             }
             colors.installFixedNamePalettes(fixedName);
         }
+        EmissiveConfig emissive = emissiveConfig(source, allPaths);
         return new Result(new McPatcherPackIndex(
                 List.copyOf(ctm), List.copyOf(cit), List.copyOf(scanned), colors,
-                EmissiveTextures.pairs(allPaths)),
+                EmissiveTextures.pairs(allPaths, emissive.suffix())),
                 List.copyOf(skipped), Map.copyOf(refusals),
-                unsupportedFeatures(allPaths, colors, scanned));
+                unsupportedFeatures(allPaths, colors, scanned, emissive.honoured()));
     }
 
     /**
@@ -237,15 +241,29 @@ public final class McPatcherPackScanner {
      * entries, sorted. Supported kinds
      * (ctm/cit/cem/sky/mob/random/font and emissive
      * {@code *_e.png} sheets, #2158) are never reported; an
-     * {@code emissive.properties} still counts, because it can declare a
-     * non-default suffix Facet does not honour. Fixed-name channel
+     * {@code emissive.properties} counts unless its declared suffix was
+     * honoured (#2605), because an invalid or shadowed declaration is
+     * config the pack asked for that Facet did not apply. Fixed-name channel
      * colormaps are consumed as default palettes and never reported;
      * any other {@code colormap/*.png} the pack did not declare via
      * {@code <channel>.palette=} counts, so it is warned about once
      * per reload instead of silently ignored.
      */
+    static List<String> unsupportedFeatures(List<String> paths) {
+        return unsupportedFeatures(paths, null, List.of(), Set.of());
+    }
+
+    static List<String> unsupportedFeatures(List<String> paths, Set<String> honouredEmissive) {
+        return unsupportedFeatures(paths, null, List.of(), honouredEmissive);
+    }
+
     static List<String> unsupportedFeatures(List<String> paths, CustomColors colors,
                                             List<String> scanned) {
+        return unsupportedFeatures(paths, colors, scanned, Set.of());
+    }
+
+    static List<String> unsupportedFeatures(List<String> paths, CustomColors colors,
+                                            List<String> scanned, Set<String> honouredEmissive) {
         Map<String, Integer> counts = new TreeMap<>();
         Set<String> consumed = consumedColormaps(paths, colors, scanned);
         for (String path : paths) {
@@ -265,7 +283,8 @@ public final class McPatcherPackScanner {
                 }
             } else if (seg.length == 4 && seg[3].equals("natural.properties")) {
                 counts.merge("natural textures (" + root + "/natural.properties)", 1, Integer::sum);
-            } else if (seg.length == 4 && seg[3].equals("emissive.properties")) {
+            } else if (seg.length == 4 && seg[3].equals("emissive.properties")
+                    && !honouredEmissive.contains(path)) {
                 counts.merge("emissive texture config (" + root + "/emissive.properties)",
                         1, Integer::sum);
             } else if (seg.length >= 5) {
@@ -347,6 +366,87 @@ public final class McPatcherPackScanner {
             case REPEAT, OVERLAY_REPEAT -> tiles >= 1;
             case UNKNOWN -> false;
         };
+    }
+
+    /** The applied emissive suffix and the config paths honoured to get it. */
+    private record EmissiveConfig(String suffix, Set<String> honoured) {
+    }
+
+    /** One parsed {@code emissive.properties}: declared suffix (null when absent/invalid). */
+    private record DeclaredSuffix(String suffix, boolean cleanKeys) {
+    }
+
+    /**
+     * Resolves the pack's emissive suffix (#2605). The first
+     * {@code emissive.properties} in path order decides, with the
+     * mcpatcher root shadowing its optifine twin as for rule files; a
+     * shadowed copy is neither applied nor reported. A valid declared
+     * suffix replaces the default {@code _e}; an absent, unreadable, or
+     * invalid declaration keeps the default. A config counts as honoured
+     * (and leaves the unsupported list) only when the suffix it declares
+     * is the one applied and it carries no keys beyond
+     * {@code suffix.emissive} — unknown keys are config Facet does not
+     * implement and stay reported even when the suffix applies.
+     */
+    private static EmissiveConfig emissiveConfig(PackResourceSource source, List<String> allPaths) {
+        List<String> configs = new ArrayList<>();
+        for (String path : allPaths) {
+            String[] seg = path.split("/");
+            if (seg.length == 4 && seg[0].equals("assets") && seg[3].equals("emissive.properties")
+                    && (seg[2].equals("mcpatcher") || seg[2].equals("optifine"))) {
+                configs.add(path);
+            }
+        }
+        if (configs.isEmpty()) {
+            return new EmissiveConfig(EmissiveTextures.SUFFIX, Set.of());
+        }
+        configs.sort(Comparator.naturalOrder());
+        Set<String> honoured = new HashSet<>();
+        List<String> active = new ArrayList<>();
+        for (String path : configs) {
+            String[] seg = path.split("/");
+            String twin = "assets/" + seg[1] + "/mcpatcher/emissive.properties";
+            if (seg[2].equals("optifine") && configs.contains(twin)) {
+                honoured.add(path);
+            } else {
+                active.add(path);
+            }
+        }
+        Map<String, DeclaredSuffix> declared = new LinkedHashMap<>();
+        for (String path : active) {
+            declared.put(path, declaredSuffix(source, path));
+        }
+        String applied = EmissiveTextures.SUFFIX;
+        DeclaredSuffix first = declared.get(active.get(0));
+        if (first.suffix() != null) {
+            applied = first.suffix();
+        }
+        for (Map.Entry<String, DeclaredSuffix> e : declared.entrySet()) {
+            if (applied.equals(e.getValue().suffix()) && e.getValue().cleanKeys()) {
+                honoured.add(e.getKey());
+            }
+        }
+        return new EmissiveConfig(applied, Set.copyOf(honoured));
+    }
+
+    private static DeclaredSuffix declaredSuffix(PackResourceSource source, String path) {
+        try {
+            byte[] bytes = source.read(path);
+            if (bytes == null) {
+                return new DeclaredSuffix(null, false);
+            }
+            McPatcherProperties props = McPatcherProperties.parse(new InputStreamReader(
+                    new ByteArrayInputStream(bytes), StandardCharsets.UTF_8));
+            String value = props.get("suffix.emissive");
+            String suffix = value != null && EmissiveTextures.validSuffix(value.trim())
+                    ? value.trim() : null;
+            boolean clean = props.asMap().keySet().stream()
+                    .allMatch(key -> key.equals("suffix.emissive"));
+            return new DeclaredSuffix(suffix, clean);
+        } catch (IOException | RuntimeException e) {
+            // Unreadable config: default pairing, still reported unsupported.
+            return new DeclaredSuffix(null, false);
+        }
     }
 
     private static boolean hasMcpatcherTwin(List<String> candidates, Layout optifineLayout) {
