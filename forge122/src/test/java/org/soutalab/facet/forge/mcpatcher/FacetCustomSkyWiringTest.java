@@ -38,7 +38,8 @@ class FacetCustomSkyWiringTest {
         String validG5 = "startFadeIn=6:00\nendFadeIn=7:00\nendFadeOut=18:00\n";
         PackResourceSource pack = PackResourceSource.ofMap(Map.of(
                 "assets/minecraft/optifine/sky/world0/sky1.properties",
-                validG5.getBytes(StandardCharsets.UTF_8)));
+                validG5.getBytes(StandardCharsets.UTF_8),
+                "assets/minecraft/optifine/sky/world0/sky1.png", new byte[] {1}));
 
         FacetCustomSky.install(pack);
         assertTrue(FacetCustomSky.hasSkyLayers(0));

@@ -440,26 +440,34 @@ class CustomSkyContractTest {
         Map<String, byte[]> files = new LinkedHashMap<>();
         String validG5 = "startFadeIn=6:00\nendFadeIn=7:00\nendFadeOut=18:00\n";
         String validMc = "fade=false\n";
+        byte[] png = new byte[] {1, 2, 3};
 
         // G5 world0: sky0 (ignored), sky1, sky2, gap at sky3 -> sky4 NOT loaded
         files.put("assets/minecraft/optifine/sky/world0/sky0.properties", validG5.getBytes(StandardCharsets.UTF_8));
         files.put("assets/minecraft/optifine/sky/world0/sky1.properties", validG5.getBytes(StandardCharsets.UTF_8));
         files.put("assets/minecraft/optifine/sky/world0/sky2.properties", validG5.getBytes(StandardCharsets.UTF_8));
         files.put("assets/minecraft/optifine/sky/world0/sky4.properties", validG5.getBytes(StandardCharsets.UTF_8));
+        files.put("assets/minecraft/optifine/sky/world0/sky1.png", png);
+        files.put("assets/minecraft/optifine/sky/world0/sky2.png", png);
         // G5 world10: out of -1..9 -> recorded in rejected
         files.put("assets/minecraft/optifine/sky/world10/sky1.properties", validG5.getBytes(StandardCharsets.UTF_8));
         // G5 world-1 (the nether): in range, loads alongside MCPatcher layers below
         files.put("assets/minecraft/optifine/sky/world-1/sky1.properties", validG5.getBytes(StandardCharsets.UTF_8));
+        files.put("assets/minecraft/optifine/sky/world-1/sky1.png", png);
 
         // MCPatcher world-1: sky.properties (absent), sky0, sky1, gap at sky2 -> sky3 NOT loaded
         // plus sun.properties & moon_phases.properties
         files.put("assets/minecraft/mcpatcher/sky/world-1/sky0.properties", validMc.getBytes(StandardCharsets.UTF_8));
         files.put("assets/minecraft/mcpatcher/sky/world-1/sky1.properties", validMc.getBytes(StandardCharsets.UTF_8));
         files.put("assets/minecraft/mcpatcher/sky/world-1/sky3.properties", validMc.getBytes(StandardCharsets.UTF_8));
+        files.put("assets/minecraft/mcpatcher/sky/world-1/sky0.png", png);
+        files.put("assets/minecraft/mcpatcher/sky/world-1/sky1.png", png);
         files.put("assets/minecraft/mcpatcher/sky/world-1/sun.properties",
                 "source=./custom_sun.png\n".getBytes(StandardCharsets.UTF_8));
         files.put("assets/minecraft/mcpatcher/sky/world-1/moon_phases.properties",
                 "source=./custom_moon.png\n".getBytes(StandardCharsets.UTF_8));
+        files.put("assets/minecraft/mcpatcher/sky/world-1/custom_sun.png", png);
+        files.put("assets/minecraft/mcpatcher/sky/world-1/custom_moon.png", png);
 
         SkyPackScanner.Result result = SkyPackScanner.scan(PackResourceSource.ofMap(files));
 
@@ -494,6 +502,7 @@ class CustomSkyContractTest {
         // Valid layer: blend=color falls back to add in OPTIFINE_G5 with a warning.
         files.put("assets/minecraft/optifine/sky/world0/sky1.properties",
                 (validG5 + "blend=color\n").getBytes(StandardCharsets.UTF_8));
+        files.put("assets/minecraft/optifine/sky/world0/sky1.png", new byte[] {1});
         // Rejected layer: blend warning recorded before the missing-fade-times rejection.
         files.put("assets/minecraft/optifine/sky/world0/sky2.properties",
                 "blend=color\n".getBytes(StandardCharsets.UTF_8));
@@ -545,5 +554,53 @@ class CustomSkyContractTest {
                 MC_PATH, SkyLayer.Profile.MCPATCHER);
         assertTrue(mc.isValid());
         assertEquals(List.of("unknown key 'biome' ignored"), mc.warnings());
+    }
+
+    @Test
+    void aLayerWhoseSourceTextureIsMissingIsRejectedNotDrawn() throws IOException {
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        String validG5 = "startFadeIn=6:00\nendFadeIn=7:00\nendFadeOut=18:00\n";
+        // sky1: no source=, so the default sky1.png - which is absent. sky2: explicit missing source.
+        files.put("assets/minecraft/optifine/sky/world0/sky1.properties", validG5.getBytes(StandardCharsets.UTF_8));
+        files.put("assets/minecraft/optifine/sky/world0/sky2.properties",
+                (validG5 + "source=./gone.png\n").getBytes(StandardCharsets.UTF_8));
+        // sky3 loads: its texture exists. (A gap would stop enumeration before it, so this doubles
+        // as proof that rejected layers do not break the sequence.)
+        files.put("assets/minecraft/optifine/sky/world0/sky3.properties", validG5.getBytes(StandardCharsets.UTF_8));
+        files.put("assets/minecraft/optifine/sky/world0/sky3.png", new byte[] {1});
+
+        SkyPackScanner.Result result = SkyPackScanner.scan(PackResourceSource.ofMap(files));
+
+        assertEquals(1, result.layersFor(0).size());
+        assertEquals("assets/minecraft/optifine/sky/world0/sky3.properties",
+                result.layersFor(0).get(0).propertiesPath());
+        assertTrue(result.rejected().stream().anyMatch(r ->
+                r.path().equals("assets/minecraft/optifine/sky/world0/sky1.properties")
+                        && r.reason().contains("sky1.png")));
+        assertTrue(result.rejected().stream().anyMatch(r ->
+                r.path().equals("assets/minecraft/optifine/sky/world0/sky2.properties")
+                        && r.reason().contains("gone.png")));
+    }
+
+    @Test
+    void aCelestialOverrideWhoseTextureIsMissingIsRejected() throws IOException {
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        // A properties file must exist for the world dir to be discovered.
+        files.put("assets/minecraft/mcpatcher/sky/world0/sky1.properties",
+                "fade=false\n".getBytes(StandardCharsets.UTF_8));
+        files.put("assets/minecraft/mcpatcher/sky/world0/sky1.png", new byte[] {1});
+        files.put("assets/minecraft/mcpatcher/sky/world0/sun.properties",
+                "source=./missing_sun.png\n".getBytes(StandardCharsets.UTF_8));
+        files.put("assets/minecraft/mcpatcher/sky/world0/moon_phases.properties",
+                "source=./moon.png\n".getBytes(StandardCharsets.UTF_8));
+        files.put("assets/minecraft/mcpatcher/sky/world0/moon.png", new byte[] {1});
+
+        SkyPackScanner.Result result = SkyPackScanner.scan(PackResourceSource.ofMap(files));
+
+        assertTrue(result.sunByDimension().isEmpty());
+        assertNotNull(result.moonByDimension().get(0));
+        assertTrue(result.rejected().stream().anyMatch(r ->
+                r.path().equals("assets/minecraft/mcpatcher/sky/world0/sun.properties")
+                        && r.reason().contains("missing_sun.png")));
     }
 }

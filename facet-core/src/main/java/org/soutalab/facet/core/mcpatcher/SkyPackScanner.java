@@ -249,7 +249,31 @@ public final class SkyPackScanner {
             rejected.add(new RejectedEntry(path, parsed.rejectionReason()));
             return;
         }
+        String texture = parsed.layer().source();
+        if (!textureExists(source, allPaths, texture)) {
+            rejected.add(new RejectedEntry(path, "source texture not found: " + texture));
+            return;
+        }
         outLayers.add(parsed.layer());
+    }
+
+    /**
+     * Whether the resolved texture path exists in the merged resource set. {@code allPaths} covers
+     * the enumerated packs; a hit there is authoritative. A miss still tries {@code read}, because
+     * the merged source also reaches vanilla assets that no pack enumerates. A read failure counts
+     * as missing: the layer would bind a nonexistent texture and draw the magenta fallback skybox
+     * with no diagnostic either way.
+     */
+    private static boolean textureExists(PackResourceSource source, Set<String> allPaths, String path)
+            throws IOException {
+        if (allPaths.contains(path)) {
+            return true;
+        }
+        try {
+            return source.read(path) != null;
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
     }
 
     private static CelestialOverride tryLoadCelestial(
@@ -278,6 +302,10 @@ public final class SkyPackScanner {
         String resolved = SkyLayer.resolveSource(props.get("source"), path);
         if (resolved == null || resolved.isBlank()) {
             rejected.add(new RejectedEntry(path, "missing or unsafe celestial source path"));
+            return null;
+        }
+        if (!textureExists(source, allPaths, resolved)) {
+            rejected.add(new RejectedEntry(path, "celestial source texture not found: " + resolved));
             return null;
         }
         return new CelestialOverride(dimension, path, resolved);
