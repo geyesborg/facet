@@ -139,7 +139,7 @@ class CitRefusalContractTest {
         // matcher (CitEnchantmentNamesContractTest).
         assertNull(CitRule.refusal(props(ARMOR + "enchantments=minecraft:protection\n")));
         assertNull(CitRule.refusal(props(ARMOR + "enchantmentIDs=protection\n")));
-        assertRefused(ARMOR + "enchantments=examplemod:warding\n", "examplemod:warding");
+        assertRefused(ARMOR + "enchantments=minecraft:warding\n", "minecraft:warding");
         assertRefused(ARMOR + "enchantments=\n", "enchantments=");
         assertRefused(ARMOR + "enchantments=protection\nenchantmentIDs=0\n", "aliases");
     }
