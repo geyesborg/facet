@@ -47,6 +47,10 @@ import java.util.List;
  *   already carries (discrete channel selection for specular, plain averaging for
  *   normals) and placed by Minecraft's own upload rule ({@code origin >> level},
  *   {@code size >> level}), never by averaging the whole canvas across sprite borders;</li>
+ *   <li>a companion authored off its slot size is scaled by the format's own
+ *   interpolation rule ({@link TextureFormat#canInterpolateValues}): normals
+ *   bilinearly, specular by nearest texel, because its channels carry discrete
+ *   ids and thresholded flags that an average would invent values between;</li>
  *   <li>an animated companion contributes its first frame only - the base atlas's
  *   animation rewrites its region per tick and no companion follows it (recorded as a
  *   remainder in the lane record, not silently claimed).</li>
@@ -261,6 +265,41 @@ public final class AtlasPbrCompanionComposer {
         return dst;
     }
 
+    /**
+     * Nearest-texel scaling of an ABGR field, centre-aligned like
+     * {@link #scaleBilinear}: a destination texel takes the source texel its own
+     * centre falls in, so an equal-size scale is the identity and every output
+     * texel is a texel the pack actually authored - no channel value is invented.
+     */
+    static int[] scaleNearest(int[] src, int srcWidth, int srcHeight, int dstWidth, int dstHeight) {
+        if (srcWidth == dstWidth && srcHeight == dstHeight) {
+            return src;
+        }
+        int[] dst = new int[dstWidth * dstHeight];
+        for (int y = 0; y < dstHeight; y++) {
+            int srcY = Math.min(srcHeight - 1, (int) ((y + 0.5) * srcHeight / dstHeight));
+            for (int x = 0; x < dstWidth; x++) {
+                int srcX = Math.min(srcWidth - 1, (int) ((x + 0.5) * srcWidth / dstWidth));
+                dst[y * dstWidth + x] = src[srcY * srcWidth + srcX];
+            }
+        }
+        return dst;
+    }
+
+    /**
+     * Scales one companion kind to its slot by the LabPBR format's interpolation
+     * rule: kinds whose values may be interpolated (normals) scale bilinearly,
+     * kinds whose may not (specular's discrete channels) scale by nearest texel.
+     */
+    static int[] scaleCompanion(int[] src, int srcWidth, int srcHeight,
+                                int dstWidth, int dstHeight, PBRType type) {
+        TextureFormat labPbr = TextureFormat.Registry.INSTANCE.create("lab-pbr", null);
+        if (labPbr != null && !labPbr.canInterpolateValues(type)) {
+            return scaleNearest(src, srcWidth, srcHeight, dstWidth, dstHeight);
+        }
+        return scaleBilinear(src, srcWidth, srcHeight, dstWidth, dstHeight);
+    }
+
     private static double clamp(double value, double min, double max) {
         return Math.max(min, Math.min(max, value));
     }
@@ -427,7 +466,7 @@ public final class AtlasPbrCompanionComposer {
         IResource resource = null;
         try {
             resource = resourceManager.getResource(location);
-            return decodeCompanionPixels(resource.getInputStream(), targetWidth, targetHeight);
+            return decodeCompanionPixels(resource.getInputStream(), targetWidth, targetHeight, type);
         } catch (IOException | RuntimeException failure) {
             return null;
         } finally {
@@ -460,7 +499,8 @@ public final class AtlasPbrCompanionComposer {
      * at up to twice the slot decodes whole and keeps the exact bilinear downscale),
      * and the result is then scaled to the slot exactly as before.
      */
-    static int[] decodeCompanionPixels(InputStream stream, int targetWidth, int targetHeight) {
+    static int[] decodeCompanionPixels(InputStream stream, int targetWidth, int targetHeight,
+                                       PBRType type) {
         if (stream == null || targetWidth <= 0 || targetHeight <= 0) {
             return null;
         }
@@ -501,8 +541,8 @@ public final class AtlasPbrCompanionComposer {
                 if (decodedWidth == targetWidth && decodedHeight == targetHeight) {
                     return abgr;
                 }
-                return scaleBilinear(abgr, decodedWidth, decodedHeight,
-                        targetWidth, targetHeight);
+                return scaleCompanion(abgr, decodedWidth, decodedHeight,
+                        targetWidth, targetHeight, type);
             } finally {
                 reader.dispose();
             }
