@@ -103,6 +103,9 @@ public final class ShaderPackRuntime {
     }
     private final FacetPackCompiler compiler = new FacetPackCompiler();
     private final Map<String, String> pendingOptionValues = new LinkedHashMap<>();
+    /** (pack, option) pairs whose dropped null override was already warned about. */
+    static final java.util.Set<String> NULL_OVERRIDE_WARNED =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final PackActivationMachine machine;
 
     private String activePackName;
@@ -312,6 +315,38 @@ public final class ShaderPackRuntime {
     }
 
     /**
+     * The overrides handed to the compiler, with null entries dropped.
+     * {@link Map#copyOf} refuses null keys and values, so a {@code "NAME": null}
+     * entry saved in facet-options.json (or otherwise written into the pending
+     * map) used to throw a bare NPE out of {@link #activate} and park the pack
+     * in COMPILE_FAILED without naming the key. A null entry now falls back to
+     * the pack's own default for that option and is named in a one-time
+     * warning, so one malformed override cannot take the whole pack down.
+     */
+    Map<String, String> optionOverridesForCompile(String packName) {
+        Map<String, String> filtered = new LinkedHashMap<>(pendingOptionValues.size());
+        for (Map.Entry<String, String> entry : pendingOptionValues.entrySet()) {
+            if (entry.getKey() == null || entry.getValue() == null) {
+                warnNullOverrideOnce(packName, entry.getKey());
+            } else {
+                filtered.put(entry.getKey(), entry.getValue());
+            }
+        }
+        return Map.copyOf(filtered);
+    }
+
+    private static void warnNullOverrideOnce(String packName, String optionKey) {
+        if (!NULL_OVERRIDE_WARNED.add(packName + '\n' + optionKey)) {
+            return;
+        }
+        ShaderLogger.LOGGER.warn(
+                "Shader pack '{}': dropping the null option override '{}' - a null"
+                        + " value cannot be compiled; the option uses the pack's own"
+                        + " default. Fix or remove the saved entry (facet-options.json).",
+                packName, optionKey);
+    }
+
+    /**
      * The active pack's own text for {@code key} in {@code language} (falling back to its
      * {@code en_us} file), or {@code fallback} when no pack is active or the pack has no such
      * entry. The option menu labels its rows with this ({@code option.<NAME>},
@@ -399,7 +434,7 @@ public final class ShaderPackRuntime {
             // from the defaults. Before a device exists the floor still applies.
             PackCompilerCapabilities caps = PackCompilerCapabilities.deviceOrDefault();
             CompiledShaderPack compiled = compiler.compile(shadersRoot,
-                    Map.copyOf(pendingOptionValues),
+                    optionOverridesForCompile(packName),
                     FacetPackCompiler.defaultEnvironmentDefines(caps), dimension, caps);
             this.compiledPack = compiled;
             this.activePackName = packName;
