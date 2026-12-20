@@ -19,8 +19,8 @@ import java.util.regex.PatternSyntaxException;
  * {@code (100 * damage) / maxDamage} truncated; {@code nbt.*}
  * conditions support the {@code !} negation, the
  * {@code regex:}/{@code pattern:} value forms with their
- * case-insensitive {@code iregex:}/{@code ipattern:} counterparts, and the
- * numeric {@code range:} form. The MCPatcher
+ * case-insensitive {@code iregex:}/{@code ipattern:} counterparts, the
+ * numeric {@code range:} form, and the {@code exists:} presence form. The MCPatcher
  * {@code damageMask} key is carried by {@link CitRule} and ANDed with
  * the stack damage before comparison (before the percent conversion
  * when {@code damagePercentage} is set).</p>
@@ -150,9 +150,11 @@ public final class CitMatcher {
      * lists by numeric index or {@code *} (any element). The value form
      * is an exact string match, {@code regex:<re>} (full match),
      * {@code pattern:<glob>} ({@code *}/{@code ?} wildcards), the
-     * case-insensitive {@code iregex:}/{@code ipattern:} counterparts, or
-     * {@code range:<ints and X-Y ranges>} (integral values only), each
-     * optionally negated by a leading {@code !} (OptiFine form, D6).
+     * case-insensitive {@code iregex:}/{@code ipattern:} counterparts,
+     * {@code range:<ints and X-Y ranges>} (integral values only), or
+     * {@code exists:true}/{@code exists:false} (whether the path is
+     * defined at all), each optionally negated by a leading {@code !}
+     * (OptiFine form, D6).
      */
     static boolean nbtConditionMatches(Map<String, Object> nbt, String path, String expected) {
         if (nbtValueRefusal(expected) != null) {
@@ -162,6 +164,15 @@ public final class CitMatcher {
         String want = negate ? expected.substring(1) : expected;
         List<Object> values = new ArrayList<>();
         collect(nbt, path.split("\\."), 0, values);
+        if (want != null && want.startsWith("exists:")) {
+            // Presence, not value: exists:true matches when the path is
+            // defined (for a * segment, when any element defines it),
+            // exists:false when it is not. The refusal check above has
+            // already limited the body to true/false.
+            boolean present = !values.isEmpty();
+            boolean wanted = want.substring("exists:".length()).equals("true");
+            return negate != (present == wanted);
+        }
         boolean any = false;
         for (Object value : values) {
             if (valueMatches(value, want)) {
@@ -204,16 +215,17 @@ public final class CitMatcher {
     /**
      * Why an {@code nbt.*} value cannot be matched exactly, or null when it can. The value
      * forms Facet implements are plain text, {@code pattern:}/{@code ipattern:},
-     * {@code regex:}/{@code iregex:} and {@code range:}, each optionally negated
-     * with a leading {@code !}; a {@code regex:}/{@code iregex:} must compile and
-     * a {@code range:} must parse.
+     * {@code regex:}/{@code iregex:}, {@code range:} and {@code exists:}, each
+     * optionally negated with a leading {@code !}; a {@code regex:}/{@code iregex:}
+     * must compile, a {@code range:} must parse, and an {@code exists:} body must
+     * be exactly {@code true} or {@code false}.
      */
     static String nbtValueRefusal(String expected) {
         if (expected == null) {
             return null;
         }
         String want = expected.startsWith("!") ? expected.substring(1) : expected;
-        for (String unsupported : new String[]{"exists:", "raw:"}) {
+        for (String unsupported : new String[]{"raw:"}) {
             if (want.startsWith(unsupported)) {
                 return unsupported + " values are not supported";
             }
@@ -229,6 +241,12 @@ public final class CitMatcher {
         }
         if (want.startsWith("range:") && parseRange(want.substring("range:".length())) == null) {
             return "invalid range (" + want.substring("range:".length()) + ")";
+        }
+        if (want.startsWith("exists:")) {
+            String body = want.substring("exists:".length());
+            if (!body.equals("true") && !body.equals("false")) {
+                return "invalid exists (" + body + ")";
+            }
         }
         return null;
     }
