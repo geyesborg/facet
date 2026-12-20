@@ -216,9 +216,22 @@ public class ExpressionResolver {
         } else if (expression instanceof IdToken token) {
             final String name = token.getId();
             Type type = this.variableTypeMap.apply(name);
-            if (type == null)
-                throw new RuntimeException("Unknown variable: " + name);
-            if (type.equals(targetType)) {
+            if (type == null) {
+                ConstantExpression literal = this.resolveBooleanLiteral(name);
+                if (literal == null)
+                    throw new RuntimeException("Unknown variable: " + name);
+                if (literal.getType().equals(targetType)) {
+                    this.log("[DEBUG] resolved literal %s to type %s", name, targetType);
+                    return literal;
+                }
+                if (!allowImplicit) {
+                    this.log("[DEBUG] failed to resolve literal %s (of type %s) to type %s without implicit casts",
+                        name, literal.getType(), targetType);
+                    return null;
+                }
+                castable = literal;
+                innerType = literal.getType();
+            } else if (type.equals(targetType)) {
                 log("[DEBUG] resolved variable %s to type %s", name, targetType);
                 // TODO: We should add a variable provider (and have this as default)
                 //       doing so would remove the need for a FunctionContext.
@@ -233,25 +246,26 @@ public class ExpressionResolver {
                         return context.hasVariable(name) ? context.getVariable(name) : this;
                     }
                 };
-            }
-            if (!allowImplicit) {
-                log("[DEBUG] failed to resolve variable %s (of type %s) to type %s without implicit casts",
-                    name, type, targetType);
-                return null;
-            }
-            // TODO duplicate of above
-            castable = new VariableExpression() {
-                @Override
-                public void evaluateTo(FunctionContext c, FunctionReturn r) {
-                    c.getVariable(name).evaluateTo(c, r);
+            } else {
+                if (!allowImplicit) {
+                    log("[DEBUG] failed to resolve variable %s (of type %s) to type %s without implicit casts",
+                        name, type, targetType);
+                    return null;
                 }
+                // TODO duplicate of above
+                castable = new VariableExpression() {
+                    @Override
+                    public void evaluateTo(FunctionContext c, FunctionReturn r) {
+                        c.getVariable(name).evaluateTo(c, r);
+                    }
 
-                @Override
-                public Expression partialEval(FunctionContext context, FunctionReturn functionReturn) {
-                    return context.hasVariable(name) ? context.getVariable(name) : this;
-                }
-            };
-            innerType = type;
+                    @Override
+                    public Expression partialEval(FunctionContext context, FunctionReturn functionReturn) {
+                        return context.hasVariable(name) ? context.getVariable(name) : this;
+                    }
+                };
+                innerType = type;
+            }
         } else {
             throw new RuntimeException("unexpected token: " + expression.toString());
         }
@@ -267,6 +281,23 @@ public class ExpressionResolver {
 		}
 		this.log("[DEBUG] failed to resolved %s to type %s, even using implicit casts", expression, targetType);
 		return null;
+	}
+
+	private ConstantExpression resolveBooleanLiteral(String name) {
+		final boolean value;
+		if (name.equals("true")) {
+			value = true;
+		} else if (name.equals("false")) {
+			value = false;
+		} else {
+			return null;
+		}
+		return new ConstantExpression(Type.Boolean) {
+			@Override
+			public void evaluateTo(FunctionContext context, FunctionReturn functionReturn) {
+				functionReturn.booleanReturn = value;
+			}
+		};
 	}
 
 	private ConstantExpression resolveNumber(String s) {
