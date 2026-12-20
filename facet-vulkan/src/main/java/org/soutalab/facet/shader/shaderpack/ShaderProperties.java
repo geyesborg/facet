@@ -5,6 +5,7 @@ import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2BooleanMap;
 import it.unimi.dsi.fastutil.objects.Object2BooleanOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Object2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import org.soutalab.facet.shader.model.ShaderStorageInfo;
@@ -116,7 +117,20 @@ public class ShaderProperties {
 	@Getter private List<String> optionalFeatureFlags = new ArrayList<>();
 	@Getter private final Object2ObjectMap<String, ImageInformation> customImages = new Object2ObjectOpenHashMap<>();
 	@Getter private final Int2ObjectMap<ShaderStorageInfo> bufferObjects = new Int2ObjectOpenHashMap<>();
-	@Getter private final Object2ObjectMap<String, TextureDefinition> irisCustomTextures = new Object2ObjectOpenHashMap<>();
+	// Insertion-ordered so "the first N" is a defined set: ShaderPack loads
+	// these in directive order under its aggregate byte cap.
+	@Getter private final Object2ObjectMap<String, TextureDefinition> irisCustomTextures = new Object2ObjectLinkedOpenHashMap<>();
+
+	// Every texture.<stage>.<name> / customTexture.<name> directive ends up
+	// as one retained texture copy per sampler in ShaderPack, so an
+	// unbounded count is an unbounded retention vector (10k directives over
+	// a 1 MiB PNG retain ~10 GiB). Cap the accepted count at a value far
+	// past what real packs declare, warn once, and keep the first entries
+	// in file order. The byte-side aggregate cap lives in ShaderPack where
+	// the sizes are known.
+	static final int MAX_CUSTOM_TEXTURES = 1024;
+	private int customTextureCount;
+	private boolean customTextureLimitWarned;
 	private int customTexAmount;
 
 	private ShaderProperties() {
@@ -411,6 +425,10 @@ public class ShaderProperties {
 
 				final TextureStage stage = optionalTextureStage.get();
 
+				if (!acceptCustomTexture(key)) {
+					return;
+				}
+
 				if (parts.length > 1) {
 					// Raw texture: parsed with the same tolerant form as the
 					// customTexture. path (parseTextureDefinition) - every token is
@@ -451,7 +469,7 @@ public class ShaderProperties {
 				String newSamplerName = "customtex" + customTexAmount;
 				customTexAmount++;
 				customTexturePatching.put(new Tri<>(samplerName, TextureType.TEXTURE_2D, stage), newSamplerName);
-				customTextures.computeIfAbsent(stage, _stage -> new Object2ObjectOpenHashMap<>())
+				customTextures.computeIfAbsent(stage, _stage -> new Object2ObjectLinkedOpenHashMap<>())
 						.put(newSamplerName, new TextureDefinition.PNGDefinition(value));
 			});
 
@@ -478,6 +496,9 @@ public class ShaderProperties {
 
 			// Parse custom textures: customTexture.<name> = <path> [type format sizeX [sizeY [sizeZ]] pixelFormat pixelType]
 			handlePassDirective("customTexture.", key, value, samplerName -> {
+				if (!acceptCustomTexture(key)) {
+					return;
+				}
 				final TextureDefinition definition = parseTextureDefinition("customTexture." + samplerName, value);
 				if (definition != null) {
 					irisCustomTextures.put(samplerName, definition);
@@ -536,6 +557,25 @@ public class ShaderProperties {
 			handleWhitespacedListDirective(key, value, "screen", options -> mainScreenOptions = options);
 			handlePrefixedWhitespacedListDirective("screen.", key, value, subScreenOptions::put);
 		});
+	}
+
+	// Admits a texture.*/customTexture.* directive while the count cap has
+	// room; past it the directive is ignored and the one warning names the
+	// cap and the first ignored key. Accepted slots are spent even if the
+	// value later fails to parse, so a bad line cannot reshuffle which
+	// directives fit.
+	private boolean acceptCustomTexture(String key) {
+		if (customTextureCount >= MAX_CUSTOM_TEXTURES) {
+			if (!customTextureLimitWarned) {
+				customTextureLimitWarned = true;
+				ShaderLogger.LOGGER.warn("shaders.properties declares more than " + MAX_CUSTOM_TEXTURES
+						+ " custom textures; keeping the first " + MAX_CUSTOM_TEXTURES
+						+ " and ignoring the rest, starting at " + key);
+			}
+			return false;
+		}
+		customTextureCount++;
+		return true;
 	}
 
 	private static void handleBooleanValue(String key, String value, BooleanConsumer handler) {

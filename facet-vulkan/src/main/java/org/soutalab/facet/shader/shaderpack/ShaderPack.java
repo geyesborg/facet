@@ -77,6 +77,16 @@ public class ShaderPack {
 		MAX_DIMENSION_CACHE = configured == 0 ? 0 : Math.max(PINNED_DIMENSIONS.size(), configured);
 	}
 
+	// Aggregate bound on the per-sampler texture copies retained in
+	// customTextureDataMap / irisCustomTextureDataMap: without it, N sampler
+	// directives over one PNG retain N full copies (10k x 1 MiB ~ 10 GiB).
+	// ShaderProperties.MAX_CUSTOM_TEXTURES caps the count side. The first
+	// textures in directive order are kept; entries past the budget are
+	// dropped with one warning, matching how a failed read drops only that
+	// texture. Package-visible so tests can pin the default without a
+	// quarter-gigabyte fixture.
+	static final long MAX_CUSTOM_TEXTURE_BYTES = 268_435_456L;
+
     public final CustomUniforms.Builder customUniforms;
 
 	private final ProgramSet base;
@@ -122,6 +132,14 @@ public class ShaderPack {
 	 * @throws IOException if there are any IO errors during shader pack loading.
 	 */
 	public ShaderPack(Path root, Map<String, String> changedConfigs, Iterable<StringPair> environmentDefines) throws IOException, IllegalStateException {
+		this(root, changedConfigs, environmentDefines, MAX_CUSTOM_TEXTURE_BYTES);
+	}
+
+	// The byte budget is a constructor parameter (not a mutable field) so a
+	// test can exercise the real load path with a small cap instead of
+	// writing hundreds of MiB of fixture textures.
+	ShaderPack(Path root, Map<String, String> changedConfigs, Iterable<StringPair> environmentDefines,
+			   long maxCustomTextureBytes) throws IOException, IllegalStateException {
 		Objects.requireNonNull(root);
 
 
@@ -372,28 +390,59 @@ public class ShaderPack {
 			}
 		}).orElse(null);
 
-		shaderProperties.getCustomTextures().forEach((textureStage, customTexturePropertiesMap) -> {
+		long customTextureBytes = 0;
+		int customTexturesDropped = 0;
+
+		for (Map.Entry<TextureStage, Object2ObjectMap<String, TextureDefinition>> stageEntry
+				: shaderProperties.getCustomTextures().entrySet()) {
 			Object2ObjectMap<String, CustomTextureData> innerCustomTextureDataMap = new Object2ObjectOpenHashMap<>();
-			customTexturePropertiesMap.forEach((samplerName, definition) -> {
+			for (Map.Entry<String, TextureDefinition> textureEntry : stageEntry.getValue().entrySet()) {
+				final String samplerName = textureEntry.getKey();
+				final TextureDefinition definition = textureEntry.getValue();
+				final CustomTextureData data;
 				try {
-					innerCustomTextureDataMap.put(samplerName, readTexture(root, definition));
+					data = readTexture(root, definition);
 				} catch (IOException e) {
 					ShaderLogger.LOGGER.error("Unable to read the custom texture at " + definition.getName(), e);
+					continue;
 				}
-			});
+				final long bytes = textureContentBytes(data);
+				if (customTextureBytes + bytes > maxCustomTextureBytes) {
+					customTexturesDropped++;
+					continue;
+				}
+				customTextureBytes += bytes;
+				innerCustomTextureDataMap.put(samplerName, data);
+			}
 
-			customTextureDataMap.put(textureStage, innerCustomTextureDataMap);
-		});
+			customTextureDataMap.put(stageEntry.getKey(), innerCustomTextureDataMap);
+		}
 
 		// Process irisCustomTextures (direct custom textures via customTexture.<name>=<path>)
-		shaderProperties.getIrisCustomTextures().forEach((samplerName, definition) -> {
+		for (Map.Entry<String, TextureDefinition> textureEntry : shaderProperties.getIrisCustomTextures().entrySet()) {
+			final String samplerName = textureEntry.getKey();
+			final TextureDefinition definition = textureEntry.getValue();
+			final CustomTextureData data;
 			try {
-				irisCustomTextureDataMap.put(samplerName, readTexture(root, definition));
-				ShaderLogger.LOGGER.debug("[CustomTextures] Loaded customTexture.{} from {}", samplerName, definition.getName());
+				data = readTexture(root, definition);
 			} catch (IOException e) {
 				ShaderLogger.LOGGER.error("Unable to read custom texture for sampler " + samplerName + " at " + definition.getName(), e);
+				continue;
 			}
-		});
+			final long bytes = textureContentBytes(data);
+			if (customTextureBytes + bytes > maxCustomTextureBytes) {
+				customTexturesDropped++;
+				continue;
+			}
+			customTextureBytes += bytes;
+			irisCustomTextureDataMap.put(samplerName, data);
+			ShaderLogger.LOGGER.debug("[CustomTextures] Loaded customTexture.{} from {}", samplerName, definition.getName());
+		}
+
+		if (customTexturesDropped > 0) {
+			ShaderLogger.LOGGER.warn("Dropped {} custom texture(s): retained custom texture data reached the {} byte cap",
+					customTexturesDropped, maxCustomTextureBytes);
+		}
 
         this.customUniforms = shaderProperties.getCustomUniforms();
 		this.customImages = shaderProperties.getCustomImages();
@@ -536,6 +585,21 @@ public class ShaderPack {
 											   ImmutableList<String> potentialFileNames, String folderName) throws IOException {
 		return ShaderPackSourceNames.findPresentSources(starts, root,
 				AbsolutePackPath.fromAbsolutePath("/" + folderName), potentialFileNames);
+	}
+
+	/**
+	 * Bytes retained by a loaded texture entry. Markers ({@code LightmapMarker},
+	 * {@code ResourceData}) hold no pixel copy and cost nothing against the
+	 * aggregate cap.
+	 */
+	private static long textureContentBytes(CustomTextureData data) {
+		if (data instanceof CustomTextureData.PngData png) {
+			return png.getContent().length;
+		}
+		if (data instanceof CustomTextureData.RawData raw) {
+			return raw.getContent().length;
+		}
+		return 0;
 	}
 
 	/**
