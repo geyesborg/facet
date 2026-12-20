@@ -342,6 +342,28 @@ public class IrisFunctions {
 				IrisFunctions.addUnaryOpJOML("abs", VectorType.VEC3, Vector3f::absolute);
 				IrisFunctions.addUnaryOpJOML("abs", VectorType.VEC4, Vector4f::absolute);
 
+				// GLSL integer bit functions (genIType): bitCount,
+				// findLSB, findMSB and bitfieldReverse were
+				// unregistered, so a custom uniform using them
+				// failed to resolve and dropped. findLSB returns
+				// -1 for 0; findMSB returns -1 for 0 and -1, and
+				// for negative values the position of the most
+				// significant 0 bit.
+				IrisFunctions.<I2IFunction>addVectorizable("bitCount", Integer::bitCount);
+				IrisFunctions.addIntVecUnary("bitCount", Integer::bitCount);
+				IrisFunctions.<I2IFunction>addVectorizable("findLSB",
+					(a) -> a == 0 ? -1 : Integer.numberOfTrailingZeros(a));
+				IrisFunctions.addIntVecUnary("findLSB",
+					(a) -> a == 0 ? -1 : Integer.numberOfTrailingZeros(a));
+				IrisFunctions.<I2IFunction>addVectorizable("findMSB",
+					(a) -> a == 0 || a == -1 ? -1
+						: 31 - Integer.numberOfLeadingZeros(a > 0 ? a : ~a));
+				IrisFunctions.addIntVecUnary("findMSB",
+					(a) -> a == 0 || a == -1 ? -1
+						: 31 - Integer.numberOfLeadingZeros(a > 0 ? a : ~a));
+				IrisFunctions.<I2IFunction>addVectorizable("bitfieldReverse", Integer::reverse);
+				IrisFunctions.addIntVecUnary("bitfieldReverse", Integer::reverse);
+
 
 				IrisFunctions.<F2FFunction>add("sign", Math::signum);
 				IrisFunctions.addFloatVecUnary("sign", Math::signum);
