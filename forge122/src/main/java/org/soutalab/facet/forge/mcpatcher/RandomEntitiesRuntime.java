@@ -64,7 +64,7 @@ public final class RandomEntitiesRuntime {
             this.origY = origY;
             this.origZ = origZ;
             this.origBiome = origBiome;
-            this.baby = entity.isChild();
+            this.baby = isBaby(entity);
             this.profession = professionOf(entity);
         }
     }
@@ -132,11 +132,11 @@ public final class RandomEntitiesRuntime {
                 Integer profession = professionOf(entity);
                 boolean professionChanged = profession == null ? existing.profession != null
                         : !profession.equals(existing.profession);
-                if (existing.baby != entity.isChild() || professionChanged) {
+                if (existing.baby != isBaby(entity) || professionChanged) {
                     // Grew up / was made a baby, or profession changed:
                     // baby.N / professions.N answers are stale for every
                     // texture of this entity.
-                    existing.baby = entity.isChild();
+                    existing.baby = isBaby(entity);
                     existing.profession = profession;
                     TEXTURE_CACHE.evictEntity(entityId);
                 } else {
@@ -162,7 +162,7 @@ public final class RandomEntitiesRuntime {
                     info.origY,
                     info.origZ,
                     info.origBiome,
-                    entity.isChild(),
+                    isBaby(entity),
                     professionOf(entity));
             ResourceLocation resolved = chosenPath.equals(baseAssetPath)
                     ? baseTexture
@@ -170,6 +170,15 @@ public final class RandomEntitiesRuntime {
             TEXTURE_CACHE.put(cacheKey, resolved);
             return resolved;
         }
+    }
+
+    /**
+     * Live child state. {@code EntityAgeable.isChild()} reads
+     * {@code world.isRemote}, so a world-less entity (test fixtures,
+     * pre-spawn) counts as an adult instead of throwing.
+     */
+    private static boolean isBaby(EntityLivingBase entity) {
+        return entity.world != null && entity.isChild();
     }
 
     /** Live villager profession id, or {@code null} for entities without one. */
