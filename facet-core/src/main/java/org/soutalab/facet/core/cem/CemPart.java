@@ -6,7 +6,9 @@ import java.util.List;
  * Immutable value representation of one custom CEM part (or submodel).
  * {@code rotateX/Y/Z} are stored in radians (converted from JSON degrees at parse time);
  * {@code translateX/Y/Z}, {@code rotateX/Y/Z}, and {@code boxes}/{@code sprites} already reflect
- * {@code invertAxis}. Child draw order is strictly {@code submodels} insertion order.
+ * {@code invertAxis}. {@code texture} is the part's effective sheet: its own {@code texture}
+ * when declared, otherwise inherited from the parent part or the {@code .jem} root.
+ * Child draw order is strictly {@code submodels} insertion order.
  */
 public record CemPart(
         int index,
@@ -27,6 +29,7 @@ public record CemPart(
         boolean mirrorU,
         boolean mirrorV,
         String invertAxis,
+        String texture,
         List<CemBox> boxes,
         List<CemSprite> sprites,
         List<CemPart> submodels) {

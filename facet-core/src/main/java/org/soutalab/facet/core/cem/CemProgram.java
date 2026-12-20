@@ -80,6 +80,51 @@ public final class CemProgram {
 
     public String modelName() { return modelName; }
     public String texturePath() { return texturePath; }
+
+    /**
+     * The root {@code texture} resolved to a pack-relative path
+     * ({@code assets/<namespace>/...png}), or {@code null} when the program declares no
+     * usable root sheet. This is the sheet the renderer binds for the whole entity.
+     */
+    public String resolvedTexturePath() {
+        return resolveTexturePath(texturePath);
+    }
+
+    /**
+     * Resolves a CEM {@code texture} value per {@code cem_part.txt}: a bare name looks in
+     * {@code assets/minecraft/optifine/cem/}, {@code ./} is relative to that folder,
+     * {@code ~/} to {@code assets/minecraft/optifine/}, a {@code folder/name} path to
+     * {@code assets/minecraft/}, and {@code mod:folder/name} to {@code assets/mod/}.
+     * The {@code .png} suffix is optional. Blank values and {@code ..} traversal resolve
+     * to {@code null} (no sheet), never outside the pack.
+     */
+    public static String resolveTexturePath(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String value = raw.trim().replace('\\', '/');
+        if (value.contains("..")) {
+            return null;
+        }
+        String resolved;
+        int colon = value.indexOf(':');
+        if (value.startsWith("./")) {
+            resolved = "assets/minecraft/optifine/cem/" + value.substring(2);
+        } else if (value.startsWith("~/")) {
+            resolved = "assets/minecraft/optifine/" + value.substring(2);
+        } else if (colon > 0) {
+            resolved = "assets/" + value.substring(0, colon) + "/" + value.substring(colon + 1);
+        } else if (value.indexOf('/') < 0) {
+            resolved = "assets/minecraft/optifine/cem/" + value;
+        } else {
+            resolved = "assets/minecraft/" + (value.startsWith("/") ? value.substring(1) : value);
+        }
+        if (!resolved.endsWith(".png")) {
+            resolved += ".png";
+        }
+        return resolved;
+    }
+
     public int textureWidth() { return textureWidth; }
     public int textureHeight() { return textureHeight; }
     public List<PartSlot> parts() { return parts; }
@@ -91,14 +136,19 @@ public final class CemProgram {
      * What this program asks for that the renderer never does, or an empty list. The live
      * seat only copies translate, offset and rotate onto vanilla parts, so a custom part with
      * boxes or sprites (here or in a submodel) is never drawn, and a custom part scale or an
-     * animation of {@code sx}/{@code sy}/{@code sz} is never applied. {@code attach} is not
+     * animation of {@code sx}/{@code sy}/{@code sz} is never applied. The root
+     * {@code texture} sheet is bound for the whole entity, so a part sheet that differs
+     * from the root sheet is never bound (per-part binding needs the custom-geometry
+     * render seat). {@code attach} is not
      * reported: it is false by default and animation-only packs work without it.
      */
     public List<String> unsupportedFeatures() {
         List<String> geometry = new ArrayList<>();
         List<String> scaled = new ArrayList<>();
+        List<String> partTextures = new ArrayList<>();
+        String rootSheet = resolvedTexturePath();
         for (CemModelEntry entry : models) {
-            collectUnsupported(entry.customPart(), geometry, scaled);
+            collectUnsupported(entry.customPart(), geometry, scaled, partTextures, rootSheet);
             for (CemAnimation anim : entry.animations()) {
                 CemVariableType v = anim.variable();
                 if (v == CemVariableType.SX || v == CemVariableType.SY || v == CemVariableType.SZ) {
@@ -113,10 +163,14 @@ public final class CemProgram {
         if (!scaled.isEmpty()) {
             out.add("scale is never applied (" + String.join(", ", scaled) + ")");
         }
+        if (!partTextures.isEmpty()) {
+            out.add("per-part texture is never bound (" + String.join(", ", partTextures) + ")");
+        }
         return out;
     }
 
-    private static void collectUnsupported(CemPart part, List<String> geometry, List<String> scaled) {
+    private static void collectUnsupported(CemPart part, List<String> geometry, List<String> scaled,
+            List<String> partTextures, String rootSheet) {
         String id = part.id() == null ? "?" : part.id();
         if (!part.boxes().isEmpty() || !part.sprites().isEmpty()) {
             geometry.add(id);
@@ -124,8 +178,12 @@ public final class CemProgram {
         if (part.scale() != 1.0f) {
             scaled.add(id);
         }
+        String sheet = resolveTexturePath(part.texture());
+        if (sheet != null && !sheet.equals(rootSheet)) {
+            partTextures.add(id);
+        }
         for (CemPart child : part.submodels()) {
-            collectUnsupported(child, geometry, scaled);
+            collectUnsupported(child, geometry, scaled, partTextures, rootSheet);
         }
     }
 

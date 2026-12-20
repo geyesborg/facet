@@ -171,7 +171,7 @@ public final class CemModelParser {
                 }
                 int vanillaIdx = ensureVanillaPart(partName);
                 boolean attach = optionalBool(merged, "attach", false);
-                CemPart customPart = buildPart(merged, vanillaIdx, rootTexSize[0], rootTexSize[1]);
+                CemPart customPart = buildPart(merged, vanillaIdx, rootTexSize[0], rootTexSize[1], texturePath);
                 pending.add(new PendingEntry(partName, vanillaIdx, attach, customPart, merged.get("animations")));
             }
 
@@ -258,11 +258,14 @@ public final class CemModelParser {
             return idx;
         }
 
-        private CemPart buildPart(CemJson.Obj obj, int parentIndex, int parentTexW, int parentTexH) {
+        private CemPart buildPart(CemJson.Obj obj, int parentIndex, int parentTexW, int parentTexH,
+                String parentTexture) {
             if (parts.size() >= CemLimits.MAX_PART_NODES) {
                 throw new CemParseException("Part node count exceeds max " + CemLimits.MAX_PART_NODES);
             }
             String id = optionalString(obj, "id");
+            String ownTexture = optionalString(obj, "texture");
+            String texture = ownTexture == null || ownTexture.isBlank() ? parentTexture : ownTexture;
             int[] texSize = optionalIntPair(obj, "textureSize", parentTexW, parentTexH);
             String invertAxis = optionalString(obj, "invertAxis");
             if (invertAxis == null) {
@@ -303,7 +306,7 @@ public final class CemModelParser {
                 if (!(singleSub instanceof CemJson.Obj subObj)) {
                     throw new CemParseException("'submodel' must be a JSON object");
                 }
-                submodels.add(buildPart(subObj, myIndex, texSize[0], texSize[1]));
+                submodels.add(buildPart(subObj, myIndex, texSize[0], texSize[1], texture));
             }
             CemJson multiSubs = obj.get("submodels");
             if (multiSubs != null && !(multiSubs instanceof CemJson.Null)) {
@@ -314,7 +317,7 @@ public final class CemModelParser {
                     if (!(elem instanceof CemJson.Obj subObj)) {
                         throw new CemParseException("Each element of 'submodels' must be a JSON object");
                     }
-                    submodels.add(buildPart(subObj, myIndex, texSize[0], texSize[1]));
+                    submodels.add(buildPart(subObj, myIndex, texSize[0], texSize[1], texture));
                 }
             }
 
@@ -322,7 +325,7 @@ public final class CemModelParser {
                     myIndex, parentIndex, id,
                     tx, ty, tz, rx, ry, rz, scale,
                     offset[0], offset[1], offset[2],
-                    texSize[0], texSize[1], mirrorU, mirrorV, invertAxis,
+                    texSize[0], texSize[1], mirrorU, mirrorV, invertAxis, texture,
                     boxes, sprites, submodels);
             parts.set(myIndex, new CemProgram.PartSlot(myIndex, id, false, parentIndex, part));
             return part;
