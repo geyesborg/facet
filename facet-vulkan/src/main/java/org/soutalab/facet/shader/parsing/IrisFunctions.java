@@ -353,6 +353,13 @@ public class IrisFunctions {
 				IrisFunctions.<F2FFunction>add("round", (a) -> (float) Math.floor(a + 0.5));
 				IrisFunctions.addFloatVecUnary("round", (a) -> (float) Math.floor(a + 0.5));
 				IrisFunctions.<F2IFunction>add("round", Math::round);
+				// GLSL roundEven: ties go to the even neighbour, unlike
+				// round's half-up. Math.rint is exactly that in double
+				// domain, so large values, NaN and +-Inf keep round's
+				// saturation behaviour instead of narrowing through int.
+				IrisFunctions.<F2FFunction>add("roundEven", (a) -> (float) Math.rint(a));
+				IrisFunctions.addFloatVecUnary("roundEven", (a) -> (float) Math.rint(a));
+				IrisFunctions.<F2IFunction>add("roundEven", (a) -> (int) Math.rint(a));
 				IrisFunctions.<F2FFunction>add("trunc", (a) -> a < 0.0f ? (float) Math.ceil(a) : (float) Math.floor(a));
 				IrisFunctions.addFloatVecUnary("trunc",
 						(a) -> a < 0.0f ? (float) Math.ceil(a) : (float) Math.floor(a));
