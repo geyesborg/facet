@@ -130,19 +130,24 @@ class CemAdapterRegistryTest {
                 parts.keySet());
         assertNotNull(parts.get("head"));
         assertNotNull(parts.get("body"));
+        assertNotNull(parts.get("nose"));
+        assertNotNull(parts.get("arms"));
+        assertNotNull(parts.get("leg_right"));
+        assertNotNull(parts.get("leg_left"));
     }
 
     @Test
-    void witchSharesVillagerTable() {
-        // Issue #2619: ModelWitch extends ModelVillager and shares its table;
-        // entity-class resolution pins both kinds.
+    void witchExtendsVillagerTableWithHat() {
+        // Issue #2619: ModelWitch extends ModelVillager; witch table is the
+        // villager table plus hat -> witchHat (no witchMole field exists).
         ModelWitch model = new ModelWitch(0.0F);
         Map<String, ModelRenderer> parts = CemAdapterRegistry.resolveParts(
                 model, CemAdapterRegistry.adapterForModel("witch"));
         assertEquals(CemAdapterRegistry.adapterForModel("witch").partFields().keySet(),
                 parts.keySet());
-        assertEquals(CemAdapterRegistry.adapterForModel("villager").partFields(),
-                CemAdapterRegistry.adapterForModel("witch").partFields());
+        assertNotNull(parts.get("hat"));
+        assertTrue(CemAdapterRegistry.adapterForModel("witch").partFields().entrySet()
+                .containsAll(CemAdapterRegistry.adapterForModel("villager").partFields().entrySet()));
         assertEquals(List.of("villager"),
                 CemAdapterRegistry.modelNamesForClass(EntityVillager.class));
         assertEquals(List.of("witch"),
