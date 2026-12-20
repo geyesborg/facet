@@ -18,7 +18,8 @@ import java.util.regex.PatternSyntaxException;
  * priority, not a random choice; damage percentages convert as
  * {@code (100 * damage) / maxDamage} truncated; {@code nbt.*}
  * conditions support the {@code !} negation and the
- * {@code regex:}/{@code pattern:} value forms. The MCPatcher
+ * {@code regex:}/{@code pattern:} value forms with their
+ * case-insensitive {@code iregex:}/{@code ipattern:} counterparts. The MCPatcher
  * {@code damageMask} key is carried by {@link CitRule} and ANDed with
  * the stack damage before comparison (before the percent conversion
  * when {@code damagePercentage} is set).</p>
@@ -147,8 +148,9 @@ public final class CitMatcher {
      * One {@code nbt.<path>} condition. The path walks maps by key and
      * lists by numeric index or {@code *} (any element). The value form
      * is an exact string match, {@code regex:<re>} (full match),
-     * {@code pattern:<glob>} ({@code *}/{@code ?} wildcards), each
-     * optionally negated by a leading {@code !} (OptiFine form, D6).
+     * {@code pattern:<glob>} ({@code *}/{@code ?} wildcards), or the
+     * case-insensitive {@code iregex:}/{@code ipattern:} counterparts,
+     * each optionally negated by a leading {@code !} (OptiFine form, D6).
      */
     static boolean nbtConditionMatches(Map<String, Object> nbt, String path, String expected) {
         if (nbtValueRefusal(expected) != null) {
@@ -199,24 +201,27 @@ public final class CitMatcher {
 
     /**
      * Why an {@code nbt.*} value cannot be matched exactly, or null when it can. The value
-     * forms Facet implements are plain text, {@code pattern:} and {@code regex:}, each
-     * optionally negated with a leading {@code !}; a {@code regex:} must compile.
+     * forms Facet implements are plain text, {@code pattern:}/{@code ipattern:} and
+     * {@code regex:}/{@code iregex:}, each optionally negated with a leading {@code !};
+     * a {@code regex:}/{@code iregex:} must compile.
      */
     static String nbtValueRefusal(String expected) {
         if (expected == null) {
             return null;
         }
         String want = expected.startsWith("!") ? expected.substring(1) : expected;
-        for (String unsupported : new String[]{"ipattern:", "iregex:", "range:", "exists:", "raw:"}) {
+        for (String unsupported : new String[]{"range:", "exists:", "raw:"}) {
             if (want.startsWith(unsupported)) {
                 return unsupported + " values are not supported";
             }
         }
-        if (want.startsWith("regex:")) {
-            try {
-                Pattern.compile(want.substring("regex:".length()));
-            } catch (PatternSyntaxException e) {
-                return "invalid regex (" + e.getDescription() + ")";
+        for (String regexForm : new String[]{"regex:", "iregex:"}) {
+            if (want.startsWith(regexForm)) {
+                try {
+                    Pattern.compile(want.substring(regexForm.length()));
+                } catch (PatternSyntaxException e) {
+                    return "invalid regex (" + e.getDescription() + ")";
+                }
             }
         }
         return null;
@@ -230,8 +235,15 @@ public final class CitMatcher {
         if (want.startsWith("regex:")) {
             return Pattern.compile(want.substring("regex:".length())).matcher(actual).matches();
         }
+        if (want.startsWith("iregex:")) {
+            return Pattern.compile(want.substring("iregex:".length()),
+                    Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(actual).matches();
+        }
         if (want.startsWith("pattern:")) {
-            return globMatches(want.substring("pattern:".length()), actual);
+            return globMatches(want.substring("pattern:".length()), actual, false);
+        }
+        if (want.startsWith("ipattern:")) {
+            return globMatches(want.substring("ipattern:".length()), actual, true);
         }
         return actual.equals(want);
     }
@@ -255,6 +267,10 @@ public final class CitMatcher {
     }
 
     static boolean globMatches(String glob, String value) {
+        return globMatches(glob, value, false);
+    }
+
+    private static boolean globMatches(String glob, String value, boolean caseInsensitive) {
         StringBuilder regex = new StringBuilder();
         for (char c : glob.toCharArray()) {
             switch (c) {
@@ -263,6 +279,7 @@ public final class CitMatcher {
                 default -> regex.append(Pattern.quote(String.valueOf(c)));
             }
         }
-        return Pattern.compile(regex.toString()).matcher(value).matches();
+        int flags = caseInsensitive ? Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE : 0;
+        return Pattern.compile(regex.toString(), flags).matcher(value).matches();
     }
 }
