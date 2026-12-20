@@ -74,6 +74,18 @@ class EntityIdBracketWiringTest {
     }
 
     @Test
+    void theBracketNamesThePlayerByItsFixedRegistryStyleName() throws Exception {
+        // Players are absent from the EntityList registry, so getKey returns
+        // null for them: without the fallback an entity.<id>=minecraft:player
+        // entry could never match (the id read -1 on every player draw).
+        String mixin = source(RENDER_MANAGER_MIXIN);
+        assertTrue(mixin.contains("entity instanceof net.minecraft.entity.player.EntityPlayer"),
+                "the null-registry-key path does not identify players");
+        assertTrue(mixin.contains("\"minecraft\", \"player\""),
+                "the player fallback does not resolve the fixed minecraft:player name");
+    }
+
+    @Test
     void theTesrBracketRidesTheDispatcherRenderBracket() throws Exception {
         String mixin = source(TESR_MIXIN);
         assertTrue(mixin.contains("backend.pushCurrentEntityId(facet$resolveBlockEntityId(tileEntity))"),
@@ -103,6 +115,8 @@ class EntityIdBracketWiringTest {
         entities.defaultReturnValue(-1);
         entities.put(new org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId(
                 "minecraft", "zombie"), 101);
+        entities.put(new org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId(
+                "minecraft", "player"), 109);
         it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap<
                 org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId> blocks =
                 new it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap<>();
@@ -134,6 +148,15 @@ class EntityIdBracketWiringTest {
                 new org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId(
                         "minecraft", "creeper")),
                 "an unmapped entity reads the bracket's no-id value, not another entity's id");
+    }
+
+    @Test
+    void playerResolutionReadsThePackEntityMap() {
+        var settings = settings();
+        assertEquals(109, settings.resolveEntityId(
+                new org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId(
+                        "minecraft", "player")),
+                "the mixin's fixed player name must resolve against the pack's entity map");
     }
 
     @Test
