@@ -264,7 +264,7 @@ class BugHunt9TextureFixContractTest {
     @Test
     void directiveParsingSeatsAreGuarded() throws IOException {
         String properties = source("org/soutalab/facet/shader/shaderpack/ShaderProperties.java");
-        int helper = properties.indexOf("private static void handleTwoArgDirective");
+        int helper = properties.indexOf("private void handleTwoArgDirective");
         int guard = properties.indexOf("endOfPassIndex < 0", helper);
         assertTrue(helper >= 0 && guard > helper,
                 "handleTwoArgDirective guards the missing second segment");
