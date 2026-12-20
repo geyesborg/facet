@@ -56,21 +56,40 @@ public enum FeatureFlags {
         return getInvalidStatus(invalidFeatureFlags, PackCompilerCapabilities.active());
     }
 
+    /**
+     * This flag's own support status under {@code caps}, or {@code null} when usable.
+     * Engine support takes precedence: a flag the engine cannot supply on any device
+     * (tessellation today) reports as engine-unsupported even when the device also
+     * lacks the hardware bit, so a refusal never implies a different device would
+     * run the pack. A hardware-split flag the engine does supply reports as
+     * unsupported on this device, not by the engine (#2785 ruling).
+     */
+    public String getSupportStatus(PackCompilerCapabilities caps) {
+        if (!engineSupported) {
+            return "Unsupported by Facet shader engine";
+        }
+        if (!hardwareRequirement.test(caps)) {
+            return "Unsupported on this device";
+        }
+        return null;
+    }
+
     public static String getInvalidStatus(List<FeatureFlags> invalidFeatureFlags, PackCompilerCapabilities caps) {
-        boolean unsupportedHardware = false;
+        boolean unsupportedOnDevice = false;
         boolean unsupportedEngine = false;
         for (FeatureFlags flag : invalidFeatureFlags) {
-            unsupportedEngine |= !flag.engineSupported;
-            unsupportedHardware |= !flag.hardwareRequirement.test(caps);
+            String status = flag.getSupportStatus(caps);
+            unsupportedEngine |= "Unsupported by Facet shader engine".equals(status);
+            unsupportedOnDevice |= "Unsupported on this device".equals(status);
         }
 
         if (unsupportedEngine) {
-            if (unsupportedHardware) {
-                return "Unsupported by Facet shader engine and hardware";
+            if (unsupportedOnDevice) {
+                return "Unsupported by Facet shader engine and unsupported on this device";
             }
             return "Unsupported by Facet shader engine";
-        } else if (unsupportedHardware) {
-            return "Unsupported by Vulkan device hardware";
+        } else if (unsupportedOnDevice) {
+            return "Unsupported on this device";
         } else {
             return null;
         }
