@@ -223,13 +223,20 @@ class ShaderFrameStateFeederShadowAngleTest {
         String feeder = source(FEEDER);
         assertFalse(feeder.contains("shadowLightDirectionWorld(state.sunAngle"),
                 "a shadow light direction is still built from the pack angle");
+        assertFalse(feeder.contains("sunDirectionWorldInto(state.sunAngle"),
+                "a shadow light direction is still built from the pack angle");
         assertFalse(feeder.contains("shadowViewRotation(state.sunAngle"),
+                "a shadow view rotation is still built from the pack angle");
+        assertFalse(feeder.contains("shadowViewRotationInto(state.sunAngle"),
                 "a shadow view rotation is still built from the pack angle");
         String seat = bodyBetween(feeder,
                 "static ShadowCamera shadowCameraOf(", "record ShadowCamera");
-        assertTrue(seat.contains("shadowLightDirectionWorld(state.celestialAngle"),
+        // #1822: the seat builds through the zero-allocation Into forms; the
+        // pin follows the form - what it guards is unchanged, that both the
+        // light direction and the view rotation derive from the raw angle.
+        assertTrue(seat.contains("sunDirectionWorldInto(state.celestialAngle"),
                 "the environment's light direction is not built from the raw angle");
-        assertTrue(seat.contains("shadowViewRotation(state.celestialAngle"),
+        assertTrue(seat.contains("shadowViewRotationInto(state.celestialAngle"),
                 "the environment's view rotation is not built from the raw angle");
     }
 
