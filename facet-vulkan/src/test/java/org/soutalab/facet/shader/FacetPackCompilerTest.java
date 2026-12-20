@@ -446,6 +446,23 @@ class FacetPackCompilerTest {
     }
 
     @Test
+    void textureFormatDefinesNameTheSupportedPbrFormat() {
+        // The pack environment's texture-format family was dead: TextureFormat#getDefines
+        // had no caller, so no MC_TEXTURE_FORMAT_* macro ever reached the packs and an
+        // #ifdef MC_TEXTURE_FORMAT_LAB_PBR decode path could never open. The macro names
+        // the format the companions decode as - a capability, not per-atlas data, so it
+        // is defined regardless of the current atlas's PBR offer - and the registered
+        // lab-pbr instance carries no version, so only the unversioned name is claimed.
+        List<StringPair> defines = FacetPackCompiler.defaultEnvironmentDefines(
+                PackCompilerCapabilities.DEFAULT_VULKAN_13);
+        assertTrue(defines.stream().anyMatch(p -> p.getKey().equals("MC_TEXTURE_FORMAT_LAB_PBR")),
+                "the supported labPBR format's unversioned macro must be published");
+        assertFalse(defines.stream().anyMatch(
+                        p -> p.getKey().startsWith("MC_TEXTURE_FORMAT_LAB_PBR_")),
+                "no versioned name may be claimed while the registry instance has no version");
+    }
+
+    @Test
     void pbrDefinesFollowTheAtlasCompanionSupply() {
         // INT-06's other half: MC_NORMAL_MAP / MC_SPECULAR_MAP are defined exactly
         // when the current atlas's stitch offered that companion kind - each macro

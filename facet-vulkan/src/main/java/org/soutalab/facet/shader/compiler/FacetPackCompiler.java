@@ -51,6 +51,7 @@ import org.soutalab.facet.shader.shaderpack.ProgramSet;
 import org.soutalab.facet.shader.shaderpack.ProgramSource;
 import org.soutalab.facet.shader.shaderpack.ShaderPack;
 import org.soutalab.facet.shader.shaderpack.StringPair;
+import org.soutalab.facet.shader.texture.format.TextureFormat;
 import org.soutalab.facet.shader.shaderpack.loading.ProgramId;
 import org.soutalab.facet.shader.shaderpack.texture.TextureStage;
 import org.soutalab.facet.shader.transform.FacetTerrainFetch;
@@ -990,6 +991,18 @@ public final class FacetPackCompiler {
             if (pbrSupply.hasSpecular()) {
                 defines.add(new StringPair("MC_SPECULAR_MAP", ""));
             }
+        }
+        // The PBR companions decode as LabPBR: publish the format's own define
+        // list so packs can #ifdef their decode paths on it (the MC_TEXTURE_FORMAT_*
+        // family is a capability macro - Iris and OptiFine emit theirs
+        // unconditionally - while the per-atlas data presence stays gated on
+        // MC_NORMAL_MAP / MC_SPECULAR_MAP above). The registered instance
+        // carries no version, so only the unversioned name is claimed; a
+        // versioned MC_TEXTURE_FORMAT_LAB_PBR_* lands with a verified version
+        // leg, never guessed.
+        TextureFormat labPbrFormat = TextureFormat.Registry.INSTANCE.create("lab-pbr", null);
+        if (labPbrFormat != null) {
+            labPbrFormat.getDefines().forEach(define -> defines.add(new StringPair(define, "")));
         }
         defines.add(new StringPair("MC_RENDER_QUALITY", "1.0"));
         defines.add(new StringPair("MC_SHADOW_QUALITY", "1.0"));
