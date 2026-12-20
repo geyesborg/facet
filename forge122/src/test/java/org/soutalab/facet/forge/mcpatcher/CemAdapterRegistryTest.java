@@ -4,13 +4,19 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import net.minecraft.client.model.ModelBlaze;
 import net.minecraft.client.model.ModelCow;
+import net.minecraft.client.model.ModelGhast;
+import net.minecraft.client.model.ModelSlime;
 import net.minecraft.client.model.ModelRenderer;
 import net.minecraft.client.model.ModelSpider;
 import net.minecraft.client.model.ModelVillager;
 import net.minecraft.client.model.ModelWitch;
 import net.minecraft.client.model.ModelZombie;
+import net.minecraft.entity.monster.EntityBlaze;
 import net.minecraft.entity.monster.EntityCaveSpider;
+import net.minecraft.entity.monster.EntityGhast;
+import net.minecraft.entity.monster.EntitySlime;
 import net.minecraft.entity.monster.EntitySpider;
 import net.minecraft.entity.monster.EntityWitch;
 import net.minecraft.entity.passive.EntityCow;
@@ -38,7 +44,9 @@ class CemAdapterRegistryTest {
                 // subclass kinds (issue #2456)
                 "cave_spider", "mooshroom",
                 // villager/witch batch (issue #2619)
-                "villager", "witch"}) {
+                "villager", "witch",
+                // blaze/ghast/slime batch (round 23 F12)
+                "blaze", "ghast", "slime"}) {
             assertNotNull(CemAdapterRegistry.adapterForModel(kind), kind);
         }
         assertNull(CemAdapterRegistry.adapterForModel("unknown_kind"));
@@ -152,5 +160,46 @@ class CemAdapterRegistryTest {
                 CemAdapterRegistry.modelNamesForClass(EntityVillager.class));
         assertEquals(List.of("witch"),
                 CemAdapterRegistry.modelNamesForClass(EntityWitch.class));
+    }
+
+    @Test
+    void blazeGhastSlimePartsResolveAgainstVanillaModelFields() {
+        // Round 23 F12: every registered part id resolves against the vanilla
+        // model (resolved key set equals the table key set, so a renamed or
+        // missing vanilla field, or an out-of-range array index, fails).
+        Map<String, ModelRenderer> blaze = CemAdapterRegistry.resolveParts(
+                new ModelBlaze(), CemAdapterRegistry.adapterForModel("blaze"));
+        assertEquals(CemAdapterRegistry.adapterForModel("blaze").partFields().keySet(),
+                blaze.keySet());
+        assertEquals(13, blaze.size());
+        // Each stick is a distinct renderer, not the same array element twice.
+        assertEquals(12, new java.util.HashSet<>(blaze.values()).size() - 1);
+
+        Map<String, ModelRenderer> ghast = CemAdapterRegistry.resolveParts(
+                new ModelGhast(), CemAdapterRegistry.adapterForModel("ghast"));
+        assertEquals(CemAdapterRegistry.adapterForModel("ghast").partFields().keySet(),
+                ghast.keySet());
+        assertEquals(10, ghast.size());
+        assertEquals(9, new java.util.HashSet<>(ghast.values()).size() - 1);
+
+        // ModelSlime(0) is the outer-layer form: its constructor only builds
+        // slimeBodies and leaves the eyes/mouth null (vanilla bytecode: the
+        // <= 0 branch skips those putfields). The main model, ModelSlime(16)
+        // as constructed by RenderSlime, builds every part.
+        Map<String, ModelRenderer> slime = CemAdapterRegistry.resolveParts(
+                new ModelSlime(16), CemAdapterRegistry.adapterForModel("slime"));
+        assertEquals(CemAdapterRegistry.adapterForModel("slime").partFields().keySet(),
+                slime.keySet());
+        assertNotNull(slime.get("body"));
+        assertNotNull(slime.get("left_eye"));
+        assertNotNull(slime.get("right_eye"));
+        assertNotNull(slime.get("mouth"));
+
+        assertEquals(List.of("blaze"),
+                CemAdapterRegistry.modelNamesForClass(EntityBlaze.class));
+        assertEquals(List.of("ghast"),
+                CemAdapterRegistry.modelNamesForClass(EntityGhast.class));
+        assertEquals(List.of("slime"),
+                CemAdapterRegistry.modelNamesForClass(EntitySlime.class));
     }
 }
