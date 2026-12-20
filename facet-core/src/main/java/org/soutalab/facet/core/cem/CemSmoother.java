@@ -10,6 +10,14 @@ import java.util.Map;
  */
 public final class CemSmoother {
 
+    /**
+     * The largest clock gap one smoothing step may consume, in seconds: the
+     * same ceiling the frame-state feeder applies to its pack-facing smoothing
+     * dt, so a pause or lag spike eases the value by a bounded step instead of
+     * snapping it to the target.
+     */
+    private static final double MAX_DT_SECONDS = 0.5;
+
     private static final class Entry {
         float valueLast;
         double timeLastSec;
@@ -52,6 +60,7 @@ public final class CemSmoother {
         if (!(dt > 0.0) || !Double.isFinite(dt)) {
             return entry.valueLast;
         }
+        dt = Math.min(dt, MAX_DT_SECONDS);
         float delta = target - entry.valueLast;
         float fadeSec = delta >= 0.0f ? upSec : downSec;
         if (!(fadeSec > 0.0f) || !Float.isFinite(fadeSec)) {
