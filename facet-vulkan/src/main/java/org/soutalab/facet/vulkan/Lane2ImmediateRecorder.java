@@ -28133,16 +28133,16 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // unified-amd: 10 violations once the unified buffer let terrain binds - VIEWPORT/SCISSOR only - interleave
         // with biased immediate groups). Forcing NaN here makes this segment's first group re-emit; the immediate
         // pipelines all declare the state, so nothing inside the loop below can invalidate it again.
-        this.passBiasC = this.passBiasS = Float.NaN;
-        // #1822: the blend constants and the stencil state, the same foreign-bind invalidation.
-        facet$resetBlendStencilTrackers();
-        // Wave 8A: same foreign-pipeline invalidation as DEPTH_BIAS above - non-immediate pipelines
-        // (terrain, model instances, pack passes) do not declare CULL_MODE / DEPTH_* dynamic, so any
-        // bind between drawPendingImmediateForTarget segments invalidates them (VUID-07840/07845).
-        this.passCullMode = -1;
-        this.passDepthTest = -1;
-        this.passDepthWrite = -1;
-        this.passDepthCompareOp = -1;
+        // The viewport/scissor and front-face trackers reset with the rest (#2547 follow-up):
+        // a foreign bind between segments that declares VIEWPORT/SCISSOR dynamic issues its
+        // own rectangle outside these trackers (the HUD composite's full-frame rect), and one
+        // that declares neither invalidates the issued values outright - either way the first
+        // GUI window after the bind deduped its rectangle against a stale record and drew
+        // under the foreign rectangle or none (VUID-07831/07832 beside 07834/07847 at the
+        // first inventory frame, measured on RTX 4080 with validation on). One re-issue per
+        // segment is the whole cost; inside the loop the immediate pipelines all declare
+        // these states, so nothing there can invalidate them again.
+        facet$resetDynamicStateTrackers();
         // OPT-12: the pipeline/descriptor/vertex/index binds the flush dedups below track the same command state -
         // whatever ran between this window and the last (terrain, the previous pass, a blit) bound other values, so
         // the cache is only valid inside one drawPendingImmediate segment.

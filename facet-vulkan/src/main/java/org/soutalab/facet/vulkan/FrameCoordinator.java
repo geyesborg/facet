@@ -409,6 +409,11 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
                     .flags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
             check(vkBeginCommandBuffer(next, begin), "vkBeginCommandBuffer(aux)");
         }
+        // A fresh auxiliary buffer starts with every dynamic state undefined, while the
+        // funnel trackers still describe the spliced-out buffer (#2547 follow-up): reset
+        // them here, at the buffer switch, so no caller can resume recording into the
+        // new buffer deduping against the old buffer's issues.
+        this.funnel.facet$resetDynamicStateTrackers();
         VulkanPushCache.SHARED.invalidate();
         DirectGlFrameBridge.rebindCommandBuffer(next);
         DirectGlFrameBridge.invalidateConverterDynamicState();
@@ -462,6 +467,11 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
                     .flags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
             check(vkBeginCommandBuffer(next, begin), "vkBeginCommandBuffer(batchAux)");
         }
+        // A fresh auxiliary buffer starts with every dynamic state undefined, while the
+        // funnel trackers still describe the spliced-out buffer (#2547 follow-up): reset
+        // them here, at the buffer switch, so no caller can resume recording into the
+        // new buffer deduping against the old buffer's issues.
+        this.funnel.facet$resetDynamicStateTrackers();
         VulkanPushCache.SHARED.invalidate();
         DirectGlFrameBridge.rebindCommandBuffer(next);
         DirectGlFrameBridge.invalidateConverterDynamicState();
@@ -517,6 +527,11 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
                     .flags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
             check(vkBeginCommandBuffer(next, begin), "vkBeginCommandBuffer(deferredPackAux)");
         }
+        // A fresh auxiliary buffer starts with every dynamic state undefined, while the
+        // funnel trackers still describe the spliced-out buffer (#2547 follow-up): reset
+        // them here, at the buffer switch, so no caller can resume recording into the
+        // new buffer deduping against the old buffer's issues.
+        this.funnel.facet$resetDynamicStateTrackers();
         VulkanPushCache.SHARED.invalidate();
         DirectGlFrameBridge.rebindCommandBuffer(next);
         DirectGlFrameBridge.invalidateConverterDynamicState();

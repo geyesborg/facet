@@ -276,6 +276,46 @@ class DynamicStateIssuanceContractTest {
                         + " found " + calls + " mentions including the definition");
     }
 
+    // #2547 follow-up (GUI flash persists with the open-group boundary fix; validation on
+    // RTX 4080 logged VUID-07831/07832/07834/07847 together at the first inventory frame):
+    // the drain head reset the bias/blend/stencil/cull/depth trackers for the foreign-bind
+    // invalidation between segments, but left viewport/scissor/front-face believing their
+    // last issues stood - across a HUD-composite bind that issued its own full-frame
+    // rectangle outside the trackers, or any bind declaring neither state. The head must
+    // reset every tracker, through the one helper, before the group loop.
+    @Test
+    void drainHeadResetsEveryDynamicStateTracker() throws IOException {
+        String body = methodBody(read(VULKAN + "Lane2ImmediateRecorder.java"),
+                "void drawPendingImmediateForTarget(long target)");
+        int reset = body.indexOf("facet$resetDynamicStateTrackers()");
+        assertTrue(reset >= 0,
+                "drawPendingImmediateForTarget must reset every dynamic-state tracker at"
+                        + " its head - a partial reset leaves viewport/scissor/front-face"
+                        + " deduping against a foreign bind's rectangle (VUID-07831/07832)");
+        int loop = body.indexOf("for (int orderIndex = 0;");
+        assertTrue(loop > reset, "the tracker reset must precede the group loop");
+    }
+
+    // #2547 follow-up, buffer-switch half: each auxiliary splice begins a fresh command
+    // buffer (every dynamic state undefined) and resumes recording into it, while the
+    // funnel trackers still describe the spliced-out buffer. Each splice seat must reset
+    // the trackers at the switch, not rely on its caller remembering.
+    @Test
+    void auxSpliceSeatsResetTheFunnelTrackers() throws IOException {
+        String source = read(VULKAN + "FrameCoordinator.java");
+        for (String seat : new String[] {"spliceExternalPrimary(", "submitExternalBatch(",
+                "submitDeferredPackBatch("}) {
+            String body = methodBody(source, seat);
+            int begin = body.indexOf("vkBeginCommandBuffer(next, begin)");
+            assertTrue(begin >= 0, seat + " begins the auxiliary buffer");
+            int reset = body.indexOf("this.funnel.facet$resetDynamicStateTrackers()", begin);
+            assertTrue(reset > begin,
+                    seat + " must reset the funnel trackers after beginning the fresh"
+                            + " auxiliary buffer - its dynamic state is undefined while the"
+                            + " trackers describe the spliced-out buffer");
+        }
+    }
+
     // The pairing census: for every pipeline-creation seat that declares the front face
     // dynamic, the file named here must carry the issuance seat its draws run under. A new
     // declaring seat fails this test until its issuance seat is named - the audit that
