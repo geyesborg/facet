@@ -181,8 +181,9 @@ class CitRefusalContractTest {
     @Test
     void unimplementedNbtFormsAreRefused() throws IOException {
         // Scalar raw: is implemented (CitNbtRawFormContractTest);
-        // compound/list bodies and raw:range:/exists: combos stay refused.
-        for (String form : List.of("raw:{a:1}", "!raw:[1,2]", "raw:range:1-5",
+        // Compound/list bodies are implemented (CitNbtRawCompoundListContractTest);
+        // typed-array bodies and raw:range:/exists: combos stay refused.
+        for (String form : List.of("raw:[I;1,2]", "!raw:[B;1b]", "raw:range:1-5",
                 "raw:exists:true")) {
             assertRefused(ARMOR + "nbt.display.Name=" + form + "\n", "raw");
         }
