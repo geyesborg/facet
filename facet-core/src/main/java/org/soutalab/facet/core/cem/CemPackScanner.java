@@ -48,6 +48,19 @@ public final class CemPackScanner {
                 continue;
             }
             String modelName = path.substring(CEM_PREFIX.length(), path.length() - JEM_SUFFIX.length());
+            String variantBase = numberedVariantBase(modelName);
+            if (variantBase != null) {
+                // Era numbered variants (wolf2.jem, wolf3.jem, ...; the
+                // unnumbered file is variant 1) are selected per entity,
+                // but program lookup is base-name only, so a variant file
+                // stored under its own key would silently never be
+                // selected. Record it like any other skipped model until
+                // a per-entity variant seat exists.
+                skipped.add(new SkippedModel(path,
+                        "numbered CEM variant '" + modelName + "' of '" + variantBase
+                                + "' is never selected (no per-entity variant seat yet)"));
+                continue;
+            }
             if (modelName.isEmpty() || modelName.indexOf('/') >= 0) {
                 // G5 models live directly under optifine/cem/; a subfolder
                 // (or nameless) .jem is not loaded, but record it like any
@@ -69,5 +82,27 @@ public final class CemPackScanner {
             }
         }
         return new Result(programs, skipped);
+    }
+
+    /**
+     * Base model name when {@code modelName} is an era numbered variant
+     * ({@code wolf2}, {@code zombie_villager10}: a letter-ending base plus a
+     * numeric suffix of 2 or more), otherwise {@code null}. Suffix 0/1 and
+     * digit-only names are not variant grammar and keep their old handling.
+     */
+    private static String numberedVariantBase(String modelName) {
+        int i = modelName.length();
+        while (i > 0 && Character.isDigit(modelName.charAt(i - 1))) {
+            i--;
+        }
+        if (i == 0 || i == modelName.length() || !Character.isLetter(modelName.charAt(i - 1))) {
+            return null;
+        }
+        String suffix = modelName.substring(i);
+        // Long suffixes are still variants; only the >= 2 test matters.
+        boolean atLeastTwo = suffix.length() > 1
+                ? suffix.chars().anyMatch(c -> c != '0')
+                : suffix.charAt(0) >= '2';
+        return atLeastTwo ? modelName.substring(0, i) : null;
     }
 }
