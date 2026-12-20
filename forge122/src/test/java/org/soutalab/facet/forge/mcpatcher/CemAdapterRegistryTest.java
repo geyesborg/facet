@@ -7,11 +7,15 @@ import java.util.Set;
 import net.minecraft.client.model.ModelCow;
 import net.minecraft.client.model.ModelRenderer;
 import net.minecraft.client.model.ModelSpider;
+import net.minecraft.client.model.ModelVillager;
+import net.minecraft.client.model.ModelWitch;
 import net.minecraft.client.model.ModelZombie;
 import net.minecraft.entity.monster.EntityCaveSpider;
 import net.minecraft.entity.monster.EntitySpider;
+import net.minecraft.entity.monster.EntityWitch;
 import net.minecraft.entity.passive.EntityCow;
 import net.minecraft.entity.passive.EntityMooshroom;
+import net.minecraft.entity.passive.EntityVillager;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -32,7 +36,9 @@ class CemAdapterRegistryTest {
                 "husk", "stray", "wither_skeleton", "zombie_villager", "zombie_pigman", "player",
                 "sheep", "spider", "chicken", "wolf",
                 // subclass kinds (issue #2456)
-                "cave_spider", "mooshroom"}) {
+                "cave_spider", "mooshroom",
+                // villager/witch batch (issue #2619)
+                "villager", "witch"}) {
             assertNotNull(CemAdapterRegistry.adapterForModel(kind), kind);
         }
         assertNull(CemAdapterRegistry.adapterForModel("unknown_kind"));
@@ -110,5 +116,50 @@ class CemAdapterRegistryTest {
         assertEquals("cow", CemRenderRuntime.resolveModelName(mooshroom,
                 Set.of("cow")::contains));
         assertNull(CemRenderRuntime.resolveModelName(mooshroom, Set.of()::contains));
+    }
+
+    @Test
+    void villagerPartsResolveAgainstVanillaModelFields() {
+        // Issue #2619: every registered villager part id resolves to the vanilla
+        // ModelVillager field it names, aliases included.
+        ModelVillager model = new ModelVillager(0.0F, 0.0F, 0.0F);
+        Map<String, ModelRenderer> parts = CemAdapterRegistry.resolveParts(
+                model, CemAdapterRegistry.adapterForModel("villager"));
+        assertEquals(model.villagerHead, parts.get("head"));
+        assertEquals(model.villagerNose, parts.get("nose"));
+        assertEquals(model.villagerBody, parts.get("body"));
+        assertEquals(model.villagerRightArm, parts.get("arm_right"));
+        assertEquals(model.villagerRightArm, parts.get("right_arm"));
+        assertEquals(model.villagerLeftArm, parts.get("arm_left"));
+        assertEquals(model.villagerLeftArm, parts.get("left_arm"));
+        assertEquals(model.villagerRightLeg, parts.get("leg_right"));
+        assertEquals(model.villagerRightLeg, parts.get("right_leg"));
+        assertEquals(model.villagerLeftLeg, parts.get("leg_left"));
+        assertEquals(model.villagerLeftLeg, parts.get("left_leg"));
+        assertEquals(CemAdapterRegistry.adapterForModel("villager").partFields().size(),
+                parts.size());
+    }
+
+    @Test
+    void witchSharesVillagerTablePlusHatAndMole() {
+        // Issue #2619: ModelWitch extends ModelVillager; the witch table is the
+        // villager table plus hat/mole (private fields, so resolution through the
+        // production reflective path is the pin).
+        ModelWitch model = new ModelWitch(0.0F);
+        Map<String, ModelRenderer> parts = CemAdapterRegistry.resolveParts(
+                model, CemAdapterRegistry.adapterForModel("witch"));
+        assertEquals(model.villagerHead, parts.get("head"));
+        assertEquals(model.villagerNose, parts.get("nose"));
+        assertEquals(model.villagerBody, parts.get("body"));
+        assertEquals(model.villagerRightArm, parts.get("arm_right"));
+        assertEquals(model.villagerLeftLeg, parts.get("leg_left"));
+        assertNotNull(parts.get("hat"));
+        assertNotNull(parts.get("mole"));
+        assertEquals(CemAdapterRegistry.adapterForModel("witch").partFields().size(),
+                parts.size());
+        assertEquals(List.of("villager"),
+                CemAdapterRegistry.modelNamesForClass(EntityVillager.class));
+        assertEquals(List.of("witch"),
+                CemAdapterRegistry.modelNamesForClass(EntityWitch.class));
     }
 }
