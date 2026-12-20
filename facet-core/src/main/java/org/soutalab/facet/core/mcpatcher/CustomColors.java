@@ -33,6 +33,10 @@ import java.util.Map;
  *       {@code water.<biome>} — a fixed hex colour that wins over the
  *       colormap for that biome (biome name without namespace,
  *       lower case).</li>
+ *   <li>{@code lilypad} — the real OptiFine fixed hex colour for lily
+ *       pads (round 23 F39, follow-up named in #2151), consumed at the
+ *       existing block-colour seat; no palette/biome forms are invented
+ *       for it.</li>
  * </ul>
  *
  * <p>Resolution order per channel: per-biome fixed colour, then the
@@ -60,6 +64,7 @@ public final class CustomColors {
     private final List<String> unsupportedKeys = new ArrayList<>();
     private Integer sky;
     private Integer fog;
+    private Integer lilypad;
 
     private CustomColors() {}
 
@@ -94,6 +99,7 @@ public final class CustomColors {
         }
         out.sky = parseHex(props.get("sky"));
         out.fog = parseHex(props.get("fog"));
+        out.lilypad = parseHex(props.get("lilypad"));
         out.collectUnsupportedKeys(props);
         return out;
     }
@@ -211,6 +217,9 @@ public final class CustomColors {
                 return parseHex(value) != null;
             }
         }
+        if (key.equals("lilypad")) {
+            return parseHex(value) != null;
+        }
         return false;
     }
 
@@ -222,9 +231,14 @@ public final class CustomColors {
         return fog;
     }
 
+    /** The pack's fixed lily-pad colour, or null when undeclared/garbled. */
+    public Integer lilypad() {
+        return lilypad;
+    }
+
     public boolean isEmpty() {
         return fixed.isEmpty() && palettePaths.isEmpty() && fixedNamePalettePaths.isEmpty()
                 && biomeFixed.isEmpty()
-                && sky == null && fog == null;
+                && sky == null && fog == null && lilypad == null;
     }
 }
