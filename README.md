@@ -52,7 +52,7 @@ Facet owns the entire rendering pipeline, so the renderer and shader mods in its
   - **CEM** — custom entity models: `.jem` models with the OptiFine expression and animation system.
   - **Custom skies** — layered sky definitions, including replacement sun and moon textures.
   - **Custom colors** — `color.properties` definitions and colormap palettes: fixed grass/foliage/water colours, per-biome overrides, each channel's declared colormap PNG, and the fixed-name `colormap/{grass,foliage,water}.png` as a channel's default palette when nothing is declared (no `color.properties` needed). The rest of the OptiFine grammar (`particle.*`, `potion.*`, `lilypad`, `palette.format`, other `colormap/*.png`, `sky`/`fog`) is not honoured; those keys are ignored and warned about once per resource reload.
-  - **Random entities** — per-entity texture variants chosen by pack rules (`skins`/`weights`, `biomes`, `heights`, `baby`).
+  - **Random entities** — per-entity texture variants chosen by pack rules (`skins`/`weights`, `biomes`, `heights`, `baby`, villager professions).
 - **Demonica** — the OpenGL shader-pack pipeline. Shader packs are interpreted by Facet itself (see [Shader Packs](#shader-packs)).
 - **Celeritas** — the chunk renderer. Terrain is rendered by Facet's own GPU-driven Vulkan pipeline, with zero Celeritas code. The other terrain renderers (Nothirium, Vintagium, Relictium) are refused at startup for the same reason.
 - **Celeritas addons** (Dynamic Lights, Leaf Culling, Extra) — these hook into Celeritas through external addon APIs, which Facet removes. Their features are built in instead; dynamic lights are native and on by default.
