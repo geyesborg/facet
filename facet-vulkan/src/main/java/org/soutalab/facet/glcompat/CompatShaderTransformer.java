@@ -1183,9 +1183,13 @@ public class CompatShaderTransformer {
                 "uniform float glsm_FogEnd;",
                 "uniform vec4 glsm_FogColor;");
         transformer.injectFunction("struct glsm_FogParameters {vec4 color;float density;float start;float end;float scale;};");
+        // Same degenerate-span guard as the pack path's iris_Fog initializer: a
+        // host reporting fog start == fog end (fog-disabled states) made the
+        // unguarded division +INF, and a reversed span NaN. A zero scale is the
+        // defined no-gradient value.
         transformer.injectFunction("glsm_FogParameters glsm_Fog = glsm_FogParameters("
                 + "glsm_FogColor, glsm_FogDensity, glsm_FogStart, glsm_FogEnd, "
-                + "1.0 / (glsm_FogEnd - glsm_FogStart));");
+                + "glsm_FogEnd > glsm_FogStart ? 1.0 / (glsm_FogEnd - glsm_FogStart) : 0.0);");
     }
 
     /** Gives each used legacy vertex attribute an explicit {@code in} declaration at its fixed location. */
