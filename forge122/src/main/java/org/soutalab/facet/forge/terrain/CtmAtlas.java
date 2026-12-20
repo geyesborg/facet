@@ -155,7 +155,8 @@ public final class CtmAtlas {
             }
         };
         try {
-            var scanned = McPatcherPackScanner.scan(source);
+            var scanned = McPatcherPackScanner.scan(source,
+                    org.soutalab.facet.forge.mcpatcher.ForgeLegacyNumericIds.INSTANCE);
             // CIT rules, Custom Colors, and Custom Sky ride the same scan (q-facet-v041-0055, #429 A7).
             org.soutalab.facet.forge.mcpatcher.McPatcherRuntime.install(scanned.index(), source);
             org.soutalab.facet.forge.mcpatcher.FacetCustomSky.install(source);
