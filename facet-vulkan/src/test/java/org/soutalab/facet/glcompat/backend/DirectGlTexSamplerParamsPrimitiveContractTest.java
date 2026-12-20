@@ -111,6 +111,9 @@ class DirectGlTexSamplerParamsPrimitiveContractTest {
         org.soutalab.facet.core.glcompat.DirectGlVulkanSink.SamplerParams params =
                 DirectGlResourceStore.samplerParamsOf(texRec);
         assertFalse(params.magLinear(), "recorded GL_NEAREST magnification stays non-linear");
-        assertTrue(params.minLinear(), "unset minification falls back to NEAREST_MIPMAP_LINEAR");
+        assertFalse(params.minLinear(),
+                "unset minification falls back to NEAREST_MIPMAP_LINEAR: nearest texel fetch");
+        assertTrue(params.mipmapEnabled(), "NEAREST_MIPMAP_LINEAR keeps the mip chain enabled");
+        assertTrue(params.mipmapLinear(), "NEAREST_MIPMAP_LINEAR interpolates between mip levels");
     }
 }

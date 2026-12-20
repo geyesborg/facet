@@ -109,7 +109,9 @@ final class DirectGlSampledImageMathTest {
         SamplerParams b = new SamplerParams(true, false, true, false, 0x2901, 0x812F, 0x2901);
         assertEquals(a, b);
         assertEquals(a.hashCode(), b.hashCode());
+        // DEFAULT is GL's initial state: LINEAR mag, NEAREST_MIPMAP_LINEAR min -
+        // nearest texel fetch, mip chain on, linear between mip levels - REPEAT wraps.
         assertEquals(SamplerParams.DEFAULT,
-                new SamplerParams(true, true, true, true, 0x2901, 0x2901, 0x2901));
+                new SamplerParams(true, false, true, true, 0x2901, 0x2901, 0x2901));
     }
 }
