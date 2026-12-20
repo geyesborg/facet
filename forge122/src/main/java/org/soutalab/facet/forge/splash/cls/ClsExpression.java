@@ -20,10 +20,30 @@ final class ClsExpression {
         Object apply(Evaluation state, Map<String, Object> locals);
     }
 
-    private record Node(int depth, Operation operation) {
+    private record Node(int depth, Operation operation, Chain chain) {
         Object eval(Evaluation state, Map<String, Object> locals) {
             if (--state.steps < 0) throw invalid("expression step limit");
             return operation.apply(state, locals);
+        }
+    }
+
+    /**
+     * A flat left-associative chain of same-precedence binary operators
+     * ({@code a + b - c + ...}). A chain is not nesting: its depth is the
+     * deepest operand plus one, however many terms it has, and it evaluates
+     * iteratively so the evaluation stack does not grow with the term count.
+     * Total work stays bounded by the step budget, which every operand pays.
+     */
+    private static final class Chain {
+        final int rank;
+        final List<Node> operands = new ArrayList<>();
+        final List<String> operators = new ArrayList<>();
+        int maxOperandDepth;
+
+        Chain(int rank, Node first) {
+            this.rank = rank;
+            operands.add(first);
+            maxOperandDepth = first.depth;
         }
     }
 
@@ -98,8 +118,40 @@ final class ClsExpression {
     }
 
     private static Node node(int depth, Operation operation) {
+        return node(depth, operation, null);
+    }
+
+    private static Node node(int depth, Operation operation, Chain chain) {
         if (depth > MAX_DEPTH) throw invalid("expression depth limit");
-        return new Node(depth, operation);
+        return new Node(depth, operation, chain);
+    }
+
+    private static Node binaryNode(int rank, String operator, Node left, Node right) {
+        Chain chain = left.chain;
+        if (chain == null || chain.rank != rank) chain = new Chain(rank, left);
+        chain.operators.add(operator);
+        chain.operands.add(right);
+        chain.maxOperandDepth = Math.max(chain.maxOperandDepth, right.depth);
+        Chain flattened = chain;
+        return node(chain.maxOperandDepth + 1, (state, locals) -> evaluateChain(flattened, state, locals), chain);
+    }
+
+    private static Object evaluateChain(Chain chain, Evaluation state, Map<String, Object> locals) {
+        Object value = chain.operands.get(0).eval(state, locals);
+        for (int i = 0; i < chain.operators.size(); i++) {
+            String operator = chain.operators.get(i);
+            // && and || each have their own precedence rank, so a chain holds
+            // only one of them; stopping here skips exactly the operands that
+            // left-associative short-circuit evaluation would skip.
+            if (operator.equals("&&") && !truth(value)) return false;
+            if (operator.equals("||") && truth(value)) return true;
+            Object right = chain.operands.get(i + 1).eval(state, locals);
+            value = switch (operator) {
+                case "&&", "||" -> truth(right);
+                default -> binary(operator, value, right);
+            };
+        }
+        return value;
     }
 
     private static Object binary(String operator, Object left, Object right) {
@@ -202,16 +254,8 @@ final class ClsExpression {
                 int rank = precedence(operator);
                 if (rank < precedence) return left;
                 cursor += operator.length();
-                Node a = left;
-                Node b = expression(rank + 1, depth + 1);
-                left = node(1 + Math.max(a.depth, b.depth), (state, locals) -> {
-                    Object value = a.eval(state, locals);
-                    return switch (operator) {
-                        case "&&" -> truth(value) && truth(b.eval(state, locals));
-                        case "||" -> truth(value) || truth(b.eval(state, locals));
-                        default -> binary(operator, value, b.eval(state, locals));
-                    };
-                });
+                Node right = expression(rank + 1, depth + 1);
+                left = binaryNode(rank, operator, left, right);
             }
         }
 

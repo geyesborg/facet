@@ -31,10 +31,28 @@ class ClsSplashContractTest {
     }
 
     @Test
+    void flatChainsDoNotCountAsNesting() {
+        // A flat left-associative chain is not nesting, however many terms.
+        assertEquals(33L, evaluate("1+".repeat(32) + "1"));
+        assertEquals(100L, evaluate("1+".repeat(99) + "1"));
+        assertEquals(10L, evaluate("20-5-3-2"));
+        assertEquals(10L, evaluate("100/5/2"));
+        // Mixed precedence still groups by rank, and each rank flattens.
+        assertEquals(14L, evaluate("2+3*4"));
+        assertEquals(26L, evaluate("2*3+4*5"));
+        assertEquals(100L, evaluate("1+2*3+".repeat(10) + "30"));
+        // Short-circuit chains skip every operand past the deciding one.
+        assertEquals(false, evaluate("true && false && 1 / 0 == 0"));
+        assertEquals(true, evaluate("false || true || 1 / 0 == 0"));
+        assertEquals(true, evaluate("1 < 2 && 2 < 3 && 3 < 4"));
+        assertEquals(false, evaluate("1 > 2 || 2 > 3 || 3 > 4"));
+    }
+
+    @Test
     void enforcesDepthAndStepBudgetsIndependently() {
         assertEquals(32L, evaluate("1+".repeat(31) + "1"));
-        assertThrows(IllegalArgumentException.class, () -> ClsExpression.compile("1+".repeat(32) + "1"));
         assertThrows(IllegalArgumentException.class, () -> ClsExpression.compile("(".repeat(33) + "1" + ")".repeat(33)));
+        assertThrows(IllegalArgumentException.class, () -> ClsExpression.compile("-".repeat(33) + "1"));
         var functions = Map.of("twice", Map.of(1,
                 new ClsExpression.Function(List.of("n"), ClsExpression.compile("n <= 0 ? 1 : twice(n-1) + twice(n-1)"))));
         assertEquals(8L, ClsExpression.compile("twice(3)").evaluate(Map.of(), functions, this::builtin));
