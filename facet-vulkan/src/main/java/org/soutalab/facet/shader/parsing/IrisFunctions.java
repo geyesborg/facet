@@ -303,6 +303,22 @@ public class IrisFunctions {
 				// cause I want consistency
 				IrisFunctions.<F2FFunction>add("exp10", (a) -> (float) Math.pow(10, a));
 
+				// GLSL ldexp(genType, genIType) scales by a power of
+				// two; unregistered, a custom uniform using it failed
+				// to resolve and dropped. Math.scalb is exactly
+				// x * 2^exp with correct rounding, overflow to inf
+				// and subnormal underflow.
+				IrisFunctions.add("ldexp", new AbstractTypedFunction(Type.Float, new Type[]{Type.Float, Type.Int}) {
+					@Override
+					public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+						params[0].evaluateTo(context, functionReturn);
+						float x = functionReturn.floatReturn;
+						params[1].evaluateTo(context, functionReturn);
+						functionReturn.floatReturn = Math.scalb(x, functionReturn.intReturn);
+					}
+				});
+				IrisFunctions.addVecIVecBinary("ldexp", Math::scalb);
+
 			}
 
 			{
@@ -1884,6 +1900,31 @@ public class IrisFunctions {
 					float[] a = floatVecComponents(functionReturn.objectReturn);
 					params[1].evaluateTo(context, functionReturn);
 					float[] b = floatVecComponents(functionReturn.objectReturn);
+					float[] out = new float[a.length];
+					for (int i = 0; i < a.length; i++) {
+						out[i] = op.apply(a[i], b[i]);
+					}
+					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+		}
+	}
+
+	interface FloatIntBinaryOp {
+		float apply(float a, int b);
+	}
+
+	// Component-wise vec2/3/4 x ivec2/3/4 -> vec2/3/4 form (ldexp).
+	static void addVecIVecBinary(String name, FloatIntBinaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = floatVecType(size);
+			add(name, new AbstractTypedFunction(type, new Type[]{type, intVecType(size)}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float[] a = floatVecComponents(functionReturn.objectReturn);
+					params[1].evaluateTo(context, functionReturn);
+					int[] b = intVecComponents(functionReturn.objectReturn);
 					float[] out = new float[a.length];
 					for (int i = 0; i < a.length; i++) {
 						out[i] = op.apply(a[i], b[i]);
