@@ -20,8 +20,9 @@ import java.util.regex.PatternSyntaxException;
  * conditions support the {@code !} negation, the
  * {@code regex:}/{@code pattern:} value forms with their
  * case-insensitive {@code iregex:}/{@code ipattern:} counterparts, the
- * numeric {@code range:} form, the {@code exists:} presence form, and
- * the {@code count} list-size path segment. The MCPatcher
+ * numeric {@code range:} form, the {@code exists:} presence form, the
+ * {@code raw:} exact-SNBT scalar form, and the {@code count} list-size
+ * path segment. The MCPatcher
  * {@code damageMask} key is carried by {@link CitRule} and ANDed with
  * the stack damage before comparison (before the percent conversion
  * when {@code damagePercentage} is set); an explicit
@@ -187,10 +188,12 @@ public final class CitMatcher {
      * is an exact string match, {@code regex:<re>} (full match),
      * {@code pattern:<glob>} ({@code *}/{@code ?} wildcards), the
      * case-insensitive {@code iregex:}/{@code ipattern:} counterparts,
-     * {@code range:<ints and X-Y ranges>} (integral values only), or
+     * {@code range:<ints and X-Y ranges>} (integral values only),
      * {@code exists:true}/{@code exists:false} (whether the path is
-     * defined at all), each optionally negated by a leading {@code !}
-     * (OptiFine form, D6).
+     * defined at all), or {@code raw:<SNBT scalar>} (exact typed form,
+     * combinable as {@code raw:pattern:}/{@code raw:regex:} and the
+     * case-insensitive counterparts), each optionally negated by a
+     * leading {@code !} (OptiFine form, D6).
      */
     static boolean nbtConditionMatches(Map<String, Object> nbt, String path, String expected) {
         if (nbtValueRefusal(expected) != null) {
@@ -253,20 +256,20 @@ public final class CitMatcher {
     /**
      * Why an {@code nbt.*} value cannot be matched exactly, or null when it can. The value
      * forms Facet implements are plain text, {@code pattern:}/{@code ipattern:},
-     * {@code regex:}/{@code iregex:}, {@code range:} and {@code exists:}, each
-     * optionally negated with a leading {@code !}; a {@code regex:}/{@code iregex:}
-     * must compile, a {@code range:} must parse, and an {@code exists:} body must
-     * be exactly {@code true} or {@code false}.
+     * {@code regex:}/{@code iregex:}, {@code range:}, {@code exists:} and
+     * scalar {@code raw:}, each optionally negated with a leading {@code !};
+     * a {@code regex:}/{@code iregex:} must compile, a {@code range:} must
+     * parse, an {@code exists:} body must be exactly {@code true} or
+     * {@code false}, and a {@code raw:} body must be a scalar SNBT value
+     * (compound/list/array bodies are not supported yet).
      */
     static String nbtValueRefusal(String expected) {
         if (expected == null) {
             return null;
         }
         String want = expected.startsWith("!") ? expected.substring(1) : expected;
-        for (String unsupported : new String[]{"raw:"}) {
-            if (want.startsWith(unsupported)) {
-                return unsupported + " values are not supported";
-            }
+        if (want.startsWith("raw:")) {
+            return rawRefusal(want.substring("raw:".length()));
         }
         for (String regexForm : new String[]{"regex:", "iregex:"}) {
             if (want.startsWith(regexForm)) {
@@ -310,7 +313,172 @@ public final class CitMatcher {
         if (want.startsWith("range:")) {
             return rangeMatches(value, want.substring("range:".length()));
         }
+        if (want.startsWith("raw:")) {
+            return rawMatches(value, want.substring("raw:".length()));
+        }
         return actual.equals(want);
+    }
+
+    /**
+     * Why a {@code raw:} body cannot be matched exactly, or null when it
+     * can. Scalar SNBT only: typed numbers ({@code 64s}, {@code 10.0f}),
+     * plain integers, {@code true}/{@code false}, and quoted or unquoted
+     * strings, optionally behind a combinable {@code pattern:}/
+     * {@code regex:}/{@code ipattern:}/{@code iregex:} prefix (OptiDocs:
+     * {@code raw:} combines with the other prefixes). Compound, list and
+     * typed-array bodies refuse naming the form; support for them is a
+     * queued follow-up, not a silent plain-text comparison.
+     */
+    private static String rawRefusal(String body) {
+        for (String prefix : new String[]{"pattern:", "ipattern:", "regex:", "iregex:"}) {
+            if (body.startsWith(prefix)) {
+                String inner = body.substring(prefix.length());
+                if (prefix.contains("regex")) {
+                    try {
+                        Pattern.compile(inner);
+                    } catch (PatternSyntaxException e) {
+                        return "invalid regex (" + e.getDescription() + ")";
+                    }
+                }
+                return inner.isEmpty() ? "invalid raw (" + body + ")" : null;
+            }
+        }
+        if (body.startsWith("range:") || body.startsWith("exists:")) {
+            return "raw:" + body.substring(0, body.indexOf(':') + 1)
+                    + " values are not supported";
+        }
+        if (body.startsWith("{") || body.startsWith("[")) {
+            return "raw: compound/list values are not supported";
+        }
+        return parseRawScalar(body) == null ? "invalid raw (" + body + ")" : null;
+    }
+
+    private static boolean rawMatches(Object value, String body) {
+        String raw = rawForm(value);
+        if (raw == null) {
+            return false;
+        }
+        if (body.startsWith("pattern:")) {
+            return globMatches(body.substring("pattern:".length()), raw, false);
+        }
+        if (body.startsWith("ipattern:")) {
+            return globMatches(body.substring("ipattern:".length()), raw, true);
+        }
+        if (body.startsWith("regex:")) {
+            return Pattern.compile(body.substring("regex:".length())).matcher(raw).matches();
+        }
+        if (body.startsWith("iregex:")) {
+            return Pattern.compile(body.substring("iregex:".length()),
+                    Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(raw).matches();
+        }
+        String want = parseRawScalar(body);
+        return want != null && want.equals(raw);
+    }
+
+    /**
+     * Canonical SNBT scalar form of a flattened tag value, or null for
+     * compounds/lists (no exact scalar form). The type suffix is the
+     * point of {@code raw:}: a short {@code 64s} is not the int
+     * {@code 64}, and a float {@code 10.0f} is not the double
+     * {@code 10.0d}, even though plain matching stringifies both alike.
+     */
+    private static String rawForm(Object value) {
+        if (value instanceof Byte b) {
+            return b + "b";
+        }
+        if (value instanceof Short s) {
+            return s + "s";
+        }
+        if (value instanceof Integer i) {
+            return i.toString();
+        }
+        if (value instanceof Long l) {
+            return l + "L";
+        }
+        if (value instanceof Float f) {
+            return Float.toString(f) + "f";
+        }
+        if (value instanceof Double d) {
+            return Double.toString(d) + "d";
+        }
+        if (value instanceof String s) {
+            return quoteRawString(s);
+        }
+        return null;
+    }
+
+    /**
+     * Canonical form of a pack-written {@code raw:} scalar body, or null
+     * when it is not a scalar SNBT value this matcher can honour
+     * exactly. Suffix case and a leading {@code +} normalise away;
+     * {@code true}/{@code false} are the byte forms {@code 1b}/{@code 0b}.
+     */
+    private static String parseRawScalar(String body) {
+        if (body == null || body.isEmpty()) {
+            return null;
+        }
+        if (body.equals("true")) {
+            return "1b";
+        }
+        if (body.equals("false")) {
+            return "0b";
+        }
+        if (body.startsWith("\"") || body.startsWith("'")) {
+            String s = parseRawString(body);
+            return s == null ? null : quoteRawString(s);
+        }
+        java.util.regex.Matcher m = Pattern
+                .compile("([+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?)([bBsSlLfFdD])?")
+                .matcher(body);
+        if (m.matches()) {
+            String digits = m.group(1);
+            String suffix = m.group(2) == null ? "" : m.group(2).toLowerCase(Locale.ROOT);
+            boolean decimal = digits.contains(".") || digits.contains("e") || digits.contains("E");
+            try {
+                return switch (suffix) {
+                    case "b" -> decimal ? null : Byte.parseByte(digits) + "b";
+                    case "s" -> decimal ? null : Short.parseShort(digits) + "s";
+                    case "l" -> decimal ? null : Long.parseLong(digits) + "L";
+                    case "f" -> Float.toString(Float.parseFloat(digits)) + "f";
+                    case "d" -> Double.toString(Double.parseDouble(digits)) + "d";
+                    default -> decimal
+                            ? Double.toString(Double.parseDouble(digits)) + "d"
+                            : Integer.parseInt(digits) + "";
+                };
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        // Unquoted SNBT string token.
+        return body.matches("[A-Za-z0-9._+-]+") ? quoteRawString(body) : null;
+    }
+
+    private static String parseRawString(String body) {
+        char quote = body.charAt(0);
+        if (body.length() < 2 || body.charAt(body.length() - 1) != quote) {
+            return null;
+        }
+        StringBuilder out = new StringBuilder();
+        for (int i = 1; i < body.length() - 1; i++) {
+            char c = body.charAt(i);
+            if (c == '\\') {
+                if (++i >= body.length() - 1) {
+                    return null;
+                }
+                c = body.charAt(i);
+                if (c != quote && c != '\\') {
+                    return null;
+                }
+            } else if (c == quote) {
+                return null;
+            }
+            out.append(c);
+        }
+        return out.toString();
+    }
+
+    private static String quoteRawString(String s) {
+        return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
     }
 
     /**
