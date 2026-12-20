@@ -81,4 +81,29 @@ class UnusedOptionsDumpContractTest {
         assertEquals(List.of("BLOOM", "SHADOWS"),
                 optionIds(container.subScreens.get("Rest")).stream().sorted().toList());
     }
+
+    @Test
+    void aStarDumpKeepsBooleansBeforeStrings(@TempDir Path root) throws IOException {
+        OptionMenuContainer container = container(root, "screen=*\n");
+
+        // The dump lists the boolean options (some order) then the string
+        // options - the set-backed pools must keep that grouping.
+        List<String> ids = optionIds(container.mainScreen);
+        assertEquals(List.of("BLOOM", "SHADOWS"), ids.subList(0, 2).stream().sorted().toList(),
+                ids.toString());
+        assertEquals(List.of("QUALITY"), ids.subList(2, 3), ids.toString());
+    }
+
+    @Test
+    void sliderFlagStillResolvesForListedOptions(@TempDir Path root) throws IOException {
+        OptionMenuContainer container = container(root, "screen=*\nsliders=BLOOM QUALITY\n");
+
+        Map<String, Boolean> sliderById = new java.util.LinkedHashMap<>();
+        for (OptionMenuElement element : container.mainScreen.elements) {
+            if (element instanceof OptionMenuOptionElement option) {
+                sliderById.put(option.optionId, option.slider);
+            }
+        }
+        assertEquals(Map.of("BLOOM", true, "SHADOWS", false, "QUALITY", true), sliderById);
+    }
 }
