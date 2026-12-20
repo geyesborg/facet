@@ -58,6 +58,16 @@ public final class BlockRenderingSettings {
      * interchangeable; inner maps carry the source map's default return value.
      */
     private final Map<String, Object2IntMap<String>> itemIdsByName;
+    /**
+     * The same indexing for the block maps: {@link #defaultBlockIds} by the key's two
+     * strings, and {@link #blockMetaIds} grouped by namespace then name (the inner
+     * {@link Int2IntMap} instances are shared with the source map, not copied, so the
+     * two-string {@link #resolveBlockId(String, String, int)} reads exactly the values
+     * the {@link NamespacedId} form reads). Built once at construction so the
+     * per-frame selected-block lookup can run without allocating a key (#1822).
+     */
+    private final Map<String, Object2IntMap<String>> blockIdsByName;
+    private final Map<String, Map<String, Int2IntMap>> blockMetaIdsByName;
     private final Int2ObjectMap<List<BlockEntry>> itemNbtEntries;
     private final Int2ObjectMap<List<BlockEntry>> entityNbtEntries;
     private final float ambientOcclusionLevel;
@@ -111,6 +121,8 @@ public final class BlockRenderingSettings {
         this.entityIds = entityIds;
         this.itemIds = itemIds;
         this.itemIdsByName = indexItemIdsByName(itemIds);
+        this.blockIdsByName = indexItemIdsByName(defaultBlockIds);
+        this.blockMetaIdsByName = indexBlockMetaIdsByName(blockMetaIds);
         this.itemNbtEntries = itemNbtEntries;
         this.entityNbtEntries = entityNbtEntries;
         this.ambientOcclusionLevel = ambientOcclusionLevel;
@@ -243,6 +255,41 @@ public final class BlockRenderingSettings {
             }
         }
         return defaultBlockIds.getInt(blockId);
+    }
+
+    /**
+     * The two-string form of {@link #resolveBlockId(NamespacedId, int)}: same result
+     * for every (namespace, name, metadata) triple, including the meta map's and the
+     * default map's fallthrough behaviour, but no key object is allocated, so the
+     * frame feeder can call it per frame for the crosshair block (#1822).
+     */
+    public int resolveBlockId(String namespace, String name, int metadata) {
+        Map<String, Int2IntMap> byName = blockMetaIdsByName.get(namespace);
+        if (byName != null) {
+            Int2IntMap meta = byName.get(name);
+            if (meta != null) {
+                int found = meta.get(metadata);
+                if (found != UNMAPPED_ID) {
+                    return found;
+                }
+            }
+        }
+        Object2IntMap<String> byNamespace = blockIdsByName.get(namespace);
+        return byNamespace == null ? defaultBlockIds.defaultReturnValue() : byNamespace.getInt(name);
+    }
+
+    private static Map<String, Map<String, Int2IntMap>> indexBlockMetaIdsByName(
+            Map<NamespacedId, Int2IntMap> blockMetaIds) {
+        if (blockMetaIds == null) {
+            return Collections.emptyMap();
+        }
+        Map<String, Map<String, Int2IntMap>> byNamespace = new Object2ObjectOpenHashMap<>();
+        for (Map.Entry<NamespacedId, Int2IntMap> entry : blockMetaIds.entrySet()) {
+            byNamespace.computeIfAbsent(entry.getKey().getNamespace(),
+                    namespace -> new Object2ObjectOpenHashMap<>())
+                    .put(entry.getKey().getName(), entry.getValue());
+        }
+        return byNamespace;
     }
 
     /**
