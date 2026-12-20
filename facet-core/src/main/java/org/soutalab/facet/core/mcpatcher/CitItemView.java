@@ -11,7 +11,10 @@ import java.util.Map;
  *
  * <p>{@code nbt} is the stack's tag compound flattened to nested
  * {@code Map<String, Object>} / {@code List<Object>} / String / Number
- * values. {@code enchantments} maps enchantment id to level.</p>
+ * values. {@code enchantments} maps enchantment id to level and
+ * {@code enchantmentNames} maps registry name ({@code namespace:path},
+ * modded names included) to level, for name conditions whose id is not
+ * fixed by the era grammar.</p>
  */
 public record CitItemView(
         String itemId,
@@ -19,11 +22,19 @@ public record CitItemView(
         int maxDamage,
         int stackSize,
         Map<Integer, Integer> enchantments,
-        Map<String, Object> nbt) {
+        Map<String, Object> nbt,
+        Map<String, Integer> enchantmentNames) {
 
     public CitItemView {
         enchantments = enchantments == null ? Map.of() : Map.copyOf(enchantments);
         nbt = nbt == null ? Map.of() : Map.copyOf(nbt);
+        enchantmentNames = enchantmentNames == null ? Map.of() : Map.copyOf(enchantmentNames);
+    }
+
+    /** A view with no registry-name enchantments (id conditions only). */
+    public CitItemView(String itemId, int damage, int maxDamage, int stackSize,
+            Map<Integer, Integer> enchantments, Map<String, Object> nbt) {
+        this(itemId, damage, maxDamage, stackSize, enchantments, nbt, Map.of());
     }
 
     /**
