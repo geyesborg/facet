@@ -161,7 +161,7 @@ final class ClsScreen {
     private final List<Factory> factories = new ArrayList<>();
     private final ArrayDeque<History> history = new ArrayDeque<>();
     private final Map<String, ClsExpression> variables;
-    private final Map<String, ClsExpression.Function> functions = new HashMap<>();
+    private final Map<String, Map<Integer, ClsExpression.Function>> functions = new HashMap<>();
     private final Map<String, ClsFont> fonts = new HashMap<>();
     private final List<String> tips;
     private final Map<String, String> translations = new HashMap<>();
@@ -284,7 +284,8 @@ final class ClsScreen {
                         params.add(name);
                     }
                 }
-                functions.put(match.group(1), new ClsExpression.Function(List.copyOf(params), expression(entry.getValue())));
+                functions.computeIfAbsent(match.group(1), name -> new HashMap<>())
+                        .put(params.size(), new ClsExpression.Function(List.copyOf(params), expression(entry.getValue())));
             } catch (IllegalArgumentException error) {
                 warn(error);
             }
