@@ -25540,6 +25540,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // (BatchDrawSink.bindState) - while VulkanModelInstances.draw issues none of them. Without this the
         // run rasterizes under whatever the segment left behind: the BH-09 shape (state read at the wrong
         // time) one stage later, in the presentation of the run rather than in its recording.
+        // The re-issue must not dedup against the queue-time record either (#2547, still flashing
+        // with #2567 in build): the run was queued under an earlier buffer/pass/bind context than
+        // this flush may record into, and the model pipeline declares exactly the viewport, scissor,
+        // depth-bias and stencil states the first inventory frame logged unset
+        // (VUID-07831/07832/07834/07847). Resetting here makes the flush own the issuance, on the
+        // batch segment execution seat's terms; one re-issue per run flush is the whole cost.
+        facet$resetDynamicStateTrackers();
         int[] runViewport = facet$viewportOrArea(this.pendingModelViewportValues, this.passAreaWidth,
                 this.passAreaHeight, this.fullAreaViewportScratch);
         // #1822 next55: the rectangle goes through the into-form on the recorder's scratch, not the
@@ -25747,6 +25754,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 }
                 long vertexBuffer = this.context.facet$frameLinearRing().buffer(this.frame.frameSlot);
                 long indexBuffer = this.context.sharedQuadIndexBuffer().buffer();
+                // The segment's draws record here, not at capture: the drain loop issued each
+                // captured group's viewport/scissor/bias/blend/stencil into whatever buffer and
+                // pass were open when the group was captured, and bindState dedups against the
+                // trackers those capture-time issues left. Anything between capture and this
+                // execution that switched the buffer or bound a pipeline declaring fewer
+                // dynamic states (a clear, a composite, an aux splice the drain-head reset in
+                // #2567 cannot see, because it already ran) leaves the trackers describing
+                // state this buffer never saw - the first inventory frame's
+                // VUID-07831/07832/07834/07847 with #2567 in build (#2547). Resetting at the
+                // execution seat makes bindState own the issuance in the buffer the draws
+                // actually record into; the offload arm already resets at its splice resume.
+                facet$resetDynamicStateTrackers();
                 try (MemoryStack stack = MemoryStack.stackPush()) {
                     vkCmdBindVertexBuffers(this.frame.commandBuffer, 0, stack.longs(vertexBuffer), stack.longs(0L));
                     vkCmdBindIndexBuffer(this.frame.commandBuffer, indexBuffer, 0L, VK_INDEX_TYPE_UINT32);
