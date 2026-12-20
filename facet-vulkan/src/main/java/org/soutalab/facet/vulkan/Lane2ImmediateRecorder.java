@@ -21294,6 +21294,28 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     * (long) begin.renderArea().extent().height();
             Discrim1494PresentProbe.noteK18WindowDrawState(this.frame.commandBuffer.address(),
                     k18ViewportArea, k18ScissorArea);
+        } else if (Discrim1494PresentProbe.enabled() && this.passAttachedColorImage != 0L) {
+            // #1494 K32 B1: record non-borrow (Pair / off-target) pass begins
+            // into the K32 Pair writer ledger so M32-D observes Pair producing
+            // windows (k13Ledger is borrowed-present-image only).
+            long k32DrawsStart = Discrim1494PresentProbe.k32TotalDraws();
+            Discrim1494PresentProbe.noteK32PairPassBegin(
+                    this.passAttachedColorImage,
+                    begin.pColorAttachments().get(0).loadOp(),
+                    k32DrawsStart);
+            if (this.passAttachedColorImages != null) {
+                int k32Count = Math.min(this.passAttachedColorImages.length,
+                        begin.pColorAttachments().remaining());
+                for (int k32i = 1; k32i < k32Count; k32i++) {
+                    long extraImg = this.passAttachedColorImages[k32i];
+                    if (extraImg != 0L && extraImg != this.passAttachedColorImage) {
+                        Discrim1494PresentProbe.noteK32PairPassBegin(
+                                extraImg,
+                                begin.pColorAttachments().get(k32i).loadOp(),
+                                k32DrawsStart);
+                    }
+                }
+            }
         }
         this.openPassColorFormat = passColorFormat;
         this.openPassColorCount = passColorCount;

@@ -1375,6 +1375,17 @@ final class PresentSwapchain {
                             (int) k28Pub[2], (int) k28Pub[3]);
                     Discrim1494PresentProbe.noteK28CallSiteReadback((int) k28Pub[0], k28Pixels);
                 }
+                // #1494 K32 B2: post-submit re-readback of the K32 target handle
+                // at this safe point (all frame CBs already submitted, no extra
+                // flush in production), separating pre-submit M32-A misreads
+                // from genuinely full-black Pair memory.
+                long[] k32Post = Discrim1494PresentProbe.k32PostSubmitTargetForReadback();
+                if (k32Post != null && k32Post[1] != 0L && k32Post[2] > 0 && k32Post[3] > 0) {
+                    int[] k32PostPixels = seatOwner.facet$readImageRectangle(k32Post[1], 0, 0,
+                            (int) k32Post[2], (int) k32Post[3], (int) k32Post[4]);
+                    Discrim1494PresentProbe.noteK32PostSubmitReadback(
+                            (int) k32Post[0], k32Post[1], k32PostPixels);
+                }
             }
             // #1494 K17 RB-A: the pre-present readback census of the image this
             // direct present is about to serve, taken at the last seat before

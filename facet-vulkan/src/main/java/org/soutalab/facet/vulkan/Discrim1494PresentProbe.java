@@ -647,6 +647,7 @@ public final class Discrim1494PresentProbe {
     /** K9: closes the open borrow pass (funnel endRendering seat) and accumulates its draws. */
     public static synchronized void noteBorrowPassEnd(long cbHandle) {
         if (!enabled()) return;
+        closeOpenK32PairPass(k32TotalDraws());
         noteK20BracketEnd(cbHandle);
         // K9b: close this CB's own window, whichever CB ends (the K9 single
         // window below only ever tracked the first open CB).
@@ -1485,6 +1486,8 @@ public final class Discrim1494PresentProbe {
         k31PublishCaptured = false;
         k32CensusCount = 0;
         k32CensusOverflow = false;
+        k32PairLedgerHead = 0;
+        k32PairLedgerCount = 0;
         k32ProvByHandle.clear();
         k32ProvClassByHandle.clear();
         k32ProvSnapshotDone = false;
@@ -2574,6 +2577,27 @@ public final class Discrim1494PresentProbe {
     private static int k32CensusCount;
     private static boolean k32CensusOverflow;
     private static int k32Readbacks;
+    // #1494 K32 B1: Pair-specific lightweight writer ring ledger. k13Ledger is
+    // guarded to borrowedPresentImage only, so Pair images never enter it;
+    // non-borrow color-attachment begins in Lane2ImmediateRecorder and
+    // VulkanDynamicRendering record into this ring instead, and pass ends close
+    // the open entry's draw count so later passes cannot leak draws into it.
+    private static final int K32_PAIR_LEDGER_CAP = 64;
+    private static final long[] k32PairImages = new long[K32_PAIR_LEDGER_CAP];
+    private static final int[] k32PairLoadOps = new int[K32_PAIR_LEDGER_CAP];
+    private static final long[] k32PairDrawsStart = new long[K32_PAIR_LEDGER_CAP];
+    private static final long[] k32PairDrawsEnd = new long[K32_PAIR_LEDGER_CAP];
+    private static int k32PairLedgerHead;
+    private static int k32PairLedgerCount;
+    // #1494 K32 B2: post-submit re-readback target and text, populated by
+    // computeK32Text at logPresent and consumed in the k17 post-submit window
+    // (after all frame CBs are submitted, before presentDirect/BLACK_AUDIT).
+    private static int k32PostSubmitGuest;
+    private static long k32PostSubmitImage;
+    private static int k32PostSubmitWidth;
+    private static int k32PostSubmitHeight;
+    private static int k32PostSubmitLayout;
+    private static String auditK32PostSubmitRbText = "NA";
     private static final java.util.HashMap<Long, String> k32ProvByHandle =
             new java.util.HashMap<>();
     private static final java.util.HashMap<Long, String> k32ProvClassByHandle =
@@ -2629,7 +2653,6 @@ public final class Discrim1494PresentProbe {
         if (!windowKnown) return K32_WRITER_NA;
         if (!hasWindow) return K32_WRITER_ALREADY_BLACK;
         if (clearedTransparentBlack || draws <= 0L) return K32_WRITER_ALREADY_BLACK;
-        if (loadOp == LOADOP_CLEAR) return K32_WRITER_STORE_UNKNOWN;
         return K32_WRITER_STORE_NONBLACK;
     }
 
@@ -2638,11 +2661,12 @@ public final class Discrim1494PresentProbe {
      * K32-A when the 568-class entry is a Pair publication, full-black
      * at the door, whose producing window stored non-black content;
      * K32-B when that pair's content was already full-black at its
-     * producing window; K32-C when no 568-class entry exists at the
-     * door or the republication seats yet a K29-form slot or an M32-E
-     * arm still names a full-black third handle; K32-D when the
-     * 568-class entry is a frame image published under an alias name;
-     * K32-E when any required seat is missing (instrument fault).
+     * producing window and the door confirms full-black; K32-C when no
+     * 568-class entry exists at the door or the republication seats yet
+     * a K29-form slot or an M32-E arm still names a full-black third
+     * handle; K32-D when the 568-class entry is a frame image published
+     * under an alias name; K32-E when any required seat is missing
+     * (instrument fault).
      */
     static String k32Band(boolean censusEmpty, boolean has568, boolean provKnown,
             String provClass, boolean doorFullBlack, int writerKind, boolean thirdNamed) {
@@ -2656,7 +2680,9 @@ public final class Discrim1494PresentProbe {
         if (writerKind == K32_WRITER_STORE_NONBLACK) {
             return doorFullBlack ? "K32-A" : "K32-E";
         }
-        if (writerKind == K32_WRITER_ALREADY_BLACK) return "K32-B";
+        if (writerKind == K32_WRITER_ALREADY_BLACK) {
+            return doorFullBlack ? "K32-B" : "K32-E";
+        }
         return "K32-E";
     }
 
@@ -2722,29 +2748,156 @@ public final class Discrim1494PresentProbe {
         }
     }
 
-    /** The M32-D writer text for census entry {@code idx}, joined from the K13 ledger. */
-    private static String k32WriterFor(int idx) {
-        if (!k32IsPairClass(k32Routes[idx])) return "NA";
+    /** Combined draw counter (Lane 1/2/pack + Lane 3) for the K32 Pair writer ledger. */
+    public static long k32TotalDraws() {
+        return DrawCounters.recordedDraws() + BackendCallCounters.lane3Draws();
+    }
+
+    /** #1494 K32 B1: records a non-borrow Pair color-attachment pass begin into the Pair ledger. */
+    public static synchronized void noteK32PairPassBegin(long image, int loadOp, long drawsStart) {
+        if (!enabled() || image == 0L) return;
+        applyK32PairPassBegin(image, loadOp, drawsStart);
+    }
+
+    static synchronized void applyK32PairPassBegin(long image, int loadOp, long drawsStart) {
+        if (image == 0L) return;
+        int slot = k32PairLedgerHead;
+        k32PairImages[slot] = image;
+        k32PairLoadOps[slot] = loadOp;
+        k32PairDrawsStart[slot] = drawsStart;
+        k32PairDrawsEnd[slot] = -1L;
+        k32PairLedgerHead = (slot + 1) % K32_PAIR_LEDGER_CAP;
+        if (k32PairLedgerCount < K32_PAIR_LEDGER_CAP) {
+            k32PairLedgerCount++;
+        }
+    }
+
+    static synchronized void closeOpenK32PairPass(long drawsEnd) {
+        for (int n = 0; n < k32PairLedgerCount; n++) {
+            int slot = (k32PairLedgerHead - 1 - n + K32_PAIR_LEDGER_CAP) % K32_PAIR_LEDGER_CAP;
+            if (k32PairDrawsEnd[slot] >= 0L) break;
+            k32PairDrawsEnd[slot] = drawsEnd;
+        }
+    }
+
+    /** #1494 K32 B2: returns {guest, image, width, height, trueLayout} for post-submit readback, or null. */
+    public static synchronized long[] k32PostSubmitTargetForReadback() {
+        if (!enabled() || k32PostSubmitImage == 0L) return null;
+        return consumeK32PostSubmitTarget();
+    }
+
+    static synchronized long[] consumeK32PostSubmitTarget() {
+        if (k32PostSubmitImage == 0L) return null;
+        long[] target = new long[] {
+                k32PostSubmitGuest, k32PostSubmitImage,
+                k32PostSubmitWidth, k32PostSubmitHeight, k32PostSubmitLayout
+        };
+        k32PostSubmitImage = 0L;
+        return target;
+    }
+
+    /** Pure: text form of the B2 post-submit readback of the K32 target handle. */
+    static String k32PostSubmitRbText(int guest, long image, int[] pixels) {
+        return k29EntryText(guest, image, pixels);
+    }
+
+    /** #1494 K32 B2: records the post-submit readback at the k17 safe point. */
+    public static synchronized void noteK32PostSubmitReadback(int guest, long image, int[] pixels) {
+        if (!enabled() || image == 0L) return;
+        applyK32PostSubmitReadback(guest, image, pixels);
+    }
+
+    static synchronized void applyK32PostSubmitReadback(int guest, long image, int[] pixels) {
+        if (image == 0L) return;
+        auditK32PostSubmitRbText = k32PostSubmitRbText(guest, image, pixels);
+    }
+
+    /** #1494 K32 B3: whether census entry {@code idx} is a Pair (consulting provenance for republish routes). */
+    private static boolean k32IsPairEntry(int idx) {
+        String provClass = k32ProvClassByHandle.get(k32Images[idx]);
+        return k32IsPairClass(provClass != null ? provClass : k32Routes[idx]);
+    }
+
+    /** The M32-D writer text for census entry {@code idx}, joined from the K32 Pair ledger. */
+    static synchronized String k32WriterFor(int idx) {
+        if (!k32IsPairEntry(idx)) return "NA";
         long image = k32Images[idx];
-        for (int i = k13LedgerCount - 1; i >= 0; i--) {
-            if (k16Images[i] != image) continue;
-            long end = i + 1 < k13LedgerCount ? k13Snapshots[i + 1] : DrawCounters.recordedDraws();
-            long draws = Math.max(0L, end - k13Snapshots[i]);
-            return k32WriterText(true, k13LoadOps[i], draws, k32ClearedFlags[idx], true);
+        long now = k32TotalDraws();
+        for (int n = 0; n < k32PairLedgerCount; n++) {
+            int slot = (k32PairLedgerHead - 1 - n + K32_PAIR_LEDGER_CAP) % K32_PAIR_LEDGER_CAP;
+            if (k32PairImages[slot] != image) continue;
+            long end = k32PairDrawsEnd[slot] >= 0L ? k32PairDrawsEnd[slot] : now;
+            long draws = Math.max(0L, end - k32PairDrawsStart[slot]);
+            return k32WriterText(true, k32PairLoadOps[slot], draws, k32ClearedFlags[idx], true);
         }
         return k32WriterText(false, LOADOP_LOAD, 0L, k32ClearedFlags[idx], true);
     }
 
-    private static int k32WriterKindFor(int idx) {
-        if (!k32IsPairClass(k32Routes[idx])) return K32_WRITER_NA;
+    static synchronized int k32WriterKindFor(int idx) {
+        if (!k32IsPairEntry(idx)) return K32_WRITER_NA;
         long image = k32Images[idx];
-        for (int i = k13LedgerCount - 1; i >= 0; i--) {
-            if (k16Images[i] != image) continue;
-            long end = i + 1 < k13LedgerCount ? k13Snapshots[i + 1] : DrawCounters.recordedDraws();
-            long draws = Math.max(0L, end - k13Snapshots[i]);
-            return k32WriterKind(true, k13LoadOps[i], draws, k32ClearedFlags[idx], true);
+        long now = k32TotalDraws();
+        for (int n = 0; n < k32PairLedgerCount; n++) {
+            int slot = (k32PairLedgerHead - 1 - n + K32_PAIR_LEDGER_CAP) % K32_PAIR_LEDGER_CAP;
+            if (k32PairImages[slot] != image) continue;
+            long end = k32PairDrawsEnd[slot] >= 0L ? k32PairDrawsEnd[slot] : now;
+            long draws = Math.max(0L, end - k32PairDrawsStart[slot]);
+            return k32WriterKind(true, k32PairLoadOps[slot], draws, k32ClearedFlags[idx], true);
         }
         return k32WriterKind(false, LOADOP_LOAD, 0L, k32ClearedFlags[idx], true);
+    }
+
+    /** Package-private test helpers so contract tests exercise the real K32 state without a device. */
+    static synchronized void resetK32ForTest() {
+        k32CensusCount = 0;
+        k32CensusOverflow = false;
+        k32PairLedgerHead = 0;
+        k32PairLedgerCount = 0;
+        k32ProvByHandle.clear();
+        k32ProvClassByHandle.clear();
+        k32ProvSnapshotDone = false;
+        k32PostSubmitGuest = 0;
+        k32PostSubmitImage = 0L;
+        k32PostSubmitWidth = 0;
+        k32PostSubmitHeight = 0;
+        k32PostSubmitLayout = 0;
+        auditK32PostSubmitRbText = "NA";
+        auditK32Text = "k32Census=none k32Prov=none k32Join=none k32Band=K32-E";
+    }
+
+    static synchronized void applyK32ProvForTest(long handle, String route, long identity,
+            int slot, int width, int height, int format, long serial) {
+        k32ProvByHandle.put(handle, k32ProvText(handle, route, identity, slot,
+                width, height, format, serial));
+        k32ProvClassByHandle.put(handle, route);
+    }
+
+    static synchronized void applyK32CensusForTest(int guest, long image, long view,
+            int width, int height, String route, long identity, int slot,
+            int assumedLayout, int trueLayout, boolean earlyReturn, int[] pixels,
+            boolean clearedTransparentBlack) {
+        int idx = k32CensusCount < K32_CENSUS_CAP ? k32CensusCount++ : K32_CENSUS_CAP - 1;
+        k32Guests[idx] = guest;
+        k32Images[idx] = image;
+        k32Views[idx] = view;
+        k32Widths[idx] = width;
+        k32Heights[idx] = height;
+        k32Routes[idx] = route;
+        k32Identities[idx] = identity;
+        k32Slots[idx] = slot;
+        k32AssumedLayouts[idx] = assumedLayout;
+        k32TrueLayouts[idx] = trueLayout;
+        k32EarlyReturns[idx] = earlyReturn;
+        k32Blacks[idx] = pixels == null || pixels.length == 0 ? -1L : k17CountBlackPixels(pixels);
+        k32Totals[idx] = pixels == null ? 0L : pixels.length;
+        k32ClearedFlags[idx] = clearedTransparentBlack;
+        if (!k32ProvByHandle.containsKey(image)) {
+            applyK32ProvForTest(image, route, identity, slot, width, height, -1, -1L);
+        }
+    }
+
+    static synchronized String computeK32TextForTest(long floor, long now) {
+        return computeK32Text(floor, now);
     }
 
     /** Pure: the M32-E join text - arm tex0 handles matched against census handles. */
@@ -2765,6 +2918,8 @@ public final class Discrim1494PresentProbe {
     }
 
     private static String computeK32Text(long floor, long now) {
+        auditK32PostSubmitRbText = "NA";
+        k32PostSubmitImage = 0L;
         if (k32CensusCount <= 0) {
             auditK32Text = "k32Census=none k32Prov=" + k32ProvTextAll()
                     + " k32Join=none k32Band=K32-E";
@@ -2827,6 +2982,25 @@ public final class Discrim1494PresentProbe {
             band = k32Band(false, true, provClass != null,
                     provClass == null ? k32Routes[s568] : provClass,
                     fullBlack, k32WriterKindFor(s568), thirdNamed);
+        }
+        // #1494 K32 B2: latch the target handle for post-submit re-readback in
+        // the k17 window (prefer the 568-class entry; otherwise the latest
+        // censused third handle).
+        int postTarget = s568;
+        if (postTarget < 0) {
+            for (int c = k32CensusCount - 1; c >= 0; c--) {
+                if (k32IsThirdHandle(k32Images[c], borrowed, owned)) {
+                    postTarget = c;
+                    break;
+                }
+            }
+        }
+        if (postTarget >= 0) {
+            k32PostSubmitGuest = k32Guests[postTarget];
+            k32PostSubmitImage = k32Images[postTarget];
+            k32PostSubmitWidth = k32Widths[postTarget];
+            k32PostSubmitHeight = k32Heights[postTarget];
+            k32PostSubmitLayout = k32TrueLayouts[postTarget];
         }
         auditK32Text = "k32Census=" + census + " k32Prov=" + k32ProvTextAll()
                 + " k32Join=" + join + " k32Band=" + band;
@@ -3010,6 +3184,7 @@ public final class Discrim1494PresentProbe {
         k23DepthLoadOps[idx] = depthLoadOp;
         k23DepthClearMillis[idx] = clearDepth < 0.0f ? -1 : Math.round(clearDepth * 1000.0f);
         k23Lane3Snapshots[idx] = BackendCallCounters.lane3Draws();
+        closeOpenK32PairPass(k32TotalDraws());
     }
 
     private static String computeK13Text() {
@@ -3068,7 +3243,7 @@ public final class Discrim1494PresentProbe {
                 + " " + auditK11Text + " " + auditK12Text + " " + auditK13Text
                 + " " + auditK17Text + " " + auditK18Text + " " + auditK19Text
                 + " " + auditK20Text + " " + auditK21Text + " " + auditK23Text
-                + " " + auditK24Text;
+                + " " + auditK24Text + " k32PostSubmitRb=" + auditK32PostSubmitRbText;
     }
 
     /** Pure: whether a folded entry's recording generation is the presented frame's (K4 verdict). */

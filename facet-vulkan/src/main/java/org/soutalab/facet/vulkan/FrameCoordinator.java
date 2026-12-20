@@ -619,6 +619,16 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         return target.borrowedPresentImage().image();
     }
 
+    /** #1494 K32 B1: resolves a non-borrow colour view to its owning pair image handle, or 0. */
+    public static long facet$pairColorImageForView(long colorViewHandle) {
+        FrameCoordinator authority = packWindowAuthority;
+        if (authority == null || colorViewHandle == 0L || authority.funnel == null) {
+            return 0L;
+        }
+        GllessFrameTarget offTarget = authority.funnel.offTargetTarget();
+        return offTarget == null ? 0L : offTarget.facet$pairColorImageForView(colorViewHandle);
+    }
+
     static boolean needsBorrowAcquire(boolean borrowed, int layout) {
         return borrowed && layout != GllessFrameTarget.COLOR_RENDER_LAYOUT;
     }

@@ -192,6 +192,20 @@ public final class VulkanDynamicRendering {
             long funnelArea = (long) targets.width() * (long) targets.height();
             org.soutalab.facet.vulkan.Discrim1494PresentProbe.noteK18WindowDrawState(
                     cmd.address(), funnelArea, funnelArea);
+        } else if (!targets.colorAttachments().isEmpty()
+                && org.soutalab.facet.vulkan.Discrim1494PresentProbe.enabled()) {
+            // #1494 K32 B1: record non-borrow Pair color-attachment begins into
+            // the K32 Pair writer ledger so M32-D sees funnel-routed Pair passes.
+            long k32DrawsStart = org.soutalab.facet.vulkan.Discrim1494PresentProbe.k32TotalDraws();
+            for (int k32i = 0; k32i < targets.colorAttachments().size(); k32i++) {
+                ActiveRenderTargets.RenderTargetView k32View = targets.colorAttachments().get(k32i);
+                long k32PairImg = org.soutalab.facet.vulkan.FrameCoordinator
+                        .facet$pairColorImageForView(k32View.imageViewHandle());
+                if (k32PairImg != 0L) {
+                    org.soutalab.facet.vulkan.Discrim1494PresentProbe.noteK32PairPassBegin(
+                            k32PairImg, loadOp(k32View.loadOp()), k32DrawsStart);
+                }
+            }
         }
     }
 

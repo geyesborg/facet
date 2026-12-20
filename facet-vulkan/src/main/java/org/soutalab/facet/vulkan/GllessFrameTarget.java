@@ -4371,6 +4371,27 @@ public final class GllessFrameTarget implements FrameImageTarget {
         return image == 0L ? Long.MIN_VALUE : this.chainPairOwners.getOrDefault(image, Long.MIN_VALUE);
     }
 
+    /** #1494 K32 B1: the pair colour image owning {@code view} (default pair or any chain pair slot), or 0. */
+    public long facet$pairColorImageForView(long view) {
+        if (view == 0L) {
+            return 0L;
+        }
+        if (this.defaultPair.colorView == view) {
+            return this.defaultPair.colorImage;
+        }
+        for (Pair pair : this.chainPairs.values()) {
+            if (pair.colorView == view) {
+                return pair.colorImage;
+            }
+            for (int i = 0; i < pair.extraColorCount; i++) {
+                if (pair.extraColorViews[i] == view) {
+                    return pair.extraColorImages[i];
+                }
+            }
+        }
+        return 0L;
+    }
+
     /** {@return one line per pair}, naming the counters that used to be one unlabelled set. */
     public String pairSummary() {
         StringBuilder summary = new StringBuilder(this.defaultPair.summary());

@@ -31,7 +31,8 @@ class Discrim1494K32ContractTest {
     void bandExoneratesTheDoorWhenThePairWasAlreadyBlackAtProduction() {
         assertEquals("K32-B", Discrim1494PresentProbe.k32Band(false, true, true,
                 "CHAIN_PAIR", true, Discrim1494PresentProbe.K32_WRITER_ALREADY_BLACK, true));
-        assertEquals("K32-B", Discrim1494PresentProbe.k32Band(false, true, true,
+        // B1: K32-B requires doorFullBlack confirmation; a non-black door reading is inconclusive.
+        assertEquals("K32-E", Discrim1494PresentProbe.k32Band(false, true, true,
                 "CHAIN_PAIR", false, Discrim1494PresentProbe.K32_WRITER_ALREADY_BLACK, true));
     }
 
@@ -126,5 +127,104 @@ class Discrim1494K32ContractTest {
         assertTrue(Discrim1494PresentProbe.k32IsPairClass("DEFAULT_PAIR"));
         assertFalse(Discrim1494PresentProbe.k32IsPairClass("FRAME_OWNED"));
         assertFalse(Discrim1494PresentProbe.k32IsPairClass("REPUBLISH_PRUNE"));
+    }
+
+    @Test
+    void b4ClearWithDrawsMapsToStoreNonBlackNotUnknown() {
+        assertEquals(Discrim1494PresentProbe.K32_WRITER_STORE_NONBLACK,
+                Discrim1494PresentProbe.k32WriterKind(true, Discrim1494PresentProbe.LOADOP_CLEAR, 4L, false, true));
+        assertEquals(Discrim1494PresentProbe.K32_WRITER_ALREADY_BLACK,
+                Discrim1494PresentProbe.k32WriterKind(true, Discrim1494PresentProbe.LOADOP_CLEAR, 0L, false, true));
+        assertEquals(Discrim1494PresentProbe.K32_WRITER_ALREADY_BLACK,
+                Discrim1494PresentProbe.k32WriterKind(true, Discrim1494PresentProbe.LOADOP_CLEAR, 4L, true, true));
+    }
+
+    @Test
+    void b1PairLedgerMakesStoreNonBlackReachableAndBoundsClosedPasses() {
+        Discrim1494PresentProbe.resetK32ForTest();
+        try {
+            long pairImg = 0x1425eL;
+            long emptyPairImg = 0x1425fL;
+            // A cleared+drawn Pair pass (3 draws) closed before a later pass runs.
+            Discrim1494PresentProbe.applyK32PairPassBegin(pairImg, Discrim1494PresentProbe.LOADOP_CLEAR, 100L);
+            Discrim1494PresentProbe.closeOpenK32PairPass(103L);
+            // A clear-only Pair pass (0 draws) closed before later draws occur.
+            Discrim1494PresentProbe.applyK32PairPassBegin(emptyPairImg, Discrim1494PresentProbe.LOADOP_CLEAR, 103L);
+            Discrim1494PresentProbe.closeOpenK32PairPass(103L);
+
+            int[] blackPixels = new int[] {0, 0, 0, 0};
+            Discrim1494PresentProbe.applyK32CensusForTest(568, pairImg, 0x99L, 2, 2,
+                    Discrim1494PresentProbe.K32_CHAIN_PAIR, 0x37L, 0, 1, 1, false, blackPixels, false);
+            Discrim1494PresentProbe.applyK32CensusForTest(569, emptyPairImg, 0x9aL, 2, 2,
+                    Discrim1494PresentProbe.K32_CHAIN_PAIR, 0x38L, 0, 1, 1, false, blackPixels, false);
+
+            assertEquals("STORE:CLEAR:draws=3", Discrim1494PresentProbe.k32WriterFor(0));
+            assertEquals(Discrim1494PresentProbe.K32_WRITER_STORE_NONBLACK,
+                    Discrim1494PresentProbe.k32WriterKindFor(0));
+            assertEquals("STORE:CLEAR:draws=0", Discrim1494PresentProbe.k32WriterFor(1));
+            assertEquals(Discrim1494PresentProbe.K32_WRITER_ALREADY_BLACK,
+                    Discrim1494PresentProbe.k32WriterKindFor(1));
+        } finally {
+            Discrim1494PresentProbe.resetK32ForTest();
+        }
+    }
+
+    @Test
+    void b3RepublishEntryResolvesPairWriterViaProvenanceRegistry() {
+        Discrim1494PresentProbe.resetK32ForTest();
+        try {
+            long pairImg = 0x2425eL;
+            // Provenance snapshot registered the handle as CHAIN_PAIR before M32-B republish.
+            Discrim1494PresentProbe.applyK32ProvForTest(pairImg, Discrim1494PresentProbe.K32_CHAIN_PAIR,
+                    0x37L, 0, 1280, 720, 44, 1L);
+            Discrim1494PresentProbe.applyK32PairPassBegin(pairImg, Discrim1494PresentProbe.LOADOP_LOAD, 50L);
+            Discrim1494PresentProbe.closeOpenK32PairPass(52L);
+
+            int[] blackPixels = new int[] {0, 0, 0, 0};
+            Discrim1494PresentProbe.applyK32CensusForTest(568, pairImg, 0x99L, 1280, 720,
+                    Discrim1494PresentProbe.K32_REPUBLISH_PRUNE, 0x37L, 0, 1, 1, false, blackPixels, false);
+            Discrim1494PresentProbe.applyK32CensusForTest(568, pairImg, 0x99L, 1280, 720,
+                    Discrim1494PresentProbe.K32_REPUBLISH_SYNC, 0x37L, 0, 1, 1, false, blackPixels, false);
+
+            assertEquals("STORE:LOAD:draws=2", Discrim1494PresentProbe.k32WriterFor(0));
+            assertEquals(Discrim1494PresentProbe.K32_WRITER_STORE_NONBLACK,
+                    Discrim1494PresentProbe.k32WriterKindFor(0));
+            assertEquals("STORE:LOAD:draws=2", Discrim1494PresentProbe.k32WriterFor(1));
+            assertEquals(Discrim1494PresentProbe.K32_WRITER_STORE_NONBLACK,
+                    Discrim1494PresentProbe.k32WriterKindFor(1));
+        } finally {
+            Discrim1494PresentProbe.resetK32ForTest();
+        }
+    }
+
+    @Test
+    void b2PostSubmitReadbackLatchesTargetAndAppendsToAuditSummary() {
+        Discrim1494PresentProbe.resetK32ForTest();
+        try {
+            long pairImg = 0x3425eL;
+            int[] blackPixels = new int[] {0, 0, 0, 0};
+            Discrim1494PresentProbe.applyK32CensusForTest(568, pairImg, 0x99L, 1280, 720,
+                    Discrim1494PresentProbe.K32_CHAIN_PAIR, 0x37L, 0, 1, 1, false, blackPixels, false);
+            Discrim1494PresentProbe.computeK32TextForTest(0L, 0L);
+
+            long[] target = Discrim1494PresentProbe.consumeK32PostSubmitTarget();
+            assertTrue(target != null, "post-submit readback target must latch the censused third handle");
+            assertEquals(568L, target[0]);
+            assertEquals(pairImg, target[1]);
+            assertEquals(1280L, target[2]);
+            assertEquals(720L, target[3]);
+            assertEquals(1L, target[4]);
+            // Consumed once; second call returns null.
+            assertTrue(Discrim1494PresentProbe.consumeK32PostSubmitTarget() == null);
+
+            int[] nonBlackPixels = new int[] {0, 0xFF112233, 0xFF445566, 0xFF778899};
+            Discrim1494PresentProbe.applyK32PostSubmitReadback(568, pairImg, nonBlackPixels);
+            assertEquals("568:0x3425e:1/4",
+                    Discrim1494PresentProbe.k32PostSubmitRbText(568, pairImg, nonBlackPixels));
+            assertTrue(Discrim1494PresentProbe.k789Summary().contains("k32PostSubmitRb=568:0x3425e:1/4"),
+                    "BLACK_AUDIT summary must carry k32PostSubmitRb");
+        } finally {
+            Discrim1494PresentProbe.resetK32ForTest();
+        }
     }
 }
