@@ -30,7 +30,7 @@ class CitMatcherSortedOrderMemoContractTest {
     private static final String[] ITEMS = {"minecraft:diamond_chestplate", "iron_boots", "minecraft:bow", "Stick"};
 
     private static CitRule rule(CitRule.Type type, String item, int weight, String sourceName) {
-        return new CitRule(type, item == null ? List.of() : List.of(item), "t", null,
+        return new CitRule(type, item == null ? List.of() : List.of(item), "t", Map.of(), null,
                 0, Integer.MAX_VALUE, false, null, 0, Integer.MAX_VALUE,
                 List.of(), List.of(), Map.of(), weight, sourceName);
     }
