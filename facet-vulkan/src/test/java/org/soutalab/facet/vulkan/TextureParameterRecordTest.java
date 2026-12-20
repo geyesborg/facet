@@ -58,7 +58,7 @@ class TextureParameterRecordTest {
     }
 
     @Test
-    void borderColorAndUnboundCallsAreNotRecorded() {
+    void scalarBorderColorAndUnboundCallsAreNotRecorded() {
         TextureParameterRecord record = new TextureParameterRecord();
         record.set(7, GL_TEXTURE_BORDER_COLOR, 123, "test");
         assertFalse(record.isRecorded(7, GL_TEXTURE_BORDER_COLOR));
@@ -67,6 +67,27 @@ class TextureParameterRecordTest {
         record.set(-3, GL_TEXTURE_WRAP_S, GL_REPEAT, "test");
         assertEquals(0, record.calls());
         assertTrue(record.summary().contains("unbound=2"), record.summary());
+    }
+
+    @Test
+    void vectorBorderColorIsRecordedVersionedAndForgotten() {
+        TextureParameterRecord record = new TextureParameterRecord();
+        float[] out = {9.0f, 9.0f, 9.0f, 9.0f};
+        assertFalse(record.borderColor(7, out), "unrecorded reads GL's initial colour");
+        assertEquals(0.0f, out[0]);
+        assertEquals(0.0f, out[3]);
+        record.setBorderColor(7, 1.0f, 0.5f, 0.25f, 1.0f, "test");
+        assertEquals(1, record.version(7),
+                "a border change bumps the version so the mirror re-confirms its sampler");
+        assertTrue(record.borderColor(7, out));
+        assertEquals(1.0f, out[0]);
+        assertEquals(0.5f, out[1]);
+        assertEquals(0.25f, out[2]);
+        assertEquals(1.0f, out[3]);
+        assertFalse(record.borderColor(8, out), "the colour is per texture name");
+        record.forget(7);
+        assertFalse(record.borderColor(7, out), "a recycled name must not inherit the colour");
+        assertEquals(0.0f, out[0]);
     }
 
     @Test
