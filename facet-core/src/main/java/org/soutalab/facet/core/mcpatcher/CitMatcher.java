@@ -20,8 +20,9 @@ import java.util.regex.PatternSyntaxException;
  * conditions support the {@code !} negation, the
  * {@code regex:}/{@code pattern:} value forms with their
  * case-insensitive {@code iregex:}/{@code ipattern:} counterparts, the
- * numeric {@code range:} form, the {@code exists:} presence form, and
- * the {@code raw:} exact-SNBT scalar form. The MCPatcher
+ * numeric {@code range:} form, the {@code exists:} presence form, the
+ * {@code raw:} exact-SNBT scalar form, and the {@code count} list-size
+ * path segment. The MCPatcher
  * {@code damageMask} key is carried by {@link CitRule} and ANDed with
  * the stack damage before comparison (before the percent conversion
  * when {@code damagePercentage} is set); an explicit
@@ -180,7 +181,10 @@ public final class CitMatcher {
 
     /**
      * One {@code nbt.<path>} condition. The path walks maps by key and
-     * lists by numeric index or {@code *} (any element). The value form
+     * lists by numeric index, {@code *} (any element), or {@code count}
+     * (the list size, per the OptiFine CIT template: "The list size is
+     * named count"). A {@code count} key on a compound stays a literal
+     * key lookup; only a list reads it as its size. The value form
      * is an exact string match, {@code regex:<re>} (full match),
      * {@code pattern:<glob>} ({@code *}/{@code ?} wildcards), the
      * case-insensitive {@code iregex:}/{@code ipattern:} counterparts,
@@ -230,7 +234,9 @@ public final class CitMatcher {
         if (node instanceof Map<?, ?> map) {
             collect(map.get(part), parts, depth + 1, out);
         } else if (node instanceof List<?> list) {
-            if (part.equals("*")) {
+            if (part.equals("count")) {
+                collect(list.size(), parts, depth + 1, out);
+            } else if (part.equals("*")) {
                 for (Object element : list) {
                     collect(element, parts, depth + 1, out);
                 }
