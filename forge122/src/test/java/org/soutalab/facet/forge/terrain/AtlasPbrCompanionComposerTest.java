@@ -296,17 +296,17 @@ class AtlasPbrCompanionComposerTest {
     void oversizedCompanionDecodesToTheSlotAndOverCapHeaderIsRefused() throws IOException {
         // 2048x2048 authored for a 16x16 slot: decoded subsampled, scaled to the slot.
         int[] pixels = AtlasPbrCompanionComposer.decodeCompanionPixels(
-                new ByteArrayInputStream(png(2048, 2048, 0xFF204060)), 16, 16);
+                new ByteArrayInputStream(png(2048, 2048, 0xFF204060)), 16, 16, PBRType.NORMAL);
         assertEquals(16 * 16, pixels.length);
         assertEquals(abgr(0x20, 0x40, 0x60, 0xFF), pixels[0]);
         assertEquals(abgr(0x20, 0x40, 0x60, 0xFF), pixels[255]);
         // A header claiming 16384x16384 is refused before any pixel decode.
         assertNull(AtlasPbrCompanionComposer.decodeCompanionPixels(
-                new ByteArrayInputStream(pngHeaderOnly(16384, 16384)), 16, 16));
+                new ByteArrayInputStream(pngHeaderOnly(16384, 16384)), 16, 16, PBRType.SPECULAR));
         // Unreadable and absent streams stay the ordinary null.
         assertNull(AtlasPbrCompanionComposer.decodeCompanionPixels(
-                new ByteArrayInputStream(new byte[]{1, 2, 3}), 16, 16));
-        assertNull(AtlasPbrCompanionComposer.decodeCompanionPixels(null, 16, 16));
+                new ByteArrayInputStream(new byte[]{1, 2, 3}), 16, 16, PBRType.NORMAL));
+        assertNull(AtlasPbrCompanionComposer.decodeCompanionPixels(null, 16, 16, PBRType.NORMAL));
     }
 
     @Test
@@ -321,7 +321,7 @@ class AtlasPbrCompanionComposerTest {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         ImageIO.write(image, "png", out);
         int[] pixels = AtlasPbrCompanionComposer.decodeCompanionPixels(
-                new ByteArrayInputStream(out.toByteArray()), 16, 16);
+                new ByteArrayInputStream(out.toByteArray()), 16, 16, PBRType.NORMAL);
         assertEquals(16 * 16, pixels.length);
         for (int pixel : pixels) {
             assertEquals(abgr(255, 0, 0, 255), pixel, "first frame only, no blue frame");
@@ -331,7 +331,7 @@ class AtlasPbrCompanionComposerTest {
     @Test
     void equalSizeCompanionDecodesUnchanged() throws IOException {
         int[] pixels = AtlasPbrCompanionComposer.decodeCompanionPixels(
-                new ByteArrayInputStream(png(16, 16, 0xFF102030)), 16, 16);
+                new ByteArrayInputStream(png(16, 16, 0xFF102030)), 16, 16, PBRType.SPECULAR);
         assertEquals(16 * 16, pixels.length);
         assertEquals(abgr(0x10, 0x20, 0x30, 0xFF), pixels[0]);
         assertEquals(abgr(0x10, 0x20, 0x30, 0xFF), pixels[255]);
@@ -346,5 +346,50 @@ class AtlasPbrCompanionComposerTest {
         int[] down = AtlasPbrCompanionComposer.scaleBilinear(src, 2, 2, 1, 1);
         assertEquals(abgr(60, 0, 0, 255), down[0],
                 "a 2:1 downscale samples the block centre - the mean of the four texels");
+    }
+
+    @Test
+    void specularScaleNeverInventsDiscreteChannelValues() {
+        // LabPBR specular channels are discrete (metal id, thresholded flags):
+        // canInterpolateValues(SPECULAR) is false, so scaling to the slot must
+        // take authored texels whole, never an average between two ids.
+        int[] src = {abgr(0, 0, 0, 255), abgr(40, 230, 0, 255),
+                abgr(80, 0, 65, 255), abgr(120, 255, 255, 255)};
+        int[] down = AtlasPbrCompanionComposer.scaleCompanion(
+                src, 2, 2, 1, 1, PBRType.SPECULAR);
+        assertEquals(src[3], down[0],
+                "the destination centre falls in the bottom-right texel, taken whole");
+        int[] up = AtlasPbrCompanionComposer.scaleCompanion(
+                src, 2, 2, 4, 4, PBRType.SPECULAR);
+        for (int pixel : up) {
+            assertTrue(pixel == src[0] || pixel == src[1]
+                            || pixel == src[2] || pixel == src[3],
+                    "every upscaled texel is an authored texel");
+        }
+        assertEquals(src[0], up[0]);
+        assertEquals(src[3], up[15]);
+        // Normals stay interpolable: the same field averages as before.
+        int[] normalDown = AtlasPbrCompanionComposer.scaleCompanion(
+                src, 2, 2, 1, 1, PBRType.NORMAL);
+        assertEquals(abgr(60, 121, 80, 255), normalDown[0],
+                "normal downscale keeps the bilinear mean");
+    }
+
+    @Test
+    void offSlotSpecularCompanionDecodesWithoutAveraging() throws IOException {
+        // 2x2 specular authored for a 1x1 slot through the production decode:
+        // the result is an authored texel, not the mean of the four.
+        BufferedImage image = new BufferedImage(2, 2, BufferedImage.TYPE_INT_ARGB);
+        image.setRGB(0, 0, 0xFF000000);
+        image.setRGB(1, 0, 0xFF28E600);
+        image.setRGB(0, 1, 0xFF500041);
+        image.setRGB(1, 1, 0xFF78FFFF);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ImageIO.write(image, "png", out);
+        int[] pixels = AtlasPbrCompanionComposer.decodeCompanionPixels(
+                new ByteArrayInputStream(out.toByteArray()), 1, 1, PBRType.SPECULAR);
+        assertEquals(1, pixels.length);
+        assertEquals(abgr(120, 255, 255, 255), pixels[0],
+                "nearest authored texel, no invented discrete values");
     }
 }
