@@ -18,6 +18,7 @@ import net.minecraft.entity.monster.EntityPigZombie;
 import net.minecraft.entity.monster.EntitySkeleton;
 import net.minecraft.entity.monster.EntitySpider;
 import net.minecraft.entity.monster.EntityStray;
+import net.minecraft.entity.monster.EntityWitch;
 import net.minecraft.entity.monster.EntityWitherSkeleton;
 import net.minecraft.entity.monster.EntityZombie;
 import net.minecraft.entity.monster.EntityZombieVillager;
@@ -26,6 +27,7 @@ import net.minecraft.entity.passive.EntityCow;
 import net.minecraft.entity.passive.EntityMooshroom;
 import net.minecraft.entity.passive.EntityPig;
 import net.minecraft.entity.passive.EntitySheep;
+import net.minecraft.entity.passive.EntityVillager;
 import net.minecraft.entity.passive.EntityWolf;
 import net.minecraft.entity.player.EntityPlayer;
 import org.apache.logging.log4j.LogManager;
@@ -132,6 +134,25 @@ public final class CemAdapterRegistry {
         // tail/mane are intentionally omitted: OptiFine reaches them only through
         // Reflector, so their deobfuscated field names are not primary-source verified.
         register("wolf", EntityWolf.class, wolf);
+
+        // Villager/witch batch (issue #2619): ModelWitch extends ModelVillager.
+        // Vanilla field names per Souta's CI attribution on PR #2620: single
+        // crossed-arms renderer (villagerArms), legs rightVillagerLeg /
+        // leftVillagerLeg, nose villagerNose; witch adds witchHat. There is no
+        // witchMole field (local child renderer), so mole stays out.
+        Map<String, String> villager = new LinkedHashMap<>();
+        villager.put("head", "villagerHead");
+        villager.put("body", "villagerBody");
+        villager.put("nose", "villagerNose");
+        villager.put("arms", "villagerArms");
+        villager.put("leg_right", "rightVillagerLeg");
+        villager.put("right_leg", "rightVillagerLeg");
+        villager.put("leg_left", "leftVillagerLeg");
+        villager.put("left_leg", "leftVillagerLeg");
+        register("villager", EntityVillager.class, villager);
+        Map<String, String> witch = new LinkedHashMap<>(villager);
+        witch.put("hat", "witchHat");
+        register("witch", EntityWitch.class, witch);
     }
 
     private CemAdapterRegistry() {}

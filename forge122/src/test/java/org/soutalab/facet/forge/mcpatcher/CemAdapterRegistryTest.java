@@ -7,11 +7,15 @@ import java.util.Set;
 import net.minecraft.client.model.ModelCow;
 import net.minecraft.client.model.ModelRenderer;
 import net.minecraft.client.model.ModelSpider;
+import net.minecraft.client.model.ModelVillager;
+import net.minecraft.client.model.ModelWitch;
 import net.minecraft.client.model.ModelZombie;
 import net.minecraft.entity.monster.EntityCaveSpider;
 import net.minecraft.entity.monster.EntitySpider;
+import net.minecraft.entity.monster.EntityWitch;
 import net.minecraft.entity.passive.EntityCow;
 import net.minecraft.entity.passive.EntityMooshroom;
+import net.minecraft.entity.passive.EntityVillager;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -32,7 +36,9 @@ class CemAdapterRegistryTest {
                 "husk", "stray", "wither_skeleton", "zombie_villager", "zombie_pigman", "player",
                 "sheep", "spider", "chicken", "wolf",
                 // subclass kinds (issue #2456)
-                "cave_spider", "mooshroom"}) {
+                "cave_spider", "mooshroom",
+                // villager/witch batch (issue #2619)
+                "villager", "witch"}) {
             assertNotNull(CemAdapterRegistry.adapterForModel(kind), kind);
         }
         assertNull(CemAdapterRegistry.adapterForModel("unknown_kind"));
@@ -110,5 +116,41 @@ class CemAdapterRegistryTest {
         assertEquals("cow", CemRenderRuntime.resolveModelName(mooshroom,
                 Set.of("cow")::contains));
         assertNull(CemRenderRuntime.resolveModelName(mooshroom, Set.of()::contains));
+    }
+
+    @Test
+    void villagerPartsResolveAgainstVanillaModelFields() {
+        // Issue #2619: every registered villager part id resolves against the
+        // vanilla ModelVillager (resolved key set equals the table key set, so a
+        // renamed/missing vanilla field fails).
+        ModelVillager model = new ModelVillager(0.0F);
+        Map<String, ModelRenderer> parts = CemAdapterRegistry.resolveParts(
+                model, CemAdapterRegistry.adapterForModel("villager"));
+        assertEquals(CemAdapterRegistry.adapterForModel("villager").partFields().keySet(),
+                parts.keySet());
+        assertNotNull(parts.get("head"));
+        assertNotNull(parts.get("body"));
+        assertNotNull(parts.get("nose"));
+        assertNotNull(parts.get("arms"));
+        assertNotNull(parts.get("leg_right"));
+        assertNotNull(parts.get("leg_left"));
+    }
+
+    @Test
+    void witchExtendsVillagerTableWithHat() {
+        // Issue #2619: ModelWitch extends ModelVillager; witch table is the
+        // villager table plus hat -> witchHat (no witchMole field exists).
+        ModelWitch model = new ModelWitch(0.0F);
+        Map<String, ModelRenderer> parts = CemAdapterRegistry.resolveParts(
+                model, CemAdapterRegistry.adapterForModel("witch"));
+        assertEquals(CemAdapterRegistry.adapterForModel("witch").partFields().keySet(),
+                parts.keySet());
+        assertNotNull(parts.get("hat"));
+        assertTrue(CemAdapterRegistry.adapterForModel("witch").partFields().entrySet()
+                .containsAll(CemAdapterRegistry.adapterForModel("villager").partFields().entrySet()));
+        assertEquals(List.of("villager"),
+                CemAdapterRegistry.modelNamesForClass(EntityVillager.class));
+        assertEquals(List.of("witch"),
+                CemAdapterRegistry.modelNamesForClass(EntityWitch.class));
     }
 }
