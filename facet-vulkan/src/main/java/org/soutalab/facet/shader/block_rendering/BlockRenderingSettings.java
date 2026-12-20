@@ -44,6 +44,14 @@ public final class BlockRenderingSettings {
     private final Map<NamespacedId, TerrainPassKind> blockPassOverrides;
     private final Object2IntMap<NamespacedId> entityIds;
     private final Object2IntMap<NamespacedId> itemIds;
+    /**
+     * The same {@link #itemIds} content indexed by the key's two strings, built once at
+     * construction so the per-frame held-item lookup can run without allocating a
+     * {@link NamespacedId} key object per call (#1822). The {@link NamespacedId} form only
+     * ever reads through {@code getInt} and never retains the key, so the two forms are
+     * interchangeable; inner maps carry the source map's default return value.
+     */
+    private final Map<String, Object2IntMap<String>> itemIdsByName;
     private final float ambientOcclusionLevel;
     private final boolean disableDirectionalShading;
     private final boolean useSeparateAo;
@@ -64,6 +72,7 @@ public final class BlockRenderingSettings {
         this.blockPassOverrides = Collections.unmodifiableMap(blockPassOverrides);
         this.entityIds = entityIds;
         this.itemIds = itemIds;
+        this.itemIdsByName = indexItemIdsByName(itemIds);
         this.ambientOcclusionLevel = ambientOcclusionLevel;
         this.disableDirectionalShading = disableDirectionalShading;
         this.useSeparateAo = useSeparateAo;
@@ -209,6 +218,35 @@ public final class BlockRenderingSettings {
 
     public int resolveItemId(NamespacedId itemId) {
         return itemIds.getInt(itemId);
+    }
+
+    private static Map<String, Object2IntMap<String>> indexItemIdsByName(
+            Object2IntMap<NamespacedId> itemIds) {
+        if (itemIds == null) {
+            return Collections.emptyMap();
+        }
+        Map<String, Object2IntMap<String>> byNamespace = new Object2ObjectOpenHashMap<>();
+        int defaultValue = itemIds.defaultReturnValue();
+        for (Object2IntMap.Entry<NamespacedId> entry : itemIds.object2IntEntrySet()) {
+            Object2IntMap<String> byName = byNamespace.computeIfAbsent(
+                    entry.getKey().getNamespace(), namespace -> {
+                        Object2IntOpenHashMap<String> inner = new Object2IntOpenHashMap<>();
+                        inner.defaultReturnValue(defaultValue);
+                        return inner;
+                    });
+            byName.put(entry.getKey().getName(), entry.getIntValue());
+        }
+        return byNamespace;
+    }
+
+    /**
+     * The two-string form of {@link #resolveItemId(NamespacedId)}: same result for every
+     * (namespace, name) pair, including the map's default return value for unmapped items,
+     * but no key object is allocated, so the frame feeder can call it per frame (#1822).
+     */
+    public int resolveItemId(String namespace, String name) {
+        Object2IntMap<String> byName = itemIdsByName.get(namespace);
+        return byName == null ? itemIds.defaultReturnValue() : byName.getInt(name);
     }
 
     public float ambientOcclusionLevel() { return ambientOcclusionLevel; }

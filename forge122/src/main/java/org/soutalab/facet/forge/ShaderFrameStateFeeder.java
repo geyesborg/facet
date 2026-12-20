@@ -1007,9 +1007,10 @@ public final class ShaderFrameStateFeeder {
             if (name == null) {
                 return -1;
             }
-            return packSettings.resolveItemId(
-                    new org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId(
-                            name.getNamespace(), name.getPath()));
+            // Two-string form: this runs twice per frame (both hands) plus once per
+            // rendered-item bracket, and the NamespacedId key it used to allocate was
+            // only ever read through a map getInt, never retained (#1822).
+            return packSettings.resolveItemId(name.getNamespace(), name.getPath());
         }
         return Item.getIdFromItem(item);
     }
