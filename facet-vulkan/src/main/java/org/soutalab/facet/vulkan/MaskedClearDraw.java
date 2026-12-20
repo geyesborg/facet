@@ -108,7 +108,8 @@ final class MaskedClearDraw {
 
     private long layout;
     private long vertexModule;
-    private long fragmentModule;
+    /** Fragment modules per attachment count (index 1..MAX_ATTACHMENTS), lazily created. */
+    private final long[] fragmentModules = new long[MAX_ATTACHMENTS + 1];
     private boolean retireRegistered;
     private final boolean retireOnIdle;
 
@@ -366,7 +367,7 @@ final class MaskedClearDraw {
             stages.get(0).sType$Default().stage(VK_SHADER_STAGE_VERTEX_BIT)
                     .module(this.vertexModule).pName(stack.UTF8("main"));
             stages.get(1).sType$Default().stage(VK_SHADER_STAGE_FRAGMENT_BIT)
-                    .module(this.fragmentModule).pName(stack.UTF8("main"));
+                    .module(fragmentModule(attachmentCount)).pName(stack.UTF8("main"));
             VkPipelineVertexInputStateCreateInfo vertexInput =
                     VkPipelineVertexInputStateCreateInfo.calloc(stack).sType$Default();
             VkPipelineInputAssemblyStateCreateInfo assembly =
@@ -444,12 +445,30 @@ final class MaskedClearDraw {
             check(vkCreatePipelineLayout(this.device, layoutInfo, null, handle), "pipeline layout");
             this.layout = handle.get(0);
             this.vertexModule = shaderModule(SpirvShaders.loadBytes(SpirvShaders.CLEAR_MASK_VERTEX));
-            this.fragmentModule = shaderModule(SpirvShaders.loadBytes(SpirvShaders.CLEAR_MASK_FRAGMENT));
         }
         if (this.retireOnIdle && !this.retireRegistered) {
             this.retireRegistered = true;
             VulkanRetireQueue.retire(this.device.address(), this::destroyIdle);
         }
+    }
+
+    /** Returns (creating if needed) the fragment module declaring exactly {@code attachmentCount} outputs. */
+    private long fragmentModule(int attachmentCount) {
+        if (attachmentCount < 1 || attachmentCount > MAX_ATTACHMENTS) {
+            throw new IllegalArgumentException("masked clear attachmentCount out of range: " + attachmentCount);
+        }
+        ensureLayoutAndModules();
+        long module = this.fragmentModules[attachmentCount];
+        if (module == 0L) {
+            module = shaderModule(SpirvShaders.loadBytes(SpirvShaders.clearMaskFragment(attachmentCount)));
+            this.fragmentModules[attachmentCount] = module;
+        }
+        return module;
+    }
+
+    /** Pure mapping pinned by tests: the fragment variant name for an attachment count. */
+    static String fragmentVariantFor(int attachmentCount) {
+        return SpirvShaders.clearMaskFragment(attachmentCount);
     }
 
     private long shaderModule(byte[] spirv) {
@@ -475,8 +494,11 @@ final class MaskedClearDraw {
             vkDestroyPipeline(this.device, pipeline, null);
         }
         this.multiFormatPipelines.clear();
-        if (this.fragmentModule != 0L) {
-            vkDestroyShaderModule(this.device, this.fragmentModule, null);
+        for (int i = 1; i < this.fragmentModules.length; i++) {
+            if (this.fragmentModules[i] != 0L) {
+                vkDestroyShaderModule(this.device, this.fragmentModules[i], null);
+                this.fragmentModules[i] = 0L;
+            }
         }
         if (this.vertexModule != 0L) {
             vkDestroyShaderModule(this.device, this.vertexModule, null);
@@ -484,7 +506,6 @@ final class MaskedClearDraw {
         if (this.layout != 0L) {
             vkDestroyPipelineLayout(this.device, this.layout, null);
         }
-        this.fragmentModule = 0L;
         this.vertexModule = 0L;
         this.layout = 0L;
     }

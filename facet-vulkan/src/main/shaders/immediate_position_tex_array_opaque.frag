@@ -14,6 +14,10 @@ layout(location = 4) flat in vec4 v_FogColour;
 layout(location = 5) flat in vec4 v_FogParams;
 layout(location = 6) flat in int v_TextureIndex;
 layout(location = 7) flat in float v_CombineAlphaRef;
+// Declared only to consume the vertex stage's Loc8 output (v_AlphaFunc): the opaque form has
+// no alpha test, so the value is intentionally unused, but leaving it undeclared produced a
+// Shader-OutputNotConsumed validation warning (q-facet-v040-2387).
+layout(location = 8) flat in float v_AlphaFunc;
 layout(location = 0) out vec4 fragColor;
 
 float facetFogAmount(float distance) {
