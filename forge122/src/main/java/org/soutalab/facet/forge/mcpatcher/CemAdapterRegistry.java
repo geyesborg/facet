@@ -136,7 +136,8 @@ public final class CemAdapterRegistry {
         register("wolf", EntityWolf.class, wolf);
 
         // Villager/witch batch (issue #2619): ModelWitch extends ModelVillager, so both
-        // kinds share the villager* part table; witch adds its hat/mole parts. Field
+        // kinds share the villager* part table (legs are the inherited biped legs);
+        // witch adds its hat/mole parts. Field
         // names are pinned by CemAdapterRegistryTest resolving against the vanilla
         // models (witchHat/witchMole are private, resolved reflectively like the rest).
         Map<String, String> villager = new LinkedHashMap<>();
@@ -147,10 +148,10 @@ public final class CemAdapterRegistry {
         villager.put("right_arm", "villagerRightArm");
         villager.put("arm_left", "villagerLeftArm");
         villager.put("left_arm", "villagerLeftArm");
-        villager.put("leg_right", "villagerRightLeg");
-        villager.put("right_leg", "villagerRightLeg");
-        villager.put("leg_left", "villagerLeftLeg");
-        villager.put("left_leg", "villagerLeftLeg");
+        villager.put("leg_right", "bipedRightLeg");
+        villager.put("right_leg", "bipedRightLeg");
+        villager.put("leg_left", "bipedLeftLeg");
+        villager.put("left_leg", "bipedLeftLeg");
         register("villager", EntityVillager.class, villager);
 
         Map<String, String> witch = new LinkedHashMap<>(villager);
