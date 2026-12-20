@@ -19,6 +19,8 @@ import java.util.Set;
 public class OptionMenuContainer {
 	public final OptionMenuElementScreen mainScreen;
 	public final Map<String, OptionMenuElementScreen> subScreens = new HashMap<>();
+	/** Link targets with no declared sub-screen, in first-seen order; warned once each below. */
+	public final List<String> danglingLinkTargets = new ArrayList<>();
 
 	private final List<OptionMenuOptionElement> usedOptionElements = new ArrayList<>();
 	// Sets, not lists: every option a screen places pays a contains+remove pair,
@@ -76,6 +78,26 @@ public class OptionMenuContainer {
 			}
 
 			entry.getKey().addAll(entry.getValue(), elementsToInsert);
+		}
+
+		// A [LINK] to a screen the pack never declares drops its row at render
+		// time; warn once per dangling target so the typo is diagnosable (#2780).
+		List<OptionMenuElementScreen> screens = new ArrayList<>();
+		screens.add(mainScreen);
+		screens.addAll(subScreens.values());
+		for (OptionMenuElementScreen screen : screens) {
+			for (OptionMenuElement element : screen.elements) {
+				if (element instanceof OptionMenuLinkElement link
+						&& !subScreens.containsKey(link.targetScreenId)
+						&& !danglingLinkTargets.contains(link.targetScreenId)) {
+					danglingLinkTargets.add(link.targetScreenId);
+				}
+			}
+		}
+		for (String target : danglingLinkTargets) {
+			ShaderLogger.LOGGER.warn(
+					"Unable to resolve shader pack option menu link \"[" + target
+						+ "]\" defined in shaders.properties: no screen." + target + "= entry");
 		}
 	}
 
