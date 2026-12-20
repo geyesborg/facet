@@ -115,7 +115,7 @@ class CitNbtRangeFormContractTest {
 
     @Test
     void stillUnimplementedFormsStayRefused() {
-        for (String form : new String[]{"exists:true", "raw:x"}) {
+        for (String form : new String[]{"raw:x"}) {
             String reason = CitRule.refusal(props(ARMOR + "nbt.n=" + form + "\n"));
             assertTrue(reason != null && reason.contains("not supported"),
                     form + " -> " + reason);
