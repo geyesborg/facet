@@ -956,9 +956,13 @@ public class FacetConfig {
         try {
             FacetConfig parsed = GSON.fromJson(
                     migrateLegacyOptionOverrides(Files.readString(path, StandardCharsets.UTF_8)), FacetConfig.class);
-            if (!isUsable(parsed) || parsed.elements == null) {
+            if (!isUsable(parsed)) {
                 return false;
             }
+            // A deleted or null elements section is an edit like any other:
+            // sanitizeValues defaults that section, so the deletion takes
+            // effect (reset to defaults) instead of the live values staying
+            // in force and being written back by the next GUI save.
             sanitizeValues(parsed);
             this.elements = parsed.elements;
             return true;

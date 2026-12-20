@@ -18,7 +18,8 @@ import org.junit.jupiter.api.io.TempDir;
  * One missing or {@code null} section of {@code facet-options.json} used to make
  * {@code isUsable} reject the whole file: it was quarantined and every other section reset
  * to defaults. Now only that section is defaulted and every other setting is kept; an empty
- * or {@code null} document still quarantines, and the elements re-read keeps its own guard.
+ * or {@code null} document still quarantines. The elements re-read follows the same rule: a
+ * deleted or {@code null} elements section is defaulted and replaces the live section.
  */
 class FacetConfigMissingSectionContractTest {
 
@@ -95,17 +96,21 @@ class FacetConfigMissingSectionContractTest {
     }
 
     @Test
-    void theElementsRereadKeepsItsOwnGuard(@TempDir Path dir) throws Exception {
+    void theElementsRereadDefaultsANullSectionLikeLoadDoes(@TempDir Path dir) throws Exception {
         Path path = dir.resolve("elements.json");
         FacetConfig live = FacetConfig.load(path);
+        live.elements.drawParticles = false;
         live.save();
         FacetConfig.ElementsSettings before = live.elements;
         Files.writeString(path, "{\"elements\": null, \"quality\": {\"enable_vignette\": false}}",
                 StandardCharsets.UTF_8);
+        Files.setLastModifiedTime(path,
+                java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 5_000L));
 
-        // The file changed but its elements section is null: the live section must not be replaced
-        // by freshly defaulted ones.
-        assertFalse(live.refreshElementsFromDisk());
-        assertTrue(live.elements == before);
+        // The file changed and its elements section is null: like load time, the section is
+        // defaulted and replaces the live one, so the deletion takes effect (#2496).
+        assertTrue(live.refreshElementsFromDisk());
+        assertTrue(live.elements != before);
+        assertTrue(live.elements.drawParticles, "a null section resets the section to defaults");
     }
 }
