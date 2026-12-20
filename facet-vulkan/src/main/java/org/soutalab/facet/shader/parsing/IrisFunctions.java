@@ -379,6 +379,19 @@ public class IrisFunctions {
 						: 31 - Integer.numberOfLeadingZeros(a > 0 ? a : ~a));
 				IrisFunctions.<I2IFunction>addVectorizable("bitfieldReverse", Integer::reverse);
 				IrisFunctions.addIntVecUnary("bitfieldReverse", Integer::reverse);
+				// GLSL floatBitsToInt/intBitsToFloat reinterpret the
+				// bits (genType <-> genIType); unregistered, a custom
+				// uniform using either failed to resolve and dropped.
+				IrisFunctions.<F2IFunction>add("floatBitsToInt", Float::floatToRawIntBits);
+				IrisFunctions.addFloatVecToIntVecUnary("floatBitsToInt", Float::floatToRawIntBits);
+				IrisFunctions.add("intBitsToFloat", new AbstractTypedFunction(Type.Float, new Type[]{Type.Int}) {
+					@Override
+					public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+						params[0].evaluateTo(context, functionReturn);
+						functionReturn.floatReturn = Float.intBitsToFloat(functionReturn.intReturn);
+					}
+				});
+				IrisFunctions.addIntVecToFloatVecUnary("intBitsToFloat", Float::intBitsToFloat);
 
 
 				IrisFunctions.<F2FFunction>add("sign", Math::signum);
@@ -1973,6 +1986,50 @@ public class IrisFunctions {
 				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
 					params[0].evaluateTo(context, functionReturn);
 					float[] a = floatVecComponents(functionReturn.objectReturn);
+					float[] out = new float[a.length];
+					for (int i = 0; i < a.length; i++) {
+						out[i] = op.apply(a[i]);
+					}
+					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+		}
+	}
+
+	interface FloatToIntOp {
+		int apply(float a);
+	}
+
+	interface IntToFloatOp {
+		float apply(int a);
+	}
+
+	// Component-wise vec2/3/4 -> ivec2/3/4 form (floatBitsToInt).
+	static void addFloatVecToIntVecUnary(String name, FloatToIntOp op) {
+		for (int size = 2; size <= 4; size++) {
+			add(name, new AbstractTypedFunction(intVecType(size), new Type[]{floatVecType(size)}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float[] a = floatVecComponents(functionReturn.objectReturn);
+					int[] out = new int[a.length];
+					for (int i = 0; i < a.length; i++) {
+						out[i] = op.apply(a[i]);
+					}
+					functionReturn.objectReturn = buildIntVec(out);
+				}
+			});
+		}
+	}
+
+	// Component-wise ivec2/3/4 -> vec2/3/4 form (intBitsToFloat).
+	static void addIntVecToFloatVecUnary(String name, IntToFloatOp op) {
+		for (int size = 2; size <= 4; size++) {
+			add(name, new AbstractTypedFunction(floatVecType(size), new Type[]{intVecType(size)}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					int[] a = intVecComponents(functionReturn.objectReturn);
 					float[] out = new float[a.length];
 					for (int i = 0; i < a.length; i++) {
 						out[i] = op.apply(a[i]);
