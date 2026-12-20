@@ -15,11 +15,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Contract for custom-uniform operator precedence: {@code &&} binds
- * tighter than {@code ||}, as in GLSL/C and Facet's own
- * {@code ProgramEnablement} gate parser. Before this, both operators
- * shared one priority in {@code IrisOptions} and grouped left-to-right,
- * so {@code true || false && false} evaluated false.
+ * Contract for custom-uniform operator precedence, as in GLSL/C and
+ * Facet's own {@code ProgramEnablement} gate parser: relational
+ * operators bind tighter than equality, and {@code &&} binds tighter
+ * than {@code ||}. Before the first fix, {@code &&}/{@code ||} shared
+ * one priority in {@code IrisOptions} and grouped left-to-right, so
+ * {@code true || false && false} evaluated false. Before the second,
+ * relational and equality operators shared one priority, so
+ * {@code true == 1 < 2} grouped as {@code (true == 1) < 2}.
  */
 class StarevalOperatorPrecedenceContractTest {
 
@@ -41,6 +44,27 @@ class StarevalOperatorPrecedenceContractTest {
         assertFalse(evalBoolean("true && false"));
         assertTrue(evalBoolean("false || true"));
         assertFalse(evalBoolean("false || false"));
+    }
+
+    @Test
+    void relationalBindsTighterThanEquality() throws Exception {
+        assertTrue(evalBoolean("true == 1 < 2"));
+        assertTrue(evalBoolean("1 < 2 == true"));
+        assertFalse(evalBoolean("true == 2 < 1"));
+        assertTrue(evalBoolean("false == 2 < 1"));
+        assertTrue(evalBoolean("true != 2 < 1"));
+        assertFalse(evalBoolean("false != 2 < 1"));
+        assertTrue(evalBoolean("true == 2 <= 2"));
+        assertTrue(evalBoolean("true == 3 > 2"));
+        assertTrue(evalBoolean("true == 3 >= 3"));
+        assertFalse(evalBoolean("true == 3 >= 4"));
+        // Unicode spellings share the same operators.
+        assertTrue(evalBoolean("true == 2 ≤ 2"));
+        assertTrue(evalBoolean("true ≠ 2 < 1"));
+        // Equality still groups left-to-right among itself, and
+        // parenthesised forms keep their explicit grouping.
+        assertTrue(evalBoolean("(true == 1 < 2) == true"));
+        assertTrue(evalBoolean("true == (1 < 2)"));
     }
 
     @Test
