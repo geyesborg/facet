@@ -399,6 +399,11 @@ public final class ShaderFrameStateFeeder {
         // The wall-clock date/time uniforms (Iris' currentDate/currentTime/
         // currentYearTime): device local time, refreshed per frame.
         fillDateTimeUniforms(state, java.time.LocalDateTime.now());
+        // The current fixed-function alpha-test reference (the packs'
+        // alphaTestRef): whatever the game last pushed through
+        // GlStateManager.alphaFunc, mirrored by the lane-2 state.
+        state.alphaTestRef =
+                org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current().alphaRef();
         // The main hand is a game setting, present whether or not a player
         // entity currently exists (R-218).
         state.isRightHanded = mc.gameSettings.mainHand == EnumHandSide.RIGHT;
