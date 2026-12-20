@@ -254,18 +254,51 @@ public class ShaderPack {
 
 		this.activeFeatures = new HashSet<>();
 		for (String flag : shaderProperties.getRequiredFeatureFlags()) {
-			activeFeatures.add(FeatureFlags.getValue(flag));
+            final FeatureFlags resolved = FeatureFlags.getValue(flag);
+			if (resolved != FeatureFlags.UNKNOWN) {
+				activeFeatures.add(resolved);
+			}
 		}
 		for (String flag : shaderProperties.getOptionalFeatureFlags()) {
-			activeFeatures.add(FeatureFlags.getValue(flag));
+            final FeatureFlags resolved = FeatureFlags.getValue(flag);
+			if (resolved != FeatureFlags.UNKNOWN) {
+				activeFeatures.add(resolved);
+			}
 		}
 
-		List<FeatureFlags> invalidFlagList = shaderProperties.getRequiredFeatureFlags().stream().filter(FeatureFlags::isInvalid).map(FeatureFlags::getValue).collect(Collectors.toList());
-		List<String> invalidFeatureFlags = invalidFlagList.stream().map(FeatureFlags::getHumanReadableName).collect(Collectors.toList());
+		// A required flag the renderer cannot supply must refuse the pack:
+		// Iris halts the load, while this used to warn and load the pack with
+		// its required feature silently absent. The properties spelling names
+		// each flag - an unrecognized spelling surfaced only as the "Unknown"
+		// placeholder before. Optional flags keep loading; they warn once,
+		// spelling preserved.
+		List<String> namedInvalidRequired = new ArrayList<>();
+		for (String flag : shaderProperties.getRequiredFeatureFlags()) {
+			if (FeatureFlags.isInvalid(flag)) {
+                final FeatureFlags resolved = FeatureFlags.getValue(flag);
+				namedInvalidRequired.add(resolved == FeatureFlags.UNKNOWN
+						? "\"" + flag + "\" (unrecognized)" : resolved.getHumanReadableName());
+			}
+		}
+		if (!namedInvalidRequired.isEmpty()) {
+			List<FeatureFlags> recognizedInvalid = shaderProperties.getRequiredFeatureFlags().stream()
+					.filter(FeatureFlags::isInvalid).map(FeatureFlags::getValue)
+					.filter(flag -> flag != FeatureFlags.UNKNOWN).collect(Collectors.toList());
+            final String support = recognizedInvalid.isEmpty() ? ""
+					: " (" + FeatureFlags.getInvalidStatus(recognizedInvalid) + ")";
+			throw new IOException("Shader pack requires feature flags it cannot run without: "
+					+ namedInvalidRequired + support);
+		}
 
-		if (!invalidFeatureFlags.isEmpty()) {
-            // TODO: GUI
-			ShaderLogger.LOGGER.warn("Shader pack requires unsupported feature flags: {}", invalidFeatureFlags);
+		List<String> namedInvalidOptional = new ArrayList<>();
+		for (String flag : shaderProperties.getOptionalFeatureFlags()) {
+			if (FeatureFlags.isInvalid(flag)) {
+				namedInvalidOptional.add(FeatureFlags.getValue(flag) == FeatureFlags.UNKNOWN
+						? "\"" + flag + "\" (unrecognized)" : flag);
+			}
+		}
+		if (!namedInvalidOptional.isEmpty()) {
+			ShaderLogger.LOGGER.warn("Shader pack declares optional feature flags that are unrecognized or unsupported here (ignored): {}", namedInvalidOptional);
 		}
 
 		this.profiles = ProfileSet.fromTree(shaderProperties.getProfiles(), this.shaderPackOptions.getOptionSet());
