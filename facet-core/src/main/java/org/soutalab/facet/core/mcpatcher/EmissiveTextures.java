@@ -1,7 +1,9 @@
 package org.soutalab.facet.core.mcpatcher;
 
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -57,10 +59,14 @@ public final class EmissiveTextures {
      * load time, where the base rendering remains the fallback.
      */
     public static Map<String, String> pairs(Collection<String> paths) {
+        // The scanner hands over a List, so membership against `paths`
+        // directly is a linear scan per emissive sheet — quadratic in
+        // pack size. Index once; a Set input needs no copy.
+        Set<String> present = paths instanceof Set<String> set ? set : new HashSet<>(paths);
         Map<String, String> out = new TreeMap<>();
         for (String path : paths) {
             String base = basePathFor(path);
-            if (base != null && paths.contains(base)) {
+            if (base != null && present.contains(base)) {
                 out.put(base, path);
             }
         }
