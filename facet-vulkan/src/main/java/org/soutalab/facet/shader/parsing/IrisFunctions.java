@@ -765,6 +765,26 @@ public class IrisFunctions {
 			addImplicitCast(Type.Int, Type.Float, r -> r.floatReturn = r.intReturn);
 			// this is actually done by round i think
 			addExplicitCast(Type.Float, Type.Int, r -> r.intReturn = (int) r.floatReturn);
+
+			// GLSL scalar cast constructors: float(x), int(x), bool(x) over the
+			// three primitive types. Packs write these directly (float(worldTime));
+			// only the toFloat/toInt helper names existed, so a cast spelled by
+			// its GLSL type could not resolve and the declared variable dropped.
+			// int() truncates toward zero (the same Java conversion toInt uses),
+			// bool() tests non-zero. The same-type forms are identity copy
+			// constructors: without float(float), float(1.5) would fall through
+			// to int() plus the implicit int->float cast and lose its fraction.
+			// Everything here is an explicit named function - no new <cast> is
+			// registered, so implicit coercion elsewhere is unchanged.
+			addCast("float", Type.Int, Type.Float, r -> r.floatReturn = r.intReturn);
+			addCast("float", Type.Boolean, Type.Float, r -> r.floatReturn = r.booleanReturn ? 1.0f : 0.0f);
+			addCast("float", Type.Float, Type.Float, r -> {});
+			addCast("int", Type.Float, Type.Int, r -> r.intReturn = (int) r.floatReturn);
+			addCast("int", Type.Boolean, Type.Int, r -> r.intReturn = r.booleanReturn ? 1 : 0);
+			addCast("int", Type.Int, Type.Int, r -> {});
+			addCast("bool", Type.Float, Type.Boolean, r -> r.booleanReturn = r.floatReturn != 0.0f);
+			addCast("bool", Type.Int, Type.Boolean, r -> r.booleanReturn = r.intReturn != 0);
+			addCast("bool", Type.Boolean, Type.Boolean, r -> {});
 		}
 
 		// boolean functions
