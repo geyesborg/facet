@@ -247,6 +247,8 @@ public final class AsyncComputeQueue {
         }
         this.inFlight.addLast(new InFlightSubmit(commandBuffer, signalValue));
         this.totalSubmissions++;
+        System.err.println("[Facet] " + formatSubmitCensus(
+                System.nanoTime(), signalValue, waitTimelineValue, guardedCompletedValue()));
         return signalValue;
     }
 
@@ -287,7 +289,11 @@ public final class AsyncComputeQueue {
         if (this.deleted || this.deviceLost) {
             return false;
         }
+        long awaitStartNanos = System.nanoTime();
         int result = this.timeline.awaitValueResult(value, timeoutNanos);
+        System.err.println("[Facet] " + formatAwaitCensus(
+                System.nanoTime(), value, System.nanoTime() - awaitStartNanos, result,
+                guardedCompletedValue()));
         if (result == VK_SUCCESS) {
             pollCompletions();
             return true;
@@ -393,6 +399,35 @@ public final class AsyncComputeQueue {
         } catch (RuntimeException | Error failure) {
             return -1L;
         }
+    }
+
+    /**
+     * Renders the per-submit census line ordered by the q-2399 continuation plan
+     * (facet-2400flycont-1220 RESULT section 3, item 1): every AsyncComputeQueue
+     * submission is named with its signal value, the graphics timeline value it
+     * waits on, and the compute completed counter read at submit time, so a leg
+     * can name the exact compute value that stalls instead of inferring it from
+     * the failing graphics batch. Device-free pure extraction, unit-testable.
+     */
+    static String formatSubmitCensus(long nanos, long signalValue, long waitGraphicsValue, long completed) {
+        return "FACET_ACQ_SUBMIT nanos=" + nanos
+                + " signalValue=" + signalValue
+                + " waitGraphicsValue=" + waitGraphicsValue
+                + " completed=" + completed;
+    }
+
+    /**
+     * Renders the per-await census line ordered by the same q-2399 plan: every
+     * bounded awaitValue entry is closed with its measured duration and raw
+     * VkResult, so a 1 s bounded-await expiry (the serial-1423 fingerprint in
+     * the DEVICE_LOST excerpt) names the exact value it waited on.
+     */
+    static String formatAwaitCensus(long nanos, long value, long durationNanos, int result, long completed) {
+        return "FACET_ACQ_AWAIT nanos=" + nanos
+                + " value=" + value
+                + " durationNanos=" + durationNanos
+                + " result=" + result
+                + " completed=" + completed;
     }
 
     /** Renders the instrument 1 flip line (device-free pure extraction, unit-testable). */
