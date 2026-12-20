@@ -406,6 +406,11 @@ public final class Std140UniformPacker {
         h.uniform1f(perFrame, "maxPlayerHunger", () -> s.maxPlayerHunger);
         h.uniform1f(perFrame, "currentPlayerAir", () -> s.currentPlayerAir);
         h.uniform1f(perFrame, "maxPlayerAir", () -> s.maxPlayerAir);
+        // The Iris-exclusive armor gauge (IrisExclusiveUniforms:
+        // currentPlayerArmor = armorValue/50, maxPlayerArmor fixed 50): no
+        // writer supplied either name, so declaring packs read zeros.
+        h.uniform1f(perFrame, "currentPlayerArmor", () -> s.currentPlayerArmor);
+        h.uniform1f(perFrame, "maxPlayerArmor", () -> s.maxPlayerArmor);
         // The camera position's split forms and the lightning position the
         // block writers below already carried (bundle L-H): a custom uniform
         // reading cameraPositionInt or lightningBoltPosition by name failed
@@ -642,6 +647,8 @@ public final class Std140UniformPacker {
         b.addFloat("maxPlayerHunger", (c, s) -> s.maxPlayerHunger);
         b.addFloat("currentPlayerAir", (c, s) -> s.currentPlayerAir);
         b.addFloat("maxPlayerAir", (c, s) -> s.maxPlayerAir);
+        b.addFloat("currentPlayerArmor", (c, s) -> s.currentPlayerArmor);
+        b.addFloat("maxPlayerArmor", (c, s) -> s.maxPlayerArmor);
         // The cloud plane's Y (PACK-LOOK-STATIC-FOLLOWUP-2026-11-30): the
         // compiler defines IS_IRIS for every program, and under IS_IRIS the
         // yardstick packs take their volumetric cloud slab's base from this
