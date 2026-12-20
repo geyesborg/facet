@@ -14896,6 +14896,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // armor): nested inside the entity draw it overlays, so this arm must
             // read ahead of the block-entity/entity arms it nests inside.
             kind = org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.ARMOR_GLINT;
+        } else if (org.soutalab.facet.vulkan.FramePassTimings.spiderEyesSectionActive()) {
+            // The spider/enderman eyes layers replay the model additive-lit;
+            // nested inside the entity draw, so ahead of the entity-family arms.
+            kind = org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.SPIDER_EYES;
         } else if (org.soutalab.facet.vulkan.FramePassTimings.blockEntitiesSectionActive()) {
             // Ahead of the entities section: TESR rendering nests inside the
             // entity phase, and a batch submitted through the dispatcher is a

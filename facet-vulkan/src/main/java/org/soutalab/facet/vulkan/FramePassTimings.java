@@ -981,7 +981,7 @@ public final class FramePassTimings {
     // the GUI flag above: unconditional depth counters beside the timed brackets,
     // updated by pointer compare against the interned bracket names the mixins pass.
 
-    private static final int[] WORLD_SECTION_DEPTH = new int[12];
+    private static final int[] WORLD_SECTION_DEPTH = new int[13];
     private static final int SECTION_SKY = 0;
     private static final int SECTION_ENTITIES = 1;
     private static final int SECTION_PARTICLES = 2;
@@ -994,6 +994,7 @@ public final class FramePassTimings {
     private static final int SECTION_RENDER_LAST = 9;
     private static final int SECTION_BEACON_BEAM = 10;
     private static final int SECTION_ARMOR_GLINT = 11;
+    private static final int SECTION_SPIDER_EYES = 12;
 
     /** Whether the {@code sky} bracket is open right now (the renderSky seat). */
     public static boolean skySectionActive() {
@@ -1089,6 +1090,16 @@ public final class FramePassTimings {
         return WORLD_SECTION_DEPTH[SECTION_ARMOR_GLINT] > 0;
     }
 
+    /**
+     * Whether the {@code spiderEyes} bracket is open right now: a spider or
+     * enderman eyes layer ({@code LayerSpiderEyes} / {@code LayerEndermanEyes})
+     * is replaying the model. The capture seat classifies the draws as
+     * SPIDER_EYES, routed to {@code gbuffers_spidereyes}.
+     */
+    public static boolean spiderEyesSectionActive() {
+        return WORLD_SECTION_DEPTH[SECTION_SPIDER_EYES] > 0;
+    }
+
     // -- sky sub-section depths (render-stage subdivision, EXE-08) ----------------
     // Inside the sky section, vanilla's renderSky draws its parts in sequence -
     // the sunset glow fan, the sun quad, the moon quad, the star field, and below
@@ -1165,6 +1176,7 @@ public final class FramePassTimings {
             }
             case 10 -> {
                 if (pass == "armorGlint" || "armorGlint".equals(pass)) WORLD_SECTION_DEPTH[SECTION_ARMOR_GLINT]++;
+                else if (pass == "spiderEyes" || "spiderEyes".equals(pass)) WORLD_SECTION_DEPTH[SECTION_SPIDER_EYES]++;
             }
             case 12 -> {
                 if (pass == "particlesLit" || "particlesLit".equals(pass)) WORLD_SECTION_DEPTH[SECTION_PARTICLES]++;
@@ -1213,6 +1225,7 @@ public final class FramePassTimings {
             }
             case 10 -> {
                 if (pass == "armorGlint" || "armorGlint".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_ARMOR_GLINT] > 0) WORLD_SECTION_DEPTH[SECTION_ARMOR_GLINT]--; }
+                else if (pass == "spiderEyes" || "spiderEyes".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_SPIDER_EYES] > 0) WORLD_SECTION_DEPTH[SECTION_SPIDER_EYES]--; }
             }
             case 12 -> {
                 if (pass == "particlesLit" || "particlesLit".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_PARTICLES] > 0) WORLD_SECTION_DEPTH[SECTION_PARTICLES]--; }

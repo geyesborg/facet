@@ -6,7 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The {@code armorGlint} world section is a depth counter the
+ * The {@code armorGlint} and {@code spiderEyes} world sections are depth
+ * counters the
  * {@link FramePassTimings#begin}/{@link FramePassTimings#end} name dispatch
  * drives, answerable with the timings off - the same rule the capture seat's
  * classification reads the other world sections by. The name must toggle its
@@ -15,15 +16,27 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class FramePassTimingsOverlaySectionsTest {
 
     @Test
-    void theGlintNameTogglesOnlyItsOwnSection() {
+    void eachNameTogglesOnlyItsOwnSection() {
         FramePassTimings.begin("armorGlint");
         try {
             assertTrue(FramePassTimings.armorGlintSectionActive());
+            assertFalse(FramePassTimings.spiderEyesSectionActive());
             assertFalse(FramePassTimings.entitiesSectionActive());
         } finally {
             FramePassTimings.end("armorGlint");
         }
         assertFalse(FramePassTimings.armorGlintSectionActive());
+
+        // spiderEyes shares the length-10 name bucket with armorGlint:
+        // opening it must not touch the glint counter, and vice versa.
+        FramePassTimings.begin("spiderEyes");
+        try {
+            assertTrue(FramePassTimings.spiderEyesSectionActive());
+            assertFalse(FramePassTimings.armorGlintSectionActive());
+        } finally {
+            FramePassTimings.end("spiderEyes");
+        }
+        assertFalse(FramePassTimings.spiderEyesSectionActive());
     }
 
     @Test
@@ -39,6 +52,25 @@ class FramePassTimingsOverlaySectionsTest {
         } finally {
             FramePassTimings.end("armorGlint");
         }
+        assertFalse(FramePassTimings.armorGlintSectionActive());
+    }
+
+    @Test
+    void aLayerNestedInsideAGlintKeepsBothSectionsOpen() {
+        // An eyes replay inside a surrounding glint drive keeps both counters
+        // open until their own closes - the classification arm order (glint
+        // first) is what decides, not an accidental early close.
+        FramePassTimings.begin("armorGlint");
+        FramePassTimings.begin("spiderEyes");
+        try {
+            assertTrue(FramePassTimings.armorGlintSectionActive());
+            assertTrue(FramePassTimings.spiderEyesSectionActive());
+        } finally {
+            FramePassTimings.end("spiderEyes");
+        }
+        assertTrue(FramePassTimings.armorGlintSectionActive());
+        assertFalse(FramePassTimings.spiderEyesSectionActive());
+        FramePassTimings.end("armorGlint");
         assertFalse(FramePassTimings.armorGlintSectionActive());
     }
 }
