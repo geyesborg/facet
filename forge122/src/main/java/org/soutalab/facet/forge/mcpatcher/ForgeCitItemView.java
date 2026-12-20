@@ -28,15 +28,22 @@ public final class ForgeCitItemView {
 
     public static CitItemView of(ItemStack stack) {
         if (stack == null || stack.isEmpty()) {
-            return new CitItemView("", 0, 0, 0, Map.of(), Map.of());
+            return new CitItemView("", 0, 0, 0, Map.of(), Map.of(), Map.of());
         }
         var registryName = stack.getItem().getRegistryName();
         String itemId = registryName == null ? "" : registryName.toString();
         Map<Integer, Integer> enchantments = new LinkedHashMap<>();
+        Map<String, Integer> enchantmentNames = new LinkedHashMap<>();
         for (Map.Entry<Enchantment, Integer> e : EnchantmentHelper.getEnchantments(stack).entrySet()) {
             int id = Enchantment.REGISTRY.getIDForObject(e.getKey());
             if (id >= 0) {
                 enchantments.put(id, e.getValue());
+            }
+            // Registry names carry modded enchantments, whose ids are not
+            // fixed by the era grammar, into the name matcher.
+            var name = e.getKey().getRegistryName();
+            if (name != null) {
+                enchantmentNames.put(name.toString(), e.getValue());
             }
         }
         Map<String, Object> nbt = Map.of();
@@ -45,7 +52,7 @@ public final class ForgeCitItemView {
             nbt = flattenCompound(tag);
         }
         return new CitItemView(itemId, stack.getItemDamage(), stack.getMaxDamage(),
-                stack.getCount(), enchantments, nbt);
+                stack.getCount(), enchantments, nbt, enchantmentNames);
     }
 
     static Map<String, Object> flattenCompound(NBTTagCompound compound) {
