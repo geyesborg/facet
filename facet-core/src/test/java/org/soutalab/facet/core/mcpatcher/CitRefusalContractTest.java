@@ -58,9 +58,12 @@ class CitRefusalContractTest {
     }
 
     @Test
-    void damageListsAndGarbageAreRefused() throws IOException {
-        assertRefused(ARMOR + "damage=1 3 5-7\n", "damage=");
+    void damageGarbageIsRefused() throws IOException {
+        // damage=/stackSize= lists are era grammar and install
+        // (CitDamageStackListContractTest); garbage still refuses whole.
         assertRefused(ARMOR + "damage=abc\n", "damage=");
+        assertRefused(ARMOR + "damage=1 abc 5-7\n", "damage=");
+        assertRefused(ARMOR + "stackSize=1 two 4\n", "stackSize=");
         assertRefused(ARMOR + "damage=10-20 50%\n", "damage=");
         assertRefused(ARMOR + "stackSize=two\n", "stackSize=");
         assertRefused(ARMOR + "damageMask=0xZZ\n", "damageMask=");
