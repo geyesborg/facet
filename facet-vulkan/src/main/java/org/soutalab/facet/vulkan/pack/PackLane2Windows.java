@@ -1382,6 +1382,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         int srcFormatId = drawFacts.formatId;
         int srcDrawMode = drawFacts.drawMode;
         int srcEntityId = drawFacts.entityId;
+        int srcBlockEntityId = drawFacts.blockEntityId;
         PackVertexRepack.DrawConstants srcConstants = drawFacts.constants;
         int srcVertexCount = drawFacts.vertexCount;
         MemorySegment srcSegment = drawFacts.segment;
@@ -1410,9 +1411,9 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                 cache = executor.repackCache();
                 cacheHit = srcSegment != null
                         ? cache.lookupProbe(srcSegment, srcFormatId, srcDrawMode,
-                                srcEntityId, srcConstants, attributes)
+                                srcEntityId, srcBlockEntityId, srcConstants, attributes)
                         : cache.lookupProbe(srcBytes, srcFormatId, srcDrawMode,
-                                srcEntityId, srcConstants, attributes);
+                                srcEntityId, srcBlockEntityId, srcConstants, attributes);
                 if (cacheHit == null) {
                     cacheKey = cache.materializeProbeKey();
                 }
@@ -1465,12 +1466,12 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                 vertexCount = srcSegment != null
                         ? PackVertexRepack.repackExpandedInto(
                                 srcSegment, srcFormatId, payloadVertexCount,
-                                srcDrawMode, attributes, srcEntityId, srcConstants,
-                                scratch, 0)
+                                srcDrawMode, attributes, srcEntityId, srcBlockEntityId,
+                                srcConstants, scratch, 0)
                         : PackVertexRepack.repackExpandedInto(
                                 srcBytes, srcFormatId, payloadVertexCount,
-                                srcDrawMode, attributes, srcEntityId, srcConstants,
-                                scratch, 0);
+                                srcDrawMode, attributes, srcEntityId, srcBlockEntityId,
+                                srcConstants, scratch, 0);
                 if (vertexCount <= 0) {
                     return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
                 }
@@ -1494,12 +1495,12 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                 vertexCount = srcSegment != null
                         ? PackVertexRepack.repackExpandedInto(
                                 srcSegment, srcFormatId, payloadVertexCount,
-                                srcDrawMode, attributes, srcEntityId, srcConstants,
-                                staged.segment(), 0L)
+                                srcDrawMode, attributes, srcEntityId, srcBlockEntityId,
+                                srcConstants, staged.segment(), 0L)
                         : PackVertexRepack.repackExpandedInto(
                                 srcBytes, srcFormatId, payloadVertexCount,
-                                srcDrawMode, attributes, srcEntityId, srcConstants,
-                                staged.segment(), 0L);
+                                srcDrawMode, attributes, srcEntityId, srcBlockEntityId,
+                                srcConstants, staged.segment(), 0L);
                 if (vertexCount <= 0) {
                     return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
                 }

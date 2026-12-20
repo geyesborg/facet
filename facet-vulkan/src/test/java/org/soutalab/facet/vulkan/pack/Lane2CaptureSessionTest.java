@@ -24,7 +24,7 @@ class Lane2CaptureSessionTest {
         var layout = org.soutalab.facet.core.shader.GlVertexLayout.layout(formatId);
         int stride = layout == null ? 0 : layout.strideBytes();
         return new Lane2CaptureSession.Payload(new byte[vertices * stride], formatId, 7,
-                new float[16], new float[16], 0L, 0L, 0, PackVertexRepack.DrawConstants.NONE,
+                new float[16], new float[16], 0L, 0L, 0, -1, PackVertexRepack.DrawConstants.NONE,
                 false, -1);
     }
 
@@ -51,7 +51,7 @@ class Lane2CaptureSessionTest {
         var layout = org.soutalab.facet.core.shader.GlVertexLayout.layout(1);
         int stride = layout == null ? 0 : layout.strideBytes();
         var bracketed = new Lane2CaptureSession.Payload(new byte[4 * stride], 1, 7,
-                new float[16], new float[16], 0L, 0L, 0,
+                new float[16], new float[16], 0L, 0L, 0, -1,
                 PackVertexRepack.DrawConstants.NONE, false, 1234);
         assertEquals(1234, bracketed.renderedItemId());
         assertEquals(-1, payload(1, 4).renderedItemId(),

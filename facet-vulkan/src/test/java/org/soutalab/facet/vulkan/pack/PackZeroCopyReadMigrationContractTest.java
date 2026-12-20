@@ -66,19 +66,19 @@ class PackZeroCopyReadMigrationContractTest {
     private static int fastHashHeap(byte[] bytes, float[] cc, float[] ct, float[] cl)
             throws Exception {
         Method method = PackGpuVertexRepack.class.getDeclaredMethod("computeFastHash",
-                byte[].class, int.class, int.class, int.class,
+                byte[].class, int.class, int.class, int.class, int.class,
                 float[].class, float[].class, float[].class, int.class);
         method.setAccessible(true);
-        return (int) method.invoke(null, bytes, FORMAT_ID, 7, 17, cc, ct, cl, 99);
+        return (int) method.invoke(null, bytes, FORMAT_ID, 7, 17, -1, cc, ct, cl, 99);
     }
 
     private static int fastHashNative(long address, int length,
                                       float[] cc, float[] ct, float[] cl) throws Exception {
         Method method = PackGpuVertexRepack.class.getDeclaredMethod("computeFastHashNative",
-                long.class, int.class, int.class, int.class, int.class,
+                long.class, int.class, int.class, int.class, int.class, int.class,
                 float[].class, float[].class, float[].class, int.class);
         method.setAccessible(true);
-        return (int) method.invoke(null, address, length, FORMAT_ID, 7, 17, cc, ct, cl, 99);
+        return (int) method.invoke(null, address, length, FORMAT_ID, 7, 17, -1, cc, ct, cl, 99);
     }
 
     @Test
@@ -134,12 +134,12 @@ class PackZeroCopyReadMigrationContractTest {
     // -- the dedup key across representations ---------------------------------
 
     private static PackGpuVertexRepack.DedupKey heapKey(int fastHash, byte[] bytes) {
-        return new PackGpuVertexRepack.DedupKey(fastHash, bytes.length, FORMAT_ID, 7, 17, 99,
+        return new PackGpuVertexRepack.DedupKey(fastHash, bytes.length, FORMAT_ID, 7, 17, -1, 99,
                 List.of(), null, null, null, bytes);
     }
 
     private static PackGpuVertexRepack.DedupKey spanKey(int fastHash, long address, int length) {
-        return PackGpuVertexRepack.DedupKey.spanKey(fastHash, length, FORMAT_ID, 7, 17, 99,
+        return PackGpuVertexRepack.DedupKey.spanKey(fastHash, length, FORMAT_ID, 7, 17, -1, 99,
                 List.of(), null, null, null, address);
     }
 
@@ -224,7 +224,7 @@ class PackZeroCopyReadMigrationContractTest {
             long id = session.captureExclusive(Lane2CaptureLedger.InputKind.ENTITY, false, true,
                     0, false, Lane2CaptureLedger.SkySubStage.NONE,
                     source, byteLength, FORMAT_ID, 7, matrix(100.0f), matrix(200.0f),
-                    111L, 222L, 17, constants, true, 1234);
+                    111L, 222L, 17, -1, constants, true, 1234);
             assertTrue(session.inputRingBacked(id));
             assertTrue(session.inputPresent(id));
             assertEquals(ring.entryAddress(0), session.inputVertexAddress(id),
@@ -273,7 +273,7 @@ class PackZeroCopyReadMigrationContractTest {
                 new float[]{1.0f, 1.0f, 1.0f, 1.0f}, new float[]{0.0f, 0.0f},
                 new float[]{0.0f, 0.0f});
         var payload = new Lane2CaptureSession.Payload(vertices, FORMAT_ID, 7,
-                matrix(3.0f), matrix(19.0f), 55L, 66L, 23, constants, true, 77);
+                matrix(3.0f), matrix(19.0f), 55L, 66L, 23, -1, constants, true, 77);
         long id = session.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true,
                 0, false, Lane2CaptureLedger.SkySubStage.NONE, payload);
         assertFalse(session.inputRingBacked(id));

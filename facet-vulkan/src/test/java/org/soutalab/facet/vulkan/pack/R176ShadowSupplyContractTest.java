@@ -88,7 +88,7 @@ class R176ShadowSupplyContractTest {
         var layout = org.soutalab.facet.core.shader.GlVertexLayout.layout(1);
         int stride = layout == null ? 0 : layout.strideBytes();
         return new Lane2CaptureSession.Payload(new byte[4 * stride], 1, 7,
-                new float[16], new float[16], 0L, 0L, 0,
+                new float[16], new float[16], 0L, 0L, 0, -1,
                 org.soutalab.facet.core.shader.PackVertexRepack.DrawConstants.NONE,
                 false, -1);
     }

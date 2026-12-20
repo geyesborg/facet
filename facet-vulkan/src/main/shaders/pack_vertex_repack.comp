@@ -19,6 +19,10 @@ struct RepackJob {
     vec4 constTexCoord;
     vec4 constLightmap;
     uint attrMeta[12];
+    int  blockEntityId;   // offset 144: iris_Entity.y / mc_Entity-in-gbuffers_block seat; -1 when none
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;           // std430 rounds the struct to 160
 };
 
 layout(std430, set = 0, binding = 0) readonly buffer RawVertices {
@@ -379,7 +383,10 @@ void main() {
         uint comps = meta & 0xFu;
 
         if (semantic == SEM_ENTITY_ID && scalar != SCALAR_FLOAT) {
-            uint eid = uint(jobs[jobIdx].entityId);
+            // mc_Entity.x carries the program-appropriate id: the block
+            // entity's inside gbuffers_block, the entity's elsewhere.
+            uint eid = uint(jobs[jobIdx].blockEntityId >= 0
+                    ? jobs[jobIdx].blockEntityId : jobs[jobIdx].entityId);
             outWords[dstPos++] = eid;
             for (uint c = 1u; c < comps; c++) {
                 outWords[dstPos++] = 0u;
@@ -467,10 +474,13 @@ void main() {
                 val = jobs[jobIdx].constTexCoord;
             }
         } else if (semantic == SEM_ENTITY_ID) {
-            val = vec4(float(jobs[jobIdx].entityId), 0.0, 0.0, 0.0);
+            val = vec4(float(jobs[jobIdx].blockEntityId >= 0
+                    ? jobs[jobIdx].blockEntityId : jobs[jobIdx].entityId), 0.0, 0.0, 0.0);
         } else if (semantic == SEM_ENTITY_INFO) {
             int eid = jobs[jobIdx].entityId;
-            val = vec4(eid < 0 ? 1.0 : float(eid) / 65535.0, 1.0, 1.0, 1.0);
+            int beid = jobs[jobIdx].blockEntityId;
+            val = vec4(eid < 0 ? 1.0 : float(eid) / 65535.0,
+                    beid < 0 ? 1.0 : float(beid) / 65535.0, 1.0, 1.0);
         } else if (semantic == SEM_TANGENT) {
             val = computeTangent(srcWordOffset, strideWords, texWord, nrmWord, nrmFloat,
                     v, sourceVert, drawMode);

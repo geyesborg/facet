@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class ProdWave20LeverContractTest {
 
     private static PackGpuVertexRepack.DedupKey key(byte[] bytes, float[] color) {
-        return new PackGpuVertexRepack.DedupKey(42, bytes.length, 1, 4, 7, 99,
+        return new PackGpuVertexRepack.DedupKey(42, bytes.length, 1, 4, 7, -1, 99,
                 List.of(new PackVertexRepack.Attribute(
                         "iris_Vertex", 3, PackVertexRepack.Scalar.FLOAT, 0)),
                 color, null, null, bytes);

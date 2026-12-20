@@ -23,7 +23,7 @@ class PackGpuVertexRepackCrossFrameTest {
     private static final long CAPACITY = 1_000_000L;
 
     private static PackGpuVertexRepack.DedupKey key(byte[] bytes) {
-        return new PackGpuVertexRepack.DedupKey(42, bytes.length, 1, 4, 7, 99,
+        return new PackGpuVertexRepack.DedupKey(42, bytes.length, 1, 4, 7, -1, 99,
                 List.of(new PackVertexRepack.Attribute(
                         "iris_Vertex", 3, PackVertexRepack.Scalar.FLOAT, 0)),
                 new float[]{1f, 1f, 1f, 1f}, null, null, bytes);

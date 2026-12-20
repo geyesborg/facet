@@ -2022,6 +2022,33 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
     /**
+     * The block-entity bracket stack, the entity stack's shape but its own
+     * channel: the TESR dispatcher's bracket pushes the tile entity's resolved
+     * {@code block.properties} id here, NOT into {@link #entityIds} - the two
+     * id families travel to different {@code iris_Entity} components (x entity,
+     * y block entity), and a TESR draw's entity id stays -1 where OptiFine has
+     * no entity in play (the queue's "TESR conflated" defect: the pre-fix TESR
+     * pushed its block id onto the entity stack, so {@code entityId} read a
+     * block id and {@code blockEntityId} read none).
+     */
+    private final EntityIdStack blockEntityIds = new EntityIdStack();
+
+    /** Opens a block-entity bracket (the forge side, around one TESR render call). */
+    void pushCurrentBlockEntityId(int blockEntityId) {
+        this.blockEntityIds.push(blockEntityId);
+    }
+
+    /** Closes the innermost block-entity bracket. */
+    void popCurrentBlockEntityId() {
+        this.blockEntityIds.pop();
+    }
+
+    /** The innermost open block-entity bracket's id, or -1 (none) when no bracket is open. */
+    int facet$currentBlockEntityId() {
+        return this.blockEntityIds.current();
+    }
+
+    /**
      * The player bracket, opened beside the entity-id bracket while the local
      * player's own render call runs: the capture stamps its draws as the
      * player's, so the shadow window can apply the pack's {@code shadowPlayer}
@@ -15049,7 +15076,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     boundTextureName, texture2dEnabled, skySubStage,
                     byteLength > 0 ? vertexAddress : 0L, byteLength, formatId, drawMode,
                     this.glModelView, this.glProjection,
-                    textureView, textureSampler, facet$currentEntityId(), constants,
+                    textureView, textureSampler, facet$currentEntityId(),
+                    facet$currentBlockEntityId(), constants,
                     facet$currentEntityIsPlayer(), facet$currentRenderedItemId());
             return ringId >= 0L ? 2 : 0;
         }
@@ -15064,7 +15092,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 new org.soutalab.facet.vulkan.pack.Lane2CaptureSession.Payload(
                         bytes, formatId, drawMode,
                         this.glModelView.clone(), this.glProjection.clone(),
-                        textureView, textureSampler, facet$currentEntityId(), constants,
+                        textureView, textureSampler, facet$currentEntityId(),
+                        facet$currentBlockEntityId(), constants,
                         facet$currentEntityIsPlayer(), facet$currentRenderedItemId()));
         return id >= 0L ? 1 : 0;
     }

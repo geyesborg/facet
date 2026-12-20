@@ -33,11 +33,11 @@ class PackRepackCacheTest {
             var c = new PackVertexRepack.DrawConstants(new float[]{1, 1, 1, 1}, null, new float[]{240, 240});
 
             cache.beginFrame();
-            var k1 = cache.buildKey(src1, 8, PackVertexRepack.GL_QUADS, -1, c, attrs);
+            var k1 = cache.buildKey(src1, 8, PackVertexRepack.GL_QUADS, -1, -1, c, attrs);
             assertNull(cache.lookup(k1));
             cache.recordIntraFrame(k1, 0x1000L, 64L, 180);
 
-            var k2 = cache.buildKey(src2, 8, PackVertexRepack.GL_QUADS, -1, c, attrs);
+            var k2 = cache.buildKey(src2, 8, PackVertexRepack.GL_QUADS, -1, -1, c, attrs);
             var hit = cache.lookup(k2);
             assertNotNull(hit);
             assertEquals(0x1000L, hit.buffer());
@@ -63,8 +63,8 @@ class PackRepackCacheTest {
             var attrs = cloudsAttrs();
 
             cache.beginFrame();
-            var k1 = cache.buildKey(src1, 8, PackVertexRepack.GL_QUADS, -1, PackVertexRepack.DrawConstants.NONE, attrs);
-            var k2 = cache.buildKey(src2, 8, PackVertexRepack.GL_QUADS, -1, PackVertexRepack.DrawConstants.NONE, attrs);
+            var k1 = cache.buildKey(src1, 8, PackVertexRepack.GL_QUADS, -1, -1, PackVertexRepack.DrawConstants.NONE, attrs);
+            var k2 = cache.buildKey(src2, 8, PackVertexRepack.GL_QUADS, -1, -1, PackVertexRepack.DrawConstants.NONE, attrs);
             assertEquals(k1.fastHash, k2.fastHash, "test requires same fastHash to verify full-byte guard");
             assertNotEquals(k1, k2);
 
@@ -82,14 +82,14 @@ class PackRepackCacheTest {
             var c2 = new PackVertexRepack.DrawConstants(new float[]{0.5f, 1, 1, 1}, null, new float[]{240, 240});
 
             cache.beginFrame();
-            var kBase = cache.buildKey(src, 8, PackVertexRepack.GL_QUADS, -1, c1, attrs);
+            var kBase = cache.buildKey(src, 8, PackVertexRepack.GL_QUADS, -1, -1, c1, attrs);
             cache.recordIntraFrame(kBase, 0x3000L, 0L, 24);
 
-            assertNull(cache.lookup(cache.buildKey(src, 8, PackVertexRepack.GL_QUADS, 42, c1, attrs)));
-            assertNull(cache.lookup(cache.buildKey(src, 8, PackVertexRepack.GL_TRIANGLES, -1, c1, attrs)));
-            assertNull(cache.lookup(cache.buildKey(src, 8, PackVertexRepack.GL_QUADS, -1, c2, attrs)));
-            assertNull(cache.lookup(cache.buildKey(src, 4, PackVertexRepack.GL_QUADS, -1, c1, attrs)));
-            assertNotNull(cache.lookup(cache.buildKey(src.clone(), 8, PackVertexRepack.GL_QUADS, -1, c1, attrs)));
+            assertNull(cache.lookup(cache.buildKey(src, 8, PackVertexRepack.GL_QUADS, 42, -1, c1, attrs)));
+            assertNull(cache.lookup(cache.buildKey(src, 8, PackVertexRepack.GL_TRIANGLES, -1, -1, c1, attrs)));
+            assertNull(cache.lookup(cache.buildKey(src, 8, PackVertexRepack.GL_QUADS, -1, -1, c2, attrs)));
+            assertNull(cache.lookup(cache.buildKey(src, 4, PackVertexRepack.GL_QUADS, -1, -1, c1, attrs)));
+            assertNotNull(cache.lookup(cache.buildKey(src.clone(), 8, PackVertexRepack.GL_QUADS, -1, -1, c1, attrs)));
         }
     }
 
@@ -153,13 +153,12 @@ class PackRepackCacheTest {
             var attrs = cloudsAttrs();
 
             cache.beginFrame();
-            var k1 = cache.buildKey(src, 8, PackVertexRepack.GL_QUADS, -1, PackVertexRepack.DrawConstants.NONE, attrs);
+            var k1 = cache.buildKey(src, 8, PackVertexRepack.GL_QUADS, -1, -1, PackVertexRepack.DrawConstants.NONE, attrs);
             assertNull(cache.lookup(k1));
             assertNull(cache.storePersistentIfAdmitted(k1, 96, 1024L, null));
             cache.recordIntraFrame(k1, 0x4000L, 128L, 96);
 
-            var hit = cache.lookup(cache.buildKey(src.clone(), 8, PackVertexRepack.GL_QUADS, -1,
-                    PackVertexRepack.DrawConstants.NONE, attrs));
+            var hit = cache.lookup(cache.buildKey(src.clone(), 8, PackVertexRepack.GL_QUADS, -1, -1, PackVertexRepack.DrawConstants.NONE, attrs));
             assertNotNull(hit);
             assertFalse(hit.persistent());
             assertEquals(0x4000L, hit.buffer());
@@ -168,8 +167,7 @@ class PackRepackCacheTest {
             // Second frame: still never promotes to persistent, and flushPendingUploads is a safe no-op.
             cache.beginFrame();
             cache.flushPendingUploads(null);
-            var k2 = cache.buildKey(src.clone(), 8, PackVertexRepack.GL_QUADS, -1,
-                    PackVertexRepack.DrawConstants.NONE, attrs);
+            var k2 = cache.buildKey(src.clone(), 8, PackVertexRepack.GL_QUADS, -1, -1, PackVertexRepack.DrawConstants.NONE, attrs);
             assertNull(cache.lookup(k2));
             assertNull(cache.storePersistentIfAdmitted(k2, 96, 1024L, null));
             assertEquals(0L, cache.persistentHits());
@@ -186,18 +184,18 @@ class PackRepackCacheTest {
             byte[] bytes = new byte[128];
             float[] color = {1, 1, 1, 1};
             var constants = new PackVertexRepack.DrawConstants(color, null, null);
-            var owned = cache.buildKey(bytes, 8, 7, -1, constants, attrs).copyForPersistence();
+            var owned = cache.buildKey(bytes, 8, 7, -1, -1, constants, attrs).copyForPersistence();
             cache.recordIntraFrame(owned, 42L, 0L, 4);
             bytes[0] = 1;
             color[0] = 0;
-            assertNull(cache.lookupProbe(bytes, 8, 7, -1, constants, attrs));
+            assertNull(cache.lookupProbe(bytes, 8, 7, -1, -1, constants, attrs));
             color[0] = 1;
-            assertNull(cache.lookupProbe(bytes, 8, 7, -1, constants, attrs));
+            assertNull(cache.lookupProbe(bytes, 8, 7, -1, -1, constants, attrs));
             bytes[0] = 0;
-            assertEquals(42L, cache.lookupProbe(bytes, 8, 7, -1, constants, attrs).buffer());
+            assertEquals(42L, cache.lookupProbe(bytes, 8, 7, -1, -1, constants, attrs).buffer());
             try (var arena = java.lang.foreign.Arena.ofConfined()) {
                 var span = arena.allocate(bytes.length);
-                assertEquals(42L, cache.lookupProbe(span, 8, 7, -1, constants, attrs).buffer());
+                assertEquals(42L, cache.lookupProbe(span, 8, 7, -1, -1, constants, attrs).buffer());
             }
         }
     }

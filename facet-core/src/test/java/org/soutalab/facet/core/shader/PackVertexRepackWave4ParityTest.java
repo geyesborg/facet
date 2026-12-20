@@ -85,7 +85,7 @@ class PackVertexRepackWave4ParityTest {
 
                     byte[] arrTarget = new byte[byteSize + 16];
                     int v1 = PackVertexRepack.repackExpandedInto(
-                            nativeSrc, formatId, vertexCount, mode, FULL_IRIS_ATTRS, 10042, constants,
+                            nativeSrc, formatId, vertexCount, mode, FULL_IRIS_ATTRS, 10042, -1, constants,
                             arrTarget, 8);
                     assertEquals(expected.vertexCount(), v1);
                     byte[] slice1 = new byte[byteSize];
@@ -95,7 +95,7 @@ class PackVertexRepackWave4ParityTest {
 
                     MemorySegment segTarget = arena.allocate(byteSize + 16);
                     int v2 = PackVertexRepack.repackExpandedInto(
-                            nativeSrc, formatId, vertexCount, mode, FULL_IRIS_ATTRS, 10042, constants,
+                            nativeSrc, formatId, vertexCount, mode, FULL_IRIS_ATTRS, 10042, -1, constants,
                             segTarget, 8L);
                     assertEquals(expected.vertexCount(), v2);
                     byte[] slice2 = new byte[byteSize];
@@ -105,7 +105,7 @@ class PackVertexRepackWave4ParityTest {
 
                     byte[] arrFromArr = new byte[byteSize + 16];
                     int v3 = PackVertexRepack.repackExpandedInto(
-                            sourceBytes, formatId, vertexCount, mode, FULL_IRIS_ATTRS, 10042, constants,
+                            sourceBytes, formatId, vertexCount, mode, FULL_IRIS_ATTRS, 10042, -1, constants,
                             arrFromArr, 8);
                     assertEquals(expected.vertexCount(), v3);
                     byte[] slice3 = new byte[byteSize];

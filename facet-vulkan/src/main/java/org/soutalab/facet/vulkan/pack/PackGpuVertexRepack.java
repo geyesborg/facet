@@ -75,7 +75,7 @@ import static org.lwjgl.vulkan.VK13.*;
 final class PackGpuVertexRepack implements AutoCloseable {
 
     static final int MAX_ATTRIBUTES = 12;
-    static final int JOB_STRIDE_BYTES = 144;
+    static final int JOB_STRIDE_BYTES = 160;
     static final int BATCH_MODE_BIT = 0x80000000;
     /** Safe Vulkan 1.0 min maxComputeWorkGroupCount[0] (65535) * 64 threads/group. */
     private static final long MAX_SINGLE_DISPATCH_VERTICES = 65535L * 64L;
@@ -127,6 +127,7 @@ final class PackGpuVertexRepack implements AutoCloseable {
         private int formatId;
         private int drawMode;
         private int entityId;
+        private int blockEntityId;
         private int attrHash;
         private List<PackVertexRepack.Attribute> attributes;
         private float[] constColor;
@@ -149,27 +150,27 @@ final class PackGpuVertexRepack implements AutoCloseable {
         }
 
         DedupKey(int fastHash, int byteLength, int formatId, int drawMode,
-                 int entityId, int attrHash,
+                 int entityId, int blockEntityId, int attrHash,
                  List<PackVertexRepack.Attribute> attributes,
                  float[] constColor, float[] constTex, float[] constLightmap,
                  byte[] bytes, boolean owned) {
-            set(fastHash, byteLength, formatId, drawMode, entityId, attrHash,
+            set(fastHash, byteLength, formatId, drawMode, entityId, blockEntityId, attrHash,
                     attributes, constColor, constTex, constLightmap, bytes);
             this.owned = owned;
         }
 
         DedupKey(int fastHash, int byteLength, int formatId, int drawMode,
-                 int entityId, int attrHash,
+                 int entityId, int blockEntityId, int attrHash,
                  List<PackVertexRepack.Attribute> attributes,
                  float[] constColor, float[] constTex, float[] constLightmap,
                  byte[] bytes) {
-            this(fastHash, byteLength, formatId, drawMode, entityId, attrHash,
+            this(fastHash, byteLength, formatId, drawMode, entityId, blockEntityId, attrHash,
                     attributes, constColor, constTex, constLightmap, bytes, false);
         }
 
         /** Refills this instance as a lookup probe; the referenced arrays are borrowed, never retained. */
         void set(int fastHash, int byteLength, int formatId, int drawMode,
-                 int entityId, int attrHash,
+                 int entityId, int blockEntityId, int attrHash,
                  List<PackVertexRepack.Attribute> attributes,
                  float[] constColor, float[] constTex, float[] constLightmap,
                  byte[] bytes) {
@@ -178,6 +179,7 @@ final class PackGpuVertexRepack implements AutoCloseable {
             this.formatId = formatId;
             this.drawMode = drawMode;
             this.entityId = entityId;
+            this.blockEntityId = blockEntityId;
             this.attrHash = attrHash;
             this.attributes = attributes;
             this.constColor = constColor;
@@ -190,23 +192,23 @@ final class PackGpuVertexRepack implements AutoCloseable {
 
         /** Refills this instance as a lookup probe over a native span; the span is borrowed, never retained. */
         void setSpan(int fastHash, int byteLength, int formatId, int drawMode,
-                     int entityId, int attrHash,
+                     int entityId, int blockEntityId, int attrHash,
                      List<PackVertexRepack.Attribute> attributes,
                      float[] constColor, float[] constTex, float[] constLightmap,
                      long spanAddress) {
-            set(fastHash, byteLength, formatId, drawMode, entityId, attrHash,
+            set(fastHash, byteLength, formatId, drawMode, entityId, blockEntityId, attrHash,
                     attributes, constColor, constTex, constLightmap, null);
             this.spanAddress = spanAddress;
         }
 
         /** A fresh span-backed key for the pending table (the miss form of {@link #setSpan}). */
         static DedupKey spanKey(int fastHash, int byteLength, int formatId, int drawMode,
-                                int entityId, int attrHash,
+                                int entityId, int blockEntityId, int attrHash,
                                 List<PackVertexRepack.Attribute> attributes,
                                 float[] constColor, float[] constTex, float[] constLightmap,
                                 long spanAddress) {
             DedupKey key = new DedupKey();
-            key.setSpan(fastHash, byteLength, formatId, drawMode, entityId, attrHash,
+            key.setSpan(fastHash, byteLength, formatId, drawMode, entityId, blockEntityId, attrHash,
                     attributes, constColor, constTex, constLightmap, spanAddress);
             return key;
         }
@@ -216,6 +218,7 @@ final class PackGpuVertexRepack implements AutoCloseable {
         int formatId() { return formatId; }
         int drawMode() { return drawMode; }
         int entityId() { return entityId; }
+        int blockEntityId() { return blockEntityId; }
         int attrHash() { return attrHash; }
         List<PackVertexRepack.Attribute> attributes() { return attributes; }
         float[] constColor() { return constColor; }
@@ -238,6 +241,7 @@ final class PackGpuVertexRepack implements AutoCloseable {
                     && formatId == other.formatId
                     && drawMode == other.drawMode
                     && entityId == other.entityId
+                    && blockEntityId == other.blockEntityId
                     && attrHash == other.attrHash
                     && floatArrayEquals(constColor, other.constColor)
                     && floatArrayEquals(constTex, other.constTex)
@@ -316,7 +320,8 @@ final class PackGpuVertexRepack implements AutoCloseable {
                             .get(ownedBytes);
                 }
             }
-            return new DedupKey(fastHash, byteLength, formatId, drawMode, entityId, attrHash,
+            return new DedupKey(fastHash, byteLength, formatId, drawMode, entityId,
+                    blockEntityId, attrHash,
                     List.copyOf(attributes),
                     constColor != null ? constColor.clone() : null,
                     constTex != null ? constTex.clone() : null,
@@ -484,6 +489,7 @@ final class PackGpuVertexRepack implements AutoCloseable {
         int formatId;
         int drawMode;
         int entityId;
+        int blockEntityId;
         PackVertexRepack.DrawConstants constants;
         List<PackVertexRepack.Attribute> attrs;
         DedupKey key;
@@ -880,7 +886,7 @@ final class PackGpuVertexRepack implements AutoCloseable {
             writeJob(jobSeg, (long) j * JOB_STRIDE_BYTES,
                     (int) (pj.rawOffset >>> 2), (int) (dstOffset >>> 2),
                     pj.vertexCount, pj.expanded, pj.formatId,
-                    pj.drawMode, pj.entityId, pj.outStrideBytes >>> 2,
+                    pj.drawMode, pj.entityId, pj.blockEntityId, pj.outStrideBytes >>> 2,
                     pj.attrs, pj.constants, firstVertex, endVertex);
             jobExpandedCounts[j] = pj.expanded;
             PreparedDraw prepared = new PreparedDraw(outBufHandle, dstOffset, pj.expanded);
@@ -1001,6 +1007,7 @@ final class PackGpuVertexRepack implements AutoCloseable {
         int formatId = session.inputFormatId(inputId);
         int drawMode = session.inputDrawMode(inputId);
         int entityId = session.inputEntityId(inputId);
+        int blockEntityId = session.inputBlockEntityId(inputId);
         byte[] bytes = null;
         if (!ringBacked) {
             // The heap payload's own array through the view - no
@@ -1024,9 +1031,9 @@ final class PackGpuVertexRepack implements AutoCloseable {
         }
         int fastHash = ringBacked
                 ? computeFastHashNative(spanAddress, byteLength, formatId, drawMode,
-                        entityId, cc, ct, cl, attrHash)
+                        entityId, blockEntityId, cc, ct, cl, attrHash)
                 : computeFastHash(bytes, formatId, drawMode,
-                        entityId, cc, ct, cl, attrHash);
+                        entityId, blockEntityId, cc, ct, cl, attrHash);
         // Lookup through the reusable probe: the intra-frame-dup, pending-dup
         // and cross-frame-hit branches below only read through the key, so the
         // per-draw DedupKey allocation is paid only on a genuine miss, where
@@ -1034,10 +1041,10 @@ final class PackGpuVertexRepack implements AutoCloseable {
         DedupKey key = dedupProbe;
         if (ringBacked) {
             key.setSpan(fastHash, byteLength, formatId,
-                    drawMode, entityId, attrHash, attrs, cc, ct, cl, spanAddress);
+                    drawMode, entityId, blockEntityId, attrHash, attrs, cc, ct, cl, spanAddress);
         } else {
             key.set(fastHash, byteLength, formatId,
-                    drawMode, entityId, attrHash, attrs, cc, ct, cl, bytes);
+                    drawMode, entityId, blockEntityId, attrHash, attrs, cc, ct, cl, bytes);
         }
 
         PreparedDraw existing = frameDedup.get(key);
@@ -1087,15 +1094,16 @@ final class PackGpuVertexRepack implements AutoCloseable {
         pj.formatId = formatId;
         pj.drawMode = drawMode;
         pj.entityId = entityId;
+        pj.blockEntityId = blockEntityId;
         pj.constants = c;
         pj.attrs = attrs;
         // Genuine miss: materialize a real key - the probe is reused by the
         // next draw and must never sit in the pending/dedup tables.
         pj.key = ringBacked
                 ? DedupKey.spanKey(fastHash, byteLength, formatId,
-                        drawMode, entityId, attrHash, attrs, cc, ct, cl, spanAddress)
+                        drawMode, entityId, blockEntityId, attrHash, attrs, cc, ct, cl, spanAddress)
                 : new DedupKey(fastHash, byteLength, formatId,
-                        drawMode, entityId, attrHash, attrs, cc, ct, cl, bytes);
+                        drawMode, entityId, blockEntityId, attrHash, attrs, cc, ct, cl, bytes);
         key = pj.key;
         pj.expanded = expanded;
         pj.outStrideBytes = outStrideBytes;
@@ -1114,7 +1122,8 @@ final class PackGpuVertexRepack implements AutoCloseable {
     byte[] dispatchSingleForTest(VkCommandBuffer cmd, int slot,
                                  byte[] source, int formatId, int vertexCount,
                                  int drawMode, List<PackVertexRepack.Attribute> attrs,
-                                 int entityId, PackVertexRepack.DrawConstants constants) {
+                                 int entityId, int blockEntityId,
+                                 PackVertexRepack.DrawConstants constants) {
         if (!available || !hostVisibleOutput) {
             throw new IllegalStateException("GPU vertex repack test mode unavailable");
         }
@@ -1135,7 +1144,7 @@ final class PackGpuVertexRepack implements AutoCloseable {
         }
         MemorySegment.copy(MemorySegment.ofArray(source), 0L, sr.rawBuffer.mapped(), 0L, source.length);
         writeJob(sr.jobBuffer.mapped(), 0L, 0, 0, vertexCount, expanded,
-                formatId, drawMode, entityId, outStrideBytes >>> 2, attrs, constants);
+                formatId, drawMode, entityId, blockEntityId, outStrideBytes >>> 2, attrs, constants);
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, this.pipeline);
@@ -1237,18 +1246,18 @@ final class PackGpuVertexRepack implements AutoCloseable {
     static void writeJob(MemorySegment jobSeg, long base,
                          int srcWordOffset, int dstWordOffset,
                          int vertexCount, int expandedCount,
-                         int formatId, int drawMode, int entityId,
+                         int formatId, int drawMode, int entityId, int blockEntityId,
                          int outStrideWords,
                          List<PackVertexRepack.Attribute> attrs,
                          PackVertexRepack.DrawConstants constants) {
         writeJob(jobSeg, base, srcWordOffset, dstWordOffset, vertexCount, expandedCount,
-                formatId, drawMode, entityId, outStrideWords, attrs, constants, 0, expandedCount);
+                formatId, drawMode, entityId, blockEntityId, outStrideWords, attrs, constants, 0, expandedCount);
     }
 
     static void writeJob(MemorySegment jobSeg, long base,
                          int srcWordOffset, int dstWordOffset,
                          int vertexCount, int expandedCount,
-                         int formatId, int drawMode, int entityId,
+                         int formatId, int drawMode, int entityId, int blockEntityId,
                          int outStrideWords,
                          List<PackVertexRepack.Attribute> attrs,
                          PackVertexRepack.DrawConstants constants,
@@ -1265,6 +1274,9 @@ final class PackGpuVertexRepack implements AutoCloseable {
         jobSeg.set(ValueLayout.JAVA_INT, base + 36, packLayoutFlags(formatId));
         jobSeg.set(ValueLayout.JAVA_INT, base + 40, firstVertex);
         jobSeg.set(ValueLayout.JAVA_INT, base + 44, endVertex);
+        // offset 144, past attrMeta[12]: the draw's block-entity id (the
+        // iris_Entity.y / mc_Entity-in-gbuffers_block seat), -1 when none.
+        jobSeg.set(ValueLayout.JAVA_INT, base + 144, blockEntityId);
 
         // constColor (offset 48)
         float[] cc = constants != null ? constants.color() : null;
@@ -1576,12 +1588,14 @@ final class PackGpuVertexRepack implements AutoCloseable {
     }
 
     private static int computeFastHash(byte[] bytes, int formatId, int drawMode, int entityId,
+                                       int blockEntityId,
                                        float[] constColor, float[] constTex, float[] constLightmap,
                                        int attrHash) {
         long h = 0x9E3779B97F4A7C15L;
         h = mix(h ^ bytes.length);
         h = mix(h ^ ((long) formatId << 32) ^ (drawMode & 0xFFFFFFFFL));
         h = mix(h ^ ((long) entityId << 32) ^ (attrHash & 0xFFFFFFFFL));
+        h = mix(h ^ blockEntityId);
         h = mixFloats(h, constColor);
         h = mixFloats(h, constTex);
         h = mixFloats(h, constLightmap);
@@ -1623,13 +1637,14 @@ final class PackGpuVertexRepack implements AutoCloseable {
      * byte order.
      */
     private static int computeFastHashNative(long address, int byteLength, int formatId,
-                                             int drawMode, int entityId,
+                                             int drawMode, int entityId, int blockEntityId,
                                              float[] constColor, float[] constTex,
                                              float[] constLightmap, int attrHash) {
         long h = 0x9E3779B97F4A7C15L;
         h = mix(h ^ byteLength);
         h = mix(h ^ ((long) formatId << 32) ^ (drawMode & 0xFFFFFFFFL));
         h = mix(h ^ ((long) entityId << 32) ^ (attrHash & 0xFFFFFFFFL));
+        h = mix(h ^ blockEntityId);
         h = mixFloats(h, constColor);
         h = mixFloats(h, constTex);
         h = mixFloats(h, constLightmap);

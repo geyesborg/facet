@@ -54,6 +54,7 @@ public final class PackCaptureRing {
     private long[] textureViews = new long[0];
     private long[] textureSamplers = new long[0];
     private int[] entityIds = new int[0];
+    private int[] blockEntityIds = new int[0];
     private int[] renderedItemIds = new int[0];
     private boolean[] players = new boolean[0];
     private PackVertexRepack.DrawConstants[] constants = new PackVertexRepack.DrawConstants[0];
@@ -69,6 +70,7 @@ public final class PackCaptureRing {
     public int appendEntry(long sourceAddress, int byteLength, int formatId, int drawMode,
                            float[] modelView, float[] projection,
                            long textureView, long textureSampler, int entityId,
+                           int blockEntityId,
                            PackVertexRepack.DrawConstants constants, boolean player,
                            int renderedItemId) {
         int index = this.entryCount;
@@ -90,6 +92,7 @@ public final class PackCaptureRing {
         this.textureViews[index] = textureView;
         this.textureSamplers[index] = textureSampler;
         this.entityIds[index] = entityId;
+        this.blockEntityIds[index] = blockEntityId;
         this.renderedItemIds[index] = renderedItemId;
         this.players[index] = player;
         this.constants[index] = constants;
@@ -204,6 +207,10 @@ public final class PackCaptureRing {
         return this.entityIds[index];
     }
 
+    public int entryBlockEntityId(int index) {
+        return this.blockEntityIds[index];
+    }
+
     public int entryRenderedItemId(int index) {
         return this.renderedItemIds[index];
     }
@@ -268,6 +275,7 @@ public final class PackCaptureRing {
         this.textureViews = java.util.Arrays.copyOf(this.textureViews, grown);
         this.textureSamplers = java.util.Arrays.copyOf(this.textureSamplers, grown);
         this.entityIds = java.util.Arrays.copyOf(this.entityIds, grown);
+        this.blockEntityIds = java.util.Arrays.copyOf(this.blockEntityIds, grown);
         this.renderedItemIds = java.util.Arrays.copyOf(this.renderedItemIds, grown);
         this.players = java.util.Arrays.copyOf(this.players, grown);
         this.constants = java.util.Arrays.copyOf(this.constants, grown);

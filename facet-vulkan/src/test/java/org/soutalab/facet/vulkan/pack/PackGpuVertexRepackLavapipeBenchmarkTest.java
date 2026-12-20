@@ -274,7 +274,7 @@ class PackGpuVertexRepackLavapipeBenchmarkTest {
                 PackGpuVertexRepack.writeJob(jobSeg, (long) j * PackGpuVertexRepack.JOB_STRIDE_BYTES,
                         (int) (rawOff >>> 2), (int) (outOff >>> 2),
                         vertCounts[j], expandedCounts[j], formatId, PackVertexRepack.GL_QUADS,
-                        100 + j, outStrideBytes >>> 2, attrs, PackVertexRepack.DrawConstants.NONE,
+                        100 + j, -1, outStrideBytes >>> 2, attrs, PackVertexRepack.DrawConstants.NONE,
                         firstV, endV);
                 rawOff += ((long) sample.length + 3L) & ~3L;
                 outOff += ((long) expandedCounts[j] * outStrideBytes + 15L) & ~15L;

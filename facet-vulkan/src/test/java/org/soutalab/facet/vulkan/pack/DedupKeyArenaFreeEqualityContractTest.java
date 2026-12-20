@@ -30,12 +30,12 @@ class DedupKeyArenaFreeEqualityContractTest {
     private static final int FORMAT_ID = 3;
 
     private static PackGpuVertexRepack.DedupKey heapKey(int fastHash, byte[] bytes) {
-        return new PackGpuVertexRepack.DedupKey(fastHash, bytes.length, FORMAT_ID, 7, 17, 99,
+        return new PackGpuVertexRepack.DedupKey(fastHash, bytes.length, FORMAT_ID, 7, 17, -1, 99,
                 List.of(), null, null, null, bytes);
     }
 
     private static PackGpuVertexRepack.DedupKey spanKey(int fastHash, long address, int length) {
-        return PackGpuVertexRepack.DedupKey.spanKey(fastHash, length, FORMAT_ID, 7, 17, 99,
+        return PackGpuVertexRepack.DedupKey.spanKey(fastHash, length, FORMAT_ID, 7, 17, -1, 99,
                 List.of(), null, null, null, address);
     }
 

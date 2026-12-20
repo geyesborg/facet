@@ -12,13 +12,14 @@ import org.junit.jupiter.api.Test;
 
 /**
  * The entity-id bracket wiring of hunt L-E D-5, pinned at the source seams:
- * the Lane 2 capture reads the funnel's bracket stack, and the brackets are
- * opened by exactly two mixins - {@code RenderManager.renderEntity} for
+ * the Lane 2 capture reads the funnel's bracket stacks, and the brackets
+ * are opened by exactly two mixins - {@code RenderManager.renderEntity} for
  * entity draws (dual-named, so the hook binds in both the MCP and the SRG
- * environment) and the TESR dispatcher's existing {@code render} bracket for
- * block-entity draws. Both resolve through the terrain driver's pack
- * block-settings seat, the same seat the face table reads; both close at
- * RETURN. The behavioural half - that a captured draw's payload carries the
+ * environment) and the TESR dispatcher's {@code render} bracket, which feeds
+ * the block-entity channel rather than the entity channel so a block-entity
+ * draw is never conflated with an entity draw. Both resolve through the
+ * terrain driver's pack block-settings seat, the same seat the face table
+ * reads; both close at RETURN. The behavioural half - that a captured draw's payload carries the
  * resolved id - is a fixture-leg matter; what the offline suite pins is
  * that the wiring sits at the seats the fix named.
  * <p>
@@ -88,10 +89,13 @@ class EntityIdBracketWiringTest {
     @Test
     void theTesrBracketRidesTheDispatcherRenderBracket() throws Exception {
         String mixin = source(TESR_MIXIN);
-        assertTrue(mixin.contains("backend.pushCurrentEntityId(facet$resolveBlockEntityId(tileEntity))"),
-                "the TESR bracket does not push the resolved block id");
-        assertTrue(mixin.contains("backend.popCurrentEntityId()"),
-                "the TESR bracket does not pop at the render return");
+        assertTrue(mixin.contains("backend.pushCurrentBlockEntityId(facet$resolveBlockEntityId(tileEntity))"),
+                "the TESR bracket does not push the resolved block id on the block-entity channel");
+        assertTrue(mixin.contains("backend.popCurrentBlockEntityId()"),
+                "the TESR bracket does not pop the block-entity channel at the render return");
+        assertTrue(!mixin.contains("pushCurrentEntityId(facet$resolveBlockEntityId"),
+                "the TESR bracket still writes the entity channel - the block id belongs"
+                        + " on the block-entity channel so entity draws cannot be conflated");
         assertTrue(mixin.contains("settings.resolveBlockId(")
                         && mixin.contains("tileEntity.getBlockMetadata()"),
                 "the TESR resolution is not block name + metadata through the settings seat");

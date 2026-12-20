@@ -68,7 +68,7 @@ class PackGpuVertexRepackTest {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment seg = arena.allocate(PackGpuVertexRepack.JOB_STRIDE_BYTES);
             PackGpuVertexRepack.writeJob(seg, 0L, 12, 34, 12028, 18042, 8,
-                    PackVertexRepack.GL_QUADS, 10050, 11, attrs, constants);
+                    PackVertexRepack.GL_QUADS, 10050, -1, 11, attrs, constants);
 
             assertEquals(12, seg.get(ValueLayout.JAVA_INT, 0));
             assertEquals(34, seg.get(ValueLayout.JAVA_INT, 4));
