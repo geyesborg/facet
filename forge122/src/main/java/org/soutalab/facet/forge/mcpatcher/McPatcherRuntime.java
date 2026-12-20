@@ -88,16 +88,19 @@ public final class McPatcherRuntime {
                 break;
             }
         }
-        if (colorDir == null) {
-            return;
-        }
         for (CustomColors.Channel channel : CustomColors.Channel.values()) {
-            String palette = colors.palettePath(channel);
+            // A declared palette is relative to color.properties and
+            // wins; the fixed-name colormap/<channel>.png is a full
+            // pack path and needs no color.properties at all.
+            String declared = colors.palettePath(channel);
+            String palette = declared != null && colorDir != null
+                    ? colorDir + declared
+                    : colors.fixedNamePalettePath(channel);
             if (palette == null) {
                 continue;
             }
             try {
-                byte[] bytes = source.read(colorDir + palette);
+                byte[] bytes = source.read(palette);
                 if (bytes == null) {
                     continue;
                 }
