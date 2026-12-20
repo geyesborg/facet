@@ -1398,16 +1398,18 @@ public class IrisFunctions {
 			type,
 			new Type[]{type}
 		) {
-			final private T vector = type.create();
-
 			@SuppressWarnings("unchecked")
 			@Override
 			public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
 				params[0].evaluateTo(context, functionReturn);
 				T a = (T) functionReturn.objectReturn;
 
-				function.accept(a, this.vector);
-				functionReturn.objectReturn = this.vector;
+				// Fresh result per evaluation (#2585): a shared result instance
+				// is overwritten by a nested same-op sibling evaluation while
+				// this result is still held as an operand.
+				T result = type.create();
+				function.accept(a, result);
+				functionReturn.objectReturn = result;
 			}
 		});
 	}
@@ -1417,8 +1419,6 @@ public class IrisFunctions {
 			type,
 			new Type[]{type, type}
 		) {
-			final private T vector = type.create();
-
 			@SuppressWarnings("unchecked")
 			@Override
 			public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
@@ -1428,8 +1428,10 @@ public class IrisFunctions {
 				params[1].evaluateTo(context, functionReturn);
 				T b = (T) functionReturn.objectReturn;
 
-				function.accept(a, b, this.vector);
-				functionReturn.objectReturn = this.vector;
+				// Fresh result per evaluation (#2585), as in addUnaryOpJOML.
+				T result = type.create();
+				function.accept(a, b, result);
+				functionReturn.objectReturn = result;
 			}
 		});
 	}
@@ -1439,8 +1441,6 @@ public class IrisFunctions {
 			type,
 			new Type[]{type, type, type}
 		) {
-			final private T vector = type.create();
-
 			@SuppressWarnings("unchecked")
 			@Override
 			public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
@@ -1453,8 +1453,10 @@ public class IrisFunctions {
 				params[2].evaluateTo(context, functionReturn);
 				T c = (T) functionReturn.objectReturn;
 
-				function.accept(a, b, c, this.vector);
-				functionReturn.objectReturn = this.vector;
+				// Fresh result per evaluation (#2585), as in addUnaryOpJOML.
+				T result = type.create();
+				function.accept(a, b, c, result);
+				functionReturn.objectReturn = result;
 			}
 		});
 	}
