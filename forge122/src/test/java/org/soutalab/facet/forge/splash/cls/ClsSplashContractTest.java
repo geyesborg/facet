@@ -132,6 +132,26 @@ class ClsSplashContractTest {
     }
 
     @Test
+    void uppercaseNamespaceResolvesLikeLowercase() throws IOException {
+        // 1.12.2 ResourceLocation lowercases the namespace, so packs may write
+        // CustomLoadingScreen:... or MINECRAFT:... for the lowercase assets.
+        write("resources/customloadingscreen/image/test.json", "screen");
+        Path asset = game.resolve("resources/customloadingscreen/pixel.png");
+        BufferedImage source = new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB);
+        source.setRGB(0, 0, 0xffff0000);
+        ImageIO.write(source, "png", asset.toFile());
+        ClsAssets assets = new ClsAssets(game, (namespace, path) -> null);
+        assertEquals("screen", assets.text("CustomLoadingScreen", "image/test.json"));
+        assertEquals("screen", assets.text("CUSTOMLOADINGSCREEN", "image/test.json"));
+        assertNotNull(assets.image("CustomLoadingScreen:pixel.png"));
+        // The path stays case-sensitive, and a namespace with characters no
+        // lowercasing can save is still refused.
+        assertNull(assets.text("CustomLoadingScreen", "image/Test.json"));
+        assertThrows(IOException.class, () -> assets.text("bad namespace!", "image/test.json"));
+        assertThrows(IOException.class, () -> assets.image("bad namespace!:pixel.png"));
+    }
+
+    @Test
     void fallsBackForAbsentDisabledBrokenAndEmptyRoots() throws IOException {
         assertNull(load());
         write("config/customloadingscreen.cfg", "B:use_custom=false");
