@@ -10,12 +10,15 @@ import java.util.Map;
 import net.minecraft.client.model.ModelBase;
 import net.minecraft.client.model.ModelRenderer;
 import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.entity.monster.EntityBlaze;
 import net.minecraft.entity.monster.EntityCaveSpider;
 import net.minecraft.entity.monster.EntityCreeper;
 import net.minecraft.entity.monster.EntityEnderman;
+import net.minecraft.entity.monster.EntityGhast;
 import net.minecraft.entity.monster.EntityHusk;
 import net.minecraft.entity.monster.EntityPigZombie;
 import net.minecraft.entity.monster.EntitySkeleton;
+import net.minecraft.entity.monster.EntitySlime;
 import net.minecraft.entity.monster.EntitySpider;
 import net.minecraft.entity.monster.EntityStray;
 import net.minecraft.entity.monster.EntityWitch;
@@ -153,6 +156,36 @@ public final class CemAdapterRegistry {
         Map<String, String> witch = new LinkedHashMap<>(villager);
         witch.put("hat", "witchHat");
         register("witch", EntityWitch.class, witch);
+
+        // Blaze/ghast/slime batch (round 23 F12): OptiFine cem_model.txt part
+        // ids are blaze head + stick1..stick12, ghast body + tentacle1..9,
+        // slime body/left_eye/right_eye/mouth. Vanilla fields (Forge 1.12.2
+        // javadoc): ModelBlaze blazeHead + blazeSticks[], ModelGhast body +
+        // tentacles[], ModelSlime slimeBodies/slimeLeftEye/slimeRightEye/
+        // slimeMouth. Array parts use the field[index] spelling resolved in
+        // resolveParts. Magma cube is not registered here: it inherits the
+        // slime fallback through the superclass chain, and its own
+        // core/segment parts are a separate batch.
+        Map<String, String> blaze = new LinkedHashMap<>();
+        blaze.put("head", "blazeHead");
+        for (int i = 1; i <= 12; i++) {
+            blaze.put("stick" + i, "blazeSticks[" + (i - 1) + "]");
+        }
+        register("blaze", EntityBlaze.class, blaze);
+
+        Map<String, String> ghast = new LinkedHashMap<>();
+        ghast.put("body", "body");
+        for (int i = 1; i <= 9; i++) {
+            ghast.put("tentacle" + i, "tentacles[" + (i - 1) + "]");
+        }
+        register("ghast", EntityGhast.class, ghast);
+
+        Map<String, String> slime = new LinkedHashMap<>();
+        slime.put("body", "slimeBodies");
+        slime.put("left_eye", "slimeLeftEye");
+        slime.put("right_eye", "slimeRightEye");
+        slime.put("mouth", "slimeMouth");
+        register("slime", EntitySlime.class, slime);
     }
 
     private CemAdapterRegistry() {}
@@ -212,7 +245,20 @@ public final class CemAdapterRegistry {
             return out;
         }
         for (Map.Entry<String, String> e : adapter.partFields().entrySet()) {
-            Field field = findField(model.getClass(), e.getValue());
+            // A part field may name one element of a ModelRenderer[] field
+            // with the field[index] spelling (blaze sticks, ghast tentacles).
+            String fieldName = e.getValue();
+            int index = -1;
+            int bracket = fieldName.indexOf('[');
+            if (bracket > 0 && fieldName.endsWith("]")) {
+                try {
+                    index = Integer.parseInt(fieldName.substring(bracket + 1, fieldName.length() - 1));
+                    fieldName = fieldName.substring(0, bracket);
+                } catch (NumberFormatException ex) {
+                    index = -1;
+                }
+            }
+            Field field = findField(model.getClass(), fieldName);
             if (field == null) {
                 LOGGER.debug("CEM adapter {}: no field {} on {}", adapter.modelName(), e.getValue(),
                         model.getClass().getName());
@@ -221,7 +267,10 @@ public final class CemAdapterRegistry {
             try {
                 field.setAccessible(true);
                 Object value = field.get(model);
-                if (value instanceof ModelRenderer renderer) {
+                if (index >= 0 && value instanceof ModelRenderer[] renderers
+                        && index < renderers.length && renderers[index] != null) {
+                    out.put(e.getKey(), renderers[index]);
+                } else if (index < 0 && value instanceof ModelRenderer renderer) {
                     out.put(e.getKey(), renderer);
                 }
             } catch (IllegalAccessException ex) {
