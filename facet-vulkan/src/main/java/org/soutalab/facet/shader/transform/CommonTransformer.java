@@ -127,6 +127,30 @@ public class CommonTransformer {
 		return clip.append('}').toString();
 	}
 
+	// Statements appended at the tail of main are unreachable wherever the
+	// pack's own code leaves main through an early `return;` - everything the
+	// tail carries (the alpha-test discard, the clip-plane epilogue) is
+	// skipped on that path. Re-run the statement before every return inside
+	// main so each exit path carries it; returns in other functions and the
+	// fall-through tail stay exactly as before.
+	private static void injectBeforeMainReturns(Transformer root, String epilogue) {
+		root.mutateTree(tree -> {
+			for (var function : GlslAstHelpers.collectAll(tree, GLSLParser.Function_definitionContext.class)) {
+				if (!"main".equals(function.function_prototype().IDENTIFIER().getText())) continue;
+				for (var jump : GlslAstHelpers.collectAll(function, GLSLParser.Jump_statementContext.class)) {
+					if (jump.RETURN() == null) continue;
+					var statement = jump.getParent().getParent();
+					final String replacement = "{ " + epilogue + " return; }";
+					if (statement instanceof GLSLParser.Statement_no_new_scopeContext) {
+						GlslAstHelpers.replaceNode(statement, ShaderParser.parseSnippet(replacement, GLSLParser::statement_no_new_scope));
+					} else {
+						GlslAstHelpers.replaceNode(statement, ShaderParser.parseSnippet(replacement, GLSLParser::statement));
+					}
+				}
+			}
+		});
+	}
+
 	private static void flattenFragmentOutputs(Transformer root, Parameters parameters, boolean core) {
 		if (root.containsCall("gl_FragColor")) {
 			root.replaceExpression("gl_FragColor", "gl_FragData[0]");
@@ -146,7 +170,9 @@ public class CommonTransformer {
 		// from the GLSM-tracked alpha reference value.
 		if (found.contains(0) && parameters.patch != Patch.COMPOSITE && parameters.patch != Patch.COMPUTE) {
 			root.injectVariable("uniform float iris_currentAlphaTest;");
-			root.appendMain("if (iris_FragData0.a <= iris_currentAlphaTest) discard;");
+			String alphaDiscard = "if (iris_FragData0.a <= iris_currentAlphaTest) discard;";
+			injectBeforeMainReturns(root, alphaDiscard);
+			root.appendMain(alphaDiscard);
 		}
 	}
 
@@ -184,21 +210,7 @@ public class CommonTransformer {
 			}
 			final String applyPlanes = clip.append("} }").toString();
 			root.prependMain(defaults.append('}').toString());
-			root.mutateTree(tree -> {
-				for (var function : GlslAstHelpers.collectAll(tree, GLSLParser.Function_definitionContext.class)) {
-					if (!"main".equals(function.function_prototype().IDENTIFIER().getText())) continue;
-					for (var jump : GlslAstHelpers.collectAll(function, GLSLParser.Jump_statementContext.class)) {
-						if (jump.RETURN() == null) continue;
-						var statement = jump.getParent().getParent();
-						final String replacement = "{ " + applyPlanes + " return; }";
-						if (statement instanceof GLSLParser.Statement_no_new_scopeContext) {
-							GlslAstHelpers.replaceNode(statement, ShaderParser.parseSnippet(replacement, GLSLParser::statement_no_new_scope));
-						} else {
-							GlslAstHelpers.replaceNode(statement, ShaderParser.parseSnippet(replacement, GLSLParser::statement));
-						}
-					}
-				}
-			});
+			injectBeforeMainReturns(root, applyPlanes);
 			root.appendMain(applyPlanes);
 			return;
 		}
