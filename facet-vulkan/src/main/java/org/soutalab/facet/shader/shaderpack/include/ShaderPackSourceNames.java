@@ -42,10 +42,24 @@ public class ShaderPackSourceNames {
 		}
 
 		for (String candidate : candidates) {
-			if (found.contains(candidate)) {
-				starts.add(directory.resolve(candidate));
-				anyFound = true;
+			if (!found.contains(candidate)) {
+				continue;
 			}
+
+			Path sourcePath = directoryPath.resolve(candidate);
+
+			if (!Files.isRegularFile(sourcePath) || !Files.isReadable(sourcePath)) {
+				// The listing only proves the name exists: a pack can ship a folder named like a
+				// program source (a "composite.fsh/" directory) or a file that cannot be read.
+				// Feeding either to the include graph aborts the whole pack load when the read
+				// fails, so the bad entry is skipped and named once, like every other malformed
+				// pack entry.
+				ShaderLogger.LOGGER.warn("Ignoring '{}': it is not a readable file", sourcePath);
+				continue;
+			}
+
+			starts.add(directory.resolve(candidate));
+			anyFound = true;
 		}
 
 		return anyFound;
