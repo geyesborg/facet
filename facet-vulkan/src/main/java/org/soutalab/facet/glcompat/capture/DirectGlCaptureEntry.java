@@ -1058,23 +1058,40 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                         (int) c[9], (int) c[10], (int) c[11], (int) c[12], (int) c[13], (int) c[14]);
                 return 0L;
             case SEM_TEX_PARAM_I:
-                CaptureUploadContext.current().setTextureParameterBound((int) c[0], (int) c[1],
-                        "glTexParameterf".equals(fn.name) ? Math.round(Float.intBitsToFloat((int) c[2])) : (int) c[2],
-                        paramSite());
+                if ("glTexParameterf".equals(fn.name)) {
+                    CaptureUploadContext.current().setTextureParameterBoundFloat((int) c[0], (int) c[1],
+                            Float.intBitsToFloat((int) c[2]), paramSite());
+                } else {
+                    CaptureUploadContext.current().setTextureParameterBound((int) c[0], (int) c[1],
+                            (int) c[2], paramSite());
+                }
                 return 0L;
             case SEM_TEX_PARAM_IV:
-                CaptureUploadContext.current().setTextureParameterBound((int) c[0], (int) c[1],
-                        firstParamValue(fn, c[2]), paramSite());
+                if (fn.name.endsWith("fv")) {
+                    CaptureUploadContext.current().setTextureParameterBoundFloat((int) c[0], (int) c[1],
+                            firstParamFloatValue(c[2]), paramSite());
+                } else {
+                    CaptureUploadContext.current().setTextureParameterBound((int) c[0], (int) c[1],
+                            firstParamValue(fn, c[2]), paramSite());
+                }
                 return 0L;
             case SEM_TEX_PARAM_I_DSA:
-                CaptureUploadContext.current().setTextureParameter((int) c[0], (int) c[1],
-                        "glTextureParameterf".equals(fn.name)
-                                ? Math.round(Float.intBitsToFloat((int) c[2])) : (int) c[2],
-                        paramSite());
+                if ("glTextureParameterf".equals(fn.name)) {
+                    CaptureUploadContext.current().setTextureParameterFloat((int) c[0], (int) c[1],
+                            Float.intBitsToFloat((int) c[2]), paramSite());
+                } else {
+                    CaptureUploadContext.current().setTextureParameter((int) c[0], (int) c[1],
+                            (int) c[2], paramSite());
+                }
                 return 0L;
             case SEM_TEX_PARAM_IV_DSA:
-                CaptureUploadContext.current().setTextureParameter((int) c[0], (int) c[1],
-                        firstParamValue(fn, c[2]), paramSite());
+                if (fn.name.endsWith("fv")) {
+                    CaptureUploadContext.current().setTextureParameterFloat((int) c[0], (int) c[1],
+                            firstParamFloatValue(c[2]), paramSite());
+                } else {
+                    CaptureUploadContext.current().setTextureParameter((int) c[0], (int) c[1],
+                            firstParamValue(fn, c[2]), paramSite());
+                }
                 return 0L;
             case SEM_MULT_MATRIX:
                 noteMatrixMultiplyArrival(fn);
@@ -2940,6 +2957,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             return 0;
         }
         return fn.name.endsWith("fv") ? Math.round(MemoryUtil.memGetFloat(values)) : MemoryUtil.memGetInt(values);
+    }
+
+    /** The first element of a float array-valued texture parameter, unrounded for the float record. */
+    static float firstParamFloatValue(long values) {
+        return values == 0L ? 0.0f : MemoryUtil.memGetFloat(values);
     }
 
     /** The scalar matrix transforms, routed by name: each lands on the GLSM tracked stack's active matrix. */
