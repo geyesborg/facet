@@ -78,6 +78,11 @@ class PackLane2RenderStageContractTest {
         assertEquals(11, PackLane2Windows.renderStageOrdinal(
                 input(Lane2CaptureLedger.InputKind.SPIDER_EYES, false,
                         Lane2CaptureLedger.SkySubStage.NONE)));
+        // The glowing outline pass is the stage table's own OUTLINE leg
+        // (OptiFine/Iris stage 14), not a plain entity draw.
+        assertEquals(14, PackLane2Windows.renderStageOrdinal(
+                input(Lane2CaptureLedger.InputKind.ENTITY_GLOWING, false,
+                        Lane2CaptureLedger.SkySubStage.NONE)));
         assertEquals(0, PackLane2Windows.renderStageOrdinal(
                 input(Lane2CaptureLedger.InputKind.OTHER, false,
                         Lane2CaptureLedger.SkySubStage.NONE)));

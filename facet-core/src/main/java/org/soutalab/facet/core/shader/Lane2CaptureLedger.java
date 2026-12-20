@@ -40,7 +40,8 @@ public final class Lane2CaptureLedger {
     /** What a captured input is, as the capture seat classified it. */
     public enum InputKind {
         SKY, ENTITY, BLOCK_ENTITY, PARTICLE, TESR, MODEL, HAND, CLOUD, WEATHER, WATER,
-        DESTROY, WORLD_BORDER, BEACON_BEAM, ARMOR_GLINT, SPIDER_EYES, OTHER
+        DESTROY, WORLD_BORDER, BEACON_BEAM, ARMOR_GLINT, SPIDER_EYES,
+        ENTITY_GLOWING, OTHER
     }
 
     /**
@@ -236,7 +237,7 @@ public final class Lane2CaptureLedger {
             return switch (kind) {
                 case SKY -> Window.SKY;
                 case ENTITY, BLOCK_ENTITY, TESR, MODEL, DESTROY, BEACON_BEAM,
-                        ARMOR_GLINT, SPIDER_EYES -> Window.ENTITIES;
+                        ARMOR_GLINT, SPIDER_EYES, ENTITY_GLOWING -> Window.ENTITIES;
                 case PARTICLE, HAND, CLOUD, WEATHER, WATER, WORLD_BORDER -> Window.TRANSLUCENT_TAIL;
                 case OTHER -> Window.ENTITIES;
             };
@@ -284,6 +285,7 @@ public final class Lane2CaptureLedger {
                 // OptiFine declares no translucent form for it.
                 case ARMOR_GLINT -> "gbuffers_armor_glint";
                 case SPIDER_EYES -> "gbuffers_spidereyes";
+                case ENTITY_GLOWING -> "gbuffers_entities_glowing";
                 case OTHER -> null;
             };
         }

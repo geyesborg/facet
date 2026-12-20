@@ -29,8 +29,8 @@ class PatchGroupsTest {
                 assertTrue(seen.add(member), member + " is listed twice");
             }
         }
-        assertEquals(107, members);
-        assertEquals(107, seen.size());
+        assertEquals(108, members);
+        assertEquals(108, seen.size());
     }
 
     @Test

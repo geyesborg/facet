@@ -6,8 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The {@code armorGlint} and {@code spiderEyes} world sections are depth
- * counters the
+ * The {@code armorGlint}, {@code spiderEyes} and {@code entityGlowing} world
+ * sections are depth counters the
  * {@link FramePassTimings#begin}/{@link FramePassTimings#end} name dispatch
  * drives, answerable with the timings off - the same rule the capture seat's
  * classification reads the other world sections by. The name must toggle its
@@ -37,6 +37,18 @@ class FramePassTimingsOverlaySectionsTest {
             FramePassTimings.end("spiderEyes");
         }
         assertFalse(FramePassTimings.spiderEyesSectionActive());
+
+        // entityGlowing shares the length-13 bucket with blockEntities and
+        // wpWorldBorder: opening it must not touch either.
+        FramePassTimings.begin("entityGlowing");
+        try {
+            assertTrue(FramePassTimings.entityGlowingSectionActive());
+            assertFalse(FramePassTimings.blockEntitiesSectionActive());
+            assertFalse(FramePassTimings.entitiesSectionActive());
+        } finally {
+            FramePassTimings.end("entityGlowing");
+        }
+        assertFalse(FramePassTimings.entityGlowingSectionActive());
     }
 
     @Test
@@ -72,5 +84,25 @@ class FramePassTimingsOverlaySectionsTest {
         assertFalse(FramePassTimings.spiderEyesSectionActive());
         FramePassTimings.end("armorGlint");
         assertFalse(FramePassTimings.armorGlintSectionActive());
+    }
+
+    @Test
+    void anOverlayNestedInsideTheOutlinePassKeepsBothSectionsOpen() {
+        // The outline entity loop can itself drive layer draws: nesting
+        // entityGlowing around armorGlint must keep both open until their own
+        // closes, so the classification arm order (glowing first) is what
+        // decides, not an accidental early close.
+        FramePassTimings.begin("entityGlowing");
+        FramePassTimings.begin("armorGlint");
+        try {
+            assertTrue(FramePassTimings.entityGlowingSectionActive());
+            assertTrue(FramePassTimings.armorGlintSectionActive());
+        } finally {
+            FramePassTimings.end("armorGlint");
+        }
+        assertTrue(FramePassTimings.entityGlowingSectionActive());
+        assertFalse(FramePassTimings.armorGlintSectionActive());
+        FramePassTimings.end("entityGlowing");
+        assertFalse(FramePassTimings.entityGlowingSectionActive());
     }
 }

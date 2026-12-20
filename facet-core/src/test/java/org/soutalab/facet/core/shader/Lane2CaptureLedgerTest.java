@@ -154,6 +154,20 @@ class Lane2CaptureLedgerTest {
     }
 
     @Test
+    void entityGlowingResolvesItsProgramWindowAndShadowRule() {
+        Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
+        ledger.capture(Lane2CaptureLedger.InputKind.ENTITY_GLOWING, true, true, 3, 24, 7, 0, false,
+                Lane2CaptureLedger.SkySubStage.NONE);
+        var inputs = ledger.inputs();
+        // The outline pass replays entities the first loop already captured,
+        // so its draws route to gbuffers_entities_glowing inside the entities
+        // window and never cast a second silhouette.
+        assertEquals("gbuffers_entities_glowing", inputs.get(0).programName());
+        assertEquals(Lane2CaptureLedger.Window.ENTITIES, inputs.get(0).window());
+        assertFalse(inputs.get(0).castsShadow());
+    }
+
+    @Test
     void waterAndTesrResolveTheirProgramsAndWindows() {
         Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
         ledger.capture(Lane2CaptureLedger.InputKind.WATER, true, true, 3, 24, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE);
