@@ -210,6 +210,14 @@ public record CitRule(
             "enchantments", "enchantmentIDs", "enchantmentLevels", "weight");
 
     /**
+     * Pack-author metadata keys exempt from the unknown-key refusal (#2755
+     * ruling): parsed and ignored, carrying no matching condition. Exactly
+     * these two — a wider metadata set needs its own exemption decision,
+     * not growth by analogy here.
+     */
+    private static final Set<String> METADATA_KEYS = Set.of("author", "comment");
+
+    /**
      * Why this rule must not be used, or null when every property it carries is honored
      * exactly. Anything Facet cannot match exactly refuses the whole rule: a garbled
      * value must never widen the match to every item, and an unimplemented condition must
@@ -347,6 +355,8 @@ public record CitRule(
             } else if (key.startsWith("texture.")
                     && layerKey(key.substring("texture.".length())) != null) {
                 // Named armor layer sheet, validated by layerTextureRefusal above.
+            } else if (METADATA_KEYS.contains(key)) {
+                // Pack-author metadata (#2755): no matching condition, ignored.
             } else if (!SUPPORTED_KEYS.contains(key)) {
                 // An unknown key (a typo like enchantmentID=, or a condition Facet has
                 // not implemented) used to be dropped, widening the rule to every item
