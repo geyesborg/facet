@@ -509,6 +509,15 @@ public class IrisFunctions {
 				IrisFunctions.addVecVecScalarTernary("mix", (x, y, a) -> x + (y - x) * a);
 				IrisFunctions.addVecVecVecTernary("mix", (x, y, a) -> x + (y - x) * a);
 
+				// GLSL fma(genType, genType, genType) was unregistered, so a
+				// custom uniform using fma(a, b, c) or fma(vec3(...), ...)
+				// failed to resolve and dropped, while mix/clamp resolve
+				// scalar and vec forms. Componentwise fused multiply-add.
+				IrisFunctions.<FFF2FFunction>add("fma",
+						(a, b, c) -> (float) Math.fma(a, b, c));
+				IrisFunctions.addVecVecVecTernary("fma",
+						(a, b, c) -> (float) Math.fma(a, b, c));
+
 				IrisFunctions.<II2IFunction>addVectorizable("step", (edge, x) -> (x < edge) ? 0 : 1);
 				IrisFunctions.addIntVecBinary("step", (edge, x) -> (x < edge) ? 0 : 1);
 				IrisFunctions.<FF2FFunction>add("step", (edge, x) -> (x < edge) ? 0 : 1);
