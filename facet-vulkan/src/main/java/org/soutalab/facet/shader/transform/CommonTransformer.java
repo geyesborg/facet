@@ -2,6 +2,7 @@ package org.soutalab.facet.shader.transform;
 
 import org.soutalab.facet.shader.model.ShaderType;
 import org.soutalab.facet.shader.transform.parameter.AttributeParameters;
+import org.soutalab.facet.shader.transform.parameter.FacetTerrainParameters;
 import org.soutalab.facet.shader.transform.parameter.Parameters;
 import org.taumc.glsl.ShaderParser;
 import org.taumc.glsl.Transformer;
@@ -21,7 +22,7 @@ public class CommonTransformer {
 		root.rename("gl_FogFragCoord", "iris_FogFragCoord");
 		if (isVertex) {
 			root.injectVariable("out float iris_FogFragCoord;");
-			root.prependMain("iris_FogFragCoord = 0.0f;");
+			root.prependMain("iris_FogFragCoord = " + fogVertexExpression(parameters) + ";");
 		} else if (isFragment) {
 			root.injectVariable("in float iris_FogFragCoord;");
 		}
@@ -94,6 +95,24 @@ public class CommonTransformer {
 		if (parameters instanceof AttributeParameters attributes && attributes.clipPlaneEmulation) {
 			injectClipDistances(root, attributes);
 		}
+	}
+
+	// gl_FogFragCoord is the vertex's eye-space distance, written unconditionally so a
+	// fragment read is never left dangling. The expression names the position each
+	// pipeline carries: the attribute pipelines bind the mesh vertex at iris_Vertex,
+	// Facet terrain rebuilds its position through facet_getVertexPosition() (called
+	// from the init the terrain transform prepends after this one, so it lands
+	// earlier in main). Composite/final program vertices are a generated fullscreen
+	// triangle with no scene-space position - iris_fs_vertex is NDC - so those keep
+	// the constant: there is no geometry for a fog depth to name there.
+	private static String fogVertexExpression(Parameters parameters) {
+		if (parameters instanceof AttributeParameters) {
+			return "abs((iris_ModelViewMatrix * iris_Vertex).z)";
+		}
+		if (parameters instanceof FacetTerrainParameters) {
+			return "abs((iris_ModelViewMatrix * facet_getVertexPosition()).z)";
+		}
+		return "0.0f";
 	}
 
 	private static final String EMULATED_VERTEX_CLIP = buildEmulatedVertexClip();

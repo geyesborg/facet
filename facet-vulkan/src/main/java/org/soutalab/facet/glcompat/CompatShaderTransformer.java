@@ -1158,7 +1158,15 @@ public class CompatShaderTransformer {
         transformer.rename("gl_FogFragCoord", "glsm_FogFragCoord");
         if (!isFragment) {
             transformer.injectVariable("out float glsm_FogFragCoord;");
-            transformer.prependMain("glsm_FogFragCoord = 0.0;");
+            // Eye-space |z|, the same form the passthrough vertex generator emits.
+            // glsm_Vertex only exists when the source positions through gl_Vertex
+            // or ftransform() (transformVertexAttributes binds it on mention), so
+            // sources with neither keep the constant - there is no position to name.
+            if (source.contains("gl_Vertex") || source.contains("ftransform")) {
+                transformer.prependMain("glsm_FogFragCoord = abs((glsm_ModelViewMatrix * glsm_Vertex).z);");
+            } else {
+                transformer.prependMain("glsm_FogFragCoord = 0.0;");
+            }
         } else {
             if (source.contains("gl_FogFragCoord")) {
                 transformer.injectVariable("in float glsm_FogFragCoord;");
