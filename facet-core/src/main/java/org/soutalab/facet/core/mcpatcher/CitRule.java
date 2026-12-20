@@ -29,9 +29,18 @@ public record CitRule(
         int stackMax,
         List<Integer> enchantmentIds,
         List<Integer> enchantmentLevels,
+        List<IntRange> enchantmentIdRanges,
+        List<IntRange> enchantmentLevelRanges,
         Map<String, String> nbt,
         int weight,
         String sourceName) {
+
+    /** A closed id/level interval too wide to expand into {@link #enchantmentIds}. */
+    public record IntRange(int min, int max) {
+        public boolean contains(int value) {
+            return value >= min && value <= max;
+        }
+    }
 
     public enum Type {
         ITEM, ARMOR, ENCHANTMENT, ELYTRA, UNKNOWN;
@@ -82,6 +91,8 @@ public record CitRule(
                 stack[0], stack[1],
                 ints(props.tokens("enchantmentIDs")),
                 levels(props.tokens("enchantmentLevels")),
+                ranges(props.tokens("enchantmentIDs")),
+                ranges(props.tokens("enchantmentLevels")),
                 Map.copyOf(nbt),
                 props.getInt("weight", 0),
                 sourceName);
@@ -241,9 +252,6 @@ public record CitRule(
             if (strictRange(token) == null || token.trim().endsWith("-")) {
                 return "enchantmentIDs token " + token + " is not a number or range";
             }
-            if (overspan(token)) {
-                return "enchantmentIDs token " + token + " spans more than " + TileRange.MAX_RANGE_SPAN;
-            }
             if (outside(token, 0, Integer.MAX_VALUE)) {
                 return "enchantmentIDs token " + token + " is below 0, and no enchantment has a negative id";
             }
@@ -251,9 +259,6 @@ public record CitRule(
         for (String token : props.tokens("enchantmentLevels")) {
             if (strictRange(token) == null) {
                 return "enchantmentLevels token " + token + " is not a number or range";
-            }
-            if (overspan(token)) {
-                return "enchantmentLevels token " + token + " spans more than " + TileRange.MAX_RANGE_SPAN;
             }
             if (outside(token, 1, Integer.MAX_VALUE)) {
                 return "enchantmentLevels token " + token + " is below 1, and no enchantment has a level under 1";
@@ -293,9 +298,9 @@ public record CitRule(
 
     /**
      * Whether a closed {@code a-b} token is wider than {@link TileRange#expand} will expand. Such
-     * a range expands to nothing, and an empty id or level list reads as "no restriction", so the
-     * rule would match unenchanted stacks; the open-ended {@code a-} form is exempt (it keeps its
-     * start as a threshold).
+     * a token is stored as an {@link IntRange} interval instead of expanding (an empty expanded
+     * list would read as "no restriction" and match unenchanted stacks); the open-ended
+     * {@code a-} form is exempt (it keeps its start as a threshold).
      */
     private static boolean overspan(String token) {
         int[] range = strictRange(token);
@@ -412,9 +417,24 @@ public record CitRule(
      * contributes its start as the threshold for "level a or higher" instead of
      * being dropped as an unparseable token.
      */
+    /** Overspan closed tokens as normalized intervals; narrow tokens expand as before. */
+    private static List<IntRange> ranges(List<String> tokens) {
+        java.util.ArrayList<IntRange> out = new java.util.ArrayList<>();
+        for (String t : tokens) {
+            if (overspan(t)) {
+                int[] range = strictRange(t);
+                out.add(new IntRange(Math.min(range[0], range[1]), Math.max(range[0], range[1])));
+            }
+        }
+        return List.copyOf(out);
+    }
+
     private static List<Integer> levels(List<String> tokens) {
         java.util.ArrayList<Integer> out = new java.util.ArrayList<>();
         for (String t : tokens) {
+            if (overspan(t)) {
+                continue;
+            }
             int[] range = strictRange(t);
             if (range != null && range[1] == Integer.MIN_VALUE) {
                 out.add(range[0]);
@@ -432,6 +452,9 @@ public record CitRule(
     private static List<Integer> ints(List<String> tokens) {
         java.util.ArrayList<Integer> out = new java.util.ArrayList<>();
         for (String t : tokens) {
+            if (overspan(t)) {
+                continue;
+            }
             for (int v : TileRange.expand(List.of(t))) {
                 if (v != TileRange.SKIP) {
                     out.add(v);

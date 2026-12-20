@@ -134,6 +134,36 @@ public final class CitMatcher {
             if (i < levels.size() && level < levels.get(i)) {
                 return false;
             }
+            for (CitRule.IntRange range : rule.enchantmentLevelRanges()) {
+                if (!range.contains(level)) {
+                    return false;
+                }
+            }
+        }
+        // Overspan id ranges are intervals, not expanded lists: each one
+        // needs at least one stack enchantment inside it (and, when level
+        // intervals are present, that enchantment's level inside them).
+        for (CitRule.IntRange range : rule.enchantmentIdRanges()) {
+            boolean found = false;
+            for (Map.Entry<Integer, Integer> e : stack.enchantments().entrySet()) {
+                if (!range.contains(e.getKey())) {
+                    continue;
+                }
+                boolean levelOk = true;
+                for (CitRule.IntRange levelRange : rule.enchantmentLevelRanges()) {
+                    if (!levelRange.contains(e.getValue())) {
+                        levelOk = false;
+                        break;
+                    }
+                }
+                if (levelOk) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                return false;
+            }
         }
         return true;
     }
