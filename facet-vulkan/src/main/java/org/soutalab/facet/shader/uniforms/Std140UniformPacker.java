@@ -10,7 +10,6 @@ import org.joml.Matrix3f;
 import org.joml.Matrix3fc;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
-import org.joml.Vector2f;
 import org.joml.Vector2i;
 import org.joml.Vector3d;
 import org.joml.Vector3i;
@@ -369,7 +368,7 @@ public final class Std140UniformPacker {
         h.uniform1f(perFrame, "currentPlayerHealth", () -> s.currentPlayerHealth);
         h.uniform1f(perFrame, "maxPlayerHealth", () -> s.maxPlayerHealth);
         h.uniform2i(perFrame, "eyeBrightness", () -> new Vector2i(s.eyeBrightnessBlock, s.eyeBrightnessSky));
-        h.uniform2f(perFrame, "eyeBrightnessSmooth", () -> new Vector2f(s.eyeBrightnessSmoothBlock, s.eyeBrightnessSmoothSky));
+        h.uniform2i(perFrame, "eyeBrightnessSmooth", () -> new Vector2i((int) s.eyeBrightnessSmoothBlock, (int) s.eyeBrightnessSmoothSky));
         h.uniformMatrix(perFrame, "gbufferModelView", s::gbufferModelView);
         h.uniformMatrix(perFrame, "gbufferModelViewInverse", s::gbufferModelViewInverse);
         h.uniformMatrix(perFrame, "gbufferPreviousModelView", s::gbufferPreviousModelView);
