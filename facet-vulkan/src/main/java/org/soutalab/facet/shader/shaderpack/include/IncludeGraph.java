@@ -119,11 +119,14 @@ public class IncludeGraph {
 
 	private final ImmutableMap<AbsolutePackPath, FileNode> nodes;
 	private final ImmutableMap<AbsolutePackPath, RusticError> failures;
+	private final ImmutableList<AbsolutePackPath> startingPaths;
 
 	private IncludeGraph(ImmutableMap<AbsolutePackPath, FileNode> nodes,
-						 ImmutableMap<AbsolutePackPath, RusticError> failures) {
+						 ImmutableMap<AbsolutePackPath, RusticError> failures,
+						 ImmutableList<AbsolutePackPath> startingPaths) {
 		this.nodes = nodes;
 		this.failures = failures;
+		this.startingPaths = startingPaths;
 	}
 
 	public IncludeGraph(Path root, ImmutableList<AbsolutePackPath> startingPaths) {
@@ -304,6 +307,7 @@ public class IncludeGraph {
 
 		this.nodes = ImmutableMap.copyOf(nodes);
 		this.failures = ImmutableMap.copyOf(failures);
+		this.startingPaths = startingPaths;
 
 		// On a budget breach the load is already failing through failures, and the graph is partial;
 		// cycle detection over it could mask the breach with its own exception, so it only runs on a
@@ -434,6 +438,16 @@ public class IncludeGraph {
 		return nodes;
 	}
 
+	/**
+	 * The program paths the walk was seeded with. Each one heads a "logical
+	 * file" - itself plus everything reachable through its #include edges -
+	 * which is the scope {@code OptionAnnotatedSource.getOptionSet}'s boolean
+	 * define confirmation is documented to use.
+	 */
+	public ImmutableList<AbsolutePackPath> getStartingPaths() {
+		return startingPaths;
+	}
+
 	public List<IncludeGraph> computeWeaklyConnectedComponents() {
 
 		// TODO: WCC
@@ -450,7 +464,7 @@ public class IncludeGraph {
 
 		nodes.forEach((path, node) -> mappedNodes.put(path, node.map(transformProvider.apply(path))));
 
-		return new IncludeGraph(mappedNodes.build(), failures);
+		return new IncludeGraph(mappedNodes.build(), failures, startingPaths);
 	}
 
 	public ImmutableMap<AbsolutePackPath, RusticError> getFailures() {
