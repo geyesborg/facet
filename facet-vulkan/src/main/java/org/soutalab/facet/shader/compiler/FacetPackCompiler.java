@@ -821,6 +821,18 @@ public final class FacetPackCompiler {
                 "[Facet] FACET_PACK_UNSUPPLIED_UNIFORMS count={} names={}",
                 uniformPacker.unsuppliedUniformCount(),
                 uniformPacker.unsuppliedUniforms());
+        // Provider-prefixed members of the unsupplied set (DistantHorizons
+        // dh*, Colorwheel clrwl_*, Voxy vx*) are inert by design on 1.12.2:
+        // the rendering mod that would feed them does not exist here. Said
+        // once per compile so they read as an intentional gap, not an
+        // accidental one.
+        org.soutalab.facet.shader.uniforms.ProviderUniforms
+                .groupByProvider(uniformPacker.unsuppliedUniforms())
+                .forEach((provider, names) -> ShaderLogger.LOGGER.info(
+                        "[Facet] FACET_PACK_PROVIDER_UNIFORMS_INERT provider={} count={} names={}"
+                                + " (no {} render pass on MC 1.12.2; provider-gated pack effects"
+                                + " stay off as they would on a host without the mod)",
+                        provider, names.size(), names, provider));
 
         boolean usesCenterDepthSmooth = detectCenterDepthSmoothUsage(
                 terrainPatches, catalogPatches, orderedFullscreenPatches,
