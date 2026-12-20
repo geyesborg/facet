@@ -6,6 +6,8 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -184,23 +186,68 @@ public final class McPatcherPackScanner {
                 cit.add(CitRule.parse(props, path));
             }
         }
+        Map<CustomColors.Channel, String> fixedName = fixedNameColormaps(allPaths);
+        if (!fixedName.isEmpty()) {
+            if (colors == null) {
+                // A pack shipping only colormap/<channel>.png has no
+                // color.properties; the fixed names alone are the
+                // Custom Colors content.
+                colors = CustomColors.parse(McPatcherProperties.parse(""));
+            }
+            colors.installFixedNamePalettes(fixedName);
+        }
         return new Result(new McPatcherPackIndex(
                 List.copyOf(ctm), List.copyOf(cit), List.copyOf(scanned), colors,
                 EmissiveTextures.pairs(allPaths)),
-                List.copyOf(skipped), Map.copyOf(refusals), unsupportedFeatures(allPaths));
+                List.copyOf(skipped), Map.copyOf(refusals),
+                unsupportedFeatures(allPaths, colors, scanned));
+    }
+
+    /**
+     * The fixed-name channel colormaps of one pack:
+     * {@code assets/<namespace>/(mcpatcher|optifine)/colormap/<channel>.png}
+     * for grass/foliage/water. The {@code mcpatcher} root wins over
+     * {@code optifine}, as for rule files; within one root the first
+     * namespace in path order wins.
+     */
+    static Map<CustomColors.Channel, String> fixedNameColormaps(List<String> paths) {
+        List<String> sorted = new ArrayList<>(paths);
+        sorted.sort(Comparator.naturalOrder());
+        Map<CustomColors.Channel, String> out = new HashMap<>();
+        for (String root : List.of("mcpatcher", "optifine")) {
+            for (String path : sorted) {
+                String[] seg = path.split("/");
+                if (seg.length != 5 || !seg[0].equals("assets") || !seg[2].equals(root)
+                        || !seg[3].equals("colormap")) {
+                    continue;
+                }
+                for (CustomColors.Channel channel : CustomColors.Channel.values()) {
+                    if (seg[4].equals(channel.key + ".png")) {
+                        out.putIfAbsent(channel, path);
+                    }
+                }
+            }
+        }
+        return out;
     }
 
     /**
      * Known OptiFine/MCPatcher pack features with no Facet consumer yet,
      * aggregated per feature and root so one pack yields a handful of
      * entries, sorted. Supported kinds
-     * (ctm/cit/cem/sky/mob/random/font/colormap and emissive
+     * (ctm/cit/cem/sky/mob/random/font and emissive
      * {@code *_e.png} sheets, #2158) are never reported; an
      * {@code emissive.properties} still counts, because it can declare a
-     * non-default suffix Facet does not honour.
+     * non-default suffix Facet does not honour. Fixed-name channel
+     * colormaps are consumed as default palettes and never reported;
+     * any other {@code colormap/*.png} the pack did not declare via
+     * {@code <channel>.palette=} counts, so it is warned about once
+     * per reload instead of silently ignored.
      */
-    static List<String> unsupportedFeatures(List<String> paths) {
+    static List<String> unsupportedFeatures(List<String> paths, CustomColors colors,
+                                            List<String> scanned) {
         Map<String, Integer> counts = new TreeMap<>();
+        Set<String> consumed = consumedColormaps(paths, colors, scanned);
         for (String path : paths) {
             String[] seg = path.split("/");
             if (seg.length < 4 || !seg[0].equals("assets")) {
@@ -210,7 +257,13 @@ public final class McPatcherPackScanner {
                 continue;
             }
             String root = "assets/" + seg[1] + "/" + seg[2];
-            if (seg.length == 4 && seg[3].equals("natural.properties")) {
+            if (seg.length >= 5 && seg[3].equals("colormap")
+                    && seg[seg.length - 1].endsWith(".png")) {
+                if (!consumed.contains(path)) {
+                    counts.merge("unreferenced colormap PNGs (" + root + "/colormap/)",
+                            1, Integer::sum);
+                }
+            } else if (seg.length == 4 && seg[3].equals("natural.properties")) {
                 counts.merge("natural textures (" + root + "/natural.properties)", 1, Integer::sum);
             } else if (seg.length == 4 && seg[3].equals("emissive.properties")) {
                 counts.merge("emissive texture config (" + root + "/emissive.properties)",
@@ -232,6 +285,43 @@ public final class McPatcherPackScanner {
                 entry.contains("natural.properties") || entry.contains("emissive.properties")
                         ? entry : entry + " x" + count));
         return List.copyOf(out);
+    }
+
+    /** Colormap PNG paths the palette loader will actually read. */
+    private static Set<String> consumedColormaps(List<String> paths, CustomColors colors,
+                                                  List<String> scanned) {
+        Set<String> out = new HashSet<>();
+        // Every fixed-name channel PNG is either consumed or shadowed
+        // by its mcpatcher twin; neither is a warnable orphan.
+        for (String path : paths) {
+            String[] seg = path.split("/");
+            if (seg.length == 5 && seg[0].equals("assets") && seg[3].equals("colormap")
+                    && (seg[2].equals("mcpatcher") || seg[2].equals("optifine"))) {
+                for (CustomColors.Channel channel : CustomColors.Channel.values()) {
+                    if (seg[4].equals(channel.key + ".png")) {
+                        out.add(path);
+                    }
+                }
+            }
+        }
+        if (colors != null) {
+            String colorDir = null;
+            for (String path : scanned) {
+                if (path.endsWith("/color.properties")) {
+                    colorDir = path.substring(0, path.length() - "color.properties".length());
+                    break;
+                }
+            }
+            if (colorDir != null) {
+                for (CustomColors.Channel channel : CustomColors.Channel.values()) {
+                    String declared = colors.palettePath(channel);
+                    if (declared != null) {
+                        out.add(colorDir + declared);
+                    }
+                }
+            }
+        }
+        return out;
     }
 
     /**
