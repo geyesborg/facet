@@ -986,7 +986,7 @@ public class IrisFunctions {
 
 			// GLSL splat constructors: vec4(0.0), ivec3(1) repeat the one scalar in every component
 			// (only the full-arity forms were registered, so a custom uniform written this way
-			// could not resolve). Mixed forms such as vec4(vec3, float) are not covered here.
+			// could not resolve). Mixed forms such as vec4(vec3, float) are registered below.
 			add("vec2", new AbstractTypedFunction(
 				VectorType.VEC2,
 				new Type[]{Type.Float}
@@ -1058,6 +1058,17 @@ public class IrisFunctions {
 					functionReturn.objectReturn = new Vector4i(v, v, v, v);
 				}
 			});
+
+			// GLSL mixed and truncating float-vector constructors: vec4(sunPosition, 0.0),
+			// vec4(vec2, vec2), vec3(vec4). Arguments are consumed component-wise left to
+			// right, and a shape is legal exactly when it first reaches the result size at
+			// its last argument (that argument may overshoot and is truncated). Only the
+			// exact-arity and splat forms were registered, so every mixed call failed to
+			// resolve and the custom uniform was dropped. Shapes that finish early (extra
+			// arguments) or never reach the size stay unregistered and still drop.
+			for (int size = 2; size <= 4; size++) {
+				addFloatVectorConstructors(size, new int[size], 0, 0);
+			}
 
 			// Matrix constructors (hunt H4-04): the diagonal form of each size
 			// and the mat4 -> mat3 truncation, the shapes a pack can use to
@@ -1707,6 +1718,32 @@ public class IrisFunctions {
 			floatVecType(indices.length), floatVecType(dim), indices, false));
 		add("<access$" + access + ">", new SwizzleAccessFunction(
 			SwizzleAccessFunction.intVecType(indices.length), SwizzleAccessFunction.intVecType(dim), indices, true));
+	}
+
+	// Registers every legal mixed/truncating argument shape for one vecN name.
+	// `shape` accumulates argument component counts (float=1, vec2=2, ...);
+	// a leaf is a shape whose running total first reaches `size`, which is the
+	// GLSL rule (excess in the last argument truncates, arguments past it are an
+	// error). The all-scalar leaf is the exact-arity form registered in the
+	// static block; a second same-signature overload would trip the resolver's
+	// ambiguity check, so it is skipped.
+	static void addFloatVectorConstructors(int size, int[] shape, int depth, int supplied) {
+		for (int components = 1; components <= 4; components++) {
+			shape[depth] = components;
+			if (supplied + components < size) {
+				addFloatVectorConstructors(size, shape, depth + 1, supplied + components);
+				continue;
+			}
+			Type[] parameterTypes = new Type[depth + 1];
+			boolean allScalars = true;
+			for (int i = 0; i <= depth; i++) {
+				parameterTypes[i] = shape[i] == 1 ? Type.Float : floatVecType(shape[i]);
+				allScalars &= shape[i] == 1;
+			}
+			if (!allScalars) {
+				add("vec" + size, new MixedVectorConstructor(size, parameterTypes));
+			}
+		}
 	}
 
 	static void addVecScalarBinary(String name, FloatBinaryOp op) {
