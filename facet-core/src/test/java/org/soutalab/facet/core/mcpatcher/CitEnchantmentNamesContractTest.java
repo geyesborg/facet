@@ -14,8 +14,9 @@ import org.junit.jupiter.api.Test;
  * {@code enchantments=} is the primary era name list (short or
  * {@code minecraft:}-full) and {@code enchantmentIDs=} its legacy alias, which
  * the era template also allows names in. Vanilla names map onto the fixed
- * 1.12.2 numeric ids the id matcher already uses; an unknown or modded name
- * refuses the whole rule instead of being dropped.
+ * 1.12.2 numeric ids the id matcher already uses; a namespaced modded name
+ * is carried by registry name (see CitModdedEnchantmentNameContractTest),
+ * while a bare unknown name refuses the whole rule instead of being dropped.
  */
 class CitEnchantmentNamesContractTest {
 
@@ -64,9 +65,8 @@ class CitEnchantmentNamesContractTest {
     }
 
     @Test
-    void unknownModdedAndBlankNamesRefuseWhole() {
+    void unknownBareAndBlankNamesRefuseWhole() {
         for (String extra : List.of(
-                "enchantments=examplemod:warding\n",
                 "enchantments=protection warding\n",
                 "enchantmentIDs=warding\n",
                 "enchantments=\n",
@@ -75,8 +75,8 @@ class CitEnchantmentNamesContractTest {
             assertNotNull(reason, extra);
         }
         String reason = CitRule.refusal(
-                McPatcherProperties.parse(ARMOR + "enchantments=examplemod:warding\n"));
-        assertTrue(reason.contains("examplemod:warding"), reason);
+                McPatcherProperties.parse(ARMOR + "enchantments=warding\n"));
+        assertTrue(reason.contains("warding"), reason);
     }
 
     @Test
