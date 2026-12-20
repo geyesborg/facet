@@ -740,6 +740,26 @@ class PackUniformLayoutContractTest {
     }
 
     /**
+     * {@code isElytraFlying} is Iris-exclusive: the frame state's flag feeds
+     * the flying union but no uniform spelled it alone, so a declaring pack
+     * read the harvest's zeros. The block now carries the fed flag.
+     */
+    @Test
+    void elytraFlagWritesTheFedValue() {
+        ShaderFrameState state = new ShaderFrameState();
+        Std140UniformPacker packer = Std140UniformPacker.buildStandard(null, state);
+        PackUniformLayout layout = packer.layout();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ubo = arena.allocate(layout.blockSizeBytes());
+            packer.writeFrame(ubo, new FrameContext(1L, 0, 0.0f), state);
+            assertEquals(0, intAt(ubo, layout, "isElytraFlying"));
+            state.isElytraFlying = true;
+            packer.writeFrame(ubo, new FrameContext(2L, 0, 0.0f), state);
+            assertEquals(1, intAt(ubo, layout, "isElytraFlying"));
+        }
+    }
+
+    /**
      * The R-218 unsupplied visibility: a harvested member that is neither a
      * builtin, nor a custom, nor declared with an initializer falls to the
      * zero writer AND is retained by name on the packer, in harvest order,
@@ -1100,6 +1120,7 @@ class PackUniformLayoutContractTest {
             Map.entry("heldItemId", 4),
             Map.entry("heldItemId2", 4),
             Map.entry("isEyeInWater", 4),
+            Map.entry("isElytraFlying", 4),
             Map.entry("is_invisible", 4),
             Map.entry("lightningBoltPosition", 16),
             Map.entry("moonPhase", 4),
@@ -1184,8 +1205,9 @@ class PackUniformLayoutContractTest {
     // sit here with its declared 192.0; it is writer-backed now - the fed
     // dimension value wins over the declaration's initializer, as a host
     // write does in GL - so it classifies with the writer-backed set.
+    // isElytraFlying (= false) moved the same way: it is a real builtin
+    // now, so the writer wins over the pack's declaration.
     // A bool's value is the evaluated 1.0 / 0.0 the lowering reports.
     private static final Map<String, InitializerDecl> COMP_INITIALIZER_DEFINED = Map.of(
-            "heavyFog", new InitializerDecl("bool", new float[]{0.0f}),
-            "isElytraFlying", new InitializerDecl("bool", new float[]{0.0f}));
+            "heavyFog", new InitializerDecl("bool", new float[]{0.0f}));
 }

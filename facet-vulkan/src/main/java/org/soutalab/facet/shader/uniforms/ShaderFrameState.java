@@ -348,6 +348,14 @@ public final class ShaderFrameState {
      * fly-mode reuse policy ({@code maxReuseFrames = 2}).
      */
     public boolean isFlying = false;
+    /**
+     * Whether the player is gliding with an elytra (the packs' Iris-exclusive
+     * {@code isElytraFlying}), filled by the host feeder each frame from the
+     * player's {@code isElytraFlying}. 1.12.2 has no vanilla elytra by
+     * default but modded packs (and Forge's own backport hooks) fly through
+     * the same entity flag.
+     */
+    public boolean isElytraFlying = false;
     public boolean isSpectator = false;
     public boolean isHurt = false;
     public boolean isInvisible = false;
@@ -444,7 +452,7 @@ public final class ShaderFrameState {
         target.biomeTemperature = biomeTemperature; target.biomeRainfall = biomeRainfall;
         target.hideGUI = hideGUI; target.firstPersonCamera = firstPersonCamera;
         target.isSneaking = isSneaking; target.isSprinting = isSprinting; target.isOnGround = isOnGround;
-        target.isFlying = isFlying; target.isSpectator = isSpectator; target.isHurt = isHurt;
+        target.isFlying = isFlying; target.isElytraFlying = isElytraFlying; target.isSpectator = isSpectator; target.isHurt = isHurt;
         target.isInvisible = isInvisible; target.isBurning = isBurning; target.isRightHanded = isRightHanded;
         target.playerLookVector.set(playerLookVector);
         target.playerMood = playerMood; target.currentPlayerHealth = currentPlayerHealth;

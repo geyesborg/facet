@@ -367,6 +367,10 @@ public final class Std140UniformPacker {
         // so fell to the harvest's zero writer - always false under Iris
         // parity.
         h.uniform1b(perFrame, "isSpectator", () -> s.isSpectator);
+        // The Iris-exclusive elytra flag (IrisExclusiveUniforms): the flag
+        // feeds the frame state's flying union but no uniform spelled it on
+        // its own, so a pack declaring isElytraFlying fell to the zero writer.
+        h.uniform1b(perFrame, "isElytraFlying", () -> s.isElytraFlying);
         h.uniform1b(perFrame, "is_hurt", () -> s.isHurt);
         h.uniform1b(perFrame, "is_invisible", () -> s.isInvisible);
         h.uniform1b(perFrame, "is_burning", () -> s.isBurning);
@@ -627,6 +631,8 @@ public final class Std140UniformPacker {
         // The Iris-exclusive camelCase spelling of is_spectator (the two
         // names are the same flag).
         b.addInt("isSpectator", (c, s) -> s.isSpectator ? 1 : 0);
+        // The Iris-exclusive elytra flag (see the stareval seat above).
+        b.addInt("isElytraFlying", (c, s) -> s.isElytraFlying ? 1 : 0);
         b.addInt("is_hurt", (c, s) -> s.isHurt ? 1 : 0);
         b.addInt("is_burning", (c, s) -> s.isBurning ? 1 : 0);
         // The hunger and air gauges beside the health pair registered above:
