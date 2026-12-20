@@ -21,7 +21,8 @@ import java.util.regex.PatternSyntaxException;
  * {@code regex:}/{@code pattern:} value forms with their
  * case-insensitive {@code iregex:}/{@code ipattern:} counterparts, the
  * numeric {@code range:} form, the {@code exists:} presence form, the
- * {@code raw:} exact-SNBT scalar form, and the {@code count} list-size
+ * {@code raw:} exact-SNBT scalar/compound/list form, and the
+ * {@code count} list-size
  * path segment. The MCPatcher
  * {@code damageMask} key is carried by {@link CitRule} and ANDed with
  * the stack damage before comparison (before the percent conversion
@@ -190,7 +191,7 @@ public final class CitMatcher {
      * case-insensitive {@code iregex:}/{@code ipattern:} counterparts,
      * {@code range:<ints and X-Y ranges>} (integral values only),
      * {@code exists:true}/{@code exists:false} (whether the path is
-     * defined at all), or {@code raw:<SNBT scalar>} (exact typed form,
+     * defined at all), or {@code raw:<SNBT value>} (exact typed form,
      * combinable as {@code raw:pattern:}/{@code raw:regex:} and the
      * case-insensitive counterparts), each optionally negated by a
      * leading {@code !} (OptiFine form, D6).
@@ -257,11 +258,12 @@ public final class CitMatcher {
      * Why an {@code nbt.*} value cannot be matched exactly, or null when it can. The value
      * forms Facet implements are plain text, {@code pattern:}/{@code ipattern:},
      * {@code regex:}/{@code iregex:}, {@code range:}, {@code exists:} and
-     * scalar {@code raw:}, each optionally negated with a leading {@code !};
-     * a {@code regex:}/{@code iregex:} must compile, a {@code range:} must
-     * parse, an {@code exists:} body must be exactly {@code true} or
-     * {@code false}, and a {@code raw:} body must be a scalar SNBT value
-     * (compound/list/array bodies are not supported yet).
+     * scalar/compound/list {@code raw:}, each optionally negated with a
+     * leading {@code !}; a {@code regex:}/{@code iregex:} must compile, a
+     * {@code range:} must parse, an {@code exists:} body must be exactly
+     * {@code true} or {@code false}, and a {@code raw:} body must be a
+     * scalar, compound or list SNBT value (typed-array bodies are not
+     * supported yet).
      */
     static String nbtValueRefusal(String expected) {
         if (expected == null) {
@@ -321,13 +323,15 @@ public final class CitMatcher {
 
     /**
      * Why a {@code raw:} body cannot be matched exactly, or null when it
-     * can. Scalar SNBT only: typed numbers ({@code 64s}, {@code 10.0f}),
-     * plain integers, {@code true}/{@code false}, and quoted or unquoted
-     * strings, optionally behind a combinable {@code pattern:}/
-     * {@code regex:}/{@code ipattern:}/{@code iregex:} prefix (OptiDocs:
-     * {@code raw:} combines with the other prefixes). Compound, list and
-     * typed-array bodies refuse naming the form; support for them is a
-     * queued follow-up, not a silent plain-text comparison.
+     * can. Scalar, compound and list SNBT: typed numbers ({@code 64s},
+     * {@code 10.0f}), plain integers, {@code true}/{@code false}, quoted
+     * or unquoted strings, and compounds/lists nesting them, optionally
+     * behind a combinable {@code pattern:}/{@code regex:}/
+     * {@code ipattern:}/{@code iregex:} prefix (OptiDocs: {@code raw:}
+     * combines with the other prefixes). Typed-array bodies
+     * ({@code [B;...]}, {@code [I;...]}, {@code [L;...]}) refuse naming
+     * the form; support for them is a queued follow-up, not a silent
+     * plain-text comparison.
      */
     private static String rawRefusal(String body) {
         for (String prefix : new String[]{"pattern:", "ipattern:", "regex:", "iregex:"}) {
@@ -347,10 +351,10 @@ public final class CitMatcher {
             return "raw:" + body.substring(0, body.indexOf(':') + 1)
                     + " values are not supported";
         }
-        if (body.startsWith("{") || body.startsWith("[")) {
-            return "raw: compound/list values are not supported";
+        if (body.matches("(?s)\\[\\s*[BILbil]\\s*;.*")) {
+            return "raw: typed-array values are not supported";
         }
-        return parseRawScalar(body) == null ? "invalid raw (" + body + ")" : null;
+        return parseRawValue(body) == null ? "invalid raw (" + body + ")" : null;
     }
 
     private static boolean rawMatches(Object value, String body) {
@@ -371,16 +375,18 @@ public final class CitMatcher {
             return Pattern.compile(body.substring("iregex:".length()),
                     Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(raw).matches();
         }
-        String want = parseRawScalar(body);
+        String want = parseRawValue(body);
         return want != null && want.equals(raw);
     }
 
     /**
-     * Canonical SNBT scalar form of a flattened tag value, or null for
-     * compounds/lists (no exact scalar form). The type suffix is the
-     * point of {@code raw:}: a short {@code 64s} is not the int
-     * {@code 64}, and a float {@code 10.0f} is not the double
-     * {@code 10.0d}, even though plain matching stringifies both alike.
+     * Canonical SNBT form of a flattened tag value, or null for a value
+     * with no exact form here. The type suffix is the point of
+     * {@code raw:}: a short {@code 64s} is not the int {@code 64}, and a
+     * float {@code 10.0f} is not the double {@code 10.0d}, even though
+     * plain matching stringifies both alike. Compounds canonicalise
+     * with keys sorted (SNBT compound equality is key-order
+     * insensitive); lists keep their order.
      */
     private static String rawForm(Object value) {
         if (value instanceof Byte b) {
@@ -404,7 +410,199 @@ public final class CitMatcher {
         if (value instanceof String s) {
             return quoteRawString(s);
         }
+        if (value instanceof Map<?, ?> map) {
+            List<String> keys = new ArrayList<>();
+            for (Object key : map.keySet()) {
+                if (!(key instanceof String name)) {
+                    return null;
+                }
+                keys.add(name);
+            }
+            keys.sort(null);
+            StringBuilder out = new StringBuilder("{");
+            for (String key : keys) {
+                String element = rawForm(map.get(key));
+                if (element == null) {
+                    return null;
+                }
+                if (out.length() > 1) {
+                    out.append(',');
+                }
+                out.append(quoteRawString(key)).append(':').append(element);
+            }
+            return out.append('}').toString();
+        }
+        if (value instanceof List<?> list) {
+            StringBuilder out = new StringBuilder("[");
+            for (Object elementValue : list) {
+                String element = rawForm(elementValue);
+                if (element == null) {
+                    return null;
+                }
+                if (out.length() > 1) {
+                    out.append(',');
+                }
+                out.append(element);
+            }
+            return out.append(']').toString();
+        }
         return null;
+    }
+
+    /**
+     * Canonical form of a pack-written {@code raw:} body: a scalar, or
+     * a compound/list nesting scalars, compounds and lists. Null when
+     * the body is not one exact SNBT value (trailing text, unbalanced
+     * brackets, a typed array, or a garbled element all refuse).
+     */
+    private static String parseRawValue(String body) {
+        if (body == null || body.isBlank()) {
+            return null;
+        }
+        int[] pos = {0};
+        String value = parseRawElement(body, pos);
+        skipRawSpace(body, pos);
+        return value != null && pos[0] == body.length() ? value : null;
+    }
+
+    private static void skipRawSpace(String body, int[] pos) {
+        while (pos[0] < body.length() && Character.isWhitespace(body.charAt(pos[0]))) {
+            pos[0]++;
+        }
+    }
+
+    private static String parseRawElement(String body, int[] pos) {
+        skipRawSpace(body, pos);
+        if (pos[0] >= body.length()) {
+            return null;
+        }
+        char c = body.charAt(pos[0]);
+        if (c == '{') {
+            return parseRawCompound(body, pos);
+        }
+        if (c == '[') {
+            return parseRawList(body, pos);
+        }
+        if (c == '"' || c == '\'') {
+            int start = pos[0];
+            pos[0]++;
+            while (pos[0] < body.length()) {
+                char ch = body.charAt(pos[0]++);
+                if (ch == '\\') {
+                    pos[0]++;
+                } else if (ch == c) {
+                    return parseRawScalar(body.substring(start, pos[0]));
+                }
+            }
+            return null;
+        }
+        int start = pos[0];
+        while (pos[0] < body.length() && ",}]".indexOf(body.charAt(pos[0])) < 0) {
+            pos[0]++;
+        }
+        return parseRawScalar(body.substring(start, pos[0]).trim());
+    }
+
+    private static String parseRawCompound(String body, int[] pos) {
+        pos[0]++; // {
+        Map<String, String> entries = new java.util.TreeMap<>();
+        skipRawSpace(body, pos);
+        if (pos[0] < body.length() && body.charAt(pos[0]) == '}') {
+            pos[0]++;
+            return "{}";
+        }
+        while (true) {
+            skipRawSpace(body, pos);
+            String key = parseRawKey(body, pos);
+            skipRawSpace(body, pos);
+            if (key == null || pos[0] >= body.length() || body.charAt(pos[0]) != ':') {
+                return null;
+            }
+            pos[0]++;
+            String value = parseRawElement(body, pos);
+            if (value == null) {
+                return null;
+            }
+            entries.put(key, value);
+            skipRawSpace(body, pos);
+            if (pos[0] >= body.length()) {
+                return null;
+            }
+            char next = body.charAt(pos[0]++);
+            if (next == '}') {
+                break;
+            }
+            if (next != ',') {
+                return null;
+            }
+        }
+        StringBuilder out = new StringBuilder("{");
+        entries.forEach((key, value) -> {
+            if (out.length() > 1) {
+                out.append(',');
+            }
+            out.append(quoteRawString(key)).append(':').append(value);
+        });
+        return out.append('}').toString();
+    }
+
+    private static String parseRawKey(String body, int[] pos) {
+        if (pos[0] >= body.length()) {
+            return null;
+        }
+        char c = body.charAt(pos[0]);
+        if (c == '"' || c == '\'') {
+            String quoted = parseRawElement(body, pos);
+            // parseRawElement canonicalised the quoted string; recover
+            // the key text by unquoting that canonical form.
+            return quoted == null ? null : parseRawString(quoted);
+        }
+        int start = pos[0];
+        while (pos[0] < body.length() && body.charAt(pos[0]) != ':'
+                && !Character.isWhitespace(body.charAt(pos[0]))
+                && ",}]".indexOf(body.charAt(pos[0])) < 0) {
+            pos[0]++;
+        }
+        String key = body.substring(start, pos[0]);
+        return key.matches("[A-Za-z0-9._+-]+") ? key : null;
+    }
+
+    private static String parseRawList(String body, int[] pos) {
+        pos[0]++; // [
+        skipRawSpace(body, pos);
+        if (pos[0] < body.length() && body.charAt(pos[0]) == ']') {
+            pos[0]++;
+            return "[]";
+        }
+        // Typed arrays ([B;/[I;/[L;) stay refused, not read as lists.
+        if (pos[0] + 1 < body.length()
+                && "BILbil".indexOf(body.charAt(pos[0])) >= 0
+                && body.charAt(pos[0] + 1) == ';') {
+            return null;
+        }
+        StringBuilder out = new StringBuilder("[");
+        while (true) {
+            String value = parseRawElement(body, pos);
+            if (value == null) {
+                return null;
+            }
+            if (out.length() > 1) {
+                out.append(',');
+            }
+            out.append(value);
+            skipRawSpace(body, pos);
+            if (pos[0] >= body.length()) {
+                return null;
+            }
+            char next = body.charAt(pos[0]++);
+            if (next == ']') {
+                break;
+            }
+            if (next != ',') {
+                return null;
+            }
+        }
+        return out.append(']').toString();
     }
 
     /**
