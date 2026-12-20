@@ -295,10 +295,19 @@ class CustomSkyContractTest {
         assertEquals(770, mcCustom.blend().srcFactor());
         assertEquals(1, mcCustom.blend().dstFactor());
         assertTrue(mcCustom.blend().mode().isMcpatcherOnly());
+        SkyLayer mcSaturate = parseValid("fade=false\nblend=776 769\n", MC_PATH, SkyLayer.Profile.MCPATCHER);
+        assertEquals(776, mcSaturate.blend().srcFactor());
+        assertEquals(769, mcSaturate.blend().dstFactor());
 
-        // Unknown blend in MCPatcher rejects layer
-        assertFalse(SkyLayer.parse(McPatcherProperties.parse("fade=false\nblend=bogus\n"),
-                MC_PATH, SkyLayer.Profile.MCPATCHER).isValid());
+        // Unknown or role-invalid blend factors in MCPatcher reject the layer at scan time: the
+        // destination side cannot use DST_COLOR, ONE_MINUS_DST_COLOR or SRC_ALPHA_SATURATE.
+        for (String badBlend : new String[] {
+                "bogus", "777 1", "-1 1", "770 774", "770 775", "770 776", "770 32773"}) {
+            SkyLayer.ParseResult bad = SkyLayer.parse(
+                    McPatcherProperties.parse("fade=false\nblend=" + badBlend + "\n"),
+                    MC_PATH, SkyLayer.Profile.MCPATCHER);
+            assertFalse(bad.isValid(), badBlend);
+        }
 
         // In G5, MCPatcher-only forms fall back to ADD with warning
         SkyLayer.ParseResult g5Color = SkyLayer.parse(McPatcherProperties.parse(g5Base + "blend=color\n"),

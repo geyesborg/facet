@@ -89,6 +89,18 @@ public final class SkyLayer {
         }
     }
 
+    /** OpenGL source factors for {@code glBlendFunc}: GL_ZERO/GL_ONE through GL_ONE_MINUS_CONSTANT_ALPHA. */
+    private static final Set<Integer> MCPATCHER_SOURCE_FACTORS = Set.of(
+            0, 1, 768, 769, 770, 771, 772, 773, 774, 775, 776,
+            32769, 32770, 32771, 32772);
+
+    /**
+     * OpenGL destination factors for {@code glBlendFunc}: unlike source factors, this
+     * contract excludes GL_DST_COLOR, GL_ONE_MINUS_DST_COLOR and GL_SRC_ALPHA_SATURATE.
+     */
+    private static final Set<Integer> MCPATCHER_DESTINATION_FACTORS = Set.of(
+            0, 1, 768, 769, 770, 771, 772, 773, 32769, 32770, 32771, 32772);
+
     /**
      * Parsed blend specification. For non-{@link BlendMode#CUSTOM} modes,
      * {@code srcFactor} and {@code dstFactor} are {@code -1}.
@@ -144,7 +156,10 @@ public final class SkyLayer {
                             try {
                                 int src = Integer.parseInt(parts[0]);
                                 int dst = Integer.parseInt(parts[1]);
-                                return custom(src, dst);
+                                if (MCPATCHER_SOURCE_FACTORS.contains(src)
+                                        && MCPATCHER_DESTINATION_FACTORS.contains(dst)) {
+                                    return custom(src, dst);
+                                }
                             } catch (NumberFormatException ignored) {
                                 // fall through to invalid
                             }
