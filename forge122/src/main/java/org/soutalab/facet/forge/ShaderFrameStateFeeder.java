@@ -149,6 +149,10 @@ public final class ShaderFrameStateFeeder {
     private static World moodWorld;
     private static long moodWorldTime = Long.MIN_VALUE;
     private static final Random MOOD_RANDOM = new Random();
+    // #1822: the mood sample position is read by World.getLightFor inside the
+    // sampling step only and retained by nothing, so one mutable scratch
+    // serves every step instead of a fresh BlockPos per step.
+    private static final BlockPos.MutableBlockPos MOOD_SAMPLE_POS = new BlockPos.MutableBlockPos();
 
     /** Natural logarithm of 2, the halflife smoothing's decay base. */
     private static final double LN_OF_2 = Math.log(2.0);
@@ -1044,7 +1048,7 @@ public final class ShaderFrameStateFeeder {
         long steps = Math.min(elapsed, 20L);
         for (long i = 0; i < steps; i++) {
             Vec3d eyes = mc.player.getPositionEyes(1.0f);
-            BlockPos sample = new BlockPos(
+            BlockPos sample = MOOD_SAMPLE_POS.setPos(
                     eyes.x + MOOD_RANDOM.nextInt(17) - 8,
                     eyes.y + MOOD_RANDOM.nextInt(17) - 8,
                     eyes.z + MOOD_RANDOM.nextInt(17) - 8);
