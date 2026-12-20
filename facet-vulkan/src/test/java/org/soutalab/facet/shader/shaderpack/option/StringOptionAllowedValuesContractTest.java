@@ -58,4 +58,29 @@ class StringOptionAllowedValuesContractTest {
         assertTrue(leading.sliderRange().isPresent());
         assertEquals(0.1, leading.sliderRange().get().step());
     }
+
+    @Test
+    void duplicateValuesDoNotTrapMenuCycling() {
+        assertEquals(List.of("1", "2"), allowed("[1 1 2]", "1"),
+                "the menu advances via indexOf(current), so a repeated 1 "
+                        + "would cycle 1 -> 1 and 2 would be unreachable");
+        assertEquals(List.of("1", "2", "3"), allowed("[1 2 1 3]", "1"),
+                "everything after a repeat is unreachable the same way");
+        assertEquals(List.of("LOW", "HIGH"), allowed("[LOW HIGH LOW]", "LOW"));
+        assertEquals(List.of("1", "2"), allowed("[1 1]", "2"),
+                "a default outside the bracket is still appended once");
+    }
+
+    @Test
+    void sliderBracketRepeatingATokenStaysVerbatim() {
+        StringOption slider = StringOption.create(
+                OptionType.DEFINE, "EXPOSURE", "[1 3 1]", "2");
+        assertEquals(List.of("1", "3", "1", "2"), slider.getAllowedValues(),
+                "a valid [min max step] bracket can repeat a token; "
+                        + "sliderRange() reads the three tokens back");
+        assertTrue(slider.sliderRange().isPresent());
+        assertEquals(1.0, slider.sliderRange().get().min());
+        assertEquals(3.0, slider.sliderRange().get().max());
+        assertEquals(1.0, slider.sliderRange().get().step());
+    }
 }
