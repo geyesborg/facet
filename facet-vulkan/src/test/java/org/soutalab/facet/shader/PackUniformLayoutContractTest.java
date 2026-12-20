@@ -718,6 +718,28 @@ class PackUniformLayoutContractTest {
     }
 
     /**
+     * {@code isSpectator} is the Iris-exclusive camelCase spelling of the
+     * OptiFine {@code is_spectator} flag: both names resolve the same frame
+     * state field, so a pack written against Iris' uniform index reads the
+     * live flag instead of the harvest's zero writer.
+     */
+    @Test
+    void irisSpectatorSpellingMirrorsTheSnakeCaseFlag() {
+        ShaderFrameState state = new ShaderFrameState();
+        Std140UniformPacker packer = Std140UniformPacker.buildStandard(null, state);
+        PackUniformLayout layout = packer.layout();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ubo = arena.allocate(layout.blockSizeBytes());
+            packer.writeFrame(ubo, new FrameContext(1L, 0, 0.0f), state);
+            assertEquals(0, intAt(ubo, layout, "isSpectator"));
+            state.isSpectator = true;
+            packer.writeFrame(ubo, new FrameContext(2L, 0, 0.0f), state);
+            assertEquals(1, intAt(ubo, layout, "isSpectator"),
+                    "isSpectator reads the same feed is_spectator does");
+        }
+    }
+
+    /**
      * The R-218 unsupplied visibility: a harvested member that is neither a
      * builtin, nor a custom, nor declared with an initializer falls to the
      * zero writer AND is retained by name on the packer, in harvest order,
