@@ -271,16 +271,29 @@ class FacetVideoSettingsScreenLayoutTest {
 
     @Test
     void packContentHeightGrowsWithThePackCount() {
-        assertEquals(116, FacetVideoSettingsScreen.packContentHeight(0));
+        assertEquals(138, FacetVideoSettingsScreen.packContentHeight(0));
         assertEquals(116 + 5 * 24, FacetVideoSettingsScreen.packContentHeight(5));
     }
 
     @Test
     void packContentHeightReservesRoomForWrappedStatusAndFileHelp() {
         // One line each for pack status and file help, plus 10px per wrapped line.
-        assertEquals(116, FacetVideoSettingsScreen.packContentHeight(0, 2));
-        assertEquals(116 + 10, FacetVideoSettingsScreen.packContentHeight(0, 3));
+        assertEquals(138, FacetVideoSettingsScreen.packContentHeight(0, 2));
+        assertEquals(138 + 10, FacetVideoSettingsScreen.packContentHeight(0, 3));
         assertEquals(116 + 5 * 24 + 20, FacetVideoSettingsScreen.packContentHeight(5, 4));
+    }
+
+    @Test
+    void packContentHeightCoversTheEditorBelowAnEmptyPackList() {
+        // A selected pack with an empty on-disk list draws, in order: the text block
+        // (4 + 16 + 2*10 = 36), the folder row (24), the Off row (24), the "none"
+        // message (22), a 4px gap and the editor row (22): drawn bottom = 136. The
+        // reserved height must reach it, else the button can never become fully
+        // visible and is unclickable.
+        int drawnBottom = 4 + 16 + 2 * 10 + 2 * 24 + 22 + 4 + 22;
+        assertTrue(FacetVideoSettingsScreen.packContentHeight(0, 2) >= drawnBottom,
+                "reserved " + FacetVideoSettingsScreen.packContentHeight(0, 2)
+                        + " must cover drawn " + drawnBottom);
     }
 
     @Test
