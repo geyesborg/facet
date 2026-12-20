@@ -178,7 +178,11 @@ public final class RandomEntitiesRuntime {
      * pre-spawn) counts as an adult instead of throwing.
      */
     private static boolean isBaby(EntityLivingBase entity) {
-        return entity.world != null && entity.isChild();
+        try {
+            return entity.isChild();
+        } catch (NullPointerException worldLessAgeable) {
+            return false;
+        }
     }
 
     /** Live villager profession id, or {@code null} for entities without one. */
