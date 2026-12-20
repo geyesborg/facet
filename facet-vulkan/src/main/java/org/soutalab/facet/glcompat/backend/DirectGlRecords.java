@@ -78,6 +78,9 @@ final class DirectGlRecords {
                 new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();
         final it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap floatParams =
                 new it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap();
+        // GL_TEXTURE_BORDER_COLOR is the one four-component texture pname (#2760); the
+        // float spelling is carried to sampler creation, as the sampler record's is.
+        float[] borderColor;
     }
 
     static final class Buffer {
