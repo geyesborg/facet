@@ -122,28 +122,27 @@ class CemAdapterRegistryTest {
     void villagerPartsResolveAgainstVanillaModelFields() {
         // Issue #2619: every registered villager part id resolves against the
         // vanilla ModelVillager (resolved key set equals the table key set, so a
-        // renamed/missing vanilla field fails), and alias spellings land on the
-        // same renderer.
+        // renamed/missing vanilla field fails).
         ModelVillager model = new ModelVillager(0.0F);
         Map<String, ModelRenderer> parts = CemAdapterRegistry.resolveParts(
                 model, CemAdapterRegistry.adapterForModel("villager"));
-        assertTrue(parts.keySet().containsAll(
-                java.util.Set.of("head", "body", "nose", "arm_right", "arm_left")));
+        assertEquals(CemAdapterRegistry.adapterForModel("villager").partFields().keySet(),
+                parts.keySet());
         assertNotNull(parts.get("head"));
         assertNotNull(parts.get("body"));
     }
 
     @Test
-    void witchSharesVillagerTablePlusHatAndMole() {
-        // Issue #2619: ModelWitch extends ModelVillager; the witch table is the
-        // villager table plus hat/mole, all resolving against the vanilla model.
+    void witchSharesVillagerTable() {
+        // Issue #2619: ModelWitch extends ModelVillager and shares its table;
+        // entity-class resolution pins both kinds.
         ModelWitch model = new ModelWitch(0.0F);
         Map<String, ModelRenderer> parts = CemAdapterRegistry.resolveParts(
                 model, CemAdapterRegistry.adapterForModel("witch"));
-        assertTrue(parts.keySet().containsAll(
-                java.util.Set.of("head", "body", "nose", "arm_right", "arm_left")));
-        assertNotNull(parts.get("head"));
-        assertNotNull(parts.get("body"));
+        assertEquals(CemAdapterRegistry.adapterForModel("witch").partFields().keySet(),
+                parts.keySet());
+        assertEquals(CemAdapterRegistry.adapterForModel("villager").partFields(),
+                CemAdapterRegistry.adapterForModel("witch").partFields());
         assertEquals(List.of("villager"),
                 CemAdapterRegistry.modelNamesForClass(EntityVillager.class));
         assertEquals(List.of("witch"),
