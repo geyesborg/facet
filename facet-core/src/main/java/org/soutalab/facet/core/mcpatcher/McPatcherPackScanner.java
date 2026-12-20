@@ -45,7 +45,7 @@ public final class McPatcherPackScanner {
     }
 
     /**
-     * {@code refusals} maps the path of each CIT rule that was refused to the reason, so a
+     * {@code refusals} maps the path of each rule that was refused to the reason, so a
      * caller can log it; every refused path is also in {@code skipped}. {@code unsupported}
      * lists the known-but-unimplemented pack features found in the pack, aggregated per
      * feature and root, so a caller can warn about them once per reload.
@@ -105,9 +105,17 @@ public final class McPatcherPackScanner {
                     colors = CustomColors.parse(props);
                 }
             } else if (l.kind().equals("ctm")) {
-                if (props.get("name") != null
-                        || props.asMap().keySet().stream().anyMatch(key -> key.startsWith("ctm."))) {
+                // name=/ctm.* keys are a rule form Facet does not implement;
+                // refusing whole is right, but skipped() alone reaches the
+                // caller at debug only, so the pack half-applied silently.
+                // Record the reason like a CIT refusal so it warns once.
+                List<String> unimplemented = props.asMap().keySet().stream()
+                        .filter(key -> key.equals("name") || key.startsWith("ctm."))
+                        .sorted()
+                        .toList();
+                if (!unimplemented.isEmpty()) {
                     skipped.add(path);
+                    refusals.put(path, "unimplemented CTM key(s) " + unimplemented);
                     continue;
                 }
                 String dir = path.substring(0, path.lastIndexOf('/'));
