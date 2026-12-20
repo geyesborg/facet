@@ -530,7 +530,8 @@ final class ModelReplay {
                     byteLength > 0 ? address : 0L, byteLength,
                     VulkanImmediateFormats.ITEM, 7,
                     modelView, projection,
-                    textureView, textureSampler, b.facet$currentEntityId(), constants,
+                    textureView, textureSampler, b.facet$currentEntityId(),
+                    b.facet$currentBlockEntityId(), constants,
                     b.facet$currentEntityIsPlayer(), b.facet$currentRenderedItemId()) >= 0L;
         }
         byte[] bytes = new byte[0];
@@ -550,7 +551,8 @@ final class ModelReplay {
                         // same seat the immediate capture reads: a model draw is
                         // an entity's draw, and the pre-fix 0 named a real id.
                         // The player flag rides the same bracket pair.
-                        textureView, textureSampler, b.facet$currentEntityId(), constants,
+                        textureView, textureSampler, b.facet$currentEntityId(),
+                        b.facet$currentBlockEntityId(), constants,
                         b.facet$currentEntityIsPlayer(), b.facet$currentRenderedItemId())) >= 0L;
     }
     private static int handUvLogs;

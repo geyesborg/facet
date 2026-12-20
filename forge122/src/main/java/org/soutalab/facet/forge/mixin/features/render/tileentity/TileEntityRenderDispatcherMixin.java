@@ -73,14 +73,18 @@ public class TileEntityRenderDispatcherMixin {
     }
 
     /**
-     * The entity-id bracket for one block entity's draws (hunt L-E D-5): the
-     * pack's {@code mc_Entity} seat for a TESR draw is the block id the active
-     * pack's block.properties assigns to the tile entity's block at its
-     * metadata, resolved through the same settings seat the face table reads.
-     * No pack, no registry name or an unmapped block resolves to -1, the
-     * repack's "no entity" value. A failure is swallowed like every other
-     * capture in this package: the bracket degrades to "no id", never to a
-     * broken frame.
+     * The block-entity bracket for one block entity's draws (hunt L-E D-5):
+     * the id the active pack's block.properties assigns to the tile entity's
+     * block at its metadata, resolved through the same settings seat the face
+     * table reads. It rides the block-entity channel, not the entity stack:
+     * the capture stamps it as {@code iris_Entity.y} / the
+     * {@code blockEntityId} seat while the draw's entity id stays -1 (a TESR
+     * renders no entity) - the pre-split form pushed the block id onto the
+     * entity stack, which conflated the two id families and left
+     * {@code blockEntityId} reading -1 forever. No pack, no registry name or
+     * an unmapped block resolves to -1, the repack's "no entity" value. A
+     * failure is swallowed like every other capture in this package: the
+     * bracket degrades to "no id", never to a broken frame.
      */
     @Unique
     private static void facet$pushBlockEntityId(TileEntity tileEntity) {
@@ -88,7 +92,7 @@ public class TileEntityRenderDispatcherMixin {
             org.soutalab.facet.vulkan.FacetBackend backend =
                     org.soutalab.facet.vulkan.FacetBackends.current();
             if (backend != null) {
-                backend.pushCurrentEntityId(facet$resolveBlockEntityId(tileEntity));
+                backend.pushCurrentBlockEntityId(facet$resolveBlockEntityId(tileEntity));
             }
         } catch (RuntimeException | LinkageError ignored) {
             // A capture must never break the frame the game is drawing.
@@ -101,7 +105,7 @@ public class TileEntityRenderDispatcherMixin {
             org.soutalab.facet.vulkan.FacetBackend backend =
                     org.soutalab.facet.vulkan.FacetBackends.current();
             if (backend != null) {
-                backend.popCurrentEntityId();
+                backend.popCurrentBlockEntityId();
             }
         } catch (RuntimeException | LinkageError ignored) {
             // A capture must never break the frame the game is drawing.

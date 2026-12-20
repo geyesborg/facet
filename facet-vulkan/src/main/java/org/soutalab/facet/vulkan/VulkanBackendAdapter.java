@@ -2599,6 +2599,16 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
     }
 
     @Override
+    public void pushCurrentBlockEntityId(int blockEntityId) {
+        this.funnel.pushCurrentBlockEntityId(blockEntityId);
+    }
+
+    @Override
+    public void popCurrentBlockEntityId() {
+        this.funnel.popCurrentBlockEntityId();
+    }
+
+    @Override
     public void pushCurrentEntityPlayer() {
         this.funnel.pushCurrentEntityPlayer();
     }

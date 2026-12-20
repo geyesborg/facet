@@ -37,7 +37,7 @@ class PackLane2PerfOptTest {
     private static Lane2CaptureSession.Payload dummyPayload() {
         return new Lane2CaptureSession.Payload(
                 new byte[28 * 4], 4, PackVertexRepack.GL_QUADS,
-                new float[16], new float[16], 0L, 0L, 0,
+                new float[16], new float[16], 0L, 0L, 0, -1,
                 PackVertexRepack.DrawConstants.NONE, false, -1);
     }
 

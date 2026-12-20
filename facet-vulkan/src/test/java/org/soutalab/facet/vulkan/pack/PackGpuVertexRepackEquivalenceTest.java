@@ -372,7 +372,7 @@ class PackGpuVertexRepackEquivalenceTest {
 
         MemorySegment.copy(MemorySegment.ofArray(source), 0L, rawBuf.mapped(), 0L, source.length);
         PackGpuVertexRepack.writeJob(jobBuf.mapped(), 0L, 0, 0, vertexCount, expanded,
-                formatId, drawMode, entityId, strideBytes >>> 2, attrs, consts);
+                formatId, drawMode, entityId, -1, strideBytes >>> 2, attrs, consts);
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
             vkResetCommandBuffer(cmd, 0);

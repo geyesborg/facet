@@ -75,7 +75,7 @@ class PackExclusiveCaptureRingTest {
             long id = session.captureExclusive(Lane2CaptureLedger.InputKind.ENTITY, false, true,
                     0, false, Lane2CaptureLedger.SkySubStage.NONE,
                     source, 4 * stride(), FORMAT_ID, 7, matrix(100.0f), matrix(200.0f),
-                    111L, 222L, 17, constants, true, 1234);
+                    111L, 222L, 17, 202, constants, true, 1234);
             assertEquals(1L, id);
             assertEquals(1, ring.entryCount(), "the input lives in the ring, not in a heap payload");
             assertEquals(4 * stride(), ring.byteSize());
@@ -95,6 +95,8 @@ class PackExclusiveCaptureRingTest {
             assertEquals(222L, payload.textureSampler());
             // PC-4: the SoA facts ride the ring entry, not a side table.
             assertEquals(17, payload.entityId());
+            assertEquals(202, payload.blockEntityId());
+            assertEquals(202, session.inputBlockEntityId(id));
             assertEquals(1234, payload.renderedItemId());
             assertTrue(payload.player());
             assertSame(constants, payload.constants());
@@ -114,7 +116,7 @@ class PackExclusiveCaptureRingTest {
             long id = session.captureExclusive(Lane2CaptureLedger.InputKind.OTHER, false, false,
                     0, false, Lane2CaptureLedger.SkySubStage.NONE,
                     source, 2 * stride(), FORMAT_ID, 7, matrix(0.0f), matrix(0.0f),
-                    0L, 0L, 0, PackVertexRepack.DrawConstants.NONE, false, -1);
+                    0L, 0L, 0, -1, PackVertexRepack.DrawConstants.NONE, false, -1);
             var first = session.payload(id);
             assertSame(first, session.payload(id),
                     "the second read returns the materialized payload itself, not a second copy");
@@ -135,12 +137,12 @@ class PackExclusiveCaptureRingTest {
             long sweepId = session.captureExclusive(Lane2CaptureLedger.InputKind.ENTITY, false, false,
                     0, false, Lane2CaptureLedger.SkySubStage.NONE,
                     source, stride(), FORMAT_ID, 7, matrix(0.0f), matrix(0.0f),
-                    0L, 0L, 0, PackVertexRepack.DrawConstants.NONE, false, -1);
+                    0L, 0L, 0, -1, PackVertexRepack.DrawConstants.NONE, false, -1);
             session.endShadowSupplySweep();
             long mainId = session.captureExclusive(Lane2CaptureLedger.InputKind.ENTITY, false, false,
                     0, false, Lane2CaptureLedger.SkySubStage.NONE,
                     source, stride(), FORMAT_ID, 7, matrix(0.0f), matrix(0.0f),
-                    0L, 0L, 0, PackVertexRepack.DrawConstants.NONE, false, -1);
+                    0L, 0L, 0, -1, PackVertexRepack.DrawConstants.NONE, false, -1);
             assertEquals(1L, sweepId);
             assertEquals(2L, mainId);
             var sweepInput = session.ledger().inputs().get(0);
@@ -167,7 +169,7 @@ class PackExclusiveCaptureRingTest {
             long id = session.captureExclusive(Lane2CaptureLedger.InputKind.ENTITY, false, false,
                     0, false, Lane2CaptureLedger.SkySubStage.NONE,
                     source, stride(), FORMAT_ID, 7, matrix(0.0f), matrix(0.0f),
-                    0L, 0L, 0, PackVertexRepack.DrawConstants.NONE, false, -1);
+                    0L, 0L, 0, -1, PackVertexRepack.DrawConstants.NONE, false, -1);
             assertEquals(-1L, id, "an unarmed exclusive call is a seat bug, not a capture");
             assertEquals(0L, session.ledger().counters().captured(),
                     "nothing is registered: the seats branch on the armed state first");
@@ -186,12 +188,12 @@ class PackExclusiveCaptureRingTest {
             assertEquals(1L, session.captureExclusive(Lane2CaptureLedger.InputKind.ENTITY, false, false,
                     0, false, Lane2CaptureLedger.SkySubStage.NONE,
                     source, stride(), FORMAT_ID, 7, matrix(0.0f), matrix(0.0f),
-                    0L, 0L, 0, PackVertexRepack.DrawConstants.NONE, false, -1));
+                    0L, 0L, 0, -1, PackVertexRepack.DrawConstants.NONE, false, -1));
             session.seal();
             assertEquals(-1L, session.captureExclusive(Lane2CaptureLedger.InputKind.ENTITY, false, false,
                     0, false, Lane2CaptureLedger.SkySubStage.NONE,
                     source, stride(), FORMAT_ID, 7, matrix(0.0f), matrix(0.0f),
-                    0L, 0L, 0, PackVertexRepack.DrawConstants.NONE, false, -1));
+                    0L, 0L, 0, -1, PackVertexRepack.DrawConstants.NONE, false, -1));
             assertEquals(1L, session.ledger().counters().captureAfterSeal());
             assertEquals(1L, session.ledger().counters().captured());
             assertEquals(1, ring.entryCount(), "the refused capture stored nothing");
@@ -211,7 +213,7 @@ class PackExclusiveCaptureRingTest {
             first.captureExclusive(Lane2CaptureLedger.InputKind.ENTITY, false, false,
                     0, false, Lane2CaptureLedger.SkySubStage.NONE,
                     source, 2 * stride(), FORMAT_ID, 7, matrix(0.0f), matrix(0.0f),
-                    0L, 0L, 0, PackVertexRepack.DrawConstants.NONE, false, -1);
+                    0L, 0L, 0, -1, PackVertexRepack.DrawConstants.NONE, false, -1);
             assertEquals(1, ring.entryCount());
 
             Lane2CaptureSession second = new Lane2CaptureSession(6L);
@@ -222,7 +224,7 @@ class PackExclusiveCaptureRingTest {
             long id = second.captureExclusive(Lane2CaptureLedger.InputKind.ENTITY, false, false,
                     0, false, Lane2CaptureLedger.SkySubStage.NONE,
                     source, 2 * stride(), FORMAT_ID, 7, matrix(0.0f), matrix(0.0f),
-                    0L, 0L, 0, PackVertexRepack.DrawConstants.NONE, false, -1);
+                    0L, 0L, 0, -1, PackVertexRepack.DrawConstants.NONE, false, -1);
             assertEquals(1L, id);
             assertArrayEquals(expectedBytes(2), second.payload(id).vertices());
         } finally {

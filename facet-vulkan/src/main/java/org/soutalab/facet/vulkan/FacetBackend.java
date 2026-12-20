@@ -657,6 +657,23 @@ public interface FacetBackend {
     }
 
     /**
+     * Opens the block-entity-id bracket around one tile-entity render call: the id -
+     * already resolved from the active pack's block.properties map by the caller -
+     * that the Lane 2 capture stamps on every draw submitted until the matching
+     * {@link #popCurrentBlockEntityId()}, where the repack carries it as
+     * {@code iris_Entity.y} (the {@code blockEntityId} seat). A channel of its own,
+     * not the entity stack: a TESR draw's {@code entityId} stays -1 and its block
+     * id reads through {@code blockEntityId}, the OptiFine split (the pre-split
+     * TESR pushed its block id onto the entity stack, conflating the two).
+     */
+    default void pushCurrentBlockEntityId(int blockEntityId) {
+    }
+
+    /** Closes the innermost block-entity-id bracket opened by {@link #pushCurrentBlockEntityId(int)}. */
+    default void popCurrentBlockEntityId() {
+    }
+
+    /**
      * Opens the player bracket beside the entity-id bracket while the local player's own
      * render call runs: the Lane 2 capture stamps the draws submitted until the matching
      * {@link #popCurrentEntityPlayer()} as the player's, the fact the shadow window's

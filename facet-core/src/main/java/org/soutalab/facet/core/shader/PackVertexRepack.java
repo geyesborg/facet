@@ -277,13 +277,29 @@ public final class PackVertexRepack {
      * @param vertexCount how many source vertices the draw carried
      * @param drawMode    the GL draw mode the draw was submitted with
      * @param attributes  the target program's reflected attributes, in packing order
-     * @param entityId    the draw's entity/block id for {@code mc_Entity} (-1 when none)
+     * @param entityId    the draw's entity id ({@code entity.properties}), the
+     *                    {@code iris_Entity.x} seat (-1 when none)
+     * @param blockEntityId the draw's block-entity id ({@code block.properties}),
+     *                    the {@code iris_Entity.y} seat; {@code mc_Entity.x} resolves
+     *                    to it for a TESR draw (-1 when none)
      * @param constants   the draw's constant attribute values (never null; use
      *                    {@link DrawConstants#NONE})
+     */
+    /**
+     * The no-block-entity form of {@link #repackExpanded(byte[], int, int, int,
+     * List, int, int, DrawConstants)}: callers without a TESR in play (and
+     * pre-split callers) read {@code -1} on the block-entity channel.
      */
     public static Result repackExpanded(byte[] source, int formatId, int vertexCount,
                                         int drawMode, List<Attribute> attributes,
                                         int entityId, DrawConstants constants) {
+        return repackExpanded(source, formatId, vertexCount, drawMode, attributes,
+                entityId, -1, constants);
+    }
+
+    public static Result repackExpanded(byte[] source, int formatId, int vertexCount,
+                                        int drawMode, List<Attribute> attributes,
+                                        int entityId, int blockEntityId, DrawConstants constants) {
         GlVertexLayout.Layout layout = GlVertexLayout.layout(formatId);
         int expanded = topologyVertexCount(drawMode, vertexCount);
         if (layout == null || expanded < 0 || source == null
@@ -298,7 +314,7 @@ public final class PackVertexRepack {
         ByteBuffer out = ByteBuffer.allocate(stride * Math.max(expanded, 0))
                 .order(ByteOrder.LITTLE_ENDIAN);
         long[] outcome = new long[2];
-        fillExpanded(in, out, layout, expanded, attributes, entityId, constants,
+        fillExpanded(in, out, layout, expanded, attributes, entityId, blockEntityId, constants,
                 drawMode, vertexCount, outcome);
         return new Result(out.array(), expanded, stride, outcome[0], (int) outcome[1],
                 droppedTailVertices(drawMode, vertexCount));
@@ -339,14 +355,14 @@ public final class PackVertexRepack {
      */
     public static int repackExpandedInto(byte[] source, int formatId, int vertexCount,
                                          int drawMode, List<Attribute> attributes,
-                                         int entityId, DrawConstants constants,
+                                         int entityId, int blockEntityId, DrawConstants constants,
                                          MemorySegment target, long targetOffset) {
         if (source == null) {
             return -1;
         }
         return repackExpandedInto(
                 ByteBuffer.wrap(source).order(ByteOrder.LITTLE_ENDIAN), source.length,
-                formatId, vertexCount, drawMode, attributes, entityId, constants,
+                formatId, vertexCount, drawMode, attributes, entityId, blockEntityId, constants,
                 target, targetOffset);
     }
 
@@ -360,7 +376,7 @@ public final class PackVertexRepack {
      */
     public static int repackExpandedInto(MemorySegment source, int formatId, int vertexCount,
                                          int drawMode, List<Attribute> attributes,
-                                         int entityId, DrawConstants constants,
+                                         int entityId, int blockEntityId, DrawConstants constants,
                                          MemorySegment target, long targetOffset) {
         if (source == null) {
             return -1;
@@ -388,19 +404,19 @@ public final class PackVertexRepack {
                 MemorySegment.copy(source, 0L, MemorySegment.ofArray(staged), 0L, len);
             }
             fillExpanded(null, staged, 0, len, out, null, out.position(), layout, expanded,
-                    attributes, entityId, constants, drawMode, vertexCount, null);
+                    attributes, entityId, blockEntityId, constants, drawMode, vertexCount, null);
             return expanded;
         }
         fillExpanded(source.asByteBuffer().order(ByteOrder.LITTLE_ENDIAN), null, 0, 0,
                 out, null, out.position(), layout, expanded,
-                attributes, entityId, constants, drawMode, vertexCount, null);
+                attributes, entityId, blockEntityId, constants, drawMode, vertexCount, null);
         return expanded;
     }
 
     /** The direct-input twin, writing into the caller's reusable {@code byte[]} scratch. */
     public static int repackExpandedInto(MemorySegment source, int formatId, int vertexCount,
                                          int drawMode, List<Attribute> attributes,
-                                         int entityId, DrawConstants constants,
+                                         int entityId, int blockEntityId, DrawConstants constants,
                                          byte[] target, int targetOffset) {
         if (source == null) {
             return -1;
@@ -426,21 +442,21 @@ public final class PackVertexRepack {
                 MemorySegment.copy(source, 0L, MemorySegment.ofArray(staged), 0L, len);
             }
             fillExpanded(null, staged, 0, len, null, target, targetOffset, layout, expanded,
-                    attributes, entityId, constants, drawMode, vertexCount, null);
+                    attributes, entityId, blockEntityId, constants, drawMode, vertexCount, null);
             return expanded;
         }
         ByteBuffer out = ByteBuffer.wrap(target, targetOffset, (int) byteSize)
                 .order(ByteOrder.LITTLE_ENDIAN);
         fillExpanded(source.asByteBuffer().order(ByteOrder.LITTLE_ENDIAN), null, 0, 0,
                 out, target, targetOffset, layout, expanded,
-                attributes, entityId, constants, drawMode, vertexCount, null);
+                attributes, entityId, blockEntityId, constants, drawMode, vertexCount, null);
         return expanded;
     }
 
     private static int repackExpandedInto(ByteBuffer in, long sourceByteLength,
                                           int formatId, int vertexCount,
                                           int drawMode, List<Attribute> attributes,
-                                          int entityId, DrawConstants constants,
+                                          int entityId, int blockEntityId, DrawConstants constants,
                                           MemorySegment target, long targetOffset) {
         GlVertexLayout.Layout layout = GlVertexLayout.layout(formatId);
         int expanded = topologyVertexCount(drawMode, vertexCount);
@@ -456,7 +472,7 @@ public final class PackVertexRepack {
         }
         ByteBuffer out = target.asSlice(targetOffset, byteSize).asByteBuffer()
                 .order(ByteOrder.LITTLE_ENDIAN);
-        fillExpanded(in, out, layout, expanded, attributes, entityId, constants,
+        fillExpanded(in, out, layout, expanded, attributes, entityId, blockEntityId, constants,
                 drawMode, vertexCount, null);
         return expanded;
     }
@@ -464,7 +480,7 @@ public final class PackVertexRepack {
     private static int repackExpandedInto(ByteBuffer in, long sourceByteLength,
                                           int formatId, int vertexCount,
                                           int drawMode, List<Attribute> attributes,
-                                          int entityId, DrawConstants constants,
+                                          int entityId, int blockEntityId, DrawConstants constants,
                                           byte[] target, int targetOffset) {
         GlVertexLayout.Layout layout = GlVertexLayout.layout(formatId);
         int expanded = topologyVertexCount(drawMode, vertexCount);
@@ -480,7 +496,7 @@ public final class PackVertexRepack {
         }
         ByteBuffer out = ByteBuffer.wrap(target, targetOffset, (int) byteSize)
                 .order(ByteOrder.LITTLE_ENDIAN);
-        fillExpanded(in, out, layout, expanded, attributes, entityId, constants,
+        fillExpanded(in, out, layout, expanded, attributes, entityId, blockEntityId, constants,
                 drawMode, vertexCount, null);
         return expanded;
     }
@@ -495,7 +511,7 @@ public final class PackVertexRepack {
      */
     public static int repackExpandedInto(byte[] source, int formatId, int vertexCount,
                                          int drawMode, List<Attribute> attributes,
-                                         int entityId, DrawConstants constants,
+                                         int entityId, int blockEntityId, DrawConstants constants,
                                          byte[] target, int targetOffset) {
         if (source == null) {
             return -1;
@@ -513,7 +529,7 @@ public final class PackVertexRepack {
             return -1;
         }
         fillExpanded(null, source, 0, source.length, null, target, targetOffset, layout,
-                expanded, attributes, entityId, constants, drawMode, vertexCount, null);
+                expanded, attributes, entityId, blockEntityId, constants, drawMode, vertexCount, null);
         return expanded;
     }
 
@@ -579,7 +595,7 @@ public final class PackVertexRepack {
     private static void fillExpanded(ByteBuffer in, ByteBuffer out,
                                      GlVertexLayout.Layout layout, int expanded,
                                      List<Attribute> attributes, int entityId,
-                                     DrawConstants constants, int drawMode,
+                                     int blockEntityId, DrawConstants constants, int drawMode,
                                      int vertexCount, long[] outcome) {
         byte[] src = in.hasArray() ? in.array() : null;
         int srcOffset = src != null ? in.arrayOffset() : 0;
@@ -587,14 +603,14 @@ public final class PackVertexRepack {
         byte[] dst = out.hasArray() ? out.array() : null;
         int dstBase = dst != null ? out.arrayOffset() + out.position() : out.position();
         fillExpanded(in, src, srcOffset, srcLength, out, dst, dstBase, layout, expanded,
-                attributes, entityId, constants, drawMode, vertexCount, outcome);
+                attributes, entityId, blockEntityId, constants, drawMode, vertexCount, outcome);
     }
 
     private static void fillExpanded(ByteBuffer in, byte[] src, int srcOffset, int srcLength,
                                      ByteBuffer out, byte[] dst, int dstBase,
                                      GlVertexLayout.Layout layout, int expanded,
                                      List<Attribute> attributes, int entityId,
-                                     DrawConstants constants, int drawMode,
+                                     int blockEntityId, DrawConstants constants, int drawMode,
                                      int vertexCount, long[] outcome) {
         RepackWork work = THREAD_WORK.get();
         AttributePlan plan = planFor(work, attributes);
@@ -631,10 +647,11 @@ public final class PackVertexRepack {
             // ENTITY_ID as an unsigned int must carry the id bit-exact, not rounded
             // through a float (ids above 2^24 would lose bits); write it directly.
             if (semantic == Semantic.ENTITY_ID && scalar != Scalar.FLOAT) {
+                int primaryId = blockEntityId >= 0 ? blockEntityId : entityId;
                 if (dst != null) {
                     for (int v = 0; v < expanded; v++) {
                         int p = fieldBase + v * stride;
-                        SRC_INTS.set(dst, p, entityId);
+                        SRC_INTS.set(dst, p, primaryId);
                         for (int c = 1; c < components; c++) {
                             SRC_INTS.set(dst, p + c * 4, 0);
                         }
@@ -642,7 +659,7 @@ public final class PackVertexRepack {
                 } else {
                     for (int v = 0; v < expanded; v++) {
                         int p = fieldBase + v * stride;
-                        out.putInt(p, entityId);
+                        out.putInt(p, primaryId);
                         for (int c = 1; c < components; c++) {
                             out.putInt(p + c * 4, 0);
                         }
@@ -652,7 +669,7 @@ public final class PackVertexRepack {
             }
             if (src != null && fillAttributeFast(src, srcOffset, layout, expanded,
                     drawMode, vertexCount, semantic, scalar, components,
-                    entityId, constants, work, dst, out, fieldBase, stride, scratch)) {
+                    entityId, blockEntityId, constants, work, dst, out, fieldBase, stride, scratch)) {
                 continue;
             }
             if (in == null) {
@@ -662,7 +679,7 @@ public final class PackVertexRepack {
                 int sourceVertex = expandedIndex(drawMode, vertexCount, v);
                 int sourceBase = sourceVertex * layout.strideBytes();
                 readSemantic(semantic, in, layout, sourceBase, sourceVertex, v,
-                        drawMode, vertexCount, entityId, constants, scratch, work);
+                        drawMode, vertexCount, entityId, blockEntityId, constants, scratch, work);
                 writeComponents(dst, out, fieldBase + v * stride, scalar, scratch, components);
             }
         }
@@ -846,7 +863,7 @@ public final class PackVertexRepack {
                                              GlVertexLayout.Layout layout, int expanded,
                                              int drawMode, int vertexCount,
                                              Semantic semantic, Scalar scalar,
-                                             int components, int entityId,
+                                             int components, int entityId, int blockEntityId,
                                              DrawConstants constants, RepackWork work,
                                              byte[] dst, ByteBuffer out, int fieldBase, int stride,
                                              float[] tmp) {
@@ -995,7 +1012,9 @@ public final class PackVertexRepack {
                 return true;
             }
             case ENTITY_ID -> {
-                tmp[0] = entityId;
+                // mc_Entity.x carries the program-appropriate id: the block
+                // entity's id inside gbuffers_block, the entity's elsewhere.
+                tmp[0] = blockEntityId >= 0 ? blockEntityId : entityId;
                 tmp[1] = 0.0f;
                 tmp[2] = 0.0f;
                 tmp[3] = 0.0f;
@@ -1004,7 +1023,7 @@ public final class PackVertexRepack {
             }
             case ENTITY_INFO -> {
                 tmp[0] = entityId < 0 ? 1.0f : entityId / 65535.0f;
-                tmp[1] = 1.0f;
+                tmp[1] = blockEntityId < 0 ? 1.0f : blockEntityId / 65535.0f;
                 tmp[2] = 1.0f;
                 tmp[3] = 1.0f;
                 fillConstantComponents(dst, out, fieldBase, stride, expanded, scalar, tmp, components);
@@ -1264,7 +1283,7 @@ public final class PackVertexRepack {
                                      GlVertexLayout.Layout layout, int sourceBase,
                                      int sourceVertex, int expandedVertex, int drawMode,
                                      int vertexCount,
-                                     int entityId, DrawConstants constants, float[] out,
+                                     int entityId, int blockEntityId, DrawConstants constants, float[] out,
                                      RepackWork work) {
         out[0] = 0.0f;
         out[1] = 0.0f;
@@ -1387,15 +1406,15 @@ public final class PackVertexRepack {
             case ENTITY_ID -> {
                 // The float view of the id; integer scalars are rewritten bit-exact by
                 // the caller, so ids above 2^24 keep their bits there.
-                out[0] = entityId;
+                out[0] = blockEntityId >= 0 ? blockEntityId : entityId;
             }
             case ENTITY_INFO -> {
                 // The converter's iris_Entity vector: the vertex stage decodes
                 // round(component * 65535) with 65535 itself meaning "no id", so the
-                // entity id travels normalised and the two ids the repack does not
-                // carry (block entity, rendered item) are written as the none seat.
+                // entity and block-entity ids travel normalised and the id the
+                // repack does not carry (rendered item) is written as the none seat.
                 out[0] = entityId < 0 ? 1.0f : entityId / 65535.0f;
-                out[1] = 1.0f;
+                out[1] = blockEntityId < 0 ? 1.0f : blockEntityId / 65535.0f;
                 out[2] = 1.0f;
                 out[3] = 1.0f;
             }

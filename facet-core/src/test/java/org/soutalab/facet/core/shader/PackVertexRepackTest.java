@@ -239,6 +239,38 @@ class PackVertexRepackTest {
     }
 
     @Test
+    void blockEntityIdRidesIrisEntityYAndOwnsMcEntityX() {
+        // The TESR draw's id pair: entityId stays the entity channel (none on
+        // a block-entity draw), blockEntityId carries the block.properties id.
+        var info = new PackVertexRepack.Attribute("iris_Entity", 4,
+                PackVertexRepack.Scalar.FLOAT);
+        var result = PackVertexRepack.repackExpanded(itemQuad(), 4, 4, 7,
+                List.of(info), -1, 202, NONE);
+        assertNotNull(result);
+        ByteBuffer out = out(result);
+        assertEquals(1.0f, out.getFloat(0), 0.0f);
+        assertEquals(202 / 65535.0f, out.getFloat(4), 1.0e-9f);
+        assertEquals(1.0f, out.getFloat(8), 0.0f);
+
+        // mc_Entity.x resolves to the block id while a block-entity bracket is
+        // open - the seat gbuffers_block's block.properties lookups read - and
+        // it is bit-exact in the integer seat, like the entity id.
+        var block = PackVertexRepack.repackExpanded(itemQuad(), 4, 4, 7,
+                List.of(VERTEX4, ENTITY_UINT), 17, 0x01020304, NONE);
+        assertNotNull(block);
+        ByteBuffer blockOut = out(block);
+        for (int v = 0; v < block.vertexCount(); v++) {
+            assertEquals(0x01020304, blockOut.getInt(v * block.strideBytes() + 16),
+                    "mc_Entity.x prefers the block-entity id while the TESR bracket is open");
+        }
+        var entity = PackVertexRepack.repackExpanded(itemQuad(), 4, 4, 7,
+                List.of(VERTEX4, ENTITY_UINT), 17, -1, NONE);
+        assertNotNull(entity);
+        assertEquals(17, out(entity).getInt(16),
+                "with no block-entity bracket open mc_Entity.x keeps the entity id");
+    }
+
+    @Test
     void lightmapShortsTravelRawInMinecraftLightSpace() {
         // BLOCK format (3): pos3f, col4ub, tex2f, lm2s = 28 bytes; lightmap (240, 15).
         // The values travel raw (0..240): the lightmap texture matrix performs
@@ -669,7 +701,7 @@ class PackVertexRepackTest {
                 "the precomputed size disagrees with the array form's output");
         byte[] target = new byte[Math.toIntExact(byteSize)];
         int written = PackVertexRepack.repackExpandedInto(itemQuad(), 4, 4,
-                PackVertexRepack.GL_QUADS, attributes, 7, NONE,
+                PackVertexRepack.GL_QUADS, attributes, 7, -1, NONE,
                 MemorySegment.ofArray(target), 0L);
         assertEquals(result.vertexCount(), written);
         assertArrayEquals(result.vertices(), target,
@@ -688,7 +720,7 @@ class PackVertexRepackTest {
         assertNotNull(result);
         byte[] target = new byte[result.vertices().length + 16];
         int written = PackVertexRepack.repackExpandedInto(source, 4, 3,
-                PackVertexRepack.GL_TRIANGLES, attributes, -1, NONE,
+                PackVertexRepack.GL_TRIANGLES, attributes, -1, -1, NONE,
                 MemorySegment.ofArray(target), 16L);
         assertEquals(result.vertexCount(), written);
         for (int i = 0; i < 16; i++) {
@@ -705,15 +737,15 @@ class PackVertexRepackTest {
         MemorySegment room = MemorySegment.ofArray(new byte[4096]);
         // An unknown vertex format.
         assertEquals(-1, PackVertexRepack.repackExpandedInto(itemQuad(), 999, 4,
-                PackVertexRepack.GL_QUADS, attributes, 0, NONE, room, 0L));
+                PackVertexRepack.GL_QUADS, attributes, 0, -1, NONE, room, 0L));
         // A draw mode with no triangle expansion.
         assertEquals(-1, PackVertexRepack.repackExpandedInto(itemQuad(), 4, 4,
-                PackVertexRepack.GL_LINES, attributes, 0, NONE, room, 0L));
+                PackVertexRepack.GL_LINES, attributes, 0, -1, NONE, room, 0L));
         assertEquals(-1L, PackVertexRepack.expandedByteSize(
                 PackVertexRepack.GL_LINES, 4, attributes));
         // An attribute list that packs to nothing.
         assertEquals(-1, PackVertexRepack.repackExpandedInto(itemQuad(), 4, 4,
-                PackVertexRepack.GL_QUADS, List.of(), 0, NONE, room, 0L));
+                PackVertexRepack.GL_QUADS, List.of(), 0, -1, NONE, room, 0L));
         assertEquals(-1L, PackVertexRepack.expandedByteSize(
                 PackVertexRepack.GL_QUADS, 4, List.of()));
         // A target too small for the expansion.
@@ -721,7 +753,7 @@ class PackVertexRepackTest {
                 PackVertexRepack.GL_QUADS, 4, attributes);
         assertTrue(needed > 0);
         assertEquals(-1, PackVertexRepack.repackExpandedInto(itemQuad(), 4, 4,
-                PackVertexRepack.GL_QUADS, attributes, 0, NONE,
+                PackVertexRepack.GL_QUADS, attributes, 0, -1, NONE,
                 MemorySegment.ofArray(new byte[Math.toIntExact(needed) - 1]), 0L));
     }
 
@@ -741,14 +773,14 @@ class PackVertexRepackTest {
         byte[] target = new byte[Math.toIntExact(PackVertexRepack.expandedByteSize(
                 PackVertexRepack.GL_QUADS, 4, attributes)) + 8];
         int written = PackVertexRepack.repackExpandedInto(source, 4, 4,
-                PackVertexRepack.GL_QUADS, attributes, 7, NONE, target, 8);
+                PackVertexRepack.GL_QUADS, attributes, 7, -1, NONE, target, 8);
         assertEquals(result.vertexCount(), written);
         assertArrayEquals(result.vertices(),
                 java.util.Arrays.copyOfRange(target, 8, target.length),
                 "the reusable-array write differs from the array form");
         // A target one byte short is refused, exactly like the segment form.
         assertEquals(-1, PackVertexRepack.repackExpandedInto(source, 4, 4,
-                PackVertexRepack.GL_QUADS, attributes, 7, NONE,
+                PackVertexRepack.GL_QUADS, attributes, 7, -1, NONE,
                 new byte[target.length - 9], 8));
     }
 
@@ -774,11 +806,11 @@ class PackVertexRepackTest {
         byte[] targetB = new byte[expectedB.vertices().length];
         for (int iter = 0; iter < 4; iter++) {
             assertEquals(6, PackVertexRepack.repackExpandedInto(quadA, 4, 4,
-                    PackVertexRepack.GL_QUADS, fullAttrs, 101, NONE,
+                    PackVertexRepack.GL_QUADS, fullAttrs, 101, -1, NONE,
                     MemorySegment.ofArray(targetA), 0L));
             assertArrayEquals(expectedA.vertices(), targetA, "iter " + iter + " quadA");
             assertEquals(6, PackVertexRepack.repackExpandedInto(quadB, 4, 4,
-                    PackVertexRepack.GL_QUADS, fullAttrs, 202, NONE,
+                    PackVertexRepack.GL_QUADS, fullAttrs, 202, -1, NONE,
                     MemorySegment.ofArray(targetB), 0L));
             assertArrayEquals(expectedB.vertices(), targetB, "iter " + iter + " quadB");
         }
@@ -804,7 +836,7 @@ class PackVertexRepackTest {
             assertFalse(source.asByteBuffer().hasArray(),
                     "the test source must be array-less to cover the regression");
             int written = PackVertexRepack.repackExpandedInto(source, 4, 4,
-                    PackVertexRepack.GL_QUADS, attributes, 7, NONE,
+                    PackVertexRepack.GL_QUADS, attributes, 7, -1, NONE,
                     MemorySegment.ofArray(target), 0L);
             assertEquals(result.vertexCount(), written);
         }
@@ -826,7 +858,7 @@ class PackVertexRepackTest {
             MemorySegment source = arena.allocate(quad.length);
             source.copyFrom(MemorySegment.ofArray(quad));
             int written = PackVertexRepack.repackExpandedInto(source, 4, 4,
-                    PackVertexRepack.GL_QUADS, attributes, 7, NONE, target, 0);
+                    PackVertexRepack.GL_QUADS, attributes, 7, -1, NONE, target, 0);
             assertEquals(result.vertexCount(), written);
         }
         assertArrayEquals(result.vertices(), target,

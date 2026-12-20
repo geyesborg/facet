@@ -118,6 +118,7 @@ final class PackRepackCache implements AutoCloseable {
         int formatId;
         int drawMode;
         int entityId;
+        int blockEntityId;
         int attrHash;
         List<PackVertexRepack.Attribute> attributes;
         float[] constColor;
@@ -136,12 +137,13 @@ final class PackRepackCache implements AutoCloseable {
         }
 
         CacheKey(byte[] sourceBytes, int formatId, int drawMode, int entityId,
-                 PackVertexRepack.DrawConstants constants,
+                 int blockEntityId, PackVertexRepack.DrawConstants constants,
                  List<PackVertexRepack.Attribute> attributes, int attrHash) {
-            set(sourceBytes, formatId, drawMode, entityId, constants, attributes, attrHash);
+            set(sourceBytes, formatId, drawMode, entityId, blockEntityId, constants, attributes, attrHash);
         }
 
         CacheKey(byte[] sourceBytes, int formatId, int drawMode, int entityId,
+                 int blockEntityId,
                  float[] constColor, float[] constTex, float[] constLightmap,
                  List<PackVertexRepack.Attribute> attributes, int attrHash, int fastHash) {
             this.sourceBytes = sourceBytes;
@@ -149,6 +151,7 @@ final class PackRepackCache implements AutoCloseable {
             this.formatId = formatId;
             this.drawMode = drawMode;
             this.entityId = entityId;
+            this.blockEntityId = blockEntityId;
             this.attrHash = attrHash;
             this.attributes = attributes;
             this.constColor = constColor;
@@ -158,7 +161,7 @@ final class PackRepackCache implements AutoCloseable {
         }
 
         void set(byte[] sourceBytes, int formatId, int drawMode, int entityId,
-                 PackVertexRepack.DrawConstants constants,
+                 int blockEntityId, PackVertexRepack.DrawConstants constants,
                  List<PackVertexRepack.Attribute> attributes, int attrHash) {
             this.sourceBytes = sourceBytes;
             this.sourceAddress = 0L;
@@ -167,18 +170,19 @@ final class PackRepackCache implements AutoCloseable {
             this.formatId = formatId;
             this.drawMode = drawMode;
             this.entityId = entityId;
+            this.blockEntityId = blockEntityId;
             this.attrHash = attrHash;
             this.attributes = attributes;
             this.constColor = constants != null ? constants.color() : null;
             this.constTex = constants != null ? constants.texCoord() : null;
             this.constLightmap = constants != null ? constants.lightmap() : null;
             this.fastHash = computeFastHash(sourceBytes, formatId, drawMode, entityId,
-                    this.constColor, this.constTex, this.constLightmap, attrHash);
+                    blockEntityId, this.constColor, this.constTex, this.constLightmap, attrHash);
         }
 
         /** The native-span twin of {@link #set}: identical key facts and hash. */
         void setSpan(long sourceAddress, int byteLength, int formatId, int drawMode,
-                     int entityId, PackVertexRepack.DrawConstants constants,
+                     int entityId, int blockEntityId, PackVertexRepack.DrawConstants constants,
                      List<PackVertexRepack.Attribute> attributes, int attrHash) {
             this.sourceBytes = null;
             this.sourceAddress = sourceAddress;
@@ -187,13 +191,14 @@ final class PackRepackCache implements AutoCloseable {
             this.formatId = formatId;
             this.drawMode = drawMode;
             this.entityId = entityId;
+            this.blockEntityId = blockEntityId;
             this.attrHash = attrHash;
             this.attributes = attributes;
             this.constColor = constants != null ? constants.color() : null;
             this.constTex = constants != null ? constants.texCoord() : null;
             this.constLightmap = constants != null ? constants.lightmap() : null;
             this.fastHash = computeFastHashNative(sourceAddress, byteLength, formatId,
-                    drawMode, entityId, this.constColor, this.constTex,
+                    drawMode, entityId, blockEntityId, this.constColor, this.constTex,
                     this.constLightmap, attrHash);
         }
 
@@ -208,17 +213,17 @@ final class PackRepackCache implements AutoCloseable {
                     org.lwjgl.system.MemoryUtil.memByteBuffer(sourceAddress, byteLength)
                             .get(owned);
                 }
-                return new CacheKey(owned, formatId, drawMode, entityId,
+                return new CacheKey(owned, formatId, drawMode, entityId, blockEntityId,
                         constColor, constTex, constLightmap, attributes, attrHash, fastHash);
             }
-            return new CacheKey(sourceBytes, formatId, drawMode, entityId,
+            return new CacheKey(sourceBytes, formatId, drawMode, entityId, blockEntityId,
                     constColor, constTex, constLightmap, attributes, attrHash, fastHash);
         }
 
         CacheKey copyForPersistence() {
             return new CacheKey(
                     Arrays.copyOf(sourceBytes, sourceBytes.length),
-                    formatId, drawMode, entityId,
+                    formatId, drawMode, entityId, blockEntityId,
                     new PackVertexRepack.DrawConstants(
                             constColor != null ? Arrays.copyOf(constColor, constColor.length) : null,
                             constTex != null ? Arrays.copyOf(constTex, constTex.length) : null,
@@ -275,6 +280,7 @@ final class PackRepackCache implements AutoCloseable {
                     && this.formatId == other.formatId
                     && this.drawMode == other.drawMode
                     && this.entityId == other.entityId
+                    && this.blockEntityId == other.blockEntityId
                     && this.attrHash == other.attrHash
                     && floatArrayEquals(this.constColor, other.constColor)
                     && floatArrayEquals(this.constTex, other.constTex)
@@ -419,10 +425,10 @@ final class PackRepackCache implements AutoCloseable {
     }
 
     CacheKey buildKey(byte[] sourceBytes, int formatId, int drawMode, int entityId,
-                      PackVertexRepack.DrawConstants constants,
+                      int blockEntityId, PackVertexRepack.DrawConstants constants,
                       List<PackVertexRepack.Attribute> attributes) {
-        return new CacheKey(sourceBytes, formatId, drawMode, entityId, constants, attributes,
-                resolveAttrHash(attributes));
+        return new CacheKey(sourceBytes, formatId, drawMode, entityId, blockEntityId,
+                constants, attributes, resolveAttrHash(attributes));
     }
 
     /**
@@ -431,10 +437,10 @@ final class PackRepackCache implements AutoCloseable {
      * via {@link #materializeProbeKey()}.
      */
     Hit lookupProbe(byte[] sourceBytes, int formatId, int drawMode, int entityId,
-                    PackVertexRepack.DrawConstants constants,
+                    int blockEntityId, PackVertexRepack.DrawConstants constants,
                     List<PackVertexRepack.Attribute> attributes) {
-        probeKey.set(sourceBytes, formatId, drawMode, entityId, constants, attributes,
-                resolveAttrHash(attributes));
+        probeKey.set(sourceBytes, formatId, drawMode, entityId, blockEntityId,
+                constants, attributes, resolveAttrHash(attributes));
         Hit intra = intraFrame.get(probeKey);
         if (intra != null) {
             intraFrameHits++;
@@ -465,10 +471,10 @@ final class PackRepackCache implements AutoCloseable {
      * {@link #materializeProbeKey()} as with the array form.
      */
     Hit lookupProbe(MemorySegment source, int formatId, int drawMode, int entityId,
-                    PackVertexRepack.DrawConstants constants,
+                    int blockEntityId, PackVertexRepack.DrawConstants constants,
                     List<PackVertexRepack.Attribute> attributes) {
         probeKey.setSpan(source.address(), (int) source.byteSize(), formatId, drawMode,
-                entityId, constants, attributes, resolveAttrHash(attributes));
+                entityId, blockEntityId, constants, attributes, resolveAttrHash(attributes));
         Hit intra = intraFrame.get(probeKey);
         if (intra != null) {
             intraFrameHits++;
@@ -678,12 +684,14 @@ final class PackRepackCache implements AutoCloseable {
      * plus metadata. Full byte equality is still checked in {@link CacheKey#equals(Object)}.
      */
     static int computeFastHash(byte[] bytes, int formatId, int drawMode, int entityId,
+                               int blockEntityId,
                                float[] constColor, float[] constTex, float[] constLightmap,
                                int attrHash) {
         long h = 0x9E3779B97F4A7C15L;
         h = mix(h ^ bytes.length);
         h = mix(h ^ ((long) formatId << 32) ^ (drawMode & 0xFFFFFFFFL));
         h = mix(h ^ ((long) entityId << 32) ^ (attrHash & 0xFFFFFFFFL));
+        h = mix(h ^ blockEntityId);
         h = mixFloats(h, constColor);
         h = mixFloats(h, constTex);
         h = mixFloats(h, constLightmap);
@@ -711,13 +719,14 @@ final class PackRepackCache implements AutoCloseable {
      * not by platform byte order.
      */
     static int computeFastHashNative(long address, int byteLength, int formatId,
-                                     int drawMode, int entityId,
+                                     int drawMode, int entityId, int blockEntityId,
                                      float[] constColor, float[] constTex,
                                      float[] constLightmap, int attrHash) {
         long h = 0x9E3779B97F4A7C15L;
         h = mix(h ^ byteLength);
         h = mix(h ^ ((long) formatId << 32) ^ (drawMode & 0xFFFFFFFFL));
         h = mix(h ^ ((long) entityId << 32) ^ (attrHash & 0xFFFFFFFFL));
+        h = mix(h ^ blockEntityId);
         h = mixFloats(h, constColor);
         h = mixFloats(h, constTex);
         h = mixFloats(h, constLightmap);

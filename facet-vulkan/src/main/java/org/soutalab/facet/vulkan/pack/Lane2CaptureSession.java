@@ -50,6 +50,7 @@ public final class Lane2CaptureSession {
             long textureView,
             long textureSampler,
             int entityId,
+            int blockEntityId,
             PackVertexRepack.DrawConstants constants,
             boolean player,
             int renderedItemId) {
@@ -63,7 +64,7 @@ public final class Lane2CaptureSession {
                        float[] projection, long textureView, long textureSampler,
                        int entityId, PackVertexRepack.DrawConstants constants) {
             this(vertices, formatId, drawMode, modelView, projection, textureView,
-                    textureSampler, entityId, constants, false, -1);
+                    textureSampler, entityId, -1, constants, false, -1);
         }
 
         /** How many source vertices the payload carries (bytes / the layout's stride). */
@@ -236,6 +237,7 @@ public final class Lane2CaptureSession {
                                  long vertexAddress, int byteLength, int formatId, int drawMode,
                                  float[] modelView, float[] projection,
                                  long textureView, long textureSampler, int entityId,
+                                 int blockEntityId,
                                  PackVertexRepack.DrawConstants constants,
                                  boolean player, int renderedItemId) {
         if (!this.exclusiveCapture || this.captureRing == null) {
@@ -254,7 +256,7 @@ public final class Lane2CaptureSession {
         // entry of id n sits at index n - 1 in both stores.
         this.captureRing.appendEntry(vertexAddress, byteLength, formatId, drawMode,
                 modelView, projection, textureView, textureSampler, entityId,
-                constants, player, renderedItemId);
+                blockEntityId, constants, player, renderedItemId);
         payloads.add(null);
         return id;
     }
@@ -283,6 +285,7 @@ public final class Lane2CaptureSession {
                     this.captureRing.entryTextureView(index),
                     this.captureRing.entryTextureSampler(index),
                     this.captureRing.entryEntityId(index),
+                    this.captureRing.entryBlockEntityId(index),
                     this.captureRing.entryConstants(index),
                     this.captureRing.entryPlayer(index),
                     this.captureRing.entryRenderedItemId(index));
@@ -411,6 +414,21 @@ public final class Lane2CaptureSession {
         }
         Payload payload = slot(index);
         return payload != null ? payload.entityId() : 0;
+    }
+
+    /**
+     * The draw's block-entity id ({@code block.properties}), resolved through
+     * the TESR bracket's own channel - a TESR no longer lands in the entity
+     * stack, so the two ids never conflate in one slot. -1 outside a TESR
+     * bracket and 0 for a missing input, matching {@link #inputEntityId}.
+     */
+    public int inputBlockEntityId(long id) {
+        int index = (int) (id - 1L);
+        if (inputRingBacked(id)) {
+            return this.captureRing.entryBlockEntityId(index);
+        }
+        Payload payload = slot(index);
+        return payload != null ? payload.blockEntityId() : -1;
     }
 
     public int inputRenderedItemId(long id) {
@@ -549,6 +567,7 @@ public final class Lane2CaptureSession {
         int formatId;
         int drawMode;
         int entityId;
+        int blockEntityId;
         int renderedItemId;
         int vertexCount;
         PackVertexRepack.DrawConstants constants;
@@ -572,6 +591,7 @@ public final class Lane2CaptureSession {
             facts.formatId = this.captureRing.entryFormatId(index);
             facts.drawMode = this.captureRing.entryDrawMode(index);
             facts.entityId = this.captureRing.entryEntityId(index);
+            facts.blockEntityId = this.captureRing.entryBlockEntityId(index);
             facts.renderedItemId = this.captureRing.entryRenderedItemId(index);
             facts.constants = this.captureRing.entryConstants(index);
             facts.segment = this.captureRing.entrySegment(index);
@@ -588,6 +608,7 @@ public final class Lane2CaptureSession {
             facts.formatId = payload.formatId();
             facts.drawMode = payload.drawMode();
             facts.entityId = payload.entityId();
+            facts.blockEntityId = payload.blockEntityId();
             facts.renderedItemId = payload.renderedItemId();
             facts.constants = payload.constants();
             facts.segment = null;
@@ -602,6 +623,7 @@ public final class Lane2CaptureSession {
             facts.formatId = 0;
             facts.drawMode = 0;
             facts.entityId = 0;
+            facts.blockEntityId = -1;
             facts.renderedItemId = -1;
             facts.constants = null;
             facts.segment = null;
