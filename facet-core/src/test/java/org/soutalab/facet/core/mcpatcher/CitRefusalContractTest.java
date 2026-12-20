@@ -196,8 +196,11 @@ class CitRefusalContractTest {
     }
 
     @Test
-    void armorWithoutAPlainTextureIsRefused() throws IOException {
-        assertRefused("type=armor\nitems=minecraft:diamond_chestplate\ntexture.diamond_layer_1=a\n", "texture=");
+    void armorWithOnlyNamedLayerSheetsInstalls() throws IOException {
+        String text = "type=armor\nitems=minecraft:diamond_chestplate\ntexture.diamond_layer_1=a\n";
+        assertNull(CitRule.refusal(props(text)));
+        assertEquals(1, scan("named", text).index().citRules().size());
+        assertRefused("type=armor\nitems=minecraft:diamond_chestplate\n", "texture=");
     }
 
     @Test
@@ -221,7 +224,7 @@ class CitRefusalContractTest {
         assertRefused(ARMOR + "enchantmentID=16\n", "enchantmentID=");
         assertRefused(ARMOR + "damagePercent=50\n", "damagePercent=");
         assertRefused(ARMOR + "nbt=display.Name\n", "nbt=");
-        assertRefused(ARMOR + "texture.diamond_layer_1=a\n", "texture.diamond_layer_1=");
+        assertRefused(ARMOR + "texture.diamond=a\n", "texture.diamond=");
         CitRule old = CitRule.parse(props(ARMOR + "enchantmentID=16\n"), "r");
         assertTrue(CitMatcher.matches(old, chest(0, 400)), "the widening this refusal prevents");
     }
