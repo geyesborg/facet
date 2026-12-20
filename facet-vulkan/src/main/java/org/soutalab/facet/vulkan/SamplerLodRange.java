@@ -6,9 +6,8 @@ package org.soutalab.facet.vulkan;
  * <p>
  * The request is the values the game recorded in {@code GL_TEXTURE_MIN_LOD},
  * {@code GL_TEXTURE_MAX_LOD} and {@code GL_TEXTURE_LOD_BIAS} for a texture (see
- * {@code TextureParameterRecord}: the float spellings are rounded to the int record at the
- * capture seat, so a fractional LOD or bias arrives quantised; that is disclosed, not
- * widened here). GL's initial values are -1000, 1000 and 0. Every mirror sampler was built
+ * {@code TextureParameterRecord}: the float side-record carries the exact fractional value).
+ * GL's initial values are -1000, 1000 and 0. Every mirror sampler was built
  * with {@code minLod 0}, {@code maxLod} = the mirror's reach and bias 0 while the parameters
  * went unread, and the initial values - or unrecorded parameters, which the readers fold to
  * them - resolve to exactly that historical configuration.
