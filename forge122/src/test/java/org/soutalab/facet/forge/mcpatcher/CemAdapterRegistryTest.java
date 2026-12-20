@@ -128,7 +128,7 @@ class CemAdapterRegistryTest {
         Map<String, ModelRenderer> parts = CemAdapterRegistry.resolveParts(
                 model, CemAdapterRegistry.adapterForModel("villager"));
         assertTrue(parts.keySet().containsAll(
-                java.util.Set.of("head", "body", "leg_right", "leg_left")));
+                java.util.Set.of("head", "body", "nose", "arm_right", "arm_left")));
         assertNotNull(parts.get("head"));
         assertNotNull(parts.get("body"));
     }
@@ -141,7 +141,7 @@ class CemAdapterRegistryTest {
         Map<String, ModelRenderer> parts = CemAdapterRegistry.resolveParts(
                 model, CemAdapterRegistry.adapterForModel("witch"));
         assertTrue(parts.keySet().containsAll(
-                java.util.Set.of("head", "body", "leg_right", "leg_left")));
+                java.util.Set.of("head", "body", "nose", "arm_right", "arm_left")));
         assertNotNull(parts.get("head"));
         assertNotNull(parts.get("body"));
         assertEquals(List.of("villager"),
