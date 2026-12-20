@@ -460,6 +460,16 @@ public final class CaptureUploadContext implements TextureUploadContext {
         }
     }
 
+    /** The vector spelling: {@code GL_TEXTURE_BORDER_COLOR} on the bound texture (#2760). */
+    public void setTextureBorderColorBound(int target, float red, float green, float blue,
+            float alpha, String site) {
+        int bound = boundTextureForParameter(target);
+        if (bound != -2) {
+            VulkanTextureRegistry.captureStore().parameters()
+                    .setBorderColor(bound, red, green, blue, alpha, site);
+        }
+    }
+
     public void noteTextureCopy(String name, int target, int level, int xoffset, int yoffset,
                                           int x, int y, int width, int height) {
         this.textureCopyRequests++;
@@ -586,6 +596,13 @@ public final class CaptureUploadContext implements TextureUploadContext {
     /** The float spelling of {@link #setTextureParameter}: fractional values survive unrounded. */
     public void setTextureParameterFloat(int textureName, int pname, float value, String site) {
         VulkanTextureRegistry.captureStore().parameters().setFloat(textureName, pname, value, site);
+    }
+
+    /** The vector spelling: {@code GL_TEXTURE_BORDER_COLOR} on the named texture (#2760). */
+    public void setTextureBorderColor(int textureName, float red, float green, float blue,
+            float alpha, String site) {
+        VulkanTextureRegistry.captureStore().parameters()
+                .setBorderColor(textureName, red, green, blue, alpha, site);
     }
 
     static String callSite(int limit) {
