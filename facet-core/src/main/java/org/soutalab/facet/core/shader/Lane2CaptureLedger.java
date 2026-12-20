@@ -40,7 +40,7 @@ public final class Lane2CaptureLedger {
     /** What a captured input is, as the capture seat classified it. */
     public enum InputKind {
         SKY, ENTITY, BLOCK_ENTITY, PARTICLE, TESR, MODEL, HAND, CLOUD, WEATHER, WATER,
-        DESTROY, WORLD_BORDER, BEACON_BEAM, OTHER
+        DESTROY, WORLD_BORDER, BEACON_BEAM, ARMOR_GLINT, OTHER
     }
 
     /**
@@ -235,7 +235,8 @@ public final class Lane2CaptureLedger {
             }
             return switch (kind) {
                 case SKY -> Window.SKY;
-                case ENTITY, BLOCK_ENTITY, TESR, MODEL, DESTROY, BEACON_BEAM -> Window.ENTITIES;
+                case ENTITY, BLOCK_ENTITY, TESR, MODEL, DESTROY, BEACON_BEAM,
+                        ARMOR_GLINT -> Window.ENTITIES;
                 case PARTICLE, HAND, CLOUD, WEATHER, WATER, WORLD_BORDER -> Window.TRANSLUCENT_TAIL;
                 case OTHER -> Window.ENTITIES;
             };
@@ -276,6 +277,12 @@ public final class Lane2CaptureLedger {
                 // kind), and the pack's beacon.beam.depth directive is carried
                 // by ShaderProperties.beaconBeamDepth on the compiler side.
                 case BEACON_BEAM -> "gbuffers_beaconbeam";
+                // The armor/item enchantment glint: a declared gbuffers program
+                // the capture never routed. Its blend/depth state is fixed by
+                // the ProgramId's built-in defaults, so the translucent split
+                // that chooses a *_translucent variant does not apply;
+                // OptiFine declares no translucent form for it.
+                case ARMOR_GLINT -> "gbuffers_armor_glint";
                 case OTHER -> null;
             };
         }

@@ -69,6 +69,12 @@ class PackLane2RenderStageContractTest {
         assertEquals(22, PackLane2Windows.renderStageOrdinal(
                 input(Lane2CaptureLedger.InputKind.WORLD_BORDER, false,
                         Lane2CaptureLedger.SkySubStage.NONE)));
+        // The glint is a draw of the entity pass itself (a worn-armor
+        // overlay), so it reports the ENTITIES stage like the entity it
+        // decorates.
+        assertEquals(11, PackLane2Windows.renderStageOrdinal(
+                input(Lane2CaptureLedger.InputKind.ARMOR_GLINT, false,
+                        Lane2CaptureLedger.SkySubStage.NONE)));
         assertEquals(0, PackLane2Windows.renderStageOrdinal(
                 input(Lane2CaptureLedger.InputKind.OTHER, false,
                         Lane2CaptureLedger.SkySubStage.NONE)));

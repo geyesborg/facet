@@ -14891,6 +14891,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // the beam batches submitted inside it route to the pack's own
             // gbuffers_beaconbeam program instead of gbuffers_block.
             kind = org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.BEACON_BEAM;
+        } else if (org.soutalab.facet.vulkan.FramePassTimings.armorGlintSectionActive()) {
+            // The enchantment glint (LayerArmorBase.renderEnchantedGlint for worn
+            // armor): nested inside the entity draw it overlays, so this arm must
+            // read ahead of the block-entity/entity arms it nests inside.
+            kind = org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.ARMOR_GLINT;
         } else if (org.soutalab.facet.vulkan.FramePassTimings.blockEntitiesSectionActive()) {
             // Ahead of the entities section: TESR rendering nests inside the
             // entity phase, and a batch submitted through the dispatcher is a
