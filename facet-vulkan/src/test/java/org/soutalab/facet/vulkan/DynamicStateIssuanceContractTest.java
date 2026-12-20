@@ -316,6 +316,49 @@ class DynamicStateIssuanceContractTest {
         }
     }
 
+    // #2547, third seat (GUI flash and the same four VUIDs persist with #2567 in build,
+    // first inventory frame): a captured group's dynamic state is issued at capture time,
+    // into whatever buffer/pass/bind context was open then, and the segment's draws record
+    // later at facet$flushBatchSegment. bindState deduping against the capture-time
+    // trackers is only sound if nothing between capture and execution switched the buffer
+    // or bound a pipeline declaring fewer dynamic states - the drain-head reset cannot
+    // cover a switch inside its own loop. The inline execution seat must reset every
+    // tracker before the executor runs, so bindState owns the issuance in the buffer the
+    // draws record into (the offload arm resets at its splice resume).
+    @Test
+    void batchSegmentExecutionResetsTrackersBeforeExecuting() throws IOException {
+        String body = methodBody(read(VULKAN + "Lane2ImmediateRecorder.java"),
+                "boolean facet$flushBatchSegment()");
+        int execute = body.indexOf("this.batchExecutor.execute(");
+        assertTrue(execute >= 0, "the inline arm still executes the plan");
+        int reset = body.indexOf("facet$resetDynamicStateTrackers()");
+        assertTrue(reset >= 0 && reset < execute,
+                "facet$flushBatchSegment must reset every dynamic-state tracker before the"
+                        + " inline execution - bindState must not dedup against capture-time"
+                        + " issuance recorded into an earlier buffer/pass/bind context"
+                        + " (VUID-07831/07832/07834/07847)");
+    }
+
+    // #2547, model-run half of the same seat: a pending model run's state is issued when
+    // the run is queued and re-issued at facet$flushPendingModelRun, deduped against the
+    // queue-time trackers. The model pipeline declares exactly the viewport, scissor,
+    // depth-bias and stencil states logged unset at the first inventory frame, and the
+    // flush may record into a different buffer/pass/bind context than the queueing did.
+    // The flush must reset every tracker before its re-issue, on the segment seat's terms.
+    @Test
+    void pendingModelRunFlushResetsTrackersBeforeReissuing() throws IOException {
+        String body = methodBody(read(VULKAN + "Lane2ImmediateRecorder.java"),
+                "void facet$flushPendingModelRun()");
+        int reissue = body.indexOf("facet$issueViewportScissor(");
+        assertTrue(reissue >= 0, "the flush still re-issues the run's viewport/scissor");
+        int reset = body.indexOf("facet$resetDynamicStateTrackers()");
+        assertTrue(reset >= 0 && reset < reissue,
+                "facet$flushPendingModelRun must reset every dynamic-state tracker before"
+                        + " re-issuing the run's state - the re-issue must not dedup against"
+                        + " queue-time issuance from an earlier buffer/pass/bind context"
+                        + " (VUID-07831/07832/07834/07847)");
+    }
+
     // The pairing census: for every pipeline-creation seat that declares the front face
     // dynamic, the file named here must carry the issuance seat its draws run under. A new
     // declaring seat fails this test until its issuance seat is named - the audit that
