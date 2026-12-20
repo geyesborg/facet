@@ -145,6 +145,43 @@ class PackAlphaTestContractTest {
                 "the discard seat is matched whitespace-tolerantly:\n" + baked);
     }
 
+    /** The injected statement appears once per exit path when the pack early-returns. */
+    private static final String INJECTED_FRAGMENT_EARLY_RETURN = """
+            #version 450
+            layout (location = 0) out vec4 iris_FragData0;
+            uniform float iris_currentAlphaTest;
+            void main() {
+                iris_FragData0 = vec4(1.0);
+                if (iris_FragData0.a > 0.9) {
+                    if (iris_FragData0.a <= iris_currentAlphaTest) discard;
+                    return;
+                }
+                if (iris_FragData0.a <= iris_currentAlphaTest) discard;
+            }
+            """;
+
+    private static int occurrences(String haystack, String needle) {
+        int count = 0;
+        for (int i = haystack.indexOf(needle); i >= 0; i = haystack.indexOf(needle, i + 1)) {
+            count++;
+        }
+        return count;
+    }
+
+    @Test
+    void bakeRewritesEveryInjectedCopyOnEveryExitPath() {
+        String baked = FacetPackCompiler.bakeAlphaTest(
+                INJECTED_FRAGMENT_EARLY_RETURN, new AlphaTest(AlphaTestFunction.LESS, 0.5f));
+        assertEquals(2, occurrences(baked, "if (!(iris_FragData0.a < iris_currentAlphaTest))"),
+                "every exit path carries the resolved comparison:\n" + baked);
+        assertFalse(baked.contains("iris_FragData0.a <="),
+                "no exit path may keep the unbaked <= form:\n" + baked);
+
+        String off = FacetPackCompiler.bakeAlphaTest(INJECTED_FRAGMENT_EARLY_RETURN, AlphaTest.ALWAYS);
+        assertFalse(off.contains("discard"),
+                "a disabled test removes the discard on every exit path:\n" + off);
+    }
+
     @Test
     void bakeLeavesAFragmentWithoutTheInjectedSeatsUntouched() {
         String plain = """
