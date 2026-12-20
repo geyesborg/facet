@@ -163,7 +163,10 @@ public final class CemProgram {
             for (CemAnimation anim : entry.animations()) {
                 CemVariableType v = anim.variable();
                 if (v == CemVariableType.SX || v == CemVariableType.SY || v == CemVariableType.SZ) {
-                    scaled.add(parts.get(anim.targetPartIndex()).id() + "." + v.key());
+                    String scaledName = parts.get(anim.targetPartIndex()).id() + "." + v.key();
+                    if (!scaled.contains(scaledName)) {
+                        scaled.add(scaledName);
+                    }
                 }
             }
         }
@@ -189,7 +192,7 @@ public final class CemProgram {
         if (!part.boxes().isEmpty() || !part.sprites().isEmpty()) {
             geometry.add(id);
         }
-        if (part.scale() != 1.0f) {
+        if (part.scale() != 1.0f && !scaled.contains(id)) {
             scaled.add(id);
         }
         String sheet = resolveTexturePath(part.texture());
