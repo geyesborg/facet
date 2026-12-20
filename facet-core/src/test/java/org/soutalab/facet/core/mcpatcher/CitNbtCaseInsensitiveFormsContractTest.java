@@ -79,7 +79,7 @@ class CitNbtCaseInsensitiveFormsContractTest {
 
     @Test
     void stillUnimplementedFormsStayRefused() {
-        for (String form : new String[]{"raw:x"}) {
+        for (String form : new String[]{"raw:{a:1}"}) {
             String reason = CitRule.refusal(props(ARMOR + "nbt.display.Name=" + form + "\n"));
             assertTrue(reason != null && reason.contains("not supported"),
                     form + " -> " + reason);
