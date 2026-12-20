@@ -182,8 +182,12 @@ class CemAdapterRegistryTest {
         assertEquals(10, ghast.size());
         assertEquals(9, new java.util.HashSet<>(ghast.values()).size() - 1);
 
+        // ModelSlime(0) is the outer-layer form: its constructor only builds
+        // slimeBodies and leaves the eyes/mouth null (vanilla bytecode: the
+        // <= 0 branch skips those putfields). The main model, ModelSlime(16)
+        // as constructed by RenderSlime, builds every part.
         Map<String, ModelRenderer> slime = CemAdapterRegistry.resolveParts(
-                new ModelSlime(0), CemAdapterRegistry.adapterForModel("slime"));
+                new ModelSlime(16), CemAdapterRegistry.adapterForModel("slime"));
         assertEquals(CemAdapterRegistry.adapterForModel("slime").partFields().keySet(),
                 slime.keySet());
         assertNotNull(slime.get("body"));
