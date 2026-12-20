@@ -1065,14 +1065,160 @@ public final class ShaderFrameStateFeeder {
         if (!state.biomeIdsByDefine.isEmpty()) {
             return;
         }
+        java.util.Map<String, Integer> idsByRegistryName = new java.util.HashMap<>();
         for (net.minecraft.world.biome.Biome biome : net.minecraft.world.biome.Biome.REGISTRY) {
             net.minecraft.util.ResourceLocation name =
                     net.minecraft.world.biome.Biome.REGISTRY.getNameForObject(biome);
             if (name != null) {
+                int id = net.minecraft.world.biome.Biome.getIdForBiome(biome);
                 state.biomeIdsByDefine.put(
-                        "BIOME_" + name.getPath().toUpperCase(java.util.Locale.ROOT),
-                        net.minecraft.world.biome.Biome.getIdForBiome(biome));
+                        "BIOME_" + name.getPath().toUpperCase(java.util.Locale.ROOT), id);
+                idsByRegistryName.putIfAbsent(name.toString(), id);
             }
+        }
+        applyBiomeAliases(state.biomeIdsByDefine, idsByRegistryName);
+    }
+
+    /**
+     * The id {@code BIOME_<modern name>} resolves to when the modern biome has
+     * no 1.12.2 equivalent at all: registered so a custom uniform that
+     * references the constant stays evaluable, but the value is neither a real
+     * registry id (those are non-negative) nor {@code -1} (the unmapped
+     * convention other inputs use), so {@code biome == BIOME_LUSH_CAVES} is
+     * always false and {@code biome != BIOME_LUSH_CAVES} always true - the
+     * honest reading on a host where the biome cannot exist.
+     */
+    static final int BIOME_NEVER_MATCH = Integer.MIN_VALUE;
+
+    /**
+     * Modern (1.13+/Iris-era) biome registry paths mapped to the 1.12.2
+     * registry name of the same biome. Packs written for newer versions spell
+     * the OptiFine/Iris-era names ({@code snowy_plains}, {@code dark_forest},
+     * {@code badlands}...); 1.12.2's registry still carries the pre-flattening
+     * paths ({@code ice_plains}, {@code roofed_forest}, {@code mesa}...), so a
+     * custom uniform comparing {@code biome == BIOME_SNOWY_PLAINS} found no
+     * such constant and dropped. Each modern spelling - both the 1.13-1.17
+     * intermediate names and the 1.18+ current ones - aliases the biome it
+     * renamed FROM.
+     */
+    private static final java.util.Map<String, String> MODERN_TO_LEGACY_BIOME;
+
+    static {
+        java.util.Map<String, String> m = new java.util.HashMap<>();
+        // Plains / desert / forest family.
+        m.put("snowy_plains", "minecraft:ice_plains");
+        m.put("snowy_mountains", "minecraft:ice_mountains");
+        m.put("sunflower_plains", "minecraft:mutated_plains");
+        m.put("desert_lakes", "minecraft:mutated_desert");
+        m.put("wooded_hills", "minecraft:forest_hills");
+        m.put("flower_forest", "minecraft:mutated_forest");
+        m.put("tall_birch_forest", "minecraft:mutated_birch_forest");
+        m.put("old_growth_birch_forest", "minecraft:mutated_birch_forest");
+        m.put("tall_birch_hills", "minecraft:mutated_birch_forest_hills");
+        // Mountain family.
+        m.put("windswept_hills", "minecraft:extreme_hills");
+        m.put("mountain_edge", "minecraft:smaller_extreme_hills");
+        m.put("windswept_forest", "minecraft:extreme_hills_plus");
+        m.put("wooded_mountains", "minecraft:extreme_hills_plus");
+        m.put("gravelly_mountains", "minecraft:mutated_extreme_hills");
+        m.put("windswept_gravelly_hills", "minecraft:mutated_extreme_hills");
+        m.put("gravelly_mountains+", "minecraft:mutated_extreme_hills");
+        // Swamp / river / ocean family.
+        m.put("swamp", "minecraft:swampland");
+        m.put("swamp_hills", "minecraft:mutated_swampland");
+        m.put("warm_ocean", "minecraft:ocean");
+        m.put("lukewarm_ocean", "minecraft:ocean");
+        m.put("cold_ocean", "minecraft:ocean");
+        m.put("deep_lukewarm_ocean", "minecraft:deep_ocean");
+        m.put("deep_cold_ocean", "minecraft:deep_ocean");
+        m.put("deep_frozen_ocean", "minecraft:frozen_ocean");
+        // Beach family.
+        m.put("beach", "minecraft:beaches");
+        m.put("snowy_beach", "minecraft:cold_beach");
+        m.put("stony_shore", "minecraft:stone_beach");
+        // Taiga family.
+        m.put("snowy_taiga", "minecraft:cold_taiga");
+        m.put("snowy_taiga_hills", "minecraft:cold_taiga_hills");
+        m.put("snowy_taiga_mountains", "minecraft:mutated_taiga_cold");
+        m.put("taiga_mountains", "minecraft:mutated_taiga");
+        m.put("giant_tree_taiga", "minecraft:redwood_taiga");
+        m.put("old_growth_pine_taiga", "minecraft:redwood_taiga");
+        m.put("giant_tree_taiga_hills", "minecraft:redwood_taiga_hills");
+        m.put("giant_spruce_taiga", "minecraft:mutated_redwood_taiga");
+        m.put("old_growth_spruce_taiga", "minecraft:mutated_redwood_taiga");
+        m.put("giant_spruce_taiga_hills", "minecraft:mutated_redwood_taiga_hills");
+        // Jungle family.
+        m.put("sparse_jungle", "minecraft:jungle_edge");
+        m.put("modified_jungle", "minecraft:mutated_jungle");
+        m.put("modified_jungle_edge", "minecraft:mutated_jungle_edge");
+        // Dark forest family.
+        m.put("dark_forest", "minecraft:roofed_forest");
+        m.put("dark_forest_hills", "minecraft:mutated_roofed_forest");
+        // Savanna family.
+        m.put("savanna_plateau", "minecraft:savanna_rock");
+        m.put("shattered_savanna", "minecraft:mutated_savanna");
+        m.put("windswept_savanna", "minecraft:mutated_savanna");
+        m.put("shattered_savanna_plateau", "minecraft:mutated_savanna_rock");
+        // Badlands family.
+        m.put("badlands", "minecraft:mesa");
+        m.put("badlands_plateau", "minecraft:mesa_rock");
+        m.put("wooded_badlands_plateau", "minecraft:mesa_clear_rock");
+        m.put("wooded_badlands", "minecraft:mesa_clear_rock");
+        m.put("modified_badlands_plateau", "minecraft:mutated_mesa_clear_rock");
+        m.put("modified_wooded_badlands_plateau", "minecraft:mutated_mesa_rock");
+        m.put("eroded_badlands", "minecraft:mutated_mesa");
+        // Ice spikes / mushroom / void.
+        m.put("ice_spikes", "minecraft:mutated_ice_flats");
+        m.put("mushroom_fields", "minecraft:mushroom_island");
+        m.put("mushroom_field_shore", "minecraft:mushroom_island_shore");
+        m.put("the_void", "minecraft:void");
+        // Nether / End dimensions: 1.12.2 carries a single biome per
+        // dimension, so every modern Nether or End biome aliases it.
+        m.put("the_nether", "minecraft:hell");
+        m.put("nether_wastes", "minecraft:hell");
+        m.put("soul_sand_valley", "minecraft:hell");
+        m.put("crimson_forest", "minecraft:hell");
+        m.put("warped_forest", "minecraft:hell");
+        m.put("basalt_deltas", "minecraft:hell");
+        m.put("the_end", "minecraft:sky");
+        m.put("end_highlands", "minecraft:sky");
+        m.put("end_midlands", "minecraft:sky");
+        m.put("small_end_islands", "minecraft:sky");
+        m.put("end_barrens", "minecraft:sky");
+        MODERN_TO_LEGACY_BIOME = java.util.Collections.unmodifiableMap(m);
+    }
+
+    /**
+     * Modern biome names that no 1.12.2 biome can stand in for (caves,
+     * mountain sub-biomes, newer Overworld additions): still registered at
+     * {@link #BIOME_NEVER_MATCH} so a referencing custom uniform keeps
+     * evaluating - the comparison just never holds.
+     */
+    private static final java.util.Set<String> NEVER_MATCH_BIOMES =
+            java.util.Collections.unmodifiableSet(new java.util.HashSet<>(java.util.Arrays.asList(
+                    "bamboo_jungle", "bamboo_jungle_hills", "meadow", "grove",
+                    "snowy_slopes", "jagged_peaks", "frozen_peaks", "stony_peaks",
+                    "lush_caves", "dripstone_caves", "deep_dark", "mangrove_swamp",
+                    "cherry_grove", "pale_garden")));
+
+    /**
+     * Registers {@code BIOME_*} constants for the modern biome spellings on
+     * top of the names the registry already supplied. Pure and device-free so
+     * the table's behaviour is directly testable: {@code biomeIdsByDefine}
+     * receives every entry; {@code idsByRegistryName} carries the registry's
+     * full {@code "namespace:path"} names to ids.
+     */
+    static void applyBiomeAliases(java.util.Map<String, Integer> biomeIdsByDefine,
+                                  java.util.Map<String, Integer> idsByRegistryName) {
+        java.util.Locale root = java.util.Locale.ROOT;
+        MODERN_TO_LEGACY_BIOME.forEach((modern, legacyName) -> {
+            Integer id = idsByRegistryName.get(legacyName);
+            if (id != null) {
+                biomeIdsByDefine.putIfAbsent("BIOME_" + modern.toUpperCase(root), id);
+            }
+        });
+        for (String modern : NEVER_MATCH_BIOMES) {
+            biomeIdsByDefine.putIfAbsent("BIOME_" + modern.toUpperCase(root), BIOME_NEVER_MATCH);
         }
     }
 
