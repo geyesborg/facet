@@ -133,11 +133,15 @@ class CitRefusalContractTest {
     }
 
     @Test
-    void enchantmentsKeyIsRefusedNotDropped() throws IOException {
-        assertRefused(ARMOR + "enchantments=minecraft:protection\n", "enchantments=");
-        assertRefused(ARMOR + "enchantmentIDs=protection\n", "enchantmentIDs");
-        CitRule old = CitRule.parse(props(ARMOR + "enchantments=minecraft:protection\n"), "r");
-        assertTrue(CitMatcher.matches(old, chest(0, 400)), "an unenchanted item matched before");
+    void enchantmentNamesInstallAndUnknownNamesAreRefusedNotDropped() throws IOException {
+        // enchantments= is the primary era name list and enchantmentIDs its
+        // legacy alias (names allowed there too); both map onto the id
+        // matcher (CitEnchantmentNamesContractTest).
+        assertNull(CitRule.refusal(props(ARMOR + "enchantments=minecraft:protection\n")));
+        assertNull(CitRule.refusal(props(ARMOR + "enchantmentIDs=protection\n")));
+        assertRefused(ARMOR + "enchantments=examplemod:warding\n", "examplemod:warding");
+        assertRefused(ARMOR + "enchantments=\n", "enchantments=");
+        assertRefused(ARMOR + "enchantments=protection\nenchantmentIDs=0\n", "aliases");
     }
 
     @Test

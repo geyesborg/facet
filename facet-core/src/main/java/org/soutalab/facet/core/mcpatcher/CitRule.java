@@ -100,7 +100,7 @@ public record CitRule(
                 stack[0], stack[1],
                 damageRanges,
                 stackRanges,
-                ints(props.tokens("enchantmentIDs")),
+                enchantmentIds(props),
                 levels(props.tokens("enchantmentLevels")),
                 ranges(props.tokens("enchantmentIDs")),
                 ranges(props.tokens("enchantmentLevels")),
@@ -191,7 +191,7 @@ public record CitRule(
     private static final Set<String> SUPPORTED_KEYS = Set.of(
             "type", "items", "texture", "model",
             "damage", "damagePercentage", "damageMask", "stackSize",
-            "enchantmentIDs", "enchantmentLevels", "weight");
+            "enchantments", "enchantmentIDs", "enchantmentLevels", "weight");
 
     /**
      * Why this rule must not be used, or null when every property it carries is honored
@@ -265,15 +265,35 @@ public record CitRule(
         if (percentage != null && !validBoolean(percentage)) {
             return "damagePercentage=" + percentage.trim() + " is not true or false";
         }
+        if (props.contains("enchantments") && props.contains("enchantmentIDs")) {
+            // enchantmentIDs is the legacy alias of enchantments=, not a second
+            // condition; which list would win is undefined, so refuse whole.
+            return "enchantments= and enchantmentIDs= are aliases; name the list once";
+        }
         if (props.contains("enchantments")) {
-            return "enchantments= is not supported (use enchantmentIDs)";
+            List<String> names = props.tokens("enchantments");
+            if (names.isEmpty()) {
+                return "enchantments= has no names, so the rule would match unenchanted items";
+            }
+            for (String token : names) {
+                if (vanillaEnchantmentId(token) == null) {
+                    return "enchantments token " + token + " is not a vanilla enchantment name"
+                            + " (modded names need registry resolution, not supported yet)";
+                }
+            }
         }
         if (props.contains("hand")) {
             return "hand= is not supported (the hand condition cannot be matched yet)";
         }
         for (String token : props.tokens("enchantmentIDs")) {
+            if (vanillaEnchantmentId(token) != null) {
+                // The era template allows names here too:
+                // enchantmentIDs=flame minecraft:fire_aspect.
+                continue;
+            }
             if (strictRange(token) == null || token.trim().endsWith("-")) {
-                return "enchantmentIDs token " + token + " is not a number or range";
+                return "enchantmentIDs token " + token + " is not a number, range or"
+                        + " vanilla enchantment name";
             }
             if (outside(token, 0, Integer.MAX_VALUE)) {
                 return "enchantmentIDs token " + token + " is below 0, and no enchantment has a negative id";
@@ -434,7 +454,7 @@ public record CitRule(
     }
 
     /**
-     * Level tokens expand like {@link #ints} (a closed {@code a-b} range is the
+     * Level tokens expand (a closed {@code a-b} range is the
      * levels it spans), except the documented open-ended {@code a-} form: it
      * cannot expand, and the matcher treats a level as a minimum, so it
      * contributes its start as the threshold for "level a or higher" instead of
@@ -472,20 +492,63 @@ public record CitRule(
         return List.copyOf(out);
     }
 
-    private static List<Integer> ints(List<String> tokens) {
+    /**
+     * Vanilla 1.12.2 enchantment ids by registry name. These numeric ids are
+     * fixed in the era grammar itself ({@code enchantmentIDs=33} is silk_touch),
+     * so mapping a name onto its id is exact, not an approximation. A modded
+     * name has no fixed id and is refused by {@link #refusal} until the
+     * consumer can resolve names through the live registry.
+     */
+    private static final Map<String, Integer> VANILLA_ENCHANTMENT_IDS = Map.ofEntries(
+            Map.entry("protection", 0), Map.entry("fire_protection", 1),
+            Map.entry("feather_falling", 2), Map.entry("blast_protection", 3),
+            Map.entry("projectile_protection", 4), Map.entry("respiration", 5),
+            Map.entry("aqua_affinity", 6), Map.entry("thorns", 7),
+            Map.entry("depth_strider", 8), Map.entry("frost_walker", 9),
+            Map.entry("binding_curse", 10), Map.entry("sharpness", 16),
+            Map.entry("smite", 17), Map.entry("bane_of_arthropods", 18),
+            Map.entry("knockback", 19), Map.entry("fire_aspect", 20),
+            Map.entry("looting", 21), Map.entry("sweeping", 22),
+            Map.entry("efficiency", 32), Map.entry("silk_touch", 33),
+            Map.entry("unbreaking", 34), Map.entry("fortune", 35),
+            Map.entry("power", 48), Map.entry("punch", 49),
+            Map.entry("flame", 50), Map.entry("infinity", 51),
+            Map.entry("luck_of_the_sea", 61), Map.entry("lure", 62),
+            Map.entry("mending", 70), Map.entry("vanishing_curse", 71));
+
+    /** The fixed vanilla id a name token names (short or {@code minecraft:}-full), or null. */
+    private static Integer vanillaEnchantmentId(String token) {
+        String name = token.trim().toLowerCase(Locale.ROOT);
+        if (name.startsWith("minecraft:")) {
+            name = name.substring("minecraft:".length());
+        }
+        return VANILLA_ENCHANTMENT_IDS.get(name);
+    }
+
+    /**
+     * The enchantment condition as ids, in list order (levels pair by
+     * position): {@code enchantments=} names, or its legacy alias
+     * {@code enchantmentIDs=} with numeric, range and name tokens mixed.
+     */
+    private static List<Integer> enchantmentIds(McPatcherProperties props) {
         java.util.ArrayList<Integer> out = new java.util.ArrayList<>();
-        for (String t : tokens) {
-            if (overspan(t)) {
-                continue;
-            }
-            for (int v : TileRange.expand(List.of(t))) {
-                if (v != TileRange.SKIP) {
-                    out.add(v);
+        List<String> tokens = props.contains("enchantments")
+                ? props.tokens("enchantments") : props.tokens("enchantmentIDs");
+        for (String token : tokens) {
+            Integer named = vanillaEnchantmentId(token);
+            if (named != null) {
+                out.add(named);
+            } else if (!overspan(token)) {
+                for (int v : TileRange.expand(List.of(token))) {
+                    if (v != TileRange.SKIP) {
+                        out.add(v);
+                    }
                 }
             }
         }
         return List.copyOf(out);
     }
+
 
     /** Whitespace-split list tokens; empty when the text is absent or blank. */
     private static List<String> listTokens(String s) {
