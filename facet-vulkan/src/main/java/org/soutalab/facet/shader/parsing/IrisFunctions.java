@@ -309,9 +309,11 @@ public class IrisFunctions {
 
 
 				IrisFunctions.<F2FFunction>add("sign", Math::signum);
+				IrisFunctions.addFloatVecUnary("sign", Math::signum);
 
 				// optifine
 				IrisFunctions.<F2FFunction>add("signum", Math::signum);
+				IrisFunctions.addFloatVecUnary("signum", Math::signum);
 
 				// because my type checker can handle (float) -> float and (float) -> int,
 				// floor doesn't require a cast to int, but does not cause issues if the float is too big and
@@ -332,15 +334,20 @@ public class IrisFunctions {
 				IrisFunctions.addUnaryOpJOML("ceil", VectorType.VEC4, Vector4f::ceil);
 
 				IrisFunctions.<F2FFunction>add("frac", (a) -> (float) (a - Math.floor(a)));
+				IrisFunctions.addFloatVecUnary("frac", (a) -> (float) (a - Math.floor(a)));
 				// R-314 (#443): GLSL / OptiFine common functions
 				IrisFunctions.<F2FFunction>add("fract", (a) -> (float) (a - Math.floor(a)));
+				IrisFunctions.addFloatVecUnary("fract", (a) -> (float) (a - Math.floor(a)));
 				// Round in double domain like floor/ceil: Math.round narrows the
 				// float result to int range (round(3e9) -> 2147483648, NaN -> 0,
 				// +-Inf -> +-2147483648). floor(a + 0.5) keeps Math.round's
 				// half-up ties while the result saturates at float bounds.
 				IrisFunctions.<F2FFunction>add("round", (a) -> (float) Math.floor(a + 0.5));
+				IrisFunctions.addFloatVecUnary("round", (a) -> (float) Math.floor(a + 0.5));
 				IrisFunctions.<F2IFunction>add("round", Math::round);
 				IrisFunctions.<F2FFunction>add("trunc", (a) -> a < 0.0f ? (float) Math.ceil(a) : (float) Math.floor(a));
+				IrisFunctions.addFloatVecUnary("trunc",
+						(a) -> a < 0.0f ? (float) Math.ceil(a) : (float) Math.floor(a));
 				// Math.floorMod throws ArithmeticException for a zero divisor; like divide/remainder
 				// above, the guarded result is 0 (see fmod below).
 				IrisFunctions.<II2IFunction>addVectorizable("mod", (a, b) -> b == 0 ? 0 : Math.floorMod(a, b));
@@ -1717,6 +1724,10 @@ public class IrisFunctions {
 	// (possibly shared) JOML instance before the next parameter is evaluated,
 	// and every evaluation builds a fresh result vector.
 
+	interface FloatUnaryOp {
+		float apply(float a);
+	}
+
 	interface FloatBinaryOp {
 		float apply(float a, float b);
 	}
@@ -1786,6 +1797,28 @@ public class IrisFunctions {
 			if (!allScalars) {
 				add("vec" + size, new MixedVectorConstructor(size, parameterTypes));
 			}
+		}
+	}
+
+	// Component-wise vec2/3/4 form of a scalar float unary common
+	// function, beside the abs/floor/ceil JOML forms: sign, frac,
+	// round and trunc were scalar-only, so sign(vec3(...)) failed
+	// to resolve and dropped the whole custom uniform.
+	static void addFloatVecUnary(String name, FloatUnaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = floatVecType(size);
+			add(name, new AbstractTypedFunction(type, new Type[]{type}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float[] a = floatVecComponents(functionReturn.objectReturn);
+					float[] out = new float[a.length];
+					for (int i = 0; i < a.length; i++) {
+						out[i] = op.apply(a[i]);
+					}
+					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
 		}
 	}
 
