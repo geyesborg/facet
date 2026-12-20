@@ -237,7 +237,13 @@ public sealed interface CemExpr permits
                     float b = args.get(1).evalFloat(state, ctx);
                     yield (float) Math.pow(a, b);
                 }
-                case ROUND -> (float) Math.round(args.get(0).evalFloat(state, ctx));
+                case ROUND -> {
+                    // Float-domain round like FLOOR/CEIL: Math.round narrows to
+                    // int range (3e9 -> 2147483648, NaN -> 0, +-Inf -> +-2147483648);
+                    // floor(x + 0.5) keeps the same half-up ties at float bounds.
+                    float x = args.get(0).evalFloat(state, ctx);
+                    yield (float) Math.floor(x + 0.5);
+                }
                 case SIGNUM -> Math.signum(args.get(0).evalFloat(state, ctx));
                 case SQRT -> (float) Math.sqrt(args.get(0).evalFloat(state, ctx));
                 case FMOD -> {

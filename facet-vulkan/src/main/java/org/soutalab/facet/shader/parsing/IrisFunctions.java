@@ -297,7 +297,11 @@ public class IrisFunctions {
 				IrisFunctions.<F2FFunction>add("frac", (a) -> (float) (a - Math.floor(a)));
 				// R-314 (#443): GLSL / OptiFine common functions
 				IrisFunctions.<F2FFunction>add("fract", (a) -> (float) (a - Math.floor(a)));
-				IrisFunctions.<F2FFunction>add("round", (a) -> (float) Math.round(a));
+				// Round in double domain like floor/ceil: Math.round narrows the
+				// float result to int range (round(3e9) -> 2147483648, NaN -> 0,
+				// +-Inf -> +-2147483648). floor(a + 0.5) keeps Math.round's
+				// half-up ties while the result saturates at float bounds.
+				IrisFunctions.<F2FFunction>add("round", (a) -> (float) Math.floor(a + 0.5));
 				IrisFunctions.<F2IFunction>add("round", Math::round);
 				IrisFunctions.<F2FFunction>add("trunc", (a) -> a < 0.0f ? (float) Math.ceil(a) : (float) Math.floor(a));
 				// Math.floorMod throws ArithmeticException for a zero divisor; like divide/remainder
