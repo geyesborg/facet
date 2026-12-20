@@ -543,6 +543,10 @@ public class IrisFunctions {
 				// mix(genType, genType, genType)
 				IrisFunctions.addVecVecScalarTernary("mix", (x, y, a) -> x + (y - x) * a);
 				IrisFunctions.addVecVecVecTernary("mix", (x, y, a) -> x + (y - x) * a);
+				// GLSL mix(genType, genType, bool/genBType) selects
+				// per component; without it mix(a, b, flag) and
+				// mix(vec3, vec3, bvec3) dropped the custom uniform.
+				IrisFunctions.addMixBoolSelector();
 
 				IrisFunctions.<II2IFunction>addVectorizable("step", (edge, x) -> (x < edge) ? 0 : 1);
 				IrisFunctions.addIntVecBinary("step", (edge, x) -> (x < edge) ? 0 : 1);
@@ -2060,6 +2064,47 @@ public class IrisFunctions {
 					float[] out = new float[a.length];
 					for (int i = 0; i < a.length; i++) {
 						out[i] = op.apply(a[i], b[i], c[i]);
+					}
+					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+		}
+	}
+
+	// Bool-selector mix beside the float-selector forms above:
+	// mix(float, float, bool) and mix(vecN, vecN, bvecN), selecting
+	// y where the selector component is true and x where it is false.
+	// Components are copied out before the next parameter is
+	// evaluated; fresh result per evaluation.
+	static void addMixBoolSelector() {
+		add("mix", new AbstractTypedFunction(Type.Float,
+				new Type[]{Type.Float, Type.Float, Type.Boolean}) {
+			@Override
+			public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+				params[0].evaluateTo(context, functionReturn);
+				float x = functionReturn.floatReturn;
+				params[1].evaluateTo(context, functionReturn);
+				float y = functionReturn.floatReturn;
+				params[2].evaluateTo(context, functionReturn);
+				functionReturn.floatReturn = functionReturn.booleanReturn ? y : x;
+			}
+		});
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = floatVecType(size);
+			VectorType selectorType = VectorType.of(Type.Boolean, size);
+			add("mix", new AbstractTypedFunction(type,
+					new Type[]{type, type, selectorType}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float[] x = floatVecComponents(functionReturn.objectReturn);
+					params[1].evaluateTo(context, functionReturn);
+					float[] y = floatVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					boolean[] selector = (boolean[]) functionReturn.objectReturn;
+					float[] out = new float[x.length];
+					for (int i = 0; i < x.length; i++) {
+						out[i] = selector[i] ? y[i] : x[i];
 					}
 					functionReturn.objectReturn = buildFloatVec(out);
 				}
