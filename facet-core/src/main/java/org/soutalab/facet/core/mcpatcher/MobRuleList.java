@@ -22,13 +22,16 @@ import java.util.TreeSet;
  * exclusion set), optional {@code heights.N}
  * (inclusive single-value or {@code min-max} ranges), and optional legacy
  * {@code minHeight.N}/{@code maxHeight.N} bounds intersected with
- * {@code heights.N}. A skin range spanning more than 65536 collapses
+ * {@code heights.N}, and optional {@code baby.N} ({@code true} or
+ * {@code false}: whether the entity is a baby, evaluated against its
+ * live child state rather than first-seen origin, since a baby grows
+ * up). A skin range spanning more than 65536 collapses
  * to one {@link TileRange#SKIP} slot, mirroring {@link TileRange}, instead
  * of expanding unboundedly during pack scan.</p>
  *
  * <p>Parsing fails closed: an entry carrying a condition Facet cannot
  * evaluate (any {@code *.N} key outside the allowlist above, e.g.
- * {@code baby.N} or {@code professions.N}), a present-but-unparseable
+ * {@code professions.N}), a present-but-unparseable
  * condition, or conditions with no {@code skins.N}/{@code textures.N}
  * at all, is retained as a never-matching entry. Retaining it matters:
  * keeping it without the flag would broaden it to every mob and shadow
@@ -68,6 +71,7 @@ public final class MobRuleList {
             Set<String> biomes,
             Set<String> excludedBiomes,
             List<HeightRange> heights,
+            Boolean baby,
             boolean neverMatches) {
 
         public Entry {
@@ -104,8 +108,19 @@ public final class MobRuleList {
             return false;
         }
 
+        /** {@code baby} is {@code null} when the entry has no {@code baby.N} condition. */
+        public boolean matchesBaby(boolean entityIsBaby) {
+            return baby == null || baby == entityIsBaby;
+        }
+
+        public boolean matches(String biomeId, int y, boolean entityIsBaby) {
+            return !neverMatches && matchesBiome(biomeId) && matchesHeight(y)
+                    && matchesBaby(entityIsBaby);
+        }
+
+        /** Adult-state shorthand for callers with no live entity; {@code baby.N=true} never matches. */
         public boolean matches(String biomeId, int y) {
-            return !neverMatches && matchesBiome(biomeId) && matchesHeight(y);
+            return matches(biomeId, y, false);
         }
     }
 
@@ -128,7 +143,7 @@ public final class MobRuleList {
     /**
      * One diagnostic per reason an entry was retained as never-matching,
      * in entry order, e.g. {@code "entry .2 never matches: unsupported
-     * condition key 'baby.2'"}. Empty when every entry can match.
+     * condition key 'professions.2'"}. Empty when every entry can match.
      */
     public List<String> diagnostics() {
         return diagnostics;
@@ -167,12 +182,12 @@ public final class MobRuleList {
 
     /**
      * The {@code *.N} keys Facet can evaluate. Any other {@code *.N} key on
-     * an entry ({@code baby.N}, {@code professions.N}, a misspelling, a
+     * an entry ({@code professions.N}, a misspelling, a
      * future condition) makes that entry never match instead of being
      * silently dropped and broadening the rule.
      */
     private static final Set<String> SUPPORTED_PREFIXES = Set.of(
-            "skins", "textures", "weights", "biomes", "heights", "minHeight", "maxHeight");
+            "skins", "textures", "weights", "biomes", "heights", "minHeight", "maxHeight", "baby");
 
     public static MobRuleList parse(McPatcherProperties props) {
         if (props == null || props.asMap().isEmpty()) {
@@ -217,7 +232,7 @@ public final class MobRuleList {
                 prefix = key;
             }
             // Any *.N key creates its entry, not only skins.N/textures.N:
-            // a condition-only entry (biomes.N, baby.N, ...) dropped here
+            // a condition-only entry (biomes.N, name.N, ...) dropped here
             // would broaden a sole entry to uniform selection.
             indices.add(n);
             if (!SUPPORTED_PREFIXES.contains(prefix)) {
@@ -337,8 +352,24 @@ public final class MobRuleList {
                 }
             }
 
+            Boolean baby = null;
+            if (props.contains("baby" + suffix)) {
+                String babyText = props.get("baby" + suffix);
+                String babyValue = babyText == null ? "" : babyText.trim().toLowerCase(Locale.ROOT);
+                if (babyValue.equals("true")) {
+                    baby = Boolean.TRUE;
+                } else if (babyValue.equals("false")) {
+                    baby = Boolean.FALSE;
+                } else {
+                    // Only true/false name a baby state; guessing at
+                    // yes/1/blank would broaden or narrow the entry.
+                    neverMatches = true;
+                    reasons.add("'baby" + suffix + "' is not true or false");
+                }
+            }
+
             parsed.add(new Entry(n, allSkins, allSkins ? List.of() : skins, weights,
-                    biomes, excludedBiomes, heights, neverMatches));
+                    biomes, excludedBiomes, heights, baby, neverMatches));
             for (String reason : reasons) {
                 diagnostics.add("entry " + suffix + " never matches: " + reason);
             }
@@ -347,7 +378,7 @@ public final class MobRuleList {
             // One never-matching entry stands for every entry whose index overflows an int, after
             // the numbered ones; it matches nothing but keeps the pack from reading as uniform.
             parsed.add(new Entry(Integer.MAX_VALUE, false, List.of(), List.of(), Set.of(), Set.of(),
-                    List.of(), true));
+                    List.of(), null, true));
             for (String index : overflowIndices) {
                 diagnostics.add("entry ." + index + " never matches: the index is larger than "
                         + Integer.MAX_VALUE);
