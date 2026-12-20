@@ -16,8 +16,12 @@ class SamplerWrapModeTest {
 
     /** {@code GL_CLAMP}: legacy, no core Vulkan equivalent. */
     private static final int GL_CLAMP = 0x2900;
+    /** {@code GL_MIRROR_CLAMP}: needs a device feature this engine does not enable. */
+    private static final int GL_MIRROR_CLAMP = 0x8742;
     /** {@code GL_MIRROR_CLAMP_TO_EDGE}: needs a device feature this engine does not enable. */
     private static final int GL_MIRROR_CLAMP_TO_EDGE = 0x8743;
+    /** {@code GL_MIRROR_CLAMP_TO_BORDER}: needs a device feature this engine does not enable. */
+    private static final int GL_MIRROR_CLAMP_TO_BORDER = 0x8912;
 
     @Test
     void theFourServedModesMapOneToOne() {
@@ -64,6 +68,29 @@ class SamplerWrapModeTest {
         assertNotEquals(clamp, border);
         assertNotEquals(mirrored, border);
         assertNotEquals(repeat, mirrored);
+    }
+
+    @Test
+    void theDirectRouteAnswersTheSameTable() {
+        // The sink's sampler creation reads facet$addressModeOf - the seam this test
+        // exercises - so every recorded wrap resolves through this one mapping on both
+        // routes. The mirror-clamp family and GL_CLAMP used to diverge: the mirror
+        // clamped them to the edge while the direct route repeated them.
+        for (int value = -1; value <= 0xFFFF; value++) {
+            assertEquals(SamplerWrapMode.addressModeOf(value),
+                    VulkanDirectGlSink.facet$addressModeOf(value),
+                    "0x" + Integer.toHexString(value) + " samples the same on both routes");
+        }
+    }
+
+    @Test
+    void theDirectRouteClampsTheUnservedWrapsToo() {
+        for (int value : new int[] {GL_CLAMP, GL_MIRROR_CLAMP, GL_MIRROR_CLAMP_TO_EDGE,
+                GL_MIRROR_CLAMP_TO_BORDER}) {
+            assertEquals(SamplerWrapMode.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                    VulkanDirectGlSink.facet$addressModeOf(value),
+                    "0x" + Integer.toHexString(value) + " clamps on the direct route, not repeats");
+        }
     }
 
     @Test

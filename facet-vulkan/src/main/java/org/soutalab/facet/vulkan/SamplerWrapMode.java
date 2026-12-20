@@ -9,7 +9,7 @@ package org.soutalab.facet.vulkan;
  * {@code GL_REPEAT}). The mirror used to reduce it to a repeat boolean, so a texture set to
  * {@code GL_MIRRORED_REPEAT} or {@code GL_CLAMP_TO_BORDER} sampled clamped to the edge. The four
  * modes Vulkan core serves map one to one, the same table the direct route uses
- * ({@code VulkanDirectGlSink.addressModeOf}).
+ * ({@code VulkanDirectGlSink.facet$addressModeOf} delegates here).
  * <p>
  * Anything else keeps the mirror's historical answer, {@code CLAMP_TO_EDGE}, so nothing that sampled
  * clamped before changes: the legacy {@code GL_CLAMP} (no core Vulkan equivalent; its nearest

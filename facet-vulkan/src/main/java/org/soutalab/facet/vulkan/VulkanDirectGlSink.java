@@ -1213,9 +1213,9 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                             ? (params.mipmapLinear() ? VK10.VK_SAMPLER_MIPMAP_MODE_LINEAR
                                     : VK10.VK_SAMPLER_MIPMAP_MODE_NEAREST)
                             : VK10.VK_SAMPLER_MIPMAP_MODE_NEAREST)
-                    .addressModeU(addressModeOf(params.wrapS()))
-                    .addressModeV(addressModeOf(params.wrapT()))
-                    .addressModeW(addressModeOf(params.wrapR()))
+                    .addressModeU(facet$addressModeOf(params.wrapS()))
+                    .addressModeV(facet$addressModeOf(params.wrapT()))
+                    .addressModeW(facet$addressModeOf(params.wrapR()))
                     .minLod(0.0f)
                     .maxLod(params.mipmapEnabled() ? (float) key.maxLodLevel() : 0.0f)
                     .borderColor(VK10.VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK)
@@ -1226,14 +1226,15 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         }
     }
 
-    /** A GL wrap enum's VkSamplerAddressMode; anything unlisted keeps GL's own default, REPEAT. */
-    private static int addressModeOf(int glWrap) {
-        return switch (glWrap) {
-            case 0x812F -> VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-            case 0x8370 -> VK10.VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
-            case 0x812D -> VK10.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
-            default -> VK10.VK_SAMPLER_ADDRESS_MODE_REPEAT;
-        };
+    /**
+     * A GL wrap enum's {@code VkSamplerAddressMode}: the one mapping, shared with the
+     * mirror route ({@link SamplerWrapMode#addressModeOf}) so a recorded wrap samples
+     * the same way on both seats. The legacy {@code GL_CLAMP} and the mirror-clamp
+     * family - unserved without the {@code samplerMirrorClampToEdge} device feature -
+     * clamp to the edge here exactly as they do there, instead of repeating.
+     */
+    static int facet$addressModeOf(int glWrap) {
+        return SamplerWrapMode.addressModeOf(glWrap);
     }
 
     /**
