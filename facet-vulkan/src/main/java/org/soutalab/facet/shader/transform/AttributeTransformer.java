@@ -102,9 +102,19 @@ class AttributeTransformer {
 			transformer.rename("gl_MultiTexCoord0", "iris_MultiTexCoord0");
 			transformer.rename("gl_MultiTexCoord1", "iris_MultiTexCoord1");
 
-			if (transformer.hasVariable("gl_MultiTexCoord3") && !transformer.hasVariable("mc_midTexCoord")) {
+			if (transformer.containsCall("gl_MultiTexCoord3")
+					|| transformer.hasVariable("gl_MultiTexCoord3")) {
+				// Same alias contract as ShaderTransformer.patchMultiTexCoord3:
+				// a declared gl_MultiTexCoord3 must not double mc_midTexCoord,
+				// and the attribute is injected only when the pack never
+				// declared it.
+				if (transformer.hasVariable("gl_MultiTexCoord3")) {
+					transformer.removeVariable("gl_MultiTexCoord3");
+				}
 				transformer.rename("gl_MultiTexCoord3", "mc_midTexCoord");
-				transformer.injectVariable("in vec4 mc_midTexCoord;");
+				if (!transformer.hasVariable("mc_midTexCoord")) {
+					transformer.injectVariable("in vec4 mc_midTexCoord;");
+				}
 			}
 			// mc_midTexCoord deliberately keeps no location here: a declaration's
 			// qualifier cannot be rewritten through this transformer (removeVariable
