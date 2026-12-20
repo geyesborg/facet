@@ -14,7 +14,7 @@ import org.junit.jupiter.api.Test;
  * it is not (OptiDocs syntax, exists prefix). Every case runs the
  * production refusal check or matcher; the neighbours pin that plain
  * matching is unchanged, a body other than true/false refuses, and
- * the still-unimplemented {@code raw:} form stays refused.
+ * compound {@code raw:} bodies stay refused (scalar raw: is F48).
  */
 class CitNbtExistsFormContractTest {
 
@@ -100,8 +100,8 @@ class CitNbtExistsFormContractTest {
     }
 
     @Test
-    void rawFormStaysRefused() {
-        String reason = CitRule.refusal(props(ARMOR + "nbt.n=raw:x\n"));
+    void compoundRawFormStaysRefused() {
+        String reason = CitRule.refusal(props(ARMOR + "nbt.n=raw:{a:1}\n"));
         assertTrue(reason != null && reason.contains("not supported"), String.valueOf(reason));
     }
 }
