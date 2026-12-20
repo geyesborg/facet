@@ -11,6 +11,7 @@ import net.minecraft.block.BlockDoublePlant;
 import net.minecraft.block.BlockGrass;
 import net.minecraft.block.BlockLeaves;
 import net.minecraft.block.BlockLiquid;
+import net.minecraft.block.BlockLilyPad;
 import net.minecraft.block.BlockReed;
 import net.minecraft.block.BlockTallGrass;
 import net.minecraft.block.BlockVine;
@@ -173,7 +174,15 @@ public final class McPatcherRuntime {
      */
     public static int customColor(IBlockState state, IBlockAccess world, BlockPos pos, int vanilla) {
         CustomColors colors = customColors;
-        if (colors == null || colors.isEmpty() || world == null || pos == null) {
+        if (colors == null || colors.isEmpty()) {
+            return vanilla;
+        }
+        // lilypad= is a fixed colour: it needs no biome, so it answers
+        // even where the caller has no world/pos (round 23 F39).
+        if (state.getBlock() instanceof BlockLilyPad && colors.lilypad() != null) {
+            return colors.lilypad();
+        }
+        if (world == null || pos == null) {
             return vanilla;
         }
         CustomColors.Channel channel = channelFor(state);

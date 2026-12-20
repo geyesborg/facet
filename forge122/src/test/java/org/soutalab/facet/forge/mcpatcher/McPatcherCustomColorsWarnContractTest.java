@@ -10,6 +10,7 @@ import org.soutalab.facet.core.mcpatcher.CustomColors;
 import org.soutalab.facet.core.mcpatcher.McPatcherProperties;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -32,18 +33,20 @@ class McPatcherCustomColorsWarnContractTest {
                 "particle.water=112233\nlilypad=445566\npotion.water=778899\n"
                         + "fog.nether=AABBCC\nsky.end=DDEEFF\npalette.format=grid\n"
                         + "colormap/grass.png=whatever\n"));
-        assertEquals(List.of("particle.water", "lilypad", "potion.water",
+        assertEquals(List.of("particle.water", "potion.water",
                 "fog.nether", "sky.end", "palette.format", "colormap/grass.png"),
                 McPatcherRuntime.ignoredCustomColorKeys(colors));
-        // The honoured-content gate must not silence the warn: this file is "empty".
-        assertTrue(colors.isEmpty());
+        // lilypad= is honoured content since round 23 F39, so this file is
+        // not "empty" any more; the unsupported keys above are still
+        // returned for the warn summary (the warn is not gated on content).
+        assertFalse(colors.isEmpty());
     }
 
     @Test
     void honouredGrammarYieldsNothingToWarnAbout() {
         CustomColors colors = CustomColors.parse(McPatcherProperties.parse(
                 "grass=112233\ngrass.plains=445566\ngrass.palette=colormap/grass.png\n"
-                        + "foliage=778899\nwater=AABBCC\n"));
+                        + "foliage=778899\nwater=AABBCC\nlilypad=445566\n"));
         assertEquals(List.of(), McPatcherRuntime.ignoredCustomColorKeys(colors));
     }
 
