@@ -25,15 +25,20 @@ import org.soutalab.facet.core.cem.CemVariableType;
  * {@link ModelRenderer}s (rotation point = {@code tx/ty/tz}, offset = {@code ox/oy/oz},
  * angles = {@code rx/ry/rz}), replacing the vanilla pose for the covered parts.
  *
- * <p>State is strictly per entity (a {@link WeakHashMap} keyed by the entity instance, recreated
- * when the loaded program instance changes) — no global evaluation state is shared between
- * entities, per the PR #635 "no global state" rule. Custom (non-vanilla) parts carry geometry
- * composition handled by {@link CemProgram#compose}; this seat applies transforms to vanilla
- * parts only.</p>
+ * <p>State is strictly per entity instance (a {@link WeakHashMap} keyed by the entity, with the
+ * entry's weak entity reference guarding against entity-id recycling, recreated when the loaded
+ * program instance changes) — no global evaluation state is shared between entities, per the
+ * PR #635 "no global state" rule. Custom (non-vanilla) parts carry geometry composition handled
+ * by {@link CemProgram#compose}; this seat applies transforms to vanilla parts only.</p>
  */
 public final class CemRenderRuntime {
 
-    private record Entry(CemProgram program, CemState state) {}
+    /**
+     * The per-entity evaluation state plus the program that produced it and a weak reference to
+     * the entity the state belongs to. The weak reference must stay weak: a strong reference
+     * from the value back to the {@link WeakHashMap} key would pin the key forever.
+     */
+    record Entry(CemProgram program, CemState state, WeakReference<EntityLivingBase> entityRef) {}
 
     private static final Map<EntityLivingBase, Entry> STATES = new WeakHashMap<>();
     // ModelRenderer holds a strong reference back to its parent ModelBase (baseModel), so storing
@@ -76,6 +81,30 @@ public final class CemRenderRuntime {
     }
 
     /**
+     * Looks up (or creates) the per-entity evaluation state. {@link #STATES} is a
+     * {@link WeakHashMap}, whose keys compare with {@code equals} — and
+     * {@code Entity.equals}/{@code hashCode} are entity-<em>id</em> equality, not instance
+     * identity — so a fresh entity that recycled a dead entity's id would silently inherit its
+     * CEM state. The entry's entity reference restores instance identity: on a mismatch the
+     * stale mapping is dropped before the new entity's own entry is stored, so the map key and
+     * the entry always name the same instance. {@link RandomEntitiesRuntime} guards the same
+     * hazard the same way.
+     */
+    static synchronized Entry stateFor(EntityLivingBase entity, CemProgram program) {
+        Entry entry = STATES.get(entity);
+        if (entry != null && entry.entityRef().get() != entity) {
+            // Stale mapping keyed by a different (dead or lingering) instance with the same id.
+            STATES.remove(entity);
+            entry = null;
+        }
+        if (entry == null || entry.program() != program) {
+            entry = new Entry(program, program.createState(), new WeakReference<>(entity));
+            STATES.put(entity, entry);
+        }
+        return entry;
+    }
+
+    /**
      * Layer propagation seat (SHADOW-Q0036 contract rows 5/6, q-facet-shadow-0037 residual):
      * called from the {@code ModelBase.setModelAttributes} mixin, which is exactly the
      * vanilla point where a layer model receives the main model's attributes. When the
@@ -115,11 +144,7 @@ public final class CemRenderRuntime {
             return;
         }
 
-        Entry entry = STATES.get(entity);
-        if (entry == null || entry.program() != program) {
-            entry = new Entry(program, program.createState());
-            STATES.put(entity, entry);
-        }
+        Entry entry = stateFor(entity, program);
 
         // partial_ticks seat (issue #2154): the RenderLivingBase.renderModel seat does not
         // carry partial ticks in its own arguments, but the value it renders with is the
