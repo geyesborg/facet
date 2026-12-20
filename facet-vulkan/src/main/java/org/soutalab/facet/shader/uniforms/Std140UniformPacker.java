@@ -382,6 +382,13 @@ public final class Std140UniformPacker {
         // feeds the frame state's flying union but no uniform spelled it on
         // its own, so a pack declaring isElytraFlying fell to the zero writer.
         h.uniform1b(perFrame, "isElytraFlying", () -> s.isElytraFlying);
+        // The main-hand flag and the player entity's look vector: the block
+        // writers below supply both to programs, but no stareval input was
+        // registered, so a custom uniform reading either name dropped while
+        // a program uniform read the live value. Same feeder values, same
+        // types the packs declare (bool / vec3).
+        h.uniform1b(perFrame, "isRightHanded", () -> s.isRightHanded);
+        h.uniform3f(perFrame, "playerLookVector", () -> s.playerLookVector);
         h.uniform1b(perFrame, "is_hurt", () -> s.isHurt);
         h.uniform1b(perFrame, "is_invisible", () -> s.isInvisible);
         h.uniform1b(perFrame, "is_burning", () -> s.isBurning);
