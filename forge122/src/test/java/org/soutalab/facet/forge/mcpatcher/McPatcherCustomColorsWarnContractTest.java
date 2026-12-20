@@ -10,6 +10,7 @@ import org.soutalab.facet.core.mcpatcher.CustomColors;
 import org.soutalab.facet.core.mcpatcher.McPatcherProperties;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -35,8 +36,10 @@ class McPatcherCustomColorsWarnContractTest {
         assertEquals(List.of("particle.water", "potion.water",
                 "fog.nether", "sky.end", "palette.format", "colormap/grass.png"),
                 McPatcherRuntime.ignoredCustomColorKeys(colors));
-        // The honoured-content gate must not silence the warn: this file is "empty".
-        assertTrue(colors.isEmpty());
+        // lilypad= is honoured content since round 23 F39, so this file is
+        // not "empty" any more; the unsupported keys above are still
+        // returned for the warn summary (the warn is not gated on content).
+        assertFalse(colors.isEmpty());
     }
 
     @Test
