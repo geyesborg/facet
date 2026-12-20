@@ -17,9 +17,10 @@ import java.util.regex.PatternSyntaxException;
  * differ, per the #429-7b decomp record (D6): {@code weight} is a
  * priority, not a random choice; damage percentages convert as
  * {@code (100 * damage) / maxDamage} truncated; {@code nbt.*}
- * conditions support the {@code !} negation and the
+ * conditions support the {@code !} negation, the
  * {@code regex:}/{@code pattern:} value forms with their
- * case-insensitive {@code iregex:}/{@code ipattern:} counterparts. The MCPatcher
+ * case-insensitive {@code iregex:}/{@code ipattern:} counterparts, and the
+ * numeric {@code range:} form. The MCPatcher
  * {@code damageMask} key is carried by {@link CitRule} and ANDed with
  * the stack damage before comparison (before the percent conversion
  * when {@code damagePercentage} is set).</p>
@@ -148,9 +149,10 @@ public final class CitMatcher {
      * One {@code nbt.<path>} condition. The path walks maps by key and
      * lists by numeric index or {@code *} (any element). The value form
      * is an exact string match, {@code regex:<re>} (full match),
-     * {@code pattern:<glob>} ({@code *}/{@code ?} wildcards), or the
-     * case-insensitive {@code iregex:}/{@code ipattern:} counterparts,
-     * each optionally negated by a leading {@code !} (OptiFine form, D6).
+     * {@code pattern:<glob>} ({@code *}/{@code ?} wildcards), the
+     * case-insensitive {@code iregex:}/{@code ipattern:} counterparts, or
+     * {@code range:<ints and X-Y ranges>} (integral values only), each
+     * optionally negated by a leading {@code !} (OptiFine form, D6).
      */
     static boolean nbtConditionMatches(Map<String, Object> nbt, String path, String expected) {
         if (nbtValueRefusal(expected) != null) {
@@ -201,16 +203,17 @@ public final class CitMatcher {
 
     /**
      * Why an {@code nbt.*} value cannot be matched exactly, or null when it can. The value
-     * forms Facet implements are plain text, {@code pattern:}/{@code ipattern:} and
-     * {@code regex:}/{@code iregex:}, each optionally negated with a leading {@code !};
-     * a {@code regex:}/{@code iregex:} must compile.
+     * forms Facet implements are plain text, {@code pattern:}/{@code ipattern:},
+     * {@code regex:}/{@code iregex:} and {@code range:}, each optionally negated
+     * with a leading {@code !}; a {@code regex:}/{@code iregex:} must compile and
+     * a {@code range:} must parse.
      */
     static String nbtValueRefusal(String expected) {
         if (expected == null) {
             return null;
         }
         String want = expected.startsWith("!") ? expected.substring(1) : expected;
-        for (String unsupported : new String[]{"range:", "exists:", "raw:"}) {
+        for (String unsupported : new String[]{"exists:", "raw:"}) {
             if (want.startsWith(unsupported)) {
                 return unsupported + " values are not supported";
             }
@@ -223,6 +226,9 @@ public final class CitMatcher {
                     return "invalid regex (" + e.getDescription() + ")";
                 }
             }
+        }
+        if (want.startsWith("range:") && parseRange(want.substring("range:".length())) == null) {
+            return "invalid range (" + want.substring("range:".length()) + ")";
         }
         return null;
     }
@@ -245,7 +251,79 @@ public final class CitMatcher {
         if (want.startsWith("ipattern:")) {
             return globMatches(want.substring("ipattern:".length()), actual, true);
         }
+        if (want.startsWith("range:")) {
+            return rangeMatches(value, want.substring("range:".length()));
+        }
         return actual.equals(want);
+    }
+
+    /**
+     * Parses a {@code range:} body: a space-delimited list of plain
+     * integers and {@code X-Y} ranges, in any order (OptiDocs form).
+     * A missing upper bound means 65535, negative bounds are
+     * parenthesised ({@code (-9)-(-5)}), and a leading {@code -} alone
+     * is a plain negative integer, not a range. Returns the
+     * {@code [lo, hi]} pairs, or null when any token is malformed,
+     * reversed, or out of {@code long} range, so the rule refuses at
+     * parse instead of matching nothing silently.
+     */
+    static List<long[]> parseRange(String spec) {
+        if (spec == null || spec.isBlank()) {
+            return null;
+        }
+        List<long[]> ranges = new ArrayList<>();
+        for (String token : spec.trim().split("\\s+")) {
+            try {
+                if (token.matches("-?\\d+")) {
+                    long value = Long.parseLong(token);
+                    ranges.add(new long[]{value, value});
+                    continue;
+                }
+                java.util.regex.Matcher m = Pattern
+                        .compile("(\\(-\\d+\\)|\\d+)-(\\(-\\d+\\)|\\d+)?")
+                        .matcher(token);
+                if (!m.matches()) {
+                    return null;
+                }
+                long lo = rangeBound(m.group(1));
+                long hi = m.group(2) == null ? 65535L : rangeBound(m.group(2));
+                if (lo > hi) {
+                    return null;
+                }
+                ranges.add(new long[]{lo, hi});
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        return ranges.isEmpty() ? null : ranges;
+    }
+
+    private static long rangeBound(String bound) {
+        return Long.parseLong(bound.startsWith("(")
+                ? bound.substring(1, bound.length() - 1) : bound);
+    }
+
+    /**
+     * An integral tag inside any {@code range:} pair. Float/double and
+     * string tags never match: the form checks an integer value, and
+     * truncating 5.9 to 5 would match more than the file says.
+     */
+    private static boolean rangeMatches(Object value, String spec) {
+        if (!(value instanceof Byte || value instanceof Short
+                || value instanceof Integer || value instanceof Long)) {
+            return false;
+        }
+        List<long[]> ranges = parseRange(spec);
+        if (ranges == null) {
+            return false;
+        }
+        long actual = ((Number) value).longValue();
+        for (long[] range : ranges) {
+            if (actual >= range[0] && actual <= range[1]) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String stringForm(Object value) {
