@@ -119,6 +119,14 @@ class PauseBlurClearAndBorrowMaterializeContractTest {
         int consume = body.indexOf("long unconsumedAcquire = target.presentAcquireSemaphore();");
         int gate = body.indexOf("facet$borrowPresentUntouched(true, unconsumedAcquire, borrowedWritten)");
         assertTrue(body.contains("FACET_PRESENT_TOUCH_AUDIT"), "presentDirect must emit the touch audit instrument");
+        // #2516: the audit/identity lines are per-present instruments, so they must sit
+        // inside the default-off probe gate, never print unconditionally every frame.
+        int probeGate = body.indexOf("if (Discrim1494PresentProbe.enabled()) {");
+        int audit = body.indexOf("FACET_PRESENT_TOUCH_AUDIT");
+        int identity = body.indexOf("FACET_PRESENT_IDENTITY");
+        int instr = body.indexOf("Discrim1494PresentProbe.logPresentInstr");
+        assertTrue(probeGate >= 0 && audit > probeGate && identity > audit && instr > identity,
+                "touch audit and identity lines must be gated by Discrim1494PresentProbe.enabled()");
         int retire = body.indexOf("abandonAcquiredImage(\"the frame never touched the borrowed swapchain image (#1494)\")");
         int transition = body.indexOf("preRecordedPresentTransitionBuffer(imageIndex, restingLayout)");
         int present = body.indexOf("presentEngine().present(borrowed, renderFinished)");
