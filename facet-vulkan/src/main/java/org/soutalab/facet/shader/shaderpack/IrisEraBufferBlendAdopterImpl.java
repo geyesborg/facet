@@ -63,6 +63,12 @@ final class IrisEraBufferBlendAdopterImpl implements IrisEraBufferBlendAdopter {
 		OrderBackedProperties properties = new OrderBackedProperties();
 		try {
 			properties.load(new StringReader(evaluated));
+		} catch (IllegalArgumentException e) {
+			// A malformed escape surfaces as IllegalArgumentException, not IOException.
+			// Keep the candidates read before the bad line, mirroring
+			// ShaderProperties.loadProperties, instead of aborting the pack load.
+			ShaderLogger.LOGGER.warn("Skipping shaders.properties entries after a malformed line "
+					+ "in the Iris-era blend compatibility pass: {}", e.getMessage());
 		} catch (IOException e) {
 			throw new UncheckedIOException(e);
 		}

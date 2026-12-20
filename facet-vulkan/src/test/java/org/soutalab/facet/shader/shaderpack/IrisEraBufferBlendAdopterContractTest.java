@@ -90,6 +90,21 @@ class IrisEraBufferBlendAdopterContractTest {
             "an unresolvable blend target drops that directive instead of aborting pack load (#2224)");
     }
 
+    @Test
+    void malformedEscapeKeepsCandidatesReadBeforeTheBadLine() {
+        List<BufferBlendDirective> result = IrisEraBufferBlendAdopter.create(() -> true).adopt("""
+            #if MC_VERSION >= 11800
+            blend.composite.colortex4 = off
+            #endif
+            customTexture.lut = textures\\users\\lut.png
+            blend.final.colortex7 = off
+            """, options(), LEGACY, Map.of());
+
+        assertEquals(List.of("blend.composite.colortex4"),
+            result.stream().map(BufferBlendDirective::key).toList(),
+            "a malformed \\u escape degrades to the entries before it instead of aborting pack load (#2536)");
+    }
+
     private ShaderPackOptions options() {
         return new ShaderPackOptions(new IncludeGraph(pack, ImmutableList.of()), Map.of());
     }
