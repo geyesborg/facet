@@ -2000,8 +2000,10 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             case ENTITY, MODEL -> 11;
             // The glint and the eyes layers are draws of the entity pass
             // itself (overlays on the entity's own render), so they report
-            // the entity stage.
+            // the entity stage; the glowing pass is the stage table's own
+            // OUTLINE leg (OptiFine/Iris stage 14).
             case ARMOR_GLINT, SPIDER_EYES -> 11;
+            case ENTITY_GLOWING -> 14;
             // The beacon beam is a TESR draw (issue #429): the pack compiler's
             // render-stage table has no beacon-specific stage, so the beam
             // reports BLOCK_ENTITIES like the TESR it is captured from.

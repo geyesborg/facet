@@ -498,7 +498,9 @@ final class ModelReplay {
         // a TESR drive inside the hand render does not open the block-entity
         // bracket, which is why the held item's own batches are HAND inputs.
         org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind kind =
-                org.soutalab.facet.vulkan.FramePassTimings.armorGlintSectionActive()
+                org.soutalab.facet.vulkan.FramePassTimings.entityGlowingSectionActive()
+                        ? org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.ENTITY_GLOWING
+                        : org.soutalab.facet.vulkan.FramePassTimings.armorGlintSectionActive()
                         ? org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.ARMOR_GLINT
                         : org.soutalab.facet.vulkan.FramePassTimings.spiderEyesSectionActive()
                         ? org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.SPIDER_EYES

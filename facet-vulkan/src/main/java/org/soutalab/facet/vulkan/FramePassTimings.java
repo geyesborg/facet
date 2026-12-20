@@ -981,7 +981,7 @@ public final class FramePassTimings {
     // the GUI flag above: unconditional depth counters beside the timed brackets,
     // updated by pointer compare against the interned bracket names the mixins pass.
 
-    private static final int[] WORLD_SECTION_DEPTH = new int[13];
+    private static final int[] WORLD_SECTION_DEPTH = new int[14];
     private static final int SECTION_SKY = 0;
     private static final int SECTION_ENTITIES = 1;
     private static final int SECTION_PARTICLES = 2;
@@ -995,6 +995,7 @@ public final class FramePassTimings {
     private static final int SECTION_BEACON_BEAM = 10;
     private static final int SECTION_ARMOR_GLINT = 11;
     private static final int SECTION_SPIDER_EYES = 12;
+    private static final int SECTION_ENTITY_GLOWING = 13;
 
     /** Whether the {@code sky} bracket is open right now (the renderSky seat). */
     public static boolean skySectionActive() {
@@ -1100,6 +1101,17 @@ public final class FramePassTimings {
         return WORLD_SECTION_DEPTH[SECTION_SPIDER_EYES] > 0;
     }
 
+    /**
+     * Whether the {@code entityGlowing} bracket is open right now: the outline
+     * entity loop is rendering under {@code RenderManager.setRenderOutlines(true)}.
+     * The Lane 2 capture seat classifies the draws inside it as ENTITY_GLOWING so
+     * they route to the pack's {@code gbuffers_entities_glowing} program instead
+     * of plain {@code gbuffers_entities}.
+     */
+    public static boolean entityGlowingSectionActive() {
+        return WORLD_SECTION_DEPTH[SECTION_ENTITY_GLOWING] > 0;
+    }
+
     // -- sky sub-section depths (render-stage subdivision, EXE-08) ----------------
     // Inside the sky section, vanilla's renderSky draws its parts in sequence -
     // the sunset glow fan, the sun quad, the moon quad, the star field, and below
@@ -1185,6 +1197,7 @@ public final class FramePassTimings {
             case 13 -> {
                 if (pass == "blockEntities" || "blockEntities".equals(pass)) WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES]++;
                 else if (pass == "wpWorldBorder" || "wpWorldBorder".equals(pass)) WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER]++;
+                else if (pass == "entityGlowing" || "entityGlowing".equals(pass)) WORLD_SECTION_DEPTH[SECTION_ENTITY_GLOWING]++;
             }
             case 17 -> {
                 if (pass == "wpDestroyProgress" || "wpDestroyProgress".equals(pass)) WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS]++;
@@ -1234,6 +1247,7 @@ public final class FramePassTimings {
             case 13 -> {
                 if (pass == "blockEntities" || "blockEntities".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES] > 0) WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES]--; }
                 else if (pass == "wpWorldBorder" || "wpWorldBorder".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER] > 0) WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER]--; }
+                else if (pass == "entityGlowing" || "entityGlowing".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_ENTITY_GLOWING] > 0) WORLD_SECTION_DEPTH[SECTION_ENTITY_GLOWING]--; }
             }
             case 17 -> {
                 if (pass == "wpDestroyProgress" || "wpDestroyProgress".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS] > 0) WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS]--; }

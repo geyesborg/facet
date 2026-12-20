@@ -11,7 +11,8 @@ import org.junit.jupiter.api.Test;
 /**
  * The entity-overlay routing, pinned at the source seams in the idiom of
  * {@link RenderedItemBracketWiringTest}: the gbuffers programs the pack table
- * declared ({@code gbuffers_armor_glint}, {@code gbuffers_spidereyes}) had no
+ * declared ({@code gbuffers_armor_glint}, {@code gbuffers_spidereyes},
+ * {@code gbuffers_entities_glowing}) had no
  * input kind naming them, so those draws fell into {@code gbuffers_entities}.
  * The fix is a bracket at the vanilla seats, a section per bracket, a kind
  * per section, and the program name for the kind.
@@ -80,26 +81,43 @@ class EntityOverlayRoutingWiringTest {
     }
 
     @Test
+    void theGlowingBracketHooksRenderOutlinesInBothNameForms() throws Exception {
+        String mixin = source(MIXIN_ROOT + "core/RenderManagerOutlineMixin.java");
+        assertTrue(mixin.contains("setRenderOutlines(Z)V")
+                        && mixin.contains("func_178632_c(Z)V"),
+                "the glowing bracket's MCP/SRG target forms are incomplete: a one-form"
+                        + " hook is silently unbound in the other environment");
+        assertTrue(mixin.contains("begin(\"entityGlowing\")")
+                        && mixin.contains("end(\"entityGlowing\")"),
+                "the outline toggle does not open and close the entityGlowing section");
+    }
+
+    @Test
     void theSectionHasACounterAndTheCaptureReadsItAheadOfWhatItNestsIn() throws Exception {
         String timings = source(TIMINGS);
-        for (String name : new String[] {"armorGlint", "spiderEyes"}) {
+        for (String name : new String[] {"armorGlint", "spiderEyes", "entityGlowing"}) {
             assertTrue(timings.contains("\"" + name + "\""),
                     "FramePassTimings does not dispatch the " + name + " bracket name");
         }
         String recorder = source(RECORDER);
+        int glowing = recorder.indexOf("entityGlowingSectionActive()");
         int glint = recorder.indexOf("armorGlintSectionActive()");
         int eyes = recorder.indexOf("spiderEyesSectionActive()");
         int blockEntities = recorder.indexOf("blockEntitiesSectionActive()");
         int entities = recorder.indexOf("entitiesSectionActive()");
-        assertTrue(glint > 0 && glint < eyes && eyes < blockEntities && blockEntities < entities,
-                "the overlay arms read glint > eyes ahead of the TESR/entities"
-                        + " arms they nest inside");
+        assertTrue(glowing > 0 && glowing < glint && glint < eyes
+                        && eyes < blockEntities && blockEntities < entities,
+                "the overlay arms read glowing > glint > eyes ahead of the"
+                        + " TESR/entities arms they nest inside: the outline pass"
+                        + " wins over overlays it can itself drive");
         String replay = source(MODEL_REPLAY);
+        int replayGlowing = replay.indexOf("entityGlowingSectionActive()");
         int replayGlint = replay.indexOf("armorGlintSectionActive()");
         int replayEyes = replay.indexOf("spiderEyesSectionActive()");
-        assertTrue(replayGlint > 0 && replayGlint < replayEyes
+        assertTrue(replayGlowing > 0 && replayGlowing < replayGlint
+                        && replayGlint < replayEyes
                         && replayEyes < replay.indexOf("handSectionActive()"),
-                "the replay seat's glint > eyes order mirrors the batch seat's");
+                "the replay seat's glowing > glint > eyes order mirrors the batch seat's");
     }
 
     @Test
@@ -108,7 +126,8 @@ class EntityOverlayRoutingWiringTest {
         for (String name : new String[] {
                 "features.render.entity.LayerArmorBaseGlintMixin",
                 "features.render.entity.SpiderEyesLayerMixin",
-                "features.render.entity.EndermanEyesLayerMixin"}) {
+                "features.render.entity.EndermanEyesLayerMixin",
+                "core.RenderManagerOutlineMixin"}) {
             assertTrue(groups.contains("\"" + name + "\""),
                     name + " is missing from the patch-group table:"
                             + " check_patch_groups would flag it as unlisted");
