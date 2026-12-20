@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.soutalab.facet.core.frame.FrustumPlanes;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -96,6 +97,40 @@ class ShaderFrameStateFeederFrustumTest {
                 assertEquals(expected[plane * 4 + component], actual.coefficient(plane, component),
                         1e-5f, "plane " + plane + " component " + component);
             }
+        }
+    }
+
+    @Test
+    void nonFiniteMatrixFallsBackToThePermissiveFrustum() {
+        // The #1822 adopting form must keep the FrustumPlanes.of contract it
+        // replaced: any non-finite extracted coefficient yields the shared
+        // permissive frustum, never a frustum over the non-finite planes.
+        Matrix4f nan = perspectiveCombined(
+                new Vector3f(0f, 64f, 0f), new Vector3f(0f, 60f, -10f));
+        nan.set(0, 0, Float.NaN);
+        assertSame(FrustumPlanes.permissive(), ShaderFrameStateFeeder.frustumFromMatrix(nan));
+        Matrix4f infinite = perspectiveCombined(
+                new Vector3f(0f, 64f, 0f), new Vector3f(0f, 60f, -10f));
+        infinite.set(3, 3, Float.POSITIVE_INFINITY);
+        assertSame(FrustumPlanes.permissive(),
+                ShaderFrameStateFeeder.frustumFromMatrix(infinite));
+    }
+
+    @Test
+    void successiveExtractionsDoNotShareStorage() {
+        // frustumFromMatrix adopts the array it built for that call alone
+        // (#1822): a later extraction must not rewrite an earlier frustum's
+        // coefficients, which is what adopting a shared scratch would do.
+        Matrix4f first = perspectiveCombined(
+                new Vector3f(1000f, 64f, -2000f), new Vector3f(1013f, 51f, -1990f));
+        FrustumPlanes firstFrustum = ShaderFrameStateFeeder.frustumFromMatrix(first);
+        float[] expected = referencePlanes(first);
+        Matrix4f second = perspectiveCombined(
+                new Vector3f(-500f, 80f, 3000f), new Vector3f(-490f, 70f, 2990f));
+        ShaderFrameStateFeeder.frustumFromMatrix(second);
+        for (int i = 0; i < FrustumPlanes.FLOAT_COUNT; i++) {
+            assertEquals(expected[i], firstFrustum.coefficient(i / 4, i % 4), 1e-5f,
+                    "coefficient " + i + " of the first frustum changed after a second extraction");
         }
     }
 
