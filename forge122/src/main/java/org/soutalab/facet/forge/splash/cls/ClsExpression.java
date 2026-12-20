@@ -29,21 +29,22 @@ final class ClsExpression {
 
     private static final class Evaluation {
         final Map<String, Object> variables;
-        final Map<String, Function> functions;
+        final Map<String, Map<Integer, Function>> functions;
         final Builtins builtins;
         int steps = MAX_STEPS;
         int calls;
 
-        Evaluation(Map<String, Object> variables, Map<String, Function> functions, Builtins builtins) {
+        Evaluation(Map<String, Object> variables, Map<String, Map<Integer, Function>> functions, Builtins builtins) {
             this.variables = variables;
             this.functions = functions;
             this.builtins = builtins;
         }
 
         Object call(String name, List<Object> arguments) {
-            Function function = functions.get(name);
-            if (function == null) return builtins.call(name, arguments);
-            if (arguments.size() != function.parameters.size()) throw invalid("wrong arity for " + name);
+            Map<Integer, Function> overloads = functions.get(name);
+            if (overloads == null) return builtins.call(name, arguments);
+            Function function = overloads.get(arguments.size());
+            if (function == null) throw invalid("wrong arity for " + name);
             if (++calls > MAX_DEPTH) throw invalid("function call depth limit");
             Map<String, Object> locals = new HashMap<>();
             for (int i = 0; i < arguments.size(); i++) locals.put(function.parameters.get(i), arguments.get(i));
@@ -73,7 +74,7 @@ final class ClsExpression {
         return new ClsExpression(node(1, (state, locals) -> value));
     }
 
-    Object evaluate(Map<String, Object> variables, Map<String, Function> functions, Builtins builtins) {
+    Object evaluate(Map<String, Object> variables, Map<String, Map<Integer, Function>> functions, Builtins builtins) {
         return root.eval(new Evaluation(variables, functions, builtins), Map.of());
     }
 
