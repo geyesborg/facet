@@ -28979,15 +28979,22 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             eligibilityKnown && prepared == eligibilityPrepared, batchEligible);
                     boolean fallbackDrawn = false;
                     if (!batchCaptured) {
-                        if (facet$flushBatchSegment()) {
-                            // The segment's execution re-issued command state per entry, ending on its last
-                            // entry's: this group's own viewport and depth bias, issued above for the draw
-                            // below, are issued again so the draw reads its own state, not the segment's.
-                            facet$setGroupViewport(groupStack, group, this.passAreaWidth, this.passAreaHeight);
-                            facet$issueGroupDepthBias(group);
-                            facet$issueGroupBlendStencil(group);
-                            facet$issueGroupLineWidth(group, prepared);
-                        }
+                        facet$flushBatchSegment();
+                        // This group's own state, issued above before the capture attempt, is issued
+                        // again unconditionally - not only when the flush just executed a segment.
+                        // The capture itself flushes the open segment at its refusal seats (record
+                        // store full, ordered-kind switch, capture retry, 257th interned state) and
+                        // then still returns false; the flush here then finds an empty segment and
+                        // reports nothing executed, while the capture's flush already reset the
+                        // trackers - and, when the segment offloaded, spliced recording into a fresh
+                        // auxiliary command buffer where none of the four states was ever issued
+                        // (VUID-07831/07832/07834/07847 at the first inventory frame, #2547). The
+                        // issuers dedup against the trackers, so when nothing flushed this emits
+                        // nothing.
+                        facet$setGroupViewport(groupStack, group, this.passAreaWidth, this.passAreaHeight);
+                        facet$issueGroupDepthBias(group);
+                        facet$issueGroupBlendStencil(group);
+                        facet$issueGroupLineWidth(group, prepared);
                         if (prepared.pipeline instanceof VulkanImmediateParticleRecordsPipeline) {
                             // The family's per-group form is gone (Stage 5 S5-3): an uncaptured particle
                             // group is drawn through its twin directly - never dropped silently.
