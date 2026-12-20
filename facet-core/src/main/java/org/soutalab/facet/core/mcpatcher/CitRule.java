@@ -19,6 +19,7 @@ public record CitRule(
         Type type,
         List<String> items,
         String texture,
+        Map<String, String> layerTextures,
         String model,
         int damageMin,
         int damageMax,
@@ -51,9 +52,18 @@ public record CitRule(
 
     public static CitRule parse(McPatcherProperties props, String sourceName) {
         Map<String, String> nbt = new LinkedHashMap<>();
+        Map<String, String> layerTextures = new LinkedHashMap<>();
         for (Map.Entry<String, List<String>> e : props.asMap().entrySet()) {
             if (e.getKey().startsWith("nbt.") && !e.getValue().isEmpty()) {
                 nbt.put(e.getKey().substring("nbt.".length()), e.getValue().get(e.getValue().size() - 1));
+            }
+            if (e.getKey().startsWith("texture.") && !e.getValue().isEmpty()
+                    && layerKey(e.getKey().substring("texture.".length())) != null) {
+                String value = e.getValue().get(e.getValue().size() - 1).trim();
+                if (!value.isBlank()) {
+                    layerTextures.put(e.getKey().substring("texture.".length())
+                            .toLowerCase(Locale.ROOT), value);
+                }
             }
         }
         String damageText = props.get("damage");
@@ -64,6 +74,7 @@ public record CitRule(
                 Type.parse(props.get("type")),
                 props.tokens("items"),
                 props.get("texture"),
+                Map.copyOf(layerTextures),
                 props.get("model"),
                 damage[0], damage[1],
                 damagePercent || props.getBoolean("damagePercentage", false),
@@ -74,6 +85,74 @@ public record CitRule(
                 Map.copyOf(nbt),
                 props.getInt("weight", 0),
                 sourceName);
+    }
+
+
+    /**
+     * The layer seat a {@code texture.<name>} key names — {@code layer_1},
+     * {@code layer_2}, {@code layer_1_overlay} or {@code layer_2_overlay} — or
+     * null when the name is not a {@code <material>_layer_N[_overlay]} armor
+     * sheet. The armor consumer asks by layer and overlay only, never by
+     * material, so the seat is what a named sheet is keyed by downstream.
+     */
+    static String layerKey(String name) {
+        String n = name.toLowerCase(Locale.ROOT);
+        for (String seat : List.of("layer_1_overlay", "layer_2_overlay", "layer_1", "layer_2")) {
+            if (n.endsWith("_" + seat) && n.length() > seat.length() + 1
+                    && n.substring(0, n.length() - seat.length() - 1)
+                            .matches("[a-z0-9_.-]+")) {
+                return seat;
+            }
+        }
+        return null;
+    }
+
+    /** Valid named layer sheets by full {@code <material>_layer_N[_overlay]} name. */
+    private static Map<String, String> layerTextures(McPatcherProperties props) {
+        Map<String, String> sheets = new LinkedHashMap<>();
+        for (Map.Entry<String, List<String>> e : props.asMap().entrySet()) {
+            if (e.getKey().startsWith("texture.") && !e.getValue().isEmpty()
+                    && layerKey(e.getKey().substring("texture.".length())) != null) {
+                String value = e.getValue().get(e.getValue().size() - 1).trim();
+                if (!value.isBlank()) {
+                    sheets.put(e.getKey().substring("texture.".length())
+                            .toLowerCase(Locale.ROOT), value);
+                }
+            }
+        }
+        return sheets;
+    }
+
+    /**
+     * Why a {@code texture.<name>} entry cannot be honored, or null. A name
+     * that is not an armor layer sheet, a blank sheet value, and two materials
+     * naming the same layer seat (the consumer cannot tell them apart) all
+     * refuse the whole rule instead of guessing.
+     */
+    private static String layerTextureRefusal(McPatcherProperties props) {
+        Map<String, String> seatOwner = new LinkedHashMap<>();
+        for (Map.Entry<String, List<String>> e : props.asMap().entrySet()) {
+            String key = e.getKey();
+            if (!key.startsWith("texture.")) {
+                continue;
+            }
+            String name = key.substring("texture.".length());
+            String seat = layerKey(name);
+            if (seat == null) {
+                return key + "= is not supported (only texture.<material>_layer_1/2"
+                        + "[_overlay] armor sheets are)";
+            }
+            if (e.getValue().isEmpty()
+                    || e.getValue().get(e.getValue().size() - 1).isBlank()) {
+                return key + "= has no sheet value";
+            }
+            String owner = seatOwner.putIfAbsent(seat, name.toLowerCase(Locale.ROOT));
+            if (owner != null && !owner.equals(name.toLowerCase(Locale.ROOT))) {
+                return key + "= and texture." + owner + "= both name the " + seat
+                        + " sheet, and the armor consumer cannot tell materials apart";
+            }
+        }
+        return null;
     }
 
     private static String stripPercent(String s) {
@@ -107,8 +186,13 @@ public record CitRule(
         if (props.tokens("items").isEmpty()) {
             return "items= is missing, so the rule would match every item";
         }
-        if (props.get("texture") == null || props.get("texture").isBlank()) {
-            return "texture= is missing (texture.<name> forms are not supported)";
+        String layerRefusal = layerTextureRefusal(props);
+        if (layerRefusal != null) {
+            return layerRefusal;
+        }
+        if ((props.get("texture") == null || props.get("texture").isBlank())
+                && layerTextures(props).isEmpty()) {
+            return "texture= is missing (and no texture.<material>_layer_1/2 sheet is named)";
         }
         String damage = props.get("damage");
         if (damage != null) {
@@ -194,6 +278,9 @@ public record CitRule(
                 if (reason != null) {
                     return key + ": " + reason;
                 }
+            } else if (key.startsWith("texture.")
+                    && layerKey(key.substring("texture.".length())) != null) {
+                // Named armor layer sheet, validated by layerTextureRefusal above.
             } else if (!SUPPORTED_KEYS.contains(key)) {
                 // An unknown key (a typo like enchantmentID=, or a condition Facet has
                 // not implemented) used to be dropped, widening the rule to every item
