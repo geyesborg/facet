@@ -38,6 +38,15 @@ public class FacetConfig {
 
     public static final String DEFAULT_FILE_NAME = "facet-options.json";
 
+    /**
+     * Largest config file either reader will read whole: the same 4 MiB bound
+     * {@code EarlyGpuDevicePreference} already applies to this file, so both readers agree
+     * on what a config may be. A larger file is unusable content, not a reason to read
+     * gigabytes into memory (and parse them twice) on the way to an {@code OutOfMemoryError}
+     * that escapes the quarantine and refresh catches.
+     */
+    static final long MAX_CONFIG_FILE_BYTES = 4L * 1024 * 1024;
+
     public QualitySettings quality = new QualitySettings();
     public PerformanceSettings performance = new PerformanceSettings();
     public LightingSettings lighting = new LightingSettings();
@@ -695,8 +704,19 @@ public class FacetConfig {
 
         if (Files.exists(path)) {
             try {
-                String text = Files.readString(path, StandardCharsets.UTF_8);
-                config = GSON.fromJson(migrateLegacyOptionOverrides(text), FacetConfig.class);
+                long size = Files.size(path);
+                if (size > MAX_CONFIG_FILE_BYTES) {
+                    LOGGER.error("Facet config at {} is {} bytes, over the {}-byte limit;"
+                            + " treating it as unusable", path, size, MAX_CONFIG_FILE_BYTES);
+                    config = new FacetConfig();
+                    if (!quarantineUnusableFile(path)) {
+                        resaveConfig = false;
+                        protectOriginal = true;
+                    }
+                } else {
+                    String text = Files.readString(path, StandardCharsets.UTF_8);
+                    config = GSON.fromJson(migrateLegacyOptionOverrides(text), FacetConfig.class);
+                }
             } catch (IOException e) {
                 throw new RuntimeException("Could not read Facet config: " + path, e);
             } catch (JsonSyntaxException e) {
@@ -954,6 +974,15 @@ public class FacetConfig {
         }
         this.fileStamp = stamp;
         try {
+            long size = Files.size(path);
+            if (size > MAX_CONFIG_FILE_BYTES) {
+                // The stamp above is already consumed, so this warns once per
+                // change to the file, never once per poll of the same file.
+                LOGGER.warn("Not re-reading the elements section of {}: {} bytes is over"
+                        + " the {}-byte limit; keeping the current values",
+                        path, size, MAX_CONFIG_FILE_BYTES);
+                return false;
+            }
             FacetConfig parsed = GSON.fromJson(
                     migrateLegacyOptionOverrides(Files.readString(path, StandardCharsets.UTF_8)), FacetConfig.class);
             if (!isUsable(parsed)) {
