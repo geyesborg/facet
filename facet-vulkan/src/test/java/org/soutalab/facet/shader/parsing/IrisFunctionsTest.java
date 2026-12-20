@@ -1,5 +1,6 @@
 package org.soutalab.facet.shader.parsing;
 
+import org.joml.Matrix4f;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.shader.stareval.expression.Expression;
 import org.soutalab.facet.shader.stareval.expression.VariableExpression;
@@ -97,6 +98,28 @@ class IrisFunctionsTest {
         assertEquals(0.0f, evalFloat("sin", 0.0f), 1e-6f);
         assertEquals(1.0f, evalFloat("cos", 0.0f), 1e-6f);
         assertEquals(0.5f, evalFloat("inversesqrt", 4.0f), 1e-5f);
+    }
+
+    @Test
+    void mat4DiagonalConstructorSetsEveryDiagonalEntry() {
+        TypedFunction fn = findByArity("mat4", MatrixType.MAT4, 1);
+        FunctionReturn ret = new FunctionReturn();
+
+        fn.evaluateTo(new Expression[]{floatConst(2.0f)}, EMPTY_CTX, ret);
+        Matrix4f m = (Matrix4f) ret.objectReturn;
+        assertEquals(2.0f, m.m00(), 0.0f);
+        assertEquals(2.0f, m.m11(), 0.0f);
+        assertEquals(2.0f, m.m22(), 0.0f);
+        assertEquals(2.0f, m.m33(), 0.0f);
+        assertEquals(0.0f, m.m01(), 0.0f);
+        assertEquals(0.0f, m.m30(), 0.0f);
+
+        fn.evaluateTo(new Expression[]{floatConst(1.0f)}, EMPTY_CTX, ret);
+        Matrix4f identity = (Matrix4f) ret.objectReturn;
+        assertEquals(1.0f, identity.m00(), 0.0f);
+        assertEquals(1.0f, identity.m11(), 0.0f);
+        assertEquals(1.0f, identity.m22(), 0.0f);
+        assertEquals(1.0f, identity.m33(), 0.0f);
     }
 
     @Test
