@@ -2816,11 +2816,9 @@ public final class VulkanGlTexture {
                 context.maxSamplerLodBias());
     }
 
-    /** {@return the recorded value of {@code pname} for {@code glTextureId}, or {@code fallback} when unrecorded}. */
+    /** {@return the exact recorded float of {@code pname} for {@code glTextureId}, or {@code fallback} when unrecorded}. */
     private static float recordedFloatOr(int glTextureId, int pname, float fallback) {
-        return VulkanTextureRegistry.captureStore().textureParameterRecorded(glTextureId, pname)
-                ? VulkanTextureRegistry.captureStore().textureParameter(glTextureId, pname)
-                : fallback;
+        return VulkanTextureRegistry.captureStore().recordedTextureParameterFloat(glTextureId, pname, fallback);
     }
 
     /** The recorded-parameter version this texture's sampler state was last confirmed against. */
@@ -2910,19 +2908,14 @@ public final class VulkanGlTexture {
         int desiredReach = desiredSamplerReach(this.samplerMaxLod, nonMipmapMinFilter, maxLevelRecorded,
                 recordedMaxLevel, this.mipLevels, this.reachHeldByMinFilter);
         boolean reachChanges = desiredReach != this.samplerMaxLod;
-        // BH-32: the anisotropy request, from the same record as the filters above. The capture
-        // seat records the float spellings rounded to the int record (FacetGllessHint), so the
-        // recorded int is the request; an unrecorded parameter is GL's initial value 1.0, which
-        // resolves to the historical disabled sampler, so a texture the game never asked about
-        // is rebuilt never and changed not at all.
-        boolean anisotropyRecorded = VulkanTextureRegistry.captureStore().textureParameterRecorded(glTextureId,
-                SamplerAnisotropy.GL_TEXTURE_MAX_ANISOTROPY_EXT);
-        float recordedAnisotropy = anisotropyRecorded
-                ? VulkanTextureRegistry.captureStore().textureParameter(glTextureId,
-                        SamplerAnisotropy.GL_TEXTURE_MAX_ANISOTROPY_EXT)
-                : SamplerAnisotropy.DISABLED;
+        // BH-32: the anisotropy request, from the same record as the filters above. The float
+        // side-record carries the exact request (1.5 stays 1.5); an unrecorded parameter is GL's
+        // initial value 1.0, which resolves to the historical disabled sampler, so a texture the
+        // game never asked about is rebuilt never and changed not at all.
+        float recordedAnisotropy = recordedFloatOr(glTextureId,
+                SamplerAnisotropy.GL_TEXTURE_MAX_ANISOTROPY_EXT, SamplerAnisotropy.DISABLED);
         boolean anisotropyChanges = recordedAnisotropy != this.samplerAnisotropy;
-        // The LOD range and bias, from the same record and with the same int rounding. Unrecorded
+        // The LOD range and bias, from the float side-record, exact. Unrecorded
         // parameters are GL's initial values, which resolve to the historical range (0..reach, bias 0).
         float recordedMinLod = recordedFloatOr(glTextureId, SamplerLodRange.GL_TEXTURE_MIN_LOD,
                 SamplerLodRange.MIN_LOD_DEFAULT);
