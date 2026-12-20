@@ -67,7 +67,10 @@ public final class CustomColors {
             }
             String palette = props.get(channel.key + ".palette");
             if (palette != null && !palette.isBlank()) {
-                out.palettePaths.put(channel, palette.trim());
+                String declared = palette.trim();
+                if (!hasTraversalSegment(declared)) {
+                    out.palettePaths.put(channel, declared);
+                }
             }
             Map<String, Integer> perBiome = new HashMap<>();
             for (Map.Entry<String, java.util.List<String>> e : props.asMap().entrySet()) {
@@ -174,13 +177,30 @@ public final class CustomColors {
         unsupportedKeys.addAll(unsupported);
     }
 
+    /**
+     * A declared palette path is appended to the {@code color.properties}
+     * directory verbatim by the loader; a {@code ..} segment would escape
+     * it (or name a file the pack did not declare), so it is refused like
+     * the sky/CIT seats refuse it in {@link SkyLayer#resolveSource}. The
+     * backslash spelling is covered too: on Windows {@code java.nio} treats
+     * {@code \} as a separator.
+     */
+    private static boolean hasTraversalSegment(String path) {
+        for (String seg : path.replace('\\', '/').split("/")) {
+            if ("..".equals(seg)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private boolean isHonoured(String key, String value) {
         for (Channel channel : Channel.values()) {
             if (key.equals(channel.key)) {
                 return parseHex(value) != null;
             }
             if (key.equals(channel.key + ".palette")) {
-                return value != null && !value.isBlank();
+                return value != null && !value.isBlank() && !hasTraversalSegment(value.trim());
             }
             if (key.startsWith(channel.key + ".")) {
                 return parseHex(value) != null;

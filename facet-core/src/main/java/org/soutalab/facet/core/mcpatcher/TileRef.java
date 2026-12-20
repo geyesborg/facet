@@ -82,7 +82,13 @@ public record TileRef(Kind kind, String path) {
                 }
                 continue;
             }
-            out.add(sprite(resolveName(t, propertiesDir, assetsRoot)));
+            String resolved = resolveName(t, propertiesDir, assetsRoot);
+            // A resolved path with a .. segment escapes the directory the
+            // tile was declared against (or names a file the pack did not
+            // declare); refuse it like the sky/CIT seats do in
+            // SkyLayer.resolveSource, degrading to a never-matching slot
+            // like <skip>.
+            out.add(hasTraversalSegment(resolved) ? SKIP_REF : sprite(resolved));
         }
         return List.copyOf(out);
     }
@@ -92,6 +98,16 @@ public record TileRef(Kind kind, String path) {
             return assetsRoot + "/" + token;
         }
         return propertiesDir + "/" + (token.endsWith(".png") ? token : token + ".png");
+    }
+
+    /** True when any {@code /}- or {@code \}-separated segment of {@code path} is {@code ..}. */
+    private static boolean hasTraversalSegment(String path) {
+        for (String seg : path.replace('\\', '/').split("/")) {
+            if ("..".equals(seg)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** {@code a} or {@code a-b} with both sides numeric; null otherwise. */
