@@ -75,7 +75,7 @@ class IvecArithmeticContractTest {
                 evaluate("min(ivec3(1, 5, 3), ivec3(4, 2, 9))", VectorType.I_VEC3));
         assertEquals(new Vector3i(4, 5, 9),
                 evaluate("max(ivec3(1, 5, 3), ivec3(4, 2, 9))", VectorType.I_VEC3));
-        assertEquals(new Vector2i(2, 3),
+        assertEquals(new Vector2i(0, 3),
                 evaluate("clamp(ivec2(-1, 9), ivec2(0, 0), ivec2(2, 3))", VectorType.I_VEC2));
         assertEquals(new Vector2i(2, 0),
                 evaluate("mod(ivec2(-1, 5), ivec2(3, 0))", VectorType.I_VEC2));
