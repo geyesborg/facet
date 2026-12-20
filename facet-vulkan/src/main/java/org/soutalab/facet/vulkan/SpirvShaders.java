@@ -73,6 +73,19 @@ public final class SpirvShaders {
     /** Fragment module for the masked clear form: the push-constant clear colour on every output. */
     public static final String CLEAR_MASK_FRAGMENT = "clear_mask.frag";
 
+    /**
+     * Per-attachment-count masked-clear fragment variants (q-facet-v040-2387): each declares
+     * only Loc0..Loc(N-1), so a pass with N attachments consumes every output and no
+     * ShaderOutputNotConsumed warning is produced. {@link #CLEAR_MASK_FRAGMENT} remains the
+     * widest (8-output) form.
+     */
+    public static String clearMaskFragment(int attachmentCount) {
+        if (attachmentCount < 1 || attachmentCount > 8) {
+            throw new IllegalArgumentException("masked clear attachmentCount out of range: " + attachmentCount);
+        }
+        return "clear_mask_" + attachmentCount + ".frag";
+    }
+
     /** Fullscreen vertex module for the native panorama passes (#1609 step 3). */
     public static final String PANORAMA_FULLSCREEN_VERTEX = "panorama_fullscreen.vert";
 
