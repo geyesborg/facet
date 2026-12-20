@@ -1715,12 +1715,16 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         }
         t.leaves[id] = block instanceof BlockLeaves;
         t.mcEntity[id] = packMcEntity(block, state, t.liquid[id], packSettings);
+        // A pack's layer.* directive is a hard override (OptiFine/Iris semantics):
+        // it beats the CCL cutout fallback and the canRenderInLayer probe alike.
+        int packLayer = packLayerOverrideOrdinal(packSettings, block.getRegistryName());
         // A CCL-handled state answers canRenderInLayer true for every layer
         // (FMP's multipart block does), which layerOf reads as TRANSLUCENT;
         // its captured records carry no per-quad layer, so the cell rides
         // the cutout bucket - alpha-tested, unsorted - which is where the
         // static parts (wire, microblock covers) belong in vanilla too.
-        t.layer[id] = (byte) (cclHandles(state.getRenderType())
+        t.layer[id] = (byte) (packLayer >= 0 ? packLayer
+                : cclHandles(state.getRenderType())
                 ? TerrainLayer.CUTOUT.ordinal() : layerOf(state));
         t.cullsSame[id] = block instanceof BlockBreakable || block instanceof BlockLiquid
                 || block instanceof net.minecraftforge.fluids.BlockFluidBase;
@@ -2579,6 +2583,39 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             default:
                 return 0.0f;
         }
+    }
+
+    /**
+     * The pack's {@code layer.<type>=<blocks>} override for one block's registry name, as a
+     * {@link TerrainLayer} ordinal; -1 when the pack assigns no layer to it. Pure seat split
+     * out of fillRow so the unit tests can drive it without a live world.
+     */
+    static int packLayerOverrideOrdinal(
+            @org.jetbrains.annotations.Nullable
+            org.soutalab.facet.shader.block_rendering.BlockRenderingSettings packSettings,
+            @org.jetbrains.annotations.Nullable
+            net.minecraft.util.ResourceLocation name) {
+        if (packSettings == null || name == null) {
+            return -1;
+        }
+        return terrainLayerOrdinal(packSettings.resolvePassOverride(
+                new org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId(
+                        name.getNamespace(), name.getPath())));
+    }
+
+    /** Maps the pack-declared pass kind onto the face-table layer buckets; -1 when absent. */
+    static int terrainLayerOrdinal(
+            @org.jetbrains.annotations.Nullable
+            org.soutalab.facet.core.shader.TerrainPassKind kind) {
+        if (kind == null) {
+            return -1;
+        }
+        return switch (kind) {
+            case MAIN_SOLID -> TerrainLayer.SOLID.ordinal();
+            case MAIN_CUTOUT -> TerrainLayer.CUTOUT.ordinal();
+            case MAIN_TRANSLUCENT -> TerrainLayer.TRANSLUCENT.ordinal();
+            default -> -1;
+        };
     }
 
     private static int layerOf(IBlockState state) {

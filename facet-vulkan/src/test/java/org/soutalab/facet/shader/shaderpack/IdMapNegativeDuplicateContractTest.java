@@ -87,6 +87,23 @@ class IdMapNegativeDuplicateContractTest {
     }
 
     @Test
+    void layerOverridesResolveThroughTheBuiltSettings(@TempDir Path tempDir) throws IOException {
+        Files.writeString(tempDir.resolve("block.properties"), """
+                layer.translucent=minecraft:ice
+                layer.cutout_mipped=minecraft:leaves
+                """, StandardCharsets.UTF_8);
+
+        var settings = org.soutalab.facet.shader.block_rendering.BlockRenderingSettings.fromIdMap(
+                load(tempDir), 1.0f, false, true, true);
+
+        assertEquals(org.soutalab.facet.core.shader.TerrainPassKind.MAIN_TRANSLUCENT,
+                settings.resolvePassOverride(new NamespacedId("minecraft", "ice")));
+        assertEquals(org.soutalab.facet.core.shader.TerrainPassKind.MAIN_CUTOUT,
+                settings.resolvePassOverride(new NamespacedId("minecraft", "leaves")));
+        assertEquals(null, settings.resolvePassOverride(new NamespacedId("minecraft", "stone")));
+    }
+
+    @Test
     void zeroAndRepeatedSameIdAreAccepted(@TempDir Path tempDir) throws IOException {
         Files.writeString(tempDir.resolve("item.properties"), """
                 item.0=minecraft:apple minecraft:apple
