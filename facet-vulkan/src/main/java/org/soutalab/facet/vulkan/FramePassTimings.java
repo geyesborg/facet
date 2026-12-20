@@ -981,7 +981,7 @@ public final class FramePassTimings {
     // the GUI flag above: unconditional depth counters beside the timed brackets,
     // updated by pointer compare against the interned bracket names the mixins pass.
 
-    private static final int[] WORLD_SECTION_DEPTH = new int[11];
+    private static final int[] WORLD_SECTION_DEPTH = new int[12];
     private static final int SECTION_SKY = 0;
     private static final int SECTION_ENTITIES = 1;
     private static final int SECTION_PARTICLES = 2;
@@ -993,6 +993,7 @@ public final class FramePassTimings {
     private static final int SECTION_WORLD_BORDER = 8;
     private static final int SECTION_RENDER_LAST = 9;
     private static final int SECTION_BEACON_BEAM = 10;
+    private static final int SECTION_ARMOR_GLINT = 11;
 
     /** Whether the {@code sky} bracket is open right now (the renderSky seat). */
     public static boolean skySectionActive() {
@@ -1076,6 +1077,18 @@ public final class FramePassTimings {
         return WORLD_SECTION_DEPTH[SECTION_RENDER_LAST] > 0;
     }
 
+
+    /**
+     * Whether the {@code armorGlint} bracket is open right now: an enchantment
+     * glint is being drawn - {@code LayerArmorBase.renderEnchantedGlint} for worn
+     * armor or {@code RenderItem.renderEffect} for an enchanted item. The capture
+     * seat classifies the draws as ARMOR_GLINT, routed to
+     * {@code gbuffers_armor_glint}.
+     */
+    public static boolean armorGlintSectionActive() {
+        return WORLD_SECTION_DEPTH[SECTION_ARMOR_GLINT] > 0;
+    }
+
     // -- sky sub-section depths (render-stage subdivision, EXE-08) ----------------
     // Inside the sky section, vanilla's renderSky draws its parts in sequence -
     // the sunset glow fan, the sun quad, the moon quad, the star field, and below
@@ -1150,6 +1163,9 @@ public final class FramePassTimings {
                 else if (pass == "skySunset" || "skySunset".equals(pass)) SKY_SUB_DEPTH[SKY_SUB_SUNSET]++;
                 else if (pass == "beaconBeam" || "beaconBeam".equals(pass)) WORLD_SECTION_DEPTH[SECTION_BEACON_BEAM]++;
             }
+            case 10 -> {
+                if (pass == "armorGlint" || "armorGlint".equals(pass)) WORLD_SECTION_DEPTH[SECTION_ARMOR_GLINT]++;
+            }
             case 12 -> {
                 if (pass == "particlesLit" || "particlesLit".equals(pass)) WORLD_SECTION_DEPTH[SECTION_PARTICLES]++;
                 else if (pass == "wpRenderLast" || "wpRenderLast".equals(pass)) WORLD_SECTION_DEPTH[SECTION_RENDER_LAST]++;
@@ -1194,6 +1210,9 @@ public final class FramePassTimings {
                 if (pass == "particles" || "particles".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_PARTICLES] > 0) WORLD_SECTION_DEPTH[SECTION_PARTICLES]--; }
                 else if (pass == "skySunset" || "skySunset".equals(pass)) { if (SKY_SUB_DEPTH[SKY_SUB_SUNSET] > 0) SKY_SUB_DEPTH[SKY_SUB_SUNSET]--; }
                 else if (pass == "beaconBeam" || "beaconBeam".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_BEACON_BEAM] > 0) WORLD_SECTION_DEPTH[SECTION_BEACON_BEAM]--; }
+            }
+            case 10 -> {
+                if (pass == "armorGlint" || "armorGlint".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_ARMOR_GLINT] > 0) WORLD_SECTION_DEPTH[SECTION_ARMOR_GLINT]--; }
             }
             case 12 -> {
                 if (pass == "particlesLit" || "particlesLit".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_PARTICLES] > 0) WORLD_SECTION_DEPTH[SECTION_PARTICLES]--; }

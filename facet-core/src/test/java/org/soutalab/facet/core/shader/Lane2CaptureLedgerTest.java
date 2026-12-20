@@ -124,6 +124,22 @@ class Lane2CaptureLedgerTest {
     }
 
     @Test
+    void armorGlintResolvesItsProgramWindowAndShadowRule() {
+        Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
+        ledger.capture(Lane2CaptureLedger.InputKind.ARMOR_GLINT, true, true, 3, 24, 7, 0, false,
+                Lane2CaptureLedger.SkySubStage.NONE);
+        var inputs = ledger.inputs();
+        // The enchantment glint routes to the program the pack table names for
+        // it; it carries no translucent variant, so translucency never changes
+        // the program name, and it draws with the entities window.
+        assertEquals("gbuffers_armor_glint", inputs.get(0).programName());
+        assertEquals(Lane2CaptureLedger.Window.ENTITIES, inputs.get(0).window());
+        // The glint replays geometry the entity's own capture already casts,
+        // so it stays out of the shadow window.
+        assertFalse(inputs.get(0).castsShadow());
+    }
+
+    @Test
     void waterAndTesrResolveTheirProgramsAndWindows() {
         Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
         ledger.capture(Lane2CaptureLedger.InputKind.WATER, true, true, 3, 24, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE);
