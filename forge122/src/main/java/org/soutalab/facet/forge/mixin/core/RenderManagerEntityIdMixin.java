@@ -113,6 +113,15 @@ public class RenderManagerEntityIdMixin {
             new java.util.HashMap<>();
 
     @Unique
+    private static net.minecraft.nbt.NBTTagCompound facet$entityNbt(Entity entity) {
+        try {
+            return entity.writeToNBT(new net.minecraft.nbt.NBTTagCompound());
+        } catch (RuntimeException | LinkageError ignored) {
+            return null;
+        }
+    }
+
+    @Unique
     private static int facet$resolveEntityId(Entity entity) {
         try {
             org.soutalab.facet.shader.block_rendering.BlockRenderingSettings settings =
@@ -120,10 +129,14 @@ public class RenderManagerEntityIdMixin {
             if (settings == null || entity == null) {
                 return -1;
             }
+            // Class-level memoization is only valid while the pack declares no
+            // entity.<id>=<name>[nbt.*=...] entries: NBT predicates make the id
+            // instance-dependent, so the same class can resolve differently.
+            boolean memoizable = !settings.hasEntityNbtEntries();
             if (settings != facet$idMemoSettings) {
                 facet$idMemoByClass.clear();
                 facet$idMemoSettings = settings;
-            } else {
+            } else if (memoizable) {
                 Integer memo = facet$idMemoByClass.get(entity.getClass());
                 if (memo != null) {
                     return memo;
@@ -132,21 +145,37 @@ public class RenderManagerEntityIdMixin {
             ResourceLocation key = EntityList.getKey(entity);
             int resolved;
             if (key != null) {
-                resolved = settings.resolveEntityId(
-                        new org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId(
-                                key.getNamespace(), key.getPath()));
+                if (memoizable) {
+                    resolved = settings.resolveEntityId(
+                            new org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId(
+                                    key.getNamespace(), key.getPath()));
+                } else {
+                    resolved = settings.resolveEntityId(
+                            new org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId(
+                                    key.getNamespace(), key.getPath()),
+                            org.soutalab.facet.forge.nbt.NbtPathLookup.of(facet$entityNbt(entity)));
+                }
             } else if (entity instanceof net.minecraft.entity.player.EntityPlayer) {
                 // Players are not in the EntityList registry, so getKey returns
                 // null for them and a pack's entity.<id>=minecraft:player entry
                 // could never match. Resolve the player's fixed registry-style
                 // name (the same spelling OptiFine entity.properties uses).
-                resolved = settings.resolveEntityId(
-                        new org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId(
-                                "minecraft", "player"));
+                if (memoizable) {
+                    resolved = settings.resolveEntityId(
+                            new org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId(
+                                    "minecraft", "player"));
+                } else {
+                    resolved = settings.resolveEntityId(
+                            new org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId(
+                                    "minecraft", "player"),
+                            org.soutalab.facet.forge.nbt.NbtPathLookup.of(facet$entityNbt(entity)));
+                }
             } else {
                 resolved = -1;
             }
-            facet$idMemoByClass.put(entity.getClass(), resolved);
+            if (memoizable) {
+                facet$idMemoByClass.put(entity.getClass(), resolved);
+            }
             return resolved;
         } catch (RuntimeException | LinkageError ignored) {
             return -1;

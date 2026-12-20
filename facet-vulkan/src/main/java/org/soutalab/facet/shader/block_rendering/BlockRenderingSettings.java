@@ -7,6 +7,8 @@ package org.soutalab.facet.shader.block_rendering;
 
 import it.unimi.dsi.fastutil.ints.Int2IntMap;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
+import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2IntMap;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
@@ -17,6 +19,7 @@ import org.soutalab.facet.shader.shaderpack.materialmap.BlockEntry;
 import org.soutalab.facet.shader.shaderpack.materialmap.BlockRenderType;
 import org.soutalab.facet.shader.shaderpack.materialmap.FlatteningMap;
 import org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId;
+import org.soutalab.facet.shader.shaderpack.materialmap.PropertiesTokenizer;
 
 import java.util.Collections;
 import java.util.List;
@@ -52,10 +55,24 @@ public final class BlockRenderingSettings {
      * interchangeable; inner maps carry the source map's default return value.
      */
     private final Map<String, Object2IntMap<String>> itemIdsByName;
+    private final Int2ObjectMap<List<BlockEntry>> itemNbtEntries;
+    private final Int2ObjectMap<List<BlockEntry>> entityNbtEntries;
     private final float ambientOcclusionLevel;
     private final boolean disableDirectionalShading;
     private final boolean useSeparateAo;
     private final boolean writeStainedGlassDepth;
+
+    /**
+     * Reads the value at a dotted NBT path ({@code "ench.0.id"}) on the object being
+     * classified - the Minecraft side walks {@code NBTTagCompound}/{@code NBTTagList}
+     * into a comparable string, and unit tests hand a map lookup. Returns null when the
+     * path is absent.
+     */
+    @FunctionalInterface
+    public interface NbtAccess {
+        @Nullable
+        String get(String path);
+    }
 
     public BlockRenderingSettings(
             Map<NamespacedId, Int2IntMap> blockMetaIds,
@@ -67,12 +84,32 @@ public final class BlockRenderingSettings {
             boolean disableDirectionalShading,
             boolean useSeparateAo,
             boolean writeStainedGlassDepth) {
+        this(blockMetaIds, defaultBlockIds, blockPassOverrides, entityIds, itemIds,
+                new Int2ObjectOpenHashMap<>(), new Int2ObjectOpenHashMap<>(),
+                ambientOcclusionLevel, disableDirectionalShading, useSeparateAo,
+                writeStainedGlassDepth);
+    }
+
+    public BlockRenderingSettings(
+            Map<NamespacedId, Int2IntMap> blockMetaIds,
+            Object2IntMap<NamespacedId> defaultBlockIds,
+            Map<NamespacedId, TerrainPassKind> blockPassOverrides,
+            Object2IntMap<NamespacedId> entityIds,
+            Object2IntMap<NamespacedId> itemIds,
+            Int2ObjectMap<List<BlockEntry>> itemNbtEntries,
+            Int2ObjectMap<List<BlockEntry>> entityNbtEntries,
+            float ambientOcclusionLevel,
+            boolean disableDirectionalShading,
+            boolean useSeparateAo,
+            boolean writeStainedGlassDepth) {
         this.blockMetaIds = Collections.unmodifiableMap(blockMetaIds);
         this.defaultBlockIds = defaultBlockIds;
         this.blockPassOverrides = Collections.unmodifiableMap(blockPassOverrides);
         this.entityIds = entityIds;
         this.itemIds = itemIds;
         this.itemIdsByName = indexItemIdsByName(itemIds);
+        this.itemNbtEntries = itemNbtEntries;
+        this.entityNbtEntries = entityNbtEntries;
         this.ambientOcclusionLevel = ambientOcclusionLevel;
         this.disableDirectionalShading = disableDirectionalShading;
         this.useSeparateAo = useSeparateAo;
@@ -141,6 +178,7 @@ public final class BlockRenderingSettings {
 
         return new BlockRenderingSettings(
                 metaMap, defaultIds, passOverrides, entityMap, itemMap,
+                idMap.getItemNbtEntries(), idMap.getEntityNbtEntries(),
                 ambientOcclusionLevel, disableDirectionalShading, useSeparateAo, writeStainedGlassDepth);
     }
 
@@ -216,6 +254,12 @@ public final class BlockRenderingSettings {
         return entityIds.getInt(entityId);
     }
 
+    /** Entity id honoring the pack's {@code entity.<id>=<name>[nbt.*=...]} entries. */
+    public int resolveEntityId(NamespacedId entityId, @Nullable NbtAccess nbt) {
+        int nbtId = resolveNbtEntry(entityNbtEntries, entityId, nbt);
+        return nbtId != UNMAPPED_ID ? nbtId : entityIds.getInt(entityId);
+    }
+
     public int resolveItemId(NamespacedId itemId) {
         return itemIds.getInt(itemId);
     }
@@ -247,6 +291,127 @@ public final class BlockRenderingSettings {
     public int resolveItemId(String namespace, String name) {
         Object2IntMap<String> byName = itemIdsByName.get(namespace);
         return byName == null ? itemIds.defaultReturnValue() : byName.getInt(name);
+    }
+
+    /** Item id honoring the pack's {@code item.<id>=<name>[nbt.*=...]} entries. */
+    public int resolveItemId(NamespacedId itemId, @Nullable NbtAccess nbt) {
+        int nbtId = resolveNbtEntry(itemNbtEntries, itemId, nbt);
+        return nbtId != UNMAPPED_ID ? nbtId : itemIds.getInt(itemId);
+    }
+
+    /** Whether the pack declared any NBT-conditional item entries. */
+    public boolean hasItemNbtEntries() {
+        return !itemNbtEntries.isEmpty();
+    }
+
+    /** Whether the pack declared any NBT-conditional entity entries. */
+    public boolean hasEntityNbtEntries() {
+        return !entityNbtEntries.isEmpty();
+    }
+
+    /**
+     * The NBT-conditional half of a properties map: an entry wins when its base id
+     * matches and every {@code nbt.*} predicate passes. Conditional entries are checked
+     * before the plain map, so a pack can give a named-enchanted stick its own id while
+     * other sticks keep the plain mapping (OptiFine's specific-over-plain rule). Entries
+     * carrying meta filters are skipped here - the item/entity resolution path has no
+     * meta to check against, so treating them as matched would widen the mapping.
+     */
+    private static int resolveNbtEntry(Int2ObjectMap<List<BlockEntry>> table,
+                                       NamespacedId id, @Nullable NbtAccess nbt) {
+        if (nbt == null || table == null || table.isEmpty()) {
+            return UNMAPPED_ID;
+        }
+        int[] ids = table.keySet().toIntArray();
+        java.util.Arrays.sort(ids);
+        for (int shaderId : ids) {
+            for (BlockEntry be : table.get(shaderId)) {
+                if (!be.getId().equals(id) || !be.getMetas().isEmpty()) {
+                    continue;
+                }
+                if (nbtMatches(be.getNbtProperties(), nbt)) {
+                    return shaderId;
+                }
+            }
+        }
+        return UNMAPPED_ID;
+    }
+
+    /**
+     * Every {@code key=value} predicate inside the bracket must pass. Keys accept the
+     * {@code nbt.} prefix packs copy out of OptiFine docs; a bare key is an existence
+     * check. Values strip quotes, support {@code !} negation, {@code *} globs, and the
+     * {@code pattern:}/{@code ipattern:}/{@code regex:}/{@code iregex:} forms.
+     */
+    static boolean nbtMatches(Map<String, PropertiesTokenizer.NbtValue> predicates,
+                              NbtAccess access) {
+        for (var p : predicates.entrySet()) {
+            String path = p.getKey();
+            if (path.startsWith("nbt.")) {
+                path = path.substring(4);
+            }
+            String actual = access.get(path);
+            PropertiesTokenizer.NbtValue expect = p.getValue();
+            if (expect == null) {
+                if (actual == null) {
+                    return false;
+                }
+                continue;
+            }
+            String wanted = PropertiesTokenizer.stripQuotes(expect.value());
+            boolean negate = wanted.startsWith("!");
+            if (negate) {
+                wanted = wanted.substring(1);
+            }
+            // A missing path fails the predicate outright - negation negates a
+            // comparison between present values, it cannot conjure the tag.
+            boolean ok = actual != null;
+            if (ok) {
+                ok = matchesNbtValue(wanted, actual);
+                if (negate) {
+                    ok = !ok;
+                }
+            }
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static boolean matchesNbtValue(String wanted, String actual) {
+        if (wanted.startsWith("pattern:")) {
+            return globMatch(wanted.substring("pattern:".length()), actual, false);
+        }
+        if (wanted.startsWith("ipattern:")) {
+            return globMatch(wanted.substring("ipattern:".length()), actual, true);
+        }
+        if (wanted.startsWith("regex:")) {
+            return actual.matches(wanted.substring("regex:".length()));
+        }
+        if (wanted.startsWith("iregex:")) {
+            return actual.matches("(?i)" + wanted.substring("iregex:".length()));
+        }
+        if (wanted.indexOf('*') >= 0) {
+            return globMatch(wanted, actual, false);
+        }
+        return actual.equals(wanted);
+    }
+
+    private static boolean globMatch(String glob, String actual, boolean ignoreCase) {
+        StringBuilder regex = new StringBuilder(glob.length() + 8);
+        for (char c : glob.toCharArray()) {
+            if (c == '*') {
+                regex.append(".*");
+            } else {
+                if ("\\.[]{}()+-^$?|".indexOf(c) >= 0) {
+                    regex.append('\\');
+                }
+                regex.append(c);
+            }
+        }
+        String pattern = regex.toString();
+        return ignoreCase ? actual.matches("(?i)" + pattern) : actual.matches(pattern);
     }
 
     public float ambientOcclusionLevel() { return ambientOcclusionLevel; }

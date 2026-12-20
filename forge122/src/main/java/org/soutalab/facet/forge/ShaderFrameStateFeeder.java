@@ -1011,10 +1011,18 @@ public final class ShaderFrameStateFeeder {
             if (name == null) {
                 return -1;
             }
-            // Two-string form: this runs twice per frame (both hands) plus once per
-            // rendered-item bracket, and the NamespacedId key it used to allocate was
-            // only ever read through a map getInt, never retained (#1822).
-            return packSettings.resolveItemId(name.getNamespace(), name.getPath());
+            if (!packSettings.hasItemNbtEntries()) {
+                // Two-string form: this runs twice per frame (both hands) plus once per
+                // rendered-item bracket, and the NamespacedId key it used to allocate was
+                // only ever read through a map getInt, never retained (#1822). The NBT
+                // overload below allocates that key, so it is only taken when the pack
+                // actually declares nbt-conditional item entries.
+                return packSettings.resolveItemId(name.getNamespace(), name.getPath());
+            }
+            return packSettings.resolveItemId(
+                    new org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId(
+                            name.getNamespace(), name.getPath()),
+                    org.soutalab.facet.forge.nbt.NbtPathLookup.of(stack.getTagCompound()));
         }
         return Item.getIdFromItem(item);
     }
