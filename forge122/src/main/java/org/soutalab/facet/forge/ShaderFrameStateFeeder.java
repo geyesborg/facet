@@ -382,6 +382,7 @@ public final class ShaderFrameStateFeeder {
             state.isFlying = mc.player.capabilities.isFlying
                     || mc.player.isElytraFlying()
                     || mc.player.isSpectator();
+            state.isElytraFlying = mc.player.isElytraFlying();
             state.isSpectator = mc.player.isSpectator();
             state.isHurt = mc.player.hurtTime > 0;
             state.isInvisible = mc.player.isInvisible();
