@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.TreeMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -18,7 +19,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Pins the emissive pairing rule (#2158): a {@code *_e.png} sheet pairs
  * with its base texture only when the pack ships both, the scanner
  * carries the pairs on the index, and paired sheets are no longer
- * reported as an unsupported feature.
+ * reported as an unsupported feature. Also pins the custom suffix
+ * (#2605): a valid {@code suffix.emissive} replaces {@code _e} and
+ * leaves the unsupported list; an invalid one keeps both.
  */
 class EmissiveTexturesContractTest {
 
@@ -83,15 +86,122 @@ class EmissiveTexturesContractTest {
         assertEquals(List.of(), r.unsupported());
     }
 
+    private static byte[] text(String s) {
+        return s.getBytes(StandardCharsets.UTF_8);
+    }
+
     @Test
-    void emissivePropertiesConfigStaysReportedAsUnsupported() throws IOException {
+    void customSuffixPairsAndLeavesUnsupportedList() throws IOException {
         Map<String, byte[]> pack = Map.of(
-                "assets/minecraft/optifine/emissive.properties",
-                "suffix.emissive=_e\n".getBytes(StandardCharsets.UTF_8),
+                "assets/minecraft/optifine/emissive.properties", text("suffix.emissive=_glow\n"),
+                "assets/minecraft/textures/blocks/redstone_ore.png", new byte[0],
+                "assets/minecraft/textures/blocks/redstone_ore_glow.png", new byte[0],
+                // Orphan custom sheet: no base beside it, never pairs.
+                "assets/minecraft/textures/blocks/orphan_glow.png", new byte[0],
+                // Default sheet beside its base: the custom suffix replaces
+                // _e for this pack, so this one no longer pairs.
+                "assets/minecraft/textures/blocks/glowstone.png", new byte[0],
+                "assets/minecraft/textures/blocks/glowstone_e.png", new byte[0]);
+        McPatcherPackScanner.Result r = McPatcherPackScanner.scan(PackResourceSource.ofMap(pack));
+        assertEquals(Map.of(
+                "assets/minecraft/textures/blocks/redstone_ore.png",
+                        "assets/minecraft/textures/blocks/redstone_ore_glow.png"),
+                r.index().emissiveTextures());
+        assertEquals(List.of(), r.unsupported());
+    }
+
+    @Test
+    void explicitDefaultSuffixIsHonoured() throws IOException {
+        Map<String, byte[]> pack = Map.of(
+                "assets/minecraft/optifine/emissive.properties", text("suffix.emissive=_e\n"),
                 "assets/minecraft/textures/blocks/redstone_ore.png", new byte[0],
                 "assets/minecraft/textures/blocks/redstone_ore_e.png", new byte[0]);
         McPatcherPackScanner.Result r = McPatcherPackScanner.scan(PackResourceSource.ofMap(pack));
+        assertEquals(Map.of(
+                "assets/minecraft/textures/blocks/redstone_ore.png",
+                        "assets/minecraft/textures/blocks/redstone_ore_e.png"),
+                r.index().emissiveTextures());
+        assertEquals(List.of(), r.unsupported());
+    }
+
+    @Test
+    void invalidSuffixKeepsDefaultPairingAndUnsupportedEntry() throws IOException {
+        for (String declared : List.of("", "../_glow", "_glow.png", "_g low", "_glow/glow",
+                "_glowglowglowglow1")) {
+            Map<String, byte[]> pack = Map.of(
+                    "assets/minecraft/optifine/emissive.properties",
+                    text("suffix.emissive=" + declared + "\n"),
+                    "assets/minecraft/textures/blocks/redstone_ore.png", new byte[0],
+                    "assets/minecraft/textures/blocks/redstone_ore_e.png", new byte[0],
+                    "assets/minecraft/textures/blocks/redstone_ore_glow.png", new byte[0]);
+            McPatcherPackScanner.Result r = McPatcherPackScanner.scan(PackResourceSource.ofMap(pack));
+            assertEquals(Map.of(
+                    "assets/minecraft/textures/blocks/redstone_ore.png",
+                            "assets/minecraft/textures/blocks/redstone_ore_e.png"),
+                    r.index().emissiveTextures(), "declared: '" + declared + "'");
+            assertEquals(List.of(
+                    "emissive texture config (assets/minecraft/optifine/emissive.properties)"),
+                    r.unsupported(), "declared: '" + declared + "'");
+        }
+    }
+
+    @Test
+    void missingKeyKeepsDefaultPairingAndUnsupportedEntry() throws IOException {
+        Map<String, byte[]> pack = Map.of(
+                "assets/minecraft/optifine/emissive.properties", text("# nothing declared\n"),
+                "assets/minecraft/textures/blocks/redstone_ore.png", new byte[0],
+                "assets/minecraft/textures/blocks/redstone_ore_e.png", new byte[0]);
+        McPatcherPackScanner.Result r = McPatcherPackScanner.scan(PackResourceSource.ofMap(pack));
+        assertEquals(1, r.index().emissiveTextures().size());
         assertEquals(List.of("emissive texture config (assets/minecraft/optifine/emissive.properties)"),
                 r.unsupported());
+    }
+
+    @Test
+    void unknownKeysStayReportedWhileSuffixApplies() throws IOException {
+        Map<String, byte[]> pack = Map.of(
+                "assets/minecraft/optifine/emissive.properties",
+                text("suffix.emissive=_glow\nsuffix.other=_x\n"),
+                "assets/minecraft/textures/blocks/redstone_ore.png", new byte[0],
+                "assets/minecraft/textures/blocks/redstone_ore_glow.png", new byte[0]);
+        McPatcherPackScanner.Result r = McPatcherPackScanner.scan(PackResourceSource.ofMap(pack));
+        assertEquals(1, r.index().emissiveTextures().size());
+        assertEquals(List.of("emissive texture config (assets/minecraft/optifine/emissive.properties)"),
+                r.unsupported());
+    }
+
+    @Test
+    void mcpatcherRootShadowsOptifineConfig() throws IOException {
+        Map<String, byte[]> pack = Map.of(
+                "assets/minecraft/mcpatcher/emissive.properties", text("suffix.emissive=_glow\n"),
+                "assets/minecraft/optifine/emissive.properties", text("suffix.emissive=_shine\n"),
+                "assets/minecraft/textures/blocks/redstone_ore.png", new byte[0],
+                "assets/minecraft/textures/blocks/redstone_ore_glow.png", new byte[0],
+                "assets/minecraft/textures/blocks/glowstone.png", new byte[0],
+                "assets/minecraft/textures/blocks/glowstone_shine.png", new byte[0]);
+        McPatcherPackScanner.Result r = McPatcherPackScanner.scan(PackResourceSource.ofMap(pack));
+        assertEquals(Map.of(
+                "assets/minecraft/textures/blocks/redstone_ore.png",
+                        "assets/minecraft/textures/blocks/redstone_ore_glow.png"),
+                r.index().emissiveTextures());
+        assertEquals(List.of(), r.unsupported());
+    }
+
+    @Test
+    void suffixValidationAndPathForms() {
+        assertTrue(EmissiveTextures.validSuffix("_e"));
+        assertTrue(EmissiveTextures.validSuffix("-glow2"));
+        assertFalse(EmissiveTextures.validSuffix(null));
+        assertFalse(EmissiveTextures.validSuffix(""));
+        assertFalse(EmissiveTextures.validSuffix("_glow.png"));
+        assertFalse(EmissiveTextures.validSuffix("a/b"));
+        assertEquals("a/b/ore_glow.png", EmissiveTextures.emissivePathFor("a/b/ore.png", "_glow"));
+        assertEquals("a/b/ore.png", EmissiveTextures.basePathFor("a/b/ore_glow.png", "_glow"));
+        assertNull(EmissiveTextures.emissivePathFor("a/b/ore_glow.png", "_glow"));
+        // A sheet whose stem is only the suffix has no base to pair with.
+        assertNull(EmissiveTextures.basePathFor("a/b/_glow.png", "_glow"));
+        assertNull(EmissiveTextures.basePathFor("_e.png"));
+        assertEquals(Map.of(), EmissiveTextures.pairs(
+                Set.of("a/ore.png", "a/ore_glow.png"), "../_glow"));
     }
 }
