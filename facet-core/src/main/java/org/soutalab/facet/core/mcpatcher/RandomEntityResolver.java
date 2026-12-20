@@ -31,9 +31,23 @@ public final class RandomEntityResolver {
             int origX,
             int origY,
             int origZ,
-            String origBiome) {
+            String origBiome,
+            boolean baby) {
         int seed = RandomEntitySeed.fromEntityId(entityId);
-        return resolveWithSeed(seed, baseTexture, variants, rules, origX, origY, origZ, origBiome);
+        return resolveWithSeed(seed, baseTexture, variants, rules, origX, origY, origZ, origBiome, baby);
+    }
+
+    /** Adult-state shorthand; {@code baby.N=true} entries never match through it. */
+    public static String resolve(
+            long entityId,
+            String baseTexture,
+            List<String> variants,
+            MobRuleList rules,
+            int origX,
+            int origY,
+            int origZ,
+            String origBiome) {
+        return resolve(entityId, baseTexture, variants, rules, origX, origY, origZ, origBiome, false);
     }
 
     /**
@@ -41,7 +55,9 @@ public final class RandomEntityResolver {
      *
      * <p>{@code origX} and {@code origZ} are accepted for symmetry with the
      * entity's fixed spawn/first-seen coordinates; MCPatcher rules filter on
-     * {@code origY} and {@code origBiome}.</p>
+     * {@code origY} and {@code origBiome}. {@code baby} is the entity's live
+     * child state, not first-seen: a baby grows up, so callers must
+     * re-resolve (and drop any cached answer) when it flips.</p>
      */
     public static String resolveWithSeed(
             int seed,
@@ -51,7 +67,8 @@ public final class RandomEntityResolver {
             int origX,
             int origY,
             int origZ,
-            String origBiome) {
+            String origBiome,
+            boolean baby) {
         if (variants == null || variants.isEmpty()) {
             return baseTexture;
         }
@@ -60,7 +77,7 @@ public final class RandomEntityResolver {
             return variants.get(index);
         }
         for (MobRuleList.Entry entry : rules.entries()) {
-            if (!entry.matches(origBiome, origY)) {
+            if (!entry.matches(origBiome, origY, baby)) {
                 continue;
             }
             int skinNumber = pickSkin(seed, entry, variants.size());
@@ -76,6 +93,19 @@ public final class RandomEntityResolver {
             return baseTexture;
         }
         return baseTexture;
+    }
+
+    /** Adult-state shorthand; {@code baby.N=true} entries never match through it. */
+    public static String resolveWithSeed(
+            int seed,
+            String baseTexture,
+            List<String> variants,
+            MobRuleList rules,
+            int origX,
+            int origY,
+            int origZ,
+            String origBiome) {
+        return resolveWithSeed(seed, baseTexture, variants, rules, origX, origY, origZ, origBiome, false);
     }
 
     /** Returns the 1-based skin number, or -1 when the entry selects nothing. */
