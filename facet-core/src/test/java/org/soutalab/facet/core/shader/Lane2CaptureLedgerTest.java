@@ -402,4 +402,24 @@ class Lane2CaptureLedgerTest {
         assertEquals(300L, ledger.counters().drawnMain());
         assertEquals(1L, ledger.counters().duplicateConsume());
     }
+
+    @Test
+    void shadowCasterSetIsTheDeliberateSet() {
+        // Issue #2776 ruling: the caster set is deliberate and the four
+        // deferred kinds (particles/hand/clouds/weather) stay out until
+        // each gets its own seat and visual leg. This pin makes adding a
+        // kind a conscious change to this test, not a switch flip.
+        java.util.Set<Lane2CaptureLedger.InputKind> casters = java.util.EnumSet.of(
+                Lane2CaptureLedger.InputKind.ENTITY,
+                Lane2CaptureLedger.InputKind.BLOCK_ENTITY,
+                Lane2CaptureLedger.InputKind.TESR,
+                Lane2CaptureLedger.InputKind.MODEL,
+                Lane2CaptureLedger.InputKind.WATER,
+                Lane2CaptureLedger.InputKind.ITEM);
+        for (Lane2CaptureLedger.InputKind kind : Lane2CaptureLedger.InputKind.values()) {
+            var input = new Lane2CaptureLedger.Input(1L, kind, false, true, 3, 24, 7, 0,
+                    false, Lane2CaptureLedger.SkySubStage.NONE, false);
+            assertEquals(casters.contains(kind), input.castsShadow(), kind.name());
+        }
+    }
 }
