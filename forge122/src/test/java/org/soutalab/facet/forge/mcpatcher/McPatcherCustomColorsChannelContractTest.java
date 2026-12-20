@@ -17,8 +17,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
  *
  * <p>{@link McPatcherRuntime#channelFor} must mirror the vanilla 1.12.2
  * {@code BlockColors} registrations that sample the grass/foliage tables:
- * tall grass and the grass/fern double-plant variants take the GRASS
- * channel, vines take FOLIAGE like leaves, and the flower double-plant
+ * tall grass, reeds (sugar cane) and the grass/fern double-plant
+ * variants take the GRASS channel, vines take FOLIAGE like leaves, and
+ * the flower double-plant
  * variants (whose vanilla handler returns -1) stay ungoverned. The real
  * registered blocks and states answer here; no world is needed because the
  * mapping is a pure function of the state.</p>
@@ -34,6 +35,10 @@ class McPatcherCustomColorsChannelContractTest {
     void grassTableBlocksTakeTheGrassChannel() {
         assertEquals(CustomColors.Channel.GRASS,
                 McPatcherRuntime.channelFor(Blocks.GRASS.getDefaultState()));
+        // Vanilla applies the grass table to sugar cane (reeds), so a
+        // pack grass colour/colormap governs it too (round 23 F45).
+        assertEquals(CustomColors.Channel.GRASS,
+                McPatcherRuntime.channelFor(Blocks.REEDS.getDefaultState()));
         for (BlockTallGrass.EnumType type : BlockTallGrass.EnumType.values()) {
             // In-world the tall-grass handler samples the grass table for
             // every type, dead bush included.

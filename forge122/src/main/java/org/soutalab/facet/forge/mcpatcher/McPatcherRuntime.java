@@ -11,6 +11,7 @@ import net.minecraft.block.BlockDoublePlant;
 import net.minecraft.block.BlockGrass;
 import net.minecraft.block.BlockLeaves;
 import net.minecraft.block.BlockLiquid;
+import net.minecraft.block.BlockReed;
 import net.minecraft.block.BlockTallGrass;
 import net.minecraft.block.BlockVine;
 import net.minecraft.block.material.Material;
@@ -196,12 +197,14 @@ public final class McPatcherRuntime {
      * {@code BlockColors} registrations that sample the grass/foliage
      * tables: tall grass samples the grass table in-world for every type,
      * double plants only for the grass/fern variants (the flower variants'
-     * handler returns -1, so they stay vanilla), and vines sample the
+     * handler returns -1, so they stay vanilla), reeds (sugar cane)
+     * sample the grass table like tall grass, and vines sample the
      * foliage table like leaves.
      */
     static CustomColors.Channel channelFor(IBlockState state) {
         Block block = state.getBlock();
-        if (block instanceof BlockGrass || block instanceof BlockTallGrass) {
+        if (block instanceof BlockGrass || block instanceof BlockTallGrass
+                || block instanceof BlockReed) {
             return CustomColors.Channel.GRASS;
         }
         if (block instanceof BlockDoublePlant) {
