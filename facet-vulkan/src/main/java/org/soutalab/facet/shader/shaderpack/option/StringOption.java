@@ -139,15 +139,36 @@ public class StringOption extends BaseOption {
 				return java.util.Optional.empty();
 			}
 
-			boolean decimal = tokens.stream().anyMatch(token -> token.indexOf('.') >= 0);
+			// Precision from the tokens' numeric scale, not dot position:
+			// a scientific-notation bracket [0 1e-1 1e-2] has no dot, so
+			// counting dot digits gave decimals 0 and format() rounded
+			// every 0.01 step back to "0" - the slider could never move.
+			// Plain spellings keep their dot-digit count, so existing
+			// brackets format exactly as before.
 			int decimals = 0;
+			boolean decimal = false;
 
 			for (String token : tokens) {
+				int scale;
+
+				try {
+					scale = Math.max(0, new java.math.BigDecimal(token)
+							.stripTrailingZeros().scale());
+				} catch (NumberFormatException notDecimal) {
+					// Spellings Double.parseDouble accepts but BigDecimal
+					// does not (hex floats): fall back to dot digits.
+					int dot = token.indexOf('.');
+					scale = dot >= 0 ? token.length() - dot - 1 : 0;
+				}
+
 				int dot = token.indexOf('.');
 
-				if (dot >= 0) {
-					decimals = Math.max(decimals, token.length() - dot - 1);
+				if (dot >= 0 && token.indexOf('e') < 0 && token.indexOf('E') < 0) {
+					scale = Math.max(scale, token.length() - dot - 1);
 				}
+
+				decimals = Math.max(decimals, scale);
+				decimal |= dot >= 0 || scale > 0;
 			}
 
 			return java.util.Optional.of(new SliderRange(min, max, step, decimals, decimal));
