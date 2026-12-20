@@ -167,9 +167,10 @@ class McPatcherCitColorsContractTest {
                 "particle.water=112233\nlilypad=445566\npotion.water=778899\n"
                         + "fog.nether=AABBCC\nsky.end=DDEEFF\npalette.format=grid\n"
                         + "particle.water=000000\n"));
-        assertEquals(List.of("particle.water", "lilypad", "potion.water",
+        // lilypad= is honoured since round 23 F39; the rest stay recorded.
+        assertEquals(List.of("particle.water", "potion.water",
                 "fog.nether", "sky.end", "palette.format"), colors.unsupportedKeys());
-        assertTrue(colors.isEmpty());
+        assertEquals(0x445566, colors.lilypad());
     }
 
     @Test
