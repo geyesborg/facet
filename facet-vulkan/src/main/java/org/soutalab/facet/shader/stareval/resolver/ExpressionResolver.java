@@ -272,22 +272,22 @@ public class ExpressionResolver {
 	private ConstantExpression resolveNumber(String s) {
 		return this.numbers.computeIfAbsent(s, str -> {
 			NumberFormatException p;
+			boolean radixLiteral = false;
 			try {
 				final int val;
 				if (str.length() >= 2 && str.charAt(0) == '0') {
-					switch (str.charAt(1)) {
-						case 'b': {
-							val = Integer.parseInt(str.substring(2), 2);
-							break;
-						}
-						case 'x': {
-							val = Integer.parseInt(str.substring(2), 16);
-							break;
-						}
-						default: {
-							val = Integer.parseInt(str.substring(1), 8);
-							break;
-						}
+					final char prefix = str.charAt(1);
+					if (prefix == 'b' || prefix == 'B') {
+						radixLiteral = true;
+						val = Integer.parseInt(str.substring(2), 2);
+					} else if (prefix == 'x' || prefix == 'X') {
+						radixLiteral = true;
+						val = Integer.parseInt(str.substring(2), 16);
+					} else if (isAllDigits(str, 1)) {
+						radixLiteral = true;
+						val = Integer.parseInt(str.substring(1), 8);
+					} else {
+						val = Integer.parseInt(str);
 					}
 				} else
 					val = Integer.parseInt(str);
@@ -302,8 +302,19 @@ public class ExpressionResolver {
 				p = ex;
 			}
 
+			// A literal written in a radix form must parse in that radix or be
+			// refused; it must never fall through to Float.parseFloat, which
+			// would silently re-read it as a decimal float (08 -> 8.0,
+			// 020000000000 -> 2.0e10).
+			if (radixLiteral) {
+				throw new RuntimeException("Illegal number: " + str, p);
+			}
+
 			try {
 				final float res = Float.parseFloat(str);
+				if (!Float.isFinite(res)) {
+					throw new RuntimeException("Illegal number: " + str);
+				}
 				return new ConstantExpression(Type.Float) {
 					@Override
 					public void evaluateTo(FunctionContext context, FunctionReturn functionReturn) {
@@ -316,5 +327,15 @@ public class ExpressionResolver {
 				throw exception;
 			}
 		});
+	}
+
+	private static boolean isAllDigits(String str, int from) {
+		for (int i = from; i < str.length(); i++) {
+			char c = str.charAt(i);
+			if (c < '0' || c > '9') {
+				return false;
+			}
+		}
+		return true;
 	}
 }
