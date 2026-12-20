@@ -51,6 +51,21 @@ class CemRenderRuntimeWiringTest {
                 "swing_progress must be read with the same partial ticks, not a constant 0.0f");
     }
 
+    @Test
+    void cemRootSheetIsBoundAtTheEntityTextureSeat() throws Exception {
+        // Structural pin, same label as above: the bind seat is game-bound, so the
+        // wiring is pinned at the source seam; sheet resolution itself is executed
+        // in CemTextureContractTest.
+        String mixin = readSource(
+                "org/soutalab/facet/forge/mixin/mcpatcher/RenderRandomEntitiesMixin.java");
+        assertTrue(mixin.contains("CemRenderRuntime.entityTexture(living, base)"),
+                "the CEM root sheet must be consulted at the bindEntityTexture seat");
+        String runtime = readSource(
+                "org/soutalab/facet/forge/mcpatcher/CemRenderRuntime.java");
+        assertTrue(runtime.contains("program.resolvedTexturePath()"),
+                "the bound sheet must be the program's resolved root texture");
+    }
+
     private static String readSource(String relPath) throws Exception {
         Path[] candidates = {
                 Paths.get("forge122/src/main/java").resolve(relPath),
