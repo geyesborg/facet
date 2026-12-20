@@ -6,6 +6,8 @@ import java.lang.reflect.Field;
 import java.util.ArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The world-to-GUI depth boundary (contract SM-4), pinned at the recorder
@@ -75,6 +77,22 @@ class WorldToGuiDepthBoundaryTest {
         backend.endWorldPass();
         assertEquals(0, backend.terrainStatistics.worldPassBoundaryFlushes(),
                 "a boundary with nothing pending is not a flush and must not count as one");
+    }
+
+    @Test
+    void anOpenGroupAloneCountsAsBoundaryPending() {
+        // #2547: the selection outline can be the still-open group at the boundary
+        // with an empty queue (nothing after it in the world pass closes it when a
+        // screen is open). The boundary guard must see it, or it crosses into the
+        // GUI stage and is closed/stamped as UI by the first inventory offer.
+        assertTrue(Lane2ImmediateRecorder.facet$worldBoundaryHasPending(true, true, false),
+                "an open group with an empty queue is boundary-pending");
+        assertTrue(Lane2ImmediateRecorder.facet$worldBoundaryHasPending(true, false, true),
+                "a geometry lease with an empty queue is boundary-pending");
+        assertTrue(Lane2ImmediateRecorder.facet$worldBoundaryHasPending(false, false, false),
+                "queued groups are boundary-pending");
+        assertFalse(Lane2ImmediateRecorder.facet$worldBoundaryHasPending(true, false, false),
+                "nothing queued and nothing open is not a flush");
     }
 
     // ------------------------------------------------------------------ harness

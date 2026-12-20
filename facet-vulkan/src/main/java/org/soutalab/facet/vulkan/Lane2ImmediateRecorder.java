@@ -11343,6 +11343,24 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * after the hand clear has wiped world depth to 1.0 and {@code renderHand} has written
      * close-up hand geometry into the depth buffer.
      */
+    /**
+     * Whether the world boundary still holds work that must draw in the world window:
+     * queued groups, or a group still open (the selection outline is the standing case -
+     * offered last in the world pass, and with a screen open nothing after it closes it).
+     * The boundary guards used to read the queue alone, so an open group crossed into the
+     * GUI stage, was closed by the first inventory offer inside the UI bracket, and was
+     * stamped as UI - a world group drawn after the overlay depth clear (#2547).
+     */
+    static boolean facet$worldBoundaryHasPending(boolean queueEmpty, boolean openGroup,
+            boolean geometryLease) {
+        return !queueEmpty || openGroup || geometryLease;
+    }
+
+    private boolean facet$worldBoundaryHasPending() {
+        return facet$worldBoundaryHasPending(this.immediateGroups.isEmpty(),
+                this.currentImmediateMesh != null, this.currentGeometryLease != null);
+    }
+
     public void recordPreHandWorldHiZ() {
         if (this.frame != null) {
             this.frame.preHandHiZCalls++;
@@ -11360,7 +11378,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.vanillaFastPath.markWorldEnd();
             facet$executeVanillaFastPath(false);
         }
-        if (!this.immediateGroups.isEmpty()) {
+        if (facet$worldBoundaryHasPending()) {
             this.flushPendingBeforeGlDraw();
         }
         if (this.frame.deferredFrameActive && this.frame.activeDeferredPacket != null) {
@@ -11406,8 +11424,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // pass (or is a leftover for another target, which the window's own target filter keeps out of this pass), and
         // it is drawn now, in a window whose depth is the terrain's. Groups offered after this point belong to the GUI
         // stage and still defer exactly as before - the rule adds an ordering boundary, it does not stop deferral.
-        if (!this.immediateGroups.isEmpty()) {
-            int pending = this.immediateGroups.size();
+        if (facet$worldBoundaryHasPending()) {
+            int pending = this.immediateGroups.size() + (this.currentImmediateMesh != null ? 1 : 0);
             this.endWorldPassFlush = true;
             try {
                 this.flushPendingBeforeGlDraw();
