@@ -168,6 +168,25 @@ class Lane2CaptureLedgerTest {
     }
 
     @Test
+    void itemsResolveTheirProgramWindowAndShadowRule() {
+        Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
+        ledger.capture(Lane2CaptureLedger.InputKind.ITEM, false, true, 3, 24, 7, 0, false,
+                Lane2CaptureLedger.SkySubStage.NONE);
+        ledger.capture(Lane2CaptureLedger.InputKind.ITEM, true, true, 3, 24, 7, 0, false,
+                Lane2CaptureLedger.SkySubStage.NONE);
+        var inputs = ledger.inputs();
+        // World item renders route to gbuffers_item inside the entities
+        // window; unlike the overlays the item is a real caster and casts
+        // through the plain shadow program like an entity.
+        assertEquals("gbuffers_item", inputs.get(0).programName());
+        assertEquals("gbuffers_item", inputs.get(1).programName());
+        assertEquals(Lane2CaptureLedger.Window.ENTITIES, inputs.get(0).window());
+        assertTrue(inputs.get(0).castsShadow());
+        assertEquals("shadow", inputs.get(0).shadowProgramName());
+        assertEquals(2L, ledger.counters().shadowEligible());
+    }
+
+    @Test
     void waterAndTesrResolveTheirProgramsAndWindows() {
         Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
         ledger.capture(Lane2CaptureLedger.InputKind.WATER, true, true, 3, 24, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE);

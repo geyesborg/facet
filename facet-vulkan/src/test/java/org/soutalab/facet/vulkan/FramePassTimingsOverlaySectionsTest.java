@@ -6,8 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The {@code armorGlint}, {@code spiderEyes} and {@code entityGlowing} world
- * sections are depth counters the
+ * The {@code armorGlint}, {@code spiderEyes}, {@code entityGlowing} and
+ * {@code item} world sections are depth counters the
  * {@link FramePassTimings#begin}/{@link FramePassTimings#end} name dispatch
  * drives, answerable with the timings off - the same rule the capture seat's
  * classification reads the other world sections by. The name must toggle its
@@ -104,5 +104,16 @@ class FramePassTimingsOverlaySectionsTest {
         assertFalse(FramePassTimings.armorGlintSectionActive());
         FramePassTimings.end("entityGlowing");
         assertFalse(FramePassTimings.entityGlowingSectionActive());
+
+        // item shares the length-4 name bucket with hand: opening it must
+        // not touch the hand counter, and vice versa.
+        FramePassTimings.begin("item");
+        try {
+            assertTrue(FramePassTimings.itemSectionActive());
+            assertFalse(FramePassTimings.handSectionActive());
+        } finally {
+            FramePassTimings.end("item");
+        }
+        assertFalse(FramePassTimings.itemSectionActive());
     }
 }

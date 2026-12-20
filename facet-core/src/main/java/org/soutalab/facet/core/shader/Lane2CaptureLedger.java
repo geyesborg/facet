@@ -41,7 +41,7 @@ public final class Lane2CaptureLedger {
     public enum InputKind {
         SKY, ENTITY, BLOCK_ENTITY, PARTICLE, TESR, MODEL, HAND, CLOUD, WEATHER, WATER,
         DESTROY, WORLD_BORDER, BEACON_BEAM, ARMOR_GLINT, SPIDER_EYES,
-        ENTITY_GLOWING, OTHER
+        ENTITY_GLOWING, ITEM, OTHER
     }
 
     /**
@@ -237,7 +237,7 @@ public final class Lane2CaptureLedger {
             return switch (kind) {
                 case SKY -> Window.SKY;
                 case ENTITY, BLOCK_ENTITY, TESR, MODEL, DESTROY, BEACON_BEAM,
-                        ARMOR_GLINT, SPIDER_EYES, ENTITY_GLOWING -> Window.ENTITIES;
+                        ARMOR_GLINT, SPIDER_EYES, ENTITY_GLOWING, ITEM -> Window.ENTITIES;
                 case PARTICLE, HAND, CLOUD, WEATHER, WATER, WORLD_BORDER -> Window.TRANSLUCENT_TAIL;
                 case OTHER -> Window.ENTITIES;
             };
@@ -246,7 +246,11 @@ public final class Lane2CaptureLedger {
         /** Whether this input's kind casts into the shadow window. */
         public boolean castsShadow() {
             return switch (kind) {
-                case ENTITY, BLOCK_ENTITY, TESR, MODEL, WATER -> true;
+                // The overlay kinds (glowing outline pass, armor/item glint,
+                // spider eyes) stay out: they replay geometry the entity's own
+                // capture already casts, so casting them again would double the
+                // silhouette under a state that is not the caster's.
+                case ENTITY, BLOCK_ENTITY, TESR, MODEL, WATER, ITEM -> true;
                 default -> false;
             };
         }
@@ -286,6 +290,7 @@ public final class Lane2CaptureLedger {
                 case ARMOR_GLINT -> "gbuffers_armor_glint";
                 case SPIDER_EYES -> "gbuffers_spidereyes";
                 case ENTITY_GLOWING -> "gbuffers_entities_glowing";
+                case ITEM -> "gbuffers_item";
                 case OTHER -> null;
             };
         }
