@@ -67,10 +67,10 @@ public final class CemAdapterRegistry {
         biped.put("right_arm", "bipedRightArm");
         biped.put("arm_left", "bipedLeftArm");
         biped.put("left_arm", "bipedLeftArm");
-        biped.put("leg_right", "villagerRightLeg");
-        biped.put("right_leg", "villagerRightLeg");
-        biped.put("leg_left", "villagerLeftLeg");
-        biped.put("left_leg", "villagerLeftLeg");
+        biped.put("leg_right", "bipedRightLeg");
+        biped.put("right_leg", "bipedRightLeg");
+        biped.put("leg_left", "bipedLeftLeg");
+        biped.put("left_leg", "bipedLeftLeg");
         register("zombie", EntityZombie.class, biped);
         register("skeleton", EntitySkeleton.class, biped);
         register("enderman", EntityEnderman.class, biped);
@@ -135,18 +135,24 @@ public final class CemAdapterRegistry {
         // Reflector, so their deobfuscated field names are not primary-source verified.
         register("wolf", EntityWolf.class, wolf);
 
-        // Villager/witch batch (issue #2619): ModelWitch extends ModelVillager, so
-        // both kinds share this table. Only head/body are registered: those field
-        // names are pinned by CemAdapterRegistryTest resolving against the vanilla
-        // models, while the arm/leg/nose (and witch hat/mole) field names could not
-        // be verified in this mapping, so they stay out under the same rule that
-        // keeps wolf tail/mane out. Programs naming those parts report them as
-        // not in the adapter table instead of silently mis-resolving.
+        // Villager/witch batch (issue #2619): ModelWitch extends ModelVillager.
+        // Vanilla field names per Souta's CI attribution on PR #2620: single
+        // crossed-arms renderer (villagerArms), legs rightVillagerLeg /
+        // leftVillagerLeg, nose villagerNose; witch adds witchHat. There is no
+        // witchMole field (local child renderer), so mole stays out.
         Map<String, String> villager = new LinkedHashMap<>();
         villager.put("head", "villagerHead");
         villager.put("body", "villagerBody");
+        villager.put("nose", "villagerNose");
+        villager.put("arms", "villagerArms");
+        villager.put("leg_right", "rightVillagerLeg");
+        villager.put("right_leg", "rightVillagerLeg");
+        villager.put("leg_left", "leftVillagerLeg");
+        villager.put("left_leg", "leftVillagerLeg");
         register("villager", EntityVillager.class, villager);
-        register("witch", EntityWitch.class, villager);
+        Map<String, String> witch = new LinkedHashMap<>(villager);
+        witch.put("hat", "witchHat");
+        register("witch", EntityWitch.class, witch);
     }
 
     private CemAdapterRegistry() {}
