@@ -16,7 +16,7 @@ import java.util.Set;
  * <ul>
  *   <li>{@link Profile#MCPATCHER} — MCPatcher Better Skies: cosine 3-point fade,
  *       optional {@code fade=false}, {@code hh:mm[:ss]} time spelling,
- *       {@code color}/{@code none}/numeric {@code <src> <dst>} blend forms,
+ *       numeric {@code <src> <dst>} blend forms,
  *       and no weather/biome/height/day/transition conditions.</li>
  *   <li>{@link Profile#OPTIFINE_G5} — OptiFine 1.12.2 HD U G5 Custom Sky:
  *       piecewise-linear fade, mandatory {@code startFadeIn}/{@code endFadeIn}/{@code endFadeOut},
@@ -71,10 +71,10 @@ public final class SkyLayer {
         SCREEN(false),
         OVERLAY(false),
         REPLACE(false),
-        /** MCPatcher-only named alias. */
-        COLOR(true),
-        /** MCPatcher-only named alias (no blending). */
-        NONE(true),
+        /** Named alias honoured in both profiles (#2746 ruling). */
+        COLOR(false),
+        /** Named alias honoured in both profiles (no blending, #2746). */
+        NONE(false),
         /** MCPatcher-only custom numeric {@code <src> <dst>} blend factors. */
         CUSTOM(true);
 
@@ -135,41 +135,79 @@ public final class SkyLayer {
                 case "screen" -> { return of(BlendMode.SCREEN); }
                 case "overlay" -> { return of(BlendMode.OVERLAY); }
                 case "replace" -> { return of(BlendMode.REPLACE); }
-                case "color" -> {
-                    if (profile == Profile.MCPATCHER) {
-                        return of(BlendMode.COLOR);
-                    }
-                    warnings.add("blend=color is MCPatcher-only; falling back to add in OPTIFINE_G5");
-                    return of(BlendMode.ADD);
-                }
-                case "none" -> {
-                    if (profile == Profile.MCPATCHER) {
-                        return of(BlendMode.NONE);
-                    }
-                    warnings.add("blend=none is MCPatcher-only; falling back to add in OPTIFINE_G5");
-                    return of(BlendMode.ADD);
-                }
+                // color/none are honoured in both profiles (#2746 ruling):
+                // the consumer already implements both, and a pack shipping
+                // MCPatcher-era names under optifine/ paths authored that
+                // render. custom stays gated - it is a different mechanism,
+                // not an alias.
+                case "color" -> { return of(BlendMode.COLOR); }
+                case "none" -> { return of(BlendMode.NONE); }
                 default -> {
-                    if (profile == Profile.MCPATCHER) {
-                        String[] parts = trimmed.split("\\s+");
-                        if (parts.length == 2) {
-                            try {
-                                int src = Integer.parseInt(parts[0]);
-                                int dst = Integer.parseInt(parts[1]);
-                                if (MCPATCHER_SOURCE_FACTORS.contains(src)
-                                        && MCPATCHER_DESTINATION_FACTORS.contains(dst)) {
+                    String[] parts = trimmed.split("\\s+");
+                    if (parts.length == 2) {
+                        try {
+                            int src = Integer.parseInt(parts[0]);
+                            int dst = Integer.parseInt(parts[1]);
+                            if (MCPATCHER_SOURCE_FACTORS.contains(src)
+                                    && MCPATCHER_DESTINATION_FACTORS.contains(dst)) {
+                                if (profile == Profile.MCPATCHER) {
                                     return custom(src, dst);
                                 }
-                            } catch (NumberFormatException ignored) {
-                                // fall through to invalid
+                                // The numeric form follows the named mode it
+                                // duplicates (#2746 ruling). A pair that
+                                // duplicates no named mode stays gated and
+                                // is named in the warning.
+                                BlendMode duplicate = namedDuplicate(src, dst);
+                                if (duplicate != null) {
+                                    return of(duplicate);
+                                }
+                                warnings.add("blend=" + src + " " + dst
+                                        + " is a MCPatcher-only custom blend;"
+                                        + " falling back to add in OPTIFINE_G5");
+                                return of(BlendMode.ADD);
                             }
+                        } catch (NumberFormatException ignored) {
+                            // fall through to invalid
                         }
+                    }
+                    if (profile == Profile.MCPATCHER) {
                         return null;
                     }
                     warnings.add("unknown blend '" + trimmed + "'; falling back to add");
                     return of(BlendMode.ADD);
                 }
             }
+        }
+
+        /**
+         * The named mode a numeric {@code <src> <dst>} pair duplicates, by
+         * the consumer's factor mapping, or {@code null} when it duplicates
+         * none. Only pairs inside the MCPatcher factor sets can reach here:
+         * subtract (775 0), multiply (774 771) and color/overlay (774 768)
+         * name source factors outside that set, so no valid numeric form
+         * duplicates them and they stay gated as unknown in G5. The
+         * 1 0 pair duplicates replace/none (blending disabled).
+         */
+        private static BlendMode namedDuplicate(int src, int dst) {
+            if (src == 770 && dst == 771) {
+                return BlendMode.ALPHA;
+            }
+            if (src == 770 && dst == 1) {
+                return BlendMode.ADD;
+            }
+            if (src == 1 && dst == 1) {
+                return BlendMode.DODGE;
+            }
+            if (src == 0 && dst == 769) {
+                return BlendMode.BURN;
+            }
+            if (src == 1 && dst == 769) {
+                return BlendMode.SCREEN;
+            }
+            if (src == 1 && dst == 0) {
+                return BlendMode.REPLACE;
+            }
+            return null;
         }
     }
 
