@@ -4,9 +4,11 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -35,6 +37,26 @@ class EmissiveTexturesContractTest {
                 "assets/minecraft/optifine/ctm/glass/0.png",
                         "assets/minecraft/optifine/ctm/glass/0_e.png"),
                 pairs);
+    }
+
+    @Test
+    void pairsFromAListMatchTheSetResultAtPackScale() {
+        // The scanner passes a List; pairing must not depend on the
+        // collection type, and orphans/duplicates change nothing.
+        List<String> paths = new ArrayList<>();
+        Map<String, String> expected = new TreeMap<>();
+        for (int i = 0; i < 2000; i++) {
+            String base = "assets/minecraft/textures/blocks/block" + i + ".png";
+            paths.add(base);
+            if (i % 2 == 0) {
+                paths.add("assets/minecraft/textures/blocks/block" + i + "_e.png");
+                expected.put(base, "assets/minecraft/textures/blocks/block" + i + "_e.png");
+            }
+        }
+        paths.add("assets/minecraft/textures/blocks/orphan_e.png");
+        paths.add(paths.get(1));
+        assertEquals(expected, EmissiveTextures.pairs(paths));
+        assertEquals(expected, EmissiveTextures.pairs(Set.copyOf(paths)));
     }
 
     @Test
