@@ -11,14 +11,16 @@ public class IrisOptions {
 	static final BinaryOp Remainder = new BinaryOp("remainder", 0);
 	static final BinaryOp Add = new BinaryOp("add", 1);
 	static final BinaryOp Subtract = new BinaryOp("subtract", 1);
-	static final BinaryOp Equals = new BinaryOp("equals", 2);
-	static final BinaryOp NotEquals = new BinaryOp("notEquals", 2);
+	// Relational operators bind tighter than equality, as in GLSL/C:
+	// true == 1 < 2 is true == (1 < 2), not (true == 1) < 2.
 	static final BinaryOp LessThan = new BinaryOp("lessThan", 2);
 	static final BinaryOp MoreThan = new BinaryOp("moreThan", 2);
 	static final BinaryOp LessThanOrEquals = new BinaryOp("lessThanOrEquals", 2);
 	static final BinaryOp MoreThanOrEquals = new BinaryOp("moreThanOrEquals", 2);
-	static final BinaryOp And = new BinaryOp("and", 3);
-	static final BinaryOp Or = new BinaryOp("or", 4);
+	static final BinaryOp Equals = new BinaryOp("equals", 3);
+	static final BinaryOp NotEquals = new BinaryOp("notEquals", 3);
+	static final BinaryOp And = new BinaryOp("and", 4);
+	static final BinaryOp Or = new BinaryOp("or", 5);
 	static final UnaryOp Not = new UnaryOp("not");
 	static final UnaryOp Negate = new UnaryOp("negate");
 
