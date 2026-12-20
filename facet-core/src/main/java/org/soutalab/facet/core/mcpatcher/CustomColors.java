@@ -15,8 +15,8 @@ import java.util.Map;
  *
  * <p>Grammar currently honoured by Facet. Note this is not the
  * OptiFine {@code color.properties} grammar real packs ship
- * ({@code particle.*}, {@code potion.*}, {@code lilypad},
- * {@code palette.format}, ...); those keys are recorded by
+ * ({@code particle.*}, {@code potion.*}, {@code palette.format=grid},
+ * ...); those keys are recorded by
  * {@link #unsupportedKeys()} instead of being dropped silently,
  * pending real spec support:</p>
  * <ul>
@@ -65,6 +65,7 @@ public final class CustomColors {
     private Integer sky;
     private Integer fog;
     private Integer lilypad;
+    private String paletteFormat;
 
     private CustomColors() {}
 
@@ -103,8 +104,18 @@ public final class CustomColors {
         out.sky = parseHex(props.get("sky"));
         out.fog = parseHex(props.get("fog"));
         out.lilypad = parseHex(props.get("lilypad"));
+        out.paletteFormat = parsePaletteFormat(props.get("palette.format"));
         out.collectUnsupportedKeys(props);
         return out;
+    }
+
+    /** Era {@code palette.format} values; null when absent or garbled. */
+    static String parsePaletteFormat(String s) {
+        if (s == null) {
+            return null;
+        }
+        String t = s.trim().toLowerCase(Locale.ROOT);
+        return t.equals("vanilla") || t.equals("grid") ? t : null;
     }
 
     /** Hex colour: {@code RRGGBB} or {@code #RRGGBB}; null when absent or garbled. */
@@ -240,6 +251,11 @@ public final class CustomColors {
         if (key.equals("lilypad")) {
             return parseHex(value) != null;
         }
+        if (key.equals("palette.format")) {
+            // vanilla is the sampling resolve() already performs;
+            // grid stays unsupported until its consumer seat lands.
+            return "vanilla".equals(parsePaletteFormat(value));
+        }
         return false;
     }
 
@@ -249,6 +265,15 @@ public final class CustomColors {
 
     public Integer fog() {
         return fog;
+    }
+
+    /**
+     * The declared era {@code palette.format} ({@code "vanilla"} or
+     * {@code "grid"}), or null when undeclared/garbled. Only vanilla
+     * sampling is honoured today; grid is recorded unsupported.
+     */
+    public String paletteFormat() {
+        return paletteFormat;
     }
 
     /** The pack's fixed lily-pad colour, or null when undeclared/garbled. */
