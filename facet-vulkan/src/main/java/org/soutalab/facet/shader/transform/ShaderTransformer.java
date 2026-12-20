@@ -402,11 +402,29 @@ public class ShaderTransformer {
     }
 
     public static void patchMultiTexCoord3(Transformer transformer, Parameters parameters) {
-        if (parameters.type == ShaderType.VERTEX
-                && transformer.hasVariable("gl_MultiTexCoord3")
-                && !transformer.hasVariable("mc_midTexCoord")) {
-            transformer.rename("gl_MultiTexCoord3", "mc_midTexCoord");
-            transformer.injectVariable("attribute vec4 mc_midTexCoord;");
+        // gl_MultiTexCoord3 is normally used undeclared (it is a builtin), so the
+        // seat has to trigger on the use, not only on hasVariable's declaration
+        // scan.
+        if (parameters.type != ShaderType.VERTEX
+                || (!transformer.hasVariable("gl_MultiTexCoord3")
+                        && !transformer.containsCall("gl_MultiTexCoord3"))) {
+            return;
+        }
+        if (transformer.hasVariable("gl_MultiTexCoord3")) {
+            transformer.removeVariable("gl_MultiTexCoord3");
+        }
+        // Fold uses straight into the mid-texcoord fetch rather than renaming to
+        // mc_midTexCoord first: replaceExpression resolves its target through a
+        // context cache keyed by the text held when the cache was built, so an
+        // identifier freshly created by rename() is invisible to a later
+        // replaceExpression and would survive into the emitted source.
+        transformer.replaceExpression("gl_MultiTexCoord3", "iris_MidTex()");
+        // When the pack declared mc_midTexCoord itself, replaceMidTexCoord folds
+        // its uses and injects iris_MidTex at the pack's type; otherwise this
+        // seat supplies the vec4 builtin shape.
+        if (!transformer.hasVariable("mc_midTexCoord")) {
+            transformer.injectFunction(
+                    "vec4 iris_MidTex() { return vec4(facet_fetchMidRaw().xy * " + MID_TEX_SCALE + ", 0.0, 1.0); }");
         }
     }
 
