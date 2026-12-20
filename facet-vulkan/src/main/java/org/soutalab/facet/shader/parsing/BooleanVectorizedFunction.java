@@ -18,9 +18,6 @@ public class BooleanVectorizedFunction implements TypedFunction {
 	final boolean anyComponent;
 	final Parameter[] parameters;
 
-	private final ElementAccessExpression[] vectorAccessors;
-	private int index;
-
 	public BooleanVectorizedFunction(TypedFunction inner, int size) {
 		this(inner, size, false);
 	}
@@ -32,11 +29,9 @@ public class BooleanVectorizedFunction implements TypedFunction {
 
 		Parameter[] innerTypes = inner.getParameters();
 		this.parameters = new Parameter[innerTypes.length];
-		this.vectorAccessors = new ElementAccessExpression[innerTypes.length];
 
 		for (int i = 0; i < innerTypes.length; i++) {
 			this.parameters[i] = new Parameter(VectorType.of((Type.Primitive) innerTypes[i].type(), size));
-			this.vectorAccessors[i] = new ElementAccessExpression(innerTypes[i].type());
 		}
 	}
 
@@ -52,15 +47,26 @@ public class BooleanVectorizedFunction implements TypedFunction {
 
 	@Override
 	public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+		// Accessors are evaluation-local (#2585): fields on the registered
+		// function are overwritten when an operand re-enters the same
+		// function while this evaluation still holds its operands.
+		Parameter[] innerTypes = inner.getParameters();
+		ElementAccessExpression[] vectorAccessors = new ElementAccessExpression[innerTypes.length];
+		for (int i = 0; i < innerTypes.length; i++) {
+			vectorAccessors[i] = new ElementAccessExpression(innerTypes[i].type());
+		}
+
 		for (int p = 0; p < params.length; p++) {
 			final Expression param = params[p];
 			param.evaluateTo(context, functionReturn);
-			this.vectorAccessors[p].vector = functionReturn.objectReturn;
+			vectorAccessors[p].vector = functionReturn.objectReturn;
 		}
 
 		for (int i = 0; i < this.size; i++) {
-			this.index = i;
-			this.inner.evaluateTo(this.vectorAccessors, context, functionReturn);
+			for (ElementAccessExpression accessor : vectorAccessors) {
+				accessor.index = i;
+			}
+			this.inner.evaluateTo(vectorAccessors, context, functionReturn);
 			if (this.anyComponent) {
 				if (functionReturn.booleanReturn)
 					return; // any true -> return true
@@ -74,9 +80,10 @@ public class BooleanVectorizedFunction implements TypedFunction {
 		functionReturn.booleanReturn = !this.anyComponent;
 	}
 
-	class ElementAccessExpression implements Expression {
+	static class ElementAccessExpression implements Expression {
 		final Type parameterType;
 		Object vector;
+		int index;
 
 
 		ElementAccessExpression(Type parameterType) {
