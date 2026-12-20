@@ -408,6 +408,8 @@ public final class SkyLayer {
 
         float transition = parseFloat(props.get("transition"), DEFAULT_TRANSITION_SECONDS, "transition", warnings);
         if (Float.isNaN(transition) || Float.isInfinite(transition) || transition < 0.0f) {
+            warnings.add("invalid transition '" + props.get("transition")
+                    + "'; using default " + DEFAULT_TRANSITION_SECONDS);
             transition = DEFAULT_TRANSITION_SECONDS;
         }
 
