@@ -397,40 +397,55 @@ public class IncludeGraph {
 	}
 
 	/**
-	 * Three-colour DFS. {@code visiting} is the grey set (nodes on the current stack);
+	 * Three-colour DFS, iterative: {@code visiting} is the grey set (nodes on the current stack);
 	 * {@code completed} is the black set (nodes whose subtree is proven acyclic). A black
 	 * node is never re-entered, so a DAG-shaped include graph costs O(V + E) instead of
-	 * re-exploring shared subgraphs exponentially.
+	 * re-exploring shared subgraphs exponentially. The explicit stack keeps a deep-but-valid
+	 * include chain (bounded by the load file budget) from overflowing the call stack, and
+	 * visits edges in the same order the recursive form did, so {@code path} holds the same
+	 * chain when a cycle is found.
 	 */
 	private boolean exploreForCycles(AbsolutePackPath frontier, List<AbsolutePackPath> path,
 									 Set<AbsolutePackPath> visiting, Set<AbsolutePackPath> completed) {
 		if (completed.contains(frontier)) {
 			return false;
 		}
-
 		if (visiting.contains(frontier)) {
 			path.add(frontier);
 			return true;
 		}
 
+		List<AbsolutePackPath> stack = new ArrayList<>();
+		List<java.util.Iterator<AbsolutePackPath>> edges = new ArrayList<>();
 		path.add(frontier);
 		visiting.add(frontier);
+		stack.add(frontier);
+		edges.add(nodes.get(frontier).getIncludes().values().iterator());
 
-		for (AbsolutePackPath included : nodes.get(frontier).getIncludes().values()) {
-			if (!nodes.containsKey(included)) {
+		while (!stack.isEmpty()) {
+			java.util.Iterator<AbsolutePackPath> edge = edges.get(edges.size() - 1);
+			if (!edge.hasNext()) {
+				AbsolutePackPath done = stack.remove(stack.size() - 1);
+				edges.remove(edges.size() - 1);
+				path.remove(path.size() - 1);
+				visiting.remove(done);
+				completed.add(done);
+				continue;
+			}
+			AbsolutePackPath included = edge.next();
+			if (!nodes.containsKey(included) || completed.contains(included)) {
 				// file that failed to load for another reason, error should already be reported
 				continue;
 			}
-
-			if (exploreForCycles(included, path, visiting, completed)) {
+			if (visiting.contains(included)) {
+				path.add(included);
 				return true;
 			}
+			path.add(included);
+			visiting.add(included);
+			stack.add(included);
+			edges.add(nodes.get(included).getIncludes().values().iterator());
 		}
-
-		path.remove(path.size() - 1);
-		visiting.remove(frontier);
-		completed.add(frontier);
-
 		return false;
 	}
 

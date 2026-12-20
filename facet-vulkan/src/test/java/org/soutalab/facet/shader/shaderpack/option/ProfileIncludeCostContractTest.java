@@ -8,7 +8,6 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -17,8 +16,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * depth: a 26-line properties file hung pack load, and the disabled
  * program list doubled per level. A chain thousands deep recursed until
  * StackOverflowError escaped fromTree. Completed profiles are now parsed
- * once, disabled programs are deduped, and over-deep chains skip the
- * profile like a missing or cyclic include does.
+ * once, disabled programs are deduped, and the profile walk is iterative,
+ * so a deep acyclic chain builds instead of being skipped.
  */
 class ProfileIncludeCostContractTest {
 
@@ -62,7 +61,7 @@ class ProfileIncludeCostContractTest {
     }
 
     @Test
-    void deepIncludeChainSkipsInsteadOfOverflowing() {
+    void deepIncludeChainBuildsInsteadOfOverflowing() {
         // Deepest first, so the first parse walks the whole chain.
         Map<String, List<String>> tree = new LinkedHashMap<>();
         for (int i = 999; i >= 1; i--) {
@@ -74,7 +73,8 @@ class ProfileIncludeCostContractTest {
         assertDoesNotThrow(() -> holder[0] = build(tree));
 
         assertTrue(holder[0].containsKey("p0"), "the leaf end of the chain still builds");
-        assertFalse(holder[0].containsKey("p999"),
-                "the over-deep end is skipped, not a StackOverflowError");
+        assertTrue(holder[0].containsKey("p999"),
+                "the deep end builds iteratively, not a StackOverflowError");
+        assertEquals("1", holder[0].get("p999").optionValues.get("OPT_A"));
     }
 }

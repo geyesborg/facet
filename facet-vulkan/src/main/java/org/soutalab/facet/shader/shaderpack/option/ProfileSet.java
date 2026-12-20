@@ -16,10 +16,10 @@ import java.util.Set;
 import java.util.function.BiConsumer;
 
 public class ProfileSet {
-	// Include chains deeper than this are skipped per-profile instead of
-	// recursing until StackOverflowError escapes fromTree. Real packs nest a
-	// handful of levels; 256 is far above that and far below stack limits.
-	private static final int MAX_INCLUDE_DEPTH = 256;
+	// Profile includes are resolved with an explicit stack (see parse), so a
+	// deep-but-valid chain is bounded by the number of distinct profiles in
+	// the tree and the cycle check, not by the JVM call stack or an arbitrary
+	// depth cap that refused valid chains.
 	private final LinkedHashMap<String, Profile> orderedProfiles; // The order that profiles should cycle through
 	private final List<Profile> sortedProfiles; // The order that profiles should be scanned through
 
@@ -82,7 +82,7 @@ public class ProfileSet {
 			// profile was never selected. Skip only the profile that cannot be built; a
 			// profile that includes it fails the same way and is skipped too.
 			try {
-				profiles.put(name, parse(name, new ArrayList<>(), tree, optionSet, parsed));
+				profiles.put(name, parse(name, tree, optionSet, parsed));
 			} catch (IllegalArgumentException e) {
 				ShaderLogger.LOGGER.warn("Skipping profile \"" + name + "\": " + e.getMessage());
 			}
@@ -91,59 +91,85 @@ public class ProfileSet {
 		return new ProfileSet(profiles);
 	}
 
-	private static Profile parse(String name, List<String> parents, Map<String, List<String>> tree, OptionSet optionSet, Map<String, Profile> parsed) throws IllegalArgumentException {
+	private static Profile parse(String name, Map<String, List<String>> tree, OptionSet optionSet, Map<String, Profile> parsed) throws IllegalArgumentException {
 		Profile cached = parsed.get(name);
 		if (cached != null) {
 			return cached;
 		}
-		if (parents.size() >= MAX_INCLUDE_DEPTH) {
-			throw new IllegalArgumentException("Profile \"" + name
-					+ "\" is included more than " + MAX_INCLUDE_DEPTH + " levels deep");
-		}
-		Profile.Builder builder = new Profile.Builder(name);
-		List<String> options = tree.get(name);
-
-		if (options == null) {
-			throw new IllegalArgumentException("Profile \"" + name + "\" does not exist!");
-		}
-
-		for (String option : options) {
-			if (option.startsWith("!program.")) {
-				builder.disableProgram(option.substring("!program.".length()));
-			} else if (option.startsWith("profile.")) {
-				String dependency = option.substring("profile.".length());
-
-				if (parents.contains(dependency)) {
-					throw new IllegalArgumentException("Error parsing profile \"" + name
-							+ "\", recursively included by: " + String.join(", ", parents));
-				}
-
-				// parents is the include path to this profile, not every profile seen
-				// so far: a dependency reached through two branches is not a cycle.
-				parents.add(dependency);
-				try {
-					builder.addAll(parse(dependency, parents, tree, optionSet, parsed));
-				} finally {
+		// Explicit-stack version of the recursive parse: each frame pauses at
+		// a profile.* include while the dependency frame runs, so option
+		// ordering (an include overwrites earlier entries, later entries
+		// overwrite the include) and the cycle check are unchanged, but chain
+		// depth no longer consumes call stack. `parents` is the include path
+		// below the root, exactly as the recursive form maintained it: a
+		// dependency reached through two branches is not a cycle.
+		List<String> parents = new ArrayList<>();
+		List<Frame> stack = new ArrayList<>();
+		stack.add(new Frame(name, tree));
+		Profile completed = null;
+		while (!stack.isEmpty()) {
+			Frame frame = stack.get(stack.size() - 1);
+			if (completed != null) {
+				frame.builder.addAll(completed);
+				completed = null;
+			}
+			if (frame.index >= frame.options.size()) {
+				stack.remove(stack.size() - 1);
+				if (!stack.isEmpty()) {
 					parents.remove(parents.size() - 1);
 				}
+				completed = frame.builder.build();
+				parsed.put(frame.name, completed);
+				continue;
+			}
+			String option = frame.options.get(frame.index++);
+			if (option.startsWith("!program.")) {
+				frame.builder.disableProgram(option.substring("!program.".length()));
+			} else if (option.startsWith("profile.")) {
+				String dependency = option.substring("profile.".length());
+				if (parents.contains(dependency)) {
+					throw new IllegalArgumentException("Error parsing profile \"" + frame.name
+							+ "\", recursively included by: " + String.join(", ", parents));
+				}
+				Profile dependencyCached = parsed.get(dependency);
+				if (dependencyCached != null) {
+					frame.builder.addAll(dependencyCached);
+					continue;
+				}
+				parents.add(dependency);
+				stack.add(new Frame(dependency, tree));
 			} else if (option.startsWith("!")) {
-				builder.option(option.substring(1), "false");
+				frame.builder.option(option.substring(1), "false");
 			} else if (option.contains("=")) {
 				int splitPoint = option.indexOf("=");
-				addValue(builder, optionSet, option.substring(0, splitPoint), option.substring(splitPoint + 1));
+				addValue(frame.builder, optionSet, option.substring(0, splitPoint), option.substring(splitPoint + 1));
 			} else if (option.contains(":")) {
 				int splitPoint = option.indexOf(":");
-				addValue(builder, optionSet, option.substring(0, splitPoint), option.substring(splitPoint + 1));
+				addValue(frame.builder, optionSet, option.substring(0, splitPoint), option.substring(splitPoint + 1));
 			} else if (optionSet.isBooleanOption(option)) {
-				builder.option(option, "true");
+				frame.builder.option(option, "true");
 			} else {
 				ShaderLogger.LOGGER.warn("Invalid pack option: " + option);
 			}
 		}
+		return completed;
+	}
 
-		Profile profile = builder.build();
-		parsed.put(name, profile);
-		return profile;
+	private static final class Frame {
+		final String name;
+		final Profile.Builder builder;
+		final List<String> options;
+		int index;
+
+		Frame(String name, Map<String, List<String>> tree) {
+			List<String> options = tree.get(name);
+			if (options == null) {
+				throw new IllegalArgumentException("Profile \"" + name + "\" does not exist!");
+			}
+			this.name = name;
+			this.builder = new Profile.Builder(name);
+			this.options = options;
+		}
 	}
 
 	/**
