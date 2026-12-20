@@ -827,6 +827,30 @@ class PackUniformLayoutContractTest {
     }
 
     /**
+     * The Iris-exclusive outlined-block pair ({@code currentSelectedBlockId},
+     * {@code currentSelectedBlockPos}) had no writer, so declaring packs
+     * read the harvest's zeros instead of Iris' 0 / -256 empty contract.
+     * The block now carries the fed pair.
+     */
+    @Test
+    void selectedBlockUniformsWriteTheFedPair() {
+        ShaderFrameState state = new ShaderFrameState();
+        Std140UniformPacker packer = Std140UniformPacker.buildStandard(null, state);
+        PackUniformLayout layout = packer.layout();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ubo = arena.allocate(layout.blockSizeBytes());
+            packer.writeFrame(ubo, new FrameContext(1L, 0, 0.0f), state);
+            assertEquals(0, intAt(ubo, layout, "currentSelectedBlockId"));
+            assertVec3(ubo, layout, "currentSelectedBlockPos", -256.0f, -256.0f, -256.0f);
+            state.currentSelectedBlockId = 42;
+            state.currentSelectedBlockPos.set(1.5f, -60.5f, 230.25f);
+            packer.writeFrame(ubo, new FrameContext(2L, 0, 0.0f), state);
+            assertEquals(42, intAt(ubo, layout, "currentSelectedBlockId"));
+            assertVec3(ubo, layout, "currentSelectedBlockPos", 1.5f, -60.5f, 230.25f);
+        }
+    }
+
+    /**
      * The R-218 unsupplied visibility: a harvested member that is neither a
      * builtin, nor a custom, nor declared with an initializer falls to the
      * zero writer AND is retained by name on the packer, in harvest order,
