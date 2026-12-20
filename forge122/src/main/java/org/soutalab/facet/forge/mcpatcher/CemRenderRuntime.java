@@ -11,6 +11,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.ModelBase;
 import net.minecraft.client.model.ModelRenderer;
 import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.util.ResourceLocation;
 import org.soutalab.facet.core.cem.CemProgram;
 import org.soutalab.facet.core.cem.CemRenderContext;
 import org.soutalab.facet.core.cem.CemState;
@@ -73,6 +74,36 @@ public final class CemRenderRuntime {
             }
         }
         return null;
+    }
+
+    /**
+     * The CEM root sheet for this entity kind, or {@code base} untouched: when the loaded
+     * program for the kind declares a root {@code texture} (and the kind has an adapter, so
+     * the program can apply at all), that sheet replaces the vanilla entity texture at the
+     * {@code bindEntityTexture} seat. Per-part sheets differing from the root are reported
+     * by {@link CemProgram#unsupportedFeatures()} and never bound here — one bind serves
+     * the whole vanilla model render.
+     */
+    public static ResourceLocation entityTexture(EntityLivingBase entity, ResourceLocation base) {
+        if (entity == null || !FacetCem.hasPrograms()) {
+            return base;
+        }
+        String modelName = resolveModelName(CemAdapterRegistry.modelNamesForEntity(entity),
+                name -> FacetCem.program(name) != null);
+        if (modelName == null || CemAdapterRegistry.adapterForModel(modelName) == null) {
+            return base;
+        }
+        CemProgram program = FacetCem.program(modelName);
+        String sheet = program == null ? null : program.resolvedTexturePath();
+        if (sheet == null || !sheet.startsWith("assets/")) {
+            return base;
+        }
+        String rest = sheet.substring("assets/".length());
+        int slash = rest.indexOf('/');
+        if (slash <= 0 || slash == rest.length() - 1) {
+            return base;
+        }
+        return new ResourceLocation(rest.substring(0, slash), rest.substring(slash + 1));
     }
 
     /** True when {@link #apply} has driven this (main) model instance with a CEM program. */
