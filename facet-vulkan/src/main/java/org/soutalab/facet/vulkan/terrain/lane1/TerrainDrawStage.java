@@ -1689,22 +1689,25 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             }
         }
         if (tdsCountCalls >= TDS_COUNT_WINDOW_CALLS) {
-            System.out.println("[Facet] FACET_TDS_COUNTS calls=" + tdsCountCalls
-                    + " candidateMean=" + (tdsCandidateSum / tdsCountCalls)
-                    + " candidateMax=" + tdsCandidateMax
-                    + " slotHighWater=" + view.slotHighWater
-                    + " visibleMean=" + (tdsVisibleSum / tdsCountCalls)
-                    + " commandsMean=" + (tdsCommandSum / tdsCountCalls)
-                    + " quadsMean=" + (tdsQuadSum / tdsCountCalls)
-                    + " rebuilds=" + tdsRebuilds
-                    + " rebuildRatePermille=" + (tdsRebuilds * 1000L / tdsCountCalls)
-                    + " hysteresisHits=" + tdsHysteresisHits
-                    + " hysteresisMisses=" + tdsHysteresisMisses
-                    + " hysteresisMissRatePermille="
-                    + ((tdsHysteresisHits + tdsHysteresisMisses) == 0L ? 0L
-                        : tdsHysteresisMisses * 1000L / (tdsHysteresisHits + tdsHysteresisMisses))
-                    + " planUses=" + tdsPlanUses
-                    + " planFallbacks=" + tdsPlanFallbacks);
+            // Periodic telemetry is opt-in (PeriodicLog, default off); the window resets either way.
+            if (org.soutalab.facet.vulkan.PeriodicLog.enabled()) {
+                System.out.println("[Facet] FACET_TDS_COUNTS calls=" + tdsCountCalls
+                        + " candidateMean=" + (tdsCandidateSum / tdsCountCalls)
+                        + " candidateMax=" + tdsCandidateMax
+                        + " slotHighWater=" + view.slotHighWater
+                        + " visibleMean=" + (tdsVisibleSum / tdsCountCalls)
+                        + " commandsMean=" + (tdsCommandSum / tdsCountCalls)
+                        + " quadsMean=" + (tdsQuadSum / tdsCountCalls)
+                        + " rebuilds=" + tdsRebuilds
+                        + " rebuildRatePermille=" + (tdsRebuilds * 1000L / tdsCountCalls)
+                        + " hysteresisHits=" + tdsHysteresisHits
+                        + " hysteresisMisses=" + tdsHysteresisMisses
+                        + " hysteresisMissRatePermille="
+                        + ((tdsHysteresisHits + tdsHysteresisMisses) == 0L ? 0L
+                            : tdsHysteresisMisses * 1000L / (tdsHysteresisHits + tdsHysteresisMisses))
+                        + " planUses=" + tdsPlanUses
+                        + " planFallbacks=" + tdsPlanFallbacks);
+            }
             tdsCountCalls = 0L;
             tdsCandidateSum = 0L;
             tdsCandidateMax = 0;

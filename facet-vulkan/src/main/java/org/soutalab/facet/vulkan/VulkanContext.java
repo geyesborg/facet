@@ -4203,7 +4203,8 @@ public final class VulkanContext {
                     this.frameTimeline == null ? 0L : this.frameTimeline.lastAllocatedValue(),
                     batch.timelineValue,
                     burstTexture, burstUpload, burstResolver, burstGeneration, burstUnflagged);
-            if (burstClosedLine != null) {
+            // Periodic census print is opt-in (PeriodicLog, default off); counters above run either way.
+            if (burstClosedLine != null && PeriodicLog.enabled()) {
                 System.err.println("[Facet] " + burstClosedLine);
             }
         }
@@ -5502,10 +5503,12 @@ public final class VulkanContext {
             for (int i = 0; i < count; i++) {
                 long handle = pipelines.get(pipelines.position() + i);
                 long renderPass = pipelineRenderPass(info, i);
-                System.out.println("[Facet] FACET_PIPELINE_CREATE generation=" + (generation + i)
-                        + " site=" + site + " pipeline=0x" + Long.toHexString(handle)
-                        + " " + pipelineIdentity(info, i) + " ms=" + took / 1_000_000L
-                        + " cache=0x" + Long.toHexString(pipelineCacheFor(device.address())));
+                if (VulkanDiagnostics.enabled()) {
+                    System.out.println("[Facet] FACET_PIPELINE_CREATE generation=" + (generation + i)
+                            + " site=" + site + " pipeline=0x" + Long.toHexString(handle)
+                            + " " + pipelineIdentity(info, i) + " ms=" + took / 1_000_000L
+                            + " cache=0x" + Long.toHexString(pipelineCacheFor(device.address())));
+                }
                 if (CrashBreadcrumbs.enabled()) {
                     CrashBreadcrumbs.note3(CrashBreadcrumbs.PIPELINE_CREATE, generation + i, handle, renderPass);
                 }

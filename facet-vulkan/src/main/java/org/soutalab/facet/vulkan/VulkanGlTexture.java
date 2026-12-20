@@ -1238,7 +1238,8 @@ public final class VulkanGlTexture {
             // after the chain's forward transition and before the pass that samples the image is exactly the
             // sequence that leaves a sampled image in GENERAL.
             if (VulkanForeignLayoutLedger.sharedLayoutLogs < VulkanForeignLayoutLedger.SHARED_LAYOUT_LOGS
-                    || VulkanForeignLayoutLedger.foreignLayoutTransitions % VulkanForeignLayoutLedger.SHARED_LAYOUT_PERIODIC == 0) {
+                    || (VulkanForeignLayoutLedger.foreignLayoutTransitions % VulkanForeignLayoutLedger.SHARED_LAYOUT_PERIODIC == 0
+                            && PeriodicLog.enabled())) {
                 VulkanForeignLayoutLedger.sharedLayoutLogs++;
                 System.out.println("[Facet] FACET_SHARED_LAYOUT image=0x" + Long.toHexString(this.image)
                         + " view=0x" + Long.toHexString(this.view) + " " + layoutName(oldLayout) + " -> "
@@ -1621,10 +1622,12 @@ public final class VulkanGlTexture {
                 // levels OpenGL does not have, which measured 12.66% with ten validation errors.
                 recreateImageResources(level.width, level.height);
             }
-            System.out.println("[Facet] FACET_MIRROR size=" + level.width + "x" + level.height
-                    + " imageLevels=" + this.mipLevels
-                    + " view=" + Long.toHexString(this.view) + " image=" + Long.toHexString(this.image)
-                    + " recreated=" + recreated);
+            if (VulkanDiagnostics.enabled()) {
+                System.out.println("[Facet] FACET_MIRROR size=" + level.width + "x" + level.height
+                        + " imageLevels=" + this.mipLevels
+                        + " view=" + Long.toHexString(this.view) + " image=" + Long.toHexString(this.image)
+                        + " recreated=" + recreated);
+            }
             // A failed or partially recorded replacement must not keep a digest claiming old GPU contents.
             invalidateUploadCache();
             long copyStart = System.nanoTime();
@@ -4917,7 +4920,7 @@ public final class VulkanGlTexture {
             destroyStaging();
             synchronized (VulkanGlTexture.class) {
                 stagingReleases++;
-                if (stagingReleases <= 4 || stagingReleases % 100 == 0) {
+                if (stagingReleases <= 4 || (stagingReleases % 100 == 0 && PeriodicLog.enabled())) {
                     System.out.println("[Facet] FACET_STAGING_RELEASED buffer=0x"
                             + Long.toHexString(releasedBuffer) + " memory=0x" + Long.toHexString(releasedMemory)
                             + " unmapped=" + releasedMapping + " requested=" + required + " bytes=[" + error

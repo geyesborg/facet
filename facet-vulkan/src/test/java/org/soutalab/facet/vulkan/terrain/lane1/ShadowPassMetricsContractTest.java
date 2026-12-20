@@ -25,10 +25,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *       both UMA/iGPU (host-mapped) and dGPU (DEVICE_LOCAL via 32B transfer readback) into
  *       {@link ShadowVertexCensus#noteGpuShadowCullSample}.</li>
  *   <li>{@link ShadowVertexCensus#reportIfDue} emits {@code FACET_SHADOW_PASS}
- *       and {@code FACET_PASS_VERTICES} unconditionally (no {@code PeriodicLog}
- *       gate anywhere in the census) so G4 legs always record shadow section
- *       count, indexed x4 vertex invocations, and the terrain main pass's
- *       {@code mainVertices} / {@code mainQuads}.</li>
+ *       and {@code FACET_PASS_VERTICES} on their cadences with the first line
+ *       always printed and periodic repeats behind the opt-in
+ *       {@code PeriodicLog} gate (default off), so an opted-in G4 leg records
+ *       shadow section count, indexed x4 vertex invocations, and the terrain
+ *       main pass's {@code mainVertices} / {@code mainQuads} without the
+ *       census repeating in a normal session.</li>
  * </ul>
  * <p>
  * Execution half (issue #451): both cull shaders are compiled and their
@@ -119,18 +121,18 @@ class ShadowPassMetricsContractTest {
     }
 
     @Test
-    void shadowPassTelemetryIsPermanentAndUnconditional() throws IOException {
+    void shadowPassTelemetryIsCadencedAndPeriodicRepeatsAreOptIn() throws IOException {
         String census = read(CENSUS);
         int reportMethod = census.indexOf("public static void reportIfDue(long frameId)");
         assertTrue(reportMethod > 0, "reportIfDue must exist");
         int shadowPassCall = census.indexOf("reportShadowPassIfDue(frameId);", reportMethod);
         int passVerticesCall = census.indexOf("reportPassVerticesIfDue(frameId);", reportMethod);
         assertTrue(shadowPassCall > reportMethod,
-                "FACET_SHADOW_PASS must be emitted from reportIfDue so G4 legs always record it");
+                "FACET_SHADOW_PASS must be emitted from reportIfDue so opted-in G4 legs record it");
         assertTrue(passVerticesCall > reportMethod,
-                "FACET_PASS_VERTICES must be emitted from reportIfDue so G4 legs always record the main pass");
-        assertFalse(census.contains("PeriodicLog"),
-                "no PeriodicLog gate may remain in the census: both permanent lines are unconditional");
+                "FACET_PASS_VERTICES must be emitted from reportIfDue so opted-in G4 legs record the main pass");
+        assertTrue(census.contains("PeriodicLog.enabled()"),
+                "periodic repeats must sit behind the opt-in PeriodicLog gate (default off)");
         assertTrue(census.contains("\"[Facet] FACET_SHADOW_PASS frame=\""),
                 "FACET_SHADOW_PASS tag must be emitted");
         assertTrue(census.contains("\"[Facet] FACET_PASS_VERTICES frame=\""),
@@ -201,7 +203,7 @@ class ShadowPassMetricsContractTest {
             ShadowVertexCensus.noteCpuShadowCullSample(1L, 422, 185L, 280L, 48_000L);
             ShadowVertexCensus.noteCpuShadowCullSample(1L, 422, 185L, 140L, 13_852L);
             assertTrue(ShadowVertexCensus.reportShadowPassIfDue(1L),
-                    "FACET_SHADOW_PASS must emit unconditionally on CPU shadow path when gpuShadowSamples == 0");
+                    "FACET_SHADOW_PASS must be due on CPU shadow path when gpuShadowSamples == 0");
             String line = ShadowVertexCensus.formatShadowPassLine(1L);
             assertTrue(line.contains("cullPath=cpu"), line);
             assertTrue(line.contains("shadowSections=185"), line);

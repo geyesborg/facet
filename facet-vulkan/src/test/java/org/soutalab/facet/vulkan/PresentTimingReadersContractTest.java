@@ -42,6 +42,7 @@ class PresentTimingReadersContractTest {
     @AfterEach
     void restoreStdout() {
         System.setOut(this.savedOut);
+        PeriodicLog.setEnabledOverride(null);
     }
 
     private String output() {
@@ -109,9 +110,10 @@ class PresentTimingReadersContractTest {
                 "8ms over 4 calls is 2000 micros per call: " + summary);
     }
 
-    /** The print seat: the 300th note emits the FACET_PRESENT_TIMING line built from the summary. */
+    /** The print seat: with periodic logs opted in, the 300th note emits the line from the summary. */
     @Test
     void theTimingLineCarriesTheSummaryAtTheCadence() throws ReflectiveOperationException {
+        PeriodicLog.setEnabledOverride(Boolean.TRUE);
         VulkanSwapchain swapchain = swapchainShell();
         setField(swapchain, "preRecordedTransitionPresents", 9L);
         setField(swapchain, "abandonedAcquisitions", 2L);

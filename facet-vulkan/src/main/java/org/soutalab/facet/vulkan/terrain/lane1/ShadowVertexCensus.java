@@ -363,8 +363,9 @@ public final class ShadowVertexCensus {
     /**
      * Prints the census when due.
      *
-     * <p>The permanent {@code FACET_SHADOW_PASS} line prints unconditionally
-     * on the first completed GPU shadow-cull sample and then every
+     * <p>The {@code FACET_SHADOW_PASS} line prints on the first completed
+     * GPU shadow-cull sample and then, only with periodic logs opted in
+     * ({@code -Dfacet.debug.periodicLogs=true}), every
      * {@link #SHADOW_PASS_LOG_CADENCE} samples, matching {@code FACET_SHADOW_CACHE} cadence,
      * so G4 legs always record S-1 surviving shadow sections and S-2 indexed vertex
      * invocations (x4). When no shadow pass has run, nothing is printed. Because a
@@ -375,10 +376,11 @@ public final class ShadowVertexCensus {
      * since the last line, so a leg records a late-run line even when the sample
      * cadence is never reached.
      *
-     * <p>The {@code FACET_PASS_VERTICES} line prints unconditionally too, every
-     * {@link #MAIN_PASS_LOG_CADENCE} frames, so G4 legs always record the terrain
-     * main pass's S-2 numbers ({@code mainVertices} / {@code mainQuads}) alongside
-     * the shadow pass's. No {@code -D} flag arms either line.
+     * <p>The {@code FACET_PASS_VERTICES} line likewise prints its first line
+     * and then, only with periodic logs opted in, every
+     * {@link #MAIN_PASS_LOG_CADENCE} frames, so an opted-in G4 leg records the
+     * terrain main pass's S-2 numbers ({@code mainVertices} / {@code mainQuads})
+     * alongside the shadow pass's. Counters and cadence run either way.
      *
      * @param frameId the frame the count belongs to
      */
@@ -394,9 +396,13 @@ public final class ShadowVertexCensus {
         long frames = lastReportedFrame <= 0L ? frameId : frameId - lastReportedFrame;
         long delta = sinkShadowVertices - lastReportedShadowVertices;
         String line = formatLine(frameId, frames, delta);
+        boolean firstReport = lastReportedFrame <= 0L;
         lastReportedShadowVertices = sinkShadowVertices;
         lastReportedFrame = frameId;
-        System.out.println(line);
+        // First line stays; periodic repeats are opt-in (PeriodicLog, default off).
+        if (firstReport || org.soutalab.facet.vulkan.PeriodicLog.enabled()) {
+            System.out.println(line);
+        }
         return true;
     }
 
@@ -424,9 +430,13 @@ public final class ShadowVertexCensus {
         if (!sampleCadenceDue && !frameCadenceDue) {
             return false;
         }
+        boolean firstReport = lastReportedShadowPassSamples <= 0L;
         lastReportedShadowPassSamples = activeSamples;
         lastReportedShadowPassWasGpu = gpuPath;
-        System.out.println(formatShadowPassLine(frameId));
+        // First line stays; periodic repeats are opt-in (PeriodicLog, default off).
+        if (firstReport || org.soutalab.facet.vulkan.PeriodicLog.enabled()) {
+            System.out.println(formatShadowPassLine(frameId));
+        }
         return true;
     }
 

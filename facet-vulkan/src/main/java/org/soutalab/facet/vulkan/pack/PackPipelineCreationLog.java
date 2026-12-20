@@ -29,15 +29,15 @@ import static org.lwjgl.vulkan.VK10.vkGetPhysicalDeviceProperties;
  * carries the handle and the cache state, but it is printed only after a successful
  * return, so it can never name the call an abort died in.
  * <p>
- * On by default ({@code -Dfacet.vulkan.packPipelineRecord=false} silences it):
- * creations are one per distinct pipeline state, so the volume is bounded by the
- * pack's program count, not by frames. The entry print flushes deliberately - the
+ * Off by default, opt-in ({@code -Dfacet.vulkan.packPipelineRecord=true} enables it):
+ * two lines per pack pipeline creation is diagnostic volume a normal session did
+ * not ask for. The entry print flushes deliberately - the
  * record's whole value is surviving the abort it is written for.
  */
 final class PackPipelineCreationLog {
 
     static final boolean ENABLED =
-            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.packPipelineRecord", true);
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.packPipelineRecord", false);
 
     private static final AtomicLong GENERATION = new AtomicLong();
     private static volatile String deviceHeader;

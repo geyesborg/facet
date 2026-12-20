@@ -1507,10 +1507,12 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
                         // #1626 instrument (site F1): name the flush and the currencies it
                         // gated on, so a leg log can prove whether a standalone deferred
                         // batch was still pending when the retirements executed.
-                        System.out.println("[Facet] FACET_RETIRE_FLUSH site=F1 drained=" + drained
-                                + " submitSeq=" + this.scheduler.submitSequence()
-                                + " completedSeq=" + this.scheduler.completedSubmitSequence()
-                                + " pendingBatched=" + this.context.facet$pendingBatchedSubmitCount());
+                        if (VulkanDiagnostics.enabled()) {
+                            System.out.println("[Facet] FACET_RETIRE_FLUSH site=F1 drained=" + drained
+                                    + " submitSeq=" + this.scheduler.submitSequence()
+                                    + " completedSeq=" + this.scheduler.completedSubmitSequence()
+                                    + " pendingBatched=" + this.context.facet$pendingBatchedSubmitCount());
+                        }
                     }
                 }
                 // The confirmed submissions' timestamps are readable now; the availability bit keeps whatever is still
@@ -2865,9 +2867,12 @@ public void setLastFrameReachedQueue(boolean reached) {
             FrameBudgetTimings.tailStageSubmitDone();
             this.boundaryFrames++;
             if (this.boundaryFrames % 600 == 0) {
-                System.out.println("[Facet] FACET_BOUNDARY_SPLIT frames=" + this.boundaryFrames
-                        + " submitMillisPerFrame=" + (this.boundarySubmitNanos / 1_000_000L / 600L)
-                        + " slotWaitMillisPerFrame=" + (this.slotWaitNanos / 1_000_000L / 600L));
+                // Periodic telemetry is opt-in (PeriodicLog, default off); counters reset either way.
+                if (PeriodicLog.enabled()) {
+                    System.out.println("[Facet] FACET_BOUNDARY_SPLIT frames=" + this.boundaryFrames
+                            + " submitMillisPerFrame=" + (this.boundarySubmitNanos / 1_000_000L / 600L)
+                            + " slotWaitMillisPerFrame=" + (this.slotWaitNanos / 1_000_000L / 600L));
+                }
                 this.boundarySubmitNanos = 0L;
                 this.slotWaitNanos = 0L;
                 this.boundaryFrames = 0;
@@ -4932,10 +4937,12 @@ public void setLastFrameReachedQueue(boolean reached) {
             if (drained > 0) {
                 this.submissionStatistics.addRetiredFlushes(drained);
                 // #1626 instrument (site F2): see the F1 note in the frame-begin drain.
-                System.out.println("[Facet] FACET_RETIRE_FLUSH site=F2 drained=" + drained
-                        + " submitSeq=" + this.scheduler.submitSequence()
-                        + " completedSeq=" + this.scheduler.completedSubmitSequence()
-                        + " pendingBatched=" + this.context.facet$pendingBatchedSubmitCount());
+                if (VulkanDiagnostics.enabled()) {
+                    System.out.println("[Facet] FACET_RETIRE_FLUSH site=F2 drained=" + drained
+                            + " submitSeq=" + this.scheduler.submitSequence()
+                            + " completedSeq=" + this.scheduler.completedSubmitSequence()
+                            + " pendingBatched=" + this.context.facet$pendingBatchedSubmitCount());
+                }
             }
         }
     }

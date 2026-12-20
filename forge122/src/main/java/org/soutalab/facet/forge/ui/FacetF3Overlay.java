@@ -119,7 +119,7 @@ public final class FacetF3Overlay {
             }
             cachedSectionBuiltAt = f3Events;
             sectionRebuilds++;
-            if (sectionRebuilds == 1 || sectionRebuilds % 20 == 0) {
+            if (sectionRebuilds == 1 || (sectionRebuilds % 20 == 0 && org.soutalab.facet.vulkan.PeriodicLog.enabled())) {
                 int chars = 0;
                 for (String line : cachedSection) {
                     chars += line.length();
@@ -165,7 +165,7 @@ public final class FacetF3Overlay {
         if (linesAdded > f3MaxLines) {
             f3MaxLines = linesAdded;
         }
-        if (f3Calls % 120 == 0) {
+        if (f3Calls % 120 == 0 && org.soutalab.facet.vulkan.PeriodicLog.enabled()) {
             long[] sorted = f3Recent.clone();
             Arrays.sort(sorted);
             System.out.println("[Facet] FACET_F3_SECTION calls=" + f3Calls

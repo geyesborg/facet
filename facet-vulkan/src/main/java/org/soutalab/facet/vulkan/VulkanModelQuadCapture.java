@@ -481,7 +481,7 @@ public final class VulkanModelQuadCapture {
         }
         long refused = REFUSALS[REFUSED_UNKNOWN_LIST] + REFUSALS[REFUSED_UNKNOWN_TEXTURE]
                 + REFUSALS[REFUSED_DEGENERATE];
-        if (refused > 0 && refused % 500 == 0) {
+        if (refused > 0 && refused % 500 == 0 && PeriodicLog.enabled()) {
             System.out.println("[Facet] FACET_MODEL_QUAD_REFUSALS " + refusals());
         }
     }

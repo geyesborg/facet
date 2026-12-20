@@ -1915,7 +1915,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                     });
             // q-0185 instrument gap: print shadow cache diagnostics on a fixed cadence
             // (first shadow frame, then every 300th).
-            if (++shadowDecisionFrames % 300L == 1L) {
+            if (++shadowDecisionFrames % 300L == 1L
+                    && (shadowDecisionFrames == 1L || org.soutalab.facet.vulkan.PeriodicLog.enabled())) {
                 System.out.println("[Facet] FACET_SHADOW_CACHE shadowCache=["
                         + shadowReuse.diagnosticsSummary() + "]");
             }
@@ -2515,7 +2516,8 @@ public final class PackFrameExecutor implements AutoCloseable {
      * does not alter rendering or presentation paths.
      */
     private void maybeLogU2StampSummary() {
-        if (++u2StampLogFrames % U2_STAMP_LOG_CADENCE_FRAMES == 1L) {
+        if (++u2StampLogFrames % U2_STAMP_LOG_CADENCE_FRAMES == 1L
+                && (u2StampLogFrames == 1L || org.soutalab.facet.vulkan.PeriodicLog.enabled())) {
             System.out.println(formatU2StampSummary(
                     u2StampHits, u2StampMisses, u2StampUncacheable, u2StampLogFrames));
             System.out.println(formatGraphVariantSummary(

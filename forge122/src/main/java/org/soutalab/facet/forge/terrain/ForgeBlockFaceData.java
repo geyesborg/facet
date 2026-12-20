@@ -877,8 +877,12 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         // the real totals (the last line is within one cadence of the final
         // count, and the exact totals stay readable via the accessors below).
         if (populatedRowsCount - bakeCensusLastPrintedPopulatedRows >= BAKE_CENSUS_REPRINT_ROWS) {
+            boolean firstReprint = bakeCensusLastPrintedPopulatedRows == 0L;
             bakeCensusLastPrintedPopulatedRows = populatedRowsCount;
-            System.out.println(bakeCensusLine());
+            // First reprint stays; periodic repeats are opt-in (PeriodicLog, default off).
+            if (firstReprint || org.soutalab.facet.vulkan.PeriodicLog.enabled()) {
+                System.out.println(bakeCensusLine());
+            }
         }
         // The belt-rescue branch census: its counters accumulate in appendQuad
         // as rows populate, and without a print seat the instrument never

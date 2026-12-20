@@ -2348,10 +2348,9 @@ public final class VulkanSwapchain {
         if (nanos > this.presentWorstNanos) {
             this.presentWorstNanos = nanos;
         }
-        // Bounded: one line every 300 presents (about once a minute at this scene's rate), so the outside-the-bracket
-        // split has an artifact even when F3 is closed and no diagnostics dump happens. It is the only reader of this
-        // census; the backend's FACET_PRESENT line belongs to a file this unit must not touch.
-        if (this.presentCalls % 300 == 0) {
+        // Opt-in periodic line (PeriodicLog, default off): one line every 300 presents, so the
+        // outside-the-bracket split has an artifact when asked for. Counters accumulate either way.
+        if (this.presentCalls % 300 == 0 && PeriodicLog.enabled()) {
             System.out.println("[Facet] FACET_PRESENT_TIMING " + presentTimingSummary()
                     + " " + presentStageSummary());
         }
