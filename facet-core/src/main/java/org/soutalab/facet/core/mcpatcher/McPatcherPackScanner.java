@@ -77,6 +77,19 @@ public final class McPatcherPackScanner {
     }
 
     public static Result scan(PackResourceSource source) throws IOException {
+        return scan(source, LegacyNumericIdResolver.NONE);
+    }
+
+    /**
+     * Scan with the live registry behind legacy numeric ids (#2768): bare
+     * numeric {@code matchBlocks=} / {@code items=} tokens and the
+     * {@code block<N>.properties} filename form resolve to registry names
+     * here, at scan time, through the one shared resolver. A numeric token
+     * that does not resolve refuses its rule by name instead of installing
+     * as a never-matching {@code minecraft:<id>}.
+     */
+    public static Result scan(PackResourceSource source, LegacyNumericIdResolver numericIds)
+            throws IOException {
         List<String> allPaths = source.paths();
         List<String> candidates = new ArrayList<>();
         for (String path : allPaths) {
@@ -236,12 +249,33 @@ public final class McPatcherPackScanner {
                             + String.join(", ", reasons)
                             + " — tinted/non-cutout overlays are not implemented)");
                 }
+                var matchBlocks = LegacyNumericIdResolver.resolve(
+                        parsed.matchBlocks(), false, numericIds);
+                if (matchBlocks.refusedToken() != null) {
+                    skipped.add(path);
+                    refusals.put(path, "matchBlocks=" + matchBlocks.refusedToken()
+                            + " is a legacy numeric id that does not resolve");
+                    continue;
+                }
+                parsed = parsed.withMatchBlocks(matchBlocks.tokens());
+                List<String> inferred = inferMatchBlocks(path);
+                Integer filenameId = filenameNumericId(path);
+                if (parsed.matchBlocks().isEmpty() && filenameId != null) {
+                    String resolved = numericIds == null ? null : numericIds.blockName(filenameId);
+                    if (resolved == null || resolved.isBlank()) {
+                        skipped.add(path);
+                        refusals.put(path, "block" + filenameId
+                                + ".properties is a legacy numeric id that does not resolve");
+                        continue;
+                    }
+                    inferred = List.of(resolved);
+                }
                 ctm.add(new ScannedCtmRule(
                         parsed,
                         tiles,
                         Math.max(1, repeatWidth),
                         Math.max(1, repeatHeight),
-                        inferMatchBlocks(path),
+                        inferred,
                         path, TileRange.expand(props.tokens("metadata")),
                         cutoutOverlay,
                         "vertical+horizontal".equalsIgnoreCase(props.get("method"))));
@@ -265,7 +299,15 @@ public final class McPatcherPackScanner {
                     refusals.put(path, refusal);
                     continue;
                 }
-                cit.add(CitRule.parse(props, path));
+                var items = LegacyNumericIdResolver.resolve(
+                        props.tokens("items"), true, numericIds);
+                if (items.refusedToken() != null) {
+                    skipped.add(path);
+                    refusals.put(path, "items=" + items.refusedToken()
+                            + " is a legacy numeric id that does not resolve");
+                    continue;
+                }
+                cit.add(CitRule.parse(props, path).withItems(items.tokens()));
             }
         }
         Map<CustomColors.Channel, String> fixedName = fixedNameColormaps(allPaths);
@@ -549,6 +591,23 @@ public final class McPatcherPackScanner {
             }
         }
         return List.of();
+    }
+
+    /** The numeric id a {@code block<N>.properties} filename names, else null. */
+    static Integer filenameNumericId(String propertiesPath) {
+        String file = propertiesPath.substring(propertiesPath.lastIndexOf('/') + 1);
+        if (file.startsWith("block") && file.endsWith(".properties")) {
+            String digits = file.substring("block".length(),
+                    file.length() - ".properties".length());
+            if (!digits.isEmpty() && digits.chars().allMatch(Character::isDigit)) {
+                try {
+                    return Integer.parseInt(digits);
+                } catch (NumberFormatException e) {
+                    return null;
+                }
+            }
+        }
+        return null;
     }
 
     private record Layout(String namespace, String root, String kind, String subpath) {
