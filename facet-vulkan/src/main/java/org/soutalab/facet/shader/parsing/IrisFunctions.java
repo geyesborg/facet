@@ -264,6 +264,11 @@ public class IrisFunctions {
 				IrisFunctions.<FF2FFunction>add("atan", (y, x) -> (float) Math.atan2(y, x));
 				// optifine
 				IrisFunctions.<FF2FFunction>add("atan2", (y, x) -> (float) Math.atan2(y, x));
+				// GLSL atan(genType, genType) is component-wise; without
+				// the vec forms atan(vec2(...), vec2(...)) dropped the
+				// whole custom uniform, as pow/mod below did.
+				IrisFunctions.addVecVecBinary("atan", (y, x) -> (float) Math.atan2(y, x));
+				IrisFunctions.addVecVecBinary("atan2", (y, x) -> (float) Math.atan2(y, x));
 
 				// R-314 (#443): hyperbolic trigonometry
 				IrisFunctions.<F2FFunction>add("sinh", (a) -> (float) Math.sinh(a));
@@ -276,6 +281,7 @@ public class IrisFunctions {
 			{
 				// Exponential Functions
 				IrisFunctions.<FF2FFunction>add("pow", (a, b) -> (float) Math.pow(a, b));
+				IrisFunctions.addVecVecBinary("pow", (a, b) -> (float) Math.pow(a, b));
 				IrisFunctions.<F2FFunction>add("exp", (a) -> (float) Math.exp(a));
 				IrisFunctions.<F2FFunction>add("log", (a) -> (float) Math.log(a));
 				// java does not have built ins: https://bugs.java.com/bugdatabase/view_bug.do?bug_id=4851627
@@ -290,6 +296,8 @@ public class IrisFunctions {
 
 				// TODO the base may be static so doing `log(2, x)` would be slower than `log(x)/log(2)`
 				IrisFunctions.<FF2FFunction>add("log",
+					(base, value) -> (float) (Math.log(value) / Math.log(base)));
+				IrisFunctions.addVecVecBinary("log",
 					(base, value) -> (float) (Math.log(value) / Math.log(base)));
 
 				// cause I want consistency
@@ -353,6 +361,9 @@ public class IrisFunctions {
 				IrisFunctions.<II2IFunction>addVectorizable("mod", (a, b) -> b == 0 ? 0 : Math.floorMod(a, b));
 				IrisFunctions.addIntVecBinary("mod", (a, b) -> b == 0 ? 0 : Math.floorMod(a, b));
 				IrisFunctions.<FF2FFunction>add("mod", (a, b) -> (float) (a - b * Math.floor(a / b)));
+				// GLSL mod(genType, genType) and mod(genType, float).
+				IrisFunctions.addVecVecBinary("mod", (a, b) -> (float) (a - b * Math.floor(a / b)));
+				IrisFunctions.addVecScalarBinary("mod", (a, b) -> (float) (a - b * Math.floor(a / b)));
 				IrisFunctions.<FFF2FFunction>add("smoothstep", (edge0, edge1, x) -> {
 					// GLSL leaves edge0 == edge1 undefined; Facet defines it as
 					// step(edge0, x) so packs get a deterministic boundary value.
@@ -525,6 +536,7 @@ public class IrisFunctions {
 					IrisFunctions.<II2IFunction>addVectorizable("fmod", (a, b) -> b == 0 ? 0 : Math.floorMod(a, b));
 					IrisFunctions.addIntVecBinary("fmod", (a, b) -> b == 0 ? 0 : Math.floorMod(a, b));
 					IrisFunctions.<FF2FFunction>add("fmod", (a, b) -> (a % b + b) % b);
+					IrisFunctions.addVecVecBinary("fmod", (a, b) -> (a % b + b) % b);
 				}
 				{
 					Random random = new Random();
