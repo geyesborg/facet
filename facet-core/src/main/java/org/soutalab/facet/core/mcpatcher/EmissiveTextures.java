@@ -17,38 +17,97 @@ import java.util.TreeMap;
  * never paired. A missing or unreadable emissive sheet therefore degrades
  * to the plain base rendering, never to a fabricated glow.
  *
- * <p>Only the default OptiFine suffix {@code _e} is recognised. A pack's
- * {@code emissive.properties} may declare a different suffix; that config
- * stays reported as unsupported by the scanner and its sheets are not
- * paired here.</p>
+ * <p>A pack may declare a different suffix in {@code emissive.properties}
+ * ({@code suffix.emissive}, #2605); the scanner validates it with
+ * {@link #validSuffix(String)} and threads it through the suffix-taking
+ * overloads here. A valid custom suffix replaces the default {@code _e}
+ * for that pack. An invalid one is refused by the scanner, which keeps
+ * the default pairing and reports the config as unsupported, so a broken
+ * declaration degrades to the pre-#2605 behaviour instead of pairing
+ * arbitrary names.</p>
  */
 public final class EmissiveTextures {
 
     /** The default OptiFine emissive suffix, without the {@code .png} extension. */
     public static final String SUFFIX = "_e";
 
+    /** Longest accepted custom suffix; real packs use a handful of characters. */
+    static final int MAX_SUFFIX_LENGTH = 16;
+
     private EmissiveTextures() {
+    }
+
+    /**
+     * Whether {@code suffix} may be honoured as a custom emissive suffix:
+     * 1-16 characters of {@code [A-Za-z0-9_-]}. The charset keeps the
+     * suffix a plain file-name fragment — no path separators, dots, or
+     * whitespace that could point pairing at another directory or
+     * extension — and the length cap refuses declarations no pack means.
+     */
+    public static boolean validSuffix(String suffix) {
+        if (suffix == null || suffix.isEmpty() || suffix.length() > MAX_SUFFIX_LENGTH) {
+            return false;
+        }
+        for (int i = 0; i < suffix.length(); i++) {
+            char c = suffix.charAt(i);
+            boolean ok = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+                    || c >= '0' && c <= '9' || c == '_' || c == '-';
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Whether {@code path} names an emissive sheet ({@code *_e.png}). */
     public static boolean isEmissivePath(String path) {
-        return path != null && path.endsWith(SUFFIX + ".png");
+        return isEmissivePath(path, SUFFIX);
+    }
+
+    /** Whether {@code path} names an emissive sheet under {@code suffix}. */
+    public static boolean isEmissivePath(String path, String suffix) {
+        return path != null && validSuffix(suffix) && path.endsWith(suffix + ".png")
+                && stemBefore(path, suffix) != null;
     }
 
     /** The emissive sheet path belonging to {@code basePath}, or null when it is not a {@code .png}. */
     public static String emissivePathFor(String basePath) {
-        if (basePath == null || !basePath.endsWith(".png") || isEmissivePath(basePath)) {
+        return emissivePathFor(basePath, SUFFIX);
+    }
+
+    /** The emissive sheet path belonging to {@code basePath} under {@code suffix}, or null. */
+    public static String emissivePathFor(String basePath, String suffix) {
+        if (basePath == null || !validSuffix(suffix) || !basePath.endsWith(".png")
+                || isEmissivePath(basePath, suffix)) {
             return null;
         }
-        return basePath.substring(0, basePath.length() - ".png".length()) + SUFFIX + ".png";
+        return basePath.substring(0, basePath.length() - ".png".length()) + suffix + ".png";
     }
 
     /** The base texture path an emissive sheet belongs to, or null when it is not an emissive sheet. */
     public static String basePathFor(String emissivePath) {
-        if (!isEmissivePath(emissivePath)) {
+        return basePathFor(emissivePath, SUFFIX);
+    }
+
+    /** The base texture path a sheet under {@code suffix} belongs to, or null. */
+    public static String basePathFor(String emissivePath, String suffix) {
+        if (!isEmissivePath(emissivePath, suffix)) {
             return null;
         }
-        return emissivePath.substring(0, emissivePath.length() - (SUFFIX + ".png").length()) + ".png";
+        return stemBefore(emissivePath, suffix) + ".png";
+    }
+
+    /**
+     * The path with {@code suffix + ".png"} stripped, or null when nothing
+     * (or only a directory) precedes the suffix: a sheet named exactly
+     * {@code <suffix>.png} has no base name to pair with.
+     */
+    private static String stemBefore(String path, String suffix) {
+        int stemLength = path.length() - suffix.length() - ".png".length();
+        if (stemLength <= 0 || path.charAt(stemLength - 1) == '/') {
+            return null;
+        }
+        return path.substring(0, stemLength);
     }
 
     /**
@@ -59,13 +118,21 @@ public final class EmissiveTextures {
      * load time, where the base rendering remains the fallback.
      */
     public static Map<String, String> pairs(Collection<String> paths) {
+        return pairs(paths, SUFFIX);
+    }
+
+    /** {@link #pairs(Collection)} under a custom {@code suffix}; invalid suffixes pair nothing. */
+    public static Map<String, String> pairs(Collection<String> paths, String suffix) {
+        if (!validSuffix(suffix)) {
+            return Map.of();
+        }
         // The scanner hands over a List, so membership against `paths`
         // directly is a linear scan per emissive sheet — quadratic in
         // pack size. Index once; a Set input needs no copy.
         Set<String> present = paths instanceof Set<String> set ? set : new HashSet<>(paths);
         Map<String, String> out = new TreeMap<>();
         for (String path : paths) {
-            String base = basePathFor(path);
+            String base = basePathFor(path, suffix);
             if (base != null && present.contains(base)) {
                 out.put(base, path);
             }
