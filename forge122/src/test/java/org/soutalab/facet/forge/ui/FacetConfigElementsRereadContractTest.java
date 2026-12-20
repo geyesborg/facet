@@ -54,6 +54,29 @@ class FacetConfigElementsRereadContractTest {
     }
 
     @Test
+    void aDeletedElementsSectionResetsToDefaultsAndIsNotResurrected(@TempDir Path dir) throws IOException {
+        Path file = dir.resolve("facet-options.json");
+        FacetConfig config = FacetConfig.load(file);
+        config.elements.drawParticles = false;
+        config.save();
+
+        // Delete the whole elements section from the file, the natural way to reset it.
+        String text = Files.readString(file);
+        com.google.gson.JsonObject root = new com.google.gson.JsonParser().parse(text).getAsJsonObject();
+        root.remove("elements");
+        Files.writeString(file, root.toString());
+        Files.setLastModifiedTime(file, FileTime.fromMillis(System.currentTimeMillis() + 5_000L));
+
+        assertTrue(config.refreshElementsFromDisk(), "a deleted section is an edit that takes effect");
+        assertTrue(config.elements.drawParticles, "the section is back at its defaults");
+
+        config.save();
+        String saved = Files.readString(file);
+        assertTrue(saved.contains("\"draw_particles\": true"),
+                "the next save writes the defaulted section, not the deleted values back");
+    }
+
+    @Test
     void anUnreadableFileLeavesTheCurrentValues(@TempDir Path dir) throws IOException {
         Path file = dir.resolve("facet-options.json");
         FacetConfig config = FacetConfig.load(file);
