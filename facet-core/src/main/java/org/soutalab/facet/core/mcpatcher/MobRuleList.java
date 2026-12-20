@@ -14,7 +14,11 @@ import java.util.TreeSet;
  * Parsed MCPatcher Random Mobs {@code .properties} rule list.
  *
  * <p>Entries are indexed by numeric {@code .N} suffixes in ascending index
- * order. Each entry accepts both {@code skins.N} (MCPatcher primary spelling,
+ * order. A leading-zero index ({@code skins.01}) names the same entry as
+ * {@code skins.1} and is read through the spelling the pack wrote, mixed
+ * spellings across prefixes included; two spellings of one prefix for one
+ * index are ambiguous and fail closed. Each entry accepts both
+ * {@code skins.N} (MCPatcher primary spelling,
  * preferred when both are present) and {@code textures.N} (OptiFine
  * compatibility spelling), optional {@code weights.N} (defaulting to 1 per
  * skin), optional {@code biomes.N} (canonicalized by {@link #normalizeBiome};
@@ -220,6 +224,10 @@ public final class MobRuleList {
         // Index texts that are all digits but do not fit an int (skins.2147483648).
         java.util.Set<String> overflowIndices = new java.util.LinkedHashSet<>();
         Map<Integer, List<String>> unsupported = new LinkedHashMap<>();
+        // Actual key spelling per entry index and prefix (skins.01 vs skins.1), so the
+        // reads below go through the key the pack wrote instead of orphaning it.
+        Map<Integer, Map<String, String>> actualKeys = new LinkedHashMap<>();
+        Map<Integer, List<String>> duplicateSpellings = new LinkedHashMap<>();
         for (String key : props.asMap().keySet()) {
             int dot = key.lastIndexOf('.');
             if (dot <= 0 || dot + 1 >= key.length()) {
@@ -260,6 +268,14 @@ public final class MobRuleList {
             indices.add(n);
             if (!SUPPORTED_PREFIXES.contains(prefix)) {
                 unsupported.computeIfAbsent(n, k -> new ArrayList<>()).add(key);
+            } else {
+                String previous = actualKeys.computeIfAbsent(n, k -> new LinkedHashMap<>())
+                        .putIfAbsent(prefix, key);
+                if (previous != null && !previous.equals(key)) {
+                    duplicateSpellings.computeIfAbsent(n, k -> new ArrayList<>())
+                            .add("duplicate '" + previous + "'/'" + key
+                                    + "' spellings for one entry");
+                }
             }
         }
         if (indices.isEmpty() && overflowIndices.isEmpty()) {
@@ -270,15 +286,19 @@ public final class MobRuleList {
         List<String> diagnostics = new ArrayList<>();
         for (int n : indices) {
             String suffix = "." + n;
-            List<String> reasons = new ArrayList<>();
+            Map<String, String> keys = actualKeys.getOrDefault(n, Map.of());
+            java.util.function.Function<String, String> actualKey =
+                    prefix -> keys.getOrDefault(prefix, prefix + suffix);
+            List<String> reasons = new ArrayList<>(
+                    duplicateSpellings.getOrDefault(n, List.of()));
             for (String key : unsupported.getOrDefault(n, List.of())) {
                 reasons.add("unsupported condition key '" + key + "'");
             }
             boolean neverMatches = !reasons.isEmpty();
             // skins.N takes precedence over textures.N when both are present.
-            List<String> skinTokens = props.tokens("skins" + suffix);
+            List<String> skinTokens = props.tokens(actualKey.apply("skins"));
             if (skinTokens.isEmpty()) {
-                skinTokens = props.tokens("textures" + suffix);
+                skinTokens = props.tokens(actualKey.apply("textures"));
             }
             boolean allSkins = false;
             boolean skinsUnparseable = false;
@@ -304,21 +324,21 @@ public final class MobRuleList {
                 // dropping the entry (a dropped sole entry would fall
                 // back to uniform selection).
                 neverMatches = true;
-                if (props.contains("skins" + suffix) || props.contains("textures" + suffix)) {
-                    reasons.add("'skins" + suffix + "' has no parseable skin index");
+                if (props.contains(actualKey.apply("skins")) || props.contains(actualKey.apply("textures"))) {
+                    reasons.add("'" + actualKey.apply("skins") + "' has no parseable skin index");
                 } else {
-                    reasons.add("no 'skins" + suffix + "'/'textures" + suffix
-                            + "' for its conditions");
+                    reasons.add("no '" + actualKey.apply("skins") + "'/'"
+                            + actualKey.apply("textures") + "' for its conditions");
                 }
             }
 
-            List<Integer> weights = parseWeights(props.tokens("weights" + suffix));
-            if (weights != null && weights.isEmpty() && props.contains("weights" + suffix)) {
+            List<Integer> weights = parseWeights(props.tokens(actualKey.apply("weights")));
+            if (weights != null && weights.isEmpty() && props.contains(actualKey.apply("weights"))) {
                 // Present but tokenless ("weights.1="): the pack tried to set weights and none
                 // can be read, so the entry must not fall back to uniform picking silently. Like
                 // the sibling skins/biomes/heights keys it fails closed, and says why.
                 neverMatches = true;
-                reasons.add("'weights" + suffix + "' has no weight");
+                reasons.add("'" + actualKey.apply("weights") + "' has no weight");
             }
             if (weights == null) {
                 // A non-numeric weight token cannot be skipped without moving the
@@ -326,42 +346,44 @@ public final class MobRuleList {
                 // refuse the entry and say why.
                 weights = List.of();
                 neverMatches = true;
-                reasons.add("'weights" + suffix + "' has a weight that is not a non-negative whole number");
+                reasons.add("'" + actualKey.apply("weights") + "' has a weight that is not a non-negative whole number");
             }
 
             Set<String> biomes = new LinkedHashSet<>();
             Set<String> excludedBiomes = new LinkedHashSet<>();
-            if (props.contains("biomes" + suffix)) {
-                String biomeError = parseBiomes(props.tokens("biomes" + suffix), biomes, excludedBiomes);
+            if (props.contains(actualKey.apply("biomes"))) {
+                String biomeError = parseBiomes(props.tokens(actualKey.apply("biomes")), biomes, excludedBiomes);
                 if (biomeError != null) {
                     neverMatches = true;
-                    reasons.add("'biomes" + suffix + "' " + biomeError);
+                    reasons.add("'" + actualKey.apply("biomes") + "' " + biomeError);
                 } else if (biomes.isEmpty() && excludedBiomes.isEmpty()) {
                     neverMatches = true;
-                    reasons.add("'biomes" + suffix + "' has no parseable biome name");
+                    reasons.add("'" + actualKey.apply("biomes") + "' has no parseable biome name");
                 }
             }
 
             List<HeightRange> heights = List.of();
-            boolean heightsPresent = props.contains("heights" + suffix);
+            boolean heightsPresent = props.contains(actualKey.apply("heights"));
             if (heightsPresent) {
-                heights = parseHeights(props.tokens("heights" + suffix));
+                heights = parseHeights(props.tokens(actualKey.apply("heights")));
                 if (heights == null) {
                     // A garbage token beside valid ones must not silently
                     // narrow the entry to the valid remainder (the sibling
                     // skins/weights/biomes keys all refuse on any bad token).
                     heights = List.of();
                     neverMatches = true;
-                    reasons.add("'heights" + suffix + "' has an unparseable height");
+                    reasons.add("'" + actualKey.apply("heights") + "' has an unparseable height");
                 } else if (heights.isEmpty()) {
                     neverMatches = true;
-                    reasons.add("'heights" + suffix + "' has no parseable height");
+                    reasons.add("'" + actualKey.apply("heights") + "' has no parseable height");
                 }
             }
-            HeightRange bounds = parseHeightBounds(props, suffix);
+            HeightRange bounds = parseHeightBounds(
+                    props, actualKey.apply("minHeight"), actualKey.apply("maxHeight"));
             if (bounds == INVALID_BOUNDS) {
                 neverMatches = true;
-                reasons.add("'minHeight" + suffix + "'/'maxHeight" + suffix
+                reasons.add("'" + actualKey.apply("minHeight") + "'/'"
+                        + actualKey.apply("maxHeight")
                         + "' is unparseable or min exceeds max");
             } else if (bounds != null && !heightsPresent) {
                 heights = List.of(bounds);
@@ -370,14 +392,15 @@ public final class MobRuleList {
                 if (heights.isEmpty()) {
                     // heights.N and the bounds are disjoint: no y matches.
                     neverMatches = true;
-                    reasons.add("'heights" + suffix + "' does not intersect 'minHeight"
-                            + suffix + "'/'maxHeight" + suffix + "'");
+                    reasons.add("'" + actualKey.apply("heights") + "' does not intersect '"
+                            + actualKey.apply("minHeight") + "'/'"
+                            + actualKey.apply("maxHeight") + "'");
                 }
             }
 
             Boolean baby = null;
-            if (props.contains("baby" + suffix)) {
-                String babyText = props.get("baby" + suffix);
+            if (props.contains(actualKey.apply("baby"))) {
+                String babyText = props.get(actualKey.apply("baby"));
                 String babyValue = babyText == null ? "" : babyText.trim().toLowerCase(Locale.ROOT);
                 if (babyValue.equals("true")) {
                     baby = Boolean.TRUE;
@@ -385,22 +408,22 @@ public final class MobRuleList {
                     baby = Boolean.FALSE;
                 } else {
                     neverMatches = true;
-                    reasons.add("'baby" + suffix + "' is not true or false");
+                    reasons.add("'" + actualKey.apply("baby") + "' is not true or false");
                 }
             }
 
             Set<Integer> professions = new LinkedHashSet<>();
-            if (props.contains("professions" + suffix)) {
-                List<String> tokens = props.tokens("professions" + suffix);
+            if (props.contains(actualKey.apply("professions"))) {
+                List<String> tokens = props.tokens(actualKey.apply("professions"));
                 if (tokens.isEmpty()) {
                     neverMatches = true;
-                    reasons.add("'professions" + suffix + "' has no profession");
+                    reasons.add("'" + actualKey.apply("professions") + "' has no profession");
                 }
                 for (String token : tokens) {
                     Integer profession = parseProfession(token);
                     if (profession == null) {
                         neverMatches = true;
-                        reasons.add("'professions" + suffix + "' has an unparseable profession");
+                        reasons.add("'" + actualKey.apply("professions") + "' has an unparseable profession");
                         break;
                     }
                     professions.add(profession);
@@ -448,9 +471,10 @@ public final class MobRuleList {
      * {@code null} when neither key is present, or {@link #INVALID_BOUNDS}
      * when a present value is unparseable or min exceeds max.
      */
-    private static HeightRange parseHeightBounds(McPatcherProperties props, String suffix) {
-        String minText = props.get("minHeight" + suffix);
-        String maxText = props.get("maxHeight" + suffix);
+    private static HeightRange parseHeightBounds(
+            McPatcherProperties props, String minKey, String maxKey) {
+        String minText = props.get(minKey);
+        String maxText = props.get(maxKey);
         if (minText == null && maxText == null) {
             return null;
         }
