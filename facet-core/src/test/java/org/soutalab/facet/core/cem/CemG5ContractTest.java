@@ -285,6 +285,24 @@ class CemG5ContractTest {
     }
 
     @Test
+    void subfolderJemIsRecordedSkippedNotSilentlyDropped() {
+        String goodJem = """
+                { "models": [ { "part": "head", "id": "h" } ] }
+                """;
+        PackResourceSource pack = PackResourceSource.ofMap(Map.of(
+                "assets/minecraft/optifine/cem/good.jem", goodJem.getBytes(StandardCharsets.UTF_8),
+                "assets/minecraft/optifine/cem/sub/nested.jem", goodJem.getBytes(StandardCharsets.UTF_8),
+                "assets/minecraft/optifine/cem/.jem", goodJem.getBytes(StandardCharsets.UTF_8)
+        ));
+        CemPackScanner.Result res = CemPackScanner.scan(pack);
+        assertEquals(Set.of("good"), res.programs().keySet());
+        assertEquals(2, res.skipped().size());
+        assertTrue(res.skipped().stream().anyMatch(s ->
+                s.path().endsWith("sub/nested.jem") && s.reason().contains("not directly under")));
+        assertTrue(res.skipped().stream().anyMatch(s -> s.path().endsWith("cem/.jem")));
+    }
+
+    @Test
     void transformCompositionParentRotateZ90Scale2ChildTranslate100() {
         String jem = """
                 {

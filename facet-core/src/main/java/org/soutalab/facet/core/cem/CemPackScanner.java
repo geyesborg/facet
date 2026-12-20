@@ -49,6 +49,11 @@ public final class CemPackScanner {
             }
             String modelName = path.substring(CEM_PREFIX.length(), path.length() - JEM_SUFFIX.length());
             if (modelName.isEmpty() || modelName.indexOf('/') >= 0) {
+                // G5 models live directly under optifine/cem/; a subfolder
+                // (or nameless) .jem is not loaded, but record it like any
+                // other skipped model instead of dropping it silently.
+                skipped.add(new SkippedModel(path,
+                        "CEM model is not directly under " + CEM_PREFIX));
                 continue;
             }
             try {
