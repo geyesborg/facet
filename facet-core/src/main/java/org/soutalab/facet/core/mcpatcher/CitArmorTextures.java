@@ -1,5 +1,7 @@
 package org.soutalab.facet.core.mcpatcher;
 
+import java.util.Map;
+
 /**
  * Armor texture replacement seat for CIT (q-facet-v041-0045).
  *
@@ -40,7 +42,21 @@ public final class CitArmorTextures {
      * overlay variant.
      */
     public static String textureFor(CitRule rule, int layer, boolean overlay) {
-        if (rule == null || rule.texture() == null || rule.texture().isBlank()) {
+        if (rule == null) {
+            return null;
+        }
+        // A named texture.<material>_layer_N[_overlay] sheet wins for its
+        // seat; its value already names the sheet file, so no layer suffix
+        // is derived. Refusal guarantees at most one material per seat.
+        String seat = "layer_" + layer + (overlay ? "_overlay" : "");
+        if (rule.layerTextures() != null) {
+            for (Map.Entry<String, String> e : rule.layerTextures().entrySet()) {
+                if (seat.equals(CitRule.layerKey(e.getKey()))) {
+                    return resolveSheet(e.getValue(), rule.sourceName());
+                }
+            }
+        }
+        if (rule.texture() == null || rule.texture().isBlank()) {
             return null;
         }
         String base = rule.texture().trim();
@@ -63,6 +79,17 @@ public final class CitArmorTextures {
             base = base + "_overlay";
         }
         return base + ".png";
+    }
+
+
+    /** Resolve one named sheet value verbatim (no layer suffix derived). */
+    private static String resolveSheet(String value, String sourceName) {
+        String base = value.trim();
+        if (base.endsWith(".png")) {
+            base = base.substring(0, base.length() - ".png".length());
+        }
+        String resolved = SkyLayer.resolveSource(base, sourceName == null ? "" : sourceName);
+        return resolved == null ? null : toResourceLocation(resolved) + ".png";
     }
 
     /** {@code assets/<namespace>/<path>} → {@code <namespace>:<path>}. */
