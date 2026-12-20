@@ -34,6 +34,14 @@ public record TileRef(Kind kind, String path) {
 
     public enum Kind { SPRITE, SKIP, DEFAULT }
 
+    /**
+     * Total expanded-slot budget per rule at this expansion site (issue
+     * #2773 ruling), mirroring {@link TileRange#MAX_EXPANDED_SLOTS}: the
+     * scanner pays one sprite path string per slot here, so the sum
+     * across tokens is bounded before any of it is allocated.
+     */
+    public static final long MAX_EXPANDED_SLOTS = TileRange.MAX_EXPANDED_SLOTS;
+
     public static final TileRef SKIP_REF = new TileRef(Kind.SKIP, null);
     public static final TileRef DEFAULT_REF = new TileRef(Kind.DEFAULT, null);
 
@@ -53,6 +61,10 @@ public record TileRef(Kind kind, String path) {
      *                     {@code assets/minecraft})
      */
     public static List<TileRef> expand(List<String> tokens, String propertiesDir, String assetsRoot) {
+        String refusal = budgetRefusal("tiles", tokens);
+        if (refusal != null) {
+            throw new IllegalArgumentException(refusal);
+        }
         List<TileRef> out = new ArrayList<>();
         for (String raw : tokens) {
             String t = raw.trim();
@@ -91,6 +103,42 @@ public record TileRef(Kind kind, String path) {
             out.add(hasTraversalSegment(resolved) ? SKIP_REF : sprite(resolved));
         }
         return List.copyOf(out);
+    }
+
+    /**
+     * How many slots {@code tokens} would expand to, counted without
+     * expanding: empty tokens contribute none, a numeric range inside
+     * the per-token cap contributes its span plus one, every other
+     * token contributes one.
+     */
+    public static long expandedSlotCount(List<String> tokens) {
+        long total = 0;
+        for (String raw : tokens) {
+            String s = raw.trim();
+            if (s.isEmpty()) {
+                continue;
+            }
+            int[] range = numericRange(s);
+            if (range != null && Math.abs((long) range[1] - (long) range[0]) <= 65_536L) {
+                total += Math.abs((long) range[1] - (long) range[0]) + 1;
+            } else {
+                total += 1;
+            }
+        }
+        return total;
+    }
+
+    /**
+     * The named budget refusal for {@code key}'s tokens, or {@code null}
+     * when the expansion fits {@link #MAX_EXPANDED_SLOTS}.
+     */
+    public static String budgetRefusal(String key, List<String> tokens) {
+        long count = expandedSlotCount(tokens);
+        if (count <= MAX_EXPANDED_SLOTS) {
+            return null;
+        }
+        return key + "= expands to " + count + " slots, exceeding the per-rule budget of "
+                + MAX_EXPANDED_SLOTS + " slots";
     }
 
     private static String resolveName(String token, String propertiesDir, String assetsRoot) {
