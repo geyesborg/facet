@@ -237,6 +237,13 @@ public class IrisFunctions {
 				}
 			});
 			IrisFunctions.<B2BFunction>addVectorizable("not", (a) -> !a);
+			// GLSL vector relational reductions: any(bvec) /
+			// all(bvec) were entirely unregistered, so a bool
+			// custom uniform fed by any(flags) / all(flags) over
+			// a declared bvec2/3/4 (or a not/and/or bvec result)
+			// dropped, while not(bvec) above resolves.
+			IrisFunctions.addBvecReduction("any", true);
+			IrisFunctions.addBvecReduction("all", false);
 		}
 
 		{
@@ -1506,6 +1513,31 @@ public class IrisFunctions {
 			add(name, new BooleanVectorizedFunction(function, 4, anyComponent));
 		} else {
 			throw new IllegalArgumentException(name + " is not vectorizable");
+		}
+	}
+
+	// GLSL any(bvec) / all(bvec): reduce a bvec2/3/4 (boolean[])
+	// to a single bool. anyComponent=true is any (true when some
+	// component is true); false is all (true only when every
+	// component is true).
+	static void addBvecReduction(String name, boolean anyComponent) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = VectorType.of(Type.Boolean, size);
+			add(name, new AbstractTypedFunction(Type.Boolean, new Type[]{type}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					boolean[] components = (boolean[]) functionReturn.objectReturn;
+					boolean result = !anyComponent;
+					for (boolean component : components) {
+						if (component == anyComponent) {
+							result = anyComponent;
+							break;
+						}
+					}
+					functionReturn.booleanReturn = result;
+				}
+			});
 		}
 	}
 
