@@ -72,6 +72,33 @@ class StringOptionAllowedValuesContractTest {
     }
 
     @Test
+    void sliderBracketInScientificNotationKeepsItsPrecision() {
+        StringOption slider = StringOption.create(
+                OptionType.DEFINE, "EXPOSURE", "[0 1e-1 1e-2]", "0");
+        assertTrue(slider.sliderRange().isPresent());
+        assertEquals(2, slider.sliderRange().get().decimals(),
+                "1e-2 steps need two decimal digits even though no token "
+                        + "contains a dot");
+        assertEquals("0.01", slider.sliderRange().get().nextValue("0"),
+                "counting dot digits gave decimals 0, so every step "
+                        + "formatted back to \"0\" and the slider stuck");
+        assertEquals("0.1", slider.sliderRange().get().nextValue("0.09"));
+        assertEquals("0.0", slider.sliderRange().get().nextValue("0.1"),
+                "wrapping past the maximum returns to the minimum");
+
+        StringOption integer = StringOption.create(
+                OptionType.DEFINE, "EXPOSURE", "[0 10 1]", "5");
+        assertEquals(0, integer.sliderRange().get().decimals());
+        assertEquals("6", integer.sliderRange().get().nextValue("5"),
+                "a plain integer bracket still formats as integers");
+
+        StringOption decimal = StringOption.create(
+                OptionType.DEFINE, "EXPOSURE", "[0.0 1.0 0.1]", "0.5");
+        assertEquals("0.6", decimal.sliderRange().get().nextValue("0.5"),
+                "a plain decimal bracket formats exactly as before");
+    }
+
+    @Test
     void sliderBracketRepeatingATokenStaysVerbatim() {
         StringOption slider = StringOption.create(
                 OptionType.DEFINE, "EXPOSURE", "[1 3 1]", "2");
