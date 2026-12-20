@@ -39,8 +39,8 @@ public final class SkyLayer {
      * warned about by name instead of silently dropped: a typo'd condition
      * key ({@code biome=} for {@code biomes=}) would otherwise widen the
      * layer to every biome with no diagnostic. Known-but-profile-
-     * inapplicable keys (e.g. {@code fade=} in a G5 layer) are deliberately
-     * not warned about here.
+     * inapplicable keys (e.g. {@code fade=} in a G5 layer) warn the same
+     * way (#2784): semantics stay unhonoured under that profile.
      */
     private static final Set<String> KNOWN_KEYS = Set.of(
             "source", "blend", "rotate", "speed", "axis",
@@ -314,6 +314,8 @@ public final class SkyLayer {
         for (String key : props.asMap().keySet()) {
             if (!KNOWN_KEYS.contains(key)) {
                 warnings.add("unknown key '" + key + "' ignored");
+            } else if (profileInapplicable(key, profile)) {
+                warnings.add("key '" + key + "' is inapplicable under " + profile + "; ignored");
             }
         }
 
@@ -340,6 +342,21 @@ public final class SkyLayer {
         } else {
             return parseMcpatcher(props, propertiesPath, source, blend, rotate, speed, axis, warnings);
         }
+    }
+
+    /**
+     * Known keys the given profile's grammar never reads (#2784): G5 condition
+     * keys and the derived {@code startFadeOut} in MCPatcher layers, and
+     * {@code fade} in G5 layers. Each warns once per layer by name.
+     */
+    private static boolean profileInapplicable(String key, Profile profile) {
+        if (profile == Profile.OPTIFINE_G5) {
+            return key.equals("fade");
+        }
+        return switch (key) {
+            case "weather", "biomes", "heights", "days", "daysLoop", "transition", "startFadeOut" -> true;
+            default -> false;
+        };
     }
 
     private static ParseResult parseOptifineG5(
