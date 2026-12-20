@@ -86,10 +86,12 @@ class CitRefusalContractTest {
     // 3. enchantments
 
     @Test
-    void anOverwideEnchantmentRangeIsRefusedNotDroppedIntoMatchAll() throws IOException {
-        assertRefused(ARMOR + "enchantmentIDs=0-100000\n", "enchantmentIDs");
-        assertRefused(ARMOR + "enchantmentLevels=1-70000\n", "enchantmentLevels");
-        assertRefused(ARMOR + "enchantmentLevels=70000-1\n", "enchantmentLevels");
+    void anOverwideEnchantmentRangeInstallsAsAnIntervalNotMatchAll() throws IOException {
+        // Overspan ranges are stored as intervals and matched by membership
+        // (CitOverspanEnchantmentRangeContractTest), not refused or dropped.
+        assertNull(CitRule.refusal(props(ARMOR + "enchantmentIDs=0-100000\n")));
+        assertNull(CitRule.refusal(props(ARMOR + "enchantmentLevels=1-70000\n")));
+        assertNull(CitRule.refusal(props(ARMOR + "enchantmentLevels=70000-1\n")));
         // the cap itself, a narrow range and the open-ended levels form still load
         assertNull(CitRule.refusal(props(ARMOR + "enchantmentIDs=0-65536\n")));
         assertNull(CitRule.refusal(props(ARMOR + "enchantmentLevels=1-5\n")));
