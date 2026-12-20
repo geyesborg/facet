@@ -105,6 +105,7 @@ final class DirectGlResourceStore {
     private static final int GL_TEXTURE_WRAP_R = 0x8072;
     private static final int GL_NEAREST = 0x2600;
     private static final int GL_LINEAR = 0x2601;
+    private static final int GL_NEAREST_MIPMAP_LINEAR = 0x2702;
     private static final int GL_REPEAT = 0x2901;
     /** VkFormat R8G8B8A8_UNORM (37): the byte shape every uncompressed conversion lands in. */
     private static final int VK_FORMAT_R8G8B8A8_UNORM = org.lwjgl.vulkan.VK10.VK_FORMAT_R8G8B8A8_UNORM;
@@ -1500,7 +1501,7 @@ final class DirectGlResourceStore {
      */
     static SamplerParams samplerParamsOf(DirectGlRecords.Texture rec) {
         int mag = rec.intParams.getOrDefault(GL_TEXTURE_MAG_FILTER, 0x2601);
-        int min = rec.intParams.getOrDefault(GL_TEXTURE_MIN_FILTER, 0x2703);
+        int min = rec.intParams.getOrDefault(GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_LINEAR);
         boolean magLinear = mag != GL_NEAREST;
         boolean minLinear = min == GL_LINEAR || min == 0x2701 || min == 0x2703;
         boolean mipmapEnabled = min >= 0x2700 && min <= 0x2703;

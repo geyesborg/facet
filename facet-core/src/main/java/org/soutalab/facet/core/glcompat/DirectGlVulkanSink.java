@@ -110,7 +110,7 @@ public interface DirectGlVulkanSink {
                          boolean mipmapLinear, int wrapS, int wrapT, int wrapR) {
 
         public static final SamplerParams DEFAULT =
-                new SamplerParams(true, true, true, true, 0x2901, 0x2901, 0x2901);
+                new SamplerParams(true, false, true, true, 0x2901, 0x2901, 0x2901);
     }
 
     /** Texture operations against the HAL's single bindless texture table. Ids are table ids. */
