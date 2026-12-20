@@ -193,7 +193,7 @@ public final class CtmAtlas {
                 atlas.setTextureEntry(new PackSprite(location(emissivePath), mipLevels));
             }
             scanned.refusals().forEach((path, reason) ->
-                    LOGGER.warn("CIT rule {} refused: {}", path, reason));
+                    LOGGER.warn("McPatcher rule {} refused: {}", path, reason));
             if (!scanned.skipped().isEmpty()) {
                 LOGGER.debug("Skipped CTM/CIT properties: {}", scanned.skipped());
             }
