@@ -85,6 +85,14 @@ final class FullFrameRenderThread {
         HudCacheTarget hudTarget;
         int hudFrontFace;
 
+        // OP_CLEAR_AND_DRAW_GROUPS (main arm) and OP_HUD_COMPOSITE: the capture frame's
+        // borrowed-present flip value, stamped on the MC thread at capture (#2547). Replay
+        // must not re-read the live flip latch: the worker can replay after the borrow was
+        // released or re-acquired (fullscreen present churn), and a flipped composite or
+        // group viewport against an unflipped frame - or the reverse - paints one wrong
+        // frame. Windowed composed present never borrows, so the stamp is false there.
+        boolean targetFlipped;
+
         // OP_TEXTURE_PATCH_BATCH_END
         VulkanGlTexture patchTexture;
         VulkanGlTexture.DeferredPatchBatch patchBatch;
