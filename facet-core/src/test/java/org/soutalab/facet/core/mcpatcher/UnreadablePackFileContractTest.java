@@ -81,6 +81,7 @@ class UnreadablePackFileContractTest {
         PackResourceSource source = throwingSource(Map.of(
                 badLayer, text("fade=false\n"),
                 goodLayer, text("fade=false\n"),
+                "assets/minecraft/mcpatcher/sky/world0/sky2.png", new byte[] {1},
                 badSun, text("source=./custom_sun.png\n")),
                 Set.of(badLayer, badSun));
 
