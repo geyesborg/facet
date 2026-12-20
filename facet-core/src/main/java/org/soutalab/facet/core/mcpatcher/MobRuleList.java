@@ -144,7 +144,6 @@ public final class MobRuleList {
         public boolean matches(String biomeId, int y) {
             return matches(biomeId, y, false, null);
         }
-        }
     }
 
     private final List<Entry> entries;
@@ -405,8 +404,6 @@ public final class MobRuleList {
                         break;
                     }
                     professions.add(profession);
-                }
-            }
                 }
             }
 
