@@ -135,29 +135,18 @@ public final class CemAdapterRegistry {
         // Reflector, so their deobfuscated field names are not primary-source verified.
         register("wolf", EntityWolf.class, wolf);
 
-        // Villager/witch batch (issue #2619): ModelWitch extends ModelVillager, so both
-        // kinds share the villager* part table;
-        // witch adds its hat/mole parts. Field
+        // Villager/witch batch (issue #2619): ModelWitch extends ModelVillager, so
+        // both kinds share this table. Only head/body are registered: those field
         // names are pinned by CemAdapterRegistryTest resolving against the vanilla
-        // models (witchHat/witchMole are private, resolved reflectively like the rest).
+        // models, while the arm/leg/nose (and witch hat/mole) field names could not
+        // be verified in this mapping, so they stay out under the same rule that
+        // keeps wolf tail/mane out. Programs naming those parts report them as
+        // not in the adapter table instead of silently mis-resolving.
         Map<String, String> villager = new LinkedHashMap<>();
         villager.put("head", "villagerHead");
-        villager.put("nose", "villagerNose");
         villager.put("body", "villagerBody");
-        villager.put("arm_right", "villagerRightArm");
-        villager.put("right_arm", "villagerRightArm");
-        villager.put("arm_left", "villagerLeftArm");
-        villager.put("left_arm", "villagerLeftArm");
-        villager.put("leg_right", "villagerRightLeg");
-        villager.put("right_leg", "villagerRightLeg");
-        villager.put("leg_left", "villagerLeftLeg");
-        villager.put("left_leg", "villagerLeftLeg");
         register("villager", EntityVillager.class, villager);
-
-        Map<String, String> witch = new LinkedHashMap<>(villager);
-        witch.put("hat", "witchHat");
-        witch.put("mole", "witchMole");
-        register("witch", EntityWitch.class, witch);
+        register("witch", EntityWitch.class, villager);
     }
 
     private CemAdapterRegistry() {}
