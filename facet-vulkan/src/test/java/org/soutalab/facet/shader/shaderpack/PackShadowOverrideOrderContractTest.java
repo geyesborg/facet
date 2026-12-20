@@ -86,6 +86,29 @@ class PackShadowOverrideOrderContractTest {
     }
 
     @Test
+    void singularShadowcolorMipmapAliasIsSamplerZeroOverride(@TempDir Path tempDir) {
+        PackShadowDirectives shadow = feed(tempDir,
+                "const bool shadowcolorMipmap = false;\n",
+                "const bool generateShadowColorMipmap = true;\n");
+
+        assertFalse(shadow.getColorSamplingSettings().get(0).getMipmap(),
+                "the singular alias is a per-sampler override for sampler 0");
+        assertTrue(shadow.getColorSamplingSettings().get(1).getMipmap(),
+                "the base value still applies to samplers without an override");
+    }
+
+    @Test
+    void singularShadowColorNearestAliasSetsSamplerZeroOnly(@TempDir Path tempDir) {
+        PackShadowDirectives shadow = feed(tempDir,
+                "const bool shadowColorNearest = true;\n");
+
+        assertTrue(shadow.getColorSamplingSettings().get(0).getNearest(),
+                "the singular alias sets sampler 0 nearest filtering");
+        assertFalse(shadow.getColorSamplingSettings().get(1).getNearest(),
+                "other samplers keep the default filtering");
+    }
+
+    @Test
     void baseAloneAndRepeatedBaseStillApply(@TempDir Path tempDir) {
         PackShadowDirectives shadow = feed(tempDir,
                 "const bool shadowHardwareFiltering = true;\nconst bool generateShadowMipmap = true;\n",

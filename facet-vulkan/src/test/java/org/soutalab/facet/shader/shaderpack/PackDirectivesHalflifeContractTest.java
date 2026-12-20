@@ -50,6 +50,36 @@ class PackDirectivesHalflifeContractTest {
     }
 
     @Test
+    void modernHalfLifeSpellingsSetTheirOwnFields() {
+        PackDirectives directives = accept("""
+                const float wetnessHalfLife = 77.0;
+                const float drynessHalfLife = 42.0;
+                const float eyeBrightnessHalfLife = 3.5;
+                const float centerDepthHalfLife = 2.5;
+                """);
+
+        assertEquals(77.0f, directives.getWetnessHalfLife(), 0.0f);
+        assertEquals(42.0f, directives.getDrynessHalfLife(), 0.0f);
+        assertEquals(3.5f, directives.getEyeBrightnessHalfLife(), 0.0f);
+        assertEquals(2.5f, directives.getCenterDepthHalfLife(), 0.0f);
+    }
+
+    @Test
+    void bothSpellingsDeclaredLastDeclarationWins() {
+        PackDirectives directives = accept("""
+                const float wetnessHalflife = 77.0;
+                const float wetnessHalfLife = 55.0;
+                const float drynessHalfLife = 42.0;
+                const float drynessHalflife = 33.0;
+                """);
+
+        assertEquals(55.0f, directives.getWetnessHalfLife(), 0.0f,
+                "the modern spelling declared last wins over the legacy one");
+        assertEquals(33.0f, directives.getDrynessHalfLife(), 0.0f,
+                "the legacy spelling declared last wins over the modern one");
+    }
+
+    @Test
     void bothHalflivesDeclaredKeepTheirOwnValues() {
         PackDirectives directives = accept("""
                 const float wetnessHalflife = 77.0;

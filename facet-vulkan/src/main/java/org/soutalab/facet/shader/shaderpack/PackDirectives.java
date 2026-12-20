@@ -240,10 +240,18 @@ public class PackDirectives {
 		directives.acceptConstIntDirective("noiseTextureResolution", noiseTextureResolution -> this.noiseTextureResolution = noiseTextureResolution);
 		directives.acceptConstFloatDirective("sunPathRotation", sunPathRotation -> this.sunPathRotation = sunPathRotation);
 		directives.acceptConstFloatDirective("ambientOcclusionLevel", ambientOcclusionLevel -> this.ambientOcclusionLevel = clamp(ambientOcclusionLevel, 0.0f, 1.0f));
+		// Both spellings land on the same field: the legacy Halflife form the
+		// old packs declare and the modern HalfLife form Iris documents. A
+		// pack declaring both resolves by declaration order, last wins,
+		// exactly as a repeated declaration of one spelling does.
 		directives.acceptConstFloatDirective("wetnessHalflife", wetnessHalfLife -> this.wetnessHalfLife = wetnessHalfLife);
+		directives.acceptConstFloatDirective("wetnessHalfLife", wetnessHalfLife -> this.wetnessHalfLife = wetnessHalfLife);
 		directives.acceptConstFloatDirective("drynessHalflife", drynessHalfLife -> this.drynessHalfLife = drynessHalfLife);
+		directives.acceptConstFloatDirective("drynessHalfLife", drynessHalfLife -> this.drynessHalfLife = drynessHalfLife);
 		directives.acceptConstFloatDirective("eyeBrightnessHalflife", eyeBrightnessHalfLife -> this.eyeBrightnessHalfLife = eyeBrightnessHalfLife);
+		directives.acceptConstFloatDirective("eyeBrightnessHalfLife", eyeBrightnessHalfLife -> this.eyeBrightnessHalfLife = eyeBrightnessHalfLife);
 		directives.acceptConstFloatDirective("centerDepthHalflife", centerDepthHalfLife -> this.centerDepthHalfLife = centerDepthHalfLife);
+		directives.acceptConstFloatDirective("centerDepthHalfLife", centerDepthHalfLife -> this.centerDepthHalfLife = centerDepthHalfLife);
 	}
 
 	public ImmutableMap<String, Boolean> getExplicitFlips(String pass) {

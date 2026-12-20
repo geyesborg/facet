@@ -41,6 +41,7 @@ import org.soutalab.facet.shader.model.InputAvailability;
 import org.soutalab.facet.shader.model.InternalTextureFormat;
 import org.soutalab.facet.shader.shaderpack.ComputeSource;
 import org.soutalab.facet.shader.shaderpack.ConstDirectiveParser;
+import org.soutalab.facet.shader.shaderpack.IrisLimits;
 import org.soutalab.facet.shader.shaderpack.PackDirectives;
 import org.soutalab.facet.shader.shaderpack.PackRenderTargetDirectives;
 import org.soutalab.facet.shader.shaderpack.PackShadowDirectives;
@@ -1021,6 +1022,13 @@ public final class FacetPackCompiler {
         defines.add(new StringPair("MC_SHADOW_QUALITY", "1.0"));
         defines.add(new StringPair("MC_HAND_DEPTH", "0.125"));
         defines.add(new StringPair("IS_IRIS", ""));
+        // The colour-buffer count packs branch on (#if MAX_COLOR_BUFFERS >= 8):
+        // publish the same limit the render-target table is built from, so the
+        // define can never claim buffers the plan does not allocate.
+        // IRIS_VERSION stays undefined - its value is a compatibility claim
+        // for the maintainer to pick, not a number to guess here.
+        defines.add(new StringPair("MAX_COLOR_BUFFERS",
+                String.valueOf(IrisLimits.MAX_COLOR_BUFFERS)));
         defines.add(new StringPair("FACET_VULKAN", "130"));
         // Iris's render-stage macros: the values are the WorldRenderingPhase
         // ordinals, which is what the host feeds into the pack's renderStage
