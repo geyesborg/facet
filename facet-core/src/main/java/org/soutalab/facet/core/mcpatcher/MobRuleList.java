@@ -20,18 +20,22 @@ import java.util.TreeSet;
  * skin), optional {@code biomes.N} (canonicalized by {@link #normalizeBiome};
  * a leading {@code !} on the first token inverts the whole list into an
  * exclusion set), optional {@code heights.N}
- * (inclusive single-value or {@code min-max} ranges), and optional legacy
+ * (inclusive single-value or {@code min-max} ranges), optional legacy
  * {@code minHeight.N}/{@code maxHeight.N} bounds intersected with
- * {@code heights.N}, and optional {@code baby.N} ({@code true} or
+ * {@code heights.N}, optional {@code baby.N} ({@code true} or
  * {@code false}: whether the entity is a baby, evaluated against its
  * live child state rather than first-seen origin, since a baby grows
- * up). A skin range spanning more than 65536 collapses
+ * up), and optional {@code professions.N} (a list of
+ * 1.12.2 villager professions, numeric ids 0-5 or the names farmer,
+ * librarian, priest, blacksmith, butcher, nitwit; evaluated against
+ * the entity's live profession, and only entities that have one can
+ * match). A skin range spanning more than 65536 collapses
  * to one {@link TileRange#SKIP} slot, mirroring {@link TileRange}, instead
  * of expanding unboundedly during pack scan.</p>
  *
  * <p>Parsing fails closed: an entry carrying a condition Facet cannot
  * evaluate (any {@code *.N} key outside the allowlist above, e.g.
- * {@code professions.N}), a present-but-unparseable
+ * {@code name.N}), a present-but-unparseable
  * condition, or conditions with no {@code skins.N}/{@code textures.N}
  * at all, is retained as a never-matching entry. Retaining it matters:
  * keeping it without the flag would broaden it to every mob and shadow
@@ -72,6 +76,7 @@ public final class MobRuleList {
             Set<String> excludedBiomes,
             List<HeightRange> heights,
             Boolean baby,
+            Set<Integer> professions,
             boolean neverMatches) {
 
         public Entry {
@@ -80,6 +85,7 @@ public final class MobRuleList {
             biomes = Collections.unmodifiableSet(new LinkedHashSet<>(biomes));
             excludedBiomes = Collections.unmodifiableSet(new LinkedHashSet<>(excludedBiomes));
             heights = List.copyOf(heights);
+            professions = Collections.unmodifiableSet(new LinkedHashSet<>(professions));
         }
 
         public boolean matchesBiome(String biomeId) {
@@ -113,14 +119,31 @@ public final class MobRuleList {
             return baby == null || baby == entityIsBaby;
         }
 
-        public boolean matches(String biomeId, int y, boolean entityIsBaby) {
-            return !neverMatches && matchesBiome(biomeId) && matchesHeight(y)
-                    && matchesBaby(entityIsBaby);
+        /** {@code profession} is {@code null} for entities with no profession. */
+        public boolean matchesProfession(Integer profession) {
+            return professions.isEmpty()
+                    || (profession != null && professions.contains(profession));
         }
 
-        /** Adult-state shorthand for callers with no live entity; {@code baby.N=true} never matches. */
+        public boolean matches(String biomeId, int y, boolean entityIsBaby, Integer profession) {
+            return !neverMatches && matchesBiome(biomeId) && matchesHeight(y)
+                    && matchesBaby(entityIsBaby) && matchesProfession(profession);
+        }
+
+        /** No-profession shorthand; {@code professions.N} entries never match through it. */
+        public boolean matches(String biomeId, int y, boolean entityIsBaby) {
+            return matches(biomeId, y, entityIsBaby, null);
+        }
+
+        /** Adult-state shorthand; {@code baby.N=true} entries never match through it. */
+        public boolean matches(String biomeId, int y, Integer profession) {
+            return matches(biomeId, y, false, profession);
+        }
+
+        /** Adult, no-profession shorthand. */
         public boolean matches(String biomeId, int y) {
-            return matches(biomeId, y, false);
+            return matches(biomeId, y, false, null);
+        }
         }
     }
 
@@ -182,12 +205,13 @@ public final class MobRuleList {
 
     /**
      * The {@code *.N} keys Facet can evaluate. Any other {@code *.N} key on
-     * an entry ({@code professions.N}, a misspelling, a
+     * an entry (an unknown condition, a misspelling, a
      * future condition) makes that entry never match instead of being
      * silently dropped and broadening the rule.
      */
     private static final Set<String> SUPPORTED_PREFIXES = Set.of(
-            "skins", "textures", "weights", "biomes", "heights", "minHeight", "maxHeight", "baby");
+            "skins", "textures", "weights", "biomes", "heights", "minHeight", "maxHeight", "baby",
+            "professions");
 
     public static MobRuleList parse(McPatcherProperties props) {
         if (props == null || props.asMap().isEmpty()) {
@@ -361,15 +385,33 @@ public final class MobRuleList {
                 } else if (babyValue.equals("false")) {
                     baby = Boolean.FALSE;
                 } else {
-                    // Only true/false name a baby state; guessing at
-                    // yes/1/blank would broaden or narrow the entry.
                     neverMatches = true;
                     reasons.add("'baby" + suffix + "' is not true or false");
                 }
             }
 
+            Set<Integer> professions = new LinkedHashSet<>();
+            if (props.contains("professions" + suffix)) {
+                List<String> tokens = props.tokens("professions" + suffix);
+                if (tokens.isEmpty()) {
+                    neverMatches = true;
+                    reasons.add("'professions" + suffix + "' has no profession");
+                }
+                for (String token : tokens) {
+                    Integer profession = parseProfession(token);
+                    if (profession == null) {
+                        neverMatches = true;
+                        reasons.add("'professions" + suffix + "' has an unparseable profession");
+                        break;
+                    }
+                    professions.add(profession);
+                }
+            }
+                }
+            }
+
             parsed.add(new Entry(n, allSkins, allSkins ? List.of() : skins, weights,
-                    biomes, excludedBiomes, heights, baby, neverMatches));
+                    biomes, excludedBiomes, heights, baby, professions, neverMatches));
             for (String reason : reasons) {
                 diagnostics.add("entry " + suffix + " never matches: " + reason);
             }
@@ -378,7 +420,7 @@ public final class MobRuleList {
             // One never-matching entry stands for every entry whose index overflows an int, after
             // the numbered ones; it matches nothing but keeps the pack from reading as uniform.
             parsed.add(new Entry(Integer.MAX_VALUE, false, List.of(), List.of(), Set.of(), Set.of(),
-                    List.of(), null, true));
+                    List.of(), null, Set.of(), true));
             for (String index : overflowIndices) {
                 diagnostics.add("entry ." + index + " never matches: the index is larger than "
                         + Integer.MAX_VALUE);
@@ -578,6 +620,29 @@ public final class MobRuleList {
             t = t.substring(1, t.length() - 1);
         }
         return parseSignedInt(t);
+    }
+
+    /**
+     * One {@code professions.N} token: a 1.12.2 villager profession id
+     * (0 farmer, 1 librarian, 2 priest, 3 blacksmith, 4 butcher,
+     * 5 nitwit) or that profession's name, case-insensitive. Anything
+     * else returns {@code null} so the caller refuses the entry.
+     */
+    private static Integer parseProfession(String token) {
+        String t = token.trim().toLowerCase(Locale.ROOT);
+        Integer id = parseNonNegativeInt(t);
+        if (id != null) {
+            return id <= 5 ? id : null;
+        }
+        return switch (t) {
+            case "farmer" -> 0;
+            case "librarian" -> 1;
+            case "priest" -> 2;
+            case "blacksmith" -> 3;
+            case "butcher" -> 4;
+            case "nitwit" -> 5;
+            default -> null;
+        };
     }
 
     private static Integer parseNonNegativeInt(String s) {
