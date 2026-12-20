@@ -73,6 +73,7 @@ public final class McPatcherPackScanner {
         List<String> scanned = new ArrayList<>();
         List<String> skipped = new ArrayList<>();
         Map<String, String> refusals = new LinkedHashMap<>();
+        List<String> undrawnOverlays = new ArrayList<>();
         for (String path : candidates) {
             Layout l = parseLayout(path);
             // mcpatcher/ shadows optifine/ for the same namespace + subpath.
@@ -165,6 +166,31 @@ public final class McPatcherPackScanner {
                     skipped.add(path);
                     continue;
                 }
+                boolean cutoutOverlay = props.getInt("tintIndex", -1) == -1
+                        && props.get("tintBlock") == null
+                        && (props.get("layer") == null || "cutout_mipped".equals(props.get("layer"))
+                            || "cutout".equals(props.get("layer")));
+                // An overlay rule the cutout second-quad route cannot draw
+                // (tinted, or on a non-cutout layer) yields NO_TILE for every
+                // face; record it so the caller warns once per reload naming
+                // the rule and reason instead of the pack silently
+                // half-applying. Support stays queued behind the mesher seat.
+                if (parsed.method().isOverlayVariant() && !cutoutOverlay) {
+                    List<String> reasons = new ArrayList<>();
+                    if (props.getInt("tintIndex", -1) != -1) {
+                        reasons.add("tintIndex=" + props.get("tintIndex"));
+                    }
+                    if (props.get("tintBlock") != null) {
+                        reasons.add("tintBlock=" + props.get("tintBlock"));
+                    }
+                    String layer = props.get("layer");
+                    if (layer != null && !"cutout_mipped".equals(layer) && !"cutout".equals(layer)) {
+                        reasons.add("layer=" + layer);
+                    }
+                    undrawnOverlays.add("CTM overlay not drawn (" + path + ": "
+                            + String.join(", ", reasons)
+                            + " — tinted/non-cutout overlays are not implemented)");
+                }
                 ctm.add(new ScannedCtmRule(
                         parsed,
                         tiles,
@@ -172,10 +198,7 @@ public final class McPatcherPackScanner {
                         Math.max(1, repeatHeight),
                         inferMatchBlocks(path),
                         path, TileRange.expand(props.tokens("metadata")),
-                        props.getInt("tintIndex", -1) == -1
-                                && props.get("tintBlock") == null
-                                && (props.get("layer") == null || "cutout_mipped".equals(props.get("layer"))
-                                    || "cutout".equals(props.get("layer"))),
+                        cutoutOverlay,
                         "vertical+horizontal".equalsIgnoreCase(props.get("method"))));
             } else {
                 // A CIT rule Facet cannot honor exactly is refused whole: the old fallbacks
@@ -200,11 +223,14 @@ public final class McPatcherPackScanner {
             colors.installFixedNamePalettes(fixedName);
         }
         EmissiveConfig emissive = emissiveConfig(source, allPaths);
+        List<String> unsupported = new ArrayList<>(
+                unsupportedFeatures(allPaths, colors, scanned, emissive.honoured()));
+        unsupported.addAll(undrawnOverlays);
         return new Result(new McPatcherPackIndex(
                 List.copyOf(ctm), List.copyOf(cit), List.copyOf(scanned), colors,
                 EmissiveTextures.pairs(allPaths, emissive.suffix())),
                 List.copyOf(skipped), Map.copyOf(refusals),
-                unsupportedFeatures(allPaths, colors, scanned, emissive.honoured()));
+                List.copyOf(unsupported));
     }
 
     /**
