@@ -40,6 +40,13 @@ public record CtmRule(
      */
     public static final int MAX_RANDOM_LOOPS = 16;
 
+    /** This rule with its matchBlocks rewritten (legacy numeric ids resolved at scan time). */
+    public CtmRule withMatchBlocks(List<String> replacement) {
+        return new CtmRule(method, tiles, connect, connectValues, matchTiles,
+                List.copyOf(replacement), faces, biomes, minHeight, maxHeight, weights,
+                sourceName, innerSeams, symmetry, linked, weight, heights, randomLoops);
+    }
+
     public enum Method {
         CTM, CTM_COMPACT, OVERLAY, OVERLAY_CTM, OVERLAY_RANDOM, OVERLAY_REPEAT, OVERLAY_FIXED,
         RANDOM, REPEAT, FIXED,
