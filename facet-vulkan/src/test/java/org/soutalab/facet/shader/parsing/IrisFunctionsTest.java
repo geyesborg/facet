@@ -107,19 +107,19 @@ class IrisFunctionsTest {
 
         fn.evaluateTo(new Expression[]{floatConst(2.0f)}, EMPTY_CTX, ret);
         Matrix4f m = (Matrix4f) ret.objectReturn;
-        assertEquals(2.0f, m.m00, 0.0f);
-        assertEquals(2.0f, m.m11, 0.0f);
-        assertEquals(2.0f, m.m22, 0.0f);
-        assertEquals(2.0f, m.m33, 0.0f);
-        assertEquals(0.0f, m.m01, 0.0f);
-        assertEquals(0.0f, m.m30, 0.0f);
+        assertEquals(2.0f, m.m00(), 0.0f);
+        assertEquals(2.0f, m.m11(), 0.0f);
+        assertEquals(2.0f, m.m22(), 0.0f);
+        assertEquals(2.0f, m.m33(), 0.0f);
+        assertEquals(0.0f, m.m01(), 0.0f);
+        assertEquals(0.0f, m.m30(), 0.0f);
 
         fn.evaluateTo(new Expression[]{floatConst(1.0f)}, EMPTY_CTX, ret);
         Matrix4f identity = (Matrix4f) ret.objectReturn;
-        assertEquals(1.0f, identity.m00, 0.0f);
-        assertEquals(1.0f, identity.m11, 0.0f);
-        assertEquals(1.0f, identity.m22, 0.0f);
-        assertEquals(1.0f, identity.m33, 0.0f);
+        assertEquals(1.0f, identity.m00(), 0.0f);
+        assertEquals(1.0f, identity.m11(), 0.0f);
+        assertEquals(1.0f, identity.m22(), 0.0f);
+        assertEquals(1.0f, identity.m33(), 0.0f);
     }
 
     @Test
