@@ -38,8 +38,10 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * <p>
  * The same seat opens the player bracket: when the rendered entity is the
  * local player, the capture stamps its draws as the player's, the fact the
- * shadow window's {@code shadowPlayer} gate reads (the id maps carry no
- * entry for the player, so the id alone cannot name it).
+ * shadow window's {@code shadowPlayer} gate reads. The id bracket itself
+ * also resolves the player: the EntityList registry has no player entry, so
+ * {@code getKey} returns null and the resolution falls back to the fixed
+ * {@code minecraft:player} name a pack's entity.properties can claim.
  */
 @Mixin(RenderManager.class)
 public class RenderManagerEntityIdMixin {
@@ -128,9 +130,22 @@ public class RenderManagerEntityIdMixin {
                 }
             }
             ResourceLocation key = EntityList.getKey(entity);
-            int resolved = key == null ? -1 : settings.resolveEntityId(
-                    new org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId(
-                            key.getNamespace(), key.getPath()));
+            int resolved;
+            if (key != null) {
+                resolved = settings.resolveEntityId(
+                        new org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId(
+                                key.getNamespace(), key.getPath()));
+            } else if (entity instanceof net.minecraft.entity.player.EntityPlayer) {
+                // Players are not in the EntityList registry, so getKey returns
+                // null for them and a pack's entity.<id>=minecraft:player entry
+                // could never match. Resolve the player's fixed registry-style
+                // name (the same spelling OptiFine entity.properties uses).
+                resolved = settings.resolveEntityId(
+                        new org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId(
+                                "minecraft", "player"));
+            } else {
+                resolved = -1;
+            }
             facet$idMemoByClass.put(entity.getClass(), resolved);
             return resolved;
         } catch (RuntimeException | LinkageError ignored) {
