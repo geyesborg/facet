@@ -100,8 +100,8 @@ class CitNbtExistsFormContractTest {
     }
 
     @Test
-    void compoundRawFormStaysRefused() {
-        String reason = CitRule.refusal(props(ARMOR + "nbt.n=raw:{a:1}\n"));
+    void typedArrayRawFormStaysRefused() {
+        String reason = CitRule.refusal(props(ARMOR + "nbt.n=raw:[I;1,2]\n"));
         assertTrue(reason != null && reason.contains("not supported"), String.valueOf(reason));
     }
 }
