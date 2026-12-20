@@ -5,6 +5,8 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -28,6 +30,8 @@ public final class FacetCem {
 
     private static volatile Map<String, CemProgram> programs = Map.of();
     private static volatile List<CemPackScanner.SkippedModel> skipped = List.of();
+    /** (path, reason) pairs of rejected .jem files already named in a warning. */
+    private static final Set<String> SKIPPED_WARNED = ConcurrentHashMap.newKeySet();
 
     private FacetCem() {}
 
@@ -41,7 +45,8 @@ public final class FacetCem {
     /**
      * Scans {@code source} for {@code optifine/cem/<modelName>.jem} models and installs all
      * valid {@link CemProgram} instances atomically. Invalid {@code .jem} files are rejected
-     * whole and logged at debug level.
+     * whole; each rejection is named once in a warning and the full list is also logged at
+     * debug level.
      */
     public static void reload(PackResourceSource source) {
         if (source == null) {
@@ -70,8 +75,28 @@ public final class FacetCem {
             }
         }
         if (!skipped.isEmpty()) {
+            List<String> fresh = skippedWarnOnce(skipped);
+            if (!fresh.isEmpty()) {
+                LOGGER.warn("Rejected invalid CEM .jem file(s), the rest of the pack still loads: {}",
+                        String.join(", ", fresh));
+            }
             LOGGER.debug("Rejected {} invalid CEM .jem file(s): {}", skipped.size(), skipped);
         }
+    }
+
+    /**
+     * Names the rejections not warned about yet and marks them warned, so one malformed
+     * .jem is reported once per JVM even though every resource reload rescans the same
+     * broken pack. Returns the {@code "path (reason)"} strings for first-time entries.
+     */
+    static List<String> skippedWarnOnce(List<CemPackScanner.SkippedModel> skipped) {
+        List<String> fresh = new ArrayList<>();
+        for (CemPackScanner.SkippedModel s : skipped) {
+            if (SKIPPED_WARNED.add(s.path() + '\n' + s.reason())) {
+                fresh.add(s.path() + " (" + s.reason() + ")");
+            }
+        }
+        return fresh;
     }
 
     public static boolean hasPrograms() {

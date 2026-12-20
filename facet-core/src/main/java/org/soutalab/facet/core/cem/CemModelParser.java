@@ -639,9 +639,39 @@ public final class CemModelParser {
                 return def;
             }
             if (v instanceof CemJson.Num n) {
-                return n.floatValue();
+                return finiteFloat(key, n);
             }
             throw new CemParseException("Field '" + key + "' must be a number");
+        }
+
+        /**
+         * A JSON number reaches a float slot through a narrowing cast: the parser refuses
+         * non-finite doubles at lex time, but a finite double past {@link Float#MAX_VALUE}
+         * (say {@code 1e39}) silently becomes {@code Infinity} here, corrupting the
+         * transform it feeds. Refuse the whole .jem with the field named.
+         */
+        private static float finiteFloat(String key, CemJson.Num n) {
+            float f = n.floatValue();
+            if (!Float.isFinite(f)) {
+                throw new CemParseException(
+                        "Field '" + key + "' must be a finite number, got " + n.value());
+            }
+            return f;
+        }
+
+        /**
+         * The int cast saturates instead of failing: {@code 1e20} silently becomes
+         * {@link Integer#MAX_VALUE} and NaN becomes 0, rewriting textureSize/textureOffset.
+         * Refuse values outside the int range; in-range fractional values keep the
+         * cast's truncation, matching how a G5 loader reads them.
+         */
+        private static int intRange(String key, CemJson.Num n) {
+            double d = n.value();
+            if (!(d >= Integer.MIN_VALUE && d <= Integer.MAX_VALUE)) {
+                throw new CemParseException(
+                        "Field '" + key + "' must be a number inside the int range, got " + d);
+            }
+            return n.intValue();
         }
 
         private static int[] optionalIntPair(CemJson.Obj obj, String key, int def0, int def1) {
@@ -652,7 +682,7 @@ public final class CemModelParser {
             if (v instanceof CemJson.Arr arr && arr.size() == 2
                     && arr.get(0) instanceof CemJson.Num n0
                     && arr.get(1) instanceof CemJson.Num n1) {
-                return new int[] { n0.intValue(), n1.intValue() };
+                return new int[] { intRange(key, n0), intRange(key, n1) };
             }
             throw new CemParseException("Field '" + key + "' must be a 2-number array");
         }
@@ -675,7 +705,7 @@ public final class CemModelParser {
                 if (!(arr.get(i) instanceof CemJson.Num n)) {
                     throw new CemParseException("Field '" + key + "' element " + i + " must be a number");
                 }
-                out[i] = n.floatValue();
+                out[i] = finiteFloat(key, n);
             }
             return out;
         }
