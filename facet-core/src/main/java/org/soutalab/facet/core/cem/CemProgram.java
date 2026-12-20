@@ -54,6 +54,7 @@ public final class CemProgram {
     private final String texturePath;
     private final int textureWidth;
     private final int textureHeight;
+    private final float shadowSize;
     private final List<PartSlot> parts;
     private final List<CemModelEntry> models;
     private final Set<Integer> smoothIds;
@@ -64,6 +65,7 @@ public final class CemProgram {
             String texturePath,
             int textureWidth,
             int textureHeight,
+            float shadowSize,
             List<PartSlot> parts,
             List<CemModelEntry> models,
             Set<Integer> smoothIds,
@@ -72,6 +74,7 @@ public final class CemProgram {
         this.texturePath = texturePath;
         this.textureWidth = textureWidth;
         this.textureHeight = textureHeight;
+        this.shadowSize = shadowSize;
         this.parts = List.copyOf(parts);
         this.models = List.copyOf(models);
         this.smoothIds = Set.copyOf(smoothIds);
@@ -127,6 +130,13 @@ public final class CemProgram {
 
     public int textureWidth() { return textureWidth; }
     public int textureHeight() { return textureHeight; }
+
+    /**
+     * The root {@code shadowSize} the pack declared (1 when absent). Recorded so it is
+     * named in {@link #unsupportedFeatures()} instead of silently ignored; no shadow
+     * consumer seat applies it yet.
+     */
+    public float shadowSize() { return shadowSize; }
     public List<PartSlot> parts() { return parts; }
     public int partCount() { return parts.size(); }
     public List<CemModelEntry> models() { return models; }
@@ -139,7 +149,8 @@ public final class CemProgram {
      * animation of {@code sx}/{@code sy}/{@code sz} is never applied. The root
      * {@code texture} sheet is bound for the whole entity, so a part sheet that differs
      * from the root sheet is never bound (per-part binding needs the custom-geometry
-     * render seat). {@code attach} is not
+     * render seat), and a root {@code shadowSize} other than 1 is never applied (no
+     * shadow consumer seat yet). {@code attach} is not
      * reported: it is false by default and animation-only packs work without it.
      */
     public List<String> unsupportedFeatures() {
@@ -165,6 +176,9 @@ public final class CemProgram {
         }
         if (!partTextures.isEmpty()) {
             out.add("per-part texture is never bound (" + String.join(", ", partTextures) + ")");
+        }
+        if (shadowSize != 1.0f) {
+            out.add("shadowSize is never applied (" + shadowSize + ")");
         }
         return out;
     }
