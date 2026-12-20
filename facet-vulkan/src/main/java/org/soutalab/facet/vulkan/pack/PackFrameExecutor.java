@@ -819,7 +819,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             builtAttachmentReadback = PackAttachmentReadbackProbe.create(context, this.framesInFlight);
             builtBilateralUpsampler = new PackBilateralUpsampler(context, this.framesInFlight);
             builtCenterDepthSampler = new PackCenterDepthSampler(context, this.framesInFlight);
-            builtCenterDepthSampler.setHalfLifeSeconds(pack.centerDepthHalfLife());
+            builtCenterDepthSampler.setHalfLifeSeconds(pack.centerDepthHalfLifeSeconds());
             // Stage-scoped custom textures load into their stage's own table (hunt
             // H3-05 evidence 3): flattening them into one map made same-named
             // declarations collide across stages and left a stage's override of a

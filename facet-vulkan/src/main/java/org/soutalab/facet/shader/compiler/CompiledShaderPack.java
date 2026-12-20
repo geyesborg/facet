@@ -76,8 +76,9 @@ public record CompiledShaderPack(
                 noiseTextureResolution, dimensionName, unsuppliedUniformCount, true, null);
     }
 
-    public float centerDepthHalfLife() {
-        return sourcePack.getProgramSet(dimensionName).getPackDirectives().getCenterDepthHalfLife();
+    /** The pack's centre-depth half-life in seconds (the directive is deciseconds). */
+    public float centerDepthHalfLifeSeconds() {
+        return sourcePack.getProgramSet(dimensionName).getPackDirectives().centerDepthHalfLifeSeconds();
     }
 
     public CompiledShaderPack {

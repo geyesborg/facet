@@ -254,6 +254,28 @@ public class PackDirectives {
 		return concurrentCompute;
 	}
 
+	// The four half-life directives are declared in deciseconds (the
+	// Iris convention SmoothedFloat/SmoothFloat apply to the same
+	// values: defaults 600/200/10/1 are 60s/20s/1s/0.1s). Consumers
+	// smoothing against a frame dt in seconds must use these forms;
+	// feeding the raw directive value to a seconds-based smoother
+	// runs every one of them ten times too slow.
+	public float wetnessHalfLifeSeconds() {
+		return wetnessHalfLife * 0.1f;
+	}
+
+	public float drynessHalfLifeSeconds() {
+		return drynessHalfLife * 0.1f;
+	}
+
+	public float eyeBrightnessHalfLifeSeconds() {
+		return eyeBrightnessHalfLife * 0.1f;
+	}
+
+	public float centerDepthHalfLifeSeconds() {
+		return centerDepthHalfLife * 0.1f;
+	}
+
 	public CloudSetting getDHCloudSetting() {
 		return dhCloudSetting;
 	}

@@ -315,8 +315,8 @@ class PackExecPerfContractTest {
                 usedShaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
             assertTrue(compiled.usesCenterDepthSmooth(),
                     "B-3: pack referencing centerDepthSmooth must enable center-depth sampling");
-            assertTrue(Math.abs(compiled.centerDepthHalfLife() - 2.5f) < 1e-4f,
-                    "B-3: PackDirectives centerDepthHalflife must reach CompiledShaderPack");
+            assertTrue(Math.abs(compiled.centerDepthHalfLifeSeconds() - 0.25f) < 1e-4f,
+                    "B-3: PackDirectives centerDepthHalflife (deciseconds) must reach CompiledShaderPack in seconds");
         }
     }
 

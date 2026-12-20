@@ -80,6 +80,33 @@ class PackDirectivesHalflifeContractTest {
     }
 
     @Test
+    void halfLifeSecondsConvertTheDecisecondDirectives() {
+        // Defaults: 600/200/10/1 deciseconds are 60s/20s/1s/0.1s. The
+        // seconds-based smoothers (feeder wetness/eye-brightness, the
+        // centre-depth sampler whose own default is 0.1s) consume these
+        // forms; the raw values would smooth ten times too slow.
+        PackDirectives defaults = accept("");
+        assertEquals(60.0f, defaults.wetnessHalfLifeSeconds(), 1e-4f);
+        assertEquals(20.0f, defaults.drynessHalfLifeSeconds(), 1e-4f);
+        assertEquals(1.0f, defaults.eyeBrightnessHalfLifeSeconds(), 1e-4f);
+        assertEquals(0.1f, defaults.centerDepthHalfLifeSeconds(), 1e-4f);
+
+        PackDirectives declared = accept("""
+                const float wetnessHalfLife = 77.0;
+                const float drynessHalfLife = 42.0;
+                const float eyeBrightnessHalfLife = 3.5;
+                const float centerDepthHalfLife = 2.5;
+                """);
+        assertEquals(7.7f, declared.wetnessHalfLifeSeconds(), 1e-4f);
+        assertEquals(4.2f, declared.drynessHalfLifeSeconds(), 1e-4f);
+        assertEquals(0.35f, declared.eyeBrightnessHalfLifeSeconds(), 1e-4f);
+        assertEquals(0.25f, declared.centerDepthHalfLifeSeconds(), 1e-4f);
+        // The raw directive values stay as declared.
+        assertEquals(77.0f, declared.getWetnessHalfLife(), 0.0f);
+        assertEquals(2.5f, declared.getCenterDepthHalfLife(), 0.0f);
+    }
+
+    @Test
     void bothHalflivesDeclaredKeepTheirOwnValues() {
         PackDirectives directives = accept("""
                 const float wetnessHalflife = 77.0;
