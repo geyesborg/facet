@@ -472,6 +472,11 @@ final class ClsScreen {
         return i < 0 || i >= bars.size() ? null : bars.get((int) i);
     }
 
+    /** The era stream: upstream {@code ClsRandom} seeds {@code seed ^ ((index & 0xffffffff) << 16)}. */
+    private static double clsRandom(long seed, long index) {
+        return new Random(seed ^ ((index & 0xffff_ffffL) << 16)).nextDouble();
+    }
+
     private Object builtin(String name, List<Object> args) {
         int arity = switch (name) {
             case "memory_used", "memory_max", "memory_free", "memory_total", "has_tips", "tip_count", "generate_seed",
@@ -479,7 +484,9 @@ final class ClsScreen {
             case "forge_progress_bar_title", "forge_progress_bar_message", "forge_progress_bar_percent" -> 1;
             case "tip", "tips", "translate", "floor", "ceil", "round", "abs", "sqrt", "sin", "cos", "log" -> 1;
             case "min", "max", "pow" -> 2;
-            case "random_int", "clamp" -> 3;
+            case "clamp" -> 3;
+            // Era registers both random_int(seed, max) and random_int(seed, index, max).
+            case "random_int" -> args.size() == 2 || args.size() == 3 ? args.size() : -1;
             default -> throw invalid("unknown function " + name);
         };
         if (args.size() != arity) throw invalid("wrong arity for " + name);
@@ -508,9 +515,11 @@ final class ClsScreen {
             case "generate_seed" -> seed;
             case "translate" -> translations.getOrDefault(ClsExpression.string(args.get(0)), ClsExpression.string(args.get(0)));
             case "random_int" -> {
-                int bound = number(args.get(2)).intValue();
-                yield bound <= 0 ? 0L : (long) new Random(number(args.get(0)).longValue()
-                        ^ Long.rotateLeft(number(args.get(1)).longValue() * 0x9e3779b97f4a7c15L, 21)).nextInt(bound);
+                long seed = number(args.get(0)).longValue();
+                long index = args.size() == 3 ? number(args.get(1)).longValue() : 0L;
+                long max = number(args.get(args.size() - 1)).longValue();
+                if (max <= 1) yield 0L;
+                yield Math.min(max - 1, (int) (clsRandom(seed, index) * max));
             }
             default -> math(name, args);
         };
