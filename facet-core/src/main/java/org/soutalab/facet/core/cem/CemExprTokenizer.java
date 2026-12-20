@@ -46,7 +46,7 @@ final class CemExprTokenizer {
                 while (i < len && isIdentPart(expr.charAt(i))) {
                     i++;
                 }
-                tokens.add(new Token(Kind.IDENT, expr.substring(start, i), start));
+                add(tokens, new Token(Kind.IDENT, expr.substring(start, i), start));
                 continue;
             }
             if (isAsciiDigit(c)) {
@@ -67,19 +67,19 @@ final class CemExprTokenizer {
                     throw new CemParseException("Invalid numeric literal '" + expr.substring(start, i)
                             + "' at position " + start);
                 }
-                tokens.add(new Token(Kind.NUMBER, expr.substring(start, i), start));
+                add(tokens, new Token(Kind.NUMBER, expr.substring(start, i), start));
                 continue;
             }
             if (c == '(') {
-                tokens.add(new Token(Kind.LPAREN, "(", i++));
+                add(tokens, new Token(Kind.LPAREN, "(", i++));
                 continue;
             }
             if (c == ')') {
-                tokens.add(new Token(Kind.RPAREN, ")", i++));
+                add(tokens, new Token(Kind.RPAREN, ")", i++));
                 continue;
             }
             if (c == ',') {
-                tokens.add(new Token(Kind.COMMA, ",", i++));
+                add(tokens, new Token(Kind.COMMA, ",", i++));
                 continue;
             }
             if (isOperatorStart(c)) {
@@ -88,7 +88,7 @@ final class CemExprTokenizer {
                     String two = expr.substring(i, i + 2);
                     if (two.equals("&&") || two.equals("||") || two.equals(">=")
                             || two.equals("<=") || two.equals("==") || two.equals("!=")) {
-                        tokens.add(new Token(Kind.OPERATOR, two, start));
+                        add(tokens, new Token(Kind.OPERATOR, two, start));
                         i += 2;
                         continue;
                     }
@@ -96,7 +96,7 @@ final class CemExprTokenizer {
                 if (c == '&' || c == '|' || c == '=') {
                     throw new CemParseException("Unsupported single operator '" + c + "' at position " + start);
                 }
-                tokens.add(new Token(Kind.OPERATOR, String.valueOf(c), start));
+                add(tokens, new Token(Kind.OPERATOR, String.valueOf(c), start));
                 i++;
                 continue;
             }
@@ -104,6 +104,14 @@ final class CemExprTokenizer {
         }
         tokens.add(new Token(Kind.EOF, "", len));
         return tokens;
+    }
+
+    private static void add(List<Token> tokens, Token token) {
+        if (tokens.size() >= CemLimits.MAX_EXPR_TOKENS) {
+            throw new CemParseException(
+                    "Expression exceeds max token count " + CemLimits.MAX_EXPR_TOKENS);
+        }
+        tokens.add(token);
     }
 
     private static boolean isAsciiLetter(char c) {
