@@ -176,6 +176,23 @@ public final class ModGlslTranslator {
 
     private static final Pattern VERSION = Pattern.compile("^\\s*#\\s*version[^\\n]*\\n?", Pattern.MULTILINE);
     private static final Pattern EXTENSION = Pattern.compile("^\\s*#\\s*extension[^\\n]*\\n?", Pattern.MULTILINE);
+    private static final Pattern EXTENSION_DECLARATION = Pattern.compile(
+            "^\\s*#\\s*extension\\s+(\\w+)\\s*:\\s*(enable|require)\\b", Pattern.MULTILINE);
+    /**
+     * The {@code #extension} names a source may carry through this lowering into the
+     * {@code #version 450} output. Every other extension line is stripped, as it always
+     * has been: desktop extensions whose features are core in 450 (the common pack
+     * spelling) must not start failing shaderc, which does not know their names. These
+     * three are the ones this codebase already emits for the same compiler elsewhere
+     * (control-flow attributes for {@code [[dont_unroll]]}, samplerless texture
+     * functions, formatless image load/store), so a source declaring one and using
+     * what it enables is honoured instead of losing the declaration in {@link #strip}
+     * and failing at shaderc with the body intact.
+     */
+    private static final java.util.Set<String> PASSTHROUGH_EXTENSIONS = java.util.Set.of(
+            "GL_EXT_control_flow_attributes",
+            "GL_EXT_samplerless_texture_functions",
+            "GL_EXT_shader_image_load_formatted");
     /**
      * A global declaration with a storage qualifier: optional layout/interpolation, qualifier, optional precision,
      * type, declarators. A {@code location = N} inside the layout is captured (group 1): the modern spelling
@@ -753,7 +770,7 @@ public final class ModGlslTranslator {
             }
             common.append(image.type).append(' ').append(glslName(image.name)).append(";\n");
         }
-        String lowered = "#version 450\n" + common + body;
+        String lowered = "#version 450\n" + passthroughExtensions(computeSource, false) + common + body;
         return new Result(lowered, null, List.of(), Collections.unmodifiableList(reportedUniforms), blockSize,
                 Collections.unmodifiableList(samplers), Collections.unmodifiableList(images),
                 List.of(), 0, true, Collections.unmodifiableMap(uniformDefaults), null, null,
@@ -1491,12 +1508,15 @@ public final class ModGlslTranslator {
                     .append("vec3 facet_regionOffset() { return facet_regionOffsets[gl_InstanceIndex].xyz; }\n");
         }
 
-        StringBuilder vs = new StringBuilder("#version 450\n").append(common).append(glsmVertexHeader);
+        StringBuilder vs = new StringBuilder("#version 450\n")
+                .append(passthroughExtensions(vertexSource, !images.isEmpty()))
+                .append(common).append(glsmVertexHeader);
         for (Attribute a : attributes) {
             vs.append("layout(location = ").append(a.location).append(") in ").append(a.type).append(' ')
                     .append(a.name).append(";\n");
         }
-        StringBuilder fs = new StringBuilder("#version 450\n").append(common);
+        StringBuilder fs = new StringBuilder("#version 450\n")
+                .append(passthroughExtensions(fragmentSource, !images.isEmpty())).append(common);
         java.util.BitSet varyingLocations = new java.util.BitSet();
         // Locations are decided for every varying before any text is emitted, with explicit
         // locations claimed first (the same mixed-spelling reason as the attribute claims
@@ -1685,7 +1705,8 @@ public final class ModGlslTranslator {
         // already-emitted vertex) are refusals, not guesses.
         String geometryText = geometry == null ? null : buildGeometryStage(
                 geometry, geometryDecls, vertexVaryings, fragmentVaryings,
-                varyingLocationByName, varyingLocations, shadowSamplers, common);
+                varyingLocationByName, varyingLocations, shadowSamplers, common,
+                passthroughExtensions(geometrySource, !images.isEmpty()));
 
         boolean zeroToOne = facet$guestDepthAlreadyZeroToOne();
         if (geometryText == null) {
@@ -1730,7 +1751,8 @@ public final class ModGlslTranslator {
             Map<String, Integer> varyingLocationByName,
             java.util.BitSet varyingLocations,
             java.util.Set<String> shadowSamplers,
-            StringBuilder common) {
+            StringBuilder common,
+            String extensions) {
         Map<String, Declaration> geometryIns = new LinkedHashMap<>();
         Map<String, Declaration> geometryOuts = new LinkedHashMap<>();
         for (Declaration d : geometryDecls) {
@@ -1808,7 +1830,7 @@ public final class ModGlslTranslator {
         if (emits) {
             geometry = EMIT_VERTEX_PATTERN.matcher(geometry).replaceAll("facet_emitVertex()");
         }
-        StringBuilder gs = new StringBuilder("#version 450\n").append(common);
+        StringBuilder gs = new StringBuilder("#version 450\n").append(extensions).append(common);
         boolean zeroToOne = facet$guestDepthAlreadyZeroToOne();
         if (emits) {
             org.soutalab.facet.vulkan.R287DepthCensus.noteTranslatorRemap(zeroToOne);
@@ -2673,6 +2695,35 @@ public final class ModGlslTranslator {
 
     private static String glslName(String glName) {
         return RESERVED_IN_450.contains(glName) ? RENAMED + glName : glName;
+    }
+
+    /**
+     * The whitelisted {@code #extension} lines {@code source} declares with
+     * {@code enable}/{@code require}, deduplicated in declaration order, ready to
+     * re-emit directly after {@code #version 450} (the only seat glslang accepts).
+     * Read from the comment-stripped text, so a commented-out declaration does not
+     * count. {@code imageExtensionAlreadyEmitted} suppresses the formatless-image
+     * line when the shared header already carries it for a program with images.
+     */
+    private static String passthroughExtensions(String source, boolean imageExtensionAlreadyEmitted) {
+        if (source == null) {
+            return "";
+        }
+        String cleaned = VERSION.matcher(stripComments(source.replace("\r\n", "\n"))).replaceAll("");
+        StringBuilder out = new StringBuilder();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        java.util.regex.Matcher matcher = EXTENSION_DECLARATION.matcher(cleaned);
+        while (matcher.find()) {
+            String name = matcher.group(1);
+            if (!PASSTHROUGH_EXTENSIONS.contains(name) || !seen.add(name)) {
+                continue;
+            }
+            if (imageExtensionAlreadyEmitted && "GL_EXT_shader_image_load_formatted".equals(name)) {
+                continue;
+            }
+            out.append("#extension ").append(name).append(" : ").append(matcher.group(2)).append('\n');
+        }
+        return out.toString();
     }
 
     /** Public for the converter program machine's fallback stage heuristic, which reads the same cleaned text. */
