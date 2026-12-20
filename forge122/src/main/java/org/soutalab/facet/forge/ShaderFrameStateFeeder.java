@@ -112,6 +112,7 @@ public final class ShaderFrameStateFeeder {
     private static double cachedSupplyCamZ = Double.NaN;
     private static float cachedSupplyIntervalSize = Float.NaN;
     private static final float[] cachedSupplyProjection = new float[16];
+    private static final Vector3d SCRATCH_SUPPLY_SNAP_DELTA = new Vector3d();
 
     // B1 (0.3 harvest, E7 mechanism): skip the shadow frustum's per-frame plane
     // extraction when the combined shadow matrix's quantized key is unchanged.
@@ -697,20 +698,38 @@ public final class ShaderFrameStateFeeder {
                 && java.util.Arrays.equals(cachedSupplyProjection, projection)) {
             return cachedSupplyShadowCamera;
         }
-        Vector3f lightDir = shadowLightDirectionWorld(state.celestialAngle, state.sunPathRotation);
+        // #1822: the light direction is the one intermediate the built camera
+        // retains, so it alone is allocated fresh (the D-1 comment above pins
+        // it as privately owned by the record). Every other intermediate of
+        // the miss build is transient - the allocating convenience wrappers
+        // (shadowLightDirectionWorld / shadowViewRotation /
+        // shadowSnapDeltaWorld) burned three Matrix4f, one Vector3f, one
+        // Matrix3f and two Vector3d per miss, and the cache key includes the
+        // camera position, so in flight a miss is a per-frame event. The
+        // zero-allocation Into forms below write into the class scratches,
+        // which no helper in this call chain reads or retains: the rotation
+        // scratch is consumed by the get3x3 and the combined-matrix multiply
+        // before anything else can overwrite it, and the pose reads only
+        // primitives out of the snapped-position scratch.
+        Vector3f lightDir = sunDirectionWorldInto(state.celestialAngle, state.sunPathRotation,
+                SCRATCH_MAT4_B, new Vector3f());
+        boolean sunCaster = lightDir.y >= 0.0f;
+        if (!sunCaster) {
+            lightDir.negate();
+        }
         // The view rotation is built from the same angle the light direction
         // above was derived from, so the frustum's frame is the view's frame.
-        Matrix4f shadowRotation = shadowViewRotation(state.celestialAngle, state.sunPathRotation);
+        Matrix4f shadowRotation = shadowViewRotationInto(state.celestialAngle,
+                state.sunPathRotation, sunCaster, SCRATCH_MAT4_B);
         // The pose's centre is the snapped camera position - the same delta the
         // feeder folded into the shadow model view - so the culling frustum
         // below (projection * rotation, pose-relative) and the shader-side view
         // describe the same shadow camera.
-        Vector3d snapDelta = shadowSnapDeltaWorld(
-                shadowRotation.get3x3(new Matrix3f()), state.cameraPosition,
-                state.shadowIntervalSize);
+        shadowSnapDeltaWorldInto(shadowRotation.get3x3(SCRATCH_MAT3), state.cameraPosition,
+                state.shadowIntervalSize, SCRATCH_SUPPLY_SNAP_DELTA);
         CameraPose pose = shadowCameraPose(
-                new Vector3d(state.cameraPosition).add(snapDelta), lightDir,
-                SHADOW_CAMERA_DISTANCE);
+                SCRATCH_SNAPPED_POS.set(state.cameraPosition).add(SCRATCH_SUPPLY_SNAP_DELTA),
+                lightDir, SHADOW_CAMERA_DISTANCE);
         // The frustum is built from the projection and the view ROTATION only: its
         // planes are relative to the shadow pose above, the convention the culling
         // stage pairs them under (it shifts section AABBs by -pose). Folding the

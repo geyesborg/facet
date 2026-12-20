@@ -152,6 +152,28 @@ class ShaderFrameStateFeederShadowAngleTest {
     }
 
     @Test
+    void successiveBuildsDoNotRewriteAnEarlierCamerasLightDirection() {
+        // #1822: the miss build runs through the class scratches, but the one
+        // intermediate the built camera retains - its light direction - is
+        // allocated fresh per build. A later build (a cache miss under a
+        // different key) must leave an earlier camera's direction untouched,
+        // which is what adopting a shared scratch for it would break.
+        ShaderFrameState day = fedState(0.15f, 30.0f);
+        day.cameraPosition.set(100.0, 64.0, -50.0);
+        ShaderFrameStateFeeder.ShadowCamera first = ShaderFrameStateFeeder.shadowCameraOf(day);
+        Vector3f expected = new Vector3f(first.lightDirection());
+        ShaderFrameState night = fedState(0.6f, -40.0f);
+        night.cameraPosition.set(-900.0, 80.0, 1200.0);
+        ShaderFrameStateFeeder.ShadowCamera second = ShaderFrameStateFeeder.shadowCameraOf(night);
+        assertTrue(second != first, "a different key must miss the D-1 cache");
+        assertVec(first.lightDirection(), expected, 0.0f,
+                "first camera's light direction after a second build");
+        assertVec(second.lightDirection(),
+                ShaderFrameStateFeeder.shadowLightDirectionWorld(0.6f, -40.0f), 1e-6f,
+                "second camera's light direction");
+    }
+
+    @Test
     void shadowPoseLooksAlongTheIncomingRays() {
         Vector3d origin = new Vector3d(1000.25, 64.5, -2000.75);
         float distance = 128.0f;
