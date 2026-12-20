@@ -843,9 +843,11 @@ public final class ShaderPackAccess {
     /**
      * The active pack's smoothing halflives, {wetness, dryness, eyeBrightness}
      * in seconds: the compiled dimension's program set directives, the same
-     * source the runtime reads the shadow constants from. A pack whose
-     * directives cannot be read falls back to the directive defaults (the
-     * PackDirectives constructor's 600 / 200 / 10) - with the failure logged,
+     * source the runtime reads the shadow constants from. The directives
+     * themselves are deciseconds (600 / 200 / 10 by default), so the
+     * seconds forms are read here; a pack whose directives cannot be read
+     * falls back to those defaults in seconds (60 / 20 / 1) - with the
+     * failure logged,
      * not swallowed (Q-3).
      */
     private static final float[] SCRATCH_SMOOTHING_HALF_LIVES = new float[3];
@@ -855,16 +857,16 @@ public final class ShaderPackAccess {
         try {
             var directives = compiled.sourcePack().getProgramSet(compiled.dimensionName())
                     .getPackDirectives();
-            SCRATCH_SMOOTHING_HALF_LIVES[0] = directives.getWetnessHalfLife();
-            SCRATCH_SMOOTHING_HALF_LIVES[1] = directives.getDrynessHalfLife();
-            SCRATCH_SMOOTHING_HALF_LIVES[2] = directives.getEyeBrightnessHalfLife();
+            SCRATCH_SMOOTHING_HALF_LIVES[0] = directives.wetnessHalfLifeSeconds();
+            SCRATCH_SMOOTHING_HALF_LIVES[1] = directives.drynessHalfLifeSeconds();
+            SCRATCH_SMOOTHING_HALF_LIVES[2] = directives.eyeBrightnessHalfLifeSeconds();
             return SCRATCH_SMOOTHING_HALF_LIVES;
         } catch (RuntimeException e) {
             LOGGER.warn("Failed to read smoothing half-lives for dimension '{}', "
                     + "falling back to the directive defaults", compiled.dimensionName(), e);
-            SCRATCH_SMOOTHING_HALF_LIVES[0] = 600.0f;
-            SCRATCH_SMOOTHING_HALF_LIVES[1] = 200.0f;
-            SCRATCH_SMOOTHING_HALF_LIVES[2] = 10.0f;
+            SCRATCH_SMOOTHING_HALF_LIVES[0] = 60.0f;
+            SCRATCH_SMOOTHING_HALF_LIVES[1] = 20.0f;
+            SCRATCH_SMOOTHING_HALF_LIVES[2] = 1.0f;
             return SCRATCH_SMOOTHING_HALF_LIVES;
         }
     }
