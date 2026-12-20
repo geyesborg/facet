@@ -7,6 +7,7 @@ import java.util.Set;
 import net.minecraft.client.model.ModelBlaze;
 import net.minecraft.client.model.ModelCow;
 import net.minecraft.client.model.ModelGhast;
+import net.minecraft.client.model.ModelMagmaCube;
 import net.minecraft.client.model.ModelSlime;
 import net.minecraft.client.model.ModelRenderer;
 import net.minecraft.client.model.ModelSpider;
@@ -16,6 +17,7 @@ import net.minecraft.client.model.ModelZombie;
 import net.minecraft.entity.monster.EntityBlaze;
 import net.minecraft.entity.monster.EntityCaveSpider;
 import net.minecraft.entity.monster.EntityGhast;
+import net.minecraft.entity.monster.EntityMagmaCube;
 import net.minecraft.entity.monster.EntitySlime;
 import net.minecraft.entity.monster.EntitySpider;
 import net.minecraft.entity.monster.EntityWitch;
@@ -46,7 +48,9 @@ class CemAdapterRegistryTest {
                 // villager/witch batch (issue #2619)
                 "villager", "witch",
                 // blaze/ghast/slime batch (round 23 F12)
-                "blaze", "ghast", "slime"}) {
+                "blaze", "ghast", "slime",
+                // magma cube batch (round 23 F35)
+                "magma_cube"}) {
             assertNotNull(CemAdapterRegistry.adapterForModel(kind), kind);
         }
         assertNull(CemAdapterRegistry.adapterForModel("unknown_kind"));
@@ -201,5 +205,26 @@ class CemAdapterRegistryTest {
                 CemAdapterRegistry.modelNamesForClass(EntityGhast.class));
         assertEquals(List.of("slime"),
                 CemAdapterRegistry.modelNamesForClass(EntitySlime.class));
+    }
+
+    @Test
+    void magmaCubePartsResolveAgainstVanillaModelFields() {
+        // Round 23 F35: every registered part id resolves against the vanilla
+        // ModelMagmaCube (resolved key set equals the table key set, so a
+        // renamed/missing vanilla field or out-of-range segment index fails),
+        // and each segment is a distinct renderer.
+        Map<String, ModelRenderer> parts = CemAdapterRegistry.resolveParts(
+                new ModelMagmaCube(), CemAdapterRegistry.adapterForModel("magma_cube"));
+        assertEquals(CemAdapterRegistry.adapterForModel("magma_cube").partFields().keySet(),
+                parts.keySet());
+        assertEquals(9, parts.size());
+        assertEquals(8, new java.util.HashSet<>(parts.values()).size() - 1);
+        assertNotNull(parts.get("core"));
+        assertNotNull(parts.get("segment1"));
+        assertNotNull(parts.get("segment8"));
+
+        // Own kind first, inherited slime program remains the fallback.
+        assertEquals(List.of("magma_cube", "slime"),
+                CemAdapterRegistry.modelNamesForClass(EntityMagmaCube.class));
     }
 }
