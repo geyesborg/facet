@@ -1364,6 +1364,35 @@ public class IrisFunctions {
 					}
 				}
 			}
+
+			{
+				// multi-component accessors (swizzles): <access$xy>, <access$zyx>, ...
+				// Every component must come from the same set (a column of accessNames)
+				// and be in bounds for the base vector; anything else stays
+				// unregistered and keeps failing closed during resolution.
+				for (int set = 0; set < 4; set++) {
+					for (int dim = 2; dim <= 4; dim++) {
+						for (int len = 2; len <= 4; len++) {
+							int[] indices = new int[len];
+							while (true) {
+								StringBuilder access = new StringBuilder(len);
+								for (int index : indices) {
+									access.append(accessNames[index][set]);
+								}
+								addSwizzleAccessors(access.toString(), dim, indices.clone());
+
+								int pos = len - 1;
+								while (pos >= 0 && ++indices[pos] >= dim) {
+									indices[pos--] = 0;
+								}
+								if (pos < 0) {
+									break;
+								}
+							}
+						}
+					}
+				}
+			}
 		}
 
 		functions = builder.build();
@@ -1673,6 +1702,13 @@ public class IrisFunctions {
 		return VectorType.of(Type.Float, size);
 	}
 
+	static void addSwizzleAccessors(String access, int dim, int[] indices) {
+		add("<access$" + access + ">", new SwizzleAccessFunction(
+			floatVecType(indices.length), floatVecType(dim), indices, false));
+		add("<access$" + access + ">", new SwizzleAccessFunction(
+			SwizzleAccessFunction.intVecType(indices.length), SwizzleAccessFunction.intVecType(dim), indices, true));
+	}
+
 	static void addVecScalarBinary(String name, FloatBinaryOp op) {
 		for (int size = 2; size <= 4; size++) {
 			VectorType type = floatVecType(size);
@@ -1852,6 +1888,74 @@ public class IrisFunctions {
 
 	public static void main(String[] args) {
 		functions.logAllFunctions();
+	}
+
+	/**
+	 * A multi-component vector accessor (swizzle): gathers the components named
+	 * by the accessor string from the base vector into a new vector of the
+	 * accessor's length. Only registered for same-set, in-bounds component
+	 * lists, so the index array is always valid for the parameter type.
+	 */
+	static class SwizzleAccessFunction extends AbstractTypedFunction {
+		private final int[] indices;
+		private final boolean integer;
+
+		SwizzleAccessFunction(Type returnType, Type paramType, int[] indices, boolean integer) {
+			super(returnType, new Type[]{paramType});
+			this.indices = indices;
+			this.integer = integer;
+		}
+
+		static VectorType intVecType(int size) {
+			return switch (size) {
+				case 2 -> VectorType.I_VEC2;
+				case 3 -> VectorType.I_VEC3;
+				case 4 -> VectorType.I_VEC4;
+				default -> throw new IllegalArgumentException("not a valid vector");
+			};
+		}
+
+		private static int[] intVecComponents(Object vector) {
+			if (vector instanceof Vector2i v) {
+				return new int[]{v.x, v.y};
+			}
+			if (vector instanceof Vector3i v) {
+				return new int[]{v.x, v.y, v.z};
+			}
+			if (vector instanceof Vector4i v) {
+				return new int[]{v.x, v.y, v.z, v.w};
+			}
+			throw new IllegalArgumentException("not an int vector: " + vector);
+		}
+
+		private static Object buildIntVec(int[] components) {
+			return switch (components.length) {
+				case 2 -> new Vector2i(components[0], components[1]);
+				case 3 -> new Vector3i(components[0], components[1], components[2]);
+				case 4 -> new Vector4i(components[0], components[1], components[2], components[3]);
+				default -> throw new IllegalArgumentException("bad vector size " + components.length);
+			};
+		}
+
+		@Override
+		public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+			params[0].evaluateTo(context, functionReturn);
+			if (this.integer) {
+				int[] components = intVecComponents(functionReturn.objectReturn);
+				int[] out = new int[this.indices.length];
+				for (int i = 0; i < out.length; i++) {
+					out[i] = components[this.indices[i]];
+				}
+				functionReturn.objectReturn = buildIntVec(out);
+			} else {
+				float[] components = floatVecComponents(functionReturn.objectReturn);
+				float[] out = new float[this.indices.length];
+				for (int i = 0; i < out.length; i++) {
+					out[i] = components[this.indices[i]];
+				}
+				functionReturn.objectReturn = buildFloatVec(out);
+			}
+		}
 	}
 
 	interface ObjectObject2BooleanFunction<T, U> {
