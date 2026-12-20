@@ -224,7 +224,8 @@ public final class PatchGroups {
               "features.render.entity.LayerArmorBaseGlintMixin",
               "features.render.entity.SpiderEyesLayerMixin",
               "features.render.entity.EndermanEyesLayerMixin",
-              "core.RenderManagerOutlineMixin"
+              "core.RenderManagerOutlineMixin",
+              "core.RenderItemSectionMixin"
         );
         group("textures", "textures", true,
               "parallel decoding and mip generation stop, but two interfaces here are cast by non-mixin code (SpriteUtil, VintageChunkBuildContext), so removing the group is a ClassCastException",

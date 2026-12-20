@@ -10,18 +10,19 @@ import org.junit.jupiter.api.Test;
 
 /**
  * The entity-overlay routing, pinned at the source seams in the idiom of
- * {@link RenderedItemBracketWiringTest}: the gbuffers programs the pack table
- * declared ({@code gbuffers_armor_glint}, {@code gbuffers_spidereyes},
- * {@code gbuffers_entities_glowing}) had no
- * input kind naming them, so those draws fell into {@code gbuffers_entities}.
- * The fix is a bracket at the vanilla seats, a section per bracket, a kind
- * per section, and the program name for the kind.
+ * {@link RenderedItemBracketWiringTest}: four gbuffers programs the pack table
+ * already declared ({@code gbuffers_entities_glowing},
+ * {@code gbuffers_armor_glint}, {@code gbuffers_spidereyes},
+ * {@code gbuffers_item}) had compiled names but no capture routing - no input
+ * kind named them, so the draws fell into {@code gbuffers_entities} (or
+ * {@code unclassified}). The fix is a bracket per vanilla seat, a section per
+ * bracket, a kind per section, and a program per kind.
  * <p>
  * Structural pin per AGENTS.md: the mixin HEAD/RETURN seats and the
- * if-chain ordering are game-bound wiring whose shape is the contract, so
- * they are pinned in source form, explicitly labelled as such; the
- * behavioural half (kind -> program/window/shadow/stage) executes against
- * the production seats in {@code Lane2CaptureLedgerTest},
+ * if-chain precedence are game-bound wiring whose shape is the contract, so
+ * they are pinned in source form, explicitly labelled as such; the behavioural
+ * half (kind -> program/window/shadow/stage) executes against the production
+ * seats in {@code Lane2CaptureLedgerTest},
  * {@code PackLane2RenderStageContractTest}, and
  * {@code FramePassTimingsOverlaySectionsTest}.
  */
@@ -49,14 +50,25 @@ class EntityOverlayRoutingWiringTest {
     }
 
     @Test
+    void theGlowingBracketHooksRenderOutlinesInBothNameForms() throws Exception {
+        String mixin = source(MIXIN_ROOT + "core/RenderManagerOutlineMixin.java");
+        assertTrue(mixin.contains("setRenderOutlines(Z)V")
+                        && mixin.contains("func_178632_c(Z)V"),
+                "the glowing bracket's MCP/SRG target forms are incomplete: a one-form"
+                        + " hook is silently unbound in the other environment");
+        assertTrue(mixin.contains("begin(\"entityGlowing\")")
+                        && mixin.contains("end(\"entityGlowing\")"),
+                "the outline toggle does not open and close the entityGlowing section");
+    }
+
+    @Test
     void theGlintBracketHooksTheStaticArmorSeatInBothNameForms() throws Exception {
         String mixin = source(MIXIN_ROOT + "features/render/entity/LayerArmorBaseGlintMixin.java");
         String descriptor =
                 "(Lnet/minecraft/client/renderer/entity/RenderLivingBase;Lnet/minecraft/entity/EntityLivingBase;Lnet/minecraft/client/model/ModelBase;FFFFFFF)V";
         assertTrue(mixin.contains("renderEnchantedGlint" + descriptor)
                         && mixin.contains("func_188364_a" + descriptor),
-                "the armor-glint bracket's MCP/SRG target forms are incomplete:"
-                        + " a one-form hook is silently unbound in the other environment");
+                "the armor-glint bracket's MCP/SRG target forms are incomplete");
         assertTrue(mixin.contains("begin(\"armorGlint\")")
                         && mixin.contains("end(\"armorGlint\")"),
                 "the glint seat does not open and close the armorGlint section");
@@ -81,21 +93,27 @@ class EntityOverlayRoutingWiringTest {
     }
 
     @Test
-    void theGlowingBracketHooksRenderOutlinesInBothNameForms() throws Exception {
-        String mixin = source(MIXIN_ROOT + "core/RenderManagerOutlineMixin.java");
-        assertTrue(mixin.contains("setRenderOutlines(Z)V")
-                        && mixin.contains("func_178632_c(Z)V"),
-                "the glowing bracket's MCP/SRG target forms are incomplete: a one-form"
-                        + " hook is silently unbound in the other environment");
-        assertTrue(mixin.contains("begin(\"entityGlowing\")")
-                        && mixin.contains("end(\"entityGlowing\")"),
-                "the outline toggle does not open and close the entityGlowing section");
+    void theItemBracketsHookTheWorldFunnelAndTheItemGlint() throws Exception {
+        String mixin = source(MIXIN_ROOT + "core/RenderItemSectionMixin.java");
+        String itemDescriptor =
+                "(Lnet/minecraft/item/ItemStack;Lnet/minecraft/client/renderer/block/model/IBakedModel;)V";
+        assertTrue(mixin.contains("renderItem" + itemDescriptor)
+                        && mixin.contains("func_180454_a" + itemDescriptor),
+                "the item bracket's MCP/SRG target forms are incomplete");
+        assertTrue(mixin.contains("begin(\"item\")") && mixin.contains("end(\"item\")"),
+                "the render funnel does not open and close the item section");
+        String glintDescriptor = "(Lnet/minecraft/client/renderer/block/model/IBakedModel;)V";
+        assertTrue(mixin.contains("renderEffect" + glintDescriptor)
+                        && mixin.contains("func_191966_a" + glintDescriptor),
+                "the item-glint bracket's MCP/SRG target forms are incomplete");
+        assertTrue(mixin.contains("begin(\"armorGlint\")"),
+                "the item glint must land in the armorGlint section");
     }
 
     @Test
-    void theSectionHasACounterAndTheCaptureReadsItAheadOfWhatItNestsIn() throws Exception {
+    void theSectionsHaveCountersAndTheCaptureReadsThemInNestingOrder() throws Exception {
         String timings = source(TIMINGS);
-        for (String name : new String[] {"armorGlint", "spiderEyes", "entityGlowing"}) {
+        for (String name : new String[] {"entityGlowing", "armorGlint", "spiderEyes", "item"}) {
             assertTrue(timings.contains("\"" + name + "\""),
                     "FramePassTimings does not dispatch the " + name + " bracket name");
         }
@@ -103,31 +121,46 @@ class EntityOverlayRoutingWiringTest {
         int glowing = recorder.indexOf("entityGlowingSectionActive()");
         int glint = recorder.indexOf("armorGlintSectionActive()");
         int eyes = recorder.indexOf("spiderEyesSectionActive()");
+        int item = recorder.indexOf("itemSectionActive()");
         int blockEntities = recorder.indexOf("blockEntitiesSectionActive()");
         int entities = recorder.indexOf("entitiesSectionActive()");
-        assertTrue(glowing > 0 && glowing < glint && glint < eyes
-                        && eyes < blockEntities && blockEntities < entities,
-                "the overlay arms read glowing > glint > eyes ahead of the"
-                        + " TESR/entities arms they nest inside: the outline pass"
-                        + " wins over overlays it can itself drive");
+        assertTrue(glowing > 0 && glowing < glint && glint < eyes && eyes < item,
+                "the batch classification must read glowing > glint > eyes > item,"
+                        + " the nesting order of the sections");
+        assertTrue(item > 0 && item < blockEntities && blockEntities < entities,
+                "the overlay arms must read ahead of the TESR/entities arms they nest inside");
+        assertTrue(recorder.contains("itemSectionActive()\n                && !org.soutalab.facet.vulkan.FramePassTimings.handSectionActive()"),
+                "the item arm must yield to the hand section: the first-person held item"
+                        + " stays HAND (OptiFine draws it through gbuffers_hand)");
+    }
+
+    @Test
+    void theModelReplaySeatCarriesTheSamePrecedence() throws Exception {
         String replay = source(MODEL_REPLAY);
-        int replayGlowing = replay.indexOf("entityGlowingSectionActive()");
-        int replayGlint = replay.indexOf("armorGlintSectionActive()");
-        int replayEyes = replay.indexOf("spiderEyesSectionActive()");
-        assertTrue(replayGlowing > 0 && replayGlowing < replayGlint
-                        && replayGlint < replayEyes
-                        && replayEyes < replay.indexOf("handSectionActive()"),
-                "the replay seat's glowing > glint > eyes order mirrors the batch seat's");
+        int glowing = replay.indexOf("entityGlowingSectionActive()");
+        int glint = replay.indexOf("armorGlintSectionActive()");
+        int eyes = replay.indexOf("spiderEyesSectionActive()");
+        int item = replay.indexOf("itemSectionActive()");
+        int hand = replay.indexOf("handSectionActive()");
+        int blockEntities = replay.indexOf("blockEntitiesSectionActive()");
+        assertTrue(glowing > 0 && glowing < glint && glint < eyes && eyes < item
+                        && item < blockEntities,
+                "the replay seat's kind order must mirror the batch seat's:"
+                        + " glowing > glint > eyes > item > TESR");
+        assertTrue(hand > item && hand < blockEntities,
+                "the replay seat must keep the hand arm behind the item arm so a"
+                        + " hand-nested model list stays HAND via the !hand gate");
     }
 
     @Test
     void everyMixinIsRegisteredInThePatchGroupTable() throws Exception {
         String groups = source(PATCH_GROUPS);
         for (String name : new String[] {
+                "core.RenderManagerOutlineMixin",
+                "core.RenderItemSectionMixin",
                 "features.render.entity.LayerArmorBaseGlintMixin",
                 "features.render.entity.SpiderEyesLayerMixin",
-                "features.render.entity.EndermanEyesLayerMixin",
-                "core.RenderManagerOutlineMixin"}) {
+                "features.render.entity.EndermanEyesLayerMixin"}) {
             assertTrue(groups.contains("\"" + name + "\""),
                     name + " is missing from the patch-group table:"
                             + " check_patch_groups would flag it as unlisted");

@@ -504,6 +504,9 @@ final class ModelReplay {
                         ? org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.ARMOR_GLINT
                         : org.soutalab.facet.vulkan.FramePassTimings.spiderEyesSectionActive()
                         ? org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.SPIDER_EYES
+                        : (org.soutalab.facet.vulkan.FramePassTimings.itemSectionActive()
+                        && !org.soutalab.facet.vulkan.FramePassTimings.handSectionActive())
+                        ? org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.ITEM
                         : org.soutalab.facet.vulkan.FramePassTimings.handSectionActive()
                         ? org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.HAND
                         : org.soutalab.facet.vulkan.FramePassTimings.blockEntitiesSectionActive()

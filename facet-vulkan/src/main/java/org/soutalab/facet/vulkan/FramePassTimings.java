@@ -981,7 +981,7 @@ public final class FramePassTimings {
     // the GUI flag above: unconditional depth counters beside the timed brackets,
     // updated by pointer compare against the interned bracket names the mixins pass.
 
-    private static final int[] WORLD_SECTION_DEPTH = new int[14];
+    private static final int[] WORLD_SECTION_DEPTH = new int[15];
     private static final int SECTION_SKY = 0;
     private static final int SECTION_ENTITIES = 1;
     private static final int SECTION_PARTICLES = 2;
@@ -996,6 +996,7 @@ public final class FramePassTimings {
     private static final int SECTION_ARMOR_GLINT = 11;
     private static final int SECTION_SPIDER_EYES = 12;
     private static final int SECTION_ENTITY_GLOWING = 13;
+    private static final int SECTION_ITEM = 14;
 
     /** Whether the {@code sky} bracket is open right now (the renderSky seat). */
     public static boolean skySectionActive() {
@@ -1112,6 +1113,17 @@ public final class FramePassTimings {
         return WORLD_SECTION_DEPTH[SECTION_ENTITY_GLOWING] > 0;
     }
 
+    /**
+     * Whether the {@code item} bracket is open right now: {@code RenderItem}'s
+     * world funnel ({@code renderItem(ItemStack, IBakedModel)}) is rendering an
+     * item stack. The capture seat classifies the draws as ITEM, routed to
+     * {@code gbuffers_item} - except nested inside the hand section, where the
+     * first-person held item keeps the HAND kind it already classified as.
+     */
+    public static boolean itemSectionActive() {
+        return WORLD_SECTION_DEPTH[SECTION_ITEM] > 0;
+    }
+
     // -- sky sub-section depths (render-stage subdivision, EXE-08) ----------------
     // Inside the sky section, vanilla's renderSky draws its parts in sequence -
     // the sunset glow fan, the sun quad, the moon quad, the star field, and below
@@ -1167,6 +1179,7 @@ public final class FramePassTimings {
             }
             case 4 -> {
                 if (pass == "hand" || "hand".equals(pass)) WORLD_SECTION_DEPTH[SECTION_HAND]++;
+                else if (pass == "item" || "item".equals(pass)) WORLD_SECTION_DEPTH[SECTION_ITEM]++;
             }
             case 6 -> {
                 if (pass == "clouds" || "clouds".equals(pass)) WORLD_SECTION_DEPTH[SECTION_CLOUDS]++;
@@ -1217,6 +1230,7 @@ public final class FramePassTimings {
             }
             case 4 -> {
                 if (pass == "hand" || "hand".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_HAND] > 0) WORLD_SECTION_DEPTH[SECTION_HAND]--; }
+                else if (pass == "item" || "item".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_ITEM] > 0) WORLD_SECTION_DEPTH[SECTION_ITEM]--; }
             }
             case 6 -> {
                 if (pass == "clouds" || "clouds".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_CLOUDS] > 0) WORLD_SECTION_DEPTH[SECTION_CLOUDS]--; }

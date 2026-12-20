@@ -83,6 +83,9 @@ class PackLane2RenderStageContractTest {
         assertEquals(14, PackLane2Windows.renderStageOrdinal(
                 input(Lane2CaptureLedger.InputKind.ENTITY_GLOWING, false,
                         Lane2CaptureLedger.SkySubStage.NONE)));
+        assertEquals(11, PackLane2Windows.renderStageOrdinal(
+                input(Lane2CaptureLedger.InputKind.ITEM, false,
+                        Lane2CaptureLedger.SkySubStage.NONE)));
         assertEquals(0, PackLane2Windows.renderStageOrdinal(
                 input(Lane2CaptureLedger.InputKind.OTHER, false,
                         Lane2CaptureLedger.SkySubStage.NONE)));

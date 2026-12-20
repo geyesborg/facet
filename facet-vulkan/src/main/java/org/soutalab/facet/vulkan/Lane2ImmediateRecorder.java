@@ -14907,6 +14907,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // The spider/enderman eyes layers replay the model additive-lit;
             // nested inside the entity draw, so ahead of the entity-family arms.
             kind = org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.SPIDER_EYES;
+        } else if (org.soutalab.facet.vulkan.FramePassTimings.itemSectionActive()
+                && !org.soutalab.facet.vulkan.FramePassTimings.handSectionActive()) {
+            // World item renders (RenderItem's funnel): nested inside the entities
+            // section, so ahead of it; but the first-person held item also passes
+            // the funnel inside the hand section, and there the HAND kind wins -
+            // OptiFine draws the held item through gbuffers_hand, not gbuffers_item.
+            kind = org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.ITEM;
         } else if (org.soutalab.facet.vulkan.FramePassTimings.blockEntitiesSectionActive()) {
             // Ahead of the entities section: TESR rendering nests inside the
             // entity phase, and a batch submitted through the dispatcher is a
