@@ -18,6 +18,14 @@ public class SmoothedFloat implements FloatSupplier {
 	private static final double LN_OF_2 = Math.log(2.0);
 
 	/**
+	 * The largest frame time one smoothing step may consume, in seconds: the
+	 * same ceiling the frame-state feeder applies to its pack-facing smoothing
+	 * dt, so a pause or lag spike eases the value by a bounded step instead of
+	 * snapping it to the target.
+	 */
+	private static final float MAX_DT_SECONDS = 0.5f;
+
+	/**
 	 * The input sequence of unsmoothed values
 	 */
 	private final FloatSupplier unsmoothed;
@@ -84,8 +92,8 @@ public class SmoothedFloat implements FloatSupplier {
 		// xₜ
 		float newValue = unsmoothed.getAsFloat();
 
-		// 𝚫t
-		float lastFrameTime = SystemTimeUniforms.TIMER.getLastFrameTime();
+		// 𝚫t (capped: see MAX_DT_SECONDS)
+		float lastFrameTime = Math.min(SystemTimeUniforms.TIMER.getLastFrameTime(), MAX_DT_SECONDS);
 
 		// Compute the smoothing factor based on our
 		// α = 1 - e^(-𝚫t/τ) = 1 - e^(-k𝚫t)

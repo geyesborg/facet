@@ -16,6 +16,14 @@ public class SmoothFloat {
 	private static final double LN_OF_2 = Math.log(2.0);
 
 	/**
+	 * The largest frame time one smoothing step may consume, in seconds: the
+	 * same ceiling the frame-state feeder applies to its pack-facing smoothing
+	 * dt, so a pause or lag spike eases the value by a bounded step instead of
+	 * snapping it to the target.
+	 */
+	private static final float MAX_DT_SECONDS = 0.5f;
+
+	/**
 	 * An accumulator for smoothed values.
 	 */
 	private float accumulator;
@@ -99,8 +107,8 @@ public class SmoothFloat {
 		// Implements the basic variant of exponential smoothing
 		// https://en.wikipedia.org/wiki/Exponential_smoothing#Basic_(simple)_exponential_smoothing_(Holt_linear)
 
-		// 𝚫t
-		float lastFrameTime = SystemTimeUniforms.TIMER.getLastFrameTime();
+		// 𝚫t (capped: see MAX_DT_SECONDS)
+		float lastFrameTime = Math.min(SystemTimeUniforms.TIMER.getLastFrameTime(), MAX_DT_SECONDS);
 
 		float decay = value > this.accumulator ? cachedDecayUp : cachedDecayDown;
 

@@ -460,9 +460,11 @@ class CemG5ContractTest {
         program.updateAll(state, CemRenderContext.builder().limbSwing(0.0f).nowSeconds(0.0).build());
         assertEquals(0.0f, state.get(idx, CemVariableType.TX), EPS);
 
-        // At t=1.0 with target=10, fade=1 -> dt/(dt+fade) = 0.5 -> value = 5.0
+        // At t=1.0 with target=10, fade=1 the dt clamps to the 0.5 s ceiling:
+        // alpha = 0.5 / (0.5 + 1) = 1/3 -> value = 10/3 (dt-cap contract in
+        // CemSmoothDtCapContractTest).
         program.updateAll(state, CemRenderContext.builder().limbSwing(10.0f).nowSeconds(1.0).build());
-        assertEquals(5.0f, state.get(idx, CemVariableType.TX), EPS);
+        assertEquals(10.0f / 3.0f, state.get(idx, CemVariableType.TX), EPS);
 
         // Exceeding MAX_SMOOTH_ENTRIES distinct IDs rejects .jem at load time
         StringBuilder arr = new StringBuilder("{\"models\":[{\"part\":\"head\",\"animations\":[");
