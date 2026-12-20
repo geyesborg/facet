@@ -5,6 +5,8 @@ import java.util.HashMap;
 import java.util.Map;
 
 import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.entity.monster.EntityZombieVillager;
+import net.minecraft.entity.passive.EntityVillager;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.math.BlockPos;
@@ -51,6 +53,9 @@ public final class RandomEntitiesRuntime {
         // Live child state at last resolution, unlike the first-seen
         // origin above: baby.N must re-evaluate when a baby grows up.
         boolean baby;
+        // Live profession at last resolution: professions.N must
+        // re-evaluate if it changes.
+        Integer profession;
 
         ExtraInfo(EntityLivingBase entity, int seed, int origX, int origY, int origZ, String origBiome) {
             this.entityRef = new WeakReference<>(entity);
@@ -59,7 +64,8 @@ public final class RandomEntitiesRuntime {
             this.origY = origY;
             this.origZ = origZ;
             this.origBiome = origBiome;
-            this.baby = entity.isChild();
+            this.baby = isBaby(entity);
+            this.profession = professionOf(entity);
         }
     }
 
@@ -123,10 +129,15 @@ public final class RandomEntitiesRuntime {
             String cacheKey = RandomEntityCache.key(baseTexture.toString(), entityId);
             ExtraInfo existing = EXTRA_INFO.get(entityId);
             if (existing != null && existing.entityRef.get() == entity) {
-                if (existing.baby != entity.isChild()) {
-                    // Grew up (or was made a baby): baby.N answers are
-                    // stale for every texture of this entity.
-                    existing.baby = entity.isChild();
+                Integer profession = professionOf(entity);
+                boolean professionChanged = profession == null ? existing.profession != null
+                        : !profession.equals(existing.profession);
+                if (existing.baby != isBaby(entity) || professionChanged) {
+                    // Grew up / was made a baby, or profession changed:
+                    // baby.N / professions.N answers are stale for every
+                    // texture of this entity.
+                    existing.baby = isBaby(entity);
+                    existing.profession = profession;
                     TEXTURE_CACHE.evictEntity(entityId);
                 } else {
                     ResourceLocation cached = TEXTURE_CACHE.get(cacheKey);
@@ -151,13 +162,38 @@ public final class RandomEntitiesRuntime {
                     info.origY,
                     info.origZ,
                     info.origBiome,
-                    entity.isChild());
+                    isBaby(entity),
+                    professionOf(entity));
             ResourceLocation resolved = chosenPath.equals(baseAssetPath)
                     ? baseTexture
                     : toResourceLocation(chosenPath, baseTexture);
             TEXTURE_CACHE.put(cacheKey, resolved);
             return resolved;
         }
+    }
+
+    /**
+     * Live child state. {@code EntityAgeable.isChild()} reads
+     * {@code world.isRemote}, so a world-less entity (test fixtures,
+     * pre-spawn) counts as an adult instead of throwing.
+     */
+    private static boolean isBaby(EntityLivingBase entity) {
+        try {
+            return entity.isChild();
+        } catch (NullPointerException worldLessAgeable) {
+            return false;
+        }
+    }
+
+    /** Live villager profession id, or {@code null} for entities without one. */
+    private static Integer professionOf(EntityLivingBase entity) {
+        if (entity instanceof EntityVillager villager) {
+            return villager.getProfession();
+        }
+        if (entity instanceof EntityZombieVillager zombieVillager) {
+            return zombieVillager.getProfession();
+        }
+        return null;
     }
 
     private static ExtraInfo getOrCreateExtraInfo(EntityLivingBase entity, int entityId) {

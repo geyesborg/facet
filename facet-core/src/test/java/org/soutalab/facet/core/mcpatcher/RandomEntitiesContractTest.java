@@ -446,7 +446,7 @@ class RandomEntitiesContractTest {
         // case-misspelling: none may be dropped, or the gated skin would
         // match every mob and shadow the later plain entry.
         List<String> conditions = List.of(
-                "name.1=Bob", "professions.1=0", "colors.1=red",
+                "name.1=Bob", "colors.1=red",
                 "health.1=50", "moonPhase.1=0", "sizes.1=2", "frobnicate.1=x", "Baby.1=true",
                 // Documented nbt.N.TAG ends in the tag name, not the
                 // entry index; it must fail closed like the rest.
@@ -466,6 +466,67 @@ class RandomEntitiesContractTest {
             assertEquals("base.png", resolve(soleGated, 1, 64, "minecraft:plains"),
                     condition + ": sole gated entry returns base, not a uniform variant");
         }
+    }
+
+    private static String resolveProfession(MobRuleList rules, Integer profession) {
+        return RandomEntityResolver.resolveWithSeed(
+                0, "base.png", List.of("base.png", "v2.png", "v3.png"), rules,
+                0, 64, 0, "minecraft:plains", profession);
+    }
+
+    @Test
+    void professionsConditionMatchesVillagerProfession() {
+        // Numeric ids (the era spelling) and the six 1.12.2 names name
+        // the same professions; a list matches any of them.
+        MobRuleList numeric = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2\nprofessions.1=0 1\nskins.2=3\n"));
+        assertFalse(numeric.entries().get(0).neverMatches());
+        assertTrue(numeric.diagnostics().isEmpty());
+        assertEquals(Set.of(0, 1), numeric.entries().get(0).professions());
+        assertEquals("v2.png", resolveProfession(numeric, 0), "farmer matches");
+        assertEquals("v2.png", resolveProfession(numeric, 1), "librarian matches");
+        assertEquals("v3.png", resolveProfession(numeric, 2), "priest falls through");
+        assertEquals("v3.png", resolveProfession(numeric, null),
+                "an entity with no profession never matches a professions.N entry");
+        assertEquals("v3.png", resolve(numeric, 0, 64, "minecraft:plains"),
+                "the no-profession shorthand never matches it either");
+
+        MobRuleList named = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2\nprofessions.1=Farmer NITWIT\nskins.2=3\n"));
+        assertEquals(Set.of(0, 5), named.entries().get(0).professions());
+        assertEquals("v2.png", resolveProfession(named, 5));
+        assertEquals("v3.png", resolveProfession(named, 4));
+
+        // AND with a sibling condition: both must hold.
+        MobRuleList andBiome = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2\nprofessions.1=blacksmith\nbiomes.1=desert\nskins.2=3\n"));
+        assertEquals("v3.png", resolveProfession(andBiome, 3),
+                "profession matches but biome (plains) does not");
+        assertEquals("v2.png", RandomEntityResolver.resolveWithSeed(
+                0, "base.png", List.of("base.png", "v2.png", "v3.png"), andBiome,
+                0, 64, 0, "minecraft:desert", 3));
+
+        // Anything that is not a 1.12.2 profession fails closed with a
+        // diagnostic instead of broadening or narrowing the entry:
+        // out-of-range ids, modern names, name:level, blank, garbage
+        // beside a valid token.
+        for (String props : List.of(
+                "skins.1=2\nprofessions.1=6\nskins.2=3\n",
+                "skins.1=2\nprofessions.1=-1\nskins.2=3\n",
+                "skins.1=2\nprofessions.1=cleric\nskins.2=3\n",
+                "skins.1=2\nprofessions.1=farmer:1\nskins.2=3\n",
+                "skins.1=2\nprofessions.1=\nskins.2=3\n",
+                "skins.1=2\nprofessions.1=farmer bogus\nskins.2=3\n")) {
+            MobRuleList rules = MobRuleList.parse(McPatcherProperties.parse(props));
+            assertTrue(rules.entries().get(0).neverMatches(), props);
+            assertEquals(1, rules.diagnostics().size(), props);
+            assertEquals("v3.png", resolveProfession(rules, 0),
+                    props + ": refused entry falls through even for a farmer");
+        }
+        MobRuleList invalid = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2\nprofessions.1=cleric\n"));
+        assertEquals(List.of("entry .1 never matches: 'professions.1' has an unparseable profession"),
+                invalid.diagnostics());
     }
 
     @Test
@@ -549,8 +610,8 @@ class RandomEntitiesContractTest {
         // Every seat that retains an entry as never-matching names the
         // reason, so the runtime WARN log can tell the pack author why.
         MobRuleList unsupported = MobRuleList.parse(McPatcherProperties.parse(
-                "skins.1=2\nprofessions.1=0\nskins.2=3\n"));
-        assertEquals(List.of("entry .1 never matches: unsupported condition key 'professions.1'"),
+                "skins.1=2\nname.1=Bob\nskins.2=3\n"));
+        assertEquals(List.of("entry .1 never matches: unsupported condition key 'name.1'"),
                 unsupported.diagnostics());
 
         MobRuleList nbt = MobRuleList.parse(McPatcherProperties.parse(
@@ -579,12 +640,12 @@ class RandomEntitiesContractTest {
         PackResourceSource source = PackResourceSource.ofMap(Map.ofEntries(
                 Map.entry("assets/minecraft/optifine/random/entity/zombie/zombie2.png", new byte[]{1}),
                 Map.entry("assets/minecraft/optifine/random/entity/zombie/zombie.properties",
-                        "skins.1=2\nprofessions.1=0\n".getBytes(StandardCharsets.UTF_8))));
+                        "skins.1=2\nname.1=Bob\n".getBytes(StandardCharsets.UTF_8))));
         MobPackScanner.Result scanned = MobPackScanner.scan(source);
         assertEquals(1, scanned.warnings().size());
         assertEquals("assets/minecraft/optifine/random/entity/zombie/zombie.properties",
                 scanned.warnings().get(0).path());
-        assertTrue(scanned.warnings().get(0).warning().contains("'professions.1'"));
+        assertTrue(scanned.warnings().get(0).warning().contains("'name.1'"));
     }
 
     @Test
@@ -808,13 +869,11 @@ class RandomEntitiesContractTest {
         MobRuleList padded = MobRuleList.parse(McPatcherProperties.parse("skins.1=2\nbaby.1= True \n"));
         assertEquals("v2.png", resolveBaby(padded, true));
 
-        // Anything that is not true/false fails closed with a diagnostic,
-        // and professions.N beside a valid baby.N still refuses the entry.
+        // Anything that is not true/false fails closed with a diagnostic.
         for (String props : List.of(
                 "skins.1=2\nbaby.1=yes\nskins.2=3\n",
                 "skins.1=2\nbaby.1=1\nskins.2=3\n",
-                "skins.1=2\nbaby.1=\nskins.2=3\n",
-                "skins.1=2\nbaby.1=true\nprofessions.1=0\nskins.2=3\n")) {
+                "skins.1=2\nbaby.1=\nskins.2=3\n")) {
             MobRuleList rules = MobRuleList.parse(McPatcherProperties.parse(props));
             assertTrue(rules.entries().get(0).neverMatches(), props);
             assertEquals(1, rules.diagnostics().size(), props);

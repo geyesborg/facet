@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.util.Map;
 
 import net.minecraft.entity.monster.EntityZombie;
+import net.minecraft.entity.passive.EntityVillager;
 import net.minecraft.init.Bootstrap;
 import net.minecraft.util.ResourceLocation;
 import org.junit.jupiter.api.AfterEach;
@@ -39,6 +40,8 @@ class RandomEntitiesRuntimeAssetFastPathTest {
 
     private static final ResourceLocation ZOMBIE =
             new ResourceLocation("minecraft", "textures/entity/zombie/zombie.png");
+    private static final ResourceLocation VILLAGER =
+            new ResourceLocation("minecraft", "textures/entity/villager/villager.png");
     private static final ResourceLocation PIG =
             new ResourceLocation("minecraft", "textures/entity/pig/pig.png");
     private static final byte[] PNG = {1, 2, 3};
@@ -229,5 +232,44 @@ class RandomEntitiesRuntimeAssetFastPathTest {
         // "assets/minecraft/<path>" (and boxed the id) - tens of megabytes over these rounds.
         assertTrue(allocated < 1_000_000L,
                 "unvaried resolve allocated " + allocated + " bytes over " + rounds + " calls");
+    }
+
+    @Test
+    void professionsRuleReResolvesWhenTheProfessionChanges() throws IOException {
+        Map<String, byte[]> files = new java.util.HashMap<>();
+        files.put("assets/minecraft/mcpatcher/mob/villager/villager_2.png", PNG);
+        files.put("assets/minecraft/mcpatcher/mob/villager/villager_3.png", PNG);
+        files.put("assets/minecraft/mcpatcher/mob/villager/villager.properties",
+                "skins.1=2\nprofessions.1=0\nskins.2=3\n"
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        MobPackScanner.Index index = MobPackScanner.scan(PackResourceSource.ofMap(files)).index();
+        assertFalse(index.isEmpty(), "fixture pack must be non-empty");
+        RandomEntitiesRuntime.install(index);
+
+        EntityVillager entity = new EntityVillager(null);
+        entity.setEntityId(31);
+        entity.setProfession(0);
+        ResourceLocation farmer = RandomEntitiesRuntime.resolve(entity, VILLAGER);
+        assertTrue(farmer.getPath().endsWith("villager_2.png"), "farmer skin, got " + farmer);
+        assertSame(farmer, RandomEntitiesRuntime.resolve(entity, VILLAGER),
+                "cached while still a farmer");
+
+        entity.setProfession(1);
+        ResourceLocation librarian = RandomEntitiesRuntime.resolve(entity, VILLAGER);
+        assertTrue(librarian.getPath().endsWith("villager_3.png"),
+                "changing profession drops the cached farmer answer, got " + librarian);
+        assertSame(librarian, RandomEntitiesRuntime.resolve(entity, VILLAGER),
+                "cached while a librarian");
+
+        entity.setProfession(0);
+        assertEquals(farmer, RandomEntitiesRuntime.resolve(entity, VILLAGER),
+                "becoming a farmer again re-resolves to the farmer skin");
+
+        // A non-villager resolving the same texture has no profession,
+        // so the professions.N entry cannot match it.
+        EntityZombie zombie = zombie(32);
+        ResourceLocation zombieAnswer = RandomEntitiesRuntime.resolve(zombie, VILLAGER);
+        assertTrue(zombieAnswer.getPath().endsWith("villager_3.png"),
+                "no profession falls through to the plain entry, got " + zombieAnswer);
     }
 }

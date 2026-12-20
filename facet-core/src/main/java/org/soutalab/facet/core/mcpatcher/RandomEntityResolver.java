@@ -32,9 +32,25 @@ public final class RandomEntityResolver {
             int origY,
             int origZ,
             String origBiome,
-            boolean baby) {
+            boolean baby,
+            Integer profession) {
         int seed = RandomEntitySeed.fromEntityId(entityId);
-        return resolveWithSeed(seed, baseTexture, variants, rules, origX, origY, origZ, origBiome, baby);
+        return resolveWithSeed(seed, baseTexture, variants, rules, origX, origY, origZ, origBiome, baby,
+                profession);
+    }
+
+    /** No-profession shorthand; {@code professions.N} entries never match through it. */
+    public static String resolve(
+            long entityId,
+            String baseTexture,
+            List<String> variants,
+            MobRuleList rules,
+            int origX,
+            int origY,
+            int origZ,
+            String origBiome,
+            boolean baby) {
+        return resolve(entityId, baseTexture, variants, rules, origX, origY, origZ, origBiome, baby, null);
     }
 
     /** Adult-state shorthand; {@code baby.N=true} entries never match through it. */
@@ -46,8 +62,23 @@ public final class RandomEntityResolver {
             int origX,
             int origY,
             int origZ,
+            String origBiome,
+            Integer profession) {
+        return resolve(entityId, baseTexture, variants, rules, origX, origY, origZ, origBiome, false,
+                profession);
+    }
+
+    /** Adult, no-profession shorthand. */
+    public static String resolve(
+            long entityId,
+            String baseTexture,
+            List<String> variants,
+            MobRuleList rules,
+            int origX,
+            int origY,
+            int origZ,
             String origBiome) {
-        return resolve(entityId, baseTexture, variants, rules, origX, origY, origZ, origBiome, false);
+        return resolve(entityId, baseTexture, variants, rules, origX, origY, origZ, origBiome, false, null);
     }
 
     /**
@@ -57,7 +88,10 @@ public final class RandomEntityResolver {
      * entity's fixed spawn/first-seen coordinates; MCPatcher rules filter on
      * {@code origY} and {@code origBiome}. {@code baby} is the entity's live
      * child state, not first-seen: a baby grows up, so callers must
-     * re-resolve (and drop any cached answer) when it flips.</p>
+     * re-resolve (and drop any cached answer) when it flips. {@code profession} is the
+     * entity's live villager profession id, or {@code null} when it has
+     * none; callers must re-resolve (and drop any cached answer) if it
+     * changes.</p>
      */
     public static String resolveWithSeed(
             int seed,
@@ -68,7 +102,8 @@ public final class RandomEntityResolver {
             int origY,
             int origZ,
             String origBiome,
-            boolean baby) {
+            boolean baby,
+            Integer profession) {
         if (variants == null || variants.isEmpty()) {
             return baseTexture;
         }
@@ -77,13 +112,11 @@ public final class RandomEntityResolver {
             return variants.get(index);
         }
         for (MobRuleList.Entry entry : rules.entries()) {
-            if (!entry.matches(origBiome, origY, baby)) {
+            if (!entry.matches(origBiome, origY, baby, profession)) {
                 continue;
             }
             int skinNumber = pickSkin(seed, entry, variants.size());
             if (skinNumber < 0) {
-                // All effective weights are zero: this entry selects
-                // nothing, so the next matching entry decides.
                 continue;
             }
             int variantIndex = skinNumber - 1;
@@ -95,6 +128,21 @@ public final class RandomEntityResolver {
         return baseTexture;
     }
 
+    /** No-profession shorthand; {@code professions.N} entries never match through it. */
+    public static String resolveWithSeed(
+            int seed,
+            String baseTexture,
+            List<String> variants,
+            MobRuleList rules,
+            int origX,
+            int origY,
+            int origZ,
+            String origBiome,
+            boolean baby) {
+        return resolveWithSeed(seed, baseTexture, variants, rules, origX, origY, origZ, origBiome, baby,
+                null);
+    }
+
     /** Adult-state shorthand; {@code baby.N=true} entries never match through it. */
     public static String resolveWithSeed(
             int seed,
@@ -104,8 +152,24 @@ public final class RandomEntityResolver {
             int origX,
             int origY,
             int origZ,
+            String origBiome,
+            Integer profession) {
+        return resolveWithSeed(seed, baseTexture, variants, rules, origX, origY, origZ, origBiome, false,
+                profession);
+    }
+
+    /** Adult, no-profession shorthand. */
+    public static String resolveWithSeed(
+            int seed,
+            String baseTexture,
+            List<String> variants,
+            MobRuleList rules,
+            int origX,
+            int origY,
+            int origZ,
             String origBiome) {
-        return resolveWithSeed(seed, baseTexture, variants, rules, origX, origY, origZ, origBiome, false);
+        return resolveWithSeed(seed, baseTexture, variants, rules, origX, origY, origZ, origBiome, false,
+                null);
     }
 
     /** Returns the 1-based skin number, or -1 when the entry selects nothing. */
