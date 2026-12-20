@@ -290,8 +290,38 @@ public final class ShaderPackRuntime {
     }
 
     public boolean isPackValid(String packName) {
-        Path candidate = shaderpacksRoot.resolve(packName);
-        return new ShaderpackDirectoryManager(shaderpacksRoot).isValidShaderpack(candidate);
+        Path candidate = resolvePackEntry(packName);
+        return candidate != null
+                && new ShaderpackDirectoryManager(shaderpacksRoot).isValidShaderpack(candidate);
+    }
+
+    /**
+     * The on-disk entry for a configured pack name, or null when the name is not a
+     * single segment under the shaderpacks root. The config documents a pack name
+     * from that directory and the GUI only writes names {@code enumerate()} found
+     * there, so a separator, {@code .}/{@code ..}, an absolute or drive-relative
+     * form, or a NUL can only come from a hand-edited or tool-written config:
+     * resolving it anyway would activate a pack outside the managed folder, and
+     * a NUL-bearing name throws {@code InvalidPathException} out of
+     * {@link #activate} instead of landing in the compile-failed state.
+     */
+    private Path resolvePackEntry(String packName) {
+        if (shaderpacksRoot == null || packName == null || packName.isEmpty()
+                || packName.equals(".") || packName.equals("..")
+                || packName.indexOf('/') >= 0 || packName.indexOf('\\') >= 0
+                || packName.indexOf('\0') >= 0) {
+            return null;
+        }
+        Path candidate;
+        try {
+            candidate = shaderpacksRoot.resolve(packName);
+        } catch (java.nio.file.InvalidPathException e) {
+            return null;
+        }
+        // Single-segment names resolve to a direct child; anything else (an
+        // absolute or drive-relative form the separator check cannot see on
+        // every platform) has a different parent and is refused the same way.
+        return shaderpacksRoot.equals(candidate.getParent()) ? candidate : null;
     }
 
     public String activePackName() {
@@ -360,7 +390,14 @@ public final class ShaderPackRuntime {
         invalidateAvailablePacks();
         deactivate();
         String dimension = dimensionName == null ? "overworld" : dimensionName;
-        Path packEntry = shaderpacksRoot.resolve(packName);
+        Path packEntry = resolvePackEntry(packName);
+        if (packEntry == null) {
+            machine.compileFailed(packName, seatState.seatFrameId);
+            ShaderLogger.LOGGER.warn(
+                    "Shader pack name '{}' is not a single name in the shaderpacks folder; refusing it",
+                    packName);
+            return false;
+        }
         Path shadersRoot;
         FileSystem zipSystem = null;
         try {
