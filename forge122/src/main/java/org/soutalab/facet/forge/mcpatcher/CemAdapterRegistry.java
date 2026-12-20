@@ -16,6 +16,7 @@ import net.minecraft.entity.monster.EntityCreeper;
 import net.minecraft.entity.monster.EntityEnderman;
 import net.minecraft.entity.monster.EntityGhast;
 import net.minecraft.entity.monster.EntityHusk;
+import net.minecraft.entity.monster.EntityMagmaCube;
 import net.minecraft.entity.monster.EntityPigZombie;
 import net.minecraft.entity.monster.EntitySkeleton;
 import net.minecraft.entity.monster.EntitySlime;
@@ -163,9 +164,7 @@ public final class CemAdapterRegistry {
         // javadoc): ModelBlaze blazeHead + blazeSticks[], ModelGhast body +
         // tentacles[], ModelSlime slimeBodies/slimeLeftEye/slimeRightEye/
         // slimeMouth. Array parts use the field[index] spelling resolved in
-        // resolveParts. Magma cube is not registered here: it inherits the
-        // slime fallback through the superclass chain, and its own
-        // core/segment parts are a separate batch.
+        // resolveParts.
         Map<String, String> blaze = new LinkedHashMap<>();
         blaze.put("head", "blazeHead");
         for (int i = 1; i <= 12; i++) {
@@ -186,6 +185,20 @@ public final class CemAdapterRegistry {
         slime.put("right_eye", "slimeRightEye");
         slime.put("mouth", "slimeMouth");
         register("slime", EntitySlime.class, slime);
+
+        // Magma cube batch (round 23 F35, left separate by F12): OptiFine
+        // cem_model.txt part ids are core + segment1..segment8. Vanilla
+        // fields (MCP 1.12.2 names, per the Forge 1.12.2 javadoc):
+        // ModelMagmaCube core + segments[].
+        // Registering its own kind means a magma_cube.jem program wins over
+        // the inherited slime fallback, which remains for packs with only a
+        // slime program (exact class first, then superclass chain).
+        Map<String, String> magmaCube = new LinkedHashMap<>();
+        magmaCube.put("core", "core");
+        for (int i = 1; i <= 8; i++) {
+            magmaCube.put("segment" + i, "segments[" + (i - 1) + "]");
+        }
+        register("magma_cube", EntityMagmaCube.class, magmaCube);
     }
 
     private CemAdapterRegistry() {}
