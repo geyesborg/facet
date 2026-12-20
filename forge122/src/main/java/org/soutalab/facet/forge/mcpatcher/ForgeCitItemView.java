@@ -71,10 +71,13 @@ public final class ForgeCitItemView {
             return string.getString();
         }
         if (tag instanceof NBTPrimitive primitive) {
-            // Keep integral tags integral so string-form comparisons see
-            // "3", not "3.0"; float/double keep their own type.
+            // Keep each tag's own type: string-form comparisons see
+            // "3", not "3.0", and raw: matching can tell a byte/short
+            // from an int (64b/64s are not 64). Float/double likewise.
             return switch (tag.getId()) {
-                case 1, 2, 3 -> (Number) primitive.getInt();
+                case 1 -> (Number) primitive.getByte();
+                case 2 -> (Number) primitive.getShort();
+                case 3 -> (Number) primitive.getInt();
                 case 4 -> (Number) primitive.getLong();
                 case 5 -> (Number) primitive.getFloat();
                 default -> (Number) primitive.getDouble();
