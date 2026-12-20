@@ -5,8 +5,8 @@ package org.soutalab.facet.vulkan;
  * honours it (BH-32).
  * <p>
  * The request is the value the game recorded in {@code GL_TEXTURE_MAX_ANISOTROPY_EXT} for a
- * texture (see {@code TextureParameterRecord}: the float spellings are rounded to the int
- * record at the capture seat). GL's initial value for the parameter is 1.0, and 1.0 is also
+ * texture (see {@code TextureParameterRecord}: the float side-record carries the exact
+ * fractional value). GL's initial value for the parameter is 1.0, and 1.0 is also
  * what every sampler in this engine was built with while the parameter went unread, so a
  * request of 1.0 - or an unrecorded parameter, which the readers fold to 1.0 - resolves to
  * exactly the historical configuration: {@code anisotropyEnable(false)} with
