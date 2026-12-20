@@ -2987,16 +2987,21 @@ public final class VulkanSwapchain {
             // wait the borrow's acquire, in which case the fallback transition submission takes the wait.
             long unconsumedAcquire = target.presentAcquireSemaphore();
             boolean borrowedWritten = target.facet$borrowedColorWritten();
-            System.out.println("[Facet] FACET_PRESENT_TOUCH_AUDIT imageIndex=" + imageIndex
-                    + " unconsumedAcquire=" + (unconsumedAcquire != VK_NULL_HANDLE)
-                    + " borrowedWritten=" + borrowedWritten
-                    + " restingLayout=" + restingLayout);
-            // #1494: identity of the image about to be presented, so a black presented frame can
-            // be discriminated in the log: the presented handle is the borrow's own image, and a
-            // successor leg can compare it against the image the frame's passes attached.
-            System.out.println("[Facet] FACET_PRESENT_IDENTITY imageIndex=" + imageIndex
-                    + " presentedImage=0x" + Long.toHexString(image)
-                    + " restingLayout=" + restingLayout);
+            // #1494 instruments, gated with the rest of the present probe (default off):
+            // ungated, these two lines printed on every present and flooded the log
+            // (~40 MB in a 2.5-minute session, #2516).
+            if (Discrim1494PresentProbe.enabled()) {
+                System.out.println("[Facet] FACET_PRESENT_TOUCH_AUDIT imageIndex=" + imageIndex
+                        + " unconsumedAcquire=" + (unconsumedAcquire != VK_NULL_HANDLE)
+                        + " borrowedWritten=" + borrowedWritten
+                        + " restingLayout=" + restingLayout);
+                // Identity of the image about to be presented, so a black presented frame can
+                // be discriminated in the log: the presented handle is the borrow's own image, and a
+                // successor leg can compare it against the image the frame's passes attached.
+                System.out.println("[Facet] FACET_PRESENT_IDENTITY imageIndex=" + imageIndex
+                        + " presentedImage=0x" + Long.toHexString(image)
+                        + " restingLayout=" + restingLayout);
+            }
             // #1494 instr: join attach-declaration / real pass-begin / clear facts with
             // the gate reading above (no-op unless the discrim1494present probe is on).
             Discrim1494PresentProbe.logPresentInstr(imageIndex, borrowedWritten, restingLayout);
