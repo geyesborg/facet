@@ -126,6 +126,7 @@ public class ShaderProperties {
 	private int customTexAmount;
 	private final Set<String> handledKeys = new HashSet<>();
 	@Getter private final List<String> unknownKeys = new ArrayList<>();
+	@Getter private final List<String> inertDirectives = new ArrayList<>();
 
 	private ShaderProperties() {
 		// empty
@@ -568,6 +569,39 @@ public class ShaderProperties {
 				ShaderLogger.LOGGER.warn("Unknown shaders.properties key ignored: " + key);
 			}
 		});
+
+		// Claimed-but-unimplemented directives: these keys parse and dispatch
+		// (so they are not unknownKeys), but the engine they address does not
+		// exist here. Warn only when the pack's explicit value requests
+		// something other than what Facet does - a declaration matching the
+		// fixed state is satisfied vacuously and stays quiet. Keys an inactive
+		// #if stripped never set the fields judged here, so gated declarations
+		// cannot false-warn.
+		if (frustumCulling == OptionalBoolean.FALSE) {
+			inert("frustum.culling=false", "terrain is always frustum-culled");
+		}
+		if (occlusionCulling == OptionalBoolean.FALSE) {
+			inert("occlusion.culling=false", "terrain is always occlusion-culled");
+		}
+		if (dynamicHandLight == OptionalBoolean.TRUE) {
+			inert("dynamicHandLight=true", "no dynamic hand-light emission exists");
+		}
+		if (oldHandLight != OptionalBoolean.DEFAULT) {
+			inert("oldHandLight=" + oldHandLight.toString().toLowerCase(),
+					"the held-item lighting model is fixed");
+		}
+		if (supportsColorCorrection == OptionalBoolean.FALSE) {
+			inert("supportsColorCorrection=false",
+					"no engine-side color-correction pass exists");
+		}
+		if (fallbackTex != 0) {
+			inert("fallbackTex=" + fallbackTex, "no fallback-texture binding exists");
+		}
+	}
+
+	private void inert(String declaration, String reason) {
+		inertDirectives.add(declaration);
+		ShaderLogger.LOGGER.warn("shaders.properties key " + declaration + " is ignored: " + reason);
 	}
 
 	private static void handleBooleanValue(String key, String value, BooleanConsumer handler) {
