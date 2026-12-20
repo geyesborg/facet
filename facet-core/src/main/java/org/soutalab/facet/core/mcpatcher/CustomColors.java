@@ -16,15 +16,19 @@ import java.util.Map;
  * <p>Grammar currently honoured by Facet. Note this is not the
  * OptiFine {@code color.properties} grammar real packs ship
  * ({@code particle.*}, {@code potion.*}, {@code lilypad},
- * {@code palette.format}, fixed-name {@code colormap/*.png}, ...);
- * those keys are recorded by {@link #unsupportedKeys()} instead of
- * being dropped silently, pending real spec support:</p>
+ * {@code palette.format}, ...); those keys are recorded by
+ * {@link #unsupportedKeys()} instead of being dropped silently,
+ * pending real spec support:</p>
  * <ul>
  *   <li>{@code grass}, {@code foliage}, {@code water}, {@code sky},
  *       {@code fog} — one fixed hex colour for the whole game.</li>
  *   <li>{@code grass.palette}, {@code foliage.palette},
  *       {@code water.palette} — path of the colormap PNG that
- *       replaces the vanilla table for that channel.</li>
+ *       replaces the vanilla table for that channel. A channel with
+ *       no declaration falls back to the fixed-name
+ *       {@code colormap/<channel>.png} the scanner found
+ *       ({@link #fixedNamePalettePath(Channel)}), so a pack shipping
+ *       only that PNG needs no {@code color.properties} at all.</li>
  *   <li>{@code grass.<biome>}, {@code foliage.<biome>},
  *       {@code water.<biome>} — a fixed hex colour that wins over the
  *       colormap for that biome (biome name without namespace,
@@ -50,6 +54,7 @@ public final class CustomColors {
 
     private final Map<Channel, Integer> fixed = new HashMap<>();
     private final Map<Channel, String> palettePaths = new HashMap<>();
+    private final Map<Channel, String> fixedNamePalettePaths = new HashMap<>();
     private final Map<Channel, Map<String, Integer>> biomeFixed = new HashMap<>();
     private final Map<Channel, Colormap> palettes = new HashMap<>();
     private final List<String> unsupportedKeys = new ArrayList<>();
@@ -115,6 +120,26 @@ public final class CustomColors {
     /** The colormap path a pack declared for a channel, or null. */
     public String palettePath(Channel channel) {
         return palettePaths.get(channel);
+    }
+
+    /**
+     * Records the fixed-name {@code colormap/<channel>.png} pack paths
+     * the scanner found. A declared {@code <channel>.palette=} always
+     * wins: the fixed name is only the default for a channel the pack
+     * did not declare, so it is stored separately and never overwrites
+     * a declaration.
+     */
+    public void installFixedNamePalettes(Map<Channel, String> paths) {
+        paths.forEach((channel, path) -> {
+            if (path != null && !path.isBlank()) {
+                fixedNamePalettePaths.putIfAbsent(channel, path);
+            }
+        });
+    }
+
+    /** The fixed-name colormap pack path for a channel, or null. */
+    public String fixedNamePalettePath(Channel channel) {
+        return fixedNamePalettePaths.get(channel);
     }
 
     /** Supplies the decoded colormap for a channel (loader side). */
@@ -198,7 +223,8 @@ public final class CustomColors {
     }
 
     public boolean isEmpty() {
-        return fixed.isEmpty() && palettePaths.isEmpty() && biomeFixed.isEmpty()
+        return fixed.isEmpty() && palettePaths.isEmpty() && fixedNamePalettePaths.isEmpty()
+                && biomeFixed.isEmpty()
                 && sky == null && fog == null;
     }
 }
