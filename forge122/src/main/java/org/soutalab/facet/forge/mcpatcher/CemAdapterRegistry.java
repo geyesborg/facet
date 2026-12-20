@@ -67,10 +67,10 @@ public final class CemAdapterRegistry {
         biped.put("right_arm", "bipedRightArm");
         biped.put("arm_left", "bipedLeftArm");
         biped.put("left_arm", "bipedLeftArm");
-        biped.put("leg_right", "bipedRightLeg");
-        biped.put("right_leg", "bipedRightLeg");
-        biped.put("leg_left", "bipedLeftLeg");
-        biped.put("left_leg", "bipedLeftLeg");
+        biped.put("leg_right", "villagerRightLeg");
+        biped.put("right_leg", "villagerRightLeg");
+        biped.put("leg_left", "villagerLeftLeg");
+        biped.put("left_leg", "villagerLeftLeg");
         register("zombie", EntityZombie.class, biped);
         register("skeleton", EntitySkeleton.class, biped);
         register("enderman", EntityEnderman.class, biped);
@@ -136,7 +136,7 @@ public final class CemAdapterRegistry {
         register("wolf", EntityWolf.class, wolf);
 
         // Villager/witch batch (issue #2619): ModelWitch extends ModelVillager, so both
-        // kinds share the villager* part table (legs are the inherited biped legs);
+        // kinds share the villager* part table;
         // witch adds its hat/mole parts. Field
         // names are pinned by CemAdapterRegistryTest resolving against the vanilla
         // models (witchHat/witchMole are private, resolved reflectively like the rest).
@@ -148,10 +148,10 @@ public final class CemAdapterRegistry {
         villager.put("right_arm", "villagerRightArm");
         villager.put("arm_left", "villagerLeftArm");
         villager.put("left_arm", "villagerLeftArm");
-        villager.put("leg_right", "bipedRightLeg");
-        villager.put("right_leg", "bipedRightLeg");
-        villager.put("leg_left", "bipedLeftLeg");
-        villager.put("left_leg", "bipedLeftLeg");
+        villager.put("leg_right", "villagerRightLeg");
+        villager.put("right_leg", "villagerRightLeg");
+        villager.put("leg_left", "villagerLeftLeg");
+        villager.put("left_leg", "villagerLeftLeg");
         register("villager", EntityVillager.class, villager);
 
         Map<String, String> witch = new LinkedHashMap<>(villager);
