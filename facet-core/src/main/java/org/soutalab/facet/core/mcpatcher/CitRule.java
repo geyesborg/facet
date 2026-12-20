@@ -35,7 +35,22 @@ public record CitRule(
         List<IntRange> enchantmentLevelRanges,
         Map<String, String> nbt,
         int weight,
-        String sourceName) {
+        String sourceName,
+        Map<String, Integer> enchantmentNameLevels) {
+
+    /** A rule with no modded-name enchantment conditions. */
+    public CitRule(Type type, List<String> items, String texture,
+            Map<String, String> layerTextures, String model, int damageMin, int damageMax,
+            boolean damagePercent, Integer damageMask, int stackMin, int stackMax,
+            List<IntRange> damageRanges, List<IntRange> stackRanges,
+            List<Integer> enchantmentIds, List<Integer> enchantmentLevels,
+            List<IntRange> enchantmentIdRanges, List<IntRange> enchantmentLevelRanges,
+            Map<String, String> nbt, int weight, String sourceName) {
+        this(type, items, texture, layerTextures, model, damageMin, damageMax,
+                damagePercent, damageMask, stackMin, stackMax, damageRanges, stackRanges,
+                enchantmentIds, enchantmentLevels, enchantmentIdRanges,
+                enchantmentLevelRanges, nbt, weight, sourceName, Map.of());
+    }
 
     /** A closed id/level interval too wide to expand into {@link #enchantmentIds}. */
     public record IntRange(int min, int max) {
@@ -106,7 +121,8 @@ public record CitRule(
                 ranges(props.tokens("enchantmentLevels")),
                 Map.copyOf(nbt),
                 props.getInt("weight", 0),
-                sourceName);
+                sourceName,
+                enchantmentNameLevels(props));
     }
 
 
@@ -276,9 +292,10 @@ public record CitRule(
                 return "enchantments= has no names, so the rule would match unenchanted items";
             }
             for (String token : names) {
-                if (vanillaEnchantmentId(token) == null) {
+                if (vanillaEnchantmentId(token) == null
+                        && moddedEnchantmentName(token) == null) {
                     return "enchantments token " + token + " is not a vanilla enchantment name"
-                            + " (modded names need registry resolution, not supported yet)";
+                            + " or a namespaced modded name (namespace:path)";
                 }
             }
         }
@@ -286,7 +303,8 @@ public record CitRule(
             return "hand= is not supported (the hand condition cannot be matched yet)";
         }
         for (String token : props.tokens("enchantmentIDs")) {
-            if (vanillaEnchantmentId(token) != null) {
+            if (vanillaEnchantmentId(token) != null
+                    || moddedEnchantmentName(token) != null) {
                 // The era template allows names here too:
                 // enchantmentIDs=flame minecraft:fire_aspect.
                 continue;
@@ -496,8 +514,9 @@ public record CitRule(
      * Vanilla 1.12.2 enchantment ids by registry name. These numeric ids are
      * fixed in the era grammar itself ({@code enchantmentIDs=33} is silk_touch),
      * so mapping a name onto its id is exact, not an approximation. A modded
-     * name has no fixed id and is refused by {@link #refusal} until the
-     * consumer can resolve names through the live registry.
+     * name has no fixed id, so it is carried by registry name instead
+     * ({@link #enchantmentNameLevels}) and matched against the names the
+     * consumer resolves through the live registry.
      */
     private static final Map<String, Integer> VANILLA_ENCHANTMENT_IDS = Map.ofEntries(
             Map.entry("protection", 0), Map.entry("fire_protection", 1),
@@ -523,6 +542,59 @@ public record CitRule(
             name = name.substring("minecraft:".length());
         }
         return VANILLA_ENCHANTMENT_IDS.get(name);
+    }
+
+    /**
+     * The normalised registry name a modded-name token names
+     * ({@code namespace:path}, lower-cased), or null. A bare unknown name
+     * and an unknown {@code minecraft:} name stay refused: both read as
+     * typos of a vanilla name, and honouring them would install a rule
+     * that can never match instead of naming the mistake.
+     */
+    private static String moddedEnchantmentName(String token) {
+        String name = token.trim().toLowerCase(Locale.ROOT);
+        int colon = name.indexOf(':');
+        if (colon <= 0 || colon != name.lastIndexOf(':')) {
+            return null;
+        }
+        String namespace = name.substring(0, colon);
+        String path = name.substring(colon + 1);
+        if (namespace.equals("minecraft")
+                || !namespace.matches("[a-z0-9_.-]+")
+                || !path.matches("[a-z0-9_./-]+")) {
+            return null;
+        }
+        return name;
+    }
+
+    /**
+     * The modded-name enchantment conditions as registry name to minimum
+     * level, from {@code enchantments=} or its legacy alias. The level
+     * token at the same list position is the threshold (a range token
+     * thresholds at its low end; the level intervals still apply on top
+     * in the matcher); no paired token means any level. A repeated name
+     * keeps the highest threshold.
+     */
+    private static Map<String, Integer> enchantmentNameLevels(McPatcherProperties props) {
+        List<String> tokens = props.contains("enchantments")
+                ? props.tokens("enchantments") : props.tokens("enchantmentIDs");
+        List<String> levelTokens = props.tokens("enchantmentLevels");
+        Map<String, Integer> out = new LinkedHashMap<>();
+        for (int i = 0; i < tokens.size(); i++) {
+            String name = moddedEnchantmentName(tokens.get(i));
+            if (name == null || vanillaEnchantmentId(tokens.get(i)) != null) {
+                continue;
+            }
+            int threshold = 0;
+            if (i < levelTokens.size()) {
+                int[] range = strictRange(levelTokens.get(i));
+                if (range != null) {
+                    threshold = range[0];
+                }
+            }
+            out.merge(name, threshold, Math::max);
+        }
+        return Map.copyOf(out);
     }
 
     /**
