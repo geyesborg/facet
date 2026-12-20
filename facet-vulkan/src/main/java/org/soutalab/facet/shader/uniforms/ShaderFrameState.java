@@ -382,6 +382,16 @@ public final class ShaderFrameState {
      * alpha reference. 0 until a feed.
      */
     public float alphaTestRef = 0.0f;
+    /**
+     * The Iris-exclusive outlined-block pair: {@code currentSelectedBlockId}
+     * is the crosshair target's id resolved through the active pack's
+     * block.properties (0 when nothing is targeted or the block is
+     * unmapped); {@code currentSelectedBlockPos} is the target block center
+     * in player space (all -256 with no target, per Iris). Filled by the
+     * host feeder each frame.
+     */
+    public int currentSelectedBlockId = 0;
+    public final Vector3f currentSelectedBlockPos = new Vector3f(-256.0f, -256.0f, -256.0f);
 
     public boolean isFlying = false;
     /**
@@ -489,6 +499,8 @@ public final class ShaderFrameState {
         target.hideGUI = hideGUI; target.firstPersonCamera = firstPersonCamera;
         target.isSneaking = isSneaking; target.isSprinting = isSprinting; target.isOnGround = isOnGround;
         target.alphaTestRef = alphaTestRef;
+        target.currentSelectedBlockId = currentSelectedBlockId;
+        target.currentSelectedBlockPos.set(currentSelectedBlockPos);
         target.isFlying = isFlying; target.isElytraFlying = isElytraFlying; target.isSpectator = isSpectator; target.isHurt = isHurt;
         target.isInvisible = isInvisible; target.isBurning = isBurning; target.isRightHanded = isRightHanded;
         target.playerLookVector.set(playerLookVector);

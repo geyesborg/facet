@@ -411,6 +411,11 @@ public final class Std140UniformPacker {
         h.uniform4f(perFrame, "entityColor", s::entityColor);
         h.uniform1f(perFrame, "darknessLightFactor", () -> s.darknessLightFactor);
         h.uniform1i(perFrame, "currentRenderedItemId", () -> s.currentRenderedItemId);
+        // The Iris-exclusive outlined-block pair: id through the pack's
+        // block.properties map, position the player-space block center.
+        // Unsupplied until now - declaring packs read the harvest's zeros.
+        h.uniform1i(perFrame, "currentSelectedBlockId", () -> s.currentSelectedBlockId);
+        h.uniform3f(perFrame, "currentSelectedBlockPos", () -> s.currentSelectedBlockPos);
         h.uniform1i(perFrame, "fogShape", () -> s.fogShape);
         h.uniform2i(perFrame, "atlasSize", () -> new Vector2i(s.atlasWidth, s.atlasHeight));
         h.uniform1f(perFrame, "currentPlayerHunger", () -> s.currentPlayerHunger);
@@ -555,6 +560,9 @@ public final class Std140UniformPacker {
         b.addInt("entityId", (c, s) -> s.entityId);
         b.addInt("blockEntityId", (c, s) -> s.blockEntityId);
         b.addInt("currentRenderedItemId", (c, s) -> s.currentRenderedItemId);
+        // The Iris-exclusive outlined-block pair (see the stareval seat).
+        b.addInt("currentSelectedBlockId", (c, s) -> s.currentSelectedBlockId);
+        b.addVec3("currentSelectedBlockPos", (c, s) -> s.currentSelectedBlockPos);
         b.addInt("biome", (c, s) -> s.biomeId);
         b.addInt("biome_category", (c, s) -> s.biomeCategory);
         b.addInt("biome_precipitation", (c, s) -> s.biomePrecipitation);

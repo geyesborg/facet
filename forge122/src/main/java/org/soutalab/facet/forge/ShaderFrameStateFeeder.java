@@ -294,6 +294,11 @@ public final class ShaderFrameStateFeeder {
         }
         havePrevious = true;
 
+        // The Iris-exclusive outlined-block pair (currentSelectedBlockId /
+        // currentSelectedBlockPos): the crosshair block's pack id and its
+        // player-space center, read after the camera position is final.
+        fillSelectedBlock(mc, world, state);
+
         // The view entity's own eye position (feet + eye height, no boom):
         // the eye-brightness sample below reads the light where the entity's
         // eyes are, which is not the camera position in third person.
@@ -973,6 +978,56 @@ public final class ShaderFrameStateFeeder {
         state.weatherParams1.set(
                 (float) (wX - Math.floor(wX)), (float) (wZ - Math.floor(wZ)),
                 partialTicks, (float) (state.worldTime + partialTicks));
+    }
+
+    /**
+     * The Iris-exclusive outlined-block pair: the crosshair target's pack id
+     * (through the active pack's block settings, the same seat the
+     * block-entity feed resolves against) and its player-space center.
+     * Iris' contract: id 0 and all -256 when nothing is targeted, the target
+     * is air, or the block is unmapped (including no block.properties).
+     */
+    private static void fillSelectedBlock(Minecraft mc, World world, ShaderFrameState state) {
+        net.minecraft.util.math.RayTraceResult hit = mc.objectMouseOver;
+        if (hit == null || hit.typeOfHit != net.minecraft.util.math.RayTraceResult.Type.BLOCK) {
+            clearSelectedBlock(state);
+            return;
+        }
+        BlockPos pos = hit.getBlockPos();
+        net.minecraft.block.state.IBlockState blockState = world.getBlockState(pos);
+        net.minecraft.block.Block block = blockState.getBlock();
+        net.minecraft.util.ResourceLocation name =
+                block == null || block == net.minecraft.init.Blocks.AIR ? null : block.getRegistryName();
+        org.soutalab.facet.shader.block_rendering.BlockRenderingSettings settings =
+                org.soutalab.facet.forge.terrain.FacetTerrainDriver.packBlockSettings();
+        int resolved = 0;
+        if (name != null && settings != null) {
+            resolved = settings.resolveBlockId(
+                    new org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId(
+                            name.getNamespace(), name.getPath()),
+                    block.getMetaFromState(blockState));
+            if (resolved < 0) {
+                resolved = 0;
+            }
+        }
+        applySelectedBlock(state, resolved,
+                pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
+    }
+
+    /** Iris' empty-target contract: id 0 and the -256 sentinel on every axis. */
+    static void clearSelectedBlock(ShaderFrameState state) {
+        state.currentSelectedBlockId = 0;
+        state.currentSelectedBlockPos.set(-256.0f, -256.0f, -256.0f);
+    }
+
+    /** Player-space center = block center minus the camera position. Pure so it is testable. */
+    static void applySelectedBlock(ShaderFrameState state, int id,
+                                   double centerX, double centerY, double centerZ) {
+        state.currentSelectedBlockId = id;
+        state.currentSelectedBlockPos.set(
+                (float) (centerX - state.cameraPosition.x),
+                (float) (centerY - state.cameraPosition.y),
+                (float) (centerZ - state.cameraPosition.z));
     }
 
     /** A player gauge normalized into the packs' [0, 1] range; a non-positive max reads 0. */
