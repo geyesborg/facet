@@ -73,6 +73,36 @@ class PackCompilerCapabilitiesAndFeaturesTest {
     }
 
     @Test
+    void hardwareSplitFlagsReportUnsupportedOnThisDeviceNotByEngine() {
+        // #2785 ruling: a flag the engine supplies but this device cannot must
+        // say so on the device axis. The aggregate used to say "Unsupported by
+        // Vulkan device hardware", and a mixed list never said which flag was
+        // which axis.
+        PackCompilerCapabilities noCompute = new PackCompilerCapabilities(
+                false, true, true, true, false, true, 450, 8, 8, 8, true, true);
+        assertFalse(FeatureFlags.COMPUTE_SHADERS.isUsable(noCompute));
+        assertEquals("Unsupported on this device",
+                FeatureFlags.COMPUTE_SHADERS.getSupportStatus(noCompute));
+        assertEquals("Unsupported on this device",
+                FeatureFlags.getInvalidStatus(List.of(FeatureFlags.COMPUTE_SHADERS), noCompute));
+        assertEquals("Unsupported by Facet shader engine and unsupported on this device",
+                FeatureFlags.getInvalidStatus(
+                        List.of(FeatureFlags.SEPARATE_HARDWARE_SAMPLERS, FeatureFlags.COMPUTE_SHADERS),
+                        noCompute));
+        assertNull(FeatureFlags.COMPUTE_SHADERS.getSupportStatus(
+                PackCompilerCapabilities.DEFAULT_VULKAN_13));
+        // Engine precedence: tessellation is engine-unsupported on any device,
+        // so default caps (tessellation bit also false) must not double-count
+        // it as a device limitation a different GPU could cure.
+        assertEquals("Unsupported by Facet shader engine",
+                FeatureFlags.TESSELLATION_SHADERS.getSupportStatus(
+                        PackCompilerCapabilities.DEFAULT_VULKAN_13));
+        assertEquals("Unsupported by Facet shader engine",
+                FeatureFlags.getInvalidStatus(List.of(FeatureFlags.TESSELLATION_SHADERS),
+                        PackCompilerCapabilities.DEFAULT_VULKAN_13));
+    }
+
+    @Test
     void geometryShaderReflectsMeasuredDeviceFeature() {
         PackCompilerCapabilities withGeom = PackCompilerCapabilities.forDevice(true);
         PackCompilerCapabilities withoutGeom = PackCompilerCapabilities.forDevice(false);
