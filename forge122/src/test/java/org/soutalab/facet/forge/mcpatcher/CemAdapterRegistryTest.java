@@ -124,7 +124,7 @@ class CemAdapterRegistryTest {
         // vanilla ModelVillager (resolved key set equals the table key set, so a
         // renamed/missing vanilla field fails), and alias spellings land on the
         // same renderer.
-        ModelVillager model = new ModelVillager(0.0F, 0.0F, 0.0F);
+        ModelVillager model = new ModelVillager(0.0F);
         Map<String, ModelRenderer> parts = CemAdapterRegistry.resolveParts(
                 model, CemAdapterRegistry.adapterForModel("villager"));
         assertEquals(CemAdapterRegistry.adapterForModel("villager").partFields().keySet(),
