@@ -12,14 +12,23 @@ import java.util.Collection;
 public class BooleanVectorizedFunction implements TypedFunction {
 	final TypedFunction inner;
 	final int size;
+	// false: true only when the inner predicate holds for every
+	// component (vector ==). true: true when it holds for any
+	// component (vector != is any-differ, #2578).
+	final boolean anyComponent;
 	final Parameter[] parameters;
 
 	private final ElementAccessExpression[] vectorAccessors;
 	private int index;
 
 	public BooleanVectorizedFunction(TypedFunction inner, int size) {
+		this(inner, size, false);
+	}
+
+	public BooleanVectorizedFunction(TypedFunction inner, int size, boolean anyComponent) {
 		this.inner = inner;
 		this.size = size;
+		this.anyComponent = anyComponent;
 
 		Parameter[] innerTypes = inner.getParameters();
 		this.parameters = new Parameter[innerTypes.length];
@@ -52,11 +61,17 @@ public class BooleanVectorizedFunction implements TypedFunction {
 		for (int i = 0; i < this.size; i++) {
 			this.index = i;
 			this.inner.evaluateTo(this.vectorAccessors, context, functionReturn);
-			if (!functionReturn.booleanReturn)
+			if (this.anyComponent) {
+				if (functionReturn.booleanReturn)
+					return; // any true -> return true
+			} else if (!functionReturn.booleanReturn) {
 				return; // if false -> return false
+			}
 		}
 
-		// if all true (and thus the last one was true) -> return true
+		// All-components mode: every component held, last one left
+		// true in the return. Any-component mode: none held.
+		functionReturn.booleanReturn = !this.anyComponent;
 	}
 
 	class ElementAccessExpression implements Expression {
