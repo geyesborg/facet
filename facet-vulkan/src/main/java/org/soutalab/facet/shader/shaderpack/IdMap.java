@@ -45,6 +45,11 @@ public class IdMap {
         extraLeavesSupplier = supplier == null ? Collections::emptyList : supplier;
     }
 
+    /** The modded blocks the {@code minecraft:leaves} widening covers (empty until injected). */
+    public static Collection<NamespacedId> extraLeaves() {
+        return extraLeavesSupplier.get();
+    }
+
     private final Object2IntMap<NamespacedId> itemIdMap;
     private final Int2ObjectMap<List<BlockEntry>> itemNbtEntries;
 

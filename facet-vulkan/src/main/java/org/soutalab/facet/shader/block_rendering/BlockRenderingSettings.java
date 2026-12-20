@@ -20,6 +20,9 @@ import org.soutalab.facet.shader.shaderpack.materialmap.BlockRenderType;
 import org.soutalab.facet.shader.shaderpack.materialmap.FlatteningMap;
 import org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId;
 import org.soutalab.facet.shader.shaderpack.materialmap.PropertiesTokenizer;
+import org.soutalab.facet.shader.shaderpack.materialmap.TagEntry;
+import org.soutalab.facet.shader.shaderpack.materialmap.VanillaBlockTags;
+import org.soutalab.facet.shader.ShaderLogger;
 
 import java.util.Collections;
 import java.util.List;
@@ -145,6 +148,23 @@ public final class BlockRenderingSettings {
                     }
                 } else {
                     registerBlockEntry(be, shaderId, defaultIds, metaMap);
+                }
+            }
+        }
+
+        // Tag entries resolve after the named entries, so an explicit id still wins
+        // over a tag that would also cover it (registerBlockEntry is putIfAbsent).
+        for (var tagGroup : idMap.getTagEntries().int2ObjectEntrySet()) {
+            int shaderId = tagGroup.getIntKey();
+            for (TagEntry tag : tagGroup.getValue()) {
+                List<BlockEntry> members = VanillaBlockTags.expand(tag, flattenModernIds);
+                if (members == null) {
+                    ShaderLogger.LOGGER.warn("Ignoring unknown material tag in block.properties [block."
+                            + shaderId + "]: %" + tag.id().getNamespace() + ":" + tag.id().getName());
+                    continue;
+                }
+                for (BlockEntry member : members) {
+                    registerBlockEntry(member, shaderId, defaultIds, metaMap);
                 }
             }
         }
