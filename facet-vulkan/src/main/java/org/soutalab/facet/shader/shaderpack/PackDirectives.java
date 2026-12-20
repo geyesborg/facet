@@ -40,6 +40,11 @@ public class PackDirectives {
 	private boolean weather;
 	private boolean weatherParticles;
 	private boolean rainDepth;
+	private boolean backFaceSolid;
+	private boolean backFaceCutout;
+	private boolean backFaceCutoutMipped;
+	private boolean backFaceTranslucent;
+	private boolean beaconBeamDepth;
 	private boolean separateAo;
 	private boolean voxelizeLightBlocks;
 	private boolean separateEntityDraws;
@@ -93,6 +98,11 @@ public class PackDirectives {
 		weather = properties.getWeather().orElse(true);
 		weatherParticles = properties.getWeatherParticles().orElse(true);
 		rainDepth = properties.getRainDepth().orElse(false);
+		backFaceSolid = properties.getBackFaceSolid().orElse(false);
+		backFaceCutout = properties.getBackFaceCutout().orElse(false);
+		backFaceCutoutMipped = properties.getBackFaceCutoutMipped().orElse(false);
+		backFaceTranslucent = properties.getBackFaceTranslucent().orElse(false);
+		beaconBeamDepth = properties.getBeaconBeamDepth().orElse(false);
 		separateAo = properties.getSeparateAo().orElse(false);
 		voxelizeLightBlocks = properties.getVoxelizeLightBlocks().orElse(false);
 		separateEntityDraws = properties.getSeparateEntityDraws().orElse(false);
@@ -114,6 +124,12 @@ public class PackDirectives {
 	PackDirectives(Set<Integer> supportedRenderTargets, PackDirectives directives) {
 		this(supportedRenderTargets, new PackShadowDirectives(directives.getShadowDirectives()));
 		cloudSetting = directives.cloudSetting;
+		rainDepth = directives.rainDepth;
+		backFaceSolid = directives.backFaceSolid;
+		backFaceCutout = directives.backFaceCutout;
+		backFaceCutoutMipped = directives.backFaceCutoutMipped;
+		backFaceTranslucent = directives.backFaceTranslucent;
+		beaconBeamDepth = directives.beaconBeamDepth;
 		separateAo = directives.separateAo;
 		voxelizeLightBlocks = directives.voxelizeLightBlocks;
 		separateEntityDraws = directives.separateEntityDraws;
@@ -163,6 +179,26 @@ public class PackDirectives {
 
 	public boolean rainDepth() {
 		return rainDepth;
+	}
+
+	public boolean backFaceSolid() {
+		return backFaceSolid;
+	}
+
+	public boolean backFaceCutout() {
+		return backFaceCutout;
+	}
+
+	public boolean backFaceCutoutMipped() {
+		return backFaceCutoutMipped;
+	}
+
+	public boolean backFaceTranslucent() {
+		return backFaceTranslucent;
+	}
+
+	public boolean beaconBeamDepth() {
+		return beaconBeamDepth;
 	}
 
 	public boolean shouldUseSeparateAo() {

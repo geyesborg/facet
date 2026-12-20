@@ -588,7 +588,7 @@ public final class FacetPackCompiler {
                 float alphaThreshold = resolveAlphaTest(src.getDirectives().getAlphaTestOverride(), kind)
                         .getReference();
                 boolean depthWrite = resolveDepthWrite(kind);
-                boolean faceCull = !isShadowKind;
+                boolean faceCull = !isShadowKind && !rendersBackFaces(kind, directives);
 
                 // Terrain programs carry LESS_OR_EQUAL explicitly, not the DEFAULT:
                 // vanilla terrain runs under GL_LEQUAL (515), set by Minecraft at
@@ -693,7 +693,7 @@ public final class FacetPackCompiler {
             // (isCullFreeStage), and a program that declares no blend mode
             // takes its stage's default blend (defaultBlendOf) instead of
             // the catalog-wide opaque overwrite.
-            boolean depthWrite = resolveDepthWrite(id);
+            boolean depthWrite = resolveDepthWrite(id, directives);
             boolean faceCull = !patch.shadow() && !isCullFreeStage(id);
             DepthCompareOp depthCompareOp = resolveDepthCompareOp(id);
             return new CatalogCompiled(new NonTerrainProgramCatalog.ProgramSpec(
@@ -4217,9 +4217,17 @@ public final class FacetPackCompiler {
      * programs and the other translucent-stage programs included. Two
      * unconditional exceptions stand ahead of the rule: the sky programs
      * (see {@link #isSkyStage}) and the armor glint, each grounded in its
-     * vanilla renderer's masked depth writes.
+     * vanilla renderer's masked depth writes. Two pack-declared exceptions
+     * follow: {@code rain.depth} (OptiFine default false, matching vanilla's
+     * {@code depthMask(false)} weather draws) drives the weather program's
+     * depth write, and {@code beacon.beam.depth} (default false) drives the
+     * beacon beam's. Iris's finer split - rain writes only depthtex0, and
+     * beacon.beam.depth reaches only the beam's opaque inner pass - has no
+     * seat here: the gbuffer keeps a single depth target and Facet draws the
+     * beam as one program, so the directives resolve to the program-wide
+     * write mask.
      */
-    private static boolean resolveDepthWrite(ProgramId id) {
+    private static boolean resolveDepthWrite(ProgramId id, PackDirectives directives) {
         if (isSkyStage(id)) {
             return false;
         }
@@ -4233,7 +4241,31 @@ public final class FacetPackCompiler {
             // not a translucent-stage question.
             return false;
         }
+        if (id == ProgramId.Weather) {
+            return directives.rainDepth();
+        }
+        if (id == ProgramId.BeaconBeam) {
+            return directives.beaconBeamDepth();
+        }
         return true;
+    }
+
+    /**
+     * The terrain form of the {@code backFace.<layer>} directives (OptiFine
+     * default false, back-face culling on - the vanilla terrain state): a
+     * {@code true} declaration frees that layer's back faces, for packs whose
+     * vertex work makes interior faces meaningful. Facet's single cutout
+     * program serves both vanilla cutout layers (CUTOUT and CUTOUT_MIPPED
+     * both route to {@code MAIN_CUTOUT}), so either cutout key frees it.
+     * Shadow kinds never enter: the shadow pass keeps its own culling rule.
+     */
+    private static boolean rendersBackFaces(TerrainPassKind kind, PackDirectives directives) {
+        return switch (kind) {
+            case MAIN_SOLID -> directives.backFaceSolid();
+            case MAIN_CUTOUT -> directives.backFaceCutout() || directives.backFaceCutoutMipped();
+            case MAIN_TRANSLUCENT -> directives.backFaceTranslucent();
+            default -> false;
+        };
     }
 
     /**
