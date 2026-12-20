@@ -60,6 +60,7 @@ import java.util.concurrent.CompletionException;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 public class ShaderPack {
 	private static final Gson GSON = new Gson();
@@ -176,8 +177,11 @@ public class ShaderPack {
 
 			// Scan for all world{ID} folders to support old OptiFine packs with dimension IDs
 			Set<String> foundFolders = new HashSet<>();
-			try {
-				Files.list(root)
+			// Files.list keeps the directory handle open until the stream is closed: leaving it
+			// to the cleaner leaks one handle per pack load and pins the pack directory against
+			// rename/delete on Windows.
+			try (Stream<Path> stream = Files.list(root)) {
+				stream
 					.filter(Files::isDirectory)
 					.map(Path::getFileName)
 					.map(Path::toString)
