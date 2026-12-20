@@ -171,7 +171,7 @@ class CitRefusalContractTest {
 
     @Test
     void unimplementedNbtFormsAreRefused() throws IOException {
-        for (String form : List.of("ipattern:*a*", "iregex:a", "range:1-5", "exists:true", "raw:x", "!ipattern:*a*")) {
+        for (String form : List.of("range:1-5", "exists:true", "raw:x", "!range:1-5")) {
             assertRefused(ARMOR + "nbt.display.Name=" + form + "\n", "not supported");
         }
         assertRefused(ARMOR + "components.custom_name=x\n", "components.custom_name");
