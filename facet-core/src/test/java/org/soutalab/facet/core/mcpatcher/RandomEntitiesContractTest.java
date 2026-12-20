@@ -446,7 +446,7 @@ class RandomEntitiesContractTest {
         // case-misspelling: none may be dropped, or the gated skin would
         // match every mob and shadow the later plain entry.
         List<String> conditions = List.of(
-                "baby.1=true", "name.1=Bob", "professions.1=0", "colors.1=red",
+                "name.1=Bob", "professions.1=0", "colors.1=red",
                 "health.1=50", "moonPhase.1=0", "sizes.1=2", "frobnicate.1=x", "Baby.1=true",
                 // Documented nbt.N.TAG ends in the tag name, not the
                 // entry index; it must fail closed like the rest.
@@ -549,8 +549,8 @@ class RandomEntitiesContractTest {
         // Every seat that retains an entry as never-matching names the
         // reason, so the runtime WARN log can tell the pack author why.
         MobRuleList unsupported = MobRuleList.parse(McPatcherProperties.parse(
-                "skins.1=2\nbaby.1=true\nskins.2=3\n"));
-        assertEquals(List.of("entry .1 never matches: unsupported condition key 'baby.1'"),
+                "skins.1=2\nprofessions.1=0\nskins.2=3\n"));
+        assertEquals(List.of("entry .1 never matches: unsupported condition key 'professions.1'"),
                 unsupported.diagnostics());
 
         MobRuleList nbt = MobRuleList.parse(McPatcherProperties.parse(
@@ -579,12 +579,12 @@ class RandomEntitiesContractTest {
         PackResourceSource source = PackResourceSource.ofMap(Map.ofEntries(
                 Map.entry("assets/minecraft/optifine/random/entity/zombie/zombie2.png", new byte[]{1}),
                 Map.entry("assets/minecraft/optifine/random/entity/zombie/zombie.properties",
-                        "skins.1=2\nbaby.1=true\n".getBytes(StandardCharsets.UTF_8))));
+                        "skins.1=2\nprofessions.1=0\n".getBytes(StandardCharsets.UTF_8))));
         MobPackScanner.Result scanned = MobPackScanner.scan(source);
         assertEquals(1, scanned.warnings().size());
         assertEquals("assets/minecraft/optifine/random/entity/zombie/zombie.properties",
                 scanned.warnings().get(0).path());
-        assertTrue(scanned.warnings().get(0).warning().contains("'baby.1'"));
+        assertTrue(scanned.warnings().get(0).warning().contains("'professions.1'"));
     }
 
     @Test
@@ -772,6 +772,60 @@ class RandomEntitiesContractTest {
         }
     }
 
+    private static String resolveBaby(MobRuleList rules, boolean baby) {
+        return RandomEntityResolver.resolveWithSeed(
+                0, "base.png", List.of("base.png", "v2.png", "v3.png"), rules, 0, 64, 0, "minecraft:plains", baby);
+    }
+
+    @Test
+    void babyConditionMatchesLiveChildState() {
+        MobRuleList babyOnly = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2\nbaby.1=true\nskins.2=3\n"));
+        assertFalse(babyOnly.entries().get(0).neverMatches());
+        assertTrue(babyOnly.diagnostics().isEmpty());
+        assertEquals(Boolean.TRUE, babyOnly.entries().get(0).baby());
+        assertNull(babyOnly.entries().get(1).baby(), "no baby.N means any age");
+        assertEquals("v2.png", resolveBaby(babyOnly, true));
+        assertEquals("v3.png", resolveBaby(babyOnly, false),
+                "adult falls through to the plain entry, baby entry does not shadow it");
+        // The adult-state shorthand never matches baby.1=true.
+        assertEquals("v3.png", resolve(babyOnly, 0, 64, "minecraft:plains"));
+
+        MobRuleList adultOnly = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2\nbaby.1=false\nskins.2=3\n"));
+        assertEquals("v3.png", resolveBaby(adultOnly, true));
+        assertEquals("v2.png", resolveBaby(adultOnly, false));
+
+        // baby.N ANDs with the other conditions, it does not replace them.
+        MobRuleList babyInDesert = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2\nbaby.1=true\nbiomes.1=desert\nskins.2=3\n"));
+        assertEquals("v3.png", resolveBaby(babyInDesert, true), "baby in plains: biome still gates");
+        assertEquals("v2.png", RandomEntityResolver.resolveWithSeed(
+                0, "base.png", List.of("base.png", "v2.png", "v3.png"), babyInDesert,
+                0, 64, 0, "minecraft:desert", true));
+
+        // Case/whitespace in the value is tolerated; the key stays case-sensitive.
+        MobRuleList padded = MobRuleList.parse(McPatcherProperties.parse("skins.1=2\nbaby.1= True \n"));
+        assertEquals("v2.png", resolveBaby(padded, true));
+
+        // Anything that is not true/false fails closed with a diagnostic,
+        // and professions.N beside a valid baby.N still refuses the entry.
+        for (String props : List.of(
+                "skins.1=2\nbaby.1=yes\nskins.2=3\n",
+                "skins.1=2\nbaby.1=1\nskins.2=3\n",
+                "skins.1=2\nbaby.1=\nskins.2=3\n",
+                "skins.1=2\nbaby.1=true\nprofessions.1=0\nskins.2=3\n")) {
+            MobRuleList rules = MobRuleList.parse(McPatcherProperties.parse(props));
+            assertTrue(rules.entries().get(0).neverMatches(), props);
+            assertEquals(1, rules.diagnostics().size(), props);
+            assertEquals("v3.png", resolveBaby(rules, true), props);
+            assertEquals("v3.png", resolveBaby(rules, false), props);
+        }
+        MobRuleList invalid = MobRuleList.parse(McPatcherProperties.parse("skins.1=2\nbaby.1=yes\n"));
+        assertEquals(List.of("entry .1 never matches: 'baby.1' is not true or false"),
+                invalid.diagnostics());
+    }
+
     @Test
     void conditionOnlyEntriesFailClosedInsteadOfUniform() {
         // Conditions with no skins.N/textures.N used to create no entry at
@@ -800,11 +854,10 @@ class RandomEntitiesContractTest {
                     props + ": later plain entry still applies");
         }
 
-        // The unsupported-condition reason is kept alongside the missing
-        // skins, so the author sees both problems.
+        // baby.N is a supported condition now, so a baby-only entry
+        // reports only the missing skins.
         MobRuleList baby = MobRuleList.parse(McPatcherProperties.parse("baby.1=true\n"));
         assertEquals(List.of(
-                "entry .1 never matches: unsupported condition key 'baby.1'",
                 "entry .1 never matches: no 'skins.1'/'textures.1' for its conditions"),
                 baby.diagnostics());
 

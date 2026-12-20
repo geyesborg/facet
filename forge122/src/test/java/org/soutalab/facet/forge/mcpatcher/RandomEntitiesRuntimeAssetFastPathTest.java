@@ -153,6 +153,34 @@ class RandomEntitiesRuntimeAssetFastPathTest {
     }
 
     @Test
+    void babyRuleReResolvesWhenTheEntityGrowsUp() throws IOException {
+        Map<String, byte[]> files = new java.util.HashMap<>();
+        files.put("assets/minecraft/mcpatcher/mob/zombie/zombie_2.png", PNG);
+        files.put("assets/minecraft/mcpatcher/mob/zombie/zombie_3.png", PNG);
+        files.put("assets/minecraft/mcpatcher/mob/zombie/zombie.properties",
+                "skins.1=2\nbaby.1=true\nskins.2=3\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        MobPackScanner.Index index = MobPackScanner.scan(PackResourceSource.ofMap(files)).index();
+        assertFalse(index.isEmpty(), "fixture pack must be non-empty");
+        RandomEntitiesRuntime.install(index);
+
+        EntityZombie entity = zombie(21);
+        entity.setChild(true);
+        ResourceLocation baby = RandomEntitiesRuntime.resolve(entity, ZOMBIE);
+        assertTrue(baby.getPath().endsWith("zombie_2.png"), "baby skin, got " + baby);
+        assertSame(baby, RandomEntitiesRuntime.resolve(entity, ZOMBIE), "cached while still a baby");
+
+        entity.setChild(false);
+        ResourceLocation adult = RandomEntitiesRuntime.resolve(entity, ZOMBIE);
+        assertTrue(adult.getPath().endsWith("zombie_3.png"),
+                "growing up drops the cached baby answer, got " + adult);
+        assertSame(adult, RandomEntitiesRuntime.resolve(entity, ZOMBIE), "cached while adult");
+
+        entity.setChild(true);
+        assertEquals(baby, RandomEntitiesRuntime.resolve(entity, ZOMBIE),
+                "becoming a baby again re-resolves to the baby skin");
+    }
+
+    @Test
     void reinstallDropsTheTextureKeyedAssetAnswers() throws IOException {
         RandomEntitiesRuntime.install(zombiePack());
         EntityZombie entity = zombie(5);

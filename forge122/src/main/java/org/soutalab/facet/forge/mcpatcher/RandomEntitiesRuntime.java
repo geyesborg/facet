@@ -48,6 +48,9 @@ public final class RandomEntitiesRuntime {
         final int origY;
         final int origZ;
         final String origBiome;
+        // Live child state at last resolution, unlike the first-seen
+        // origin above: baby.N must re-evaluate when a baby grows up.
+        boolean baby;
 
         ExtraInfo(EntityLivingBase entity, int seed, int origX, int origY, int origZ, String origBiome) {
             this.entityRef = new WeakReference<>(entity);
@@ -56,6 +59,7 @@ public final class RandomEntitiesRuntime {
             this.origY = origY;
             this.origZ = origZ;
             this.origBiome = origBiome;
+            this.baby = entity.isChild();
         }
     }
 
@@ -119,9 +123,16 @@ public final class RandomEntitiesRuntime {
             String cacheKey = RandomEntityCache.key(baseTexture.toString(), entityId);
             ExtraInfo existing = EXTRA_INFO.get(entityId);
             if (existing != null && existing.entityRef.get() == entity) {
-                ResourceLocation cached = TEXTURE_CACHE.get(cacheKey);
-                if (cached != null) {
-                    return cached;
+                if (existing.baby != entity.isChild()) {
+                    // Grew up (or was made a baby): baby.N answers are
+                    // stale for every texture of this entity.
+                    existing.baby = entity.isChild();
+                    TEXTURE_CACHE.evictEntity(entityId);
+                } else {
+                    ResourceLocation cached = TEXTURE_CACHE.get(cacheKey);
+                    if (cached != null) {
+                        return cached;
+                    }
                 }
             } else if (existing != null) {
                 // Entity ID was recycled for a new entity instance (e.g. world reload or respawn).
@@ -139,7 +150,8 @@ public final class RandomEntitiesRuntime {
                     info.origX,
                     info.origY,
                     info.origZ,
-                    info.origBiome);
+                    info.origBiome,
+                    entity.isChild());
             ResourceLocation resolved = chosenPath.equals(baseAssetPath)
                     ? baseTexture
                     : toResourceLocation(chosenPath, baseTexture);
