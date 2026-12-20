@@ -23,6 +23,15 @@ public class MergedBooleanOption {
             return null;
         }
 
+        // An option defined in several files must be defined identically in all of them. A
+        // CONST bool merging with a DEFINE #define of the same name and default keeps
+        // whichever definition came first - the option's edit path and its menu admission
+        // then depend on file scan order; it is ambiguous like a differing default. The
+        // string twin's merge already refuses a type mismatch this way.
+        if (this.option.getType() != other.option.getType()) {
+            return null;
+        }
+
         BooleanOption option;
 
         // TODO: Collect all known comments

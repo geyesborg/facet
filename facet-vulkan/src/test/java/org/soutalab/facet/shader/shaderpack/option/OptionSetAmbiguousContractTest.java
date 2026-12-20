@@ -132,4 +132,29 @@ class OptionSetAmbiguousContractTest {
 
         assertFalse(builder.build().getStringOptions().containsKey("QUALITY"));
     }
+
+    @Test
+    void sameDefaultWithADifferentTypeIsAmbiguousInBothOrders() {
+        OptionSet.Builder defineFirst = OptionSet.builder();
+        defineFirst.addBooleanOption(location(0), new BooleanOption(OptionType.DEFINE, "FEATURE", null, true));
+        defineFirst.addBooleanOption(location(1), new BooleanOption(OptionType.CONST, "FEATURE", null, true));
+        assertFalse(defineFirst.build().getBooleanOptions().containsKey("FEATURE"),
+                "a CONST bool and a #define of the same name and default must not merge");
+
+        OptionSet.Builder constFirst = OptionSet.builder();
+        constFirst.addBooleanOption(location(0), new BooleanOption(OptionType.CONST, "FEATURE", null, true));
+        constFirst.addBooleanOption(location(1), new BooleanOption(OptionType.DEFINE, "FEATURE", null, true));
+        assertFalse(constFirst.build().getBooleanOptions().containsKey("FEATURE"));
+    }
+
+    @Test
+    void sameTypeAndDefaultStillMergeWithBothLocations() {
+        OptionSet.Builder builder = OptionSet.builder();
+        builder.addBooleanOption(location(0), new BooleanOption(OptionType.CONST, "FEATURE", null, true));
+        builder.addBooleanOption(location(1), new BooleanOption(OptionType.CONST, "FEATURE", null, true));
+
+        OptionSet set = builder.build();
+        assertTrue(set.getBooleanOptions().containsKey("FEATURE"));
+        assertEquals(2, set.getBooleanOptions().get("FEATURE").getLocations().size());
+    }
 }
