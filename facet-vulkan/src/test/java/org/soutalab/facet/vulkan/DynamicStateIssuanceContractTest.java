@@ -359,6 +359,42 @@ class DynamicStateIssuanceContractTest {
                         + " (VUID-07831/07832/07834/07847)");
     }
 
+    // #2547, capture-flush half: the drain issues a group's state, then offers the group
+    // to the batch capture, and only then draws it directly when the capture refused. The
+    // capture flushes the open segment at its own refusal seats (record store full,
+    // ordered-kind switch, capture retry, 257th interned state) before returning false;
+    // that flush resets the trackers and, on the offload arm, splices recording into a
+    // fresh auxiliary command buffer. The drain's own flush then finds an empty segment
+    // and reports nothing executed, so a re-issue gated on its return value never runs
+    // and the direct draw records with viewport, scissor, depth bias and stencil test
+    // enable never issued in its buffer (VUID-07831/07832/07834/07847 at the first
+    // inventory frame, measured again on main with the drain-head, segment and model-run
+    // resets already in). The re-issue before the direct fallback must be unconditional;
+    // the issuers dedup, so it costs nothing when nothing flushed.
+    @Test
+    void directFallbackReissuesGroupStateUnconditionallyAfterCaptureRefusal() throws IOException {
+        String body = methodBody(read(VULKAN + "Lane2ImmediateRecorder.java"),
+                "void drawPendingImmediateForTarget(long target)");
+        int capture = body.indexOf("batchCaptured = facet$tryCaptureBatchGroup(");
+        assertTrue(capture >= 0, "the drain still offers each group to the batch capture");
+        int reissue = body.indexOf("facet$setGroupViewport(", capture);
+        assertTrue(reissue > capture,
+                "the direct fallback must re-issue the group's viewport/scissor after the"
+                        + " capture attempt");
+        assertTrue(!enclosedByIf(body, reissue, "facet$flushBatchSegment()"),
+                "the fallback re-issue must not be gated on facet$flushBatchSegment()'s"
+                        + " return value - the capture's own internal flush already reset the"
+                        + " trackers (and may have spliced into a fresh command buffer) before"
+                        + " refusing, leaving the drain's flush an empty segment to report"
+                        + " (VUID-07831/07832/07834/07847)");
+        int bias = body.indexOf("facet$issueGroupDepthBias(group)", reissue);
+        int blendStencil = body.indexOf("facet$issueGroupBlendStencil(group)", reissue);
+        int fallback = body.indexOf("facet$drawGroupDirect(", reissue);
+        assertTrue(bias > reissue && blendStencil > reissue && fallback > blendStencil,
+                "depth bias and blend/stencil must re-issue with the viewport, before the"
+                        + " direct fallback draw");
+    }
+
     // #2547, fullscreen half: the flash reproduces only in fullscreen, where the main
     // target is the borrowed present image and the flip seats (negative-height viewport,
     // inverted front face, composite row order) are live; windowed composed present never
