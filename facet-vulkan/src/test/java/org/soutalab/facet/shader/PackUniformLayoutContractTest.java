@@ -783,6 +783,29 @@ class PackUniformLayoutContractTest {
     }
 
     /**
+     * The wall-clock set Iris feeds per tick ({@code currentDate} ivec3,
+     * {@code currentTime} ivec3, {@code currentYearTime} ivec2 of seconds
+     * into/remaining in the year) had no writer, so a declaring pack read
+     * the harvest's zeros. The block now carries the fed wall clock.
+     */
+    @Test
+    void wallClockUniformsWriteTheFedValues() {
+        ShaderFrameState state = new ShaderFrameState();
+        state.currentDate.set(2026, 12, 19);
+        state.currentTime.set(20, 4, 31);
+        state.currentYearTime.set(30_485_071, 1_050_929);
+        Std140UniformPacker packer = Std140UniformPacker.buildStandard(null, state);
+        PackUniformLayout layout = packer.layout();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ubo = arena.allocate(layout.blockSizeBytes());
+            packer.writeFrame(ubo, new FrameContext(1L, 0, 0.0f), state);
+            assertIVec3(ubo, layout, "currentDate", 2026, 12, 19);
+            assertIVec3(ubo, layout, "currentTime", 20, 4, 31);
+            assertIVec2(ubo, layout, "currentYearTime", 30_485_071, 1_050_929);
+        }
+    }
+
+    /**
      * The R-218 unsupplied visibility: a harvested member that is neither a
      * builtin, nor a custom, nor declared with an initializer falls to the
      * zero writer AND is retained by name on the packer, in harvest order,

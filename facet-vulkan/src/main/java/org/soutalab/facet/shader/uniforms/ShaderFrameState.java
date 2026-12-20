@@ -11,6 +11,8 @@ import org.joml.Vector3d;
 import org.joml.Vector3dc;
 import org.joml.Vector3f;
 import org.joml.Vector3fc;
+import org.joml.Vector2i;
+import org.joml.Vector3i;
 import org.joml.Vector4f;
 import org.joml.Vector4fc;
 
@@ -361,6 +363,18 @@ public final class ShaderFrameState {
      * {@code currentPlayerArmor = armorValue/maxPlayerArmor}.
      */
     public float maxPlayerArmor = 50.0f;
+     /**
+     * The device's wall-clock date and time as the Iris-exclusive packs read
+     * them: {@code currentDate} = (year, month, day-of-month),
+     * {@code currentTime} = (hour, minute, second),
+     * {@code currentYearTime} = (seconds elapsed in the year, seconds
+     * remaining in the year) - the same components IrisTimeUniforms composes
+     * from LocalDateTime. Filled by the host feeder per frame; all zeros
+     * until the first fill.
+     */
+    public final Vector3i currentDate = new Vector3i();
+    public final Vector3i currentTime = new Vector3i();
+    public final Vector2i currentYearTime = new Vector2i();
 
     public boolean isFlying = false;
     /**
@@ -475,6 +489,8 @@ public final class ShaderFrameState {
         target.maxPlayerHunger = maxPlayerHunger; target.currentPlayerAir = currentPlayerAir;
         target.maxPlayerAir = maxPlayerAir;
         target.currentPlayerArmor = currentPlayerArmor; target.maxPlayerArmor = maxPlayerArmor;
+        target.currentDate.set(currentDate); target.currentTime.set(currentTime);
+        target.currentYearTime.set(currentYearTime);
     }
 
     /** Copies {@code source} into this instance; see {@link #copyInto(ShaderFrameState)}. */

@@ -396,6 +396,9 @@ public final class ShaderFrameStateFeeder {
             state.playerLookVector.set((float) look.x, (float) look.y, (float) look.z);
 
         }
+        // The wall-clock date/time uniforms (Iris' currentDate/currentTime/
+        // currentYearTime): device local time, refreshed per frame.
+        fillDateTimeUniforms(state, java.time.LocalDateTime.now());
         // The main hand is a game setting, present whether or not a player
         // entity currently exists (R-218).
         state.isRightHanded = mc.gameSettings.mainHand == EnumHandSide.RIGHT;
@@ -1247,6 +1250,23 @@ public final class ShaderFrameStateFeeder {
         for (String modern : NEVER_MATCH_BIOMES) {
             biomeIdsByDefine.putIfAbsent("BIOME_" + modern.toUpperCase(root), BIOME_NEVER_MATCH);
         }
+    }
+
+    /**
+     * The wall-clock date/time uniforms the packs read (Iris'
+     * {@code currentDate}/{@code currentTime}/{@code currentYearTime}):
+     * date = (year, month, day), time = (hour, minute, second),
+     * yearTime = (seconds elapsed in the year, seconds remaining) - the
+     * exact component math Iris' IrisTimeUniforms applies to LocalDateTime.
+     * Pure and device-free so the mapping is directly testable.
+     */
+    static void fillDateTimeUniforms(ShaderFrameState state, java.time.LocalDateTime dateTime) {
+        state.currentDate.set(dateTime.getYear(), dateTime.getMonthValue(), dateTime.getDayOfMonth());
+        state.currentTime.set(dateTime.getHour(), dateTime.getMinute(), dateTime.getSecond());
+        int secondsIntoYear = (dateTime.getDayOfYear() - 1) * 86400
+                + dateTime.getHour() * 3600 + dateTime.getMinute() * 60 + dateTime.getSecond();
+        state.currentYearTime.set(secondsIntoYear,
+                dateTime.toLocalDate().lengthOfYear() * 86400 - secondsIntoYear);
     }
 
     /** The packs' lightning position: the first live bolt in player space, or all zero. */
