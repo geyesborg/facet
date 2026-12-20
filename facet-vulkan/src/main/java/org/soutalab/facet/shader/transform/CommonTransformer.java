@@ -228,7 +228,14 @@ public class CommonTransformer {
 			applyClip.append("gl_ClipDistance[").append(plane)
 				.append("] = dot(glsm_ClipPlane[").append(plane).append("], _cp_ep); ");
 		}
+		final String applyPlanes = applyClip.append("} }").toString();
 		root.prependMain(zeroClip.append('}').toString());
-		root.appendMain(applyClip.append("} }").toString());
+		// A pack vertex main that early-returns left the appended epilogue
+		// unreachable on that path - the zeroed defaults stood, every enabled
+		// plane read distance 0 (inside the kept half-space), and geometry the
+		// game asked to clip rendered anyway. Run the application before every
+		// return, the same coverage the SDL-GPU form above already had.
+		injectBeforeMainReturns(root, applyPlanes);
+		root.appendMain(applyPlanes);
 	}
 }
