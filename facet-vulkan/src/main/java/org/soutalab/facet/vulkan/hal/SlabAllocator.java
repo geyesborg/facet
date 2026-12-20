@@ -438,10 +438,12 @@ public final class SlabAllocator {
                 // #1626 instrument: name the collection that frees a dedicated slab, with both
                 // currency values at the moment of the free, so a leg log can prove which
                 // collection site unmapped a still-sampled allocation's memory.
-                System.out.println("[Facet] FACET_SLAB_FREE site=collectCompleted slab="
-                        + pending.record.slabIndex + " size=" + pending.record.size
-                        + " keyed=" + pending.timelineValue + " completed=" + completedTimelineValue
-                        + " frameKeyed=" + pending.frameSequence + " frameCompleted=" + completedFrameSequence);
+                if (org.soutalab.facet.vulkan.VulkanDiagnostics.enabled()) {
+                    System.out.println("[Facet] FACET_SLAB_FREE site=collectCompleted slab="
+                            + pending.record.slabIndex + " size=" + pending.record.size
+                            + " keyed=" + pending.timelineValue + " completed=" + completedTimelineValue
+                            + " frameKeyed=" + pending.frameSequence + " frameCompleted=" + completedFrameSequence);
+                }
                 freeSlab(pending.record);
             }
         }
@@ -724,7 +726,7 @@ public final class SlabAllocator {
     }
 
     private void freeSlab(SlabRecord record) {
-        if (record.oversized) {
+        if (record.oversized && org.soutalab.facet.vulkan.VulkanDiagnostics.enabled()) {
             // #1626 instrument: a dedicated (oversized) slab free is a vkFreeMemory, i.e. a VA
             // unmap; pooled slabs are kept for reuse and never reach here outside teardown.
             System.out.println("[Facet] FACET_SLAB_FREE site=freeSlab slab=" + record.slabIndex

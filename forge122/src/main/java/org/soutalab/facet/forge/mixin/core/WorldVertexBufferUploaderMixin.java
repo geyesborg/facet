@@ -238,7 +238,7 @@ public abstract class WorldVertexBufferUploaderMixin {
     private void facet$countGlUpload(BufferBuilder buffer, CallbackInfo info) {
         facet$glUploads++;
         if (org.soutalab.facet.vulkan.PeriodicLog.enabled() && facet$offers % 500 == 0 && facet$offers > 0) {
-            System.out.println("facet uploads: offers=" + facet$offers + " glUploads=" + facet$glUploads);
+            org.soutalab.facet.vulkan.FacetLogLimiter.emit("facet uploads: offers=" + facet$offers + " glUploads=" + facet$glUploads);
         }
     }
 
@@ -285,9 +285,9 @@ public abstract class WorldVertexBufferUploaderMixin {
             // Gated with the rest of the repeating diagnostics: measured in the user's own shape, this line and the
             // arrival table below were 1,299 of 2,152 log lines in 120 s, which is the largest remaining log-volume
             // source. A validation run or -Dfacet.vulkan.diagnostics=true keeps them.
-            System.out.println("facet offer decisions: offers=" + facet$offers + " accepted="
+            org.soutalab.facet.vulkan.FacetLogLimiter.emit("facet offer decisions: offers=" + facet$offers + " accepted="
                     + facet$acceptedByBackend + " glBodyCompleted=" + facet$glUploads);
-            System.out.println("[Facet] FACET_REFUSALS_BY_FORMAT " + facet$refusalsByFormat);
+            org.soutalab.facet.vulkan.FacetLogLimiter.emit("[Facet] FACET_REFUSALS_BY_FORMAT " + facet$refusalsByFormat);
         }
         boolean accepted = false;
         int facet$decidedFormat = -1;
@@ -360,7 +360,7 @@ public abstract class WorldVertexBufferUploaderMixin {
                     for (int i = 0; i < facet$verticesByFormat.length; i++) {
                         vertexTable.append(i).append(':').append(facet$verticesByFormat[i]).append(' ');
                     }
-                    System.out.println("[Facet] FACET_ARRIVALS total=" + facet$arrivalTotal
+                    org.soutalab.facet.vulkan.FacetLogLimiter.emit("[Facet] FACET_ARRIVALS total=" + facet$arrivalTotal
                             + " byFormat=[" + table.toString().trim() + "]"
                             + " verticesByFormat=[" + vertexTable.toString().trim() + "]");
                     for (java.util.Map.Entry<String, Integer> shape : facet$unmappedShapes.entrySet()) {

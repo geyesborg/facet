@@ -6,27 +6,27 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The diagnostics gate's launch-time resolution (issue #1561): an explicit
- * {@code -Dfacet.vulkan.diagnostics} value wins over the validation-layer term, so a frame-time
- * leg can decline the repeating censuses (and the batch timings that follow them) without
- * declining the Khronos layer. A run that names no value keeps the layer term's answer, so
- * census legs keep their default.
+ * The diagnostics gate's launch-time resolution: repeating diagnostic lines are
+ * opt-in. An explicit {@code -Dfacet.vulkan.diagnostics=true} requests them; absent
+ * or false means off, including in a validation session - the validation term used
+ * to default the gate on, and a validation run's log filled with per-500-batch
+ * censuses (FACET_RECORD / FACET_ACCEPTED / FACET_ARRIVALS) nobody asked for
+ * (2026-12-19).
  */
 class VulkanDiagnosticsResolveTest {
 
     @Test
-    void explicitFalseDeclinesDiagnosticsEvenWithValidation() {
-        assertFalse(VulkanDiagnostics.facet$resolveEnabled("false", true));
+    void explicitTrueRequestsDiagnostics() {
+        assertTrue(VulkanDiagnostics.facet$resolveEnabled("true"));
     }
 
     @Test
-    void explicitTrueRequestsDiagnosticsWithoutValidation() {
-        assertTrue(VulkanDiagnostics.facet$resolveEnabled("true", false));
+    void explicitFalseDeclinesDiagnostics() {
+        assertFalse(VulkanDiagnostics.facet$resolveEnabled("false"));
     }
 
     @Test
-    void absentValueFallsBackToTheValidationTerm() {
-        assertTrue(VulkanDiagnostics.facet$resolveEnabled(null, true));
-        assertFalse(VulkanDiagnostics.facet$resolveEnabled(null, false));
+    void absentValueIsOff() {
+        assertFalse(VulkanDiagnostics.facet$resolveEnabled(null));
     }
 }

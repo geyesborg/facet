@@ -1049,7 +1049,7 @@ final class PresentSwapchain {
         // something changed rather than where the session ended up. This heartbeat is what makes the present path
         // readable at the end of a run: whether the per-frame call arrives, and if it does not present, which gate
         // returned it.
-        if (frame.presentHookCalls <= 3 || frame.presentHookCalls % 300 == 0) {
+        if (frame.presentHookCalls <= 3 || (frame.presentHookCalls % 300 == 0 && PeriodicLog.enabled())) {
             System.out.println("[Facet] FACET_PRESENT hookCalls=" + frame.presentHookCalls
                     + " attempts=" + funnel.presentAttempts + " presented=" + seatOwner.framePresentedFromVulkan
                     + " failures=" + funnel.presentFailures + " swapsSkipped=" + funnel.glSwapsSkipped

@@ -300,7 +300,10 @@ public final class FacetLightCache {
                 String summary = funnelSummary();
                 if (!summary.equals(funnelLastPeriodicSummary)) {
                     funnelLastPeriodicSummary = summary;
-                    System.out.println("[Facet] FACET_FUNNEL_SUMMARY " + summary);
+                    // Periodic print is opt-in (PeriodicLog, default off); exit/shutdown print stays.
+                    if (org.soutalab.facet.vulkan.PeriodicLog.enabled()) {
+                        System.out.println("[Facet] FACET_FUNNEL_SUMMARY " + summary);
+                    }
                 }
             }
             if (!funnelApplies(ENABLED, lightValue, world.isRemote, isClientMainThread())) {

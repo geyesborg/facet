@@ -37,11 +37,33 @@ final class BackendDiagnostics {
         // dropped its batches, a stalled device, a refused window) was discarded unprinted the next time the report or
         // F3 asked - RLCraft's 741 ordering-flush failures were visible only as a counter. One tag, so the log
         // limiter bounds it (-Dfacet.debug.logLinesPerTag lifts the bound for a verification run).
-        // Each distinct message once: some records are informational and repeat every frame (the light map's name),
-        // and thousands of copies would bury the failures this line exists for.
-        if (this.printedRecords.size() < 4096 && this.printedRecords.add(diagnostic)) {
-            System.out.println("[Facet] FACET_RECORD " + diagnostic);
+        // Each distinct message shape once: some records are informational and repeat every frame (the light map's
+        // name), and others carry counters (the immediate-format histogram, a frame number), so exact-message
+        // dedupe let every batch print a "new" line - measured 2026-12-19 filling a session log. Digit runs are
+        // normalised out of the dedupe key, so a repeating shape prints its first instance and no more; the
+        // bounded-tag limiter is the second bound. The full message still lands in lines() above.
+        if (this.printedRecords.size() < 4096 && this.printedRecords.add(recordShape(diagnostic))) {
+            FacetLogLimiter.emit("[Facet] FACET_RECORD " + diagnostic);
         }
+    }
+
+    /** The dedupe key for a recorded message: digit runs collapsed, so counter-carrying repeats share a shape. */
+    static String recordShape(String diagnostic) {
+        StringBuilder shape = new StringBuilder(diagnostic.length());
+        boolean inDigits = false;
+        for (int i = 0; i < diagnostic.length(); i++) {
+            char c = diagnostic.charAt(i);
+            if (c >= '0' && c <= '9') {
+                if (!inDigits) {
+                    shape.append('#');
+                    inDigits = true;
+                }
+            } else {
+                shape.append(c);
+                inDigits = false;
+            }
+        }
+        return shape.toString();
     }
 
     /** {@return the current snapshot lines (what the backend's describe() appends).} */

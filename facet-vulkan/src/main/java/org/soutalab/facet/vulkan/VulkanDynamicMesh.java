@@ -1436,6 +1436,10 @@ public final class VulkanDynamicMesh {
         if (lifecycleLogged > LIFECYCLE_LOG_LIMIT && lifecycleLogged % 100 != 0) {
             return;
         }
+        // Bounded first lines stay; periodic repeats are opt-in (PeriodicLog, default off).
+        if (lifecycleLogged > LIFECYCLE_LOG_LIMIT && !PeriodicLog.enabled()) {
+            return;
+        }
         System.out.println("[Facet] FACET_MODEL_MESH " + event + " list=" + listId + " generation=" + generation
                 + " " + describeModel() + " committed=" + COMMITTED.size());
     }

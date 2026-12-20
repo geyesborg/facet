@@ -335,11 +335,13 @@ public class TextureAtlasMixin implements TextureMapExtension {
     @Unique
     private static void facet$finishAnimationCount(boolean gated) {
         if (++facet$animCalls == FACET_ANIM_TICK_WINDOW) {
-            System.out.println("[Facet] FACET_ANIM_TICK calls=" + FACET_ANIM_TICK_WINDOW
-                    + " total=" + facet$animTotal
-                    + " ticked=" + facet$animTicked
-                    + " gated=" + gated
-                    + " tickedNames=" + facet$animTickedNames);
+            if (org.soutalab.facet.vulkan.PeriodicLog.enabled()) {
+                System.out.println("[Facet] FACET_ANIM_TICK calls=" + FACET_ANIM_TICK_WINDOW
+                        + " total=" + facet$animTotal
+                        + " ticked=" + facet$animTicked
+                        + " gated=" + gated
+                        + " tickedNames=" + facet$animTickedNames);
+            }
             facet$resetAnimationCount();
         }
     }

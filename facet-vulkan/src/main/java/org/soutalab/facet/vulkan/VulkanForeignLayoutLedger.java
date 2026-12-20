@@ -209,7 +209,7 @@ final class VulkanForeignLayoutLedger {
                 foreignLayoutEpoch++;
             }
             if (applied > 0 && (sharedLayoutLogs < SHARED_LAYOUT_LOGS
-                    || foreignLayoutCommits % SHARED_LAYOUT_PERIODIC == 0)) {
+                    || (foreignLayoutCommits % SHARED_LAYOUT_PERIODIC == 0 && PeriodicLog.enabled()))) {
                 sharedLayoutLogs++;
                 System.out.println("[Facet] FACET_SHARED_LAYOUT_COMMIT cmd=0x" + Long.toHexString(address)
                         + " token=" + recording.id + " applied=" + applied + " commits=" + foreignLayoutCommits);
@@ -671,7 +671,8 @@ final class VulkanForeignLayoutLedger {
                 ownedFrameReconcileRejections++;
                 applier = ownedFrameLayoutApplier;
                 if (ownedFrameReconcileRejectionLogs < SHARED_LAYOUT_LOGS
-                        || ownedFrameReconcileRejections % SHARED_LAYOUT_PERIODIC == 0) {
+                        || (ownedFrameReconcileRejections % SHARED_LAYOUT_PERIODIC == 0
+                                && PeriodicLog.enabled())) {
                     ownedFrameReconcileRejectionLogs++;
                     System.out.println("[Facet] FACET_OWNED_LAYOUT_RECONCILE_REJECTED image=0x"
                             + Long.toHexString(image)
@@ -693,12 +694,16 @@ final class VulkanForeignLayoutLedger {
                 ownedFrameReconciles++;
                 if (ownedFrameReconcileLogs < SHARED_LAYOUT_LOGS
                         || ownedFrameReconciles % SHARED_LAYOUT_PERIODIC == 0) {
+                    boolean bounded = ownedFrameReconcileLogs < SHARED_LAYOUT_LOGS;
                     ownedFrameReconcileLogs++;
                     long second = System.currentTimeMillis() / 1000L;
-                    System.out.println("[Facet] FACET_OWNED_LAYOUT_RECONCILE image=0x"
-                            + Long.toHexString(image)
-                            + " ledgerWas=" + ledgerWas + " owner=" + ownerLayout
-                            + " count=" + ownedFrameReconciles + " eventSecond=" + second);
+                    // Bounded first lines stay; periodic repeats are opt-in. The probe below runs either way.
+                    if (bounded || PeriodicLog.enabled()) {
+                        System.out.println("[Facet] FACET_OWNED_LAYOUT_RECONCILE image=0x"
+                                + Long.toHexString(image)
+                                + " ledgerWas=" + ledgerWas + " owner=" + ownerLayout
+                                + " count=" + ownedFrameReconciles + " eventSecond=" + second);
+                    }
                     Discrim1494WalkProbe.reconcile(second);
                 }
             }
@@ -809,7 +814,7 @@ final class VulkanForeignLayoutLedger {
                 recording = new LayoutRecording(commandBuffer, ++layoutRecordingIds, true);
                 RECORDINGS.put(address, recording);
                 foreignLayoutUnbound++;
-                if (foreignLayoutUnbound <= 3 || foreignLayoutUnbound % 500 == 0) {
+                if (foreignLayoutUnbound <= 3 || (foreignLayoutUnbound % 500 == 0 && PeriodicLog.enabled())) {
                     System.out.println("[Facet] FACET_SHARED_LAYOUT_UNBOUND cmd=0x"
                             + Long.toHexString(commandBuffer) + " image=0x" + Long.toHexString(image)
                             + " (no submission token is open for this command buffer, so a recorded transition is"

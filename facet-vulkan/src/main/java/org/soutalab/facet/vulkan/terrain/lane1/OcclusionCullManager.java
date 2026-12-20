@@ -226,7 +226,7 @@ public final class OcclusionCullManager {
             censusHiZGuardedFrames++;
         }
         long frame = ++this.censusFrames;
-        if (censusDue(frame)) {
+        if (censusDue(frame) && (frame == 1L || org.soutalab.facet.vulkan.PeriodicLog.enabled())) {
             System.out.println("[Facet] FACET_OCCLUSION_CENSUS " + censusSummary());
         }
         if (!this.occlusionActive) {

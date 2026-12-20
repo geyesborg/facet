@@ -126,12 +126,13 @@ public final class FacetLogLimiter {
 
     /**
      * {@return whether a line may be printed}. Only bounded tags are counted at all; an
-     * unlisted tag, a line that is not the renderer's, and any line while periodic logs are
-     * enabled pass without touching the counts.
+     * unlisted tag, a line that is not the renderer's, and any line while periodic logs or
+     * diagnostics are explicitly enabled pass without touching the counts - both are opt-in
+     * switches, so a run that asked for the censuses gets them in full.
      */
     static boolean admit(String line) {
         String tag = tagOf(line);
-        if (tag == null || !isBounded(tag) || PeriodicLog.enabled()) {
+        if (tag == null || !isBounded(tag) || PeriodicLog.enabled() || VulkanDiagnostics.enabled()) {
             return true;
         }
         return COUNTS.computeIfAbsent(tag, ignored -> new AtomicLong()).incrementAndGet() <= limit();

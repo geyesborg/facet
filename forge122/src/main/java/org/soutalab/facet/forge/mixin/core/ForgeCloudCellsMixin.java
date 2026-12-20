@@ -315,7 +315,7 @@ public abstract class ForgeCloudCellsMixin {
         this.facet$builtMode = this.cloudMode;
         this.facet$builtDistance = this.renderDistance;
         facet$builds++;
-        if (facet$builds <= 3 || facet$builds % 50 == 0) {
+        if (facet$builds <= 3 || (facet$builds % 50 == 0 && org.soutalab.facet.vulkan.PeriodicLog.enabled())) {
             System.out.println("[Facet] FACET_CLOUD_CELLS build=" + facet$builds + " boxes=" + boxes
                     + " extent=" + extent + " scale=" + scale + " fancy=" + fancy + " offset=" + offU + "," + offV);
         }

@@ -262,8 +262,8 @@ public abstract class RenderItemMixin {
         }
         this.facet$itemMeshes.put(facet$storedItemMeshKey(model, color), plan);
         this.facet$itemMeshMisses++;
-        if (this.facet$itemMeshMisses == 1 || this.facet$itemMeshMisses % 200 == 0
-                || this.facet$itemMeshInvalidations > 0) {
+        if ((this.facet$itemMeshMisses == 1 || this.facet$itemMeshMisses % 200 == 0
+                || this.facet$itemMeshInvalidations > 0) && org.soutalab.facet.vulkan.PeriodicLog.enabled()) {
             System.out.println("[Facet] FACET_ITEM_MESH misses=" + this.facet$itemMeshMisses
                     + " hits=" + this.facet$itemMeshHits + " entries=" + this.facet$itemMeshes.size()
                     + " uncacheable=" + this.facet$uncacheableMeshes.size()

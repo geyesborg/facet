@@ -758,12 +758,15 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
         this.lastDarkQuadsVisible = darkVisible;
         long call = ++this.censusCalls;
         if (censusDue(call)) {
-            System.out.println(censusLine(enabled, framesDrawn, store.tileCount(),
-                    lastVisibleTiles, lastVisibleTilesL1, lastVisibleTilesL2, lastVisibleTilesL3,
-                    lastOpaqueQuads, lastTranslucentQuads, lastTestedTiles, lastCulledByFarPlane,
-                    lastBoundLightmapIsReal, store.refusalCount(),
-                    lastInactiveTiles, lastSkippedFullOverlap, lastFrustumCulled,
-                    lastPartialMaskTiles, lastMaskedSubChunksInVisible, lastDarkQuadsVisible));
+            // Startup line stays; periodic repeats are opt-in (PeriodicLog, default off).
+            if (call == 1L || org.soutalab.facet.vulkan.PeriodicLog.enabled()) {
+                System.out.println(censusLine(enabled, framesDrawn, store.tileCount(),
+                        lastVisibleTiles, lastVisibleTilesL1, lastVisibleTilesL2, lastVisibleTilesL3,
+                        lastOpaqueQuads, lastTranslucentQuads, lastTestedTiles, lastCulledByFarPlane,
+                        lastBoundLightmapIsReal, store.refusalCount(),
+                        lastInactiveTiles, lastSkippedFullOverlap, lastFrustumCulled,
+                        lastPartialMaskTiles, lastMaskedSubChunksInVisible, lastDarkQuadsVisible));
+            }
             if (dumpTiles && tileDumpDue(call) && visibleSet.dispositionTiles > 0) {
                 // Non-consuming since q-facet-v040-1094: leg1080's dump fired once at the
                 // first census-due (frames=0, tiles=2) and was gone by the final state

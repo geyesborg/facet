@@ -606,10 +606,14 @@ public final class FacetLodDriver implements AutoCloseable {
         maskCensusEvaluatedSubChunks += 16;
         maskCensusDiscardedSubChunks += Integer.bitCount(mask);
         if (maskCensusEvaluatedSubChunks - maskCensusLastPrintAt >= 16384) {
+            boolean firstCensus = maskCensusLastPrintAt == 0L;
             maskCensusLastPrintAt = maskCensusEvaluatedSubChunks;
-            System.out.println("[Facet] FACET_LANE4_MASK_CENSUS evaluatedSubChunks="
-                    + maskCensusEvaluatedSubChunks
-                    + " discardedSubChunks=" + maskCensusDiscardedSubChunks);
+            // First census stays; periodic repeats are opt-in (PeriodicLog, default off).
+            if (firstCensus || org.soutalab.facet.vulkan.PeriodicLog.enabled()) {
+                System.out.println("[Facet] FACET_LANE4_MASK_CENSUS evaluatedSubChunks="
+                        + maskCensusEvaluatedSubChunks
+                        + " discardedSubChunks=" + maskCensusDiscardedSubChunks);
+            }
         }
         return mask;
     }

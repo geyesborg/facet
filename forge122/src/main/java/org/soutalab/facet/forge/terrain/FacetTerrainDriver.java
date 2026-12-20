@@ -1318,7 +1318,10 @@ public final class FacetTerrainDriver {
                 if (!dyn.isEmpty()) {
                     line += " " + dyn;
                 }
-                System.out.println("[Facet] FACET_LANE1_SETUP_STATS " + line);
+                // Periodic print is opt-in (PeriodicLog, default off); the drain above runs either way.
+                if (org.soutalab.facet.vulkan.PeriodicLog.enabled()) {
+                    System.out.println("[Facet] FACET_LANE1_SETUP_STATS " + line);
+                }
             }
         }
         statsActive = org.soutalab.facet.vulkan.FramePassTimings.passSplitEnabled();

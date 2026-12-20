@@ -774,7 +774,7 @@ public class MinecraftMixin {
             }
         }
         facet$swapPointCalls++;
-        if (facet$swapPointCalls <= 3 || facet$swapPointCalls % 300 == 0) {
+        if (facet$swapPointCalls <= 3 || (facet$swapPointCalls % 300 == 0 && org.soutalab.facet.vulkan.PeriodicLog.enabled())) {
             System.out.println("[Facet] FACET_SWAPPOINT calls=" + facet$swapPointCalls);
         }
         try {

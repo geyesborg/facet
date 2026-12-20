@@ -960,7 +960,8 @@ public final class TextureCopyService {
         VulkanTextureRegistry registry = this.host.registry();
         int[][] levels = new int[1][];
         levels[0] = pixels;
-        if (this.textureCopySamples < 3 || this.textureCopyReadbacks % 40 == 0
+        if (this.textureCopySamples < 3
+                || (this.textureCopyReadbacks % 40 == 0 && PeriodicLog.enabled())
                 || (this.host.presentSerial() >= 50 && this.textureCopySamples < 43)) {
             // What the copy actually served, bounded to three lines plus one every fortieth readback: the mean and the
             // opaque fraction of the rectangle are what tell "the source image holds the accumulated panorama" from
