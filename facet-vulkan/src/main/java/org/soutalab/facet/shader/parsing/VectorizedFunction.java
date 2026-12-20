@@ -15,14 +15,6 @@ public class VectorizedFunction implements TypedFunction {
 	final VectorType.ArrayVector returnType;
 	final Parameter[] parameters;
 
-	private final ElementAccessExpression[] vectorAccessors;
-	private int index;
-	private final VectorType.ArrayVector.IntObjectObjectObjectConsumer<VectorizedFunction, FunctionContext, FunctionReturn> mapper =
-		(i, self, ctx, fr) -> {
-			self.index = i;
-			self.inner.evaluateTo(self.vectorAccessors, ctx, fr);
-		};
-
 	public VectorizedFunction(TypedFunction inner, int size) {
 		this.inner = inner;
 		this.size = size;
@@ -31,11 +23,9 @@ public class VectorizedFunction implements TypedFunction {
 
 		Parameter[] innerTypes = inner.getParameters();
 		this.parameters = new Parameter[innerTypes.length];
-		this.vectorAccessors = new ElementAccessExpression[innerTypes.length];
 
 		for (int i = 0; i < innerTypes.length; i++) {
 			this.parameters[i] = new Parameter(new VectorType.ArrayVector(innerTypes[i].type(), size));
-			this.vectorAccessors[i] = new ElementAccessExpression(innerTypes[i].type());
 		}
 	}
 
@@ -51,18 +41,33 @@ public class VectorizedFunction implements TypedFunction {
 
 	@Override
 	public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+		// Accessors are evaluation-local (#2585): fields on the registered
+		// function are overwritten when a nested operand evaluates the same
+		// function while this evaluation still holds its operands.
+		Parameter[] innerTypes = inner.getParameters();
+		ElementAccessExpression[] vectorAccessors = new ElementAccessExpression[innerTypes.length];
+		for (int i = 0; i < innerTypes.length; i++) {
+			vectorAccessors[i] = new ElementAccessExpression(innerTypes[i].type());
+		}
+
 		for (int p = 0; p < params.length; p++) {
 			final Expression param = params[p];
 			param.evaluateTo(context, functionReturn);
-			this.vectorAccessors[p].vector = functionReturn.objectReturn;
+			vectorAccessors[p].vector = functionReturn.objectReturn;
 		}
 
-		returnType.map(this, context, functionReturn, this.mapper);
+		returnType.map(vectorAccessors, context, functionReturn, (i, accessors, ctx, fr) -> {
+			for (ElementAccessExpression accessor : accessors) {
+				accessor.index = i;
+			}
+			inner.evaluateTo(accessors, ctx, fr);
+		});
 	}
 
-	class ElementAccessExpression implements Expression {
+	static class ElementAccessExpression implements Expression {
 		final Type parameterType;
 		Object vector;
+		int index;
 
 
 		ElementAccessExpression(Type parameterType) {
