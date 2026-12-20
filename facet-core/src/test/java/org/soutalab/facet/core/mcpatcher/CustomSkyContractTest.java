@@ -265,6 +265,23 @@ class CustomSkyContractTest {
     }
 
     @Test
+    void aTinyNonZeroAxisStillNamesItsDirection() {
+        String g5Base = "source=./sky.png\nstartFadeIn=18:00\nendFadeIn=19:00\nendFadeOut=5:00\nrotate=true\n";
+        // "0.001 0 0" is the x axis: inside the unit cube it is kept as written (the rotate call
+        // normalises it), with the (z, y, -x) reorder giving effective (0, 0, -0.001)
+        SkyLayer.Axis tiny = parseValid(g5Base + "axis=0.001 0 0\n", G5_PATH, SkyLayer.Profile.OPTIFINE_G5).axis();
+        assertEquals(0.0f, tiny.x(), 1e-9f);
+        assertEquals(0.0f, tiny.y(), 1e-9f);
+        assertEquals(-0.001f, tiny.z(), 1e-9f);
+        // components that parse to denormal floats still name a direction
+        SkyLayer.Axis denormal = parseValid(g5Base + "axis=0 0 1e-40\n", G5_PATH, SkyLayer.Profile.OPTIFINE_G5).axis();
+        assertEquals(1e-40f, denormal.x());
+        // only the exactly-zero vector falls back to the default
+        SkyLayer.Axis zero = parseValid(g5Base + "axis=0 0 -0.0\n", G5_PATH, SkyLayer.Profile.OPTIFINE_G5).axis();
+        assertEquals(SkyLayer.DEFAULT_AXIS, zero);
+    }
+
+    @Test
     void blendProfileSeparationAndAxisReordering() {
         String g5Base = "startFadeIn=6:00\nendFadeIn=7:00\nendFadeOut=18:00\n";
 
