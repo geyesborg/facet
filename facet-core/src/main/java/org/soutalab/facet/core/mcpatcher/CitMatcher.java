@@ -272,12 +272,11 @@ public final class CitMatcher {
      * Why an {@code nbt.*} value cannot be matched exactly, or null when it can. The value
      * forms Facet implements are plain text, {@code pattern:}/{@code ipattern:},
      * {@code regex:}/{@code iregex:}, {@code range:}, {@code exists:} and
-     * scalar/compound/list {@code raw:}, each optionally negated with a
+     * scalar/compound/list/typed-array {@code raw:}, each optionally negated with a
      * leading {@code !}; a {@code regex:}/{@code iregex:} must compile, a
      * {@code range:} must parse, an {@code exists:} body must be exactly
      * {@code true} or {@code false}, and a {@code raw:} body must be a
-     * scalar, compound or list SNBT value (typed-array bodies are not
-     * supported yet).
+     * scalar, compound, list or typed-array SNBT value.
      */
     static String nbtValueRefusal(String expected) {
         if (expected == null) {
@@ -343,9 +342,10 @@ public final class CitMatcher {
      * behind a combinable {@code pattern:}/{@code regex:}/
      * {@code ipattern:}/{@code iregex:} prefix (OptiDocs: {@code raw:}
      * combines with the other prefixes). Typed-array bodies
-     * ({@code [B;...]}, {@code [I;...]}, {@code [L;...]}) refuse naming
-     * the form; support for them is a queued follow-up, not a silent
-     * plain-text comparison.
+     * ({@code [B;...]}, {@code [I;...]}, {@code [L;...]}) match the
+     * flattened {@code byte[]}/{@code int[]}/{@code long[]} value
+     * exactly, element type included: a byte array is not a list of
+     * bytes, and an int array is not a byte array.
      */
     private static String rawRefusal(String body) {
         for (String prefix : new String[]{"pattern:", "ipattern:", "regex:", "iregex:"}) {
@@ -364,9 +364,6 @@ public final class CitMatcher {
         if (body.startsWith("range:") || body.startsWith("exists:")) {
             return "raw:" + body.substring(0, body.indexOf(':') + 1)
                     + " values are not supported";
-        }
-        if (body.matches("(?s)\\[\\s*[BILbil]\\s*;.*")) {
-            return "raw: typed-array values are not supported";
         }
         return parseRawValue(body) == null ? "invalid raw (" + body + ")" : null;
     }
@@ -424,6 +421,36 @@ public final class CitMatcher {
         if (value instanceof String s) {
             return quoteRawString(s);
         }
+        if (value instanceof byte[] bytes) {
+            StringBuilder out = new StringBuilder("[B;");
+            for (int i = 0; i < bytes.length; i++) {
+                if (i > 0) {
+                    out.append(',');
+                }
+                out.append(bytes[i]).append('b');
+            }
+            return out.append(']').toString();
+        }
+        if (value instanceof int[] ints) {
+            StringBuilder out = new StringBuilder("[I;");
+            for (int i = 0; i < ints.length; i++) {
+                if (i > 0) {
+                    out.append(',');
+                }
+                out.append(ints[i]);
+            }
+            return out.append(']').toString();
+        }
+        if (value instanceof long[] longs) {
+            StringBuilder out = new StringBuilder("[L;");
+            for (int i = 0; i < longs.length; i++) {
+                if (i > 0) {
+                    out.append(',');
+                }
+                out.append(longs[i]).append('L');
+            }
+            return out.append(']').toString();
+        }
         if (value instanceof Map<?, ?> map) {
             List<String> keys = new ArrayList<>();
             for (Object key : map.keySet()) {
@@ -465,9 +492,10 @@ public final class CitMatcher {
 
     /**
      * Canonical form of a pack-written {@code raw:} body: a scalar, or
-     * a compound/list nesting scalars, compounds and lists. Null when
-     * the body is not one exact SNBT value (trailing text, unbalanced
-     * brackets, a typed array, or a garbled element all refuse).
+     * a compound/list/typed-array nesting scalars, compounds, lists
+     * and typed arrays. Null when the body is not one exact SNBT
+     * value (trailing text, unbalanced brackets, a garbled element,
+     * or a typed-array element of the wrong type/range all refuse).
      */
     private static String parseRawValue(String body) {
         if (body == null || body.isBlank()) {
@@ -588,11 +616,48 @@ public final class CitMatcher {
             pos[0]++;
             return "[]";
         }
-        // Typed arrays ([B;/[I;/[L;) stay refused, not read as lists.
+        // Typed arrays ([B;/[I;/[L;) are their own SNBT type, not
+        // lists: elements must be that type (the matching suffix or a
+        // plain integer in range), anything else refuses.
         if (pos[0] + 1 < body.length()
                 && "BILbil".indexOf(body.charAt(pos[0])) >= 0
                 && body.charAt(pos[0] + 1) == ';') {
-            return null;
+            char kind = Character.toUpperCase(body.charAt(pos[0]));
+            pos[0] += 2;
+            StringBuilder typed = new StringBuilder("[").append(kind).append(';');
+            skipRawSpace(body, pos);
+            if (pos[0] < body.length() && body.charAt(pos[0]) == ']') {
+                pos[0]++;
+                return typed.append(']').toString();
+            }
+            while (true) {
+                skipRawSpace(body, pos);
+                int start = pos[0];
+                while (pos[0] < body.length() && ",}]".indexOf(body.charAt(pos[0])) < 0) {
+                    pos[0]++;
+                }
+                String element = parseRawTypedElement(
+                        body.substring(start, pos[0]).trim(), kind);
+                if (element == null) {
+                    return null;
+                }
+                if (typed.length() > 3) {
+                    typed.append(',');
+                }
+                typed.append(element);
+                skipRawSpace(body, pos);
+                if (pos[0] >= body.length()) {
+                    return null;
+                }
+                char next = body.charAt(pos[0]++);
+                if (next == ']') {
+                    break;
+                }
+                if (next != ',') {
+                    return null;
+                }
+            }
+            return typed.append(']').toString();
         }
         StringBuilder out = new StringBuilder("[");
         while (true) {
@@ -617,6 +682,35 @@ public final class CitMatcher {
             }
         }
         return out.append(']').toString();
+    }
+
+    /**
+     * Canonical form of one typed-array element, or null when it is not
+     * that array's type: the matching suffix ({@code 1b} in
+     * {@code [B;...]}, {@code 1L} in {@code [L;...]}) or a plain
+     * integer in range; a wrong suffix, a decimal, or an out-of-range
+     * value refuses instead of silently widening.
+     */
+    private static String parseRawTypedElement(String token, char kind) {
+        java.util.regex.Matcher m = Pattern
+                .compile("([+-]?\\d+)([bBlL])?").matcher(token);
+        if (!m.matches()) {
+            return null;
+        }
+        String suffix = m.group(2) == null ? ""
+                : m.group(2).toUpperCase(Locale.ROOT);
+        if (!suffix.isEmpty() && suffix.charAt(0) != kind) {
+            return null;
+        }
+        try {
+            return switch (kind) {
+                case 'B' -> Byte.parseByte(m.group(1)) + "b";
+                case 'I' -> Integer.parseInt(m.group(1)) + "";
+                default -> Long.parseLong(m.group(1)) + "L";
+            };
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     /**
@@ -776,6 +870,11 @@ public final class CitMatcher {
         }
         if (value instanceof Number number) {
             return Long.toString(number.longValue());
+        }
+        if (value instanceof byte[] || value instanceof int[]
+                || value instanceof long[]) {
+            // SNBT form, not the array identity string.
+            return rawForm(value);
         }
         return String.valueOf(value);
     }

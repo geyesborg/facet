@@ -88,10 +88,10 @@ class CitNbtRawFormContractTest {
     }
 
     @Test
-    void scalarRawIsAcceptedAndTypedArrayStaysRefused() {
+    void scalarRawIsAcceptedAndMalformedStaysRefused() {
         assertNull(CitRule.refusal(props(ARMOR + "nbt.n=raw:64s\nnbt.m=!raw:10.0f\n"
                 + "nbt.s=raw:pattern:\"Ex*\"\n")));
-        for (String form : List.of("raw:[I;1,2]",
+        for (String form : List.of("raw:[B;999]",
                 "raw:range:1-5", "raw:exists:true", "raw:", "raw:99999999999999999999")) {
             assertTrue(CitRule.refusal(props(ARMOR + "nbt.n=" + form + "\n")) != null,
                     form + " must refuse");

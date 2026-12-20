@@ -13,9 +13,9 @@ import org.junit.jupiter.api.Test;
  * F54): exact typed SNBT matching for compounds and lists nesting
  * scalars, so {@code raw:{a:64s}} is not the int compound
  * {@code {a:64}}. Compound key order is insensitive, list order is
- * not. Typed arrays ({@code [B;...]}, {@code [I;...]},
- * {@code [L;...]}) and malformed bodies stay refused naming the
- * form. Every case runs the production refusal check or matcher.
+ * not. Typed arrays are covered by
+ * {@link CitNbtRawTypedArrayContractTest}; malformed bodies stay
+ * refused. Every case runs the production refusal check or matcher.
  */
 class CitNbtRawCompoundListContractTest {
 
@@ -75,10 +75,10 @@ class CitNbtRawCompoundListContractTest {
     }
 
     @Test
-    void compoundListAcceptedTypedArrayAndMalformedRefused() {
+    void compoundListAcceptedMalformedRefused() {
         assertNull(CitRule.refusal(props(ARMOR
                 + "nbt.tag=raw:{a:64s,b:[1,2]}\nnbt.list=!raw:[{id:33s}]\n")));
-        for (String form : List.of("raw:[I;1,2]", "raw:[B;1b]", "raw:[L;1L]",
+        for (String form : List.of(
                 "raw:{a:1", "raw:[1,2", "raw:{a:}", "raw:{:1}", "raw:[1,,2]",
                 "raw:{a:1}extra", "raw:[1] [2]", "raw:{a:99999999999999999999}")) {
             assertTrue(CitRule.refusal(props(ARMOR + "nbt.n=" + form + "\n")) != null,
