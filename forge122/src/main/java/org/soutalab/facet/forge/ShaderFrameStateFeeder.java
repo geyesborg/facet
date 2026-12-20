@@ -1004,9 +1004,11 @@ public final class ShaderFrameStateFeeder {
                 org.soutalab.facet.forge.terrain.FacetTerrainDriver.packBlockSettings();
         int resolved = 0;
         if (name != null && settings != null) {
+            // Two-string form: this runs every frame while a block is targeted,
+            // and the NamespacedId key it used to allocate was only ever read
+            // through map lookups, never retained (#1822).
             resolved = settings.resolveBlockId(
-                    new org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId(
-                            name.getNamespace(), name.getPath()),
+                    name.getNamespace(), name.getPath(),
                     block.getMetaFromState(blockState));
             if (resolved < 0) {
                 resolved = 0;
