@@ -815,6 +815,24 @@ public class ShaderProperties {
 				return;
 			}
 
+			// Refuse a claim collision here, log-and-drop like the other
+			// malformed seats: a name claimed by two images has no honest
+			// resolution, and reaching PackCustomImages.nameIndex with one
+			// throws out of the first resize instead of naming the directive
+			// at scan time. (A repeated image.<name> key never gets this far -
+			// Properties.load keeps the last value - but a name spelled two
+			// ways across different directives does.)
+			for (ImageInformation existing : customImages.values()) {
+				final boolean clash = imageName.equals(existing.name()) || imageName.equals(existing.samplerName())
+						|| (samplerName != null && (samplerName.equals(existing.name())
+								|| samplerName.equals(existing.samplerName())));
+				if (clash) {
+					ShaderLogger.LOGGER.error("Custom image {} claims a name already claimed by {}, ignoring",
+							imageName, existing.name());
+					return;
+				}
+			}
+
 			customImages.put(imageName, imageInfo);
 			ShaderLogger.LOGGER.debug("[CustomImages] Parsed custom image: {} -> {}", imageName, imageInfo);
 
