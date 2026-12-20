@@ -157,6 +157,14 @@ public class IrisFunctions {
 			IrisFunctions.addBinaryToBooleanOpJOML("equal", VectorType.VEC2, false, Vector2f::equals);
 			IrisFunctions.addBinaryToBooleanOpJOML("equal", VectorType.VEC3, false, Vector3f::equals);
 			IrisFunctions.addBinaryToBooleanOpJOML("equal", VectorType.VEC4, false, Vector4f::equals);
+			// GLSL equal(ivec, ivec) beside the float-vec forms:
+			// only the == operator name ("equals" below) had ivec
+			// forms, so equal(eyeBrightness, ivec2(0, 240)) dropped
+			// as unresolvable. Priority 1 for the same constructor
+			// ambiguity reason as the equals ivec forms below.
+			IrisFunctions.addBinaryToBooleanOpJOML("equal", VectorType.I_VEC2, false, Vector2i::equals, 1);
+			IrisFunctions.addBinaryToBooleanOpJOML("equal", VectorType.I_VEC3, false, Vector3i::equals, 1);
+			IrisFunctions.addBinaryToBooleanOpJOML("equal", VectorType.I_VEC4, false, Vector4i::equals, 1);
 
 			// The == operator parses to "equals" (IrisOptions), so the
 			// operator name needs the same vec/ivec forms as equal();
@@ -182,6 +190,11 @@ public class IrisFunctions {
 			IrisFunctions.addBinaryToBooleanOpJOML("notEqual", VectorType.VEC2, true, Vector2f::equals);
 			IrisFunctions.addBinaryToBooleanOpJOML("notEqual", VectorType.VEC3, true, Vector3f::equals);
 			IrisFunctions.addBinaryToBooleanOpJOML("notEqual", VectorType.VEC4, true, Vector4f::equals);
+			// GLSL notEqual(ivec, ivec): any component differs,
+			// mirroring notEquals below (priority 1 as above).
+			IrisFunctions.addBinaryToBooleanOpJOML("notEqual", VectorType.I_VEC2, true, Vector2i::equals, 1);
+			IrisFunctions.addBinaryToBooleanOpJOML("notEqual", VectorType.I_VEC3, true, Vector3i::equals, 1);
+			IrisFunctions.addBinaryToBooleanOpJOML("notEqual", VectorType.I_VEC4, true, Vector4i::equals, 1);
 
 			IrisFunctions.addBinaryToBooleanOpJOML("notEquals", VectorType.VEC2, true, Vector2f::equals);
 			IrisFunctions.addBinaryToBooleanOpJOML("notEquals", VectorType.VEC3, true, Vector3f::equals);
@@ -211,6 +224,13 @@ public class IrisFunctions {
 			// fed by bvec == bvec resolves, and != is any-differ (#2578).
 			IrisFunctions.addBooleanVectorizedOnly("equals", (BB2BFunction) (a, b) -> a == b, false);
 			IrisFunctions.addBooleanVectorizedOnly("notEquals", (BB2BFunction) (a, b) -> a != b, true);
+			// GLSL equal(bvec, bvec) / notEqual(bvec, bvec) in the
+			// same bool-returning form as the vec/ivec forms above
+			// (all-equal / any-differ, #2578); only the operator
+			// names had bvec forms, so equal(flagsA, flagsB) over
+			// declared bvecs dropped as unresolvable.
+			IrisFunctions.addBooleanVectorizedOnly("equal", (BB2BFunction) (a, b) -> a == b, false);
+			IrisFunctions.addBooleanVectorizedOnly("notEqual", (BB2BFunction) (a, b) -> a != b, true);
 			// Logical and/or short-circuit (0.3 #343, q-facet-v040-0945):
 			// a false first operand decides "and", a true first operand
 			// decides "or", and the second operand is not evaluated.
