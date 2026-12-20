@@ -4,8 +4,8 @@ import org.soutalab.facet.shader.ShaderLogger;
 import org.soutalab.facet.shader.shaderpack.option.OptionSet;
 import org.soutalab.facet.shader.shaderpack.option.Profile;
 import org.soutalab.facet.shader.shaderpack.option.ProfileSet;
-import org.soutalab.facet.shader.shaderpack.option.values.MutableOptionValues;
 import org.soutalab.facet.shader.shaderpack.option.values.OptionValues;
+import org.soutalab.facet.shader.shaderpack.option.values.PendingOptionValues;
 
 public class OptionMenuProfileElement extends OptionMenuElement {
 	public final ProfileSet profiles;
@@ -24,13 +24,11 @@ public class OptionMenuProfileElement extends OptionMenuElement {
 	 * runtime's pack-options flow (the Iris facade queue in the original design;
 	 * wiring it up belongs to the pack runtime, not this option model)
 	 * @return an {@link OptionValues} that also contains values currently
-	 * pending application.
+	 * pending application. A lazy view: the screen asks for it per element per
+	 * frame, and a materialized copy costs O(option count) each time.
 	 */
 	public OptionValues getPendingOptionValues(java.util.Map<String, String> pendingValues) {
-		MutableOptionValues values = packAppliedValues.mutableCopy();
-		values.addAll(pendingValues);
-
-		return values;
+		return new PendingOptionValues(packAppliedValues, pendingValues);
 	}
 
 	/**
