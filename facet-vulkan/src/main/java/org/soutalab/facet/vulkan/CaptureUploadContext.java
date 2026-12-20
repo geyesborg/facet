@@ -428,10 +428,11 @@ public final class CaptureUploadContext implements TextureUploadContext {
     /** {@return how many depth copies were skipped}. */
     public int depthCopiesSkipped() { return this.depthCopiesSkipped; }
 
-    public void setTextureParameterBound(int target, int pname, int value, String site) {
+    /** The texture a bound-target parameter call applies to, or -2 for a proxy target (record nothing). */
+    private static int boundTextureForParameter(int target) {
         if ((target == 0x8063 || target == 0x8064 || target == 0x8070 || target == 0x851B)) {
             // A proxy target carries no image and binds to nothing; GL accepts the call and it means nothing.
-            return;
+            return -2;
         }
         int bound = NativeTextureBindings.current().boundTexture(target);
         if (bound < 0) {
@@ -441,7 +442,22 @@ public final class CaptureUploadContext implements TextureUploadContext {
             // item: it falls back to inferring LINEAR from the upload's shape when nothing is recorded.
             bound = NativeTextureBindings.current().lastBoundTexture();
         }
-        VulkanTextureRegistry.captureStore().parameters().set(bound < 0 ? 0 : bound, pname, value, site);
+        return bound < 0 ? 0 : bound;
+    }
+
+    public void setTextureParameterBound(int target, int pname, int value, String site) {
+        int bound = boundTextureForParameter(target);
+        if (bound != -2) {
+            VulkanTextureRegistry.captureStore().parameters().set(bound, pname, value, site);
+        }
+    }
+
+    /** The float spelling of {@link #setTextureParameterBound}: fractional values survive unrounded. */
+    public void setTextureParameterBoundFloat(int target, int pname, float value, String site) {
+        int bound = boundTextureForParameter(target);
+        if (bound != -2) {
+            VulkanTextureRegistry.captureStore().parameters().setFloat(bound, pname, value, site);
+        }
     }
 
     public void noteTextureCopy(String name, int target, int level, int xoffset, int yoffset,
@@ -565,6 +581,11 @@ public final class CaptureUploadContext implements TextureUploadContext {
     /** Records one texture parameter on the named texture; see {@link TextureParameterRecord#set}. */
     public void setTextureParameter(int textureName, int pname, int value, String site) {
         VulkanTextureRegistry.captureStore().parameters().set(textureName, pname, value, site);
+    }
+
+    /** The float spelling of {@link #setTextureParameter}: fractional values survive unrounded. */
+    public void setTextureParameterFloat(int textureName, int pname, float value, String site) {
+        VulkanTextureRegistry.captureStore().parameters().setFloat(textureName, pname, value, site);
     }
 
     static String callSite(int limit) {
