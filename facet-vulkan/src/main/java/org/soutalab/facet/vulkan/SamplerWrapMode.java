@@ -16,10 +16,10 @@ package org.soutalab.facet.vulkan;
  * reading is clamp-to-edge), {@code GL_MIRROR_CLAMP_TO_EDGE} (needs the
  * {@code samplerMirrorClampToEdge} feature, which this engine does not enable), and invalid values.
  * <p>
- * The border colour is not carried: the texture-parameter record does not hold
- * {@code GL_TEXTURE_BORDER_COLOR}, so a {@code CLAMP_TO_BORDER} sampler borders with
- * {@code VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK}, as the direct route does. That is disclosed, not
- * widened here.
+ * The border colour is carried beside the wrap (#2760, see {@link SamplerBorderColor}):
+ * a recorded {@code GL_TEXTURE_BORDER_COLOR} reaches sampler creation on both routes
+ * where the device enabled {@code VK_EXT_custom_border_color}, and borders transparent
+ * black - the disclosed fallback - where it did not.
  * <p>
  * The address modes are spelled as the spec's literal values rather than LWJGL constants, so this
  * class (like {@link SamplerLodRange} and {@link SamplerAnisotropy}) stays dependency-free and its
