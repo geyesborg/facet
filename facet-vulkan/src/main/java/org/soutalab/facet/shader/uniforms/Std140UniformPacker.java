@@ -361,6 +361,12 @@ public final class Std140UniformPacker {
         h.uniform1b(perFrame, "is_sprinting", () -> s.isSprinting);
         h.uniform1b(perFrame, "is_on_ground", () -> s.isOnGround);
         h.uniform1b(perFrame, "is_spectator", () -> s.isSpectator);
+        // The Iris-exclusive camelCase spelling of the same flag (the
+        // OptiFine name is is_spectator): a pack written against Iris'
+        // uniform index declares isSpectator, which no writer supplied and
+        // so fell to the harvest's zero writer - always false under Iris
+        // parity.
+        h.uniform1b(perFrame, "isSpectator", () -> s.isSpectator);
         h.uniform1b(perFrame, "is_hurt", () -> s.isHurt);
         h.uniform1b(perFrame, "is_invisible", () -> s.isInvisible);
         h.uniform1b(perFrame, "is_burning", () -> s.isBurning);
@@ -618,6 +624,9 @@ public final class Std140UniformPacker {
         b.addInt("is_sprinting", (c, s) -> s.isSprinting ? 1 : 0);
         b.addInt("is_on_ground", (c, s) -> s.isOnGround ? 1 : 0);
         b.addInt("is_spectator", (c, s) -> s.isSpectator ? 1 : 0);
+        // The Iris-exclusive camelCase spelling of is_spectator (the two
+        // names are the same flag).
+        b.addInt("isSpectator", (c, s) -> s.isSpectator ? 1 : 0);
         b.addInt("is_hurt", (c, s) -> s.isHurt ? 1 : 0);
         b.addInt("is_burning", (c, s) -> s.isBurning ? 1 : 0);
         // The hunger and air gauges beside the health pair registered above:
