@@ -97,8 +97,9 @@ public final class ShaderFrameStateFeeder {
     // function's full input key. shadowCameraOf is a pure function of (celestialAngle,
     // sunPathRotation, cameraPosition, shadowIntervalSize, shadowProjection elements):
     // every helper it calls takes only those values plus constants, and its result
-    // pieces are immutable or privately owned (FrustumPlanes clones its array in and
-    // out, CameraPose is a record, the light direction is a fresh Vector3f owned by
+    // pieces are immutable or privately owned (the frustum adopts the fresh
+    // per-call array frustumFromMatrix built for it alone and never rewrites
+    // it, CameraPose is a record, the light direction is a fresh Vector3f owned by
     // the record and mutated by no caller). The projection is keyed by its
     // 16 elements directly, not by the directive scalars it was derived from, so a
     // stale projection in the refresh window keys exactly what the build would read.
@@ -1307,7 +1308,21 @@ public final class ShaderFrameStateFeeder {
         writePlane(planes, FrustumPlanes.TOP, flat, 3, 1, -1.0f);
         writePlane(planes, FrustumPlanes.NEAR, flat, 3, 2, 1.0f);
         writePlane(planes, FrustumPlanes.FAR, flat, 3, 2, -1.0f);
-        return FrustumPlanes.of(planes);
+        // #1822: the array above was allocated by this call alone and is
+        // handed to no one else, so the defensive clone FrustumPlanes.of
+        // would make of it is a second float[24] allocated and discarded
+        // per call - and this runs twice per pack frame (main + shadow
+        // frustums in buildEnvironment, plus shadowCameraOf). Run the
+        // finiteness scan of() performs here instead and adopt the array:
+        // the returned frustum holds exactly the same coefficients, and a
+        // non-finite coefficient still falls back to the permissive
+        // frustum, exactly as of() would return.
+        for (float coefficient : planes) {
+            if (!Float.isFinite(coefficient)) {
+                return FrustumPlanes.permissive();
+            }
+        }
+        return FrustumPlanes.adopting(planes);
     }
 
     private static void writePlane(float[] out, int plane, float[] flat, int row3, int rowN, float sign) {
