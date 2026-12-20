@@ -10,7 +10,9 @@ import net.minecraft.enchantment.EnchantmentHelper;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTBase;
 import net.minecraft.nbt.NBTPrimitive;
+import net.minecraft.nbt.NBTTagByteArray;
 import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.nbt.NBTTagIntArray;
 import net.minecraft.nbt.NBTTagList;
 import net.minecraft.nbt.NBTTagString;
 import org.soutalab.facet.core.mcpatcher.CitItemView;
@@ -90,8 +92,15 @@ public final class ForgeCitItemView {
                 default -> (Number) primitive.getDouble();
             };
         }
-        // Byte/int arrays and anything unrecognised: string form is the
-        // only shape the matcher's value comparison can consume anyway.
+        if (tag instanceof NBTTagByteArray bytes) {
+            // Keep the array type: raw:[B;...] is not a list of bytes.
+            return bytes.getByteArray().clone();
+        }
+        if (tag instanceof NBTTagIntArray ints) {
+            return ints.getIntArray().clone();
+        }
+        // Anything unrecognised: string form is the only shape the
+        // matcher's value comparison can consume anyway.
         return tag.toString();
     }
 }
