@@ -72,7 +72,7 @@ class ShaderPackFeatureFlagsContractTest {
         // refusal must name the device axis, not the engine, per flag, so a
         // mixed refusal still says which flag is which.
         Path shaders = packDir(tempDir,
-                "iris.features.required=COMPUTE_SHADERS,SEPARATE_HARDWARE_SAMPLERS\n");
+                "iris.features.required=COMPUTE_SHADERS SEPARATE_HARDWARE_SAMPLERS\n");
         PackCompilerCapabilities previous = PackCompilerCapabilities.active();
         PackCompilerCapabilities.setActive(new PackCompilerCapabilities(
                 false, true, true, true, false, true, 450, 8, 8, 8, true, true));
