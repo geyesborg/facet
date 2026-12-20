@@ -16,11 +16,69 @@ public final class TileRange {
     /** The widest closed {@code a-b} range {@link #expand} will expand; a wider one is SKIP. */
     public static final long MAX_RANGE_SPAN = 65_536L;
 
+    /**
+     * Total expanded-slot budget per rule (issue #2773 ruling): 16x the
+     * per-token cap. Individually legal tokens repeated without bound
+     * ({@code tiles=0-65536} x2000 is ~131M slots) are a hostile-or-
+     * accidental pack OOM in the parser; exceeding the budget refuses
+     * the rule whole, fail-closed and named. A single named constant so
+     * the interval-representation design can retire it cleanly.
+     */
+    public static final long MAX_EXPANDED_SLOTS = 1_048_576L;
+
+    /**
+     * How many slots {@code tokens} would expand to, counted without
+     * expanding: a range inside the per-token cap contributes its span
+     * plus one, every other token (single, skip/null, unparseable, or a
+     * range wider than the cap collapsing to one SKIP) contributes one.
+     */
+    public static long expandedSlotCount(List<String> tokens) {
+        long total = 0;
+        for (String token : tokens) {
+            String s = token.trim();
+            int dash = s.indexOf('-', 1);
+            long contribution = 1;
+            if (dash > 0) {
+                try {
+                    int a = Integer.parseInt(s.substring(0, dash).trim());
+                    int b = Integer.parseInt(s.substring(dash + 1).trim());
+                    long span = Math.abs((long) b - (long) a);
+                    contribution = span > MAX_RANGE_SPAN ? 1 : span + 1;
+                } catch (NumberFormatException ignored) {
+                    contribution = 1;
+                }
+            }
+            total += contribution;
+        }
+        return total;
+    }
+
+    /**
+     * The named budget refusal for {@code key}'s tokens, or {@code null}
+     * when the expansion fits {@link #MAX_EXPANDED_SLOTS}.
+     */
+    public static String budgetRefusal(String key, List<String> tokens) {
+        long count = expandedSlotCount(tokens);
+        if (count <= MAX_EXPANDED_SLOTS) {
+            return null;
+        }
+        return key + "= expands to " + count + " slots, exceeding the per-rule budget of "
+                + MAX_EXPANDED_SLOTS + " slots";
+    }
+
     private TileRange() {
     }
 
-    /** Expands a token list into slot values; unparseable tokens become SKIP. */
+    /**
+     * Expands a token list into slot values; unparseable tokens become SKIP.
+     * Fails closed with the named budget diagnostic when the total
+     * expansion exceeds {@link #MAX_EXPANDED_SLOTS}, before allocating it.
+     */
     public static List<Integer> expand(List<String> tokens) {
+        String refusal = budgetRefusal("tiles", tokens);
+        if (refusal != null) {
+            throw new IllegalArgumentException(refusal);
+        }
         List<Integer> out = new ArrayList<>();
         for (String token : tokens) {
             String t = token.trim();
