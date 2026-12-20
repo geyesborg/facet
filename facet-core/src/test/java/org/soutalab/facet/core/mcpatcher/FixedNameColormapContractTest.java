@@ -93,6 +93,20 @@ class FixedNameColormapContractTest {
     }
 
     @Test
+    void mcpatcherRootWinsAcrossNamespaces() throws IOException {
+        Map<String, byte[]> pack = new HashMap<>();
+        pack.put("assets/minecraft/optifine/colormap/grass.png", text(""));
+        pack.put("assets/example/mcpatcher/colormap/grass.png", text(""));
+
+        McPatcherPackScanner.Result r = McPatcherPackScanner.scan(PackResourceSource.ofMap(pack));
+
+        assertEquals("assets/example/mcpatcher/colormap/grass.png",
+                r.index().customColors().fixedNamePalettePath(CustomColors.Channel.GRASS),
+                "the mcpatcher root wins over optifine, as for rule files");
+        assertTrue(r.unsupported().isEmpty(), () -> "unexpected: " + r.unsupported());
+    }
+
+    @Test
     void nonChannelColormapsAreReportedAggregated() throws IOException {
         Map<String, byte[]> pack = new HashMap<>();
         pack.put("assets/minecraft/optifine/colormap/grass.png", text(""));
