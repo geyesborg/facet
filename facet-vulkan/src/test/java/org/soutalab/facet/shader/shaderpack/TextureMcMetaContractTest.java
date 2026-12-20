@@ -5,8 +5,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -61,6 +63,49 @@ class TextureMcMetaContractTest {
         assertTrue(data.shouldClamp());
         Files.writeString(shaders.resolve("lut.mcmeta"), "{\"texture\": []}");
         data = ShaderPack.readMcMetaFiltering(shaders.resolve("lut.mcmeta"), "lut.mcmeta", true, true);
+        assertTrue(data.shouldBlur());
+        assertTrue(data.shouldClamp());
+    }
+
+    // A document whose deepest point sits inside `depth` open containers, while
+    // still carrying a working top-level "texture" object.
+    private static String nestedToDepth(int depth) {
+        StringBuilder sb = new StringBuilder("{\"texture\":{\"blur\":true,\"clamp\":true},\"x\":");
+        for (int i = 1; i < depth; i++) {
+            sb.append("{\"x\":");
+        }
+        sb.append("1");
+        for (int i = 1; i < depth; i++) {
+            sb.append("}");
+        }
+        return sb.append("}").toString();
+    }
+
+    @Test
+    void anOversizedMcMetaIsIgnoredAndTheTextureStillLoads(@TempDir Path shaders) throws IOException {
+        ShaderPack pack = pack(shaders);
+        Files.write(shaders.resolve("tex.png"), new byte[] {1, 2, 3});
+        // A valid document padded past the byte cap: without the cap this parses and
+        // applies, so default filtering proves the cap rejected it before parse.
+        byte[] big = new byte[ShaderPack.MAX_MCMETA_BYTES + 1];
+        Arrays.fill(big, (byte) ' ');
+        byte[] head = "{\"texture\":{\"blur\":true,\"clamp\":true}}".getBytes(StandardCharsets.UTF_8);
+        System.arraycopy(head, 0, big, 0, head.length);
+        Files.write(shaders.resolve("tex.png.mcmeta"), big);
+        assertDefaults(filtering(pack.readTexture(shaders, "tex.png")));
+    }
+
+    @Test
+    void anOverDeepMcMetaIsIgnoredButMaxDepthApplies(@TempDir Path shaders) throws IOException {
+        ShaderPack pack = pack(shaders);
+        Files.write(shaders.resolve("tex.png"), new byte[] {1, 2, 3});
+        // Both documents are valid JSON Gson would happily parse: defaults at the
+        // over-deep one prove the streaming depth guard rejected it, while the
+        // boundary one must still take effect.
+        Files.writeString(shaders.resolve("tex.png.mcmeta"), nestedToDepth(ShaderPack.MAX_MCMETA_DEPTH + 1));
+        assertDefaults(filtering(pack.readTexture(shaders, "tex.png")));
+        Files.writeString(shaders.resolve("tex.png.mcmeta"), nestedToDepth(ShaderPack.MAX_MCMETA_DEPTH));
+        TextureFilteringData data = filtering(pack.readTexture(shaders, "tex.png"));
         assertTrue(data.shouldBlur());
         assertTrue(data.shouldClamp());
     }

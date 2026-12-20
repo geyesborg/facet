@@ -6,6 +6,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonToken;
 import org.soutalab.facet.shader.features.PackCompilerCapabilities;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectMap;
@@ -33,9 +34,8 @@ import org.soutalab.facet.shader.shaderpack.texture.TextureStage;
 import org.soutalab.facet.shader.uniforms.custom.CustomUniforms;
 import org.jetbrains.annotations.Nullable;
 
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStreamReader;
+import java.io.InputStream;
 import java.io.StringReader;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -63,6 +63,11 @@ import java.util.stream.Collectors;
 
 public class ShaderPack {
 	private static final Gson GSON = new Gson();
+	// Real .mcmeta files are a few hundred bytes; these bounds keep a hostile or corrupt entry
+	// from turning its Gson tree parse into pack-killing memory use or recursion. Tripping
+	// either bound fails that texture's metadata like any other unreadable file.
+	static final int MAX_MCMETA_BYTES = 1 << 20;
+	static final int MAX_MCMETA_DEPTH = 64;
 	private static final Set<String> PINNED_DIMENSIONS = Set.of(
 		DimensionId.OVERWORLD.getCanonicalId(),
 		DimensionId.NETHER.getCanonicalId(),
@@ -755,8 +760,9 @@ public class ShaderPack {
 	 * texture sites (raw and PNG) read it through here so they cannot drift. A missing file keeps
 	 * the defaults; so does a file that cannot be read or is not the expected shape (syntax error,
 	 * empty file, a {@code texture} that is not an object, a {@code blur}/{@code clamp} that is not
-	 * a boolean): the log says "ignoring" and the pack still loads. Only IOException used to be
-	 * caught, so Gson's runtime parse errors aborted the whole pack despite that message.
+	 * a boolean, an entry over {@link #MAX_MCMETA_BYTES} or nested past {@link #MAX_MCMETA_DEPTH}):
+	 * the log says "ignoring" and the pack still loads. Only IOException used to be caught, so
+	 * Gson's runtime parse errors aborted the whole pack despite that message.
 	 */
 	static TextureFilteringData readMcMetaFiltering(Path mcMetaFile, String displayPath, boolean blur, boolean clamp) {
 		if (Files.exists(mcMetaFile)) {
@@ -782,9 +788,48 @@ public class ShaderPack {
 	}
 
 	private static JsonObject loadMcMeta(Path mcMetaPath) throws IOException, JsonParseException {
-		try (BufferedReader reader = new BufferedReader(new InputStreamReader(Files.newInputStream(mcMetaPath), StandardCharsets.UTF_8))) {
-			JsonReader jsonReader = new JsonReader(reader);
-			return GSON.getAdapter(JsonObject.class).read(jsonReader);
+		String text = readMcMetaText(mcMetaPath);
+		guardMcMetaDepth(text);
+		return GSON.getAdapter(JsonObject.class).read(new JsonReader(new StringReader(text)));
+	}
+
+	private static String readMcMetaText(Path mcMetaPath) throws IOException {
+		byte[] bytes;
+		try (InputStream in = Files.newInputStream(mcMetaPath)) {
+			bytes = in.readNBytes(MAX_MCMETA_BYTES + 1);
+		}
+		if (bytes.length > MAX_MCMETA_BYTES) {
+			throw new IOException("mcmeta is over " + MAX_MCMETA_BYTES + " bytes");
+		}
+		return new String(bytes, StandardCharsets.UTF_8);
+	}
+
+	/**
+	 * Rejects documents nested deeper than {@link #MAX_MCMETA_DEPTH} before the tree parse runs.
+	 * Gson builds the tree by recursing once per container level, and the Gson the game ships
+	 * predates JsonReader's own nesting limit, so deep input used to escape
+	 * {@link #readMcMetaFiltering}'s catch as a StackOverflowError and abort the whole pack.
+	 * A streaming token walk is iterative, so this scan cannot overflow the stack itself.
+	 */
+	private static void guardMcMetaDepth(String text) throws IOException {
+		JsonReader reader = new JsonReader(new StringReader(text));
+		reader.setLenient(true);
+		int depth = 0;
+		while (true) {
+			switch (reader.peek()) {
+				case END_DOCUMENT -> {
+					return;
+				}
+				case BEGIN_OBJECT -> { reader.beginObject(); depth++; }
+				case BEGIN_ARRAY -> { reader.beginArray(); depth++; }
+				case END_OBJECT -> { reader.endObject(); depth--; }
+				case END_ARRAY -> { reader.endArray(); depth--; }
+				case NAME -> reader.nextName();
+				default -> reader.skipValue();
+			}
+			if (depth > MAX_MCMETA_DEPTH) {
+				throw new JsonParseException("mcmeta nests deeper than " + MAX_MCMETA_DEPTH + " levels");
+			}
 		}
 	}
 
