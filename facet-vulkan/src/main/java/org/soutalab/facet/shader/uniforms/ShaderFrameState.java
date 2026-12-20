@@ -375,6 +375,13 @@ public final class ShaderFrameState {
     public final Vector3i currentDate = new Vector3i();
     public final Vector3i currentTime = new Vector3i();
     public final Vector2i currentYearTime = new Vector2i();
+    /**
+     * The alpha-test reference value the host's fixed-function state carries
+     * (the packs' {@code alphaTestRef}): the recommended discard threshold,
+     * filled by the host feeder each frame from the lane-2 state mirror's
+     * alpha reference. 0 until a feed.
+     */
+    public float alphaTestRef = 0.0f;
 
     public boolean isFlying = false;
     /**
@@ -481,6 +488,7 @@ public final class ShaderFrameState {
         target.biomeTemperature = biomeTemperature; target.biomeRainfall = biomeRainfall;
         target.hideGUI = hideGUI; target.firstPersonCamera = firstPersonCamera;
         target.isSneaking = isSneaking; target.isSprinting = isSprinting; target.isOnGround = isOnGround;
+        target.alphaTestRef = alphaTestRef;
         target.isFlying = isFlying; target.isElytraFlying = isElytraFlying; target.isSpectator = isSpectator; target.isHurt = isHurt;
         target.isInvisible = isInvisible; target.isBurning = isBurning; target.isRightHanded = isRightHanded;
         target.playerLookVector.set(playerLookVector);

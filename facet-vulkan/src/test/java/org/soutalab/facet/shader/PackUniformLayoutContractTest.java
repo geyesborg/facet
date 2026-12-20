@@ -806,6 +806,27 @@ class PackUniformLayoutContractTest {
     }
 
     /**
+     * {@code alphaTestRef} (OptiFine's alpha-test reference / Iris
+     * CapturedRenderingState.getCurrentAlphaTest) had no writer, so a
+     * declaring pack read the harvest's zeros instead of the discard
+     * threshold. The block now carries the fed value.
+     */
+    @Test
+    void alphaTestRefWritesTheFedValue() {
+        ShaderFrameState state = new ShaderFrameState();
+        Std140UniformPacker packer = Std140UniformPacker.buildStandard(null, state);
+        PackUniformLayout layout = packer.layout();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ubo = arena.allocate(layout.blockSizeBytes());
+            packer.writeFrame(ubo, new FrameContext(1L, 0, 0.0f), state);
+            assertEquals(0.0f, floatAt(ubo, layout, "alphaTestRef"));
+            state.alphaTestRef = 0.1f;
+            packer.writeFrame(ubo, new FrameContext(2L, 0, 0.0f), state);
+            assertEquals(0.1f, floatAt(ubo, layout, "alphaTestRef"));
+        }
+    }
+
+    /**
      * The R-218 unsupplied visibility: a harvested member that is neither a
      * builtin, nor a custom, nor declared with an initializer falls to the
      * zero writer AND is retained by name on the packer, in harvest order,

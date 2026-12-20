@@ -328,6 +328,10 @@ public final class Std140UniformPacker {
         h.uniform1f(perFrame, "blindness", () -> s.blindness);
         h.uniform1f(perFrame, "darknessFactor", () -> s.darknessFactor);
         h.uniform1f(perFrame, "screenBrightness", () -> s.screenBrightness);
+        // The fixed-function alpha-test reference (OptiFine's alphaTestRef /
+        // Iris CapturedRenderingState.getCurrentAlphaTest): unsupplied until
+        // now, so a declaring pack read the harvest's zeros.
+        h.uniform1f(perFrame, "alphaTestRef", () -> s.alphaTestRef);
         h.uniform1f(perFrame, "near", () -> s.nearPlane);
         h.uniform1f(perFrame, "far", () -> s.farPlane);
         h.uniform1f(perFrame, "centerDepthSmooth", () -> s.centerDepthSmooth);
@@ -512,6 +516,9 @@ public final class Std140UniformPacker {
         b.addFloat("blindness", (c, s) -> s.blindness);
         b.addFloat("darknessFactor", (c, s) -> s.darknessFactor);
         b.addFloat("screenBrightness", (c, s) -> s.screenBrightness);
+        // The fixed-function alpha-test reference (see the stareval seat
+        // above): the lane-2 mirror's alphaFunc reference, fed per frame.
+        b.addFloat("alphaTestRef", (c, s) -> s.alphaTestRef);
         b.addFloat("centerDepthSmooth", (c, s) -> s.centerDepthSmooth);
         b.addFloat("eyeAltitude", (c, s) -> (float) s.cameraPosition.y);
         b.addFloat("fogDensity", (c, s) -> s.fogDensity);
