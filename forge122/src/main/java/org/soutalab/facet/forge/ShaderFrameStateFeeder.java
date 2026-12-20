@@ -397,8 +397,10 @@ public final class ShaderFrameStateFeeder {
 
         }
         // The wall-clock date/time uniforms (Iris' currentDate/currentTime/
-        // currentYearTime): device local time, refreshed per frame.
-        fillDateTimeUniforms(state, java.time.LocalDateTime.now());
+        // currentYearTime): device local time at one-second resolution, so
+        // the LocalDateTime composition runs once per wall-clock second
+        // instead of allocating one per frame (#1822).
+        fillDateTimeUniformsIfSecondChanged(state, System.currentTimeMillis() / 1000L);
         // The current fixed-function alpha-test reference (the packs'
         // alphaTestRef): whatever the game last pushed through
         // GlStateManager.alphaFunc, mirrored by the lane-2 state.
@@ -1273,6 +1275,31 @@ public final class ShaderFrameStateFeeder {
      * exact component math Iris' IrisTimeUniforms applies to LocalDateTime.
      * Pure and device-free so the mapping is directly testable.
      */
+    /** The last epoch second the date/time uniforms were composed for. */
+    private static long lastDateTimeEpochSecond = Long.MIN_VALUE;
+
+    /**
+     * Per-frame seat for the date/time uniforms: composes them from
+     * {@code epochSecond} only when that second differs from the last one
+     * composed, and returns whether it filled. The uniforms have
+     * one-second resolution, so frames inside the same second would
+     * recompose identical values; gating on the epoch second keeps the
+     * composed value exact for that second (it is derived from the gated
+     * second itself, not from a second clock read) while the per-frame
+     * cost drops to one {@code currentTimeMillis} read. Feeding is a
+     * single-thread (render thread) seat, like the other static caches
+     * in this class.
+     */
+    static boolean fillDateTimeUniformsIfSecondChanged(ShaderFrameState state, long epochSecond) {
+        if (epochSecond == lastDateTimeEpochSecond) {
+            return false;
+        }
+        lastDateTimeEpochSecond = epochSecond;
+        fillDateTimeUniforms(state, java.time.LocalDateTime.ofInstant(
+                java.time.Instant.ofEpochSecond(epochSecond), java.time.ZoneId.systemDefault()));
+        return true;
+    }
+
     static void fillDateTimeUniforms(ShaderFrameState state, java.time.LocalDateTime dateTime) {
         state.currentDate.set(dateTime.getYear(), dateTime.getMonthValue(), dateTime.getDayOfMonth());
         state.currentTime.set(dateTime.getHour(), dateTime.getMinute(), dateTime.getSecond());
