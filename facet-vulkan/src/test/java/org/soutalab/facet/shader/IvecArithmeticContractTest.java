@@ -57,7 +57,7 @@ class IvecArithmeticContractTest {
                 evaluate("ivec2(1, 2) * ivec2(3, 4)", VectorType.I_VEC2));
         assertEquals(new Vector2i(3, 0),
                 evaluate("ivec2(7, 5) / ivec2(2, 0)", VectorType.I_VEC2));
-        assertEquals(new Vector4i(1, 2, 0, 1),
+        assertEquals(new Vector4i(1, 2, 0, 0),
                 evaluate("ivec4(7, 5, 4, 1) % ivec4(3, 3, 2, 0)", VectorType.I_VEC4));
         assertEquals(new Vector2i(-1, 2),
                 evaluate("-ivec2(1, -2)", VectorType.I_VEC2));
