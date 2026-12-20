@@ -141,7 +141,7 @@ public class FacetVideoSettingsScreen extends GuiScreen {
     /**
      * Height of the shader pack section's content for a given number of packs on disk:
      * the status and file help lines, the folder button, one row per pack plus Off,
-     * and room for the editor button or empty-list message.
+     * and room for the editor button and the empty-list message.
      */
     static int packContentHeight(int packCount) {
         return packContentHeight(packCount, 2);
@@ -156,6 +156,12 @@ public class FacetVideoSettingsScreen extends GuiScreen {
         int y = 4 + 16 + Math.max(2, textLines) * 10;
         y += (packCount + 1) * (ROW_HEIGHT + ROW_GAP);
         y += 2 * (ROW_HEIGHT + ROW_GAP) + 4;
+        if (packCount == 0) {
+            // With no packs the "none" message takes a row of its own below the Off row, and a
+            // selected pack still draws the editor button under it - without this row the
+            // button's bottom runs past the reserved height and scrolling can never reach it.
+            y += ROW_HEIGHT;
+        }
         return y;
     }
 
