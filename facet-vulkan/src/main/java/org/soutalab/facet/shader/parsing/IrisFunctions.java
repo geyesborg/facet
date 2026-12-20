@@ -152,12 +152,31 @@ public class IrisFunctions {
 			IrisFunctions.addBinaryToBooleanOpJOML("equal", VectorType.VEC3, false, Vector3f::equals);
 			IrisFunctions.addBinaryToBooleanOpJOML("equal", VectorType.VEC4, false, Vector4f::equals);
 
-			IrisFunctions.<II2BFunction>addBooleanVectorizable("notEquals", (a, b) -> a != b);
+			// The == operator parses to "equals" (IrisOptions), so the
+			// operator name needs the same vec/ivec forms as equal();
+			// without them sunPosition == moonPosition and
+			// eyeBrightness == ivec2(0, 240) drop as unresolvable (#2578).
+			IrisFunctions.addBinaryToBooleanOpJOML("equals", VectorType.VEC2, false, Vector2f::equals);
+			IrisFunctions.addBinaryToBooleanOpJOML("equals", VectorType.VEC3, false, Vector3f::equals);
+			IrisFunctions.addBinaryToBooleanOpJOML("equals", VectorType.VEC4, false, Vector4f::equals);
+			IrisFunctions.addBinaryToBooleanOpJOML("equals", VectorType.I_VEC2, false, Vector2i::equals);
+			IrisFunctions.addBinaryToBooleanOpJOML("equals", VectorType.I_VEC3, false, Vector3i::equals);
+			IrisFunctions.addBinaryToBooleanOpJOML("equals", VectorType.I_VEC4, false, Vector4i::equals);
+
+			// Vector != is "any component differs", not all (#2578).
+			IrisFunctions.<II2BFunction>addBooleanVectorizable("notEquals", (a, b) -> a != b, true);
 			IrisFunctions.<FF2BFunction>add("notEquals", (a, b) -> a != b);
 
 			IrisFunctions.addBinaryToBooleanOpJOML("notEqual", VectorType.VEC2, true, Vector2f::equals);
 			IrisFunctions.addBinaryToBooleanOpJOML("notEqual", VectorType.VEC3, true, Vector3f::equals);
 			IrisFunctions.addBinaryToBooleanOpJOML("notEqual", VectorType.VEC4, true, Vector4f::equals);
+
+			IrisFunctions.addBinaryToBooleanOpJOML("notEquals", VectorType.VEC2, true, Vector2f::equals);
+			IrisFunctions.addBinaryToBooleanOpJOML("notEquals", VectorType.VEC3, true, Vector3f::equals);
+			IrisFunctions.addBinaryToBooleanOpJOML("notEquals", VectorType.VEC4, true, Vector4f::equals);
+			IrisFunctions.addBinaryToBooleanOpJOML("notEquals", VectorType.I_VEC2, true, Vector2i::equals);
+			IrisFunctions.addBinaryToBooleanOpJOML("notEquals", VectorType.I_VEC3, true, Vector3i::equals);
+			IrisFunctions.addBinaryToBooleanOpJOML("notEquals", VectorType.I_VEC4, true, Vector4i::equals);
 
 			IrisFunctions.<II2BFunction>add("lessThanOrEquals", (a, b) -> a <= b);
 			IrisFunctions.<FF2BFunction>add("lessThanOrEquals", (a, b) -> a <= b);
@@ -175,6 +194,11 @@ public class IrisFunctions {
 
 			IrisFunctions.<BB2BFunction>addVectorizable("equals", (a, b) -> a == b);
 			IrisFunctions.<BB2BFunction>addVectorizable("notEquals", (a, b) -> a != b);
+			// Bool-returning bvec forms beside the componentwise ones
+			// above (the resolver keys on return type): a bool variable
+			// fed by bvec == bvec resolves, and != is any-differ (#2578).
+			IrisFunctions.addBooleanVectorizedOnly("equals", (BB2BFunction) (a, b) -> a == b, false);
+			IrisFunctions.addBooleanVectorizedOnly("notEquals", (BB2BFunction) (a, b) -> a != b, true);
 			// Logical and/or short-circuit (0.3 #343, q-facet-v040-0945):
 			// a false first operand decides "and", a true first operand
 			// decides "or", and the second operand is not evaluated.
@@ -1341,12 +1365,23 @@ public class IrisFunctions {
 	}
 
 	static <T extends TypedFunction> void addBooleanVectorizable(String name, T function) {
+		addBooleanVectorizable(name, function, false);
+	}
+
+	static <T extends TypedFunction> void addBooleanVectorizable(String name, T function, boolean anyComponent) {
 		assert function.getReturnType().equals(Type.Boolean);
 		add(name, function);
+		addBooleanVectorizedOnly(name, function, anyComponent);
+	}
+
+	// Vector forms only, no scalar registration: for names whose scalar
+	// form is already registered by another helper.
+	static <T extends TypedFunction> void addBooleanVectorizedOnly(String name, T function, boolean anyComponent) {
+		assert function.getReturnType().equals(Type.Boolean);
 		if (function.getReturnType() instanceof Type.Primitive) {
-			add(name, new BooleanVectorizedFunction(function, 2));
-			add(name, new BooleanVectorizedFunction(function, 3));
-			add(name, new BooleanVectorizedFunction(function, 4));
+			add(name, new BooleanVectorizedFunction(function, 2, anyComponent));
+			add(name, new BooleanVectorizedFunction(function, 3, anyComponent));
+			add(name, new BooleanVectorizedFunction(function, 4, anyComponent));
 		} else {
 			throw new IllegalArgumentException(name + " is not vectorizable");
 		}
