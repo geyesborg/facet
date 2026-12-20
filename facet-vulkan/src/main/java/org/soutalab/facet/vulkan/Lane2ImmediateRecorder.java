@@ -14604,7 +14604,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     }
                 }
                 this.reports.record(histogram.toString());
-                System.out.println("facet " + histogram);
+                FacetLogLimiter.emit("facet " + histogram);
             }
             if (this.immediateStatistics.immediateTaken() == 500) {
                 // One-shot snapshot of what happens to accepted batches: a batch counts as accepted only when GL's own
@@ -14634,7 +14634,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     for (int i = 0; i < this.immediateAcceptedByFormat.length; i++) {
                         accepted.append(i).append(':').append(this.immediateAcceptedByFormat[i]).append(' ');
                     }
-                    System.out.println("[Facet] FACET_ACCEPTED total=" + this.immediateAcceptedTotal
+                    FacetLogLimiter.emit("[Facet] FACET_ACCEPTED total=" + this.immediateAcceptedTotal
                             + " byFormat=[" + accepted.toString().trim() + "]"
                             + " blendingFactorsMix=" + this.immediateBlendedAccepted
                             + " blendingOff=" + this.immediateOpaqueAccepted);
