@@ -10,17 +10,23 @@ import org.soutalab.facet.shader.shaderpack.option.ShaderPackOptions;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 public class OptionMenuContainer {
 	public final OptionMenuElementScreen mainScreen;
 	public final Map<String, OptionMenuElementScreen> subScreens = new HashMap<>();
 
 	private final List<OptionMenuOptionElement> usedOptionElements = new ArrayList<>();
-	private final List<String> usedOptions = new ArrayList<>();
-	private final List<String> unusedOptions = new ArrayList<>(); // To be used when screens contain a "*" element
+	// Sets, not lists: every option a screen places pays a contains+remove pair,
+	// and on lists that is a linear scan per option - quadratic construction for
+	// a pack like BSL with hundreds of options. LinkedHashSet keeps the dump's
+	// insertion order identical to the old list order.
+	private final Set<String> usedOptions = new LinkedHashSet<>();
+	private final Set<String> unusedOptions = new LinkedHashSet<>(); // To be used when screens contain a "*" element
 	private final Map<List<OptionMenuElement>, Integer> unusedOptionDumpQueue = new HashMap<>(); // Used by screens with "*" element
 	@Getter private final ProfileSet profiles;
     @Getter private final ProfileSet profiles2;
@@ -80,9 +86,8 @@ public class OptionMenuContainer {
 	}
 
 	public void notifyOptionAdded(String optionId, OptionMenuOptionElement option) {
-		if (!usedOptions.contains(optionId)) {
+		if (usedOptions.add(optionId)) {
 			usedOptionElements.add(option);
-			usedOptions.add(optionId);
 		}
 
 		unusedOptions.remove(optionId);

@@ -36,14 +36,17 @@ import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
@@ -92,6 +95,9 @@ public class ShaderProperties {
 	private Optional<ParticleRenderingSettings> particleRenderingSettings = Optional.empty();
 	@Getter private OptionalBoolean prepareBeforeShadow = OptionalBoolean.DEFAULT;
 	@Getter private List<String> sliderOptions = new ArrayList<>();
+	// Set twin for the per-element membership test in OptionMenuOptionElement:
+	// a contains on the list is a linear scan per menu option placed.
+	private Set<String> sliderOptionSet = Collections.emptySet();
 	@Getter private final Map<String, List<String>> profiles = new LinkedHashMap<>();
     @Getter private final Map<String, List<String>> profiles2 = new LinkedHashMap<>();
 	private List<String> mainScreenOptions = null;
@@ -521,7 +527,10 @@ public class ShaderProperties {
 
 			// Defining "sliders" multiple times in the properties file will only result in
 			// the last definition being used, should be tested if behavior matches OptiFine
-			handleWhitespacedListDirective(key, value, "sliders", sliders -> sliderOptions = sliders);
+			handleWhitespacedListDirective(key, value, "sliders", sliders -> {
+				sliderOptions = sliders;
+				sliderOptionSet = new HashSet<>(sliders);
+			});
 			handlePrefixedWhitespacedListDirective("profile.", key, value, profiles::put);
             handlePrefixedWhitespacedListDirective("profile2.", key, value, profiles2::put);
 
@@ -703,6 +712,10 @@ public class ShaderProperties {
 
     public Optional<Integer> getMainScreenColumnCount() {
 		return Optional.ofNullable(mainScreenColumnCount);
+	}
+
+	public boolean isSliderOption(String name) {
+		return sliderOptionSet.contains(name);
 	}
 
 	public Optional<ParticleRenderingSettings> getParticleRenderingSettings() {
