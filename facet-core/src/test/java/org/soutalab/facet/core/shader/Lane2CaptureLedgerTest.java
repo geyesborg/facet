@@ -140,6 +140,20 @@ class Lane2CaptureLedgerTest {
     }
 
     @Test
+    void spiderEyesResolvesItsProgramWindowAndShadowRule() {
+        Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
+        ledger.capture(Lane2CaptureLedger.InputKind.SPIDER_EYES, true, true, 3, 24, 7, 0, false,
+                Lane2CaptureLedger.SkySubStage.NONE);
+        var inputs = ledger.inputs();
+        // The eyes layers replay the entity's own model additive-lit, so the
+        // draw routes to gbuffers_spidereyes inside the entities window and
+        // never casts a shadow the entity itself already casts.
+        assertEquals("gbuffers_spidereyes", inputs.get(0).programName());
+        assertEquals(Lane2CaptureLedger.Window.ENTITIES, inputs.get(0).window());
+        assertFalse(inputs.get(0).castsShadow());
+    }
+
+    @Test
     void waterAndTesrResolveTheirProgramsAndWindows() {
         Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
         ledger.capture(Lane2CaptureLedger.InputKind.WATER, true, true, 3, 24, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE);

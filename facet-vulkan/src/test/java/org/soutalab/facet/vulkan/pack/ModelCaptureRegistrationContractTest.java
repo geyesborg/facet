@@ -96,7 +96,7 @@ class ModelCaptureRegistrationContractTest {
         assertTrue(seat >= 0, "model capture seat not found");
         int kind = replay.indexOf("InputKind kind =", seat);
         assertTrue(kind > seat, "kind derivation not found");
-        String derivation = replay.substring(kind, kind + 700);
+        String derivation = replay.substring(kind, kind + 2000);
         int hand = derivation.indexOf("FramePassTimings.handSectionActive()");
         int blockEntities = derivation.indexOf("FramePassTimings.blockEntitiesSectionActive()");
         assertTrue(hand >= 0 && blockEntities > hand,
