@@ -216,6 +216,28 @@ class ClsSplashContractTest {
         assertFalse(output.contains("is_reloading is always false"), output);
     }
 
+    @Test
+    void oversizedOptionalTipsAndLanguageFilesDegradeInsteadOfDisablingSplash() throws Exception {
+        root("{\"renders\":[{\"parent\":\"builtin/text\",\"text\":\"'ok'\"}]}");
+        String oversized = "x".repeat(256 * 1024 + 1);
+        write("config/customloadingscreen_tips.txt", oversized);
+        write("resources/customloadingscreen/lang/fr_fr.lang", oversized);
+        java.io.PrintStream original = System.out;
+        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+        String output;
+        try {
+            System.setOut(new java.io.PrintStream(buffer, true, java.nio.charset.StandardCharsets.UTF_8));
+            ClsSplash splash = ClsSplash.load(game, "fr_fr", (namespace, path) -> null);
+            assertNotNull(splash);
+            assertTrue(splash.enabled());
+        } finally {
+            System.setOut(original);
+            output = buffer.toString(java.nio.charset.StandardCharsets.UTF_8);
+        }
+        assertTrue(output.contains("customloadingscreen_tips.txt"), output);
+        assertTrue(output.contains("fr_fr.lang"), output);
+    }
+
     private Object builtin(String name, List<Object> args) {
         assertEquals("max", name);
         return Math.max(((Long) args.get(0)), ((Long) args.get(1)));

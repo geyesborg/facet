@@ -207,7 +207,13 @@ final class ClsScreen {
         checkIsReloading(data);
         this.variables = expressions(data.get("variables"));
         readFunctions(data.get("functions"));
-        String tipFile = assets.config("customloadingscreen_tips.txt");
+        String tipFile;
+        try {
+            tipFile = assets.config("customloadingscreen_tips.txt");
+        } catch (IOException error) {
+            warn("optional file customloadingscreen_tips.txt ignored: " + error.getMessage());
+            tipFile = null;
+        }
         this.tips = tipFile == null ? List.of() : tipFile.lines().map(String::strip)
                 .filter(line -> !line.isEmpty() && !line.startsWith("#")).limit(2048).toList();
         readLanguage("en_us");
@@ -246,8 +252,14 @@ final class ClsScreen {
         if (elements.isEmpty() && factories.isEmpty()) throw invalid("no valid render elements");
     }
 
-    private void readLanguage(String language) throws IOException {
-        String file = assets.text(ClsAssets.NAMESPACE, "lang/" + language + ".lang");
+    private void readLanguage(String language) {
+        String file;
+        try {
+            file = assets.text(ClsAssets.NAMESPACE, "lang/" + language + ".lang");
+        } catch (IOException error) {
+            warn("optional file " + language + ".lang ignored: " + error.getMessage());
+            return;
+        }
         if (file == null) return;
         file.lines().filter(line -> !line.stripLeading().startsWith("#")).forEach(line -> {
             int equals = line.indexOf('=');
