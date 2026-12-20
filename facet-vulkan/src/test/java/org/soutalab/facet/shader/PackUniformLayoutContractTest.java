@@ -760,6 +760,29 @@ class PackUniformLayoutContractTest {
     }
 
     /**
+     * The Iris-exclusive armor gauge ({@code currentPlayerArmor} /
+     * {@code maxPlayerArmor}) was never supplied, so a declaring pack read
+     * the harvest's zeros. The block now carries the fed gauge: current is
+     * {@code getTotalArmorValue()/50}, max fixed at 50 - the same values
+     * Iris' IrisExclusiveUniforms supply.
+     */
+    @Test
+    void armorGaugeWritesTheFedValues() {
+        ShaderFrameState state = new ShaderFrameState();
+        Std140UniformPacker packer = Std140UniformPacker.buildStandard(null, state);
+        PackUniformLayout layout = packer.layout();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ubo = arena.allocate(layout.blockSizeBytes());
+            packer.writeFrame(ubo, new FrameContext(1L, 0, 0.0f), state);
+            assertEquals(0.0f, floatAt(ubo, layout, "currentPlayerArmor"));
+            assertEquals(50.0f, floatAt(ubo, layout, "maxPlayerArmor"));
+            state.currentPlayerArmor = 0.4f;
+            packer.writeFrame(ubo, new FrameContext(2L, 0, 0.0f), state);
+            assertEquals(0.4f, floatAt(ubo, layout, "currentPlayerArmor"));
+        }
+    }
+
+    /**
      * The R-218 unsupplied visibility: a harvested member that is neither a
      * builtin, nor a custom, nor declared with an initializer falls to the
      * zero writer AND is retained by name on the packer, in harvest order,

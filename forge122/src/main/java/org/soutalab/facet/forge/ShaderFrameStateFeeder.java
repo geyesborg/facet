@@ -376,6 +376,7 @@ public final class ShaderFrameStateFeeder {
             state.maxPlayerHunger = 20.0f;
             state.currentPlayerAir = normalizedGauge(mc.player.getAir(), 300.0f);
             state.maxPlayerAir = 300.0f;
+            state.currentPlayerArmor = normalizedGauge(mc.player.getTotalArmorValue(), 50.0f);
             state.isSneaking = mc.player.isSneaking();
             state.isSprinting = mc.player.isSprinting();
             state.isOnGround = mc.player.onGround;

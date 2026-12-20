@@ -347,6 +347,21 @@ public final class ShaderFrameState {
      * Not a pack uniform; carried so the S-4 shadow map reuse controller can apply the
      * fly-mode reuse policy ({@code maxReuseFrames = 2}).
      */
+    /**
+     * Normalized armor the player has equipped (the packs' Iris-exclusive
+     * {@code currentPlayerArmor}): {@code getTotalArmorValue()/50}, filled by
+     * the host feeder per tick-side fill; 0 until a feed or with no armor.
+     */
+    public float currentPlayerArmor = 0.0f;
+
+    /**
+     * Denominator of the armor gauge (the packs' {@code maxPlayerArmor}):
+     * 1.12.2 armor caps at 20 points but Iris fixes the gauge at 50 (the
+     * maximum getArmorValue can report), so the pair reads
+     * {@code currentPlayerArmor = armorValue/maxPlayerArmor}.
+     */
+    public float maxPlayerArmor = 50.0f;
+
     public boolean isFlying = false;
     /**
      * Whether the player is gliding with an elytra (the packs' Iris-exclusive
@@ -459,6 +474,7 @@ public final class ShaderFrameState {
         target.maxPlayerHealth = maxPlayerHealth; target.currentPlayerHunger = currentPlayerHunger;
         target.maxPlayerHunger = maxPlayerHunger; target.currentPlayerAir = currentPlayerAir;
         target.maxPlayerAir = maxPlayerAir;
+        target.currentPlayerArmor = currentPlayerArmor; target.maxPlayerArmor = maxPlayerArmor;
     }
 
     /** Copies {@code source} into this instance; see {@link #copyInto(ShaderFrameState)}. */
