@@ -14,8 +14,10 @@ import org.junit.jupiter.api.Test;
  * short {@code 64s} is not the int {@code 64} and a float
  * {@code 10.0f} is not the double {@code 10.0d}. Combinable
  * {@code raw:pattern:}/{@code raw:regex:} forms match against the
- * raw form. Compound/list bodies and {@code raw:range:}/
- * {@code raw:exists:} combos stay refused; plain matching is
+ * raw form. Compound/list bodies are covered by
+ * {@link CitNbtRawCompoundListContractTest}; typed-array bodies and
+ * {@code raw:range:}/{@code raw:exists:} combos stay refused; plain
+ * matching is
  * unchanged. Every case runs the production refusal check or
  * matcher.
  */
@@ -80,16 +82,16 @@ class CitNbtRawFormContractTest {
         assertFalse(CitMatcher.nbtConditionMatches(Map.of(), "n", "raw:64s"));
         assertFalse(CitMatcher.nbtConditionMatches(
                 Map.of("n", Map.of("a", 1)), "n", "raw:64s"),
-                "a compound has no scalar raw form");
+                "a compound is not the scalar 64s");
         assertFalse(CitMatcher.nbtConditionMatches(
                 Map.of("n", List.of(64)), "n", "raw:64s"));
     }
 
     @Test
-    void scalarRawIsAcceptedAndCompoundStaysRefused() {
+    void scalarRawIsAcceptedAndTypedArrayStaysRefused() {
         assertNull(CitRule.refusal(props(ARMOR + "nbt.n=raw:64s\nnbt.m=!raw:10.0f\n"
                 + "nbt.s=raw:pattern:\"Ex*\"\n")));
-        for (String form : List.of("raw:{a:1}", "raw:[1,2]", "raw:[I;1,2]",
+        for (String form : List.of("raw:[I;1,2]",
                 "raw:range:1-5", "raw:exists:true", "raw:", "raw:99999999999999999999")) {
             assertTrue(CitRule.refusal(props(ARMOR + "nbt.n=" + form + "\n")) != null,
                     form + " must refuse");
