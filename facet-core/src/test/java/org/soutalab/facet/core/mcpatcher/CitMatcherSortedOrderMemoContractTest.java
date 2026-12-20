@@ -31,7 +31,7 @@ class CitMatcherSortedOrderMemoContractTest {
 
     private static CitRule rule(CitRule.Type type, String item, int weight, String sourceName) {
         return new CitRule(type, item == null ? List.of() : List.of(item), "t", null,
-                0, Integer.MAX_VALUE, false, 0, 0, Integer.MAX_VALUE,
+                0, Integer.MAX_VALUE, false, null, 0, Integer.MAX_VALUE,
                 List.of(), List.of(), Map.of(), weight, sourceName);
     }
 

@@ -23,7 +23,9 @@ import java.util.regex.PatternSyntaxException;
  * numeric {@code range:} form, and the {@code exists:} presence form. The MCPatcher
  * {@code damageMask} key is carried by {@link CitRule} and ANDed with
  * the stack damage before comparison (before the percent conversion
- * when {@code damagePercentage} is set).</p>
+ * when {@code damagePercentage} is set); an explicit
+ * {@code damageMask=0} ANDs every damage value to 0, while an absent
+ * mask (null) leaves the damage untouched.</p>
  */
 public final class CitMatcher {
 
@@ -110,7 +112,7 @@ public final class CitMatcher {
     }
 
     private static boolean damageMatches(CitRule rule, CitItemView stack) {
-        int damage = rule.damageMask() != 0 ? stack.damage() & rule.damageMask() : stack.damage();
+        int damage = rule.damageMask() != null ? stack.damage() & rule.damageMask() : stack.damage();
         int value;
         if (rule.damagePercent()) {
             // Same truncated form as CitItemView.damagePercent(), on the masked damage.

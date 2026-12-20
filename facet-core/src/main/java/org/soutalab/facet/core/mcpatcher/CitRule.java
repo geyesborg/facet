@@ -23,7 +23,7 @@ public record CitRule(
         int damageMin,
         int damageMax,
         boolean damagePercent,
-        int damageMask,
+        Integer damageMask,
         int stackMin,
         int stackMax,
         List<Integer> enchantmentIds,
@@ -247,10 +247,14 @@ public record CitRule(
         };
     }
 
-    /** {@code damageMask}: decimal or {@code 0x}-hex bit mask; 0 (absent/garbled) means no masking. */
-    static int parseMask(String s) {
+    /**
+     * {@code damageMask}: decimal or {@code 0x}-hex bit mask. Null (absent/garbled)
+     * means no masking; an explicit {@code damageMask=0} is a real mask that ANDs
+     * every damage value to 0, so presence is carried separately from the value.
+     */
+    static Integer parseMask(String s) {
         if (s == null || s.isBlank()) {
-            return 0;
+            return null;
         }
         String t = s.trim();
         try {
@@ -258,7 +262,7 @@ public record CitRule(
                     ? Integer.parseUnsignedInt(t.substring(2), 16)
                     : Integer.parseInt(t);
         } catch (NumberFormatException e) {
-            return 0;
+            return null;
         }
     }
 
