@@ -66,6 +66,10 @@ public class PackDirectives {
 	@Getter private final PackShadowDirectives shadowDirectives;
 
 	private PackDirectives(Set<Integer> supportedRenderTargets, PackShadowDirectives packShadowDirectives) {
+		this(new PackRenderTargetDirectives(supportedRenderTargets), packShadowDirectives);
+	}
+
+	private PackDirectives(PackRenderTargetDirectives renderTargetDirectives, PackShadowDirectives packShadowDirectives) {
 		noiseTextureResolution = 256;
 		sunPathRotation = 0.0F;
 		supportsColorCorrection = false;
@@ -75,7 +79,7 @@ public class PackDirectives {
 		eyeBrightnessHalfLife = 10.0f;
 		centerDepthHalfLife = 1.0F;
 		bufferObjects = new Int2ObjectOpenHashMap<>();
-		renderTargetDirectives = new PackRenderTargetDirectives(supportedRenderTargets);
+		this.renderTargetDirectives = renderTargetDirectives;
 		shadowDirectives = packShadowDirectives;
 	}
 
@@ -122,8 +126,30 @@ public class PackDirectives {
 	}
 
 	PackDirectives(Set<Integer> supportedRenderTargets, PackDirectives directives) {
-		this(supportedRenderTargets, new PackShadowDirectives(directives.getShadowDirectives()));
+		this(new PackRenderTargetDirectives(supportedRenderTargets, directives.renderTargetDirectives),
+				new PackShadowDirectives(directives.getShadowDirectives()));
+		// Every field the properties constructor or acceptDirectivesFrom can
+		// set must be carried over: a copy that silently resets a field to
+		// its Java default turns the vanilla-feature toggles (sun, moon,
+		// sky, weather, overlays) off and loses the pack's const-directive
+		// scalars, which is the opposite of what the source declared.
+		noiseTextureResolution = directives.noiseTextureResolution;
+		sunPathRotation = directives.sunPathRotation;
+		ambientOcclusionLevel = directives.ambientOcclusionLevel;
+		wetnessHalfLife = directives.wetnessHalfLife;
+		drynessHalfLife = directives.drynessHalfLife;
+		eyeBrightnessHalfLife = directives.eyeBrightnessHalfLife;
+		centerDepthHalfLife = directives.centerDepthHalfLife;
 		cloudSetting = directives.cloudSetting;
+		dhCloudSetting = directives.dhCloudSetting;
+		underwaterOverlay = directives.underwaterOverlay;
+		vignette = directives.vignette;
+		sun = directives.sun;
+		moon = directives.moon;
+		stars = directives.stars;
+		sky = directives.sky;
+		weather = directives.weather;
+		weatherParticles = directives.weatherParticles;
 		rainDepth = directives.rainDepth;
 		backFaceSolid = directives.backFaceSolid;
 		backFaceCutout = directives.backFaceCutout;
@@ -137,9 +163,12 @@ public class PackDirectives {
 		occlusionCulling = directives.occlusionCulling;
 		oldLighting = directives.oldLighting;
 		concurrentCompute = directives.concurrentCompute;
+		oldHandLight = directives.oldHandLight;
+		prepareBeforeShadow = directives.prepareBeforeShadow;
+		supportsColorCorrection = directives.supportsColorCorrection;
+		fallbackTex = directives.fallbackTex;
 		explicitFlips = directives.explicitFlips;
 		scaleOverrides = directives.scaleOverrides;
-		prepareBeforeShadow = directives.prepareBeforeShadow;
 		particleRenderingSettings = directives.particleRenderingSettings;
 		textureMap = directives.textureMap;
 		bufferObjects = directives.bufferObjects;

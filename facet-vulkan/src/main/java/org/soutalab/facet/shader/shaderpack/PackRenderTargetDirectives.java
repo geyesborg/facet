@@ -56,6 +56,24 @@ public class PackRenderTargetDirectives {
 				colortex5.requestedFormat = InternalTextureFormat.RGBA16F);
 	}
 
+	/**
+	 * Copy the per-buffer settings the source accumulated (format, clear,
+	 * clear colour) for every supported index, deep-copying each settings
+	 * object so later directive acceptance on either instance cannot leak
+	 * into the other. Indices the source never had keep the fresh defaults.
+	 */
+	PackRenderTargetDirectives(Set<Integer> supportedRenderTargets, PackRenderTargetDirectives source) {
+		this(supportedRenderTargets);
+
+		supportedRenderTargets.forEach((index) -> {
+			RenderTargetSettings settings = source.renderTargetSettings.get(index);
+
+			if (settings != null) {
+				renderTargetSettings.put(index, new RenderTargetSettings(settings));
+			}
+		});
+	}
+
 	public IntList getBuffersToBeCleared() {
 		IntList buffersToBeCleared = new IntArrayList();
 
@@ -141,6 +159,12 @@ public class PackRenderTargetDirectives {
 			this.requestedFormat = InternalTextureFormat.RGBA;
 			this.clear = true;
 			this.clearColor = null;
+		}
+
+		RenderTargetSettings(RenderTargetSettings other) {
+			this.requestedFormat = other.requestedFormat;
+			this.clear = other.clear;
+			this.clearColor = other.clearColor == null ? null : new Vector4f(other.clearColor);
 		}
 
 		public InternalTextureFormat getInternalFormat() {
