@@ -1074,6 +1074,25 @@ public class IrisFunctions {
 			});
 		}
 
+		// GLSL matN(matM) conversion constructors. A call copies the shared
+		// upper-left block and fills the rest with identity. Assigning a
+		// bare same-type variable already resolved through the variable
+		// path, but the constructor call form was unregistered except for
+		// mat3(mat4), so e.g. mat4(gbufferModelView) dropped the whole
+		// custom uniform. JOML's copy constructors implement the same
+		// block copy and identity fill; the two pairs JOML lacks (mat2
+		// from mat4, mat4 from mat2) chain through mat3.
+		{
+			add("mat2", new MatrixConversionConstructor(MatrixType.MAT2, MatrixType.MAT2, m -> new Matrix2f((Matrix2f) m)));
+			add("mat2", new MatrixConversionConstructor(MatrixType.MAT2, MatrixType.MAT3, m -> new Matrix2f((Matrix3f) m)));
+			add("mat2", new MatrixConversionConstructor(MatrixType.MAT2, MatrixType.MAT4, m -> new Matrix2f(new Matrix3f((Matrix4f) m))));
+			add("mat3", new MatrixConversionConstructor(MatrixType.MAT3, MatrixType.MAT2, m -> new Matrix3f((Matrix2f) m)));
+			add("mat3", new MatrixConversionConstructor(MatrixType.MAT3, MatrixType.MAT3, m -> new Matrix3f((Matrix3f) m)));
+			add("mat4", new MatrixConversionConstructor(MatrixType.MAT4, MatrixType.MAT2, m -> new Matrix4f(new Matrix3f((Matrix2f) m))));
+			add("mat4", new MatrixConversionConstructor(MatrixType.MAT4, MatrixType.MAT3, m -> new Matrix4f((Matrix3f) m)));
+			add("mat4", new MatrixConversionConstructor(MatrixType.MAT4, MatrixType.MAT4, m -> new Matrix4f((Matrix4f) m)));
+		}
+
 		// accessors
 		{
 			// is this the best way to do these?
