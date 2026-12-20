@@ -9,6 +9,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -93,6 +94,29 @@ class FacetRenderSettingsTest {
         assertTrue(rule.hasYLimit());
         assertEquals(4.0, rule.maxYDifferenceBlocks());
         assertEquals(40.0, rule.maxDistanceBlocks());
+    }
+
+    @Test
+    void aPaddedOrCapitalisedRegistryKeyStillNamesTheEntity() {
+        FacetConfig config = new FacetConfig();
+        config.elements.entityMaxDistanceByType.put("  Minecraft:Zombie  ", 7.0);
+
+        FacetRenderSettings.apply(config);
+
+        FacetRenderDistanceTable.Rule rule = FacetRenderSettings.distanceTable().ruleFor("minecraft:zombie");
+        assertEquals(7.0, rule.maxDistanceBlocks());
+    }
+
+    @Test
+    void aClassNameFallbackIsTrimmedButKeepsItsCase() {
+        FacetConfig config = new FacetConfig();
+        config.elements.entityMaxDistanceByType.put("  SomeModdedEntity  ", 12.0);
+
+        FacetRenderSettings.apply(config);
+
+        assertEquals(12.0, FacetRenderSettings.distanceTable().ruleFor("SomeModdedEntity").maxDistanceBlocks());
+        assertNull(FacetRenderSettings.distanceTable().ruleFor("somemodedentity"),
+                "a class simple name is case-sensitive: folding it could name a different mod entity");
     }
 
     @Test

@@ -8,6 +8,7 @@ import org.soutalab.facet.impl.render.particle.FacetParticleSpawnBudget;
 import org.soutalab.facet.impl.render.particle.FacetParticleTickPolicy;
 
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -122,7 +123,14 @@ public final class FacetRenderSettings {
                 if (entry.getKey() == null || entry.getValue() == null) {
                     continue;
                 }
-                rules.put(entry.getKey(),
+                // Registry ids are namespace:path and case-insensitive in configuration; a
+                // class simple-name fallback keeps its case so distinct mod classes are not
+                // folded together.
+                String key = entry.getKey().trim();
+                if (key.indexOf(':') >= 0) {
+                    key = key.toLowerCase(Locale.ROOT);
+                }
+                rules.put(key,
                         new FacetRenderDistanceTable.Rule(entry.getValue().doubleValue(),
                                 elements.entityMaxYDifferenceBlocks));
             }
