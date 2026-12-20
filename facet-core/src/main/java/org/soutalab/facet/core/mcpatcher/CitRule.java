@@ -27,6 +27,8 @@ public record CitRule(
         Integer damageMask,
         int stackMin,
         int stackMax,
+        List<IntRange> damageRanges,
+        List<IntRange> stackRanges,
         List<Integer> enchantmentIds,
         List<Integer> enchantmentLevels,
         List<IntRange> enchantmentIdRanges,
@@ -77,8 +79,15 @@ public record CitRule(
         }
         String damageText = props.get("damage");
         boolean damagePercent = damageText != null && damageText.trim().endsWith("%");
-        int[] damage = range(damagePercent ? stripPercent(damageText) : damageText, 0, Integer.MAX_VALUE);
-        int[] stack = range(props.get("stackSize"), 0, Integer.MAX_VALUE);
+        // damage=/stackSize= are lists in the era grammar (OptiFine template:
+        // "List of damage values" / "List of stack sizes"), each token a value,
+        // a closed range or an open a- form. Store the union as intervals;
+        // damageMin/damageMax keep the hull for existing readers.
+        List<IntRange> damageRanges = rangesOf(
+                damagePercent ? stripPercent(damageText) : damageText, 0);
+        List<IntRange> stackRanges = rangesOf(props.get("stackSize"), 0);
+        int[] damage = hull(damageRanges);
+        int[] stack = hull(stackRanges);
         return new CitRule(
                 Type.parse(props.get("type")),
                 props.tokens("items"),
@@ -89,6 +98,8 @@ public record CitRule(
                 damagePercent || props.getBoolean("damagePercentage", false),
                 parseMask(props.get("damageMask")),
                 stack[0], stack[1],
+                damageRanges,
+                stackRanges,
                 ints(props.tokens("enchantmentIDs")),
                 levels(props.tokens("enchantmentLevels")),
                 ranges(props.tokens("enchantmentIDs")),
@@ -208,27 +219,39 @@ public record CitRule(
         String damage = props.get("damage");
         if (damage != null) {
             String d = damage.trim();
-            String body = d.endsWith("%") ? stripPercent(d) : d;
-            if (strictRange(body) == null) {
-                return "damage=" + d + " is not a single value or range (lists are not supported)";
+            boolean percentSuffix = d.endsWith("%");
+            String body = percentSuffix ? stripPercent(d) : d;
+            List<String> tokens = listTokens(body);
+            // The percent form is a single value or range (damage=0-50%); a list
+            // token carrying its own % has no era reading, so refuse it whole.
+            if (tokens.isEmpty() || (percentSuffix && tokens.size() > 1)
+                    || tokens.stream().anyMatch(token -> strictRange(token) == null)) {
+                return "damage=" + d + " is not a value, range or list of them";
             }
             // No item has negative damage, and a percentage past 100 is never reached: such a
             // rule parses but can never match, so refuse it with the reason instead.
-            if (outside(body, 0, Integer.MAX_VALUE)) {
-                return "damage=" + d + " is below 0, which no item has";
-            }
-            if (d.endsWith("%") || props.getBoolean("damagePercentage", false)) {
-                if (outside(body, 0, 100)) {
+            for (String token : tokens) {
+                if (outside(token, 0, Integer.MAX_VALUE)) {
+                    return "damage=" + d + " is below 0, which no item has";
+                }
+                if ((percentSuffix || props.getBoolean("damagePercentage", false))
+                        && outside(token, 0, 100)) {
                     return "damage=" + d + " is a percentage outside 0-100";
                 }
             }
         }
         String stack = props.get("stackSize");
-        if (stack != null && strictRange(stack.trim()) == null) {
-            return "stackSize=" + stack.trim() + " is not a single value or range";
-        }
-        if (stack != null && outside(stack.trim(), 1, Integer.MAX_VALUE)) {
-            return "stackSize=" + stack.trim() + " is below 1, and no stack is empty";
+        if (stack != null) {
+            List<String> tokens = listTokens(stack);
+            if (tokens.isEmpty()
+                    || tokens.stream().anyMatch(token -> strictRange(token) == null)) {
+                return "stackSize=" + stack.trim() + " is not a value, range or list of them";
+            }
+            for (String token : tokens) {
+                if (outside(token, 1, Integer.MAX_VALUE)) {
+                    return "stackSize=" + stack.trim() + " is below 1, and no stack is empty";
+                }
+            }
         }
         String mask = props.get("damageMask");
         if (mask != null && !mask.isBlank() && !validMask(mask)) {
@@ -464,11 +487,67 @@ public record CitRule(
         return List.copyOf(out);
     }
 
+    /** Whitespace-split list tokens; empty when the text is absent or blank. */
+    private static List<String> listTokens(String s) {
+        if (s == null || s.isBlank()) {
+            return List.of();
+        }
+        return List.of(s.trim().split("\\s+"));
+    }
+
+    /**
+     * A damage/stackSize list as intervals. Absent or garbled text keeps the
+     * unrestricted span (refusal() is what keeps garbled rules uninstalled);
+     * an open {@code a-} token runs to {@link Integer#MAX_VALUE}.
+     */
+    private static List<IntRange> rangesOf(String s, int fallbackMin) {
+        List<String> tokens = listTokens(s);
+        if (tokens.isEmpty()) {
+            return List.of(new IntRange(fallbackMin, Integer.MAX_VALUE));
+        }
+        java.util.ArrayList<IntRange> out = new java.util.ArrayList<>();
+        for (String token : tokens) {
+            int[] parsed = strictRange(token);
+            if (parsed == null) {
+                return List.of(new IntRange(fallbackMin, Integer.MAX_VALUE));
+            }
+            out.add(new IntRange(parsed[0],
+                    parsed[1] == Integer.MIN_VALUE ? Integer.MAX_VALUE : parsed[1]));
+        }
+        return List.copyOf(out);
+    }
+
+    private static int[] hull(List<IntRange> ranges) {
+        int min = Integer.MAX_VALUE;
+        int max = Integer.MIN_VALUE;
+        for (IntRange range : ranges) {
+            min = Math.min(min, range.min());
+            max = Math.max(max, range.max());
+        }
+        return new int[]{min, max};
+    }
+
     public boolean damageMatches(int damage) {
-        return damage >= damageMin && damage <= damageMax;
+        if (damageRanges == null || damageRanges.isEmpty()) {
+            return damage >= damageMin && damage <= damageMax;
+        }
+        for (IntRange range : damageRanges) {
+            if (range.contains(damage)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public boolean stackMatches(int stackSize) {
-        return stackSize >= stackMin && stackSize <= stackMax;
+        if (stackRanges == null || stackRanges.isEmpty()) {
+            return stackSize >= stackMin && stackSize <= stackMax;
+        }
+        for (IntRange range : stackRanges) {
+            if (range.contains(stackSize)) {
+                return true;
+            }
+        }
+        return false;
     }
 }
