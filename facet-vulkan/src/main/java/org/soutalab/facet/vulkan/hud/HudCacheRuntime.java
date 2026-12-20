@@ -120,6 +120,8 @@ public final class HudCacheRuntime {
     private static long redirectTransitions;
     private static boolean ridingActive;
     private static long ridingBypassFrames;
+    private static boolean screenActive;
+    private static long screenBypassFrames;
     private static final Map<Invalidation, Long> INVALIDATIONS = new EnumMap<>(Invalidation.class);
 
     private HudCacheRuntime() {
@@ -279,7 +281,7 @@ public final class HudCacheRuntime {
      * @return the pass range to build this frame, or null when no cycle is due
      */
     public static synchronized HudPassPartition.Range onFrameHead(int width, int height, int groupCountHint) {
-        if (!enabled || scheduler == null) {
+        if (!enabled || scheduler == null || screenActive) {
             return null;
         }
         framesHeaded++;
@@ -329,7 +331,7 @@ public final class HudCacheRuntime {
      * front face is allocated, and a real recorder-side composite seat is bound.
      */
     public static synchronized boolean canSkipCachedElements() {
-        return enabled && !passInFlight && presentable() && compositeSeat != null;
+        return enabled && !screenActive && !passInFlight && presentable() && compositeSeat != null;
     }
 
     /**
@@ -359,7 +361,7 @@ public final class HudCacheRuntime {
      * composite seat is wired, and a completed front face stands allocated. No-op when OFF.
      */
     public static synchronized void compositeFrontIfReady() {
-        if (!enabled || ridingActive || compositeSeat == null || !presentable()) {
+        if (!enabled || ridingActive || screenActive || compositeSeat == null || !presentable()) {
             return;
         }
         compositeSeat.compositeHudCacheFront(target, scheduler.frontFace());
@@ -413,7 +415,7 @@ public final class HudCacheRuntime {
         out.target = null;
         out.backFace = HudCacheTarget.BACK;
         out.needsClear = false;
-        if (!enabled || width <= 0 || height <= 0) {
+        if (!enabled || screenActive || width <= 0 || height <= 0) {
             return false;
         }
         ensureTarget(width, height);
@@ -492,6 +494,35 @@ public final class HudCacheRuntime {
     /** Clears the riding telemetry flag on non-riding frames. */
     public static synchronized void noteNotRiding() {
         ridingActive = false;
+    }
+
+    /**
+     * #2547: Records a screen-open bypass frame and guarantees no stale back-face redirect
+     * or in-flight rebuild pass remains active while a screen supersedes the HUD. The front
+     * face is retained for the rebuild that follows the screen closing; nothing captures,
+     * skips, or composites until {@link #noteScreenClosed()}.
+     */
+    public static synchronized void onScreenBypass() {
+        screenActive = true;
+        screenBypassFrames++;
+        passInFlight = false;
+        backFaceNeedsClear = false;
+        currentRange = null;
+        if (redirectActive && compositeSeat != null) {
+            compositeSeat.setHudCacheRedirect(false);
+            redirectTransitions++;
+        }
+        redirectActive = false;
+    }
+
+    /** Clears the screen bypass flag once no screen is open. */
+    public static synchronized void noteScreenClosed() {
+        screenActive = false;
+    }
+
+    /** {@return total frames where HUD caching was bypassed while a screen was open}. */
+    public static synchronized long screenBypassFrames() {
+        return screenBypassFrames;
     }
 
     /** {@return total frames where HUD caching was bypassed while riding}. */
@@ -598,7 +629,9 @@ public final class HudCacheRuntime {
                 + " presentable=" + presentable()
                 + " compositeWired=" + compositeWired()
                 + " riding=" + ridingActive
-                + " ridingBypassFrames=" + ridingBypassFrames;
+                + " ridingBypassFrames=" + ridingBypassFrames
+                + " screen=" + screenActive
+                + " screenBypassFrames=" + screenBypassFrames;
     }
 
     /** Test/reset seat: clears every static so one test cannot leak state into the next. */
@@ -624,6 +657,8 @@ public final class HudCacheRuntime {
         redirectTransitions = 0L;
         ridingActive = false;
         ridingBypassFrames = 0L;
+        screenActive = false;
+        screenBypassFrames = 0L;
         groupsClassified = 0L;
         groupsCacheable = 0L;
         java.util.Arrays.fill(GROUP_CLASSES, 0L);
