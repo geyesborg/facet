@@ -83,6 +83,21 @@ public abstract class CachedUniform implements VariableExpression {
                 expression.evaluateTo(context, held);
                 return (Vector4i) held.objectReturn;
             });
+        } else if (type.equals(VectorType.B_VEC2)) {
+            return new BooleanVectorCachedUniform(name, frequency, 2, () -> {
+                expression.evaluateTo(context, held);
+                return (boolean[]) held.objectReturn;
+            });
+        } else if (type.equals(VectorType.B_VEC3)) {
+            return new BooleanVectorCachedUniform(name, frequency, 3, () -> {
+                expression.evaluateTo(context, held);
+                return (boolean[]) held.objectReturn;
+            });
+        } else if (type.equals(VectorType.B_VEC4)) {
+            return new BooleanVectorCachedUniform(name, frequency, 4, () -> {
+                expression.evaluateTo(context, held);
+                return (boolean[]) held.objectReturn;
+            });
         } else if (type.equals(MatrixType.MAT2)) {
             return new Float2MatrixCachedUniform(name, frequency, () -> {
                 expression.evaluateTo(context, held);

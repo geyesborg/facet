@@ -312,6 +312,9 @@ public class CustomUniforms implements FunctionContext {
                 case "ivec2" -> VectorType.I_VEC2;
                 case "ivec3" -> VectorType.I_VEC3;
                 case "ivec4" -> VectorType.I_VEC4;
+                case "bvec2" -> VectorType.B_VEC2;
+                case "bvec3" -> VectorType.B_VEC3;
+                case "bvec4" -> VectorType.B_VEC4;
                 case "mat2" -> MatrixType.MAT2;
                 case "mat3" -> MatrixType.MAT3;
                 case "mat4" -> MatrixType.MAT4;
