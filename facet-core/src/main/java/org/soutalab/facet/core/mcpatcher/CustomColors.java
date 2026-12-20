@@ -35,8 +35,9 @@ import java.util.Map;
  *       lower case).</li>
  *   <li>{@code lilypad} — the real OptiFine fixed hex colour for lily
  *       pads (round 23 F39, follow-up named in #2151), consumed at the
- *       existing block-colour seat; no palette/biome forms are invented
- *       for it.</li>
+ *       existing block-colour seat, which the held/inventory item form
+ *       also delegates through with no world/pos (round 23 F47); no
+ *       palette/biome forms are invented for it.</li>
  * </ul>
  *
  * <p>Resolution order per channel: per-biome fixed colour, then the
