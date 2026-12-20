@@ -109,4 +109,28 @@ class FeederSupplyStarevalContractTest {
             assertEquals(1.0f, readFloat(ubo, layout, "boltW"), 1e-6f);
         }
     }
+
+    @Test
+    void eyeBrightnessSmoothIsAnIntegerPairInStarevalToo() {
+        // The block registers eyeBrightnessSmooth as an ivec2 of 0..240
+        // light levels (packs declare it ivec2); the stareval input must
+        // carry the same type, or an int custom uniform reading it drops
+        // and int division silently becomes float division.
+        ShaderFrameState state = new ShaderFrameState();
+        state.eyeBrightnessSmoothBlock = 37.0f;
+        state.eyeBrightnessSmoothSky = 240.0f;
+
+        CustomUniforms.Builder builder = new CustomUniforms.Builder();
+        builder.addVariable("int", "smoothSky", "eyeBrightnessSmooth.y", true);
+        builder.addVariable("int", "smoothBlockDiv", "eyeBrightnessSmooth.x / 240", true);
+
+        Std140UniformPacker packer = Std140UniformPacker.buildStandard(builder, state);
+        PackUniformLayout layout = packer.layout();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ubo = arena.allocate(layout.blockSizeBytes());
+            packer.writeFrame(ubo, new FrameContext(1L, 1, 0.5f), state);
+            assertEquals(240, readInt(ubo, layout, "smoothSky"));
+            assertEquals(0, readInt(ubo, layout, "smoothBlockDiv"));
+        }
+    }
 }
