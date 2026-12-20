@@ -18,6 +18,7 @@ import net.minecraft.entity.monster.EntityPigZombie;
 import net.minecraft.entity.monster.EntitySkeleton;
 import net.minecraft.entity.monster.EntitySpider;
 import net.minecraft.entity.monster.EntityStray;
+import net.minecraft.entity.monster.EntityWitch;
 import net.minecraft.entity.monster.EntityWitherSkeleton;
 import net.minecraft.entity.monster.EntityZombie;
 import net.minecraft.entity.monster.EntityZombieVillager;
@@ -26,6 +27,7 @@ import net.minecraft.entity.passive.EntityCow;
 import net.minecraft.entity.passive.EntityMooshroom;
 import net.minecraft.entity.passive.EntityPig;
 import net.minecraft.entity.passive.EntitySheep;
+import net.minecraft.entity.passive.EntityVillager;
 import net.minecraft.entity.passive.EntityWolf;
 import net.minecraft.entity.player.EntityPlayer;
 import org.apache.logging.log4j.LogManager;
@@ -132,6 +134,29 @@ public final class CemAdapterRegistry {
         // tail/mane are intentionally omitted: OptiFine reaches them only through
         // Reflector, so their deobfuscated field names are not primary-source verified.
         register("wolf", EntityWolf.class, wolf);
+
+        // Villager/witch batch (issue #2619): ModelWitch extends ModelVillager, so both
+        // kinds share the villager* part table; witch adds its hat/mole parts. Field
+        // names are pinned by CemAdapterRegistryTest resolving against the vanilla
+        // models (witchHat/witchMole are private, resolved reflectively like the rest).
+        Map<String, String> villager = new LinkedHashMap<>();
+        villager.put("head", "villagerHead");
+        villager.put("nose", "villagerNose");
+        villager.put("body", "villagerBody");
+        villager.put("arm_right", "villagerRightArm");
+        villager.put("right_arm", "villagerRightArm");
+        villager.put("arm_left", "villagerLeftArm");
+        villager.put("left_arm", "villagerLeftArm");
+        villager.put("leg_right", "villagerRightLeg");
+        villager.put("right_leg", "villagerRightLeg");
+        villager.put("leg_left", "villagerLeftLeg");
+        villager.put("left_leg", "villagerLeftLeg");
+        register("villager", EntityVillager.class, villager);
+
+        Map<String, String> witch = new LinkedHashMap<>(villager);
+        witch.put("hat", "witchHat");
+        witch.put("mole", "witchMole");
+        register("witch", EntityWitch.class, witch);
     }
 
     private CemAdapterRegistry() {}
