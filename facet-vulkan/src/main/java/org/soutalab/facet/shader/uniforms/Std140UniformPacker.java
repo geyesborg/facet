@@ -307,6 +307,13 @@ public final class Std140UniformPacker {
         h.uniform1f(perFrame, "worldTimeSmooth", s::worldTimeSmoothOrRaw);
         h.uniform1f(perFrame, "worldAgeSmooth", s::worldAgeSmoothOrRaw);
         h.uniform1i(perFrame, "worldDay", () -> s.worldDay);
+        // The wall-clock set Iris feeds per tick (IrisTimeUniforms):
+        // currentDate/currentTime as ivec3, currentYearTime as ivec2 of
+        // (seconds into year, seconds remaining in year). Unsupplied until
+        // now - a declaring pack read the harvest's zeros.
+        h.uniform3i(perFrame, "currentDate", () -> s.currentDate);
+        h.uniform3i(perFrame, "currentTime", () -> s.currentTime);
+        h.uniform2i(perFrame, "currentYearTime", () -> s.currentYearTime);
         h.uniform1i(perFrame, "moonPhase", () -> s.moonPhase);
         h.uniform1f(perFrame, "sunAngle", () -> s.sunAngle);
         h.uniform1f(perFrame, "shadowAngle", () -> s.shadowAngle);
@@ -518,6 +525,14 @@ public final class Std140UniformPacker {
 
         b.addInt("worldTime", (c, s) -> (int) (s.worldTime % 24000L));
         b.addInt("worldDay", (c, s) -> s.worldDay);
+        // The wall-clock set (see the stareval seat above): ivec3 date and
+        // time, ivec2 (seconds into year, seconds remaining in year).
+        b.addIVec3("currentDate",
+                (c, s) -> s.currentDate.x, (c, s) -> s.currentDate.y, (c, s) -> s.currentDate.z);
+        b.addIVec3("currentTime",
+                (c, s) -> s.currentTime.x, (c, s) -> s.currentTime.y, (c, s) -> s.currentTime.z);
+        b.addIVec2("currentYearTime",
+                (c, s) -> s.currentYearTime.x, (c, s) -> s.currentYearTime.y);
         b.addInt("moonPhase", (c, s) -> s.moonPhase);
         // One source for both readers (diagnosis T1-2): the feeder advances
         // SystemTimeUniforms.COUNTER once per fed frame and stores it on the
