@@ -6,6 +6,8 @@ import org.soutalab.facet.shader.uniforms.ShaderFrameState;
 import java.time.LocalDateTime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The Iris-exclusive wall-clock uniforms ({@code currentDate},
@@ -35,6 +37,23 @@ class ShaderFrameStateFeederDateTimeTest {
         assertEquals(31, state.currentTime.z);
         assertEquals(30_485_071, state.currentYearTime.x);
         assertEquals(1_050_929, state.currentYearTime.y);
+    }
+
+    @Test
+    void secondGateFillsOncePerEpochSecond() {
+        ShaderFrameState state = new ShaderFrameState();
+        // A fixed epoch second far from any other test's: 1893456000 is
+        // 2030-01-01T00:00:00Z; the composed local components depend on the
+        // device zone, so the gate contract is judged by the fill flag and
+        // by state stability, not by zone-specific values.
+        long epochSecond = 1_893_456_000L;
+        assertTrue(ShaderFrameStateFeeder.fillDateTimeUniformsIfSecondChanged(state, epochSecond));
+        state.currentTime.z = -777;
+        assertFalse(ShaderFrameStateFeeder.fillDateTimeUniformsIfSecondChanged(state, epochSecond));
+        assertEquals(-777, state.currentTime.z);
+        assertTrue(ShaderFrameStateFeeder.fillDateTimeUniformsIfSecondChanged(state, epochSecond + 1));
+        assertTrue(state.currentTime.z != -777);
+        assertTrue(state.currentTime.z >= 0 && state.currentTime.z < 60);
     }
 
     @Test
