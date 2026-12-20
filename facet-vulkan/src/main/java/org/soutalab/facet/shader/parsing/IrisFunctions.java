@@ -82,6 +82,7 @@ public class IrisFunctions {
 			// Unary ops
 			{
 				IrisFunctions.<I2IFunction>addVectorizable("negate", (a) -> -a);
+				IrisFunctions.addIntVecUnary("negate", (a) -> -a);
 				IrisFunctions.<F2FFunction>add("negate", (a) -> -a);
 
 				IrisFunctions.addUnaryOpJOML("negate", VectorType.VEC2, Vector2f::negate);
@@ -93,6 +94,7 @@ public class IrisFunctions {
 			// binary ops
 			{
 				IrisFunctions.<II2IFunction>addVectorizable("add", Integer::sum);
+				IrisFunctions.addIntVecBinary("add", Integer::sum);
 				IrisFunctions.<FF2FFunction>add("add", Float::sum);
 
 				IrisFunctions.addBinaryOpJOML("add", VectorType.VEC2, Vector2f::add);
@@ -102,6 +104,7 @@ public class IrisFunctions {
 
 			{
 				IrisFunctions.<II2IFunction>addVectorizable("subtract", (a, b) -> a - b);
+				IrisFunctions.addIntVecBinary("subtract", (a, b) -> a - b);
 				IrisFunctions.<FF2FFunction>add("subtract", (a, b) -> a - b);
 
 				IrisFunctions.addBinaryOpJOML("subtract", VectorType.VEC2, Vector2f::sub);
@@ -111,6 +114,7 @@ public class IrisFunctions {
 
 			{
 				IrisFunctions.<II2IFunction>addVectorizable("multiply", (a, b) -> a * b);
+				IrisFunctions.addIntVecBinary("multiply", (a, b) -> a * b);
 				IrisFunctions.<FF2FFunction>add("multiply", (a, b) -> a * b);
 
 				IrisFunctions.addBinaryOpJOML("multiply", VectorType.VEC2, Vector2f::mul);
@@ -131,6 +135,7 @@ public class IrisFunctions {
 				// semantics. Float division keeps IEEE semantics (x/0 -> inf),
 				// which cannot throw.
 				IrisFunctions.<II2IFunction>addVectorizable("divide", (a, b) -> b == 0 ? 0 : a / b);
+				IrisFunctions.addIntVecBinary("divide", (a, b) -> b == 0 ? 0 : a / b);
 				IrisFunctions.<FF2FFunction>add("divide", (a, b) -> a / b);
 
 				IrisFunctions.addBinaryOpJOML("divide", VectorType.VEC2, Vector2f::div);
@@ -140,6 +145,7 @@ public class IrisFunctions {
 
 			{
 				IrisFunctions.<II2IFunction>addVectorizable("remainder", (a, b) -> b == 0 ? 0 : a % b);
+				IrisFunctions.addIntVecBinary("remainder", (a, b) -> b == 0 ? 0 : a % b);
 				IrisFunctions.<FF2FFunction>add("remainder", (a, b) -> a % b);
 
 			}
@@ -294,6 +300,7 @@ public class IrisFunctions {
 			{
 				// Common Functions
 				IrisFunctions.<I2IFunction>addVectorizable("abs", Math::abs);
+				IrisFunctions.addIntVecUnary("abs", Math::abs);
 				IrisFunctions.<F2FFunction>add("abs", Math::abs);
 
 				IrisFunctions.addUnaryOpJOML("abs", VectorType.VEC2, Vector2f::absolute);
@@ -333,6 +340,7 @@ public class IrisFunctions {
 				// Math.floorMod throws ArithmeticException for a zero divisor; like divide/remainder
 				// above, the guarded result is 0 (see fmod below).
 				IrisFunctions.<II2IFunction>addVectorizable("mod", (a, b) -> b == 0 ? 0 : Math.floorMod(a, b));
+				IrisFunctions.addIntVecBinary("mod", (a, b) -> b == 0 ? 0 : Math.floorMod(a, b));
 				IrisFunctions.<FF2FFunction>add("mod", (a, b) -> (float) (a - b * Math.floor(a / b)));
 				IrisFunctions.<FFF2FFunction>add("smoothstep", (edge0, edge1, x) -> {
 					// GLSL leaves edge0 == edge1 undefined; Facet defines it as
@@ -357,6 +365,7 @@ public class IrisFunctions {
 				// fake vararg; the GLSL vecn min/max(vecn, float) forms follow
 				// the vec-vec registrations (#443).
 				IrisFunctions.<II2IFunction>addVectorizable("min", Math::min);
+				IrisFunctions.addIntVecBinary("min", Math::min);
 				IrisFunctions.<FF2FFunction>add("min", Math::min);
 
 				IrisFunctions.addBinaryOpJOML("min", VectorType.VEC2, Vector2f::min);
@@ -364,6 +373,7 @@ public class IrisFunctions {
 				IrisFunctions.addBinaryOpJOML("min", VectorType.VEC4, Vector4f::min);
 
 				IrisFunctions.<II2IFunction>addVectorizable("max", Math::max);
+				IrisFunctions.addIntVecBinary("max", Math::max);
 				IrisFunctions.<FF2FFunction>add("max", Math::max);
 
 				IrisFunctions.addBinaryOpJOML("max", VectorType.VEC2, Vector2f::max);
@@ -454,6 +464,8 @@ public class IrisFunctions {
 					(val, min, max) -> Math.max(min, Math.min(max, val)));
 				IrisFunctions.<III2IFunction>addVectorizable("clamp",
 					(val, min, max) -> Math.max(min, Math.min(max, val)));
+				IrisFunctions.addIntVecTernary("clamp",
+					(val, min, max) -> Math.max(min, Math.min(max, val)));
 				IrisFunctions.<FFF2FFunction>add("clamp",
 					(val, min, max) -> Math.max(min, Math.min(max, val)));
 				IrisFunctions.addTernaryOpJOML("clamp", VectorType.VEC2, (val, min, max, dest) -> {
@@ -476,6 +488,7 @@ public class IrisFunctions {
 				IrisFunctions.addVecVecVecTernary("mix", (x, y, a) -> x + (y - x) * a);
 
 				IrisFunctions.<II2IFunction>addVectorizable("step", (edge, x) -> (x < edge) ? 0 : 1);
+				IrisFunctions.addIntVecBinary("step", (edge, x) -> (x < edge) ? 0 : 1);
 				IrisFunctions.<FF2FFunction>add("step", (edge, x) -> (x < edge) ? 0 : 1);
 				// #443: GLSL genType step(float, genType) and step(genType, genType)
 				IrisFunctions.addScalarVecBinary("step", (edge, x) -> (x < edge) ? 0.0f : 1.0f);
@@ -499,6 +512,7 @@ public class IrisFunctions {
 			{
 				{
 					IrisFunctions.<II2IFunction>addVectorizable("fmod", (a, b) -> b == 0 ? 0 : Math.floorMod(a, b));
+					IrisFunctions.addIntVecBinary("fmod", (a, b) -> b == 0 ? 0 : Math.floorMod(a, b));
 					IrisFunctions.<FF2FFunction>add("fmod", (a, b) -> (a % b + b) % b);
 				}
 				{
@@ -1457,6 +1471,119 @@ public class IrisFunctions {
 				functionReturn.objectReturn = this.vector;
 			}
 		});
+	}
+
+
+	// ---- #2599: JOML ivec forms of the int vectorizable ops -------------
+	// Declared/input ivecs are JOML-typed (I_VEC2/3/4) while
+	// addVectorizable registers only the array form, so ivec arithmetic
+	// never resolved. These sit beside the array forms at priority 1
+	// (as the ivec ==/!= forms in #2579) so constructor operands, which
+	// resolve to both forms, do not go ambiguous; components are copied
+	// out before the next parameter is evaluated and every evaluation
+	// builds a fresh result vector.
+
+	interface IntUnaryOp {
+		int apply(int a);
+	}
+
+	interface IntBinaryOp {
+		int apply(int a, int b);
+	}
+
+	interface IntTernaryOp {
+		int apply(int a, int b, int c);
+	}
+
+	static int[] intVecComponents(Object vector) {
+		if (vector instanceof Vector2i v) {
+			return new int[]{v.x, v.y};
+		}
+		if (vector instanceof Vector3i v) {
+			return new int[]{v.x, v.y, v.z};
+		}
+		if (vector instanceof Vector4i v) {
+			return new int[]{v.x, v.y, v.z, v.w};
+		}
+		throw new IllegalArgumentException("not an int vector: " + vector);
+	}
+
+	static Object buildIntVec(int[] components) {
+		return switch (components.length) {
+			case 2 -> new Vector2i(components[0], components[1]);
+			case 3 -> new Vector3i(components[0], components[1], components[2]);
+			case 4 -> new Vector4i(components[0], components[1], components[2], components[3]);
+			default -> throw new IllegalArgumentException("bad vector size " + components.length);
+		};
+	}
+
+	private static VectorType intVecType(int size) {
+		return switch (size) {
+			case 2 -> VectorType.I_VEC2;
+			case 3 -> VectorType.I_VEC3;
+			case 4 -> VectorType.I_VEC4;
+			default -> throw new IllegalArgumentException("bad vector size " + size);
+		};
+	}
+
+	static void addIntVecUnary(String name, IntUnaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = intVecType(size);
+			add(name, new AbstractTypedFunction(type, new Parameter[]{new Parameter(type)}, 1, true) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					int[] a = intVecComponents(functionReturn.objectReturn);
+					int[] out = new int[a.length];
+					for (int i = 0; i < a.length; i++) {
+						out[i] = op.apply(a[i]);
+					}
+					functionReturn.objectReturn = buildIntVec(out);
+				}
+			});
+		}
+	}
+
+	static void addIntVecBinary(String name, IntBinaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = intVecType(size);
+			add(name, new AbstractTypedFunction(type, new Parameter[]{new Parameter(type), new Parameter(type)}, 1, true) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					int[] a = intVecComponents(functionReturn.objectReturn);
+					params[1].evaluateTo(context, functionReturn);
+					int[] b = intVecComponents(functionReturn.objectReturn);
+					int[] out = new int[a.length];
+					for (int i = 0; i < a.length; i++) {
+						out[i] = op.apply(a[i], b[i]);
+					}
+					functionReturn.objectReturn = buildIntVec(out);
+				}
+			});
+		}
+	}
+
+	static void addIntVecTernary(String name, IntTernaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = intVecType(size);
+			add(name, new AbstractTypedFunction(type, new Parameter[]{new Parameter(type), new Parameter(type), new Parameter(type)}, 1, true) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					int[] a = intVecComponents(functionReturn.objectReturn);
+					params[1].evaluateTo(context, functionReturn);
+					int[] b = intVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					int[] c = intVecComponents(functionReturn.objectReturn);
+					int[] out = new int[a.length];
+					for (int i = 0; i < a.length; i++) {
+						out[i] = op.apply(a[i], b[i], c[i]);
+					}
+					functionReturn.objectReturn = buildIntVec(out);
+				}
+			});
+		}
 	}
 
 	static <T> void addBinaryToBooleanOpJOML(
