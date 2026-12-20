@@ -134,6 +134,7 @@ public final class CemModelParser {
         CemProgram parseRoot(CemJson.Obj root) {
             String texturePath = optionalString(root, "texture");
             int[] rootTexSize = optionalIntPair(root, "textureSize", 64, 32);
+            float shadowSize = optionalFloat(root, "shadowSize", 1.0f);
 
             if (validVanillaParts != null) {
                 for (String vp : validVanillaParts) {
@@ -143,7 +144,7 @@ public final class CemModelParser {
 
             CemJson modelsJson = root.get("models");
             if (modelsJson == null) {
-                return new CemProgram(modelName, texturePath, rootTexSize[0], rootTexSize[1],
+                return new CemProgram(modelName, texturePath, rootTexSize[0], rootTexSize[1], shadowSize,
                         parts, List.of(), smoothIds, toFloatArray(initialValues));
             }
             if (!(modelsJson instanceof CemJson.Arr modelsArr)) {
@@ -183,7 +184,7 @@ public final class CemModelParser {
                         pe.customPart, anims));
             }
 
-            return new CemProgram(modelName, texturePath, rootTexSize[0], rootTexSize[1],
+            return new CemProgram(modelName, texturePath, rootTexSize[0], rootTexSize[1], shadowSize,
                     parts, entries, smoothIds, toFloatArray(initialValues));
         }
 
