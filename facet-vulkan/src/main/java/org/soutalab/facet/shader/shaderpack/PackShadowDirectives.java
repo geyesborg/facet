@@ -296,7 +296,16 @@ public class PackShadowDirectives {
 			}
 		});
 
-		// Find any per-sampler overrides for the shadow depth mipmap setting
+		// Singular alias for shadowcolor0Mipmap, mirroring shadowtexMipmap
+		// on the depth side; it is a per-sampler override for sampler 0, so
+		// it survives a later generateShadowColorMipmap base like the
+		// numbered spelling does.
+		if (samplers.size() >= 1) {
+			directives.acceptConstBooleanDirective("shadowcolorMipmap", samplers.get(0)::setMipmap);
+			directives.acceptConstBooleanDirective("shadowColorMipmap", samplers.get(0)::setMipmap);
+		}
+
+		// Find any per-sampler overrides for the shadow color mipmap setting
 		for (int i = 0; i < samplers.size(); i++) {
 			String name = "shadowcolor" + i + "Mipmap";
 			directives.acceptConstBooleanDirective(name, samplers.get(i)::setMipmap);
@@ -323,6 +332,13 @@ public class PackShadowDirectives {
 	}
 
 	private static void acceptColorFilteringSettings(DirectiveHolder directives, ImmutableList<SamplingSettings> samplers) {
+		// Singular alias for shadowcolor0Nearest, mirroring shadowtexNearest
+		// on the depth side.
+		if (samplers.size() >= 1) {
+			directives.acceptConstBooleanDirective("shadowcolorNearest", samplers.get(0)::setNearest);
+			directives.acceptConstBooleanDirective("shadowColorNearest", samplers.get(0)::setNearest);
+		}
+
 		for (int i = 0; i < samplers.size(); i++) {
 			String name = "shadowcolor" + i + "Nearest";
 
