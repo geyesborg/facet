@@ -142,6 +142,20 @@ public final class CitMatcher {
                 }
             }
         }
+        // Modded-name conditions match by registry name: the consumer
+        // resolves the stack's enchantments through the live registry,
+        // so a name with no era-fixed id still matches exactly.
+        for (Map.Entry<String, Integer> condition : rule.enchantmentNameLevels().entrySet()) {
+            Integer level = stack.enchantmentNames().get(condition.getKey());
+            if (level == null || level < condition.getValue()) {
+                return false;
+            }
+            for (CitRule.IntRange range : rule.enchantmentLevelRanges()) {
+                if (!range.contains(level)) {
+                    return false;
+                }
+            }
+        }
         // Overspan id ranges are intervals, not expanded lists: each one
         // needs at least one stack enchantment inside it (and, when level
         // intervals are present, that enchantment's level inside them).
