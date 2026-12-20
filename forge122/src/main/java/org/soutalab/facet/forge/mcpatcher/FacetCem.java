@@ -32,6 +32,8 @@ public final class FacetCem {
     private static volatile List<CemPackScanner.SkippedModel> skipped = List.of();
     /** (path, reason) pairs of rejected .jem files already named in a warning. */
     private static final Set<String> SKIPPED_WARNED = ConcurrentHashMap.newKeySet();
+    /** Inert/unsupported program summaries already named in a warning (#2745). */
+    private static final Set<String> INERT_WARNED = ConcurrentHashMap.newKeySet();
 
     private FacetCem() {}
 
@@ -71,7 +73,11 @@ public final class FacetCem {
             } else {
                 LOGGER.info("Loaded {} G5 CEM program(s) ({} inert or partly unsupported)",
                         programs.size(), inert.size());
-                LOGGER.warn("CEM program(s) that cannot fully apply, still installed: {}", String.join(", ", inert));
+                List<String> fresh = inertWarnOnce(inert);
+                if (!fresh.isEmpty()) {
+                    LOGGER.warn("CEM program(s) that cannot fully apply, still installed: {}",
+                            String.join(", ", fresh));
+                }
             }
         }
         if (!skipped.isEmpty()) {
@@ -94,6 +100,21 @@ public final class FacetCem {
         for (CemPackScanner.SkippedModel s : skipped) {
             if (SKIPPED_WARNED.add(s.path() + '\n' + s.reason())) {
                 fresh.add(s.path() + " (" + s.reason() + ")");
+            }
+        }
+        return fresh;
+    }
+
+    /**
+     * Names the inert/unsupported summaries not warned about yet and marks them
+     * warned, so a part scale the renderer never applies (#2745) is named once
+     * per JVM instead of on every resource reload. A changed summary warns again.
+     */
+    static List<String> inertWarnOnce(List<String> inert) {
+        List<String> fresh = new ArrayList<>();
+        for (String summary : inert) {
+            if (INERT_WARNED.add(summary)) {
+                fresh.add(summary);
             }
         }
         return fresh;
