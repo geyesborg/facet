@@ -1,0 +1,128 @@
+package org.soutalab.facet.core.mcpatcher;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Fixed-name colormaps (#2613): {@code colormap/{grass,foliage,water}.png}
+ * is consumed as that channel's default palette with no
+ * {@code color.properties} required, a declared palette wins over the
+ * fixed name, and any other {@code colormap/*.png} is reported instead
+ * of silently ignored.
+ */
+class FixedNameColormapContractTest {
+
+    private static byte[] text(String s) {
+        return s.getBytes(StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void fixedNameOnlyPackConsumesChannelPalettes() throws IOException {
+        Map<String, byte[]> pack = new HashMap<>();
+        pack.put("assets/minecraft/optifine/colormap/grass.png", text(""));
+        pack.put("assets/minecraft/optifine/colormap/water.png", text(""));
+
+        McPatcherPackScanner.Result r = McPatcherPackScanner.scan(PackResourceSource.ofMap(pack));
+
+        CustomColors colors = r.index().customColors();
+        assertNotNull(colors, "fixed names alone are Custom Colors content");
+        assertFalse(colors.isEmpty());
+        assertEquals("assets/minecraft/optifine/colormap/grass.png",
+                colors.fixedNamePalettePath(CustomColors.Channel.GRASS));
+        assertEquals("assets/minecraft/optifine/colormap/water.png",
+                colors.fixedNamePalettePath(CustomColors.Channel.WATER));
+        assertNull(colors.fixedNamePalettePath(CustomColors.Channel.FOLIAGE));
+        assertNull(colors.palettePath(CustomColors.Channel.GRASS),
+                "nothing was declared, so no declared path is invented");
+        assertTrue(r.unsupported().isEmpty(), () -> "unexpected: " + r.unsupported());
+
+        // The loader installs the decoded fixed-name palette through the
+        // same seat as a declared one; undeclared channels stay vanilla.
+        int[] pixels = new int[4];
+        pixels[0] = 0xFF0A0B0C;
+        colors.installPalette(CustomColors.Channel.GRASS, new Colormap(pixels, 2, 2));
+        assertEquals(0x0A0B0C,
+                colors.resolve(CustomColors.Channel.GRASS, "plains", 1.0, 1.0, 0x999999));
+        assertEquals(0x999999,
+                colors.resolve(CustomColors.Channel.FOLIAGE, "plains", 1.0, 1.0, 0x999999));
+    }
+
+    @Test
+    void declaredPaletteWinsAndFixedNameFillsUndeclaredChannel() throws IOException {
+        Map<String, byte[]> pack = new HashMap<>();
+        pack.put("assets/minecraft/optifine/color.properties",
+                text("grass.palette=colormap/custom.png\n"));
+        pack.put("assets/minecraft/optifine/colormap/custom.png", text(""));
+        pack.put("assets/minecraft/optifine/colormap/grass.png", text(""));
+        pack.put("assets/minecraft/optifine/colormap/foliage.png", text(""));
+
+        McPatcherPackScanner.Result r = McPatcherPackScanner.scan(PackResourceSource.ofMap(pack));
+
+        CustomColors colors = r.index().customColors();
+        assertNotNull(colors);
+        assertEquals("colormap/custom.png", colors.palettePath(CustomColors.Channel.GRASS),
+                "the declaration is kept exactly as written");
+        assertEquals("assets/minecraft/optifine/colormap/foliage.png",
+                colors.fixedNamePalettePath(CustomColors.Channel.FOLIAGE));
+        // The declared custom PNG and both channel fixed names are all
+        // consumed or shadowed, so none of them is warned about.
+        assertTrue(r.unsupported().isEmpty(), () -> "unexpected: " + r.unsupported());
+    }
+
+    @Test
+    void mcpatcherRootShadowsOptifineFixedName() throws IOException {
+        Map<String, byte[]> pack = new HashMap<>();
+        pack.put("assets/minecraft/optifine/colormap/grass.png", text(""));
+        pack.put("assets/minecraft/mcpatcher/colormap/grass.png", text(""));
+
+        McPatcherPackScanner.Result r = McPatcherPackScanner.scan(PackResourceSource.ofMap(pack));
+
+        assertEquals("assets/minecraft/mcpatcher/colormap/grass.png",
+                r.index().customColors().fixedNamePalettePath(CustomColors.Channel.GRASS));
+        assertTrue(r.unsupported().isEmpty(), () -> "unexpected: " + r.unsupported());
+    }
+
+    @Test
+    void nonChannelColormapsAreReportedAggregated() throws IOException {
+        Map<String, byte[]> pack = new HashMap<>();
+        pack.put("assets/minecraft/optifine/colormap/grass.png", text(""));
+        pack.put("assets/minecraft/optifine/colormap/redstone.png", text(""));
+        pack.put("assets/minecraft/optifine/colormap/nested/deep.png", text(""));
+
+        McPatcherPackScanner.Result r = McPatcherPackScanner.scan(PackResourceSource.ofMap(pack));
+
+        assertEquals(List.of(
+                "unreferenced colormap PNGs (assets/minecraft/optifine/colormap/) x2"),
+                r.unsupported());
+        assertEquals("assets/minecraft/optifine/colormap/grass.png",
+                r.index().customColors().fixedNamePalettePath(CustomColors.Channel.GRASS),
+                "the channel fixed name is still consumed beside the orphans");
+    }
+
+    @Test
+    void packsWithoutColormapsAreUnchanged() throws IOException {
+        Map<String, byte[]> declared = new HashMap<>();
+        declared.put("assets/minecraft/optifine/color.properties", text("grass=112233\n"));
+        McPatcherPackScanner.Result r =
+                McPatcherPackScanner.scan(PackResourceSource.ofMap(declared));
+        assertEquals(0x112233, r.index().customColors()
+                .resolve(CustomColors.Channel.GRASS, "plains", 0.5, 0.5, 0x999999));
+        assertNull(r.index().customColors().fixedNamePalettePath(CustomColors.Channel.GRASS));
+        assertTrue(r.unsupported().isEmpty(), () -> "unexpected: " + r.unsupported());
+
+        McPatcherPackScanner.Result empty =
+                McPatcherPackScanner.scan(PackResourceSource.ofMap(Map.of()));
+        assertNull(empty.index().customColors(), "no pack content, no Custom Colors");
+        assertTrue(empty.unsupported().isEmpty());
+    }
+}
