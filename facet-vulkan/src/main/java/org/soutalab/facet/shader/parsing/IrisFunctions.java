@@ -201,6 +201,26 @@ public class IrisFunctions {
 
 			IrisFunctions.<II2BFunction>add("moreThan", (a, b) -> a > b);
 			IrisFunctions.<FF2BFunction>add("moreThan", (a, b) -> a > b);
+
+			// GLSL relational functions: greaterThan/lessThanEqual/
+			// greaterThanEqual were absent even scalar (only the
+			// non-GLSL moreThan/lessThanOrEquals/moreThanOrEquals
+			// spellings above), and none of the four had the
+			// componentwise vec/ivec -> bvec forms, so
+			// lessThan(vec3(...), vec3(...)) or greaterThan(a, b)
+			// dropped the whole custom uniform while equal/notEqual
+			// vec forms resolve. Scalar GLSL names plus vec2/3/4
+			// and ivec2/3/4 forms returning bvec2/3/4.
+			IrisFunctions.<II2BFunction>add("greaterThan", (a, b) -> a > b);
+			IrisFunctions.<FF2BFunction>add("greaterThan", (a, b) -> a > b);
+			IrisFunctions.<II2BFunction>add("lessThanEqual", (a, b) -> a <= b);
+			IrisFunctions.<FF2BFunction>add("lessThanEqual", (a, b) -> a <= b);
+			IrisFunctions.<II2BFunction>add("greaterThanEqual", (a, b) -> a >= b);
+			IrisFunctions.<FF2BFunction>add("greaterThanEqual", (a, b) -> a >= b);
+			IrisFunctions.addRelationalVecBinary("lessThan", (a, b) -> a < b, (a, b) -> a < b);
+			IrisFunctions.addRelationalVecBinary("greaterThan", (a, b) -> a > b, (a, b) -> a > b);
+			IrisFunctions.addRelationalVecBinary("lessThanEqual", (a, b) -> a <= b, (a, b) -> a <= b);
+			IrisFunctions.addRelationalVecBinary("greaterThanEqual", (a, b) -> a >= b, (a, b) -> a >= b);
 		}
 		{
 
@@ -1977,6 +1997,56 @@ public class IrisFunctions {
 						out[i] = op.apply(a, b, c[i]);
 					}
 					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+		}
+	}
+
+	interface FloatRelationalOp {
+		boolean apply(float a, float b);
+	}
+
+	interface IntRelationalOp {
+		boolean apply(int a, int b);
+	}
+
+	// Componentwise GLSL relational forms: vec2/3/4 and ivec2/3/4
+	// operands returning a fresh bvec (boolean[]) per evaluation.
+	// The ivec forms carry priority 1 like the other JOML ivec
+	// forms, so constructor operands do not go ambiguous against
+	// the array form.
+	static void addRelationalVecBinary(String name, FloatRelationalOp floatOp, IntRelationalOp intOp) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType floatType = floatVecType(size);
+			VectorType boolType = VectorType.of(Type.Boolean, size);
+			add(name, new AbstractTypedFunction(boolType, new Type[]{floatType, floatType}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float[] a = floatVecComponents(functionReturn.objectReturn);
+					params[1].evaluateTo(context, functionReturn);
+					float[] b = floatVecComponents(functionReturn.objectReturn);
+					boolean[] out = new boolean[a.length];
+					for (int i = 0; i < a.length; i++) {
+						out[i] = floatOp.apply(a[i], b[i]);
+					}
+					functionReturn.objectReturn = out;
+				}
+			});
+			VectorType intType = intVecType(size);
+			add(name, new AbstractTypedFunction(boolType,
+					new Parameter[]{new Parameter(intType), new Parameter(intType)}, 1, true) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					int[] a = intVecComponents(functionReturn.objectReturn);
+					params[1].evaluateTo(context, functionReturn);
+					int[] b = intVecComponents(functionReturn.objectReturn);
+					boolean[] out = new boolean[a.length];
+					for (int i = 0; i < a.length; i++) {
+						out[i] = intOp.apply(a[i], b[i]);
+					}
+					functionReturn.objectReturn = out;
 				}
 			});
 		}
