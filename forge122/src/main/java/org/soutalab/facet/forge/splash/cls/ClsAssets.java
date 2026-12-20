@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -100,6 +101,10 @@ final class ClsAssets {
     }
 
     private byte[] find(String namespace, String path, int limit) throws IOException {
+        // 1.12.2 ResourceLocation lowercases the namespace, so a pack writing
+        // CustomLoadingScreen:pixel.png names the customloadingscreen assets.
+        // The path stays case-sensitive: zip entries and files are.
+        namespace = namespace.toLowerCase(Locale.ROOT);
         if (!namespace.matches("[a-z0-9_.-]+") || !safe(namespace) || !safe(path)) {
             throw new IOException("invalid resource path");
         }
