@@ -463,6 +463,22 @@ class FacetPackCompilerTest {
     }
 
     @Test
+    void maxColorBuffersDefinePublishesTheRenderTargetLimit() {
+        // Packs guard wide-buffer code with #if MAX_COLOR_BUFFERS >= 8; the
+        // define must publish the same limit the render-target table is
+        // built from. IRIS_VERSION stays undefined until the maintainer
+        // picks the compatibility claim.
+        List<StringPair> defines = FacetPackCompiler.defaultEnvironmentDefines(
+                PackCompilerCapabilities.DEFAULT_VULKAN_13);
+        assertTrue(defines.stream().anyMatch(p -> p.getKey().equals("MAX_COLOR_BUFFERS")
+                        && p.getValue().equals(String.valueOf(
+                                org.soutalab.facet.shader.shaderpack.IrisLimits.MAX_COLOR_BUFFERS))),
+                "MAX_COLOR_BUFFERS must publish IrisLimits.MAX_COLOR_BUFFERS");
+        assertFalse(defines.stream().anyMatch(p -> p.getKey().equals("IRIS_VERSION")),
+                "IRIS_VERSION is a compatibility claim, not a guessed number");
+    }
+
+    @Test
     void pbrDefinesFollowTheAtlasCompanionSupply() {
         // INT-06's other half: MC_NORMAL_MAP / MC_SPECULAR_MAP are defined exactly
         // when the current atlas's stitch offered that companion kind - each macro
