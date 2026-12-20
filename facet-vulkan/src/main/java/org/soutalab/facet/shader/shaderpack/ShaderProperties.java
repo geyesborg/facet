@@ -124,6 +124,8 @@ public class ShaderProperties {
 	@Getter private final Int2ObjectMap<ShaderStorageInfo> bufferObjects = new Int2ObjectOpenHashMap<>();
 	@Getter private final Object2ObjectMap<String, TextureDefinition> irisCustomTextures = new Object2ObjectOpenHashMap<>();
 	private int customTexAmount;
+	private final Set<String> handledKeys = new HashSet<>();
+	@Getter private final List<String> unknownKeys = new ArrayList<>();
 
 	private ShaderProperties() {
 		// empty
@@ -160,11 +162,13 @@ public class ShaderProperties {
             final String value = (String) valueObject;
 
 			if ("texture.noise".equals(key)) {
+				handledKeys.add(key);
 				noiseTexturePath = value;
 				return;
 			}
 
 			if ("clouds".equals(key)) {
+				handledKeys.add(key);
 				if ("off".equals(value)) {
 					cloudSetting = CloudSetting.OFF;
 				} else if ("fast".equals(value)) {
@@ -181,6 +185,7 @@ public class ShaderProperties {
 			}
 
 			if ("dhClouds".equals(key)) {
+				handledKeys.add(key);
 				if ("off".equals(value)) {
 					dhCloudSetting = CloudSetting.OFF;
 				} else if ("on".equals(value) || "fancy".equals(value)) {
@@ -191,6 +196,7 @@ public class ShaderProperties {
 			}
 
 			if ("shadow.culling".equals(key)) {
+				handledKeys.add(key);
 				if ("false".equals(value)) {
 					shadowSafeZoneRequested = true;
 				} else if ("true".equals(value)) {
@@ -241,6 +247,7 @@ public class ShaderProperties {
 			handleIntDirective(key, value, "fallbackTex", val -> fallbackTex = val);
 
 			if ("weather".equals(key)) {
+				handledKeys.add(key);
 				String[] parts = value.strip().split("\\s+");
 				weather = parts[0].equals("true") ? OptionalBoolean.TRUE : OptionalBoolean.FALSE;
 				if (parts.length > 1) {
@@ -249,6 +256,7 @@ public class ShaderProperties {
 			}
 
 			if ("particles.ordering".equals(key)) {
+				handledKeys.add(key);
 				Optional<ParticleRenderingSettings> settings = ParticleRenderingSettings.fromString(value.trim().toUpperCase(Locale.ROOT));
 				if (settings.isPresent()) {
 					particleRenderingSettings = settings;
@@ -545,6 +553,21 @@ public class ShaderProperties {
 			handleWhitespacedListDirective(key, value, "screen", options -> mainScreenOptions = options);
 			handlePrefixedWhitespacedListDirective("screen.", key, value, subScreenOptions::put);
 		});
+
+		// A key no directive claimed was silently ignored: a typo'd directive
+		// name (cloudz=, shdow.culling) reads as applied while doing nothing.
+		// Warn once per key, naming it - the same warn-once naming shape the
+		// Custom Colors #2429 handlers use. Keys an inactive preprocessor #if
+		// stripped never reach preprocessed and are not judged, and every
+		// dispatch helper above records the keys it claims, so a directive
+		// family added later cannot false-warn without also registering here.
+		preprocessed.forEach((keyObject, valueObject) -> {
+            final String key = (String) keyObject;
+			if (!handledKeys.contains(key)) {
+				unknownKeys.add(key);
+				ShaderLogger.LOGGER.warn("Unknown shaders.properties key ignored: " + key);
+			}
+		});
 	}
 
 	private static void handleBooleanValue(String key, String value, BooleanConsumer handler) {
@@ -557,10 +580,12 @@ public class ShaderProperties {
 		}
 	}
 
-	private static void handleBooleanDirective(String key, String value, String expectedKey, Consumer<OptionalBoolean> handler) {
+	private void handleBooleanDirective(String key, String value, String expectedKey, Consumer<OptionalBoolean> handler) {
 		if (!expectedKey.equals(key)) {
 			return;
 		}
+
+		handledKeys.add(key);
 
 		if ("true".equals(value) || "1".equals(value)) {
 			handler.accept(OptionalBoolean.TRUE);
@@ -571,10 +596,12 @@ public class ShaderProperties {
 		}
 	}
 
-	private static boolean handleIntDirective(String key, String value, String expectedKey, Consumer<Integer> handler) {
+	private boolean handleIntDirective(String key, String value, String expectedKey, Consumer<Integer> handler) {
 		if (!expectedKey.equals(key)) {
 			return false;
 		}
+
+		handledKeys.add(key);
 
 		try {
             final int result = Integer.parseInt(value);
@@ -587,8 +614,9 @@ public class ShaderProperties {
 		return true;
 	}
 
-	private static boolean handleAffixedIntDirective(String prefix, String suffix, String key, String value, BiConsumer<String, Integer> handler) {
+	private boolean handleAffixedIntDirective(String prefix, String suffix, String key, String value, BiConsumer<String, Integer> handler) {
 		if (key.startsWith(prefix) && key.endsWith(suffix)) {
+			handledKeys.add(key);
             final int substrBegin = prefix.length();
             final int substrEnd = key.length() - suffix.length();
 
@@ -612,8 +640,9 @@ public class ShaderProperties {
 		return false;
 	}
 
-	private static void handlePassDirective(String prefix, String key, String value, Consumer<String> handler) {
+	private void handlePassDirective(String prefix, String key, String value, Consumer<String> handler) {
 		if (key.startsWith(prefix)) {
+			handledKeys.add(key);
             final String pass = key.substring(prefix.length());
 
 			handler.accept(pass);
@@ -628,10 +657,11 @@ public class ShaderProperties {
 	// was silently stored as composite's gate, overwriting the genuine entry
 	// depending on file order. Malformed keys log-and-drop like the
 	// neighbouring directive handlers.
-	private static void handleProgramEnabledDirective(String prefix, String key, String value, Consumer<String> handler) {
+	private void handleProgramEnabledDirective(String prefix, String key, String value, Consumer<String> handler) {
 		if (!key.startsWith(prefix)) {
 			return;
 		}
+		handledKeys.add(key);
 		final String suffix = ".enabled";
 		if (!key.endsWith(suffix) || key.length() <= prefix.length() + suffix.length()) {
 			ShaderLogger.LOGGER.warn("Ignoring malformed program directive \"" + key
@@ -662,24 +692,28 @@ public class ShaderProperties {
 		return elements;
 	}
 
-	private static void handleWhitespacedListDirective(String key, String value, String expectedKey, Consumer<List<String>> handler) {
+	private void handleWhitespacedListDirective(String key, String value, String expectedKey, Consumer<List<String>> handler) {
 		if (!expectedKey.equals(key)) {
 			return;
 		}
 
+		handledKeys.add(key);
+
 		handler.accept(splitWhitespacedList(value));
 	}
 
-	private static void handlePrefixedWhitespacedListDirective(String prefix, String key, String value, BiConsumer<String, List<String>> handler) {
+	private void handlePrefixedWhitespacedListDirective(String prefix, String key, String value, BiConsumer<String, List<String>> handler) {
 		if (key.startsWith(prefix)) {
+			handledKeys.add(key);
             final String prefixStrippedKey = key.substring(prefix.length());
 
 			handler.accept(prefixStrippedKey, splitWhitespacedList(value));
 		}
 	}
 
-	private static void handleTwoArgDirective(String prefix, String key, String value, BiConsumer<String, String> handler) {
+	private void handleTwoArgDirective(String prefix, String key, String value, BiConsumer<String, String> handler) {
 		if (key.startsWith(prefix)) {
+			handledKeys.add(key);
             final int endOfPassIndex = key.indexOf(".", prefix.length());
 			// A key with no second segment (texture.<stage> alone) has no
 			// sampler argument: log and skip this one directive instead of
