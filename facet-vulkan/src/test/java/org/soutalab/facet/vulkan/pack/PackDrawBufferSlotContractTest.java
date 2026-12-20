@@ -541,14 +541,22 @@ class PackDrawBufferSlotContractTest {
             assertEquals(true, entities.faceCullEnabled(), "main-stage programs cull");
 
             // Translucent-stage catalog programs write depth under the same
-            // rule as the translucent terrain kind.
-            for (String name : new String[]{"gbuffers_water", "gbuffers_weather"}) {
+            // rule as the translucent terrain kind. The weather program is
+            // the one exception: its depth write now follows the pack's
+            // rain.depth directive (OptiFine default false, the vanilla
+            // depthMask(false) weather state), pinned in
+            // PackRenderingToggleContractTest.
+            for (String name : new String[]{"gbuffers_water"}) {
                 NonTerrainProgramCatalog.ProgramSpec spec = compiled.nonTerrainPrograms()
                         .program(name).orElseThrow();
                 assertEquals(terrainWater.depthWrite(), spec.depthWrite(),
                         name + " shares the translucent depth-write derivation");
 
             }
+            NonTerrainProgramCatalog.ProgramSpec weatherDepthSpec = compiled.nonTerrainPrograms()
+                    .program("gbuffers_weather").orElseThrow();
+            assertEquals(false, weatherDepthSpec.depthWrite(),
+                    "no rain.depth declaration resolves the OptiFine default - no write");
             // Culling is a separate axis from the depth-write derivation
             // (O-5, shadow hunt 2): the water program culls like the terrain
             // rule, while the weather program is one of the stages the game
