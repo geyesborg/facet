@@ -1069,12 +1069,7 @@ public class IrisFunctions {
 				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
 					params[0].evaluateTo(context, functionReturn);
 					float d = functionReturn.floatReturn;
-					Matrix4f m = new Matrix4f();
-					m.m00 = d;
-					m.m11 = d;
-					m.m22 = d;
-					m.m33 = d;
-					functionReturn.objectReturn = m;
+					functionReturn.objectReturn = new Matrix4f().scale(d).m33(d);
 				}
 			});
 		}
