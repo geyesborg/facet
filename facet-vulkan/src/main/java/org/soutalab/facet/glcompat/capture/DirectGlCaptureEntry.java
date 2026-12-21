@@ -1909,6 +1909,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         DirectGlCaptureBufferRoutes.readBuffer(name, offset, size, out);
     }
 
+    /** Name-resolved readback seat kept for reflective callers; the body lives in the routes owner. */
+    private static void readBuffer(int name, long offset, long size, long out) {
+        DirectGlCaptureBufferRoutes.readBuffer(name, offset, size, out);
+    }
+
     /** Copies a byte range between the two bound buffer mirrors. */
     public static void copyBufferRoute(int readTarget, int writeTarget, long readOffset, long writeOffset, long size) {
         DirectGlCaptureEntry entry = installed;
@@ -1922,6 +1927,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     public static void copyNamedBufferRoute(int readBuffer, int writeBuffer, long readOffset, long writeOffset,
             long size) {
         DirectGlCaptureBufferRoutes.copyBuffer(readBuffer, writeBuffer, readOffset, writeOffset, size);
+    }
+
+    /** Name-resolved copy seat kept for reflective callers; the body lives in the routes owner. */
+    private static void copyBuffer(int readName, int writeName, long readOffset, long writeOffset, long size) {
+        DirectGlCaptureBufferRoutes.copyBuffer(readName, writeName, readOffset, writeOffset, size);
     }
 
     /** The transformer's {@code glBufferSubData} route, against the bound buffer. */
