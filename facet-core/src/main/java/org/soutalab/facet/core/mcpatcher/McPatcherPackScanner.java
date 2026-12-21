@@ -484,9 +484,9 @@ public final class McPatcherPackScanner {
                     counts.merge("unreferenced colormap PNGs (" + root + "/colormap/)",
                             1, Integer::sum);
                 }
-            } else if (seg.length == 4 && seg[3].equals("natural.properties")) {
+            } else if (seg.length == 4 && isStemProperties(seg[3], "natural")) {
                 counts.merge("natural textures (" + root + "/natural.properties)", 1, Integer::sum);
-            } else if (seg.length == 4 && seg[3].equals("emissive.properties")
+            } else if (seg.length == 4 && isStemProperties(seg[3], "emissive")
                     && !honouredEmissive.contains(path)) {
                 counts.merge("emissive texture config (" + root + "/emissive.properties)",
                         1, Integer::sum);
@@ -604,7 +604,11 @@ public final class McPatcherPackScanner {
     }
 
     /**
-     * Resolves the pack's emissive suffix (#2605). The first
+     * Resolves the pack's emissive suffix (#2605). The
+     * {@code .properties} extension is recognised case-insensitively
+     * ({@code emissive.PROPERTIES} declares the suffix; the lowercase
+     * spelling wins when both ship in one root, and the mcpatcher root
+     * shadows its optifine twin across spellings). The first
      * {@code emissive.properties} in path order decides, with the
      * mcpatcher root shadowing its optifine twin as for rule files; a
      * shadowed copy is neither applied nor reported. A valid declared
@@ -618,24 +622,44 @@ public final class McPatcherPackScanner {
      * suffix applies.
      */
     private static EmissiveConfig emissiveConfig(PackResourceSource source, List<String> allPaths) {
-        List<String> configs = new ArrayList<>();
+        List<String> found = new ArrayList<>();
         for (String path : allPaths) {
             String[] seg = path.split("/");
-            if (seg.length == 4 && seg[0].equals("assets") && seg[3].equals("emissive.properties")
+            if (seg.length == 4 && seg[0].equals("assets") && isStemProperties(seg[3], "emissive")
                     && (seg[2].equals("mcpatcher") || seg[2].equals("optifine"))) {
-                configs.add(path);
+                found.add(path);
             }
         }
-        if (configs.isEmpty()) {
+        if (found.isEmpty()) {
             return new EmissiveConfig(EmissiveTextures.SUFFIX, Set.of());
         }
-        configs.sort(Comparator.naturalOrder());
+        found.sort(Comparator.naturalOrder());
+        // One config per root: the canonical lowercase spelling wins
+        // when both ship, as for rule files; the twin spelling is
+        // honoured (shadowed), not reported unsupported.
         Set<String> honoured = new HashSet<>();
+        Map<String, String> byCanonical = new LinkedHashMap<>();
+        for (String path : found) {
+            String canonical = canonicalPropertiesPath(path);
+            String kept = byCanonical.get(canonical);
+            if (kept == null) {
+                byCanonical.put(canonical, path);
+            } else if (path.endsWith(".properties") && !kept.endsWith(".properties")) {
+                honoured.add(kept);
+                byCanonical.put(canonical, path);
+            } else {
+                honoured.add(path);
+            }
+        }
+        List<String> configs = new ArrayList<>(byCanonical.values());
+        configs.sort(Comparator.naturalOrder());
         List<String> active = new ArrayList<>();
         for (String path : configs) {
             String[] seg = path.split("/");
             String twin = "assets/" + seg[1] + "/mcpatcher/emissive.properties";
-            if (seg[2].equals("optifine") && configs.contains(twin)) {
+            boolean shadowed = seg[2].equals("optifine") && configs.stream()
+                    .anyMatch(c -> canonicalPropertiesPath(c).equals(twin));
+            if (shadowed) {
                 honoured.add(path);
             } else {
                 active.add(path);
