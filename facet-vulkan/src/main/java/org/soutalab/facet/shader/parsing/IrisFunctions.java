@@ -629,6 +629,11 @@ public class IrisFunctions {
 				IrisFunctions.addUnaryOpJOML("floor", VectorType.VEC2, Vector2f::floor);
 				IrisFunctions.addUnaryOpJOML("floor", VectorType.VEC3, Vector3f::floor);
 				IrisFunctions.addUnaryOpJOML("floor", VectorType.VEC4, Vector4f::floor);
+				// The float->int scalar forms of floor/ceil/round
+				// had no vec->ivec mirror, so an ivec custom
+				// uniform fed floor(sunVec) dropped, unlike
+				// floatBitsToInt which has the vec->ivec form.
+				IrisFunctions.addFloatVecToIntVecUnary("floor", (a) -> (int) Math.floor(a));
 
 				IrisFunctions.<F2FFunction>add("ceil", (a) -> (float) Math.ceil(a));
 				IrisFunctions.<F2IFunction>add("ceil", (a) -> (int) Math.ceil(a));
@@ -636,6 +641,7 @@ public class IrisFunctions {
 				IrisFunctions.addUnaryOpJOML("ceil", VectorType.VEC2, Vector2f::ceil);
 				IrisFunctions.addUnaryOpJOML("ceil", VectorType.VEC3, Vector3f::ceil);
 				IrisFunctions.addUnaryOpJOML("ceil", VectorType.VEC4, Vector4f::ceil);
+				IrisFunctions.addFloatVecToIntVecUnary("ceil", (a) -> (int) Math.ceil(a));
 
 				IrisFunctions.<F2FFunction>add("frac", (a) -> (float) (a - Math.floor(a)));
 				IrisFunctions.addFloatVecUnary("frac", (a) -> (float) (a - Math.floor(a)));
@@ -661,6 +667,7 @@ public class IrisFunctions {
 				// roundEven(sunVec) dropped. Cast saturates like the
 				// scalar form.
 				IrisFunctions.addFloatVecToIntVecUnary("roundEven", (a) -> (int) Math.rint(a));
+				IrisFunctions.addFloatVecToIntVecUnary("round", Math::round);
 				IrisFunctions.<F2FFunction>add("trunc", (a) -> a < 0.0f ? (float) Math.ceil(a) : (float) Math.floor(a));
 				IrisFunctions.addFloatVecUnary("trunc",
 						(a) -> a < 0.0f ? (float) Math.ceil(a) : (float) Math.floor(a));
