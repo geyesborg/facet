@@ -724,10 +724,11 @@ public class ShaderProperties {
 	// as the canonical spelling, like the any-case values those
 	// directives already accept (clouds=OFF, sun=TRUE) and the
 	// any-case known keys of the neighbouring CIT/CTM/sky/colors
-	// families. Prefixed families (scale., profile.,
-	// screen.<name>) keep their exact prefixes for now; the
-	// blend. family folds its prefix and target name. Names
-	// inside values keep their case.
+	// families. Other prefixed families (scale. etc.) keep
+	// their exact prefixes for now; blend. folds its prefix
+	// and target name, and profile./profile2./screen. fold
+	// their prefix (and the .columns suffix) in the handlers
+	// below. Names inside values keep their case.
 	private static boolean isKnownKey(String key, String expectedKey) {
 		return expectedKey.equalsIgnoreCase(key);
 	}
@@ -837,8 +838,13 @@ public class ShaderProperties {
 		return true;
 	}
 
+	// screen.<name>.columns with the known prefix and suffix in
+	// any case (SCREEN.Sub.COLUMNS), like SCREEN.COLUMNS above;
+	// the screen name between them keeps its case.
 	private boolean handleAffixedColumnCountDirective(String key, String value, BiConsumer<String, Integer> handler) {
-		if (key.startsWith("screen.") && key.endsWith(".columns")) {
+		if (key.regionMatches(true, 0, "screen.", 0, "screen.".length())
+				&& key.regionMatches(true, key.length() - ".columns".length(),
+						".columns", 0, ".columns".length())) {
 			handledKeys.add(key);
             final int substrBegin = "screen.".length();
             final int substrEnd = key.length() - ".columns".length();
@@ -935,8 +941,11 @@ public class ShaderProperties {
 		handler.accept(splitWhitespacedList(value));
 	}
 
+	// Only profile./profile2./screen. use this handler: the
+	// known prefix folds case (PROFILE.High, SCREEN.Sub), the
+	// profile/screen name after it keeps its case.
 	private void handlePrefixedWhitespacedListDirective(String prefix, String key, String value, BiConsumer<String, List<String>> handler) {
-		if (key.startsWith(prefix)) {
+		if (key.regionMatches(true, 0, prefix, 0, prefix.length())) {
 			handledKeys.add(key);
             final String prefixStrippedKey = key.substring(prefix.length());
 
