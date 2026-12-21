@@ -73,17 +73,39 @@ public final class CitArmorTextures {
         }
         base = toResourceLocation(resolved);
         String suffix = "_layer_" + layer;
-        if (base.endsWith("_layer_1") || base.endsWith("_layer_2")) {
-            base = base.substring(0, base.length() - "_layer_1".length()) + suffix;
+        // A Windows-authored pack may name diamond_LAYER_1: the named-sheet
+        // keys and the .PNG extension are already recognised in any case,
+        // so recognise the layer suffix the same way and keep the author's
+        // spelling, swapping only the layer digit for the sibling sheet
+        // (diamond_LAYER_2, with _OVERLAY to match) instead of deriving a
+        // dead diamond_LAYER_1_layer_2.
+        int layerSuffix = layerSuffixStart(base);
+        boolean uppercaseSuffix = layerSuffix >= 0
+                && base.regionMatches(layerSuffix, "_LAYER_", 0, "_LAYER_".length());
+        if (layerSuffix >= 0) {
+            base = base.substring(0, base.length() - 1) + layer;
         } else {
             base = base + suffix;
         }
         if (overlay) {
-            base = base + "_overlay";
+            base = base + (uppercaseSuffix ? "_OVERLAY" : "_overlay");
         }
         return base + extension;
     }
 
+
+    /**
+     * Start index of a trailing {@code _layer_1}/{@code _layer_2} suffix in
+     * any case, or -1 when the base name carries none.
+     */
+    private static int layerSuffixStart(String base) {
+        int start = base.length() - "_layer_1".length();
+        return start >= 0
+                && base.regionMatches(true, start, "_layer_", 0, "_layer_".length())
+                && (base.charAt(base.length() - 1) == '1'
+                        || base.charAt(base.length() - 1) == '2')
+                ? start : -1;
+    }
 
     /** Resolve one named sheet value verbatim (no layer suffix derived). */
     private static String resolveSheet(String value, String sourceName) {
