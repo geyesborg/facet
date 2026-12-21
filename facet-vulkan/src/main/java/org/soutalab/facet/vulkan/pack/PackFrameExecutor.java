@@ -7510,7 +7510,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                     }
                     if (programName.startsWith("gbuffers_hand") && handDrawTraceCount < 4) {
                         handDrawTraceCount++;
-                        System.out.println("[Facet] FACET_HAND_TRACE_DRAW #" + handDrawTraceCount
+                        org.soutalab.facet.vulkan.FacetLogLimiter.emit("[Facet] FACET_HAND_TRACE_DRAW #" + handDrawTraceCount
                                 + " program=" + programName + " slot=" + slot + " drawIndex=" + drawIndex
                                 + " drawTexView=0x" + Long.toHexString(textureView)
                                 + " matBindings=" + info.materialBindings
@@ -7546,7 +7546,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
             if (programName.startsWith("gbuffers_hand") && handDrawTraceCount < 4) {
                 handDrawTraceCount++;
-                System.out.println("[Facet] FACET_HAND_TRACE_DRAW #" + handDrawTraceCount
+                org.soutalab.facet.vulkan.FacetLogLimiter.emit("[Facet] FACET_HAND_TRACE_DRAW #" + handDrawTraceCount
                         + " program=" + programName + " slot=" + slot + " drawIndex=" + drawIndex
                         + " NO_MATERIAL_BINDINGS drawTexView=0x"
                         + Long.toHexString(textureView)
