@@ -1692,6 +1692,18 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         return (short) Block.getIdFromBlock(block);
     }
 
+    /**
+     * The emission a state contributes to the table, clamped to vanilla's 0..15
+     * scale - the {@link BlockFaceData#lightValue(int)} contract (issue #3071). A
+     * modded block reporting more (or a negative value, which the byte store
+     * would wrap to a large positive) otherwise floors every corner-light sample
+     * at the raw value, and a corner's block sum past 60 carries into the AO bits
+     * of the packed corner-light field.
+     */
+    static int clampedEmission(int emission) {
+        return Math.max(0, Math.min(15, emission));
+    }
+
     private static void fillRow(Tables t, AtlasSpriteIndex sprites, int id, IBlockState state,
                                 FloatList positions, IntList meta, IntList uvs,
                                 FloatList atlasUvs, IntList needsCorrection,
@@ -1706,7 +1718,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         try {
             t.aoValue[id] = state.getAmbientOcclusionLightValue();
             t.translucent[id] = state.isTranslucent();
-            t.lightEmission[id] = (byte) state.getLightValue();
+            t.lightEmission[id] = (byte) clampedEmission(state.getLightValue());
         } catch (Throwable ignored) {
             t.aoValue[id] = 1.0f;
             t.translucent[id] = false;
