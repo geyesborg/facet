@@ -297,10 +297,18 @@ public final class McPatcherPackScanner {
                     skipped.add(path);
                     continue;
                 }
+                // The layer names are recognised stripped in any case, like
+                // BlockRenderType.fromString and the method/connect/faces
+                // values beside them: layer=CUTOUT_MIPPED is the same cutout
+                // seat, not an undrawn overlay.
+                String layerValue = props.get("layer");
+                String layerName = layerValue == null ? null
+                        : layerValue.trim().toLowerCase(java.util.Locale.ROOT);
+                boolean cutoutLayer = layerName == null
+                        || layerName.equals("cutout_mipped") || layerName.equals("cutout");
                 boolean cutoutOverlay = props.getInt("tintIndex", -1) == -1
                         && props.get("tintBlock") == null
-                        && (props.get("layer") == null || "cutout_mipped".equals(props.get("layer"))
-                            || "cutout".equals(props.get("layer")));
+                        && cutoutLayer;
                 // An overlay rule the cutout second-quad route cannot draw
                 // (tinted, or on a non-cutout layer) yields NO_TILE for every
                 // face; record it so the caller warns once per reload naming
@@ -314,9 +322,8 @@ public final class McPatcherPackScanner {
                     if (props.get("tintBlock") != null) {
                         reasons.add("tintBlock=" + props.get("tintBlock"));
                     }
-                    String layer = props.get("layer");
-                    if (layer != null && !"cutout_mipped".equals(layer) && !"cutout".equals(layer)) {
-                        reasons.add("layer=" + layer);
+                    if (layerValue != null && !cutoutLayer) {
+                        reasons.add("layer=" + layerValue);
                     }
                     undrawnOverlays.add("CTM overlay not drawn (" + path + ": "
                             + String.join(", ", reasons)
