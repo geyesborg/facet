@@ -2670,7 +2670,7 @@ public final class FacetPackCompiler {
      */
     private static OrderedPass.ComputeDispatch dispatchShapeOf(ComputeSource cs) {
         org.joml.Vector3i absolute = cs.getWorkGroups();
-        if (absolute != null) {
+        if (absolute != null && absolute.x > 0 && absolute.y > 0 && absolute.z > 0) {
             return new OrderedPass.ComputeDispatch.Absolute(absolute.x, absolute.y, absolute.z);
         }
         org.joml.Vector2f relative = cs.getWorkGroupRelative();
