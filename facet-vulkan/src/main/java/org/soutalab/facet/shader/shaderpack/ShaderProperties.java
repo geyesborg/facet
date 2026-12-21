@@ -564,6 +564,22 @@ public class ShaderProperties {
 				// Handle sampler names with dots by taking only the first part
 				samplerName = samplerName.split("\\.")[0];
 
+				// A slash in the effective sampler name
+				// (texture.composite.foo/bar) stored the whole
+				// slash-bearing name as a phantom patching entry no
+				// GLSL lookup can match, spending a custom-texture
+				// cap slot. A sampler identifier has no
+				// dimension-qualified form, so any slash is
+				// malformed; a slash after a dot is already truncated
+				// away above. Refuse log-and-drop here only, so the
+				// flip. two-arg sibling stays untouched, before any
+				// slot is spent.
+				if (samplerName.indexOf('/') >= 0) {
+					ShaderLogger.LOGGER.warn("Ignoring malformed texture directive \"" + key
+							+ "\" in shaders.properties: expected texture.<stage>.<sampler>");
+					return;
+				}
+
 				final Optional<TextureStage> optionalTextureStage = TextureStage.parse(stageName);
 
 				if (!optionalTextureStage.isPresent()) {
