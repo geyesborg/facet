@@ -417,25 +417,29 @@ public final class McPatcherPackScanner {
         sorted.sort(Comparator.naturalOrder());
         Map<CustomColors.Channel, String> out = new HashMap<>();
         for (String root : List.of("mcpatcher", "optifine")) {
-            // The root folder and the extension are recognised
-            // case-insensitively (a Windows-authored pack may ship
-            // OPTIFINE/colormap/water.PNG), but the canonical lowercase
-            // spelling wins when both ship, so exact root/.png names
-            // are claimed before other cases.
+            // The root and colormap folders and the extension are
+            // recognised case-insensitively (a Windows-authored pack
+            // may ship OPTIFINE/COLORMAP/water.PNG), but the canonical
+            // lowercase spelling wins when both ship, so exact names
+            // are claimed before other cases (root rank, then folder
+            // rank, then extension).
             for (boolean exactRoot : List.of(true, false)) {
-                for (boolean exactPng : List.of(true, false)) {
-                    for (String path : sorted) {
-                        String[] seg = path.split("/");
-                        if (seg.length != 5 || !seg[0].equals("assets")
-                                || !seg[2].equalsIgnoreCase(root)
-                                || seg[2].equals(root) != exactRoot
-                                || !seg[3].equals("colormap")
-                                || seg[4].endsWith(".png") != exactPng) {
-                            continue;
-                        }
-                        for (CustomColors.Channel channel : CustomColors.Channel.values()) {
-                            if (isChannelColormap(seg[4], channel)) {
-                                out.putIfAbsent(channel, path);
+                for (boolean exactFolder : List.of(true, false)) {
+                    for (boolean exactPng : List.of(true, false)) {
+                        for (String path : sorted) {
+                            String[] seg = path.split("/");
+                            if (seg.length != 5 || !seg[0].equals("assets")
+                                    || !seg[2].equalsIgnoreCase(root)
+                                    || seg[2].equals(root) != exactRoot
+                                    || !seg[3].equalsIgnoreCase("colormap")
+                                    || seg[3].equals("colormap") != exactFolder
+                                    || seg[4].endsWith(".png") != exactPng) {
+                                continue;
+                            }
+                            for (CustomColors.Channel channel : CustomColors.Channel.values()) {
+                                if (isChannelColormap(seg[4], channel)) {
+                                    out.putIfAbsent(channel, path);
+                                }
                             }
                         }
                     }
@@ -485,10 +489,10 @@ public final class McPatcherPackScanner {
                 continue;
             }
             String root = "assets/" + seg[1] + "/" + seg[2];
-            if (seg.length >= 5 && seg[3].equals("colormap")
+            if (seg.length >= 5 && seg[3].equalsIgnoreCase("colormap")
                     && hasPngExtension(seg[seg.length - 1])) {
                 if (!consumed.contains(path)) {
-                    counts.merge("unreferenced colormap PNGs (" + root + "/colormap/)",
+                    counts.merge("unreferenced colormap PNGs (" + root + "/" + seg[3] + "/)",
                             1, Integer::sum);
                 }
             } else if (seg.length == 4 && isStemProperties(seg[3], "natural")) {
@@ -541,7 +545,7 @@ public final class McPatcherPackScanner {
         // by its mcpatcher twin; neither is a warnable orphan.
         for (String path : paths) {
             String[] seg = path.split("/");
-            if (seg.length == 5 && seg[0].equals("assets") && seg[3].equals("colormap")
+            if (seg.length == 5 && seg[0].equals("assets") && seg[3].equalsIgnoreCase("colormap")
                     && canonicalRoot(seg[2]) != null) {
                 for (CustomColors.Channel channel : CustomColors.Channel.values()) {
                     if (isChannelColormap(seg[4], channel)) {
