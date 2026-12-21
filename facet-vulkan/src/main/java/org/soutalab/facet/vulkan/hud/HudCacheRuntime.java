@@ -118,6 +118,19 @@ public final class HudCacheRuntime {
     private static boolean passInFlight;
     private static HudPassPartition.Range currentRange;
     private static boolean redirectActive;
+    /**
+     * A face-image release owed by a disable, performed at the next frame head. Disabling
+     * closes presentation synchronously (presentable cleared, redirect off) but must not
+     * destroy the images on the settings thread: a deferred composite captured earlier
+     * replays on the render thread against the target and face index it captured, and
+     * submitted GPU work may still read the front face. By the next frame head the
+     * deferred packet has been flushed at the frame boundary, so the destroy no longer
+     * races the replay. Re-enabling before that head cancels the release; the cleared
+     * presentable generation is not restored, so only a fresh cycle presents again.
+     * Volatile so the forge controller can cheaply ask whether the head seat must be
+     * poked while disabled (its frame head otherwise returns before reaching here).
+     */
+    private static volatile boolean releasePending;
     private static boolean backFaceNeedsClear;
     private static int lastGuiGroupCount;
     private static long passesCompleted;
@@ -137,10 +150,17 @@ public final class HudCacheRuntime {
     private HudCacheRuntime() {
     }
 
-    /** Pushes the config values in. Disabling releases the target's images at the next frame head. */
+    /**
+     * Pushes the config values in. Disabling closes presentation at once and releases
+     * the target's images at the next frame head (see {@link #releasePending});
+     * re-enabling before that head cancels the pending release.
+     */
     public static synchronized void configure(boolean useHudCache, int hudCacheRefreshHz) {
         boolean was = enabled;
         enabled = useHudCache;
+        if (enabled) {
+            releasePending = false;
+        }
         refreshHz = Math.max(10, Math.min(60, hudCacheRefreshHz));
         if (scheduler != null) {
             scheduler.setBudgetNanos(budgetNanos());
@@ -153,9 +173,7 @@ public final class HudCacheRuntime {
             redirectActive = false;
             backFaceNeedsClear = false;
             presentableGeneration = -1L;
-            if (target != null) {
-                target.releaseImages();
-            }
+            releasePending = target != null && target.allocated();
             passInFlight = false;
         }
     }
@@ -184,6 +202,7 @@ public final class HudCacheRuntime {
         context = null;
         target = null;
         presentableGeneration = -1L;
+        releasePending = false;
     }
 
     /** Test seat: installs a scheduler and a device-free target (e.g. backed by a recording fake). */
@@ -194,6 +213,7 @@ public final class HudCacheRuntime {
         // The fake may already stand allocated; its generation is only recorded when a cycle
         // completes into it, never assumed from the bind.
         presentableGeneration = -1L;
+        releasePending = false;
     }
 
     /**
@@ -239,6 +259,11 @@ public final class HudCacheRuntime {
             scheduler.invalidate();
         }
         presentableGeneration = -1L;
+    }
+
+    /** {@return whether a disable owes the target's images a release at the next frame head}. */
+    public static boolean hasPendingRelease() {
+        return releasePending;
     }
 
     /** {@return the last finished frame's gui group count, the next frame's hint}. */
@@ -395,6 +420,16 @@ public final class HudCacheRuntime {
      * @return the pass range to build this frame, or null when no cycle is due
      */
     public static synchronized HudPassPartition.Range onFrameHead(int width, int height, int groupCountHint) {
+        if (releasePending && !enabled) {
+            // The deferred disable release: presentation has been closed since the
+            // disable, and the frame boundary has flushed any deferred composite
+            // that captured these faces, so destroying them here cannot race it.
+            releasePending = false;
+            if (target != null) {
+                target.releaseImages();
+            }
+            return null;
+        }
         if (!enabled || scheduler == null || screenActive) {
             return null;
         }
@@ -811,6 +846,7 @@ public final class HudCacheRuntime {
         passInFlight = false;
         currentRange = null;
         redirectActive = false;
+        releasePending = false;
         backFaceNeedsClear = false;
         lastGuiGroupCount = 0;
         passesCompleted = 0L;
