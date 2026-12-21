@@ -70,7 +70,13 @@ class McPatcherUppercaseColormapFolderContractTest {
                 "assets/minecraft/optifine/COLORMAP/WATER.png",
                 "ASSETS/minecraft/optifine/COLORMAP/grass.png",
                 "assets/minecraft/optifine/colormap/foliage.png"));
-        assertEquals(1, colormaps.size(), colormaps.toString());
+        // Since #3186 the uppercase channel stem is consumed too, so the
+        // COLORMAP/WATER.png entry resolves in the pack's own spelling;
+        // the plural folder and the uppercase ASSETS segment stay dead.
+        assertEquals(2, colormaps.size(), colormaps.toString());
+        assertEquals("assets/minecraft/optifine/COLORMAP/WATER.png",
+                colormaps.get(CustomColors.Channel.WATER),
+                "the uppercase stem under an uppercase folder resolves since #3186");
         assertEquals("assets/minecraft/optifine/colormap/foliage.png",
                 colormaps.get(CustomColors.Channel.FOLIAGE),
                 "the lowercase control resolves exactly as before");
