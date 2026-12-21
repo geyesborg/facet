@@ -152,7 +152,7 @@ public final class McPatcherProperties {
         return (n & 1) == 1;
     }
 
-    /** The grammar's escape spellings: \\, \n, \t, \:, \= and unicode. */
+    /** The grammar's escape spellings: \\, \n, \t, \r, \f, \:, \= and unicode. */
     static String unescape(String s) {
         if (s.indexOf('\\') < 0) {
             return s;
@@ -169,6 +169,7 @@ public final class McPatcherProperties {
                 case 'n' -> out.append('\n');
                 case 't' -> out.append('\t');
                 case 'r' -> out.append('\r');
+                case 'f' -> out.append('\f');
                 case 'u' -> {
                     // Exactly four hex digits: Integer.parseInt would also
                     // accept a leading sign, decoding a garbled escape to a
