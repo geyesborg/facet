@@ -657,13 +657,16 @@ public class ShaderProperties {
 
 			// Parse custom images: image.<name> = <sampler> <pixelFormat> <internalFormat> <pixelType> <clear> <relative> [dimensions...]
 			handlePassDirective("image.", key, value, true, imageName -> {
-				// image.= names nothing, and image.foo.bar stores the whole
-				// dotted name as the image key: either lands as a phantom
-				// custom image no GLSL name lookup can match, spending one
-				// of the 16 image slots. Refuse log-and-drop like the empty
-				// profile/screen names and the dotted program. name, before
-				// the slot is spent.
-				if (imageName.isEmpty() || imageName.indexOf('.') >= 0) {
+				// image.= names nothing, and image.foo.bar / image.foo/bar
+				// store the whole dotted or slash-bearing name as the image
+				// key: either lands as a phantom custom image no GLSL name
+				// lookup can match, spending one of the 16 image slots.
+				// Unlike a pass name, an image identifier has no
+				// dimension-qualified form, so any slash is malformed.
+				// Refuse log-and-drop like the empty profile/screen names
+				// and the dotted program. name, before the slot is spent.
+				if (imageName.isEmpty() || imageName.indexOf('.') >= 0
+						|| imageName.indexOf('/') >= 0) {
 					ShaderLogger.LOGGER.warn("Ignoring malformed image directive \"" + key
 							+ "\" in shaders.properties: expected image.<name>");
 					return;
@@ -678,15 +681,19 @@ public class ShaderProperties {
 
 			// Parse custom textures: customTexture.<name> = <path> [type format sizeX [sizeY [sizeZ]] pixelFormat pixelType]
 			handlePassDirective("customTexture.", key, value, true, samplerName -> {
-				// customTexture.= names nothing, and customTexture.foo.bar
-				// stores the whole dotted name as the sampler key: either
-				// lands as a phantom sampler no GLSL name lookup can match,
-				// and acceptCustomTexture below spends a capped slot on it
-				// before the name is judged. Refuse log-and-drop like the
-				// empty profile/screen names and the dotted program. name,
-				// before the slot is spent. (texture.<stage>.<sampler.extra>
-				// is different: it truncates to the first sampler segment.)
-				if (samplerName.isEmpty() || samplerName.indexOf('.') >= 0) {
+				// customTexture.= names nothing, and customTexture.foo.bar /
+				// customTexture.foo/bar store the whole dotted or
+				// slash-bearing name as the sampler key: either lands as a
+				// phantom sampler no GLSL name lookup can match, and
+				// acceptCustomTexture below spends a capped slot on it
+				// before the name is judged. Unlike a pass name, a sampler
+				// identifier has no dimension-qualified form, so any slash
+				// is malformed. Refuse log-and-drop like the empty
+				// profile/screen names and the dotted program. name, before
+				// the slot is spent. (texture.<stage>.<sampler.extra> is
+				// different: it truncates to the first sampler segment.)
+				if (samplerName.isEmpty() || samplerName.indexOf('.') >= 0
+						|| samplerName.indexOf('/') >= 0) {
 					ShaderLogger.LOGGER.warn("Ignoring malformed customTexture directive \"" + key
 							+ "\" in shaders.properties: expected customTexture.<name>");
 					return;
