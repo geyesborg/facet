@@ -13,6 +13,7 @@ import org.soutalab.facet.glcompat.GLDebug;
 import org.soutalab.facet.glcompat.DepthPeel;
 import org.soutalab.facet.glcompat.GLStateManager;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
+import org.soutalab.facet.glcompat.backend.DirectGlRefusalCensus;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL32;
@@ -285,6 +286,15 @@ public class Program {
             linked = backend.createProgram();
             for (int stage : stages) backend.attachShader(linked, stage);
             backend.linkProgram(linked);
+            if (backend.linkRefusalReason(linked) == DirectGlRefusalCensus.Reason.COMPILE_TIMEOUT) {
+                // The variant's compile is still running past the frame budget
+                // (#3117): defer instead of failing the link. The catch below
+                // releases the half-built program and stages; the abandoned
+                // compile's harvest makes the next attempt a cache hit.
+                throw new FfpCompileDeferredException(
+                        "FFP variant compile exceeded the frame budget (vk=0x%s, fk=%s); deferring to the harvested result"
+                                .formatted(Long.toHexString(vk.pack()), fk));
+            }
             requireLinked(backend, linked, vk, fk);
 
             GLDebug.nameObject(KHRDebug.GL_PROGRAM, linked, programLabel(vk, serial));

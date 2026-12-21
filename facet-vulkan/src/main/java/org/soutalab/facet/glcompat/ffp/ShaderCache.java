@@ -11,6 +11,7 @@ package org.soutalab.facet.glcompat.ffp;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import org.soutalab.facet.glcompat.GLStateManager;
+import org.soutalab.facet.vulkan.shader.ModShaderCompiler;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -33,6 +34,14 @@ import java.util.IdentityHashMap;
  * </pre>
  */
 public class ShaderCache {
+    /**
+     * How long creating a first-seen variant may hold the calling frame (#3117).
+     * A compile that outlives the budget is deferred and harvested; the variant
+     * is retried on the next frame. {@code -Dfacet.ffp.compileBudgetMs=<n>}
+     * overrides.
+     */
+    private static final long COMPILE_BUDGET_MS = Long.getLong("facet.ffp.compileBudgetMs", 8L);
+
     private static final int SLOT_STRIDE = 6;
     private static final int INITIAL_CAPACITY = 64; // power of 2
     private static final long EMPTY_MARKER = 0L; // slot [1] == 0 means empty (fkLen >= 1 guarantees nonzero)
@@ -66,6 +75,11 @@ public class ShaderCache {
 
     /**
      * Get or create an FFP program for the given state keys.
+     *
+     * <p>Returns null when a first-seen variant's compile is deferred past the
+     * frame budget (#3117): the variant is NOT cached in that case, so the next
+     * call retries - by then the abandoned compile's harvest has normally landed
+     * and the retry is served from the SPIR-V disk cache.
      *
      * @param vkPacked packed vertex key
      * @param fkPacked pre-allocated scratch array with packed fragment key longs
@@ -114,7 +128,22 @@ public class ShaderCache {
             uniqueFragCount++;
         }
 
-        final Program program = Program.create(vk, fk, vertSrc, fragSrc);
+        // A first-seen variant compiles under a frame budget (#3117): a variant
+        // whose shaderc flights outlive it is deferred (its late result is
+        // harvested into the disk cache) instead of billing the whole join -
+        // measured at 218.7 ms for one variant - to this frame.
+        final Program program;
+        try (AutoCloseable budget = ModShaderCompiler.withMaxWaitMs(COMPILE_BUDGET_MS)) {
+            program = Program.create(vk, fk, vertSrc, fragSrc);
+        } catch (FfpCompileDeferredException deferred) {
+            return null;
+        } catch (RuntimeException failure) {
+            throw failure;
+        } catch (Exception scopeFailure) {
+            // The budget scope's close never throws; this is the AutoCloseable
+            // signature's checked remainder.
+            throw new IllegalStateException("compile budget scope failed", scopeFailure);
+        }
 
         final int insertIdx = findEmptySlot(hash);
         final int base = insertIdx * SLOT_STRIDE;

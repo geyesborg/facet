@@ -227,6 +227,17 @@ final class DirectGlProgramStore {
         }
     }
 
+    /**
+     * The refusal kind of the program's last link attempt, or null when the last
+     * link succeeded (or none ran). Lets the FFP path tell a deferrable compile
+     * timeout (DirectGlRefusalCensus.Reason.COMPILE_TIMEOUT, #3117) apart from a
+     * hard failure without parsing the info log.
+     */
+    public DirectGlRefusalCensus.Reason linkRefusalReason(int program) {
+        DirectGlRecords.Program rec = this.programs.get(program);
+        return rec == null || rec.compiled == null ? null : rec.compiled.refusalReason();
+    }
+
     public void compileShader(int shader) {
         DirectGlRecords.Shader rec = this.shaders.get(shader);
         if (rec != null) {
