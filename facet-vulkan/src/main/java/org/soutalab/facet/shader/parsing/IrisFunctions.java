@@ -473,7 +473,24 @@ public class IrisFunctions {
 					}
 				});
 				IrisFunctions.addIntVecToFloatVecUnary("intBitsToFloat", Float::intBitsToFloat);
-
+				// GLSL floatBitsToUint/uintBitsToFloat are the uint
+				// spellings of the same bit reinterpretation
+				// (genType <-> genUType); unregistered, a custom
+				// uniform using either failed to resolve and dropped
+				// while the int spellings above resolved. Stareval
+				// has no uint type, so int/ivec carries the uint
+				// bits, exactly as pack/unpack does: the value is
+				// the raw 32-bit pattern, sign included.
+				IrisFunctions.<F2IFunction>add("floatBitsToUint", Float::floatToRawIntBits);
+				IrisFunctions.addFloatVecToIntVecUnary("floatBitsToUint", Float::floatToRawIntBits);
+				IrisFunctions.add("uintBitsToFloat", new AbstractTypedFunction(Type.Float, new Type[]{Type.Int}) {
+					@Override
+					public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+						params[0].evaluateTo(context, functionReturn);
+						functionReturn.floatReturn = Float.intBitsToFloat(functionReturn.intReturn);
+					}
+				});
+				IrisFunctions.addIntVecToFloatVecUnary("uintBitsToFloat", Float::intBitsToFloat);
 
 				IrisFunctions.<F2FFunction>add("sign", Math::signum);
 				IrisFunctions.addFloatVecUnary("sign", Math::signum);
