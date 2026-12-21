@@ -1679,15 +1679,29 @@ public final class VulkanContext {
             new java.util.concurrent.ConcurrentHashMap<>();
     /** Serial of the most recent retirement recorded without a handle, or -1. */
     private volatile long unattributedRetireSerial = -1L;
+    /**
+     * Cap on {@link #retiredViewSerials} records. The pack executor is the
+     * only drainer, so with no pack executor live (a shader-off session)
+     * nothing prunes the map and it would grow for the whole session.
+     */
+    private static final int RETIRED_VIEW_RECORD_CAP = 4096;
 
     /**
      * Records the retirement of one specific {@code VkImageView} or
      * {@code VkSampler} handle (H3). A zero handle degrades to the
-     * unattributed form.
+     * unattributed form. At the record cap the accumulated records are
+     * dropped and the window is marked unattributed instead, so the next
+     * drain stays conservative (full drop) rather than precise;
+     * correctness never depends on the records surviving.
      */
     public void noteImageViewRetired(long handle) {
         this.imageViewRetireGeneration.incrementAndGet();
         if (handle != 0L) {
+            if (this.retiredViewSerials.size() >= RETIRED_VIEW_RECORD_CAP
+                    && !this.retiredViewSerials.containsKey(handle)) {
+                this.retiredViewSerials.clear();
+                this.unattributedRetireSerial = this.viewRetireSerial.incrementAndGet();
+            }
             this.retiredViewSerials.put(handle, this.viewRetireSerial.incrementAndGet());
         } else {
             this.unattributedRetireSerial = this.viewRetireSerial.incrementAndGet();
