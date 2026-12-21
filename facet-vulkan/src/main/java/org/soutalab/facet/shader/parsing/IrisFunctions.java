@@ -1542,6 +1542,19 @@ public class IrisFunctions {
 				add("bvec" + size, new MixedBooleanVectorConstructor(size, new Type[]{Type.Boolean}));
 			}
 
+			// GLSL mixed and truncating int-vector constructors:
+			// ivec3(eyeBrightness, 1), ivec4(ivec2, ivec2), ivec2(ivec3).
+			// Only the float vec forms above were registered, so every
+			// mixed ivec call failed to resolve and the custom uniform
+			// was dropped. Same shape rule as the float forms: a shape
+			// is legal exactly when it first reaches the result size at
+			// its last argument (that argument may overshoot and is
+			// truncated); shapes that finish early or never reach the
+			// size stay unregistered and still drop.
+			for (int size = 2; size <= 4; size++) {
+				addIntVectorConstructors(size, new int[size], 0, 0);
+			}
+
 			// Matrix constructors (hunt H4-04): the diagonal form of each size
 			// and the mat4 -> mat3 truncation, the shapes a pack can use to
 			// give a mat* custom uniform a value. Same-type copies resolve
@@ -2661,6 +2674,30 @@ public class IrisFunctions {
 			}
 			if (!allScalars) {
 				add("bvec" + size, new MixedBooleanVectorConstructor(size, parameterTypes));
+			}
+		}
+	}
+
+	// Registers every legal mixed/truncating argument shape for one ivecN
+	// name, mirroring addFloatVectorConstructors. The all-scalar leaf is
+	// the exact-arity form registered in the static block; a second
+	// same-signature overload would trip the resolver's ambiguity check,
+	// so it is skipped.
+	static void addIntVectorConstructors(int size, int[] shape, int depth, int supplied) {
+		for (int components = 1; components <= 4; components++) {
+			shape[depth] = components;
+			if (supplied + components < size) {
+				addIntVectorConstructors(size, shape, depth + 1, supplied + components);
+				continue;
+			}
+			Type[] parameterTypes = new Type[depth + 1];
+			boolean allScalars = true;
+			for (int i = 0; i <= depth; i++) {
+				parameterTypes[i] = shape[i] == 1 ? Type.Int : intVecType(shape[i]);
+				allScalars &= shape[i] == 1;
+			}
+			if (!allScalars) {
+				add("ivec" + size, new MixedIntVectorConstructor(size, parameterTypes));
 			}
 		}
 	}
