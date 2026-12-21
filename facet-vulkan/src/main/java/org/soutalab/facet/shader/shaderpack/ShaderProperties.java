@@ -650,10 +650,13 @@ public class ShaderProperties {
 							+ "\" in shaders.properties: expected a texture path");
 					return;
 				}
-				if (!acceptCustomTexture(key)) {
-					return;
-				}
-
+				// The cap slot is spent only on a definition that
+				// actually stores: an invalid raw form below (unknown
+				// type/format, non-positive size, wrong arity) logs
+				// and drops storing nothing, so accepting here first
+				// let malformed lines spend capped slots and drop
+				// later valid textures - the cap-slot sibling of the
+				// malformed-name/empty-value refusals above.
 				if (parts.length > 1) {
 					// Raw texture: parsed with the same tolerant form as the
 					// customTexture. path (parseTextureDefinition) - every token is
@@ -665,6 +668,9 @@ public class ShaderProperties {
 					// killed the whole pack load (bug hunt 9, BH9-2 seat 1).
 					TextureDefinition definition = parseTextureDefinition(key, value);
 					if (!(definition instanceof TextureDefinition.RawDefinition rawDefinition)) {
+						return;
+					}
+					if (!acceptCustomTexture(key)) {
 						return;
 					}
 
@@ -691,6 +697,9 @@ public class ShaderProperties {
 				// the very target it replaces (BSL texture.composite.colortex7,
 				// diagnosis T0-5e). Under the generated name the renamed sampler can
 				// only resolve to this texture.
+				if (!acceptCustomTexture(key)) {
+					return;
+				}
 				String newSamplerName = "customtex" + customTexAmount;
 				customTexAmount++;
 				customTexturePatching.put(new Tri<>(samplerName, TextureType.TEXTURE_2D, stage), newSamplerName);
@@ -813,11 +822,13 @@ public class ShaderProperties {
 							+ "\" in shaders.properties: expected a texture path");
 					return;
 				}
-				if (!acceptCustomTexture(key)) {
-					return;
-				}
+				// Parse before spending the cap slot, like the
+				// texture. handler: an invalid raw definition
+				// stores nothing, so accepting first let malformed
+				// lines spend capped slots and drop later valid
+				// textures.
 				final TextureDefinition definition = parseTextureDefinition("customTexture." + samplerName, value);
-				if (definition != null) {
+				if (definition != null && acceptCustomTexture(key)) {
 					irisCustomTextures.put(samplerName, definition);
 					ShaderLogger.LOGGER.debug("[CustomTextures] Parsed customTexture.{} = {}", samplerName, value);
 				}
