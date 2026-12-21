@@ -150,6 +150,58 @@ class HudCacheRuntimeContractTest {
     }
 
     @Test
+    void abandonFramePassAbandonsCycleWithoutFlipAndQueuesFreshCycle() {
+        // Pre(ALL) cancelled by another mod on the cycle's final pass: completing
+        // that pass would flip to a back face missing its elements. Abandoning must
+        // leave the front face and completion census untouched and queue a fresh
+        // cycle from pass 0 for the next head.
+        HudCacheRuntime.bindForTest(new HudScheduler(1_000L, 1_500_000L, 4));
+        HudCacheRuntime.configure(true, 20);
+        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        HudCacheRuntime.onFrameEnd(4_000L);
+        long completedBefore = HudCacheRuntime.snapshot().cyclesCompleted();
+        int frontBefore = HudCacheRuntime.snapshot().frontFace();
+        long passesBefore = HudCacheRuntime.snapshot().passesCompleted();
+
+        HudCacheRuntime.invalidate(HudCacheRuntime.Invalidation.VANILLA);
+        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 2000));
+        HudCacheRuntime.onFrameEnd(9_000L);
+        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 2000),
+                "second pass of the cycle is in flight");
+        HudCacheRuntime.abandonFramePass();
+
+        HudCacheRuntime.Snapshot abandoned = HudCacheRuntime.snapshot();
+        assertEquals(completedBefore, abandoned.cyclesCompleted(),
+                "an abandoned final pass must not flip the faces");
+        assertEquals(frontBefore, abandoned.frontFace());
+        assertEquals(1L, abandoned.cyclesAbandoned());
+        assertEquals(passesBefore + 1L, abandoned.passesCompleted(),
+                "only the pass that actually drew counts as completed");
+        assertFalse(HudCacheRuntime.rebuilding(), "no pass remains in flight");
+
+        HudPassPartition.Range restarted = HudCacheRuntime.onFrameHead(854, 480, 2000);
+        assertNotNull(restarted, "a fresh cycle is queued for the next head");
+        assertEquals(0, restarted.startInclusive(), "the fresh cycle starts from pass 0");
+        int frames = 0;
+        while (HudCacheRuntime.snapshot().cyclesCompleted() == completedBefore && frames < 8) {
+            HudCacheRuntime.onFrameEnd(9_000L);
+            frames++;
+            if (HudCacheRuntime.snapshot().cyclesCompleted() == completedBefore) {
+                assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 2000));
+            }
+        }
+        assertEquals(completedBefore + 1L, HudCacheRuntime.snapshot().cyclesCompleted(),
+                "the fresh cycle completes normally");
+
+        // Neighbour: abandoning on a HIT frame (no pass in flight) changes nothing.
+        assertNull(HudCacheRuntime.onFrameHead(854, 480, 2000), "HIT frame");
+        HudCacheRuntime.abandonFramePass();
+        assertEquals(1L, HudCacheRuntime.snapshot().cyclesAbandoned());
+        assertNull(HudCacheRuntime.onFrameHead(854, 480, 2000),
+                "a HIT-frame abandon must not queue a rebuild");
+    }
+
+    @Test
     void refreshHzIsClampedToTheRulingRange() {
         HudCacheRuntime.configure(true, 500);
         assertEquals(60, HudCacheRuntime.snapshot().refreshHz());
