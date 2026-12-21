@@ -256,6 +256,14 @@ public class IrisFunctions {
 					return a ? Boolean.TRUE : null;
 				}
 			});
+			// GLSL logical xor: the ^^ operator and xor(bvec, bvec)
+			// were absent beside and/or above, so a custom uniform
+			// written a ^^ b or xor(flagsA, flagsB) dropped. Unlike
+			// and/or it cannot short-circuit - both operands decide
+			// the result - so it is the plain component-wise form,
+			// which also gives the bool scalar form the operator
+			// resolves through.
+			IrisFunctions.<BB2BFunction>addVectorizable("xor", (a, b) -> a != b);
 			IrisFunctions.<B2BFunction>addVectorizable("not", (a) -> !a);
 			// GLSL vector relational reductions: any(bvec) /
 			// all(bvec) were entirely unregistered, so a bool
