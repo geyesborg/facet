@@ -47,19 +47,23 @@ public final class GLSMFog {
         if (HAS_MULTIPLE_SET.contains(pname)) {
             if (pname == GL11.GL_FOG_COLOR && isCachingEnabled()) {
                 beforeUncapturedStateChange();
-                final float red = param.get(0);
-                final float green = param.get(1);
-                final float blue = param.get(2);
+                // Read from the buffer position (the LWJGL pointer) without
+                // mutating the caller's position.
+                final int base = param.position();
+                final float red = param.get(base);
+                final float green = param.get(base + 1);
+                final float blue = param.get(base + 2);
+                final float alpha = param.get(base + 3);
 
                 mod(ctx().fogState);
                 ctx().fogState.getFogColor().set(red, green, blue);
-                ctx().fogState.setFogAlpha(param.get(3));
+                ctx().fogState.setFogAlpha(alpha);
                 ctx().fogState.getFogColorBuffer().clear();
-                ctx().fogState.getFogColorBuffer().put((FloatBuffer) param.position(0)).flip();
+                ctx().fogState.getFogColorBuffer().put(red).put(green).put(blue).put(alpha).flip();
                 ctx().fragmentGeneration++;
             }
         } else {
-            GLSMFog.glFogf(pname, param.get(0));
+            GLSMFog.glFogf(pname, param.get(param.position()));
         }
     }
 
@@ -67,12 +71,14 @@ public final class GLSMFog {
         if (HAS_MULTIPLE_SET.contains(pname)) {
             final FloatBuffer floats = BufferUtils.createFloatBuffer(param.remaining());
             for (int i = param.position(); i < param.limit(); i++) {
-                floats.put((2.0f * param.get(i) + 1.0f) / Integer.MAX_VALUE);
+                // Integer fog colours are normalized signed integers in
+                // [-1, 1], matching the raw capture route (SEM_FOG_IV).
+                floats.put((float) Math.max(-1.0, param.get(i) / 2147483647.0));
             }
             floats.flip();
             glFog(pname, floats);
         } else {
-            glFogi(pname, param.get(0));
+            glFogi(pname, param.get(param.position()));
         }
     }
 
