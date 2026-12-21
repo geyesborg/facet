@@ -88,7 +88,8 @@ public final class SkyPackScanner {
         }
     }
 
-    private record WorldDir(String namespace, String root, int dimension, String dirPath)
+    private record WorldDir(String namespace, String root, int dimension, String dirPath,
+            int spellingRank)
             implements Comparable<WorldDir> {
         @Override
         public int compareTo(WorldDir o) {
@@ -108,15 +109,27 @@ public final class SkyPackScanner {
         Objects.requireNonNull(source, "source");
 
         Set<String> allPaths = new TreeSet<>();
-        Set<WorldDir> worldDirs = new TreeSet<>();
+        // One directory per (namespace, canonical root, dimension): when a
+        // pack ships both the canonical lowercase folders and an uppercase
+        // twin, the lowercase spelling wins deterministically instead of
+        // whichever path the source enumerates first.
+        Map<String, WorldDir> bestDirs = new LinkedHashMap<>();
         for (String raw : source.paths()) {
             String path = raw.replace('\\', '/');
             allPaths.add(path);
             WorldDir wd = parseWorldDir(path);
             if (wd != null) {
-                worldDirs.add(wd);
+                String key = wd.namespace() + "/" + wd.root() + "/" + wd.dimension();
+                WorldDir kept = bestDirs.get(key);
+                if (kept == null || wd.spellingRank() < kept.spellingRank()
+                        || (wd.spellingRank() == kept.spellingRank()
+                                && wd.dirPath().compareTo(kept.dirPath()) < 0)) {
+                    bestDirs.put(key, wd);
+                }
             }
         }
+        List<WorldDir> worldDirs = new ArrayList<>(bestDirs.values());
+        Collections.sort(worldDirs);
 
         if (worldDirs.isEmpty()) {
             return Result.EMPTY;
@@ -365,6 +378,13 @@ public final class SkyPackScanner {
 
     /**
      * Parses {@code assets/<ns>/<mcpatcher|optifine>/sky/world<dim>/<file>.properties}.
+     * The folder segments are recognised in any case (a Windows-authored
+     * pack may ship {@code OPTIFINE/SKY/WORLD0/} in a zip or on a
+     * case-sensitive filesystem); the namespace stays exact, the profile
+     * comes from the canonical root, and the directory path keeps the
+     * pack's actual spelling so constructed file names resolve inside it.
+     * {@code spellingRank} counts non-canonical folder segments, so the
+     * exact lowercase directory wins when both spellings ship.
      */
     private static WorldDir parseWorldDir(String path) {
         if (path.length() < ".properties".length()
@@ -373,15 +393,21 @@ public final class SkyPackScanner {
             return null;
         }
         String[] seg = path.split("/");
-        if (seg.length != 6 || !"assets".equals(seg[0]) || !"sky".equals(seg[3])) {
+        if (seg.length != 6 || !"assets".equalsIgnoreCase(seg[0])
+                || !"sky".equalsIgnoreCase(seg[3])) {
             return null;
         }
-        String root = seg[2];
-        if (!"mcpatcher".equals(root) && !"optifine".equals(root)) {
+        String root;
+        if ("mcpatcher".equalsIgnoreCase(seg[2])) {
+            root = "mcpatcher";
+        } else if ("optifine".equalsIgnoreCase(seg[2])) {
+            root = "optifine";
+        } else {
             return null;
         }
         String worldSeg = seg[4];
-        if (!worldSeg.startsWith("world") || worldSeg.length() <= "world".length()) {
+        if (worldSeg.length() <= "world".length()
+                || !worldSeg.regionMatches(true, 0, "world", 0, "world".length())) {
             return null;
         }
         int dim;
@@ -390,7 +416,20 @@ public final class SkyPackScanner {
         } catch (NumberFormatException e) {
             return null;
         }
-        String dirPath = "assets/" + seg[1] + "/" + root + "/sky/" + worldSeg;
-        return new WorldDir(seg[1], root, dim, dirPath);
+        int rank = 0;
+        if (!"assets".equals(seg[0])) {
+            rank++;
+        }
+        if (!root.equals(seg[2])) {
+            rank++;
+        }
+        if (!"sky".equals(seg[3])) {
+            rank++;
+        }
+        if (!worldSeg.startsWith("world")) {
+            rank++;
+        }
+        String dirPath = seg[0] + "/" + seg[1] + "/" + seg[2] + "/" + seg[3] + "/" + worldSeg;
+        return new WorldDir(seg[1], root, dim, dirPath, rank);
     }
 }
