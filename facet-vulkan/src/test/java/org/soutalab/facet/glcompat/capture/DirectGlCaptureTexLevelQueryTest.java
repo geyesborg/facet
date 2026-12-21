@@ -1,6 +1,9 @@
 package org.soutalab.facet.glcompat.capture;
 
 import org.junit.jupiter.api.Test;
+import org.lwjgl.system.MemoryUtil;
+
+import java.nio.ByteBuffer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -43,5 +46,30 @@ final class DirectGlCaptureTexLevelQueryTest {
                 GL_TEXTURE_1D, 0, GL_TEXTURE_WIDTH));
         assertEquals(0, DirectGlCaptureEntry.texLevelSizeNamed(
                 0, 0, GL_TEXTURE_WIDTH));
+    }
+
+    @Test
+    void namedLevelParameterWritesZeroForAnUnrecordedTextureAndIgnoresNullOut() {
+        ByteBuffer out = MemoryUtil.memAlloc(8);
+        try {
+            long addr = MemoryUtil.memAddress(out);
+            // Texture 0 never resolves to a recorded extent, so the answer is 0
+            // in both the int and the wide spellings.
+            DirectGlCaptureTexLevelQuery.getTexLevelParameterNamed(
+                    0, 0, GL_TEXTURE_WIDTH, addr, false);
+            assertEquals(0, MemoryUtil.memGetInt(addr));
+            DirectGlCaptureTexLevelQuery.getTexLevelParameterNamed(
+                    0, 0, GL_TEXTURE_WIDTH, addr, true);
+            assertEquals(0L, MemoryUtil.memGetLong(addr));
+            // The entry wrapper agrees on the same seat.
+            DirectGlCaptureEntry.getTexLevelParameterNamed(
+                    0, 0, GL_TEXTURE_WIDTH, addr, false);
+            assertEquals(0, MemoryUtil.memGetInt(addr));
+        } finally {
+            MemoryUtil.memFree(out);
+        }
+        // A null out pointer is a no-op, not a crash.
+        DirectGlCaptureTexLevelQuery.getTexLevelParameterNamed(
+                0, 0, GL_TEXTURE_WIDTH, 0L, false);
     }
 }
