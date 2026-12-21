@@ -162,6 +162,18 @@ class PackFrameAtlasRefreshContractTest {
     }
 
     @Test
+    void packFrameOpeningCollectsLane1DeferredSlabFrees() throws IOException {
+        // Lane 1's collectCompleted seats ride prepare paths the pack window
+        // suppresses; without this seat evicted sections' slab ranges are
+        // never reclaimed in pack mode and resident terrain collapses.
+        String adapter = read(VULKAN + "VulkanBackendAdapter.java");
+        int seat = adapter.indexOf("public void facet$beginPackFrame()");
+        int collect = adapter.indexOf("this.lane1.collectCompleted(", seat);
+        assertTrue(seat >= 0 && collect > seat,
+                "the pack frame opening must collect Lane 1 deferred slab frees");
+    }
+
+    @Test
     void aNullMirrorReentersEstablishmentOnTheNextRefresh() throws IOException {
         String copyReadSide = read(VULKAN + "CopyReadSide.java");
         assertTrue(copyReadSide.contains(

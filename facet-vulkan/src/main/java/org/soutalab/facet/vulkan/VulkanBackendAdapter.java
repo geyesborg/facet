@@ -3109,6 +3109,16 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
         // current lightmap view is noted here too: the pack compose pass binds the
         // noted view instead of a handle an earlier Option A frame recorded, which
         // a mirror recreation may already have destroyed.
+        // Lane 1 has the same suppressed-seat shape: its collectCompleted seats
+        // ride the prepare paths the pack window suppresses, so evicted/removed
+        // sections' deferred slab frees were never reclaimed in pack mode and
+        // resident terrain collapsed to zero under slab pressure (census
+        // 2026-12-21: evicted 6925, refusals 191k, resident 6276 -> 0).
+        if (this.lane1 != null) {
+            this.lane1.collectCompleted(
+                    this.frameCoordinator.scheduler == null ? 0L
+                            : this.frameCoordinator.scheduler.completedSubmitSequence());
+        }
         if (this.lane4 != null) {
             this.lane4.collectCompleted(
                     this.frameCoordinator.scheduler == null ? 0L
