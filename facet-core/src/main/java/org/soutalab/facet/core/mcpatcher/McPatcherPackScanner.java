@@ -418,28 +418,31 @@ public final class McPatcherPackScanner {
         sorted.sort(Comparator.naturalOrder());
         Map<CustomColors.Channel, String> out = new HashMap<>();
         for (String root : List.of("mcpatcher", "optifine")) {
-            // The root and colormap folders and the extension are
-            // recognised case-insensitively (a Windows-authored pack
-            // may ship OPTIFINE/COLORMAP/water.PNG), but the canonical
-            // lowercase spelling wins when both ship, so exact names
-            // are claimed before other cases (root rank, then folder
-            // rank, then extension).
+            // The root and colormap folders, channel stem and extension
+            // are recognised case-insensitively (a Windows-authored pack
+            // may ship OPTIFINE/COLORMAP/WATER.PNG), but the canonical
+            // lowercase spelling wins when both ship, so exact names are
+            // claimed before other cases (root rank, then folder rank,
+            // then stem, then extension).
             for (boolean exactRoot : List.of(true, false)) {
                 for (boolean exactFolder : List.of(true, false)) {
-                    for (boolean exactPng : List.of(true, false)) {
-                        for (String path : sorted) {
-                            String[] seg = path.split("/");
-                            if (seg.length != 5 || !seg[0].equals("assets")
-                                    || !seg[2].equalsIgnoreCase(root)
-                                    || seg[2].equals(root) != exactRoot
-                                    || !seg[3].equalsIgnoreCase("colormap")
-                                    || seg[3].equals("colormap") != exactFolder
-                                    || seg[4].endsWith(".png") != exactPng) {
-                                continue;
-                            }
-                            for (CustomColors.Channel channel : CustomColors.Channel.values()) {
-                                if (isChannelColormap(seg[4], channel)) {
-                                    out.putIfAbsent(channel, path);
+                    for (boolean exactStem : List.of(true, false)) {
+                        for (boolean exactPng : List.of(true, false)) {
+                            for (String path : sorted) {
+                                String[] seg = path.split("/");
+                                if (seg.length != 5 || !seg[0].equals("assets")
+                                        || !seg[2].equalsIgnoreCase(root)
+                                        || seg[2].equals(root) != exactRoot
+                                        || !seg[3].equalsIgnoreCase("colormap")
+                                        || seg[3].equals("colormap") != exactFolder
+                                        || seg[4].endsWith(".png") != exactPng) {
+                                    continue;
+                                }
+                                for (CustomColors.Channel channel : CustomColors.Channel.values()) {
+                                    if (isChannelColormap(seg[4], channel)
+                                            && seg[4].startsWith(channel.key + ".") == exactStem) {
+                                        out.putIfAbsent(channel, path);
+                                    }
                                 }
                             }
                         }
@@ -533,12 +536,14 @@ public final class McPatcherPackScanner {
 
     /**
      * Whether {@code fileName} is the channel's fixed-name colormap:
-     * the channel name exactly, with a {@code .png} extension in any
-     * case ({@code water.png} or {@code water.PNG}).
+     * the channel name in any case, with a {@code .png} extension in
+     * any case ({@code water.png}, {@code WATER.png} or
+     * {@code Water.PNG}).
      */
     private static boolean isChannelColormap(String fileName, CustomColors.Channel channel) {
         return fileName.length() == channel.key.length() + 4
-                && fileName.startsWith(channel.key + ".")
+                && fileName.regionMatches(true, 0, channel.key, 0, channel.key.length())
+                && fileName.charAt(channel.key.length()) == '.'
                 && hasPngExtension(fileName);
     }
 
