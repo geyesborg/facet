@@ -759,6 +759,13 @@ public class IrisFunctions {
 				// GLSL genIType clamp(genIType, int, int), as above.
 				IrisFunctions.addIntVecScalarScalarTernary("clamp",
 					(val, min, max) -> Math.max(min, Math.min(max, val)));
+				// Mixed-bound int mirror of the float clamp forms:
+				// clamp(ivecN, ivecN, int) / clamp(ivecN, int, ivecN)
+				// were unregistered and dropped the custom uniform.
+				IrisFunctions.addIntVecVecScalarTernary("clamp",
+					(val, min, max) -> Math.max(min, Math.min(max, val)));
+				IrisFunctions.addIntVecScalarVecTernary("clamp",
+					(val, min, max) -> Math.max(min, Math.min(max, val)));
 				IrisFunctions.<FFF2FFunction>add("clamp",
 					(val, min, max) -> Math.max(min, Math.min(max, val)));
 				IrisFunctions.addTernaryOpJOML("clamp", VectorType.VEC2, (val, min, max, dest) -> {
@@ -2319,6 +2326,56 @@ public class IrisFunctions {
 					int[] out = new int[a.length];
 					for (int i = 0; i < a.length; i++) {
 						out[i] = op.apply(a[i], b[i], c, d);
+					}
+					functionReturn.objectReturn = buildIntVec(out);
+				}
+			});
+		}
+	}
+
+	// Mixed-bound int-vector ternary forms
+	// (clamp(ivecN, ivecN, int) / clamp(ivecN, int, ivecN))
+	// beside addIntVecScalarScalarTernary, at the same
+	// priority 1 so constructor operands do not go ambiguous.
+	// Components are copied out before the next parameter is
+	// evaluated; fresh result per evaluation.
+	static void addIntVecVecScalarTernary(String name, IntTernaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = intVecType(size);
+			add(name, new AbstractTypedFunction(type, new Parameter[]{new Parameter(type), new Parameter(type), new Parameter(Type.Int)}, 1, true) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					int[] a = intVecComponents(functionReturn.objectReturn);
+					params[1].evaluateTo(context, functionReturn);
+					int[] b = intVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					int c = functionReturn.intReturn;
+					int[] out = new int[a.length];
+					for (int i = 0; i < a.length; i++) {
+						out[i] = op.apply(a[i], b[i], c);
+					}
+					functionReturn.objectReturn = buildIntVec(out);
+				}
+			});
+		}
+	}
+
+	static void addIntVecScalarVecTernary(String name, IntTernaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = intVecType(size);
+			add(name, new AbstractTypedFunction(type, new Parameter[]{new Parameter(type), new Parameter(Type.Int), new Parameter(type)}, 1, true) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					int[] a = intVecComponents(functionReturn.objectReturn);
+					params[1].evaluateTo(context, functionReturn);
+					int b = functionReturn.intReturn;
+					params[2].evaluateTo(context, functionReturn);
+					int[] c = intVecComponents(functionReturn.objectReturn);
+					int[] out = new int[a.length];
+					for (int i = 0; i < a.length; i++) {
+						out[i] = op.apply(a[i], b, c[i]);
 					}
 					functionReturn.objectReturn = buildIntVec(out);
 				}
