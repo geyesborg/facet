@@ -71,11 +71,15 @@ public record TileRef(Kind kind, String path) {
             if (t.isEmpty()) {
                 continue;
             }
-            if (t.equals("<skip>") || t.equals("skip") || t.equals("<null>") || t.equals("null")) {
+            // The special tokens are recognised in any case, like the
+            // .PNG extension below: tiles=<SKIP> is the same slot marker
+            // a Windows-authored pack writes, not a tile named <SKIP>.png.
+            if (t.equalsIgnoreCase("<skip>") || t.equalsIgnoreCase("skip")
+                    || t.equalsIgnoreCase("<null>") || t.equalsIgnoreCase("null")) {
                 out.add(SKIP_REF);
                 continue;
             }
-            if (t.equals("<default>") || t.equals("default")) {
+            if (t.equalsIgnoreCase("<default>") || t.equalsIgnoreCase("default")) {
                 out.add(DEFAULT_REF);
                 continue;
             }
