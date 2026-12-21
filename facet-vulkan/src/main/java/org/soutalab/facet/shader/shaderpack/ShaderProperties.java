@@ -575,12 +575,12 @@ public class ShaderProperties {
 			handleWhitespacedListDirective(key, value, "iris.features.optional", options -> optionalFeatureFlags = options);
 
 			// Parse custom images: image.<name> = <sampler> <pixelFormat> <internalFormat> <pixelType> <clear> <relative> [dimensions...]
-			handlePassDirective("image.", key, value, imageName -> {
+			handlePassDirective("image.", key, value, true, imageName -> {
 				parseCustomImage(imageName, value);
 			});
 
 			// Parse buffer objects: bufferObject.<index> = <size> [true <scaleX> <scaleY>]
-			handlePassDirective("bufferObject.", key, value, indexStr -> {
+			handlePassDirective("bufferObject.", key, value, true, indexStr -> {
 				parseBufferObject(indexStr, value);
 			});
 
