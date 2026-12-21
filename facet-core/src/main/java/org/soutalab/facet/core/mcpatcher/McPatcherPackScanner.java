@@ -222,6 +222,19 @@ public final class McPatcherPackScanner {
                     refusals.put(path, facesBiomesRefusal);
                     continue;
                 }
+                // A present-but-garbled width/height/tintIndex/weight/
+                // innerSeams/linked/symmetry reads as its default, so the
+                // rule would apply with different matching than the pack
+                // asked for; refuse it whole, named, like randomLoops.
+                // Absent keys keep their defaults.
+                String garbled = CtmRule.garbledKnownKey(props);
+                if (garbled != null) {
+                    skipped.add(path);
+                    refusals.put(path, "garbled CTM key " + garbled
+                            + " does not parse; the rule is refused instead of "
+                            + "applying with the default value");
+                    continue;
+                }
                 int repeatWidth = props.getInt("width", 1);
                 int repeatHeight = props.getInt("height", 1);
                 // method=repeat/overlay_repeat are the grammar forms whose dimensions are

@@ -248,6 +248,59 @@ public record CtmRule(
     }
 
     /**
+     * The first known key whose value is present but garbled, as
+     * {@code key=value}, or {@code null} when every present key parses.
+     * {@link McPatcherProperties#getInt}/{@code getBoolean} read a garbled
+     * value as the default — a garbled {@code tintIndex=} reads as untinted,
+     * {@code width=}/{@code height=} as 1, {@code weight=} as 0,
+     * {@code innerSeams=}/{@code linked=} as false, and an unknown
+     * {@code symmetry=} keeps faces distinct — so the rule would apply with
+     * different matching than the pack asked for. The scanner refuses such
+     * a rule whole, like {@link #randomLoopsInvalid}; absent keys keep
+     * their defaults. {@code height=} is the identical dimension pair to
+     * {@code width=} and is checked with it.
+     */
+    public static String garbledKnownKey(McPatcherProperties props) {
+        for (String key : new String[] {"width", "height", "tintIndex", "weight"}) {
+            String value = props.get(key);
+            if (value == null) {
+                continue;
+            }
+            try {
+                Integer.parseInt(value.trim());
+            } catch (NumberFormatException e) {
+                return key + "=" + value;
+            }
+        }
+        for (String key : new String[] {"innerSeams", "linked"}) {
+            String value = props.get(key);
+            if (value == null) {
+                continue;
+            }
+            switch (value.trim().toLowerCase(Locale.ROOT)) {
+                case "true", "on", "yes", "false", "off", "no" -> {
+                }
+                default -> {
+                    return key + "=" + value;
+                }
+            }
+        }
+        String symmetry = props.get("symmetry");
+        if (symmetry != null) {
+            switch (symmetry.trim().toLowerCase(Locale.ROOT)) {
+                case "none", "opposite", "all" -> {
+                }
+                default -> {
+                    return "symmetry=" + symmetry;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+
+    /**
      * The {@code symmetry=} divisor of the grammar: {@code opposite} groups
      * the six faces into the three opposite pairs (divisor 2), {@code all}
      * collapses every face into one group (divisor 6), anything else keeps
