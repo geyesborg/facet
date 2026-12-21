@@ -56,13 +56,22 @@ public final class PackFont {
     public static Page load(String vanillaPath, Resources resources) {
         if (!vanillaPath.startsWith("textures/font/") || !vanillaPath.endsWith(".png")) return null;
         String relative = vanillaPath.substring("textures/".length());
-        for (String path : List.of("mcpatcher/" + relative, "optifine/" + relative, vanillaPath)) {
-            BufferedImage image = image(resources, path);
-            if (image == null) continue;
-            boolean alternate = !path.equals(vanillaPath);
-            Properties properties = properties(resources, path.substring(0, path.length() - 4) + ".properties");
-            Metrics metrics = metrics(image, properties, alternate);
-            return new Page(path, image, metrics);
+        for (String candidate : List.of("mcpatcher/" + relative, "optifine/" + relative, vanillaPath)) {
+            // A Windows-authored pack may ship ascii.PNG: probe the uppercase
+            // extension as a fallback within each root, so the canonical
+            // lowercase spelling wins when both ship and root precedence
+            // (mcpatcher, then optifine, then vanilla) is unchanged.
+            for (String path : List.of(candidate,
+                    candidate.substring(0, candidate.length() - 4) + ".PNG")) {
+                BufferedImage image = image(resources, path);
+                if (image == null) continue;
+                boolean alternate = !candidate.equals(vanillaPath);
+                String stem = path.substring(0, path.length() - 4);
+                Properties properties = properties(resources, stem + ".properties");
+                if (properties == null) properties = properties(resources, stem + ".PROPERTIES");
+                Metrics metrics = metrics(image, properties == null ? new Properties() : properties, alternate);
+                return new Page(path, image, metrics);
+            }
         }
         return null;
     }
@@ -132,13 +141,21 @@ public final class PackFont {
         }
     }
 
+    /** Null when the sidecar is absent, so the caller can probe the other extension spelling. */
     private static Properties properties(Resources resources, String path) {
         Properties properties = new Properties();
-        try (InputStream in = resources.open(path)) {
-            if (in != null) {
-                byte[] bytes = in.readNBytes(MAX_PROPERTIES_BYTES + 1);
-                if (bytes.length <= MAX_PROPERTIES_BYTES) properties.load(new java.io.ByteArrayInputStream(bytes));
-            }
+        InputStream opened;
+        try {
+            opened = resources.open(path);
+        } catch (IOException | RuntimeException absent) {
+            // The game resource stack throws for a missing sidecar rather
+            // than returning null; either way it is absent, not malformed.
+            return null;
+        }
+        if (opened == null) return null;
+        try (InputStream in = opened) {
+            byte[] bytes = in.readNBytes(MAX_PROPERTIES_BYTES + 1);
+            if (bytes.length <= MAX_PROPERTIES_BYTES) properties.load(new java.io.ByteArrayInputStream(bytes));
         } catch (IOException | RuntimeException invalid) {
             properties.clear();
         }
