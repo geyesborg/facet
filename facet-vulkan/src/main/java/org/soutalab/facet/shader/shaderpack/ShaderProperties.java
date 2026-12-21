@@ -456,6 +456,26 @@ public class ShaderProperties {
 				if (refuseEmptyPassName(key, pass)) {
 					return;
 				}
+				// A slash-edged pass (blend./composite,
+				// blend.composite/, and the per-buffer
+				// blend./composite.colortex0 /
+				// blend.composite/.colortex0, whose program segment
+				// is slash-edged) keys a phantom blend override no
+				// program lookup can match - the shape scale./
+				// size.buffer./alphaTest./indirect. already refuse
+				// via the shared helper, judged here before per-buffer
+				// routing so both forms refuse. Plain,
+				// dimension-qualified (world0/composite) and
+				// per-buffer forms carry no edged slash and are
+				// unchanged.
+				// Judge the program segment (before any per-buffer
+				// target dot): blend.composite/.colortex0 carries its
+				// trailing slash mid-key, not at the key's edge.
+				int targetDot = pass.indexOf('.');
+				if (refuseSlashEdgedPassName(key,
+						targetDot >= 0 ? pass.substring(0, targetDot) : pass)) {
+					return;
+				}
 				if (BufferBlendDirective.isPerBufferKey(key)) {
 
 					if (!bufferBlendingSupport.isSupported()) {
@@ -1049,12 +1069,13 @@ public class ShaderProperties {
 	}
 
 	// A leading or trailing slash in a scale. / size.buffer. /
-	// alphaTest. / indirect. name (scale./composite,
-	// alphaTest.composite/) keys the override map by a name no
-	// program or buffer lookup can ever match - the phantom-entry
-	// shape above. program.<name>.enabled already refuses a
-	// leading/trailing slash in the program name; these four
-	// handlers refuse empty and dotted names but not this one.
+	// alphaTest. / blend. / indirect. name (scale./composite,
+	// alphaTest.composite/, blend./composite.colortex0) keys the
+	// override map by a name no program or buffer lookup can ever
+	// match - the phantom-entry shape above.
+	// program.<name>.enabled already refuses a leading/trailing
+	// slash in the program name; these handlers refuse empty (and,
+	// except blend., dotted) names but not this one.
 	// Dimension-qualified names (world0/composite) carry the
 	// slash inside and are unchanged, as are plain names.
 	private boolean refuseSlashEdgedPassName(String key, String pass) {
