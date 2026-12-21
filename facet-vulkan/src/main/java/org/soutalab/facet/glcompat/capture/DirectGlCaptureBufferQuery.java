@@ -19,6 +19,21 @@ import java.nio.ByteBuffer;
  */
 final class DirectGlCaptureBufferQuery {
 
+    /**
+     * The recorded size of a named buffer: the native buffer's byte size when
+     * one is registered, else the recorded storage's logical size, else 0.
+     * Shared by the named-parameter query and the bound dispatch answer.
+     */
+    static long bufferSize(int name) {
+        NativeGeometryBuffer nativeBuffer = NativeGeometryBuffer.find(name);
+        if (nativeBuffer != null) {
+            return nativeBuffer.byteSize();
+        }
+        ByteBuffer storage = GlsmBufferState.current().storage(name);
+        return storage == null ? 0L
+                : BufferStorageRecord.current().logicalSizeOf(name, storage.capacity());
+    }
+
     /** The named buffer-parameter query: GL_BUFFER_SIZE from the record, else 0. */
     static void getNamedBufferParameter(int name, int pname, long out, boolean wide) {
         if (out == 0L) {
@@ -26,14 +41,7 @@ final class DirectGlCaptureBufferQuery {
         }
         long size = 0L;
         try {
-            NativeGeometryBuffer nativeBuffer = NativeGeometryBuffer.find(name);
-            if (nativeBuffer != null) {
-                size = nativeBuffer.byteSize();
-            } else {
-                ByteBuffer storage = GlsmBufferState.current().storage(name);
-                size = storage == null ? 0L
-                        : BufferStorageRecord.current().logicalSizeOf(name, storage.capacity());
-            }
+            size = bufferSize(name);
         } catch (RuntimeException error) {
             size = 0L;
         }

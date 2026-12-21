@@ -61,4 +61,9 @@ final class DirectGlCaptureBufferQueryTest {
         DirectGlCaptureEntry.getNamedBufferParameter(
                 0, GL_BUFFER_SIZE, 0L, true);
     }
+
+    @Test
+    void bufferSizeOfAnUnregisteredNameIsZero() {
+        assertEquals(0L, DirectGlCaptureBufferQuery.bufferSize(0));
+    }
 }
