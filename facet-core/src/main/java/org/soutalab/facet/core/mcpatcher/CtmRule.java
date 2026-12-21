@@ -526,6 +526,15 @@ public record CtmRule(
         if (parenthesised) {
             t = t.substring(1, t.length() - 1);
         }
+        // Ends are plain digits, a negative end only as -N (or (-N)):
+        // parseInt would also accept a leading '+' (+64) and signed
+        // zero (-0), landing them as the plain form, mirroring CIT
+        // range ends.
+        String digits = t.startsWith("-") ? t.substring(1) : t;
+        if (digits.isEmpty() || !digits.chars().allMatch(c -> c >= '0' && c <= '9')
+                || (t.startsWith("-") && digits.chars().allMatch(c -> c == '0'))) {
+            return null;
+        }
         try {
             int value = Integer.parseInt(t);
             // Parentheses are only the negative-end spelling
