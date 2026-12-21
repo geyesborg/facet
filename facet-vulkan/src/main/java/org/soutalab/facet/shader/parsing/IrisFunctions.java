@@ -571,6 +571,13 @@ public class IrisFunctions {
 				// optifine
 				IrisFunctions.<F2FFunction>add("signum", Math::signum);
 				IrisFunctions.addFloatVecUnary("signum", Math::signum);
+				// The signum alias had no int/ivec mirror of the
+				// sign forms above, so signum(eyeBrightness) over
+				// a declared ivec2 dropped the custom uniform.
+				IrisFunctions.<I2IFunction>addVectorizable("signum",
+						(a) -> a > 0 ? 1 : (a < 0 ? -1 : 0));
+				IrisFunctions.addIntVecUnary("signum",
+						(a) -> a > 0 ? 1 : (a < 0 ? -1 : 0));
 
 				// because my type checker can handle (float) -> float and (float) -> int,
 				// floor doesn't require a cast to int, but does not cause issues if the float is too big and
