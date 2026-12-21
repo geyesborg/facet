@@ -175,7 +175,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 
 				vec2Args = vec2Args.substring(1, vec2Args.length() - 1);
 
-				String[] parts = vec2Args.split(",");
+				String[] parts = vec2Args.split(",", -1);
 
 				for (int i = 0; i < parts.length; i++) {
 					parts[i] = parts[i].trim();
@@ -228,7 +228,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 
 				ivec3Args = ivec3Args.substring(1, ivec3Args.length() - 1);
 
-				String[] parts = ivec3Args.split(",");
+				String[] parts = ivec3Args.split(",", -1);
 
 				for (int i = 0; i < parts.length; i++) {
 					parts[i] = parts[i].trim();
@@ -282,7 +282,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 
 				vec4Args = vec4Args.substring(1, vec4Args.length() - 1);
 
-				String[] parts = vec4Args.split(",");
+				String[] parts = vec4Args.split(",", -1);
 
 				for (int i = 0; i < parts.length; i++) {
 					parts[i] = parts[i].trim();
