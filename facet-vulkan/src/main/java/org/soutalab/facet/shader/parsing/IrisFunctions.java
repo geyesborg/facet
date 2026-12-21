@@ -756,7 +756,13 @@ public class IrisFunctions {
 						? (x < edge0 ? 0.0f : 1.0f)
 						: smoothstepComponent(edge0, edge1, x));
 				IrisFunctions.addScalarVecScalarTernary("smoothstep",
+					(edge0, edge1, x) -> edge0 == edge1
+						? (x < edge0 ? 0.0f : 1.0f)
+						: smoothstepComponent(edge0, edge1, x));
 				IrisFunctions.addVecVecScalarTernary("smoothstep",
+					(edge0, edge1, x) -> edge0 == edge1
+						? (x < edge0 ? 0.0f : 1.0f)
+						: smoothstepComponent(edge0, edge1, x));
 				// Mixed-edge mirror of the forms above:
 				// smoothstep(vecN, float, vecN) and
 				// smoothstep(float, vecN, vecN) were unregistered
@@ -3541,6 +3547,24 @@ public class IrisFunctions {
 		for (int size = 2; size <= 4; size++) {
 			VectorType type = floatVecType(size);
 			add(name, new AbstractTypedFunction(type, new Type[]{Type.Float, type, Type.Float}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float a = functionReturn.floatReturn;
+					params[1].evaluateTo(context, functionReturn);
+					float[] b = floatVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					float c = functionReturn.floatReturn;
+					float[] out = new float[b.length];
+					for (int i = 0; i < b.length; i++) {
+						out[i] = op.apply(a, b[i], c);
+					}
+					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+		}
+	}
+
 	// Mixed-edge smoothstep: (vecN, float, vecN) and
 	// (float, vecN, vecN), broadcasting the scalar edge
 	// across components. Components are copied out before
@@ -3573,10 +3597,6 @@ public class IrisFunctions {
 					params[1].evaluateTo(context, functionReturn);
 					float[] b = floatVecComponents(functionReturn.objectReturn);
 					params[2].evaluateTo(context, functionReturn);
-					float c = functionReturn.floatReturn;
-					float[] out = new float[b.length];
-					for (int i = 0; i < b.length; i++) {
-						out[i] = op.apply(a, b[i], c);
 					float[] c = floatVecComponents(functionReturn.objectReturn);
 					float[] out = new float[c.length];
 					for (int i = 0; i < c.length; i++) {
