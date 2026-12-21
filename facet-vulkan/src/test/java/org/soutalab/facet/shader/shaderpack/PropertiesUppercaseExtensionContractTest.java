@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.soutalab.facet.shader.shaderpack.include.IncludeGraph;
@@ -27,6 +28,23 @@ import com.google.common.collect.ImmutableList;
  */
 class PropertiesUppercaseExtensionContractTest {
 
+
+    /**
+     * The stem/extension precedence test ships several case spellings of
+     * one file side by side. On a case-insensitive filesystem (Windows)
+     * the spellings are a single file and cannot coexist, so that test is
+     * untestable there.
+     */
+    private static void requireCaseSensitiveFileSystem(Path dir) throws IOException {
+        Path probe = Files.createFile(dir.resolve("caseprobe"));
+        try {
+            Assumptions.assumeTrue(!Files.exists(dir.resolve("CASEPROBE")),
+                    "case-insensitive filesystem: case spellings cannot coexist");
+        } finally {
+            Files.deleteIfExists(probe);
+        }
+    }
+
     @Test
     void uppercaseExtensionIsReadAndLowercaseWinsWhenBothShip(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("shaders.PROPERTIES"), "clouds=off\n", StandardCharsets.ISO_8859_1);
@@ -42,6 +60,7 @@ class PropertiesUppercaseExtensionContractTest {
 
     @Test
     void uppercaseStemIsReadAndExactStemOutranksExactExtension(@TempDir Path dir) throws IOException {
+        requireCaseSensitiveFileSystem(dir);
         Files.writeString(dir.resolve("SHADERS.PROPERTIES"), "clouds=both\n", StandardCharsets.ISO_8859_1);
         assertEquals("clouds=both\n", ShaderPack.readProperties(dir, "shaders.properties"));
 
