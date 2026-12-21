@@ -554,10 +554,20 @@ public final class HudCacheController {
     /**
      * RenderItem GUI-draw feed. Only item draws inside an actual HOTBAR element count;
      * inventory/screen item draws cannot change the classification. Detection is
-     * piggybacked on draws that already happen: glint is {@code stack.hasEffect()} and
-     * animated sprites use GuiItemBakeController's identity-memoized detector, so there
-     * is no per-frame model scan. Once one animated/glinting stack is seen, the rest of
-     * this hotbar draw pays no detection cost.
+     * piggybacked on draws that already happen and uses GuiItemBakeController's
+     * identity-memoized detector, so there is no per-frame model scan. Once one
+     * animated/glinting stack is seen, the rest of this hotbar draw pays no
+     * detection cost.
+     * <p>
+     * The predicate mirrors what vanilla {@code RenderItem.renderItem} actually
+     * draws: a built-in-renderer model goes to its TEISR and neither its quads nor
+     * the enchantment foil are ever rendered (the foil call sits in the
+     * non-built-in branch), and {@code renderEffect} draws the foil by re-rendering
+     * the model's quads, so a quad-less model glints nothing. An enchanted
+     * shield/chest or an animated-quad TEISR model therefore does not live-exclude
+     * the hotbar. TEISR animation itself remains undetected (separate proposal).
+     * Each half is contained separately so a throwing {@code hasEffect} cannot
+     * suppress the animated check, or vice versa.
      */
     public void noteGuiItemDraw(ItemStack stack,
                                 net.minecraft.client.renderer.block.model.IBakedModel model) {
@@ -565,13 +575,32 @@ public final class HudCacheController {
                 || stack == null || stack.isEmpty()) {
             return;
         }
-        try {
-            if (stack.hasEffect() || GuiItemBakeController.INSTANCE.hasAnimatedSprite(model)) {
-                this.hotbarDrawAnimated = true;
+        boolean builtIn = false;
+        if (model != null) {
+            try {
+                builtIn = model.isBuiltInRenderer();
+            } catch (RuntimeException error) {
+                // Unknown: fall through to the quad/glint checks below.
             }
+        }
+        if (builtIn) {
+            return;
+        }
+        boolean animated = false;
+        try {
+            animated = GuiItemBakeController.INSTANCE.hasAnimatedSprite(model);
         } catch (RuntimeException error) {
-            // Detection must never break the draw it observes; a throwing mod stack or
-            // model simply does not live-exclude the hotbar on this draw.
+            // Detection must never break the draw it observes.
+        }
+        boolean glint = false;
+        try {
+            glint = stack.hasEffect()
+                    && (model == null || GuiItemBakeController.INSTANCE.hasAnyQuad(model));
+        } catch (RuntimeException error) {
+            // A throwing hasEffect must not suppress the animated half above.
+        }
+        if (animated || glint) {
+            this.hotbarDrawAnimated = true;
         }
     }
 
@@ -633,9 +662,10 @@ public final class HudCacheController {
      * skipped outright; on a MISS frame, cached elements are redirected into the cache's back face
      * while Live elements always draw to main. Consecutive cached elements stay redirected across
      * element boundaries without toggling back to main on every {@code Post} event, avoiding
-     * redundant immediate-pass window splits during HUD cache rebuilds. Every active non-ALL
-     * element decision is counted exactly once as live, captured, HIT-skipped, pass-gated, or
-     * HOTBAR-transition-skipped for Souta's before/after measurement (#2844).
+     * redundant immediate-pass window splits during HUD cache rebuilds. Every active element
+     * decision (the ALL bracket and the nested BOSSINFO adjunct excluded) is counted exactly
+     * once as live, captured, HIT-skipped, pass-gated, or HOTBAR-transition-skipped for
+     * Souta's before/after measurement (#2844).
      */
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void onOverlayPre(RenderGameOverlayEvent.Pre event) {
@@ -647,6 +677,16 @@ public final class HudCacheController {
             // gate would skip the whole overlay, Live elements included) and
             // never forces the redirect to main. The Post(ALL) contract below
             // (shouldSkipPostAll / beforePostAll) owns the ALL decision.
+            return;
+        }
+        if (event.getType() == RenderGameOverlayEvent.ElementType.BOSSINFO) {
+            // Nested adjunct, not an element (#3365): GuiBossOverlay posts one
+            // BOSSINFO Pre per bar inside BOSSHEALTH, which already made the
+            // decision (capture, HIT-skip, or user-excluded Live). Re-deciding
+            // here inflated the capture counter per bar and defeated a
+            // BOSSHEALTH exclusion (redirect back on rebuild, cancel on HIT);
+            // classifying BOSSINFO Live instead would force main mid-capture.
+            // Inherit the outer decision: no cancel, redirect, or count change.
             return;
         }
         boolean hotbar = event.getType() == RenderGameOverlayEvent.ElementType.HOTBAR;

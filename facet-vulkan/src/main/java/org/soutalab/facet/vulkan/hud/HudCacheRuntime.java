@@ -118,6 +118,16 @@ public final class HudCacheRuntime {
     private static boolean passInFlight;
     private static HudPassPartition.Range currentRange;
     private static boolean redirectActive;
+    /**
+     * Clear owed to the back face by the in-progress cycle: armed when a cycle's first
+     * pass is handed out, consumed by the cycle's first capture window whenever it
+     * opens, and dropped when the cycle flips or is abandoned. It is per-cycle, not
+     * per-frame: a pass-0 frame whose slots all draw live or not at all (creative mode
+     * with a glinting hotbar, user live-exclusions over the early slots) opens no
+     * capture window, and dropping the clear at that frame's end would let later
+     * passes capture over the face's two-cycles-ago contents, flipping ghosts of the
+     * elements this cycle never redrew into the front face.
+     */
     private static boolean backFaceNeedsClear;
     private static int lastGuiGroupCount;
     private static long passesCompleted;
@@ -408,9 +418,15 @@ public final class HudCacheRuntime {
         HudPassPartition.Range range = scheduler.beginFrame(Math.max(1, groupCountHint), null);
         passInFlight = range != null;
         currentRange = range;
-        // Only the cycle's first pass clears the back face: later passes load what the earlier
-        // passes of this same cycle already drew into it.
-        backFaceNeedsClear = passInFlight && range.startInclusive() == 0;
+        // Only the cycle's first capture window clears the back face: later windows load
+        // what earlier passes of this same cycle already drew into it. Arm the clear at
+        // pass 0 and carry it across pass frames until a window consumes it; a HIT frame
+        // (no cycle in flight) owes no clear.
+        if (!passInFlight) {
+            backFaceNeedsClear = false;
+        } else if (range.startInclusive() == 0) {
+            backFaceNeedsClear = true;
+        }
         return range;
     }
 
@@ -428,10 +444,12 @@ public final class HudCacheRuntime {
             return;
         }
         passInFlight = false;
-        backFaceNeedsClear = false;
         long cyclesBefore = scheduler.cyclesCompleted();
         scheduler.completePass(guiNanos);
         if (scheduler.cyclesCompleted() != cyclesBefore) {
+            // The cycle ended: an unconsumed clear (no pass opened a capture window)
+            // must not outlive the flip and clear the next cycle's back face early.
+            backFaceNeedsClear = false;
             // The faces just flipped: the new front face belongs to the target's current
             // allocation generation. A later realloc replaces it with undefined images and
             // moves the generation on, which is what closes presentable() again.
@@ -501,9 +519,9 @@ public final class HudCacheRuntime {
     }
 
     /**
-     * Consumes the one-shot clear flag for the current rebuild frame's first back-face pass.
-     * Returns {@code true} once per rebuild frame so the first attach clears to transparent black
-     * and depth 1.0 while later passes in the same frame load what earlier elements drew.
+     * Consumes the one-shot clear flag for the current cycle's first back-face pass.
+     * Returns {@code true} once per cycle so the first attach clears to transparent black
+     * and depth 1.0 while later passes in the same cycle load what earlier elements drew.
      */
     public static synchronized boolean consumeBackFaceClear() {
         if (!backFaceNeedsClear) {
@@ -666,8 +684,12 @@ public final class HudCacheRuntime {
         count(kind);
         if (scheduler != null) {
             if (kind == Invalidation.VANILLA) {
+                // Coalesced behind the in-flight cycle, which keeps its owed clear.
                 scheduler.invalidateCoalesced();
             } else {
+                // The cycle is abandoned; its owed clear dies with it and the fresh
+                // cycle re-arms at its own pass 0.
+                backFaceNeedsClear = false;
                 scheduler.invalidate();
             }
         }
@@ -730,6 +752,7 @@ public final class HudCacheRuntime {
             // first-ever allocation skips this: no cycle has run against any faces yet, and
             // the scheduler's pending first cycle is already the fresh capture.
             presentableGeneration = -1L;
+            backFaceNeedsClear = false;
             count(Invalidation.STRUCTURAL);
             scheduler.invalidate();
         }

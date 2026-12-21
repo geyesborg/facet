@@ -342,6 +342,14 @@ public final class GLSMBlend {
     public static void setHudCacheOverride(boolean enabled) {
         if (GLSMConfig.hudCacheOverride != enabled) {
             GLSMConfig.hudCacheOverride = enabled;
+            if (enabled) {
+                // Sync the blend flag the alpha forcing reads: toggles outside the
+                // capture window (or inside a mod FBO while suspended) ran with the
+                // override off and never updated it, so an element inheriting its
+                // blend state across this boundary would capture with the previous
+                // window's stale value (#3380).
+                GLSMConfig.hudCacheBlendEnabled = ctx().blendMode.isEffectivelyEnabled();
+            }
             reissueBlendFunc();
         }
     }
