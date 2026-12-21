@@ -596,6 +596,15 @@ public class IrisFunctions {
 				IrisFunctions.<F2FFunction>add("trunc", (a) -> a < 0.0f ? (float) Math.ceil(a) : (float) Math.floor(a));
 				IrisFunctions.addFloatVecUnary("trunc",
 						(a) -> a < 0.0f ? (float) Math.ceil(a) : (float) Math.floor(a));
+				// floor/ceil/round each have a float-to-int form
+				// beside the float/vec forms, but trunc had none,
+				// so an int uniform fed trunc(x) and an ivec
+				// uniform fed trunc(sunVec) dropped. The cast
+				// saturates like the floor/ceil int forms.
+				IrisFunctions.<F2IFunction>add("trunc",
+						(a) -> (int) (a < 0.0f ? Math.ceil(a) : Math.floor(a)));
+				IrisFunctions.addFloatVecToIntVecUnary("trunc",
+						(a) -> (int) (a < 0.0f ? Math.ceil(a) : Math.floor(a)));
 				// GLSL isnan/isinf(genType) return bool/bvec; neither was
 				// registered, so a custom uniform guarding with isnan(x)
 				// or isnan(vec3(...)) failed to resolve and dropped.
