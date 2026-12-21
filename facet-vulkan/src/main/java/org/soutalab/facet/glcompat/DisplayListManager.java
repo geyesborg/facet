@@ -545,6 +545,18 @@ public final class DisplayListManager {
         currentRecorder.recordCopyTexSubImage3D(target, level, xoffset, yoffset, zoffset, x, y, width, height);
     }
 
+    public static void recordTexImage2DOffset(int target, int level, int internalformat, int width, int height, int border, int format, int type, long offset) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordTexImage2DOffset(target, level, internalformat, width, height, border, format, type, offset);
+    }
+
+    public static void recordTexSubImage2DOffset(int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, long offset) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordTexSubImage2DOffset(target, level, xoffset, yoffset, width, height, format, type, offset);
+    }
+
     public static void recordPolygonMode(int face, int mode) {
         if (currentRecorder == null) return;
         drawBarrier();
