@@ -201,6 +201,22 @@ public class ConstDirectiveParser {
 			throw new NumberFormatException("empty integer literal: " + text);
 		}
 
+		// Long.parseLong accepts a second sign and non-ASCII digits
+		// (via Character.digit), so ++1 / +-1 / --1 / 0x+1 / 0x-1
+		// landed as genuine values instead of refusing like the
+		// other non-GLSL spellings (08, 12u). Only ASCII digits for
+		// the radix may remain after the one sign and prefix above.
+		for (int i = 0; i < digits.length(); i++) {
+			char character = digits.charAt(i);
+			int digit = character >= '0' && character <= '9' ? character - '0'
+					: character >= 'a' && character <= 'f' ? character - 'a' + 10
+					: character >= 'A' && character <= 'F' ? character - 'A' + 10
+					: -1;
+			if (digit < 0 || digit >= radix) {
+				throw new NumberFormatException("invalid integer literal: " + text);
+			}
+		}
+
 		long magnitude = Long.parseLong(digits, radix);
 		long value = negative ? -magnitude : magnitude;
 
