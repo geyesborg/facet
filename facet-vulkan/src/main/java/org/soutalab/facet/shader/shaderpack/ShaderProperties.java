@@ -1109,7 +1109,12 @@ public class ShaderProperties {
 			return;
 		}
 
-		final String[] parts = value.split("\\s+");
+		// Strip before splitting, like every neighbouring multi-token
+		// handler (scale./blend./indirect. and the raw texture form):
+		// an escaped leading space otherwise yields a leading empty
+		// token that shifts every field - the sampler reads as absent
+		// and the format tokens land one slot late.
+		final String[] parts = value.strip().split("\\s+");
 
 		if (parts.length < 6 || parts.length > 9) {
 			ShaderLogger.LOGGER.error("Invalid custom image directive for " + imageName + ": expected 6 to 9 parts, got " + parts.length);
@@ -1259,7 +1264,10 @@ public class ShaderProperties {
 				return;
 			}
 
-			final String[] parts = value.split("\\s+");
+			// Strip before splitting, like parseCustomImage above: an
+			// escaped leading space otherwise makes the size token the
+			// empty string and the whole directive drops.
+			final String[] parts = value.strip().split("\\s+");
 
 			if (parts.length < 1) {
 				ShaderLogger.LOGGER.error("Invalid buffer object directive for index " + index + ": expected size");
