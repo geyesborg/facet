@@ -775,6 +775,18 @@ public class ShaderProperties {
                     ShaderLogger.LOGGER.warn("Custom variables should take the form of `variable.<type>.<name> = <expression>. Ignoring " + key);
                     return;
                 }
+                // A slash in the name (variable.float.foo/bar) stores
+                // a phantom custom variable no GLSL identifier lookup
+                // can match: extra dotted segments refuse by arity
+                // above and a slash in the type refuses as an unknown
+                // type in addVariable, but the name was not judged. A
+                // GLSL identifier has no dimension-qualified form, so
+                // any slash is malformed. Refuse log-and-drop like
+                // the slash image/customTexture names.
+                if (parts[1].indexOf('/') >= 0) {
+                    ShaderLogger.LOGGER.warn("Custom variables should take the form of `variable.<type>.<name> = <expression>. Ignoring " + key);
+                    return;
+                }
 
                 customUniforms.addVariable(parts[0], parts[1], value, false);
             });
@@ -783,6 +795,14 @@ public class ShaderProperties {
 				String[] parts = pass.split("\\.");
 				if (parts.length != 2) {
 					ShaderLogger.LOGGER.warn("Custom uniforms sould take the form of `uniform.<type>.<name> = <expression>. Ignoring " + key);
+					return;
+				}
+				// Slash-name sibling of the variable. handler above:
+				// uniform.float.foo/bar stores a phantom custom uniform
+				// no GLSL identifier lookup can match. Refuse
+				// log-and-drop; named and any-case forms unchanged.
+				if (parts[1].indexOf('/') >= 0) {
+					ShaderLogger.LOGGER.warn("Custom uniforms should take the form of `uniform.<type>.<name> = <expression>. Ignoring " + key);
 					return;
 				}
 
