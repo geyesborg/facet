@@ -50,6 +50,10 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * <li>B02: the replay applies {@code renderLitItem}'s post-loop cleanup ({@code hasLighting} ->
  * lightmap restore + {@code enableLighting}) in a {@code finally}, so a hit leaves the same outgoing
  * lighting state as a miss - including on an exception.</li>
+ * <li>#3313: a replay never reaches {@code renderQuads}, the only per-draw path that marks a sprite
+ * active for the {@code animateOnlyVisibleTextures} gate, so item-only animated sprites ticked once
+ * and froze. Each plan now remembers its model's distinct animated sprites and marks them active on
+ * every replay; static plans store the shared empty array and pay nothing.</li>
  * <li>B14: the negative set and the tint memo are bounded like the positive cache; all three plus the
  * plans are cleared from RenderItem's own reload callback (a reload replaces every model instance they
  * key on; the resource manager's identity never changes across one, so no per-call check can see it). A cached plan also
@@ -353,6 +357,10 @@ public abstract class RenderItemMixin {
         if (stackColored && facet$modelHasTintedQuads(model)) {
             return null;
         }
+        // #3313: the animated sprites this plan must keep ticking on replay, collected from the
+        // same seven lists the plan is built from. Miss path only; hits just mark them.
+        net.minecraft.client.renderer.texture.TextureAtlasSprite[] animatedSprites =
+                org.soutalab.facet.forge.gui.ItemMeshAnimatedSprites.collect(model);
         // The probe records what the hit path re-verifies: every list the plan is built from, all seven.
         BakedQuad[] probeFirst = new BakedQuad[7];
         BakedQuad[] probeLast = new BakedQuad[7];
@@ -378,7 +386,8 @@ public abstract class RenderItemMixin {
                 return facet$emptyAnswer(model, color);
             }
             return new Plan(new Segment[] {
-                    new Segment(data, false, 0, 0, false, false) }, false, probeFirst, probeLast, probeCounts);
+                    new Segment(data, false, 0, 0, false, false) }, false, probeFirst, probeLast, probeCounts,
+                    animatedSprites);
         }
         List<BakedQuad> allquads = new ArrayList<>();
         for (EnumFacing enumfacing : FACET_FACINGS) {
@@ -428,7 +437,8 @@ public abstract class RenderItemMixin {
                     OpenGlHelper.lastBrightnessX, OpenGlHelper.lastBrightnessY);
             GlStateManager.enableLighting();
         }
-        return new Plan(segments.toArray(new Segment[0]), hasLighting, probeFirst, probeLast, probeCounts);
+        return new Plan(segments.toArray(new Segment[0]), hasLighting, probeFirst, probeLast, probeCounts,
+                animatedSprites);
     }
 
     /**
@@ -476,6 +486,9 @@ public abstract class RenderItemMixin {
      * state a miss would.
      */
     private void facet$replay(Plan plan, ItemStack stack, int color) {
+        // #3313: replay skips renderQuads, so mark the plan's animated sprites active here or
+        // the visible-only animation gate never ticks them again after the first draw.
+        org.soutalab.facet.forge.gui.ItemMeshAnimatedSprites.markActive(plan.animatedSprites);
         BufferBuilder shared = Tessellator.getInstance().getBuffer();
         float entryBl = OpenGlHelper.lastBrightnessX;
         float entrySl = OpenGlHelper.lastBrightnessY;
@@ -572,9 +585,10 @@ public abstract class RenderItemMixin {
 
     /**
      * A plan: the segments plus the plan-level facts the replay cannot recompute - {@code hasLighting}
-     * for {@code renderLitItem}'s post-loop cleanup, and the probe stamps (first quad, last quad and size
+     * for {@code renderLitItem}'s post-loop cleanup, the probe stamps (first quad, last quad and size
      * for each of the seven quad lists, indices 0-5 the faces in {@code FACET_FACINGS} order and 6 the
-     * null face) the hit path re-verifies before trusting the bytes.
+     * null face) the hit path re-verifies before trusting the bytes, and the model's distinct animated
+     * sprites (#3313), which the replay marks active because it never reaches {@code renderQuads}.
      */
     private static final class Plan {
         final Segment[] segments;
@@ -582,14 +596,17 @@ public abstract class RenderItemMixin {
         final BakedQuad[] probeFirst;
         final BakedQuad[] probeLast;
         final int[] probeCounts;
+        final net.minecraft.client.renderer.texture.TextureAtlasSprite[] animatedSprites;
 
         Plan(Segment[] segments, boolean hasLighting, BakedQuad[] probeFirst, BakedQuad[] probeLast,
-                int[] probeCounts) {
+                int[] probeCounts,
+                net.minecraft.client.renderer.texture.TextureAtlasSprite[] animatedSprites) {
             this.segments = segments;
             this.hasLighting = hasLighting;
             this.probeFirst = probeFirst;
             this.probeLast = probeLast;
             this.probeCounts = probeCounts;
+            this.animatedSprites = animatedSprites;
         }
     }
 
