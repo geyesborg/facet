@@ -106,21 +106,46 @@ public final class PackFont {
         int[] overrides = new int[GRID * GRID];
         java.util.Arrays.fill(overrides, -1);
         boolean hasOverrides = false;
-        for (String key : properties.stringPropertyNames()) {
-            if (!key.startsWith("width.")) continue;
-            try {
-                int index = Integer.parseInt(key.substring("width.".length()));
-                float width = Float.parseFloat(properties.getProperty(key).strip());
-                if (index >= 0 && index < overrides.length && Float.isFinite(width) && width >= 0 && width <= 64) {
-                    overrides[index] = Math.round(width);
-                    hasOverrides = true;
+        // The width./blur keys are recognised in any case (WIDTH.65=,
+        // BLUR=true), like the folder/extension spellings and the blur
+        // value; the exact canonical spelling wins when both ship.
+        java.util.List<String> keys = new java.util.ArrayList<>(properties.stringPropertyNames());
+        java.util.Collections.sort(keys);
+        boolean[] canonicalWidth = new boolean[overrides.length];
+        for (int pass = 0; pass < 2; pass++) {
+            for (String key : keys) {
+                if (!key.regionMatches(true, 0, "width.", 0, "width.".length())) continue;
+                boolean canonical = key.startsWith("width.");
+                if ((pass == 0) != canonical) continue;
+                try {
+                    int index = Integer.parseInt(key.substring("width.".length()));
+                    if (index < 0 || index >= overrides.length) continue;
+                    if (canonical) {
+                        canonicalWidth[index] = true;
+                    } else if (canonicalWidth[index] || overrides[index] >= 0) {
+                        continue;
+                    }
+                    float width = Float.parseFloat(properties.getProperty(key).strip());
+                    if (Float.isFinite(width) && width >= 0 && width <= 64) {
+                        overrides[index] = Math.round(width);
+                        hasOverrides = true;
+                    }
+                } catch (NumberFormatException ignored) {
+                    // One bad entry does not discard the rest of the font.
                 }
-            } catch (NumberFormatException ignored) {
-                // One bad entry does not discard the rest of the font.
             }
         }
         boolean hd = image.getWidth() > 128;
-        String blur = properties.getProperty("blur", "").strip();
+        String blur = properties.getProperty("blur");
+        if (blur == null) {
+            for (String key : keys) {
+                if (key.equalsIgnoreCase("blur")) {
+                    blur = properties.getProperty(key);
+                    break;
+                }
+            }
+        }
+        blur = blur == null ? "" : blur.strip();
         boolean blurOn = blur.equalsIgnoreCase("true") || blur.equalsIgnoreCase("on");
         boolean blurOff = blur.equalsIgnoreCase("false") || blur.equalsIgnoreCase("off");
         if (!alternate && !hd && !hasOverrides && !blurOn) return null;
