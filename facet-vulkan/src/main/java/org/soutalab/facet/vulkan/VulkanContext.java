@@ -9150,7 +9150,12 @@ public final class VulkanContext {
      * list un-drained for over 99 seconds, the pools stayed exhausted with zero pending deferred
      * releases, and the refusal propagated as a crash on the cloud draw. The caller is the frame
      * boundary, where no recording is open; the sequence gate below covers the submissions that are
-     * still in flight there, which the boundary is not.
+     * still in flight there, which the boundary is not. This drain is also the per-frame drive
+     * point for {@link #facet$collectSlabReleases()} itself: direct slab releases (texture,
+     * frame-target, host and uniform deletes, dedicated oversized slabs) have no other per-frame
+     * collector, so the collect runs unconditionally, before the empty check below - gating it on
+     * this list being non-empty starved those releases until a pool refusal or
+     * {@code waitForIdle()} whenever no slab buffer happened to retire that frame.
      * <p>
      * Releases are keyed on the already-completed value ({@link #facet$slabCompletedValue()}), not on
      * {@link #facet$slabReleaseValue()}: a gate-passed entry is provably GPU-dead, so its range may be
@@ -9169,10 +9174,13 @@ public final class VulkanContext {
      * @return how many buffers were destroyed
      */
     public int facet$drainRetiredSlabBuffers() {
+        // Collect first, unconditionally (see the method documentation):
+        // direct deferred releases must not wait for a slab buffer to
+        // retire before their ranges become reusable again.
+        facet$collectSlabReleases();
         if (this.retiredSlabBuffers.isEmpty()) {
             return 0;
         }
-        facet$collectSlabReleases();
         final VkDevice device = this.device;
         final long completedValue = facet$slabCompletedValue();
         int freed = facet$drainEligibleSlabPrefix(this.retiredSlabBuffers, currentCompletedSequence(),
@@ -9442,10 +9450,12 @@ public final class VulkanContext {
 
     /**
      * Makes slab ranges whose deferred releases the completion currency has already passed reusable again,
-     * by asking every pool to collect against {@link #facet$slabCompletedValue()}. Two drive points: the
-     * retired buffer drain ({@link #facet$destroyRetiredBuffers()}) and the allocators' collect-on-allocate
-     * retry, because collection that only runs when a retired buffer happens to drain lets per-frame staging
-     * churn hold whole slabs hostage for as long as the drain stays uncalled.
+     * by asking every pool to collect against {@link #facet$slabCompletedValue()}. Drive points: the
+     * frame-boundary retired-slab drain ({@link #facet$drainRetiredSlabBuffers()}, unconditionally, so
+     * direct releases collect even when no slab buffer retired), the retired buffer drain
+     * ({@link #facet$destroyRetiredBuffers()}) and the allocators' collect-on-allocate retry, because
+     * collection that only runs when a retired buffer happens to drain lets per-frame staging churn hold
+     * whole slabs hostage for as long as the drain stays uncalled.
      */
     public void facet$collectSlabReleases() {
         if (this.deviceLocalSlabsByType.isEmpty() && this.hostVisibleSlabsByType.isEmpty()
