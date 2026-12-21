@@ -213,6 +213,15 @@ public final class McPatcherPackScanner {
                     skipped.add(path);
                     continue;
                 }
+                // An invalid faces=/biomes= token silently never matched,
+                // read as unrestricted when empty, or widened an inverted
+                // biome list to every biome; refuse the rule whole, named.
+                String facesBiomesRefusal = CtmRule.facesBiomesRefusal(props);
+                if (facesBiomesRefusal != null) {
+                    skipped.add(path);
+                    refusals.put(path, facesBiomesRefusal);
+                    continue;
+                }
                 int repeatWidth = props.getInt("width", 1);
                 int repeatHeight = props.getInt("height", 1);
                 // method=repeat/overlay_repeat are the grammar forms whose dimensions are

@@ -418,12 +418,47 @@ public class ShaderProperties {
 			});
 
 			handlePassDirective("indirect.", key, value, pass -> {
-				try {
-					String[] locations = value.strip().split("\\s+");
-					indirectPointers.put(pass, new IndirectPointer(Integer.parseInt(locations[0]), Long.parseLong(locations[1])));
-				} catch (NumberFormatException | ArrayIndexOutOfBoundsException e) {
-					ShaderLogger.LOGGER.fatal("Failed to parse indirect command for " + pass + "! " + value);
+				// The pointer reaches vkCmdDispatchIndirect unchecked downstream
+				// (PackSsboArena.fill passes the offset through and even creates a
+				// scratch slot for an undeclared buffer index), so validate here:
+				// exactly "<buffer> <offset>", buffer in the SSBO range
+				// parseBufferObject accepts (0-8; 9+ are reserved), and an offset
+				// that can name a VkDispatchIndirectCommand (non-negative,
+				// 4-byte aligned). Anything else log-and-drops like the
+				// neighbouring size.buffer/blend handlers - one line per
+				// directive, at parse time only.
+				final String[] locations = value.strip().split("\\s+");
+
+				if (locations.length != 2) {
+					ShaderLogger.LOGGER.error("Unable to parse indirect directive for " + pass
+							+ ", expected '<buffer> <offset>': " + value);
+					return;
 				}
+
+				final int buffer;
+				final long offset;
+
+				try {
+					buffer = Integer.parseInt(locations[0]);
+					offset = Long.parseLong(locations[1]);
+				} catch (NumberFormatException e) {
+					ShaderLogger.LOGGER.error("Unable to parse indirect directive for " + pass + ": " + value, e);
+					return;
+				}
+
+				if (buffer < 0 || buffer > 8) {
+					ShaderLogger.LOGGER.error("Unable to use indirect directive for " + pass
+							+ ": SSBO index " + buffer + " is outside 0-8, buffers 9+ are reserved: " + value);
+					return;
+				}
+
+				if (offset < 0 || offset % 4 != 0) {
+					ShaderLogger.LOGGER.error("Unable to use indirect directive for " + pass
+							+ ": offset " + offset + " must be non-negative and 4-byte aligned: " + value);
+					return;
+				}
+
+				indirectPointers.put(pass, new IndirectPointer(buffer, offset));
 			});
 
 			handleTwoArgDirective("texture.", key, value, (stageName, samplerName) -> {
@@ -752,13 +787,15 @@ public class ShaderProperties {
 		handler.accept(program);
 	}
 
-	// "".split(" +") is [""] and a leading space yields a leading "",
+	// "".split("\\s+") is [""] and leading whitespace yields a leading "",
 	// so empty tokens are dropped: an empty directive means an empty
 	// list (an empty screen, no phantom feature flag), not one phantom
-	// empty element.
+	// empty element. Lists are whitespace-separated like every
+	// neighbouring directive, so a tab separates two options instead of
+	// joining them into one phantom token that never matches.
 	private static List<String> splitWhitespacedList(String value) {
 		final List<String> elements = new ArrayList<>();
-		for (String element : value.split(" +")) {
+		for (String element : value.split("\\s+")) {
 			if (!element.isEmpty()) {
 				elements.add(element);
 			}
