@@ -130,17 +130,19 @@ public final class RandomEntityVariants {
      * suffix matches.
      */
     public static String fallbackPropertiesPath(String propertiesPath) {
-        if (propertiesPath == null || !propertiesPath.endsWith(PROPERTIES_SUFFIX)) {
+        if (!endsWithProperties(propertiesPath)) {
             return null;
         }
         int slash = propertiesPath.lastIndexOf('/');
         String dir = slash >= 0 ? propertiesPath.substring(0, slash + 1) : "";
         String stem = propertiesPath.substring(
                 slash + 1, propertiesPath.length() - PROPERTIES_SUFFIX.length());
+        String extension = propertiesPath.substring(
+                propertiesPath.length() - PROPERTIES_SUFFIX.length());
         String lowerStem = stem.toLowerCase(Locale.ROOT);
         for (String suffix : FALLBACK_SUFFIXES) {
             if (lowerStem.endsWith(suffix) && stem.length() > suffix.length()) {
-                return dir + stem.substring(0, stem.length() - suffix.length()) + PROPERTIES_SUFFIX;
+                return dir + stem.substring(0, stem.length() - suffix.length()) + extension;
             }
         }
         return null;
@@ -149,19 +151,48 @@ public final class RandomEntityVariants {
     /**
      * Resolves {@code propertiesPath} using {@code exists}, falling back to
      * {@link #fallbackPropertiesPath(String)} when the direct path is absent.
+     * Each candidate is also probed with the other extension case
+     * ({@code .properties} / {@code .PROPERTIES}), because the scanner
+     * indexes uppercase-extension rule files while lookup constructs the
+     * lowercase path from the vanilla texture name.
      */
     public static String resolvePropertiesPath(String propertiesPath, Predicate<String> exists) {
         if (propertiesPath == null || exists == null) {
             return null;
         }
-        if (exists.test(propertiesPath)) {
-            return propertiesPath;
+        String direct = existingSpelling(propertiesPath, exists);
+        if (direct != null) {
+            return direct;
         }
         String fallback = fallbackPropertiesPath(propertiesPath);
-        if (fallback != null && exists.test(fallback)) {
-            return fallback;
+        return fallback == null ? null : existingSpelling(fallback, exists);
+    }
+
+    /** The existing spelling of one candidate, exact first, else other extension case. */
+    private static String existingSpelling(String candidate, Predicate<String> exists) {
+        if (exists.test(candidate)) {
+            return candidate;
         }
-        return null;
+        if (!endsWithProperties(candidate)) {
+            return null;
+        }
+        String stem = candidate.substring(0, candidate.length() - PROPERTIES_SUFFIX.length());
+        String alternate = stem + (candidate.endsWith(PROPERTIES_SUFFIX)
+                ? PROPERTIES_SUFFIX.toUpperCase(Locale.ROOT) : PROPERTIES_SUFFIX);
+        return exists.test(alternate) ? alternate : null;
+    }
+
+    static boolean endsWithProperties(String path) {
+        return path != null && path.length() > PROPERTIES_SUFFIX.length()
+                && path.regionMatches(true, path.length() - PROPERTIES_SUFFIX.length(),
+                        PROPERTIES_SUFFIX, 0, PROPERTIES_SUFFIX.length());
+    }
+
+    /** The path with its {@code .properties} extension in canonical lowercase. */
+    static String canonicalPropertiesPath(String path) {
+        return endsWithProperties(path)
+                ? path.substring(0, path.length() - PROPERTIES_SUFFIX.length()) + PROPERTIES_SUFFIX
+                : path;
     }
 
     static boolean endsWithPng(String path) {

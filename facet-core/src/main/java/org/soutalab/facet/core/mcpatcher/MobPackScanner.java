@@ -60,10 +60,17 @@ public final class MobPackScanner {
 
         private final Set<String> mobPaths;
         private final Map<String, MobRuleList> ruleLists;
+        /** Canonical lowercase-extension path to the pack's actual spelling. */
+        private final Map<String, String> rulePathByCanonical;
 
         Index(Set<String> mobPaths, Map<String, MobRuleList> ruleLists) {
             this.mobPaths = Collections.unmodifiableSet(new HashSet<>(mobPaths));
             this.ruleLists = Collections.unmodifiableMap(new HashMap<>(ruleLists));
+            Map<String, String> byCanonical = new HashMap<>();
+            for (String path : ruleLists.keySet()) {
+                byCanonical.put(RandomEntityVariants.canonicalPropertiesPath(path), path);
+            }
+            this.rulePathByCanonical = Collections.unmodifiableMap(byCanonical);
         }
 
         public boolean isEmpty() {
@@ -109,8 +116,16 @@ public final class MobPackScanner {
                 }
                 if (rules == null) {
                     String directProps = variantPng.substring(0, variantPng.length() - 4) + ".properties";
-                    String resolvedProps = RandomEntityVariants.resolvePropertiesPath(
-                            directProps, ruleLists::containsKey);
+                    // Rule files are indexed under their actual spelling, which
+                    // may carry an uppercase or mixed-case extension; resolve
+                    // through the canonical path so any spelling is found and
+                    // the asset reports the path the pack actually ships.
+                    String resolvedCanonical = RandomEntityVariants.resolvePropertiesPath(
+                            directProps, rulePathByCanonical::containsKey);
+                    String resolvedProps = resolvedCanonical != null
+                            ? rulePathByCanonical.get(
+                                    RandomEntityVariants.canonicalPropertiesPath(resolvedCanonical))
+                            : null;
                     MobRuleList rootRules = resolvedProps != null
                             ? ruleLists.get(resolvedProps)
                             : MobRuleList.EMPTY;
@@ -184,11 +199,24 @@ public final class MobPackScanner {
             }
             if (RandomEntityVariants.endsWithPng(path)) {
                 mobPaths.add(path);
-            } else if (path.endsWith(".properties")) {
+            } else if (RandomEntityVariants.endsWithProperties(path)) {
                 propPaths.add(path);
             }
         }
         propPaths.sort(Comparator.naturalOrder());
+        // One rule file per stem: when a pack ships both spellings of the
+        // extension, the canonical lowercase one wins and the twin is not
+        // parsed as a second rule file.
+        Map<String, String> chosenByCanonical = new HashMap<>();
+        for (String path : propPaths) {
+            String canonical = RandomEntityVariants.canonicalPropertiesPath(path);
+            String chosen = chosenByCanonical.get(canonical);
+            if (chosen == null || (path.equals(canonical) && !chosen.equals(canonical))) {
+                chosenByCanonical.put(canonical, path);
+            }
+        }
+        propPaths.removeIf(path -> !path.equals(
+                chosenByCanonical.get(RandomEntityVariants.canonicalPropertiesPath(path))));
 
         Map<String, MobRuleList> ruleLists = new HashMap<>();
         List<String> skipped = new ArrayList<>();
