@@ -306,8 +306,16 @@ public final class MobRuleList {
             for (String token : skinTokens) {
                 String lower = token.toLowerCase(Locale.ROOT);
                 if (lower.equals("*") || lower.equals("all") || lower.equals("any")) {
-                    allSkins = true;
-                    break;
+                    // The wildcard is only valid as the sole token: beside
+                    // anything else it would swallow a garbage token (or a
+                    // real index whose weights slot then shifts), so the
+                    // entry fails closed like every sibling key.
+                    if (skinTokens.size() > 1) {
+                        skinsUnparseable = true;
+                    } else {
+                        allSkins = true;
+                    }
+                    continue;
                 }
                 if (!parseSkinToken(token, skins)) {
                     // A dropped token would shift every later weights.N slot onto
@@ -317,6 +325,10 @@ public final class MobRuleList {
             }
             if (!allSkins && skinsUnparseable) {
                 neverMatches = true;
+                if (!skins.isEmpty()) {
+                    reasons.add("'" + actualKey.apply("skins")
+                            + "' has an unparseable skin token or a wildcard beside other tokens");
+                }
             }
             if (!allSkins && skins.isEmpty()) {
                 // No skins at all (condition-only entry) or present but
