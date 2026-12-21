@@ -448,6 +448,55 @@ public final class DisplayListManager {
         currentRecorder.recordPolygonOffset(factor, units);
     }
 
+    public static void recordPolygonOffsetClamp(float factor, float units, float clamp) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordPolygonOffsetClamp(factor, units, clamp);
+    }
+
+    public static void recordSampleCoverage(float value, boolean invert) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordSampleCoverage(value, invert);
+    }
+
+    public static void recordPatchParameteri(int pname, int value) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordPatchParameteri(pname, value);
+    }
+
+    public static void recordPatchParameterfv(int pname, java.nio.FloatBuffer params) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordPatchParameterfv(pname, params);
+    }
+
+    public static void recordMinSampleShading(float value) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordMinSampleShading(value);
+    }
+
+    public static void recordPrimitiveBoundingBox(float minX, float minY, float minZ, float minW,
+                                                  float maxX, float maxY, float maxZ, float maxW) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordPrimitiveBoundingBox(minX, minY, minZ, minW, maxX, maxY, maxZ, maxW);
+    }
+
+    public static void recordProvokingVertex(int mode) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordProvokingVertex(mode);
+    }
+
+    public static void recordClampColor(int target, int mode) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordClampColor(target, mode);
+    }
+
     public static void recordPolygonMode(int face, int mode) {
         if (currentRecorder == null) return;
         drawBarrier();

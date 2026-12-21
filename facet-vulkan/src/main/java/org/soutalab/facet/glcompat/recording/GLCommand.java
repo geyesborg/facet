@@ -111,6 +111,15 @@ public final class GLCommand {
     public static final int BIND_VBO = 120;
     public static final int BIND_VAO = 121;
 
+    public static final int POLYGON_OFFSET_CLAMP = 130; // [cmd:4][factor:4f][units:4f][clamp:4f]
+    public static final int SAMPLE_COVERAGE = 131;      // [cmd:4][value:4f][invert:4]
+    public static final int PATCH_PARAMETERI = 132;     // [cmd:4][pname:4][value:4]
+    public static final int PATCH_PARAMETERFV = 133;    // [cmd:4][pname:4][count:4][params:count*4f]
+    public static final int MIN_SAMPLE_SHADING = 134;   // [cmd:4][value:4f]
+    public static final int PRIMITIVE_BOUNDING_BOX = 135; // [cmd:4][minX..maxW:32f] = 36 bytes
+    public static final int PROVOKING_VERTEX = 136;     // [cmd:4][mode:4]
+    public static final int CLAMP_COLOR = 137;          // [cmd:4][target:4][mode:4]
+
     public static final int COMPLEX_REF = 255;       // [cmd:4][index:4] = 8 bytes
 
     /**
@@ -190,6 +199,14 @@ public final class GLCommand {
             case COMPLEX_REF -> "COMPLEX_REF";
             case DRAW_RANGE_RESTORE -> "DRAW_RANGE_RESTORE";
             case BIND_VAO -> "BIND_VAO";
+            case POLYGON_OFFSET_CLAMP -> "POLYGON_OFFSET_CLAMP";
+            case SAMPLE_COVERAGE -> "SAMPLE_COVERAGE";
+            case PATCH_PARAMETERI -> "PATCH_PARAMETERI";
+            case PATCH_PARAMETERFV -> "PATCH_PARAMETERFV";
+            case MIN_SAMPLE_SHADING -> "MIN_SAMPLE_SHADING";
+            case PRIMITIVE_BOUNDING_BOX -> "PRIMITIVE_BOUNDING_BOX";
+            case PROVOKING_VERTEX -> "PROVOKING_VERTEX";
+            case CLAMP_COLOR -> "CLAMP_COLOR";
             case BIND_VBO -> "BIND_VBO";
             default -> "UNKNOWN(" + opcode + ")";
         };
@@ -208,17 +225,25 @@ public final class GLCommand {
                  GLCommand.PUSH_ATTRIB, GLCommand.POP_ATTRIB, GLCommand.STENCIL_MASK,
                  GLCommand.DEPTH_MASK, GLCommand.FRONT_FACE, GLCommand.POINT_SIZE, GLCommand.LINE_WIDTH,
                  GLCommand.CALL_LIST, GLCommand.COMPLEX_REF, GLCommand.DRAW_RANGE, GLCommand.BIND_VBO,
-                 GLCommand.BIND_VAO -> 8;
+                 GLCommand.BIND_VAO, GLCommand.MIN_SAMPLE_SHADING, GLCommand.PROVOKING_VERTEX -> 8;
 
             case GLCommand.BIND_TEXTURE, GLCommand.POLYGON_MODE, GLCommand.COLOR_MATERIAL,
                  GLCommand.LINE_STIPPLE, GLCommand.STENCIL_MASK_SEPARATE, GLCommand.FOGI,
                  GLCommand.HINT, GLCommand.POLYGON_OFFSET, GLCommand.ALPHA_FUNC, GLCommand.FOGF,
-                 GLCommand.LIGHT_MODELF, GLCommand.LIGHT_MODELI, GLCommand.BLEND_EQUATION -> 12;
+                 GLCommand.LIGHT_MODELF, GLCommand.LIGHT_MODELI, GLCommand.BLEND_EQUATION,
+                 GLCommand.SAMPLE_COVERAGE, GLCommand.PATCH_PARAMETERI, GLCommand.CLAMP_COLOR -> 12;
 
             case GLCommand.STENCIL_FUNC, GLCommand.STENCIL_OP, GLCommand.TEX_PARAMETERI,
                  GLCommand.LIGHTF, GLCommand.LIGHTI,
                  GLCommand.MATERIALF, GLCommand.TEX_PARAMETERF, GLCommand.DRAW_ARRAYS,
-                 GLCommand.SECONDARY_COLOR -> 16;
+                 GLCommand.SECONDARY_COLOR, GLCommand.POLYGON_OFFSET_CLAMP -> 16;
+
+            case GLCommand.PRIMITIVE_BOUNDING_BOX -> 36;
+
+            case GLCommand.PATCH_PARAMETERFV -> {
+                final int count = memGetInt(ptr + 8);  // pname at +4, count at +8
+                yield 12 + count * 4;
+            }
 
             case GLCommand.VIEWPORT, GLCommand.BLEND_FUNC, GLCommand.COLOR_MASK,
                  GLCommand.STENCIL_FUNC_SEPARATE, GLCommand.STENCIL_OP_SEPARATE,
