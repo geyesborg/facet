@@ -3,6 +3,7 @@ package org.soutalab.facet.core.mcpatcher;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * One parsed CTM rule ({@code mcpatcher/ctm/**.properties}).
@@ -39,6 +40,71 @@ public record CtmRule(
      * refuses a larger value instead of silently capping it.
      */
     public static final int MAX_RANDOM_LOOPS = 16;
+
+    /**
+     * Known CTM keys are recognised in any case: a pack writing
+     * {@code METHOD=fixed}, {@code TILES=} or {@code MATCHBLOCKS=}
+     * names the same keys the canonical spellings do (the
+     * {@code method}/{@code connect}/{@code faces} values already
+     * fold case), instead of reading as no method and no tiles and
+     * warning as unknown keys. The exact canonical spelling wins
+     * when both ship, so adding the variant never changes a pack
+     * that already worked. Only the key folds; values keep their
+     * case. The scanner's CTM reads go through these accessors too.
+     */
+    public static String value(McPatcherProperties props, String key) {
+        if (props.contains(key)) {
+            return props.get(key);
+        }
+        String found = null;
+        for (Map.Entry<String, List<String>> e : props.asMap().entrySet()) {
+            if (e.getKey().equalsIgnoreCase(key) && !e.getValue().isEmpty()) {
+                found = e.getValue().get(e.getValue().size() - 1);
+            }
+        }
+        return found;
+    }
+
+    public static boolean contains(McPatcherProperties props, String key) {
+        for (String k : props.asMap().keySet()) {
+            if (k.equalsIgnoreCase(key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static List<String> tokens(McPatcherProperties props, String key) {
+        String v = value(props, key);
+        if (v == null || v.isBlank()) {
+            return List.of();
+        }
+        return List.of(v.trim().split("\\s+"));
+    }
+
+    public static int intValue(McPatcherProperties props, String key, int fallback) {
+        String v = value(props, key);
+        if (v == null) {
+            return fallback;
+        }
+        try {
+            return Integer.parseInt(v.trim());
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    public static boolean booleanValue(McPatcherProperties props, String key, boolean fallback) {
+        String v = value(props, key);
+        if (v == null) {
+            return fallback;
+        }
+        return switch (v.trim().toLowerCase(Locale.ROOT)) {
+            case "true", "on", "yes" -> true;
+            case "false", "off", "no" -> false;
+            default -> fallback;
+        };
+    }
 
     /** This rule with its matchBlocks rewritten (legacy numeric ids resolved at scan time). */
     public CtmRule withMatchBlocks(List<String> replacement) {
@@ -127,7 +193,7 @@ public record CtmRule(
      */
     public static boolean legacyHeightBoundUnparseable(McPatcherProperties props) {
         for (String key : new String[] {"minHeight", "maxHeight"}) {
-            String value = props.get(key);
+            String value = value(props, key);
             if (value == null) {
                 continue;
             }
@@ -141,28 +207,28 @@ public record CtmRule(
     }
 
     public static CtmRule parse(McPatcherProperties props, String sourceName) {
-        List<Integer> tiles = TileRange.expand(props.tokens("tiles"));
-        int[] weights = TileRange.weights(props.tokens("weights"), tiles.size());
+        List<Integer> tiles = TileRange.expand(tokens(props, "tiles"));
+        int[] weights = TileRange.weights(tokens(props, "weights"), tiles.size());
         return new CtmRule(
-                Method.parse(props.get("method")),
+                Method.parse(value(props, "method")),
                 List.copyOf(tiles),
-                Connect.parse(props.get("connect") == null && props.tokens("matchBlocks").isEmpty()
-                        && !props.tokens("matchTiles").isEmpty() ? "tile" : props.get("connect")),
-                props.tokens("connect"),
-                props.tokens("matchTiles"),
-                props.tokens("matchBlocks"),
-                props.tokens("faces"),
-                props.tokens("biomes"),
-                props.getInt("minHeight", Integer.MIN_VALUE),
-                props.getInt("maxHeight", Integer.MAX_VALUE),
+                Connect.parse(value(props, "connect") == null && tokens(props, "matchBlocks").isEmpty()
+                        && !tokens(props, "matchTiles").isEmpty() ? "tile" : value(props, "connect")),
+                tokens(props, "connect"),
+                tokens(props, "matchTiles"),
+                tokens(props, "matchBlocks"),
+                tokens(props, "faces"),
+                tokens(props, "biomes"),
+                intValue(props, "minHeight", Integer.MIN_VALUE),
+                intValue(props, "maxHeight", Integer.MAX_VALUE),
                 weights,
                 sourceName,
-                props.getBoolean("innerSeams", false),
-                symmetryDivisor(props.get("symmetry")),
-                props.getBoolean("linked", false),
-                props.getInt("weight", 0),
-                parseHeights(props.tokens("heights")),
-                props.getInt("randomLoops", 0));
+                booleanValue(props, "innerSeams", false),
+                symmetryDivisor(value(props, "symmetry")),
+                booleanValue(props, "linked", false),
+                intValue(props, "weight", 0),
+                parseHeights(tokens(props, "heights")),
+                intValue(props, "randomLoops", 0));
     }
 
     /**
@@ -171,7 +237,7 @@ public record CtmRule(
      * as the default, which would apply a different decorrelation than the pack asked for.
      */
     public static boolean randomLoopsInvalid(McPatcherProperties props) {
-        String value = props.get("randomLoops");
+        String value = value(props, "randomLoops");
         if (value == null) {
             return false;
         }
@@ -192,7 +258,7 @@ public record CtmRule(
      * the {@code null} list from {@link #parseHeights}.
      */
     public static String heightsRefusal(McPatcherProperties props) {
-        if (props.contains("heights") && props.tokens("heights").isEmpty()) {
+        if (contains(props, "heights") && tokens(props, "heights").isEmpty()) {
             return "heights= has no height range";
         }
         return null;
@@ -209,8 +275,8 @@ public record CtmRule(
      * the first token, then a registry-style name).
      */
     public static String facesBiomesRefusal(McPatcherProperties props) {
-        if (props.contains("faces")) {
-            List<String> faces = props.tokens("faces");
+        if (contains(props, "faces")) {
+            List<String> faces = tokens(props, "faces");
             if (faces.isEmpty()) {
                 return "faces= has no face name";
             }
@@ -224,8 +290,8 @@ public record CtmRule(
                 }
             }
         }
-        if (props.contains("biomes")) {
-            List<String> biomes = props.tokens("biomes");
+        if (contains(props, "biomes")) {
+            List<String> biomes = tokens(props, "biomes");
             if (biomes.isEmpty()) {
                 return "biomes= has no biome name";
             }
@@ -257,10 +323,10 @@ public record CtmRule(
      * than the pack asked for.
      */
     public static String weightsRefusal(McPatcherProperties props) {
-        if (!props.contains("weights")) {
+        if (!contains(props, "weights")) {
             return null;
         }
-        List<String> weights = props.tokens("weights");
+        List<String> weights = tokens(props, "weights");
         if (weights.isEmpty()) {
             return "weights= has no weight";
         }
@@ -310,7 +376,7 @@ public record CtmRule(
      */
     public static String garbledKnownKey(McPatcherProperties props) {
         for (String key : new String[] {"width", "height", "tintIndex", "weight"}) {
-            String value = props.get(key);
+            String value = value(props, key);
             if (value == null) {
                 continue;
             }
@@ -321,7 +387,7 @@ public record CtmRule(
             }
         }
         for (String key : new String[] {"innerSeams", "linked"}) {
-            String value = props.get(key);
+            String value = value(props, key);
             if (value == null) {
                 continue;
             }
@@ -333,7 +399,7 @@ public record CtmRule(
                 }
             }
         }
-        String symmetry = props.get("symmetry");
+        String symmetry = value(props, "symmetry");
         if (symmetry != null) {
             switch (symmetry.trim().toLowerCase(Locale.ROOT)) {
                 case "none", "opposite", "all" -> {

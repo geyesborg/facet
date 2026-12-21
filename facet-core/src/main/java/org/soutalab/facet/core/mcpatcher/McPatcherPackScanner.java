@@ -177,7 +177,8 @@ public final class McPatcherPackScanner {
                 // caller at debug only, so the pack half-applied silently.
                 // Record the reason like a CIT refusal so it warns once.
                 List<String> unimplemented = props.asMap().keySet().stream()
-                        .filter(key -> key.equals("name") || key.startsWith("ctm."))
+                        .filter(key -> key.equalsIgnoreCase("name")
+                                || key.regionMatches(true, 0, "ctm.", 0, 4))
                         .sorted()
                         .toList();
                 if (!unimplemented.isEmpty()) {
@@ -190,9 +191,9 @@ public final class McPatcherPackScanner {
                 // paid here in sprite paths and again in CtmRule tiles/
                 // weights. Refuse the rule whole, named, before expanding
                 // tiles= or the metadata= seat that shares the shape.
-                String budgetRefusal = TileRef.budgetRefusal("tiles", props.tokens("tiles"));
+                String budgetRefusal = TileRef.budgetRefusal("tiles", CtmRule.tokens(props, "tiles"));
                 if (budgetRefusal == null) {
-                    budgetRefusal = TileRange.budgetRefusal("metadata", props.tokens("metadata"));
+                    budgetRefusal = TileRange.budgetRefusal("metadata", CtmRule.tokens(props, "metadata"));
                 }
                 if (budgetRefusal != null) {
                     skipped.add(path);
@@ -212,7 +213,7 @@ public final class McPatcherPackScanner {
                 }
                 String dir = path.substring(0, path.lastIndexOf('/'));
                 String assetsRoot = "assets/" + l.namespace();
-                List<TileRef> tiles = TileRef.expand(props.tokens("tiles"), dir, assetsRoot);
+                List<TileRef> tiles = TileRef.expand(CtmRule.tokens(props, "tiles"), dir, assetsRoot);
                 CtmRule parsed = CtmRule.parse(props, path);
                 // A blank heights= read as absent and widened the rule to
                 // the legacy pair / unbounded; refuse it whole, named,
@@ -272,8 +273,8 @@ public final class McPatcherPackScanner {
                             + "applying with the default value");
                     continue;
                 }
-                int repeatWidth = props.getInt("width", 1);
-                int repeatHeight = props.getInt("height", 1);
+                int repeatWidth = CtmRule.intValue(props, "width", 1);
+                int repeatHeight = CtmRule.intValue(props, "height", 1);
                 // method=repeat/overlay_repeat are the grammar forms whose dimensions are
                 // load-bearing: the originals reject the rule outright when
                 // width/height are missing or non-positive, or when the tile
@@ -301,13 +302,13 @@ public final class McPatcherPackScanner {
                 // BlockRenderType.fromString and the method/connect/faces
                 // values beside them: layer=CUTOUT_MIPPED is the same cutout
                 // seat, not an undrawn overlay.
-                String layerValue = props.get("layer");
+                String layerValue = CtmRule.value(props, "layer");
                 String layerName = layerValue == null ? null
                         : layerValue.trim().toLowerCase(java.util.Locale.ROOT);
                 boolean cutoutLayer = layerName == null
                         || layerName.equals("cutout_mipped") || layerName.equals("cutout");
-                boolean cutoutOverlay = props.getInt("tintIndex", -1) == -1
-                        && props.get("tintBlock") == null
+                boolean cutoutOverlay = CtmRule.intValue(props, "tintIndex", -1) == -1
+                        && CtmRule.value(props, "tintBlock") == null
                         && cutoutLayer;
                 // An overlay rule the cutout second-quad route cannot draw
                 // (tinted, or on a non-cutout layer) yields NO_TILE for every
@@ -316,11 +317,11 @@ public final class McPatcherPackScanner {
                 // half-applying. Support stays queued behind the mesher seat.
                 if (parsed.method().isOverlayVariant() && !cutoutOverlay) {
                     List<String> reasons = new ArrayList<>();
-                    if (props.getInt("tintIndex", -1) != -1) {
-                        reasons.add("tintIndex=" + props.get("tintIndex"));
+                    if (CtmRule.intValue(props, "tintIndex", -1) != -1) {
+                        reasons.add("tintIndex=" + CtmRule.value(props, "tintIndex"));
                     }
-                    if (props.get("tintBlock") != null) {
-                        reasons.add("tintBlock=" + props.get("tintBlock"));
+                    if (CtmRule.value(props, "tintBlock") != null) {
+                        reasons.add("tintBlock=" + CtmRule.value(props, "tintBlock"));
                     }
                     if (layerValue != null && !cutoutLayer) {
                         reasons.add("layer=" + layerValue);
@@ -356,14 +357,15 @@ public final class McPatcherPackScanner {
                         Math.max(1, repeatWidth),
                         Math.max(1, repeatHeight),
                         inferred,
-                        path, TileRange.expand(props.tokens("metadata")),
+                        path, TileRange.expand(CtmRule.tokens(props, "metadata")),
                         cutoutOverlay,
-                        "vertical+horizontal".equalsIgnoreCase(props.get("method"))));
+                        "vertical+horizontal".equalsIgnoreCase(CtmRule.value(props, "method"))));
                 // Only for a rule that actually applies: an unknown key on
                 // a refused/skipped rule is moot, and warning about it
                 // would bury the refusal reason.
                 List<String> unknown = props.asMap().keySet().stream()
-                        .filter(key -> !KNOWN_CTM_KEYS.contains(key))
+                        .filter(key -> KNOWN_CTM_KEYS.stream()
+                                .noneMatch(known -> known.equalsIgnoreCase(key)))
                         .sorted()
                         .toList();
                 if (!unknown.isEmpty()) {
