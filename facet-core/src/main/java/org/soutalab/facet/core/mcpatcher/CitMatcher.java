@@ -251,7 +251,13 @@ public final class CitMatcher {
         if (node instanceof Map<?, ?> map) {
             collect(map.get(part), parts, depth + 1, out);
         } else if (node instanceof List<?> list) {
-            if (part.equals("count")) {
+            // The reserved list-size segment is recognised in any
+            // case (COUNT means count), as the exists: form beside
+            // it and CIT type/hand/boolean values already are. Only
+            // a list reads it this way: a COUNT key on a compound
+            // stays a literal key lookup above, and every other
+            // path segment keeps its exact case.
+            if (part.equalsIgnoreCase("count")) {
                 collect(list.size(), parts, depth + 1, out);
             } else if (part.equals("*")) {
                 for (Object element : list) {
