@@ -224,7 +224,20 @@ public final class PropertiesTokenizer {
 			);
 		}
 
-		String[] splitStates = baseEntry.split(":");
+		// Limit -1 keeps the trailing empty field: without it
+		// stone: / minecraft:stone: split to the genuine entry
+		// widened to every meta/state (and stone:1: /
+		// minecraft:stone:facing=north: to the narrowed entry),
+		// even though neighbouring malformed forms
+		// (minecraft:stone::facing=north, stone:facing=) refuse
+		// the whole entry so it cannot widen. Refuse the empty
+		// trailing field the same way; IdMap drops only it.
+		String[] splitStates = baseEntry.split(":", -1);
+
+		if (splitStates[splitStates.length - 1].isEmpty()) {
+			throw new IllegalArgumentException("Malformed block entry '" + entry
+					+ "'. Trailing ':' with no following segment.");
+		}
 
 		if (splitStates.length == 1) {
 			return new ParsedBlockIdentifier(
