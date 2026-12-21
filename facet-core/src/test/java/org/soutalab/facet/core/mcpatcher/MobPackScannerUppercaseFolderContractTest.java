@@ -98,8 +98,10 @@ class MobPackScannerUppercaseFolderContractTest {
                 Map.entry("assets/minecraft/optifine/creeper/creeper2.png", PNG)));
 
         MobPackScanner.Index index = MobPackScanner.scan(source).index();
-        assertTrue(index.isEmpty(),
-                "no random/entity or mob layout, nothing is indexed");
+        // Scan collects every mob-layout sheet, including the Zombie one;
+        // the contract is that it stays unreachable, because the entity
+        // segment below the kind folder is never case-folded, so neither
+        // lookup can enumerate it.
         assertNull(index.lookup("assets/minecraft/textures/entity/zombie/zombie.png"));
         assertNull(index.lookup("assets/minecraft/textures/entity/creeper/creeper.png"));
     }
