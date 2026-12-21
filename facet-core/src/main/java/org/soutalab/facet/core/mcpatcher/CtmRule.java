@@ -184,6 +184,70 @@ public record CtmRule(
     }
 
     /**
+     * Why a present {@code faces=} / {@code biomes=} value refuses the rule, or
+     * {@code null} when both are absent or valid. An unrecognised face token
+     * silently never matched, an empty value read as unrestricted, and an
+     * inverted {@code biomes=!garbage} list matched every biome, so the rule
+     * rendered narrowed or widened instead of as written. Valid faces are the
+     * names {@link CtmResolver#faceMatches} honours; valid biomes mirror the
+     * Random Entities grammar ({@code !} only as the whole-list inversion on
+     * the first token, then a registry-style name).
+     */
+    public static String facesBiomesRefusal(McPatcherProperties props) {
+        if (props.contains("faces")) {
+            List<String> faces = props.tokens("faces");
+            if (faces.isEmpty()) {
+                return "faces= has no face name";
+            }
+            for (String face : faces) {
+                switch (face.toLowerCase(Locale.ROOT)) {
+                    case "all", "sides", "top", "bottom", "up", "down",
+                            "north", "south", "east", "west" -> { }
+                    default -> {
+                        return "faces= has an unrecognised face '" + face + "'";
+                    }
+                }
+            }
+        }
+        if (props.contains("biomes")) {
+            List<String> biomes = props.tokens("biomes");
+            if (biomes.isEmpty()) {
+                return "biomes= has no biome name";
+            }
+            boolean inverted = biomes.get(0).startsWith("!");
+            for (String token : biomes) {
+                boolean negated = token.startsWith("!");
+                if (negated && !inverted) {
+                    return "biomes= has a misplaced '!' (only the first token may start with '!')";
+                }
+                String name = negated ? token.substring(1) : token;
+                if (name.startsWith("!") || !isBiomeName(name)) {
+                    return "biomes= has an unparseable biome name '" + token + "'";
+                }
+            }
+        }
+        return null;
+    }
+
+    /** A registry-style biome name: optional {@code namespace:} plus {@code [A-Za-z0-9_.-]}. */
+    private static boolean isBiomeName(String name) {
+        int colon = name.indexOf(':');
+        if (colon == 0 || colon == name.length() - 1 || name.indexOf(':', colon + 1) >= 0) {
+            return false;
+        }
+        boolean anyAlnum = false;
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (Character.isLetterOrDigit(c)) {
+                anyAlnum = true;
+            } else if (c != '_' && c != '-' && c != '.' && c != ':') {
+                return false;
+            }
+        }
+        return anyAlnum;
+    }
+
+    /**
      * The {@code symmetry=} divisor of the grammar: {@code opposite} groups
      * the six faces into the three opposite pairs (divisor 2), {@code all}
      * collapses every face into one group (divisor 6), anything else keeps
