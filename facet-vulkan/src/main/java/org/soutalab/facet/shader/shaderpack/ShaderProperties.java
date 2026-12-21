@@ -645,6 +645,21 @@ public class ShaderProperties {
 							+ "\" in shaders.properties: expected flip.<pass>.<buffer>");
 					return;
 				}
+				// A slash-edged pass (flip./composite.colortex0,
+				// flip.composite/.colortex0) or a slash in the buffer
+				// (flip.composite.colortex0/foo) names nothing either:
+				// stored as-is it lands as a phantom explicit flip no
+				// lookup can match, the slash shape the scale./
+				// alphaTest./program. handlers refuse. A pass may be
+				// dimension-qualified (world0/composite, interior
+				// slash) and a buffer name has no qualified form.
+				// Refuse log-and-drop here only; plain,
+				// dimension-qualified and any-case forms unchanged.
+				if (pass.startsWith("/") || pass.endsWith("/") || buffer.indexOf('/') >= 0) {
+					ShaderLogger.LOGGER.warn("Ignoring malformed flip directive \"" + key
+							+ "\" in shaders.properties: expected flip.<pass>.<buffer>");
+					return;
+				}
 				handleBooleanValue(key, value, shouldFlip -> {
 					explicitFlips.computeIfAbsent(pass, _pass -> new Object2BooleanOpenHashMap<>())
 							.put(buffer, shouldFlip);
