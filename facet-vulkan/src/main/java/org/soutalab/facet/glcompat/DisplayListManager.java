@@ -356,6 +356,12 @@ public final class DisplayListManager {
         currentRecorder.recordBlendEquation(modeRgb, modeAlpha);
     }
 
+    public static void recordBlendEquationSeparatei(int buf, int modeRgb, int modeAlpha) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordBlendEquationSeparatei(buf, modeRgb, modeAlpha);
+    }
+
     public static void recordAlphaFunc(int func, float ref) {
         if (currentRecorder == null) return;
         drawBarrier();

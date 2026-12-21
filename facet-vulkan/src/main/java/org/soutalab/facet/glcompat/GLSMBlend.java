@@ -305,6 +305,9 @@ public final class GLSMBlend {
      * equations no longer describe every buffer, so the next unindexed set must broadcast. */
     public static void glBlendEquationSeparatei(int buf, int modeRGB, int modeAlpha) {
         rejectExitCapture();
+        if (compileOnly(() -> DisplayListManager.recordBlendEquationSeparatei(buf, modeRGB, modeAlpha))) {
+            return;
+        }
         // The batch does not record the equation per draw (see applyBlendEquation); draining
         // here also moves the batch generation, so a popAttrib that re-broadcasts the restored
         // equations over this write drains the draws made under it first.

@@ -261,6 +261,13 @@ public final class CommandBufferExecutor {
                         GLSMBlend.glBlendEquationSeparate(modeRgb, modeAlpha);
                     }
                 }
+                case GLCommand.BLEND_EQUATION_SEPARATE_I -> {
+                    final int buf = memGetInt(ptr);
+                    final int modeRgb = memGetInt(ptr + 4);
+                    final int modeAlpha = memGetInt(ptr + 8);
+                    ptr += 12;
+                    GLSMBlend.glBlendEquationSeparatei(buf, modeRgb, modeAlpha);
+                }
                 case GLCommand.COLOR_MASK -> {
                     final boolean r = memGetInt(ptr) != 0;
                     final boolean g = memGetInt(ptr + 4) != 0;
