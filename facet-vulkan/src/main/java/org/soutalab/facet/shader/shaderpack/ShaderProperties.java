@@ -358,7 +358,7 @@ public class ShaderProperties {
 				}
 			});
 
-			handlePassDirective("alphaTest.", key, value, pass -> {
+			handlePassDirective("alphaTest.", key, value, true, pass -> {
 				String token = singleToken(value);
 				if ("off".equals(token) || "false".equals(token)) {
 					alphaTestOverrides.put(pass, AlphaTestOverride.OFF);
@@ -457,7 +457,7 @@ public class ShaderProperties {
 				conditionallyEnabledPrograms.put(program, value);
 			});
 
-			handlePassDirective("indirect.", key, value, pass -> {
+			handlePassDirective("indirect.", key, value, true, pass -> {
 				// The pointer reaches vkCmdDispatchIndirect unchecked downstream
 				// (PackSsboArena.fill passes the offset through and even creates a
 				// scratch slot for an undeclared buffer index), so validate here:
@@ -725,8 +725,8 @@ public class ShaderProperties {
 	// directives already accept (clouds=OFF, sun=TRUE) and the
 	// any-case known keys of the neighbouring CIT/CTM/sky/colors
 	// families. Other prefixed families (scale. etc.) keep
-	// their exact prefixes for now; blend. folds its prefix
-	// and target name, and profile./profile2./screen. fold
+	// their exact prefixes for now; blend., alphaTest. and
+	// indirect. fold their prefix, and profile./profile2./screen. fold
 	// their prefix (and the .columns suffix) in the handlers
 	// below. Names inside values keep their case.
 	private static boolean isKnownKey(String key, String expectedKey) {
@@ -870,7 +870,8 @@ public class ShaderProperties {
 		handlePassDirective(prefix, key, value, false, handler);
 	}
 
-	// A fixed known prefix in any case (blend. today): the segment
+	// A fixed known prefix in any case (blend., alphaTest. and
+	// indirect. today): the segment
 	// after the prefix is a program or buffer name and keeps its
 	// case, only the known token itself folds.
 	private void handlePassDirective(String prefix, String key, String value,
