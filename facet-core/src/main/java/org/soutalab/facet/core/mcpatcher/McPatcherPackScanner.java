@@ -23,7 +23,7 @@ import java.util.TreeMap;
  * {@code root} is {@code mcpatcher} (Facet's primary spelling) or
  * {@code optifine} (the compatibility spelling), either in any case,
  * and {@code kind} is
- * {@code ctm} or {@code cit}. When the same relative rule file exists
+ * {@code ctm} or {@code cit}, also in any case. When the same relative rule file exists
  * under both roots of one namespace, the {@code mcpatcher} copy wins
  * and the {@code optifine} copy is not scanned twice. Files are
  * processed in alphabetical path order, which is the order the grammar
@@ -99,11 +99,11 @@ public final class McPatcherPackScanner {
             }
         }
         candidates.sort(Comparator.naturalOrder());
-        // The root folder and the .properties extension are recognised
-        // case-insensitively (a Windows-authored pack may ship
-        // OPTIFINE/ctm/glass.PROPERTIES), but the canonical lowercase
-        // spelling wins when both ship, and two non-canonical spellings
-        // of one file scan once, in path order.
+        // The root and kind folders and the .properties extension are
+        // recognised case-insensitively (a Windows-authored pack may
+        // ship OPTIFINE/CTM/glass.PROPERTIES), but the canonical
+        // lowercase spelling wins when both ship, and two
+        // non-canonical spellings of one file scan once, in path order.
         Map<String, String> byCanonical = new LinkedHashMap<>();
         for (String path : candidates) {
             String canonical = canonicalPackPath(path);
@@ -759,11 +759,22 @@ public final class McPatcherPackScanner {
         return null;
     }
 
+    /** The canonical spelling of a kind folder, or null when neither. */
+    private static String canonicalKind(String segment) {
+        if (segment.equalsIgnoreCase("ctm")) {
+            return "ctm";
+        }
+        if (segment.equalsIgnoreCase("cit")) {
+            return "cit";
+        }
+        return null;
+    }
+
     /**
-     * {@code path} with its root folder and .properties extension in
-     * the canonical lowercase spelling, so two spellings of one file
-     * dedupe and shadow across cases; the scanned path itself keeps
-     * the pack's actual spelling.
+     * {@code path} with its root and kind folders and .properties
+     * extension in the canonical lowercase spelling, so two spellings
+     * of one file dedupe and shadow across cases; the scanned path
+     * itself keeps the pack's actual spelling.
      */
     private static String canonicalPackPath(String path) {
         String canonical = canonicalPropertiesPath(path);
@@ -772,6 +783,12 @@ public final class McPatcherPackScanner {
             String root = canonicalRoot(seg[2]);
             if (root != null) {
                 seg[2] = root;
+                if (seg.length >= 5) {
+                    String kind = canonicalKind(seg[3]);
+                    if (kind != null) {
+                        seg[3] = kind;
+                    }
+                }
                 return String.join("/", seg);
             }
         }
@@ -780,17 +797,22 @@ public final class McPatcherPackScanner {
 
     /**
      * How canonical a spelling is, for both-ship precedence: an exact
-     * lowercase root outranks an exact lowercase extension, so
-     * {@code optifine/glass.PROPERTIES} beats
-     * {@code OPTIFINE/glass.properties} and the fully lowercase
+     * lowercase root outranks an exact lowercase kind folder, which
+     * outranks an exact lowercase extension, so
+     * {@code optifine/CTM/glass.properties} beats
+     * {@code OPTIFINE/ctm/glass.properties} and the fully lowercase
      * spelling beats both.
      */
     private static int spellingRank(String path) {
         String[] seg = path.split("/", -1);
         int rank = path.endsWith(".properties") ? 1 : 0;
+        if (seg.length >= 5 && seg[0].equals("assets")
+                && seg[3].equals(canonicalKind(seg[3]))) {
+            rank += 2;
+        }
         if (seg.length >= 4 && seg[0].equals("assets")
                 && seg[2].equals(canonicalRoot(seg[2]))) {
-            rank += 2;
+            rank += 4;
         }
         return rank;
     }
@@ -854,19 +876,17 @@ public final class McPatcherPackScanner {
         if (seg.length < 5) {
             return null;
         }
-        if (!seg[3].equals("ctm") && !seg[3].equals("cit")) {
+        String kind = canonicalKind(seg[3]);
+        if (kind == null) {
             return null;
         }
-        StringBuilder sub = new StringBuilder();
-        for (int i = 3; i < seg.length; i++) {
-            if (i > 3) {
-                sub.append('/');
-            }
-            sub.append(seg[i]);
+        StringBuilder sub = new StringBuilder(kind);
+        for (int i = 4; i < seg.length; i++) {
+            sub.append('/').append(seg[i]);
         }
-        // Canonical extension spelling, so cit/cit.PROPERTIES is the
-        // global config and root twins shadow across spellings; the
-        // scanned path itself keeps the pack's actual spelling.
-        return new Layout(seg[1], root, seg[3], canonicalPropertiesPath(sub.toString()));
+        // Canonical kind and extension spelling, so CIT/cit.PROPERTIES
+        // is the global config and root twins shadow across spellings;
+        // the scanned path itself keeps the pack's actual spelling.
+        return new Layout(seg[1], root, kind, canonicalPropertiesPath(sub.toString()));
     }
 }
