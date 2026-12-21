@@ -854,9 +854,9 @@ public final class SkyLayer {
             return DEFAULT_AXIS;
         }
         try {
-            float x = Float.parseFloat(parts[0]);
-            float y = Float.parseFloat(parts[1]);
-            float z = Float.parseFloat(parts[2]);
+            float x = parsePlainFloat(parts[0]);
+            float y = parsePlainFloat(parts[1]);
+            float z = parsePlainFloat(parts[2]);
             if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) {
                 warnings.add("axis components are not finite numbers: '" + raw + "'; using default");
                 return DEFAULT_AXIS;
@@ -1068,12 +1068,30 @@ public final class SkyLayer {
         return Integer.parseInt(text);
     }
 
+    /**
+     * {@code Float.parseFloat} accepts a leading {@code +}, so
+     * {@code speed=+1.5}, {@code transition=+2} and
+     * {@code axis=+1 0 0} landed as the plain form even though the
+     * grammar writes plain decimal, mirroring the sky blend /
+     * daysLoop plain-digits guard. Reject a leading {@code +} only:
+     * canonical, negative, exponent ({@code 1e+30}), signed-zero and
+     * NaN/Infinity forms keep their existing handling, and garbled
+     * forms throw like {@code parseFloat} did so callers keep their
+     * existing invalid/default warnings.
+     */
+    private static float parsePlainFloat(String text) {
+        if (text.startsWith("+")) {
+            throw new NumberFormatException("plus-signed float: " + text);
+        }
+        return Float.parseFloat(text);
+    }
+
     private static float parseFloat(String raw, float fallback, String key, List<String> warnings) {
         if (raw == null || raw.isBlank()) {
             return fallback;
         }
         try {
-            return Float.parseFloat(raw.trim());
+            return parsePlainFloat(raw.trim());
         } catch (NumberFormatException e) {
             warnings.add("invalid float for " + key + ": '" + raw + "'; using default " + fallback);
             return fallback;
