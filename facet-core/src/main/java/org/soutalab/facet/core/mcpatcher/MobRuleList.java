@@ -223,6 +223,22 @@ public final class MobRuleList {
             "skins", "textures", "weights", "biomes", "heights", "minHeight", "maxHeight", "baby",
             "professions");
 
+    /**
+     * The canonical spelling of a supported prefix written in any case
+     * ({@code SKINS.1}, {@code MinHeight.1}), or {@code null} when the
+     * prefix is not a supported key at all. The values beside these keys
+     * already fold case (baby, profession and biome names), so an
+     * uppercase prefix is the same key, not an unsupported condition.
+     */
+    private static String canonicalPrefix(String prefix) {
+        for (String supported : SUPPORTED_PREFIXES) {
+            if (supported.equalsIgnoreCase(prefix)) {
+                return supported;
+            }
+        }
+        return null;
+    }
+
     public static MobRuleList parse(McPatcherProperties props) {
         if (props == null || props.asMap().isEmpty()) {
             return EMPTY;
@@ -246,7 +262,7 @@ public final class MobRuleList {
         for (String key : props.asMap().keySet()) {
             int headDot = key.indexOf('.');
             String head = headDot < 0 ? key : key.substring(0, headDot);
-            if (SUPPORTED_PREFIXES.contains(head)
+            if (canonicalPrefix(head) != null
                     && (headDot < 0 || key.indexOf('.', headDot + 1) < 0)) {
                 String suffix = headDot < 0 ? "" : key.substring(headDot + 1);
                 if (parseNonNegativeInt(suffix) == null && !isOverflowIndex(suffix)) {
@@ -297,15 +313,32 @@ public final class MobRuleList {
             // a condition-only entry (biomes.N, name.N, ...) dropped here
             // would broaden a sole entry to uniform selection.
             indices.add(n);
-            if (!SUPPORTED_PREFIXES.contains(prefix)) {
+            String canonical = canonicalPrefix(prefix);
+            if (canonical == null) {
                 unsupported.computeIfAbsent(n, k -> new ArrayList<>()).add(key);
             } else {
-                String previous = actualKeys.computeIfAbsent(n, k -> new LinkedHashMap<>())
-                        .putIfAbsent(prefix, key);
+                Map<String, String> keysForEntry =
+                        actualKeys.computeIfAbsent(n, k -> new LinkedHashMap<>());
+                String previous = keysForEntry.putIfAbsent(canonical, key);
                 if (previous != null && !previous.equals(key)) {
-                    duplicateSpellings.computeIfAbsent(n, k -> new ArrayList<>())
-                            .add("duplicate '" + previous + "'/'" + key
-                                    + "' spellings for one entry");
+                    // The exact canonical spelling wins over a case variant
+                    // carrying the same index text (skins.1 over SKINS.1),
+                    // as for the sibling CIT/CTM/Sky keys. Any other second
+                    // spelling (skins.01 beside skins.1, SKINS.01 beside
+                    // skins.1) stays ambiguous and fails closed.
+                    String previousPrefix = previous.substring(0, previous.lastIndexOf('.'));
+                    String previousIndex = previous.substring(previous.lastIndexOf('.') + 1);
+                    String keyIndex = key.substring(key.lastIndexOf('.') + 1);
+                    boolean sameIndexText = previousIndex.equals(keyIndex);
+                    if (sameIndexText && canonical.equals(prefix)
+                            && !canonical.equals(previousPrefix)) {
+                        keysForEntry.put(canonical, key);
+                    } else if (!(sameIndexText && canonical.equals(previousPrefix)
+                            && !canonical.equals(prefix))) {
+                        duplicateSpellings.computeIfAbsent(n, k -> new ArrayList<>())
+                                .add("duplicate '" + previous + "'/'" + key
+                                        + "' spellings for one entry");
+                    }
                 }
             }
         }
