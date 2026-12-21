@@ -374,21 +374,36 @@ public class IrisFunctions {
 
 			{
 				// Angle & Trigonometry Functions
+				// GLSL defines these (and the exponential unaries
+				// below) on genType; scalar-only registration dropped
+				// any custom uniform written sin(vec3(...)) or
+				// sqrt(vec2(...)), while sign/frac/round resolve on
+				// vec2/3/4. Vec forms reuse addFloatVecUnary.
 
 				// optifine
 				IrisFunctions.<F2FFunction>add("torad", (a) -> (float) Math.toRadians(a));
+				IrisFunctions.addFloatVecUnary("torad", (a) -> (float) Math.toRadians(a));
 				IrisFunctions.<F2FFunction>add("todeg", (a) -> (float) Math.toDegrees(a));
+				IrisFunctions.addFloatVecUnary("todeg", (a) -> (float) Math.toDegrees(a));
 
 				IrisFunctions.<F2FFunction>add("radians", (a) -> (float) Math.toRadians(a));
+				IrisFunctions.addFloatVecUnary("radians", (a) -> (float) Math.toRadians(a));
 				IrisFunctions.<F2FFunction>add("degrees", (a) -> (float) Math.toDegrees(a));
+				IrisFunctions.addFloatVecUnary("degrees", (a) -> (float) Math.toDegrees(a));
 
 
 				IrisFunctions.<F2FFunction>add("sin", (a) -> (float) Math.sin(a));
+				IrisFunctions.addFloatVecUnary("sin", (a) -> (float) Math.sin(a));
 				IrisFunctions.<F2FFunction>add("cos", (a) -> (float) Math.cos(a));
+				IrisFunctions.addFloatVecUnary("cos", (a) -> (float) Math.cos(a));
 				IrisFunctions.<F2FFunction>add("tan", (a) -> (float) Math.tan(a));
+				IrisFunctions.addFloatVecUnary("tan", (a) -> (float) Math.tan(a));
 				IrisFunctions.<F2FFunction>add("asin", (a) -> (float) Math.asin(a));
+				IrisFunctions.addFloatVecUnary("asin", (a) -> (float) Math.asin(a));
 				IrisFunctions.<F2FFunction>add("acos", (a) -> (float) Math.acos(a));
+				IrisFunctions.addFloatVecUnary("acos", (a) -> (float) Math.acos(a));
 				IrisFunctions.<F2FFunction>add("atan", (a) -> (float) Math.atan(a));
+				IrisFunctions.addFloatVecUnary("atan", (a) -> (float) Math.atan(a));
 				IrisFunctions.<FF2FFunction>add("atan", (y, x) -> (float) Math.atan2(y, x));
 				// optifine
 				IrisFunctions.<FF2FFunction>add("atan2", (y, x) -> (float) Math.atan2(y, x));
@@ -400,27 +415,40 @@ public class IrisFunctions {
 
 				// R-314 (#443): hyperbolic trigonometry
 				IrisFunctions.<F2FFunction>add("sinh", (a) -> (float) Math.sinh(a));
+				IrisFunctions.addFloatVecUnary("sinh", (a) -> (float) Math.sinh(a));
 				IrisFunctions.<F2FFunction>add("cosh", (a) -> (float) Math.cosh(a));
+				IrisFunctions.addFloatVecUnary("cosh", (a) -> (float) Math.cosh(a));
 				IrisFunctions.<F2FFunction>add("tanh", (a) -> (float) Math.tanh(a));
+				IrisFunctions.addFloatVecUnary("tanh", (a) -> (float) Math.tanh(a));
 				IrisFunctions.<F2FFunction>add("asinh", (a) -> (float) Math.log(a + Math.sqrt((double) a * a + 1.0)));
+				IrisFunctions.addFloatVecUnary("asinh", (a) -> (float) Math.log(a + Math.sqrt((double) a * a + 1.0)));
 				IrisFunctions.<F2FFunction>add("acosh", (a) -> (float) Math.log(a + Math.sqrt((double) a * a - 1.0)));
+				IrisFunctions.addFloatVecUnary("acosh", (a) -> (float) Math.log(a + Math.sqrt((double) a * a - 1.0)));
 				IrisFunctions.<F2FFunction>add("atanh", (a) -> (float) (0.5 * Math.log((1.0 + a) / (1.0 - a))));
+				IrisFunctions.addFloatVecUnary("atanh", (a) -> (float) (0.5 * Math.log((1.0 + a) / (1.0 - a))));
 			}
 			{
 				// Exponential Functions
 				IrisFunctions.<FF2FFunction>add("pow", (a, b) -> (float) Math.pow(a, b));
 				IrisFunctions.addVecVecBinary("pow", (a, b) -> (float) Math.pow(a, b));
 				IrisFunctions.<F2FFunction>add("exp", (a) -> (float) Math.exp(a));
+				IrisFunctions.addFloatVecUnary("exp", (a) -> (float) Math.exp(a));
 				IrisFunctions.<F2FFunction>add("log", (a) -> (float) Math.log(a));
+				IrisFunctions.addFloatVecUnary("log", (a) -> (float) Math.log(a));
 				// java does not have built ins: https://bugs.java.com/bugdatabase/view_bug.do?bug_id=4851627
 				IrisFunctions.<F2FFunction>add("exp2", (a) -> (float) Math.pow(2, a));
+				IrisFunctions.addFloatVecUnary("exp2", (a) -> (float) Math.pow(2, a));
 				IrisFunctions.<F2FFunction>add("log2", (a) -> (float) (Math.log(a) / Math.log(2)));
+				IrisFunctions.addFloatVecUnary("log2", (a) -> (float) (Math.log(a) / Math.log(2)));
 
 				IrisFunctions.<F2FFunction>add("sqrt", (a) -> (float) Math.sqrt(a));
+				IrisFunctions.addFloatVecUnary("sqrt", (a) -> (float) Math.sqrt(a));
 				IrisFunctions.<F2FFunction>add("inversesqrt", (a) -> (float) (1.0 / Math.sqrt(a)));
+				IrisFunctions.addFloatVecUnary("inversesqrt", (a) -> (float) (1.0 / Math.sqrt(a)));
 
 				// optifine
 				IrisFunctions.<F2FFunction>add("log10", (a) -> (float) Math.log10(a));
+				IrisFunctions.addFloatVecUnary("log10", (a) -> (float) Math.log10(a));
 
 				// TODO the base may be static so doing `log(2, x)` would be slower than `log(x)/log(2)`
 				IrisFunctions.<FF2FFunction>add("log",
@@ -430,6 +458,7 @@ public class IrisFunctions {
 
 				// cause I want consistency
 				IrisFunctions.<F2FFunction>add("exp10", (a) -> (float) Math.pow(10, a));
+				IrisFunctions.addFloatVecUnary("exp10", (a) -> (float) Math.pow(10, a));
 
 				// GLSL ldexp(genType, genIType) scales by a power of
 				// two; unregistered, a custom uniform using it failed
