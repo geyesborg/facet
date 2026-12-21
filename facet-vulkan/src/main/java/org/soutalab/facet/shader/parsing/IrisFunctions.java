@@ -722,6 +722,11 @@ public class IrisFunctions {
 						: smoothstepComponent(edge0, edge1, x));
 				IrisFunctions.addScalarVecScalarTernary("smoothstep",
 				IrisFunctions.addVecVecScalarTernary("smoothstep",
+				// Mixed-edge mirror of the forms above:
+				// smoothstep(vecN, float, vecN) and
+				// smoothstep(float, vecN, vecN) were unregistered
+				// and dropped the custom uniform.
+				IrisFunctions.addSmoothstepMixedEdges(
 					(edge0, edge1, x) -> edge0 == edge1
 						? (x < edge0 ? 0.0f : 1.0f)
 						: smoothstepComponent(edge0, edge1, x));
@@ -3424,6 +3429,31 @@ public class IrisFunctions {
 		for (int size = 2; size <= 4; size++) {
 			VectorType type = floatVecType(size);
 			add(name, new AbstractTypedFunction(type, new Type[]{Type.Float, type, Type.Float}) {
+	// Mixed-edge smoothstep: (vecN, float, vecN) and
+	// (float, vecN, vecN), broadcasting the scalar edge
+	// across components. Components are copied out before
+	// the next parameter is evaluated; fresh result per
+	// evaluation.
+	static void addSmoothstepMixedEdges(FloatTernaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = floatVecType(size);
+			add("smoothstep", new AbstractTypedFunction(type, new Type[]{type, Type.Float, type}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float[] a = floatVecComponents(functionReturn.objectReturn);
+					params[1].evaluateTo(context, functionReturn);
+					float b = functionReturn.floatReturn;
+					params[2].evaluateTo(context, functionReturn);
+					float[] c = floatVecComponents(functionReturn.objectReturn);
+					float[] out = new float[c.length];
+					for (int i = 0; i < c.length; i++) {
+						out[i] = op.apply(a[i], b, c[i]);
+					}
+					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+			add("smoothstep", new AbstractTypedFunction(type, new Type[]{Type.Float, type, type}) {
 				@Override
 				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
 					params[0].evaluateTo(context, functionReturn);
@@ -3435,6 +3465,10 @@ public class IrisFunctions {
 					float[] out = new float[b.length];
 					for (int i = 0; i < b.length; i++) {
 						out[i] = op.apply(a, b[i], c);
+					float[] c = floatVecComponents(functionReturn.objectReturn);
+					float[] out = new float[c.length];
+					for (int i = 0; i < c.length; i++) {
+						out[i] = op.apply(a, b[i], c[i]);
 					}
 					functionReturn.objectReturn = buildFloatVec(out);
 				}
