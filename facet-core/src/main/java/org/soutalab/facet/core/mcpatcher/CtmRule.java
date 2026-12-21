@@ -522,11 +522,16 @@ public record CtmRule(
 
     private static Integer parseHeight(String text) {
         String t = text.trim();
-        if (t.startsWith("(") && t.endsWith(")") && t.length() > 2) {
+        boolean parenthesised = t.startsWith("(") && t.endsWith(")") && t.length() > 2;
+        if (parenthesised) {
             t = t.substring(1, t.length() - 1);
         }
         try {
-            return Integer.parseInt(t);
+            int value = Integer.parseInt(t);
+            // Parentheses are only the negative-end spelling
+            // ((-64)-(-1)); a parenthesised non-negative end such as
+            // (64) or (-0) is garbled, not the plain 64/0 form.
+            return parenthesised && value >= 0 ? null : value;
         } catch (NumberFormatException e) {
             return null;
         }
