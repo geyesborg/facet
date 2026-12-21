@@ -99,7 +99,9 @@ public final class HudCacheRuntime {
      */
     private static final int MAX_PASSES = 4;
 
-    private static boolean enabled;
+    // Volatile so the recorder's per-group census gate can read it without the runtime lock;
+    // every write still happens under that lock (configure/resetForTest).
+    private static volatile boolean enabled;
     private static int refreshHz = 20;
     private static VulkanContext context;
     private static HudCacheTarget target;
@@ -168,6 +170,11 @@ public final class HudCacheRuntime {
             }
             passInFlight = false;
         }
+    }
+
+    /** {@return whether the cache is enabled; a lock-free read for per-group recorder gates}. */
+    public static boolean enabled() {
+        return enabled;
     }
 
     private static long budgetNanos() {
@@ -375,8 +382,16 @@ public final class HudCacheRuntime {
      * {@code groupsClassified=9298 groupsCacheable=0} with no way to tell which exclusion rule
      * took the population, so the seat question had to be re-argued from the census design
      * instead of read off the line.
+     * <p>
+     * Counted only while the cache is enabled: the census population is the groups the cache
+     * was actually running for, so an OFF period (including before a mid-session enable) does
+     * not dilute the cacheable share. The frame-group hint ({@link #noteGuiFrameGroups}) is
+     * deliberately not gated, so the scheduler still has a current hint at enable.
      */
     public static synchronized void noteGuiGroupClass(HudGroupClass.Category category) {
+        if (!enabled) {
+            return;
+        }
         groupsClassified++;
         if (category != null) {
             GROUP_CLASSES[category.ordinal()]++;

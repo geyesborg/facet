@@ -218,7 +218,41 @@ class HudCacheRuntimeContractTest {
     }
 
     @Test
+    void groupClassCensusCountsOnlyWhileEnabledButHintAlwaysMoves() {
+        // OFF: the frame-group hint still feeds the scheduler, but no group enters the
+        // census population, so a later enable is not diluted by pre-enable groups.
+        HudCacheRuntime.noteGuiFrameGroups(23);
+        assertEquals(23, HudCacheRuntime.groupCountHint());
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.OVER);
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH);
+        assertEquals(0L, HudCacheRuntime.groupsClassified());
+        assertEquals(0L, HudCacheRuntime.groupsCacheable());
+        assertEquals(0L, HudCacheRuntime.groupsInClass(HudGroupClass.Category.OVER));
+        assertEquals(0L, HudCacheRuntime.groupsInClass(HudGroupClass.Category.DEPTH));
+
+        HudCacheRuntime.configure(true, 20);
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.OVER);
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH);
+        assertEquals(2L, HudCacheRuntime.groupsClassified());
+        assertEquals(1L, HudCacheRuntime.groupsCacheable());
+
+        // An OFF period in between adds nothing; re-enabling resumes the same population.
+        HudCacheRuntime.configure(false, 20);
+        HudCacheRuntime.noteGuiFrameGroups(7);
+        assertEquals(7, HudCacheRuntime.groupCountHint());
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.OVER);
+        assertEquals(2L, HudCacheRuntime.groupsClassified());
+
+        HudCacheRuntime.configure(true, 20);
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.REPLACE);
+        assertEquals(3L, HudCacheRuntime.groupsClassified());
+        assertEquals(2L, HudCacheRuntime.groupsCacheable());
+        assertEquals(1L, HudCacheRuntime.groupsInClass(HudGroupClass.Category.REPLACE));
+    }
+
+    @Test
     void recorderFeedMovesTheHintAndClassCounters() {
+        HudCacheRuntime.configure(true, 20);
         HudCacheRuntime.noteGuiFrameGroups(23);
         assertEquals(23, HudCacheRuntime.groupCountHint());
         HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.OVER);
@@ -242,7 +276,8 @@ class HudCacheRuntimeContractTest {
         // The recorder calls noteGuiGroupClass once per gui group, every frame. The counts are
         // cumulative, so they leave the Long.valueOf cache (-128..127) within a few frames; past that
         // point a boxed counter allocates one Long per group. This drives every category far past
-        // 127 first, then measures.
+        // 127 first, then measures. Counting is gated on enabled, so enable first.
+        HudCacheRuntime.configure(true, 20);
         HudGroupClass.Category[] categories = HudGroupClass.Category.values();
         int warm = 20_000;
         for (int i = 0; i < warm; i++) {
