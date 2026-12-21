@@ -77,4 +77,39 @@ final class DirectGlCaptureTexLevelQuery {
         }
     }
 
+    /**
+     * The recorded level parameter of the texture a target resolves to (the stub's
+     * {@code glGetTexLevelParameter} answer). Moved here from the entry as a static: the body
+     * never touched entry instance state, resolving the target through
+     * {@link CaptureUploadContext#current()} and reading the capture store only.
+     */
+    static int texLevelParam(int target, int level, int pname) {
+        int name = CaptureUploadContext.current().uploadTargetName(target);
+        int[] dims = VulkanTextureRegistry.captureStore().texLevels()
+                .get(CaptureUploadContext.texLevelKey(name, level));
+        if (dims == null) {
+            return 0;
+        }
+        switch (pname) {
+            case 0x1000: // GL_TEXTURE_WIDTH
+                return dims[0];
+            case 0x1001: // GL_TEXTURE_HEIGHT
+                return dims[1];
+            case 0x1003: // GL_TEXTURE_INTERNAL_FORMAT
+                return dims[2];
+            case 0x1005: // GL_TEXTURE_BORDER
+                return 0;
+            // GL_TEXTURE_RED/GREEN/BLUE/ALPHA/LUMINANCE/INTENSITY_SIZE.
+            case 0x805C:
+            case 0x805D:
+            case 0x805E:
+            case 0x805F:
+            case 0x8060:
+            case 0x8061:
+                return 8;
+            default:
+                return 0;
+        }
+    }
+
 }
