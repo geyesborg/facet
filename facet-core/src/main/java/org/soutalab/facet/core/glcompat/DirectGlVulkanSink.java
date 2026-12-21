@@ -102,12 +102,22 @@ public interface DirectGlVulkanSink {
      * booleans split the way GL splits them (the min filter's mipmap mode is separate
      * from its linearity), and the wrap modes ride as GL enum values carried opaquely
      * (GL_REPEAT = 0x2901, GL_CLAMP_TO_EDGE = 0x812F, GL_MIRRORED_REPEAT = 0x8370,
-     * GL_CLAMP_TO_BORDER = 0x812D) for the sink to translate. {@link #DEFAULT} is GL's
+     * GL_CLAMP_TO_BORDER = 0x812D) for the sink to translate. The border colour rides as
+     * its four recorded float components (#2760), so it is part of the record's equality -
+     * and therefore of every sampler cache key built on it. {@link #DEFAULT} is GL's
      * own initial state: LINEAR magnification, NEAREST_MIPMAP_LINEAR minification,
-     * REPEAT wrap on every axis.
+     * REPEAT wrap on every axis, transparent-black border.
      */
     record SamplerParams(boolean magLinear, boolean minLinear, boolean mipmapEnabled,
-                         boolean mipmapLinear, int wrapS, int wrapT, int wrapR) {
+                         boolean mipmapLinear, int wrapS, int wrapT, int wrapR,
+                         float borderRed, float borderGreen, float borderBlue, float borderAlpha) {
+
+        /** The pre-border-colour shape: GL's initial transparent-black border. */
+        public SamplerParams(boolean magLinear, boolean minLinear, boolean mipmapEnabled,
+                             boolean mipmapLinear, int wrapS, int wrapT, int wrapR) {
+            this(magLinear, minLinear, mipmapEnabled, mipmapLinear, wrapS, wrapT, wrapR,
+                    0.0f, 0.0f, 0.0f, 0.0f);
+        }
 
         public static final SamplerParams DEFAULT =
                 new SamplerParams(true, false, true, true, 0x2901, 0x2901, 0x2901);

@@ -478,6 +478,19 @@ public final class VulkanGlTexture {
      * requests are kept, not the resolved values: the resolution depends on the reach and the device's
      * bias limit, and {@link SamplerLodRange#resolve} is applied where the sampler is built.
      */
+    /**
+     * The border colour this texture's sampler is asked for (#2760) - the four float
+     * components the game recorded in {@code GL_TEXTURE_BORDER_COLOR}, read by
+     * {@link #confirmSamplerStateFromRecord} like the anisotropy above. GL's initial
+     * value is transparent black, which is also what every sampler here was built with
+     * while the parameter went unread. The raw colour is kept, not the resolved value:
+     * the resolution depends on the device feature, and
+     * {@link SamplerBorderColor#resolve} is applied where the sampler is built.
+     */
+    private float samplerBorderRed;
+    private float samplerBorderGreen;
+    private float samplerBorderBlue;
+    private float samplerBorderAlpha;
     private float samplerMinLodRequest = SamplerLodRange.MIN_LOD_DEFAULT;
     private float samplerMaxLodRequest = SamplerLodRange.MAX_LOD_DEFAULT;
     private float samplerLodBiasRequest = SamplerLodRange.LOD_BIAS_DEFAULT;
@@ -2888,7 +2901,7 @@ public final class VulkanGlTexture {
             }
         }
         // The sampler's reach, from the game's own GL_TEXTURE_MAX_LEVEL when it was recorded. The stub records every
-        // pname except the border colour, and TextureUtil.allocateTextureImpl sets MAX_LEVEL from the texture's
+        // pname, and TextureUtil.allocateTextureImpl sets MAX_LEVEL from the texture's
         // mipmapLevels - so this is the one place the mirror can learn that a texture has *no* mip chain. The font
         // sheet is the case: allocateTexture(id, w, h) allocates level 0 only, GL samples level 0 only, and the
         // mirror's generated level 1 is a blur GL does not have. The record is authoritative here and may lower the
@@ -2926,9 +2939,18 @@ public final class VulkanGlTexture {
         boolean lodChanges = recordedMinLod != this.samplerMinLodRequest
                 || recordedMaxLod != this.samplerMaxLodRequest
                 || recordedLodBias != this.samplerLodBiasRequest;
+        // The border colour, from the record's vector side-record (#2760). Unrecorded
+        // reads GL's initial transparent black, which resolves to the historical sampler.
+        float[] recordedBorder = new float[4];
+        VulkanTextureRegistry.captureStore().textureBorderColor(glTextureId, recordedBorder);
+        boolean borderChanges = recordedBorder[0] != this.samplerBorderRed
+                || recordedBorder[1] != this.samplerBorderGreen
+                || recordedBorder[2] != this.samplerBorderBlue
+                || recordedBorder[3] != this.samplerBorderAlpha;
         if (modeU == this.addressModeU && modeV == this.addressModeV
                 && magNearest == this.nearestFilter && minNearest == this.nearestMinFilter
-                && mipmapNearest == this.mipmapNearest && !reachChanges && !anisotropyChanges && !lodChanges) {
+                && mipmapNearest == this.mipmapNearest && !reachChanges && !anisotropyChanges && !lodChanges
+                && !borderChanges) {
             holdReach(nonMipmapMinFilter, this.samplerMaxLod);
             this.confirmedParameterVersion = parameterVersion;
             return;
@@ -2948,6 +2970,10 @@ public final class VulkanGlTexture {
         boolean prevNearestMinFilter = this.nearestMinFilter;
         boolean prevMipmapNearest = this.mipmapNearest;
         float prevAnisotropy = this.samplerAnisotropy;
+        float prevBorderRed = this.samplerBorderRed;
+        float prevBorderGreen = this.samplerBorderGreen;
+        float prevBorderBlue = this.samplerBorderBlue;
+        float prevBorderAlpha = this.samplerBorderAlpha;
         float prevMinLodRequest = this.samplerMinLodRequest;
         float prevMaxLodRequest = this.samplerMaxLodRequest;
         float prevLodBiasRequest = this.samplerLodBiasRequest;
@@ -2960,6 +2986,10 @@ public final class VulkanGlTexture {
         this.nearestMinFilter = minNearest;
         this.mipmapNearest = mipmapNearest;
         this.samplerAnisotropy = recordedAnisotropy;
+        this.samplerBorderRed = recordedBorder[0];
+        this.samplerBorderGreen = recordedBorder[1];
+        this.samplerBorderBlue = recordedBorder[2];
+        this.samplerBorderAlpha = recordedBorder[3];
         this.samplerMinLodRequest = recordedMinLod;
         this.samplerMaxLodRequest = recordedMaxLod;
         this.samplerLodBiasRequest = recordedLodBias;
@@ -2979,6 +3009,10 @@ public final class VulkanGlTexture {
             this.nearestMinFilter = prevNearestMinFilter;
             this.mipmapNearest = prevMipmapNearest;
             this.samplerAnisotropy = prevAnisotropy;
+            this.samplerBorderRed = prevBorderRed;
+            this.samplerBorderGreen = prevBorderGreen;
+            this.samplerBorderBlue = prevBorderBlue;
+            this.samplerBorderAlpha = prevBorderAlpha;
             this.samplerMinLodRequest = prevMinLodRequest;
             this.samplerMaxLodRequest = prevMaxLodRequest;
             this.samplerLodBiasRequest = prevLodBiasRequest;
@@ -3080,13 +3114,14 @@ public final class VulkanGlTexture {
     /** Everything a texture-parameter change can move in {@link #createSamplerHandle}. */
     private record SamplerConfig(int addressModeU, int addressModeV, boolean magNearest, boolean minNearest,
             boolean mipmapNearest, float anisotropy, int maxLod, float minLodRequest, float maxLodRequest,
-            float lodBiasRequest) {
+            float lodBiasRequest, float borderRed, float borderGreen, float borderBlue, float borderAlpha) {
     }
 
     private SamplerConfig samplerConfig() {
         return new SamplerConfig(this.addressModeU, this.addressModeV, this.nearestFilter, this.nearestMinFilter,
                 this.mipmapNearest, this.samplerAnisotropy, this.samplerMaxLod, this.samplerMinLodRequest,
-                this.samplerMaxLodRequest, this.samplerLodBiasRequest);
+                this.samplerMaxLodRequest, this.samplerLodBiasRequest, this.samplerBorderRed,
+                this.samplerBorderGreen, this.samplerBorderBlue, this.samplerBorderAlpha);
     }
 
     /**
@@ -3479,6 +3514,12 @@ public final class VulkanGlTexture {
         // GL's initial values (and every unrecorded texture) resolve to minLod 0, maxLod = the
         // reach and bias 0 - the exact configuration this builder used unconditionally before.
         SamplerLodRange.Resolved lod = lodResolved();
+        // The recorded border colour, resolved against this device (#2760). Transparent
+        // black (GL's initial value, and every unrecorded texture) resolves to the exact
+        // configuration this builder used unconditionally before.
+        SamplerBorderColor.Resolved border = SamplerBorderColor.resolve(this.samplerBorderRed,
+                this.samplerBorderGreen, this.samplerBorderBlue, this.samplerBorderAlpha,
+                context.customBorderColorEnabled());
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkSamplerCreateInfo create = VkSamplerCreateInfo.calloc(stack).sType$Default()
                     // Minecraft's block atlas is a pixel-art texture: the OpenGL texture uses GL_NEAREST for
@@ -3491,9 +3532,9 @@ public final class VulkanGlTexture {
                             : VK_SAMPLER_MIPMAP_MODE_LINEAR)
                     // The wrap mode of the source GL texture, carried through at mirror creation: a repeating
                     // texture (GUI sprites, item icons) that is clamped here samples its edge texels instead.
-                    // All four core modes are served (SamplerWrapMode). The record carries no
-                    // GL_TEXTURE_BORDER_COLOR, so CLAMP_TO_BORDER borders with the borderColor below, as the
-                    // direct route does.
+                    // All four core modes are served (SamplerWrapMode). The recorded
+                    // GL_TEXTURE_BORDER_COLOR rides the borderColor below (#2760), as on
+                    // the direct route.
                     .addressModeU(this.addressModeU)
                     .addressModeV(this.addressModeV)
                     .addressModeW(VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
@@ -3540,8 +3581,21 @@ public final class VulkanGlTexture {
                     // this sampler. A recorded GL_TEXTURE_MAX_LOD may only narrow this clamp below the reach,
                     // never widen it past the levels the reach claims are defined (SamplerLodRange).
                     .maxLod(lod.maxLod())
-                    .borderColor(VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK)
+                    .borderColor(border.borderColor())
                     .unnormalizedCoordinates(false);
+            if (border.custom()) {
+                // VK_EXT_custom_border_color (#2760): the recorded colour rides the pNext
+                // chain; the format stays UNDEFINED because the feature was enabled only
+                // with customBorderColorWithoutFormat (see VulkanContext).
+                var custom = org.lwjgl.vulkan.VkSamplerCustomBorderColorCreateInfoEXT.calloc(stack)
+                        .sType$Default()
+                        .format(VK_FORMAT_UNDEFINED);
+                custom.customBorderColor().float32(0, border.red()).float32(1, border.green())
+                        .float32(2, border.blue()).float32(3, border.alpha());
+                create.pNext(custom.address());
+            } else if (border.wantedButUnsupported()) {
+                SamplerBorderColor.noteWantedButUnsupported();
+            }
             LongBuffer handle = stack.mallocLong(1);
             check(vkCreateSampler(device, create, null, handle), "vkCreateSampler(mirrored texture)");
             long createdSampler = handle.get(0);

@@ -1205,6 +1205,9 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private long createSampler(SamplerKey key) {
         SamplerParams params = key.params();
         boolean linear = key.filterLinearSupported();
+        SamplerBorderColor.Resolved border = SamplerBorderColor.resolve(params.borderRed(),
+                params.borderGreen(), params.borderBlue(), params.borderAlpha(),
+                this.context.customBorderColorEnabled());
         try (MemoryStack stack = MemoryStack.stackPush()) {
             var info = org.lwjgl.vulkan.VkSamplerCreateInfo.calloc(stack).sType$Default()
                     .magFilter(params.magLinear() && linear ? VK10.VK_FILTER_LINEAR : VK10.VK_FILTER_NEAREST)
@@ -1218,8 +1221,22 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     .addressModeW(facet$addressModeOf(params.wrapR()))
                     .minLod(0.0f)
                     .maxLod(params.mipmapEnabled() ? (float) key.maxLodLevel() : 0.0f)
-                    .borderColor(VK10.VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK)
+                    .borderColor(border.borderColor())
                     .unnormalizedCoordinates(false);
+            if (border.custom()) {
+                // VK_EXT_custom_border_color (#2760): the recorded colour rides the pNext
+                // chain; the format stays UNDEFINED because the feature was enabled only
+                // with customBorderColorWithoutFormat (see VulkanContext), so this shared
+                // sampler needs no image format of its own.
+                var custom = org.lwjgl.vulkan.VkSamplerCustomBorderColorCreateInfoEXT.calloc(stack)
+                        .sType$Default()
+                        .format(VK10.VK_FORMAT_UNDEFINED);
+                custom.customBorderColor().float32(0, border.red()).float32(1, border.green())
+                        .float32(2, border.blue()).float32(3, border.alpha());
+                info.pNext(custom.address());
+            } else if (border.wantedButUnsupported()) {
+                SamplerBorderColor.noteWantedButUnsupported();
+            }
             LongBuffer handle = stack.longs(0L);
             check(VK10.vkCreateSampler(this.device, info, null, handle), "vkCreateSampler(converter sampled image)");
             return handle.get(0);

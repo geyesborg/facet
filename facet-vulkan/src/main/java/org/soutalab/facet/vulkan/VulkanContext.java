@@ -6710,6 +6710,21 @@ public final class VulkanContext {
         return this.samplerAnisotropySupported;
     }
 
+    /**
+     * Whether {@code VK_EXT_custom_border_color} was advertised and both
+     * {@code customBorderColors} and {@code customBorderColorWithoutFormat} were reported
+     * and enabled at creation (#2760). The without-format half is required, not optional:
+     * this engine's samplers are shared across image formats, and the format-specific form
+     * would need the sampled image's format in every sampler key. A device that reports
+     * only the first half keeps the disclosed transparent-black border.
+     */
+    private boolean customBorderColorSupported;
+
+    /** {@return whether the device was created with custom border colour enabled (#2760)}. */
+    public boolean customBorderColorEnabled() {
+        return this.customBorderColorSupported;
+    }
+
     /** {@return the device's {@code maxSamplerAnisotropy}}; 0 means the limit was never read (BH-32). */
     public float maxSamplerAnisotropy() {
         return this.maxSamplerAnisotropy;
@@ -7196,6 +7211,17 @@ public final class VulkanContext {
             if (this.memoryBudgetSupported) {
                 deviceExtensions.add(org.lwjgl.vulkan.EXTMemoryBudget.VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
             }
+            // VK_EXT_custom_border_color (#2760): enabled whenever advertised, so the
+            // feature query below can ask for it; the feature itself is enabled only when
+            // the device reports both halves (see customBorderColorSupported). Enabling
+            // the extension alone changes no rendering behaviour. The extension has no
+            // Vulkan 1.2 core form, so this is the only seat that can serve it.
+            boolean customBorderColorAdvertised = advertised.contains(
+                    org.lwjgl.vulkan.EXTCustomBorderColor.VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
+            if (customBorderColorAdvertised) {
+                deviceExtensions.add(
+                        org.lwjgl.vulkan.EXTCustomBorderColor.VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
+            }
             // VK_KHR_fragment_shading_rate is strictly opt-in (-Dfacet.vulkan.vrs=true)
             // so native 1x1 shading sharpness is always preserved by default.
             boolean vrsEnabled = "true".equals(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.vrs"));
@@ -7656,6 +7682,32 @@ public final class VulkanContext {
                 }
                 createInfo.pNext(fsrEnable.address());
             }
+            // Custom border colour (#2760), the same query-and-enable shape: asked only
+            // when the extension is advertised, enabled exactly as reported, and only
+            // when both halves are reported - a device without the without-format half
+            // keeps the disclosed transparent-black border instead of failing creation.
+            if (customBorderColorAdvertised) {
+                org.lwjgl.vulkan.VkPhysicalDeviceCustomBorderColorFeaturesEXT supportedBorder =
+                        org.lwjgl.vulkan.VkPhysicalDeviceCustomBorderColorFeaturesEXT.calloc(stack)
+                                .sType$Default();
+                org.lwjgl.vulkan.VkPhysicalDeviceFeatures2 borderFeatures2 =
+                        org.lwjgl.vulkan.VkPhysicalDeviceFeatures2.calloc(stack)
+                                .sType$Default().pNext(supportedBorder.address());
+                org.lwjgl.vulkan.VK11.vkGetPhysicalDeviceFeatures2(this.physicalDevice, borderFeatures2);
+                this.customBorderColorSupported = supportedBorder.customBorderColors()
+                        && supportedBorder.customBorderColorWithoutFormat();
+                if (this.customBorderColorSupported) {
+                    org.lwjgl.vulkan.VkPhysicalDeviceCustomBorderColorFeaturesEXT borderEnable =
+                            org.lwjgl.vulkan.VkPhysicalDeviceCustomBorderColorFeaturesEXT.calloc(stack)
+                                    .sType$Default()
+                                    .customBorderColors(true)
+                                    .customBorderColorWithoutFormat(true);
+                    if (createInfo.pNext() != 0L) {
+                        org.lwjgl.system.MemoryUtil.memPutLong(borderEnable.address() + 8L, createInfo.pNext());
+                    }
+                    createInfo.pNext(borderEnable.address());
+                }
+            }
             PointerBuffer handle = stack.mallocPointer(1);
             int createResult = vkCreateDevice(this.physicalDevice, createInfo, null, handle);
             if (createResult != VK_SUCCESS) {
@@ -7678,6 +7730,7 @@ public final class VulkanContext {
                                 + " shaderDrawParameters=" + this.shaderDrawParametersSupported
                                 + " dynamicRendering=" + this.dynamicRenderingSupported
                                 + " synchronization2=" + this.synchronization2Supported
+                                + " customBorderColor=" + this.customBorderColorSupported
                                 + " textureArray=" + this.textureArraySupported,
                         lastDeviceLossReport));
             }
@@ -7714,6 +7767,7 @@ public final class VulkanContext {
                     + " maxDrawIndirectCount=" + this.maxDrawIndirectCount
                     + " timelineSemaphore=" + this.timelineSemaphoreSupported
                     + " shaderFloat16=" + this.shaderFloat16Supported
+                    + " customBorderColor=" + this.customBorderColorSupported
                     + " textureArray=" + this.textureArraySupported
                     + " pipelineStatisticsQuery=" + this.pipelineStatisticsQuerySupported
                     + " dynamicRendering=" + this.dynamicRenderingSupported

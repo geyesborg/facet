@@ -1067,7 +1067,14 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 }
                 return 0L;
             case SEM_TEX_PARAM_IV:
-                if (fn.name.endsWith("fv")) {
+                if ((int) c[1] == 0x1004 && fn.name.endsWith("fv") && c[2] != 0L) {
+                    // GL_TEXTURE_BORDER_COLOR is the one four-component pname (#2760): the
+                    // whole vector is recorded, not the first component the scalar seat reads.
+                    CaptureUploadContext.current().setTextureBorderColorBound((int) c[0],
+                            MemoryUtil.memGetFloat(c[2]), MemoryUtil.memGetFloat(c[2] + 4L),
+                            MemoryUtil.memGetFloat(c[2] + 8L), MemoryUtil.memGetFloat(c[2] + 12L),
+                            paramSite());
+                } else if (fn.name.endsWith("fv")) {
                     CaptureUploadContext.current().setTextureParameterBoundFloat((int) c[0], (int) c[1],
                             firstParamFloatValue(c[2]), paramSite());
                 } else {
@@ -1085,7 +1092,13 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 }
                 return 0L;
             case SEM_TEX_PARAM_IV_DSA:
-                if (fn.name.endsWith("fv")) {
+                if ((int) c[1] == 0x1004 && fn.name.endsWith("fv") && c[2] != 0L) {
+                    // The DSA twin of the border-colour vector seat above (#2760).
+                    CaptureUploadContext.current().setTextureBorderColor((int) c[0],
+                            MemoryUtil.memGetFloat(c[2]), MemoryUtil.memGetFloat(c[2] + 4L),
+                            MemoryUtil.memGetFloat(c[2] + 8L), MemoryUtil.memGetFloat(c[2] + 12L),
+                            paramSite());
+                } else if (fn.name.endsWith("fv")) {
                     CaptureUploadContext.current().setTextureParameterFloat((int) c[0], (int) c[1],
                             firstParamFloatValue(c[2]), paramSite());
                 } else {

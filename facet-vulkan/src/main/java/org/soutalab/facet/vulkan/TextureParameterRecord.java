@@ -27,7 +27,7 @@ public final class TextureParameterRecord {
     private static final int GL_TEXTURE_MIN_FILTER = 0x2801;
     private static final int GL_TEXTURE_WRAP_S = 0x2802;
     private static final int GL_TEXTURE_WRAP_T = 0x2803;
-    /** GL_TEXTURE_BORDER_COLOR is a four-component vector; a scalar record cannot hold it, so it is not recorded. */
+    /** GL_TEXTURE_BORDER_COLOR is a four-component vector; it lives in the border side-record below. */
     private static final int GL_TEXTURE_BORDER_COLOR = 0x1004;
     /** GL's initial state for a fresh texture object: the answer when the game never set the pname. */
     private static final int GL_LINEAR = 0x2601;
@@ -91,6 +91,13 @@ public final class TextureParameterRecord {
      */
     private final it.unimi.dsi.fastutil.longs.Long2FloatOpenHashMap texParamsFloat =
             new it.unimi.dsi.fastutil.longs.Long2FloatOpenHashMap();
+    /**
+     * The border-colour side-record (#2760): the four float components of
+     * {@code GL_TEXTURE_BORDER_COLOR} per texture name, the one vector pname the scalar
+     * records cannot hold. A texture with no entry reads GL's initial transparent black.
+     * Same cap as the scalar records; past it the call is counted as overflow.
+     */
+    private final java.util.Map<Integer, float[]> borderColors = new java.util.HashMap<>();
     private final java.util.concurrent.atomic.AtomicInteger texParamCalls =
             new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.concurrent.atomic.AtomicInteger texParamUnbound =
@@ -184,6 +191,41 @@ public final class TextureParameterRecord {
                         + " site=[" + site + "]");
             }
         }
+    }
+
+    /**
+     * Records one texture's {@code GL_TEXTURE_BORDER_COLOR} float spelling (#2760), the
+     * vector form the scalar {@link #set} cannot hold. The version bump is what makes the
+     * mirror re-confirm its sampler against the new colour, exactly as a wrap change does.
+     */
+    public void setBorderColor(int textureName, float red, float green, float blue, float alpha,
+            String site) {
+        if (textureName <= 0) {
+            this.texParamUnbound.incrementAndGet();
+            return;
+        }
+        if (!this.borderColors.containsKey(textureName)
+                && this.borderColors.size() >= TEX_PARAM_RECORD_LIMIT) {
+            this.texParamOverflow.incrementAndGet();
+            return;
+        }
+        this.borderColors.put(textureName, new float[] {red, green, blue, alpha});
+        facet$bumpTextureParameterVersion(textureName);
+        this.texParamCalls.incrementAndGet();
+    }
+
+    /**
+     * {@return whether a border colour was recorded for this texture}, filling
+     * {@code out[0..3]} with it when so and with GL's initial transparent black when not -
+     * the mirror's door to the side-record, so a recorded colour reaches the sampler
+     * instead of the transparent black it always bordered with.
+     */
+    public boolean borderColor(int textureName, float[] out) {
+        float[] recorded = textureName > 0 ? this.borderColors.get(textureName) : null;
+        for (int i = 0; i < 4; i++) {
+            out[i] = recorded != null ? recorded[i] : 0.0f;
+        }
+        return recorded != null;
     }
 
     /**
@@ -324,6 +366,7 @@ public final class TextureParameterRecord {
         if (name > 0 && name < this.texParamVersions.length) {
             this.texParamVersions[name]++;
         }
+        this.borderColors.remove(name);
         long keySpace = ((long) name) << 32;
         if (!this.texParams.isEmpty()) {
             it.unimi.dsi.fastutil.longs.LongIterator keys = this.texParams.keySet().iterator();

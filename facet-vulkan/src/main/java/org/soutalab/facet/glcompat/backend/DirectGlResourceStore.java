@@ -1362,9 +1362,28 @@ final class DirectGlResourceStore {
     }
 
     public void texParameterfv(int target, int pname, FloatBuffer params) {
+        if (pname == GL_TEXTURE_BORDER_COLOR) {
+            // The one four-component pname (#2760): the whole vector lands in the record
+            // and is forwarded, not the first component the scalar seat reads.
+            DirectGlRecords.Texture rec = boundTexture(target);
+            if (rec != null) {
+                rec.borderColor = borderColorOf(params);
+                forwardSamplerParams(rec);
+            }
+            return;
+        }
         if (params.hasRemaining()) {
             texParameterf(target, pname, params.get(params.position()));
         }
+    }
+
+    /** The four border-colour components at the buffer's position; missing ones read 0. */
+    private static float[] borderColorOf(FloatBuffer params) {
+        float[] border = new float[4];
+        for (int i = 0; i < 4 && params.position() + i < params.limit(); i++) {
+            border[i] = params.get(params.position() + i);
+        }
+        return border;
     }
 
     public void texParameterIiv(int target, int pname, IntBuffer params) {
@@ -1402,6 +1421,14 @@ final class DirectGlResourceStore {
     }
 
     public void textureParameterfv(int texture, int target, int pname, FloatBuffer params) {
+        if (pname == GL_TEXTURE_BORDER_COLOR) {
+            DirectGlRecords.Texture rec = this.textures.get(texture);
+            if (rec != null) {
+                rec.borderColor = borderColorOf(params);
+                forwardSamplerParams(rec);
+            }
+            return;
+        }
         if (params.hasRemaining()) {
             textureParameterf(texture, target, pname, params.get(params.position()));
         }
@@ -1506,10 +1533,13 @@ final class DirectGlResourceStore {
         boolean minLinear = min == GL_LINEAR || min == 0x2701 || min == 0x2703;
         boolean mipmapEnabled = min >= 0x2700 && min <= 0x2703;
         boolean mipmapLinear = min == 0x2702 || min == 0x2703;
+        float[] border = rec.borderColor;
         return new SamplerParams(magLinear, minLinear, mipmapEnabled, mipmapLinear,
                 rec.intParams.getOrDefault(GL_TEXTURE_WRAP_S, GL_REPEAT),
                 rec.intParams.getOrDefault(GL_TEXTURE_WRAP_T, GL_REPEAT),
-                rec.intParams.getOrDefault(GL_TEXTURE_WRAP_R, GL_REPEAT));
+                rec.intParams.getOrDefault(GL_TEXTURE_WRAP_R, GL_REPEAT),
+                border != null ? border[0] : 0.0f, border != null ? border[1] : 0.0f,
+                border != null ? border[2] : 0.0f, border != null ? border[3] : 0.0f);
     }
 
     /** Pushes a sampled image's sampler parameters to the sink, when they change or land. */
