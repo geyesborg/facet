@@ -2862,10 +2862,13 @@ public final class VulkanGlTexture {
         }
         // The wraps, mapped through SamplerWrapMode so GL_MIRRORED_REPEAT and GL_CLAMP_TO_BORDER keep their
         // meaning instead of collapsing to a repeat boolean (unrecorded reads GL's initial GL_REPEAT).
+        // No context (an uncreated test texture) carries no device feature, so the wrap
+        // mapping answers its disclosed clamp fallback there (#2747).
+        boolean mirrorClampEnabled = context != null && context.samplerMirrorClampToEdgeEnabled();
         int modeU = SamplerWrapMode.addressModeOf(VulkanTextureRegistry.captureStore().textureParameter(glTextureId,
-                org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_S));
+                org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_S), mirrorClampEnabled);
         int modeV = SamplerWrapMode.addressModeOf(VulkanTextureRegistry.captureStore().textureParameter(glTextureId,
-                org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_T));
+                org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_T), mirrorClampEnabled);
         // The filters, which this method did not consult when it was written for the wrap alone. The ordering that
         // hid them is the same one: a texture's parameters are set after the upload that creates its mirror, and
         // nearestFilterFor falls back to the write-shape inference when nothing is recorded yet - which answers
