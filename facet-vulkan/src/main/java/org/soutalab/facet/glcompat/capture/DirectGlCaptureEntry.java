@@ -1874,36 +1874,6 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         DirectGlCaptureBufferQuery.getNamedBufferParameter(name, pname, out, wide);
     }
 
-    /** The recorded level parameter of the texture a target resolves to (the stub's glGetTexLevelParameter answer). */
-    private int texLevelParam(int target, int level, int pname) {
-        int name = CaptureUploadContext.current().uploadTargetName(target);
-        int[] dims = VulkanTextureRegistry.captureStore().texLevels()
-                .get(CaptureUploadContext.texLevelKey(name, level));
-        if (dims == null) {
-            return 0;
-        }
-        switch (pname) {
-            case 0x1000: // GL_TEXTURE_WIDTH
-                return dims[0];
-            case 0x1001: // GL_TEXTURE_HEIGHT
-                return dims[1];
-            case 0x1003: // GL_TEXTURE_INTERNAL_FORMAT
-                return dims[2];
-            case 0x1005: // GL_TEXTURE_BORDER
-                return 0;
-            // GL_TEXTURE_RED/GREEN/BLUE/ALPHA/LUMINANCE/INTENSITY_SIZE.
-            case 0x805C:
-            case 0x805D:
-            case 0x805E:
-            case 0x805F:
-            case 0x8060:
-            case 0x8061:
-                return 8;
-            default:
-                return 0;
-        }
-    }
-
     /**
      * {@code glClearBufferData/SubData} and their named forms, for the zero fill only: a null
      * clear value zeroes the bytes whatever the internal format's component layout is. A
@@ -3377,7 +3347,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             // c[2], which here holds the pname itself. The answer is the recorded level parameter
             // of the texture the target resolves to, as the shipped stub answered it.
             if (c[3] != 0L) {
-                int value = texLevelParam((int) c[0], (int) c[1], (int) c[2]);
+                int value = DirectGlCaptureTexLevelQuery.texLevelParam((int) c[0], (int) c[1], (int) c[2]);
                 if (fn.name.endsWith("fv")) {
                     MemoryUtil.memPutFloat(c[3], value);
                 } else {
