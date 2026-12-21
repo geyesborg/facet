@@ -87,9 +87,13 @@ public final class CemModelParser {
     }
 
     private static String extractAssetRoot(String jemNorm) {
-        if (jemNorm.startsWith("assets/")) {
+        // The assets segment is recognised in any case (the scanner
+        // carries the pack's actual spelling into jemPath), and the
+        // actual spelling + namespace are preserved so ~/ and folder
+        // .jpm references resolve inside the same tree.
+        if (jemNorm.regionMatches(true, 0, "assets/", 0, "assets/".length())) {
             int nsEnd = jemNorm.indexOf('/', "assets/".length());
-            if (nsEnd > 0) {
+            if (nsEnd > "assets/".length()) {
                 return jemNorm.substring(0, nsEnd + 1);
             }
         }
