@@ -2,6 +2,7 @@ package org.soutalab.facet.vulkan;
 
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -69,5 +70,68 @@ class ImmediateFogStateParametersFedTest {
         ImmediateFogState state = fresh();
         state.color(0.5f, 0.7f, 1.0f, 1.0f);
         assertTrue(state.parametersFed());
+    }
+
+    @Test
+    void unknownPnameIsNotAParameterFeedAndMutatesNothing() {
+        // GL_FOG_INDEX (0x0B61) is a real GL pname Facet does not store; garbage pnames likewise.
+        // Either used to flip parametersFed with zero parameters stored, defeating the guard.
+        ImmediateFogState state = fresh();
+        state.parameter(0x0B61, 1.0f);
+        state.parameter(0x7FFFFFFF, 1.0f);
+        assertFalse(state.parametersFed());
+        assertEquals(0, state.paramArrivals());
+        assertEquals(2048, state.glMode());
+        assertEquals(1.0f, state.getFogDensity());
+        assertEquals(0.0f, state.getFogStart());
+        assertEquals(1.0f, state.getFogEnd());
+        assertFalse(state.radialRequested());
+    }
+
+    @Test
+    void invalidModeDensityAndDistanceModeAreRefusedWithoutMutation() {
+        ImmediateFogState state = fresh();
+        state.parameter(0x0B65, 0.0f);
+        state.parameter(0x0B65, 12345.0f);
+        state.parameter(0x0B65, Float.NaN);
+        state.parameter(0x0B62, -1.0f);
+        state.parameter(0x0B62, Float.NaN);
+        state.parameter(0x0B62, Float.POSITIVE_INFINITY);
+        state.parameter(0x855A, 0.0f);
+        state.parameter(0x855A, 0x855D);
+        assertFalse(state.parametersFed());
+        assertEquals(0, state.paramArrivals());
+        assertEquals(2048, state.glMode());
+        assertEquals(1.0f, state.getFogDensity());
+        assertFalse(state.radialRequested());
+    }
+
+    @Test
+    void invalidParameterAfterValidFeedKeepsStoredValues() {
+        ImmediateFogState state = fresh();
+        state.parameter(0x0B65, 9729.0f);
+        state.parameter(0x0B62, 0.25f);
+        state.parameter(0x855A, 0x855B);
+        state.parameter(0x0B65, 42.0f);
+        state.parameter(0x0B62, -0.5f);
+        state.parameter(0x855A, 0.0f);
+        assertTrue(state.parametersFed());
+        assertEquals(9729, state.glMode());
+        assertEquals(0.25f, state.getFogDensity());
+        assertTrue(state.radialRequested());
+    }
+
+    @Test
+    void validModeDensityAndDistanceValuesStillFeedAndStore() {
+        ImmediateFogState state = fresh();
+        state.parameter(0x0B65, 2049.0f);
+        state.parameter(0x0B62, 0.0f);
+        state.parameter(0x855A, 0x855C);
+        assertTrue(state.parametersFed());
+        assertEquals(2049, state.glMode());
+        assertEquals(0.0f, state.getFogDensity());
+        assertFalse(state.radialRequested());
+        state.parameter(0x855A, 0x855B);
+        assertTrue(state.radialRequested());
     }
 }
