@@ -72,6 +72,35 @@ class FacetLogLimiterTest {
     }
 
     @Test
+    void negativeLimitResolvesToZero() {
+        // The settings routes clamp a negative limit to 0 (FacetConfig 0..1024, the
+        // override below); the launch property stored it verbatim, so limit() returned
+        // a negative count and suppressionSummary() overstated each counted tag's
+        // overrun by its magnitude (one suppressed line at -5 reported over=6). The
+        // property value now resolves through the same clamp: -5 is exactly the
+        // 0 seat (bounded tags admit none, counts exact), positives unchanged. The
+        // static LIMIT cannot be re-seated inside this JVM, so the resolution itself
+        // is pinned here and the override path exercises the 0 seat end to end.
+        assertEquals(0, FacetLogLimiter.resolveLimit(-5));
+        assertEquals(0, FacetLogLimiter.resolveLimit(Integer.MIN_VALUE));
+        assertEquals(0, FacetLogLimiter.resolveLimit(0));
+        assertEquals(16, FacetLogLimiter.resolveLimit(16));
+        assertTrue(FacetLogLimiter.LIMIT >= 0);
+        assertTrue(FacetLogLimiter.limit() >= 0);
+        if (System.getProperty("facet.debug.logLinesPerTag") == null) {
+            try {
+                FacetLogLimiter.setLimitOverride(-5);
+                assertEquals(0, FacetLogLimiter.limit());
+                assertFalse(FacetLogLimiter.admit("[Facet] FACET_BOUNDARY_SPLIT probe"));
+                assertTrue(FacetLogLimiter.suppressionSummary().contains("FACET_BOUNDARY_SPLIT=1"),
+                        "one suppressed line counts as one: " + FacetLogLimiter.suppressionSummary());
+            } finally {
+                FacetLogLimiter.setLimitOverride(null);
+            }
+        }
+    }
+
+    @Test
     void boundedTagPassesItsLimitAndNoMore() {
         // FACET_DRAWS is in the measured bounded set (137 suppressed lines in the
         // recorded session): its lines pass up to the limit in force and no further.
