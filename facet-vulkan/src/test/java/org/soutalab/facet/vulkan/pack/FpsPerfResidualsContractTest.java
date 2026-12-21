@@ -493,7 +493,10 @@ class FpsPerfResidualsContractTest {
                 "facet$setGroupViewport must reuse viewportRectScratch");
 
         String drawStage = readSource(TERRAIN_DRAW);
-        int gateIdx = drawStage.indexOf("TerrainCullStage.sectionWithinDistance(pose, desc, gate)");
+        // Since #3414 the gate measures from the main camera pose (the
+        // shadow distance is a camera-space radius), falling back to the
+        // shadow pose only when no main pose was captured.
+        int gateIdx = drawStage.indexOf("TerrainCullStage.sectionWithinDistance(mainPose != null ? mainPose : pose, desc, gate)");
         int shadowIdx = drawStage.indexOf("TerrainCullStage.shadowSectionVisible(");
         assertTrue(gateIdx > 0 && shadowIdx > 0 && gateIdx < shadowIdx,
                 "cheap distance gate must run before shadowSectionVisible");

@@ -151,7 +151,7 @@ public final class SnapshotPackTerrainDriver implements PackTerrainDriver {
             if (range == null || range.axisQuadCount() + range.generalQuadCount() <= 0) {
                 continue;
             }
-            if (gate >= 0.0f && !TerrainCullStage.sectionWithinDistance(shadow.pose(), desc, gate)) {
+            if (gate >= 0.0f && !TerrainCullStage.sectionWithinDistance(main != null ? main.pose() : shadow.pose(), desc, gate)) {
                 continue;
             }
             if (TerrainCullStage.shadowSectionVisible(
@@ -224,7 +224,7 @@ public final class SnapshotPackTerrainDriver implements PackTerrainDriver {
             if (axisQuads <= 0 && generalQuads <= 0) {
                 continue;
             }
-            if (gate >= 0.0f && !TerrainCullStage.sectionWithinDistance(view.pose(), desc, gate)) {
+            if (gate >= 0.0f && !TerrainCullStage.sectionWithinDistance(main != null ? main.pose() : view.pose(), desc, gate)) {
                 continue;
             }
             boolean visible = shadowPass

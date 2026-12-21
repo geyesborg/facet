@@ -596,14 +596,17 @@ public final class Lane1Shaders {
                         ivec3 rSec = ivec3(regionRec.xyz);
                         vec3 sMn = relativeSectionOrigin(rSec, u.shadowCamSection.xyz, u.shadowCamFrac.xyz);
                         vec3 sMx = sMn + vec3(128.0, 64.0, 128.0);
+                        vec3 mMn = relativeSectionOrigin(rSec, u.mainCamSection.xyz, u.mainCamFrac.xyz);
+                        vec3 mMx = mMn + vec3(128.0, 64.0, 128.0);
                         bool regionOut = false;
+                        // The distance gate measures from the main camera
+                        // (shadowDistanceRenderMul), not the retreated
+                        // shadow camera.
                         if (u.shadowCamFrac.w >= 0.0) {
-                            vec3 dv = max(vec3(0.0), max(sMn + 8.0, -(sMx - 8.0)));
+                            vec3 dv = max(vec3(0.0), max(mMn + 8.0, -(mMx - 8.0)));
                             regionOut = dot(dv, dv) > u.shadowCamFrac.w;
                         }
                         if (!regionOut) {
-                            vec3 mMn = relativeSectionOrigin(rSec, u.mainCamSection.xyz, u.mainCamFrac.xyz);
-                            vec3 mMx = mMn + vec3(128.0, 64.0, 128.0);
                             bool regionKeep = false;
                             if (u.mainCamFrac.w > 0.0) {
                                 vec3 dv = max(vec3(0.0), max(mMn, -mMx));
@@ -806,11 +809,13 @@ public final class Lane1Shaders {
                 vec2 yb = sectionYBounds(d.flags);
                 vec3 mn = vec3(sOrigin.x, sOrigin.y + yb.x, sOrigin.z);
                 vec3 mx = vec3(sOrigin.x + 16.0, sOrigin.y + yb.y, sOrigin.z + 16.0);
+                vec3 mOrigin = relativeSectionOrigin(d.section, u.mainCamSection.xyz, u.mainCamFrac.xyz);
+                // The distance gate measures from the main camera
+                // (shadowDistanceRenderMul), not the retreated shadow camera.
                 if (u.shadowCamFrac.w >= 0.0) {
-                    vec3 center = sOrigin + 8.0;
+                    vec3 center = mOrigin + 8.0;
                     if (dot(center, center) > u.shadowCamFrac.w) return;
                 }
-                vec3 mOrigin = relativeSectionOrigin(d.section, u.mainCamSection.xyz, u.mainCamFrac.xyz);
                 vec3 mMin = vec3(mOrigin.x, mOrigin.y + yb.x, mOrigin.z);
                 vec3 mMax = vec3(mOrigin.x + 16.0, mOrigin.y + yb.y, mOrigin.z + 16.0);
                 bool keep = false;

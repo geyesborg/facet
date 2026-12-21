@@ -841,7 +841,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 continue;
             }
             SectionDesc desc = descriptors[slot];
-            if (gate >= 0.0f && !TerrainCullStage.sectionWithinDistance(pose, desc, gate)) {
+            if (gate >= 0.0f && !TerrainCullStage.sectionWithinDistance(mainPose != null ? mainPose : pose, desc, gate)) {
                 continue;
             }
             if (TerrainCullStage.shadowSectionVisible(culling, frustum, pose,
@@ -1192,7 +1192,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                     continue;
                 }
                 SectionDesc desc = descriptors[slot];
-                if (gate >= 0.0f && !TerrainCullStage.sectionWithinDistance(pose, desc, gate)) {
+                if (gate >= 0.0f && !TerrainCullStage.sectionWithinDistance(mainPose != null ? mainPose : pose, desc, gate)) {
                     continue;
                 }
                 boolean visible = shadowPass
