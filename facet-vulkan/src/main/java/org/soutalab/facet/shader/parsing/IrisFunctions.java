@@ -149,6 +149,47 @@ public class IrisFunctions {
 				IrisFunctions.<FF2FFunction>add("remainder", (a, b) -> a % b);
 
 			}
+
+			{
+				// GLSL bitwise and shift operators. Only the
+				// arithmetic, comparison and logical operators were
+				// registered, so a custom uniform written flags & 4,
+				// biomeId >> 2 or ~mask failed to parse and dropped.
+				// Int and ivec forms only, component-wise, including
+				// the ivec/int and int/ivec mixes; float and bool
+				// operands stay unregistered and fail closed. Shift
+				// counts outside 0..31 are undefined in GLSL; Java's
+				// masked count is kept rather than throwing, matching
+				// the guarded integer divide above. Right shift is
+				// arithmetic, as GLSL defines for signed int.
+				IrisFunctions.<I2IFunction>addVectorizable("bitwiseNot", (a) -> ~a);
+				IrisFunctions.addIntVecUnary("bitwiseNot", (a) -> ~a);
+
+				IrisFunctions.<II2IFunction>addVectorizable("bitwiseAnd", (a, b) -> a & b);
+				IrisFunctions.addIntVecBinary("bitwiseAnd", (a, b) -> a & b);
+				IrisFunctions.addIntVecScalarBinary("bitwiseAnd", (a, b) -> a & b);
+				IrisFunctions.addScalarIntVecBinary("bitwiseAnd", (a, b) -> a & b);
+
+				IrisFunctions.<II2IFunction>addVectorizable("bitwiseOr", (a, b) -> a | b);
+				IrisFunctions.addIntVecBinary("bitwiseOr", (a, b) -> a | b);
+				IrisFunctions.addIntVecScalarBinary("bitwiseOr", (a, b) -> a | b);
+				IrisFunctions.addScalarIntVecBinary("bitwiseOr", (a, b) -> a | b);
+
+				IrisFunctions.<II2IFunction>addVectorizable("bitwiseXor", (a, b) -> a ^ b);
+				IrisFunctions.addIntVecBinary("bitwiseXor", (a, b) -> a ^ b);
+				IrisFunctions.addIntVecScalarBinary("bitwiseXor", (a, b) -> a ^ b);
+				IrisFunctions.addScalarIntVecBinary("bitwiseXor", (a, b) -> a ^ b);
+
+				IrisFunctions.<II2IFunction>addVectorizable("shiftLeft", (a, b) -> a << b);
+				IrisFunctions.addIntVecBinary("shiftLeft", (a, b) -> a << b);
+				IrisFunctions.addIntVecScalarBinary("shiftLeft", (a, b) -> a << b);
+				IrisFunctions.addScalarIntVecBinary("shiftLeft", (a, b) -> a << b);
+
+				IrisFunctions.<II2IFunction>addVectorizable("shiftRight", (a, b) -> a >> b);
+				IrisFunctions.addIntVecBinary("shiftRight", (a, b) -> a >> b);
+				IrisFunctions.addIntVecScalarBinary("shiftRight", (a, b) -> a >> b);
+				IrisFunctions.addScalarIntVecBinary("shiftRight", (a, b) -> a >> b);
+			}
 		}
 		{
 			IrisFunctions.<II2BFunction>addBooleanVectorizable("equals", (a, b) -> a == b);
@@ -1831,6 +1872,30 @@ public class IrisFunctions {
 					int[] out = new int[a.length];
 					for (int i = 0; i < a.length; i++) {
 						out[i] = op.apply(a[i], b);
+					}
+					functionReturn.objectReturn = buildIntVec(out);
+				}
+			});
+		}
+	}
+
+	// Scalar-first mirror of addIntVecScalarBinary (int op ivec),
+	// at the same priority 1 for the same constructor-ambiguity
+	// reason. Components are copied out before the next parameter
+	// is evaluated; fresh result per evaluation.
+	static void addScalarIntVecBinary(String name, IntBinaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = intVecType(size);
+			add(name, new AbstractTypedFunction(type, new Parameter[]{new Parameter(Type.Int), new Parameter(type)}, 1, true) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					int a = functionReturn.intReturn;
+					params[1].evaluateTo(context, functionReturn);
+					int[] b = intVecComponents(functionReturn.objectReturn);
+					int[] out = new int[b.length];
+					for (int i = 0; i < b.length; i++) {
+						out[i] = op.apply(a, b[i]);
 					}
 					functionReturn.objectReturn = buildIntVec(out);
 				}
