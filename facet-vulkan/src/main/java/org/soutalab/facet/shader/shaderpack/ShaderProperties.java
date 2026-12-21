@@ -184,11 +184,12 @@ public class ShaderProperties {
 
 			if ("clouds".equals(key)) {
 				handledKeys.add(key);
-				if ("off".equals(value)) {
+				String token = singleToken(value);
+				if ("off".equals(token)) {
 					cloudSetting = CloudSetting.OFF;
-				} else if ("fast".equals(value)) {
+				} else if ("fast".equals(token)) {
 					cloudSetting = CloudSetting.FAST;
-				} else if ("fancy".equals(value)) {
+				} else if ("fancy".equals(token)) {
 					cloudSetting = CloudSetting.FANCY;
 				} else {
 					ShaderLogger.LOGGER.error("Unrecognized clouds setting: " + value);
@@ -201,9 +202,10 @@ public class ShaderProperties {
 
 			if ("dhClouds".equals(key)) {
 				handledKeys.add(key);
-				if ("off".equals(value)) {
+				String token = singleToken(value);
+				if ("off".equals(token)) {
 					dhCloudSetting = CloudSetting.OFF;
-				} else if ("on".equals(value) || "fancy".equals(value)) {
+				} else if ("on".equals(token) || "fancy".equals(token)) {
 					dhCloudSetting = CloudSetting.FANCY;
 				} else {
 					ShaderLogger.LOGGER.error("Unrecognized DH clouds setting (need off, on): " + value);
@@ -212,11 +214,12 @@ public class ShaderProperties {
 
 			if ("shadow.culling".equals(key)) {
 				handledKeys.add(key);
-				if ("false".equals(value)) {
+				String token = singleToken(value);
+				if ("false".equals(token)) {
 					shadowSafeZoneRequested = true;
-				} else if ("true".equals(value)) {
+				} else if ("true".equals(token)) {
 					shadowSafeZoneRequested = false;
-				} else if ("reversed".equals(value) || "safe_zone".equals(value)) {
+				} else if ("reversed".equals(token) || "safe_zone".equals(token)) {
 					shadowSafeZoneRequested = true;
 				} else {
 					ShaderLogger.LOGGER.error("Unrecognized shadow culling setting: " + value);
@@ -693,13 +696,25 @@ public class ShaderProperties {
 		return true;
 	}
 
+	// Single-token directive values (clouds, dhClouds, shadow.culling,
+	// the boolean toggles) compared against the raw properties value,
+	// so a trailing space or a capitalised spelling (clouds=OFF,
+	// sun=TRUE ) logged unrecognized and kept the default, while the
+	// neighbouring directives strip/split or trim and case-fold
+	// (particles.ordering). Normalise the one token the same way;
+	// garbage still warns and keeps the default.
+	private static String singleToken(String value) {
+		return value.strip().toLowerCase(Locale.ROOT);
+	}
+
 	// One boolean token under the sibling-toggle grammar, or null (with
 	// the sibling warning) when the token is neither true/1 nor false/0.
 	private static OptionalBoolean parseBooleanToken(String key, String token) {
-		if ("true".equals(token) || "1".equals(token)) {
+		String normalized = singleToken(token);
+		if ("true".equals(normalized) || "1".equals(normalized)) {
 			return OptionalBoolean.TRUE;
 		}
-		if ("false".equals(token) || "0".equals(token)) {
+		if ("false".equals(normalized) || "0".equals(normalized)) {
 			return OptionalBoolean.FALSE;
 		}
 		ShaderLogger.LOGGER.warn("Unexpected value for boolean key " + key + " in shaders.properties: got " + token + ", but expected either true or false");
@@ -707,9 +722,10 @@ public class ShaderProperties {
 	}
 
 	private static void handleBooleanValue(String key, String value, BooleanConsumer handler) {
-		if ("true".equals(value) || "1".equals(value)) {
+		String token = singleToken(value);
+		if ("true".equals(token) || "1".equals(token)) {
 			handler.accept(true);
-		} else if ("false".equals(value) || "0".equals(value)) {
+		} else if ("false".equals(token) || "0".equals(token)) {
 			handler.accept(false);
 		} else {
 			ShaderLogger.LOGGER.warn("Unexpected value for boolean key " + key + " in shaders.properties: got " + value + ", but expected either true or false");
@@ -723,9 +739,10 @@ public class ShaderProperties {
 
 		handledKeys.add(key);
 
-		if ("true".equals(value) || "1".equals(value)) {
+		String token = singleToken(value);
+		if ("true".equals(token) || "1".equals(token)) {
 			handler.accept(OptionalBoolean.TRUE);
-		} else if ("false".equals(value) || "0".equals(value)) {
+		} else if ("false".equals(token) || "0".equals(token)) {
 			handler.accept(OptionalBoolean.FALSE);
 		} else {
 			ShaderLogger.LOGGER.warn("Unexpected value for boolean key " + key + " in shaders.properties: got " + value + ", but expected either true or false");
@@ -1248,10 +1265,11 @@ public class ShaderProperties {
 
 	/** The shaders.properties boolean grammar: {@code true}/{@code 1} and {@code false}/{@code 0}, else null. */
 	private static Boolean parseBooleanField(String value) {
-		if ("true".equals(value) || "1".equals(value)) {
+		String token = singleToken(value);
+		if ("true".equals(token) || "1".equals(token)) {
 			return Boolean.TRUE;
 		}
-		if ("false".equals(value) || "0".equals(value)) {
+		if ("false".equals(token) || "0".equals(token)) {
 			return Boolean.FALSE;
 		}
 		return null;
