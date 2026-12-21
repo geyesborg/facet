@@ -143,12 +143,61 @@ class FixedNameColormapContractTest {
         assertEquals("assets/minecraft/optifine/colormap/foliage.png",
                 colors.fixedNamePalettePath(CustomColors.Channel.FOLIAGE),
                 "the canonical lowercase spelling wins when both ship");
-        // The consumed/shadowed fixed names are not warned about; the
-        // uppercase-extension orphan is reported like a lowercase one,
-        // and the uppercase channel name is not a fixed name.
+        // The consumed/shadowed fixed names are not warned about,
+        // including the uppercase-stem FOLIAGE.PNG shadowed by the
+        // canonical spelling; only the orphan is reported.
         assertEquals(List.of(
-                "unreferenced colormap PNGs (assets/minecraft/optifine/colormap/) x2"),
+                "unreferenced colormap PNGs (assets/minecraft/optifine/colormap/) x1"),
                 r.unsupported());
+    }
+
+    @Test
+    void uppercaseChannelStemFixedNameIsConsumed() throws IOException {
+        Map<String, byte[]> pack = new HashMap<>();
+        pack.put("assets/minecraft/optifine/colormap/WATER.png", text(""));
+        pack.put("assets/minecraft/optifine/colormap/Grass.PNG", text(""));
+        pack.put("assets/minecraft/optifine/colormap/FOLIAGE.png", text(""));
+        pack.put("assets/minecraft/optifine/colormap/waters.png", text(""));
+
+        McPatcherPackScanner.Result r = McPatcherPackScanner.scan(PackResourceSource.ofMap(pack));
+
+        CustomColors colors = r.index().customColors();
+        assertNotNull(colors, "uppercase-stem fixed names are Custom Colors content");
+        assertEquals("assets/minecraft/optifine/colormap/WATER.png",
+                colors.fixedNamePalettePath(CustomColors.Channel.WATER));
+        assertEquals("assets/minecraft/optifine/colormap/Grass.PNG",
+                colors.fixedNamePalettePath(CustomColors.Channel.GRASS));
+        assertEquals("assets/minecraft/optifine/colormap/FOLIAGE.png",
+                colors.fixedNamePalettePath(CustomColors.Channel.FOLIAGE));
+        // Near-miss stems stay orphans; consumed fixed names do not warn.
+        assertEquals(List.of(
+                "unreferenced colormap PNGs (assets/minecraft/optifine/colormap/) x1"),
+                r.unsupported());
+    }
+
+    @Test
+    void canonicalChannelStemWinsBothShipAndRootShadowsAcrossStems() throws IOException {
+        Map<String, byte[]> pack = new HashMap<>();
+        // Stem rank beats extension rank: water.PNG (exact stem) wins
+        // over WATER.png (exact extension) in the same root.
+        pack.put("assets/minecraft/optifine/colormap/WATER.png", text(""));
+        pack.put("assets/minecraft/optifine/colormap/water.PNG", text(""));
+        // The mcpatcher root shadows its optifine twin across stem
+        // spellings, even when the optifine spelling is canonical.
+        pack.put("assets/minecraft/optifine/colormap/grass.png", text(""));
+        pack.put("assets/minecraft/mcpatcher/colormap/GRASS.png", text(""));
+
+        McPatcherPackScanner.Result r = McPatcherPackScanner.scan(PackResourceSource.ofMap(pack));
+
+        CustomColors colors = r.index().customColors();
+        assertNotNull(colors);
+        assertEquals("assets/minecraft/optifine/colormap/water.PNG",
+                colors.fixedNamePalettePath(CustomColors.Channel.WATER),
+                "exact stem outranks exact extension");
+        assertEquals("assets/minecraft/mcpatcher/colormap/GRASS.png",
+                colors.fixedNamePalettePath(CustomColors.Channel.GRASS),
+                "mcpatcher root shadows optifine across stem spellings");
+        assertTrue(r.unsupported().isEmpty(), () -> "unexpected: " + r.unsupported());
     }
 
     @Test
