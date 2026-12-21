@@ -147,4 +147,43 @@ class ShaderPropertiesMalformedDirectivesContractTest {
         assertTrue(blocks.isPresent());
         assertEquals("stone", blocks.get().getProperty("block.1"));
     }
+
+    @Test
+    void nonPositiveScreenColumnsDropOnlyThatDirective(@TempDir Path tempDir) {
+        ShaderProperties zero = properties(tempDir, """
+                screen.columns = 0
+                screen.FOO.columns = -3
+                screen.BAR.columns = 2
+                """);
+        assertEquals(Optional.empty(), zero.getMainScreenColumnCount(),
+                "a zero main column count is dropped, leaving the 2/3 default");
+        assertFalse(zero.getSubScreenColumnCount().containsKey("FOO"),
+                "a negative sub-screen column count is dropped, not stored");
+        assertEquals(2, zero.getSubScreenColumnCount().get("BAR"),
+                "the well-formed sub-screen column count still lands");
+
+        ShaderProperties negative = properties(tempDir, "screen.columns = -1\nscreen.FOO.columns = 0\n");
+        assertEquals(Optional.empty(), negative.getMainScreenColumnCount(),
+                "a negative main column count is dropped, leaving the 2/3 default");
+        assertFalse(negative.getSubScreenColumnCount().containsKey("FOO"),
+                "a zero sub-screen column count is dropped, not stored");
+    }
+
+    @Test
+    void absurdScreenColumnsDropOnlyThatDirective(@TempDir Path tempDir) {
+        ShaderProperties properties = properties(tempDir, """
+                screen.columns = 2147483647
+                screen.FOO.columns = 65
+                screen.BAR.columns = 64
+                screen.BAZ.columns = 3
+                """);
+        assertEquals(Optional.empty(), properties.getMainScreenColumnCount(),
+                "an absurd main column count is dropped, leaving the 2/3 default");
+        assertFalse(properties.getSubScreenColumnCount().containsKey("FOO"),
+                "a sub-screen column count above the absurd bound is dropped, not stored");
+        assertEquals(64, properties.getSubScreenColumnCount().get("BAR"),
+                "the bound itself still lands: it is an absurdity guard, not a spec limit");
+        assertEquals(3, properties.getSubScreenColumnCount().get("BAZ"),
+                "a usual column count still lands");
+    }
 }
