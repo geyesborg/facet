@@ -1838,24 +1838,24 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     /** The transformer's {@code glMapBuffer}/{@code glMapBufferRange} route; 0 is GL's NULL. */
     public static long mapBufferRoute(int target, boolean range, long offset, long length, int access) {
         DirectGlCaptureEntry entry = installed;
-        return entry == null ? 0L : BufferStorageRecord.current().mapBufferFor(
+        return entry == null ? 0L : DirectGlCaptureBufferRoutes.mapBuffer(
                 entry.boundBuffer(target), range, offset, length, access);
     }
 
     /** The DSA mapping form: the buffer is named, not the bound target. */
     public static long mapNamedBufferRoute(int name, boolean range, long offset, long length, int access) {
-        return BufferStorageRecord.current().mapBufferFor(name, range, offset, length, access);
+        return DirectGlCaptureBufferRoutes.mapBuffer(name, range, offset, length, access);
     }
 
     /** The transformer's {@code glUnmapBuffer} route. */
     public static boolean unmapBufferRoute(int target) {
         DirectGlCaptureEntry entry = installed;
-        return entry != null && BufferStorageRecord.unmap(entry.boundBuffer(target));
+        return entry != null && DirectGlCaptureBufferRoutes.unmapBuffer(entry.boundBuffer(target));
     }
 
     /** The DSA unmap form. */
     public static boolean unmapNamedBufferRoute(int name) {
-        return BufferStorageRecord.unmap(name);
+        return DirectGlCaptureBufferRoutes.unmapBuffer(name);
     }
 
     /** The transformer's {@code glBufferData} route: mirrors the bound buffer's storage. */
