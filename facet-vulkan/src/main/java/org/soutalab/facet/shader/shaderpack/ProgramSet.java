@@ -605,34 +605,47 @@ public class ProgramSet {
 												   Function<AbsolutePackPath, String> sourceProvider, String program,
 												   ProgramSet programSet, ShaderProperties properties,
 												   BlendModeOverride defaultBlendModeOverride) {
-		AbsolutePackPath vertexPath = directory.resolve(program + ".vsh");
-		String vertexSource = sourceProvider.apply(vertexPath);
+		String vertexSource = readSource(directory, sourceProvider, program, ".vsh");
 
-		AbsolutePackPath geometryPath = directory.resolve(program + ".gsh");
-		String geometrySource = sourceProvider.apply(geometryPath);
+		String geometrySource = readSource(directory, sourceProvider, program, ".gsh");
 
 		String tessControlSource = null;
 		String tessEvalSource = null;
 		if (programSet.pack.hasFeature(org.soutalab.facet.shader.features.FeatureFlags.TESSELLATION_SHADERS)) {
-			AbsolutePackPath tessControlPath = directory.resolve(program + ".tcs");
-			tessControlSource = sourceProvider.apply(tessControlPath);
+			tessControlSource = readSource(directory, sourceProvider, program, ".tcs");
 
-			AbsolutePackPath tessEvalPath = directory.resolve(program + ".tes");
-			tessEvalSource = sourceProvider.apply(tessEvalPath);
+			tessEvalSource = readSource(directory, sourceProvider, program, ".tes");
 		}
 
-		AbsolutePackPath fragmentPath = directory.resolve(program + ".fsh");
-		String fragmentSource = sourceProvider.apply(fragmentPath);
+		String fragmentSource = readSource(directory, sourceProvider, program, ".fsh");
 
 		return new ProgramSource(program, vertexSource, geometrySource, tessControlSource, tessEvalSource,
 				fragmentSource, programSet, properties, defaultBlendModeOverride);
 	}
 
+	/**
+	 * One program stage's source: the canonical lowercase extension first,
+	 * then the stem-exact uppercase-extension spelling a Windows-authored
+	 * pack can ship ({@code composite.FSH}), which enumeration already
+	 * admitted into the include graph under its actual name. Lowercase wins
+	 * when both ship; a disabled program stays null on both spellings
+	 * because the provider keys enablement on the program name.
+	 */
+	private static String readSource(AbsolutePackPath directory,
+									 Function<AbsolutePackPath, String> sourceProvider,
+									 String program, String extension) {
+		String source = sourceProvider.apply(directory.resolve(program + extension));
+		if (source == null) {
+			source = sourceProvider.apply(
+					directory.resolve(program + extension.toUpperCase(java.util.Locale.ROOT)));
+		}
+		return source;
+	}
+
 	private static ComputeSource readComputeSource(AbsolutePackPath directory,
 												   Function<AbsolutePackPath, String> sourceProvider, String program,
 												   ProgramSet programSet) {
-		AbsolutePackPath computePath = directory.resolve(program + ".csh");
-		String computeSource = sourceProvider.apply(computePath);
+		String computeSource = readSource(directory, sourceProvider, program, ".csh");
 
 		if (computeSource == null) {
 			return null;
