@@ -856,7 +856,13 @@ public class ShaderProperties {
             final int substrEnd = key.length() - ".columns".length();
 
 			if (substrEnd <= substrBegin) {
-				return false;
+				// screen..columns names no sub-screen. Refuse it here
+				// (handled, so it cannot fall through to the screen.
+				// list handler and land as a phantom ".columns"
+				// sub-screen), like the malformed program. keys.
+				ShaderLogger.LOGGER.warn("Ignoring malformed screen columns directive \"" + key
+						+ "\" in shaders.properties: expected screen.<name>.columns");
+				return true;
 			}
 
             final String affixStrippedKey = key.substring(substrBegin, substrEnd);
@@ -958,6 +964,16 @@ public class ShaderProperties {
 		if (key.regionMatches(true, 0, prefix, 0, prefix.length())) {
 			handledKeys.add(key);
             final String prefixStrippedKey = key.substring(prefix.length());
+
+			// profile.= / profile2.= / screen.= name nothing: storing
+			// them lands a phantom empty-name profile or sub-screen
+			// no menu entry can select. Refuse log-and-drop, like
+			// the malformed program. keys; named entries unchanged.
+			if (prefixStrippedKey.isEmpty()) {
+				ShaderLogger.LOGGER.warn("Ignoring malformed directive \"" + key
+						+ "\" in shaders.properties: expected " + prefix + "<name>");
+				return;
+			}
 
 			handler.accept(prefixStrippedKey, splitWhitespacedList(value));
 		}
