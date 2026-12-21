@@ -585,7 +585,7 @@ public class ShaderProperties {
 			});
 
 			// Parse custom textures: customTexture.<name> = <path> [type format sizeX [sizeY [sizeZ]] pixelFormat pixelType]
-			handlePassDirective("customTexture.", key, value, samplerName -> {
+			handlePassDirective("customTexture.", key, value, true, samplerName -> {
 				if (!acceptCustomTexture(key)) {
 					return;
 				}
@@ -898,12 +898,15 @@ public class ShaderProperties {
 	// depending on file order. Malformed keys log-and-drop like the
 	// neighbouring directive handlers.
 	private void handleProgramEnabledDirective(String prefix, String key, String value, Consumer<String> handler) {
-		if (!key.startsWith(prefix)) {
+		// Only the known program. prefix and .enabled suffix tokens
+		// fold case; the program name between them keeps its case.
+		if (!key.regionMatches(true, 0, prefix, 0, prefix.length())) {
 			return;
 		}
 		handledKeys.add(key);
 		final String suffix = ".enabled";
-		if (!key.endsWith(suffix) || key.length() <= prefix.length() + suffix.length()) {
+		if (!key.regionMatches(true, key.length() - suffix.length(), suffix, 0, suffix.length())
+				|| key.length() <= prefix.length() + suffix.length()) {
 			ShaderLogger.LOGGER.warn("Ignoring malformed program directive \"" + key
 					+ "\" in shaders.properties: expected program.<program>.enabled");
 			return;
