@@ -596,7 +596,7 @@ public class ShaderProperties {
 				}
 			});
 
-            handlePassDirective("variable.", key, value, pass -> {
+            handlePassDirective("variable.", key, value, true, pass -> {
                 String[] parts = pass.split("\\.");
                 if (parts.length != 2) {
                     ShaderLogger.LOGGER.warn("Custom variables should take the form of `variable.<type>.<name> = <expression>. Ignoring " + key);
@@ -606,7 +606,7 @@ public class ShaderProperties {
                 customUniforms.addVariable(parts[0], parts[1], value, false);
             });
 
-			handlePassDirective("uniform.", key, value, pass -> {
+			handlePassDirective("uniform.", key, value, true, pass -> {
 				String[] parts = pass.split("\\.");
 				if (parts.length != 2) {
 					ShaderLogger.LOGGER.warn("Custom uniforms sould take the form of `uniform.<type>.<name> = <expression>. Ignoring " + key);
