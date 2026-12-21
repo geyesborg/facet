@@ -746,6 +746,15 @@ public final class HudCacheController {
     /** Frame head, called from GuiIngameMixin at the head of func_175180_a. */
     public void frameHead() {
         this.active = false;
+        // Exception hardening (#3386): if the previous frame's overlay draw threw,
+        // its RETURN seat never ran frameEnd, so the hotbar draw depth/animated
+        // flag and the back-face redirect can still be set. Clear them before any
+        // bypass early return (disabled / riding / screen) so a bypass frame
+        // cannot perpetuate the leak into later draws. On a clean frame all three
+        // are already clear and setRedirectToBackFace(false) no-ops in the runtime.
+        this.hotbarDrawDepth = 0;
+        this.hotbarDrawAnimated = false;
+        this.bridge.setRedirectToBackFace(false);
         if (!Boolean.TRUE.equals(enabledOverride)) {
             return;
         }
@@ -842,17 +851,26 @@ public final class HudCacheController {
 
     /** Frame tail, called from GuiIngameMixin at the return of func_175180_a. */
     public void frameEnd(long guiNanos) {
-        if (this.active) {
+        try {
+            // Redirect restore is unconditional (#3386): on an inactive bypass
+            // frame a leaked back-face redirect must still return to main, while
+            // the runtime frame end and composite stay gated on active so bypass
+            // frames never composite. setRedirectToBackFace(false) no-ops when
+            // the redirect is already clear.
             this.bridge.setRedirectToBackFace(false);
-            this.bridge.onFrameEnd(guiNanos);
-            this.bridge.compositeFrontIfReady();
-            maybeApplyPendingHotbarTransition();
+            if (this.active) {
+                this.bridge.onFrameEnd(guiNanos);
+                this.bridge.compositeFrontIfReady();
+                maybeApplyPendingHotbarTransition();
+            }
+        } finally {
+            // A HOTBAR Pre cancelled by a later listener may never pair with a
+            // Post, and a throwing composite must not skip the reset: never let
+            // draw depth, the animated flag, or active leak into the next frame.
+            this.hotbarDrawDepth = 0;
+            this.hotbarDrawAnimated = false;
+            this.active = false;
         }
-        // A HOTBAR Pre cancelled by a later listener may never pair with a Post;
-        // never let its draw depth leak into the next frame's item draws.
-        this.hotbarDrawDepth = 0;
-        this.hotbarDrawAnimated = false;
-        this.active = false;
     }
 
     private void fillFields(Minecraft mc) {
