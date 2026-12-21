@@ -124,6 +124,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         // The mixin checks applicability before taking ownership of the group's render call.
         if (!isBundledVanillaPostChain(specs)) {
             this.lastVanillaPostRefusal = "non-vanilla-program";
+            Discrim1494PresentProbe.noteK35ChainOutcome(1, "non-vanilla-program");
             return VanillaPostOutcome.REFUSED_UNSUPPORTED;
         }
         this.lastVanillaPostRefusal = null;
@@ -133,7 +134,9 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         VanillaPostExecutor executor = this.vanillaPost;
         // The frame owner opens the seat before it knows whether a pack will use it.
         if (ShaderPackRuntime.builtInPackActive() && ShaderPackRuntime.nativeFrameOpen()) {
-            return executor.refuseUnsupported("pack-frame-open");
+            VanillaPostOutcome refused = executor.refuseUnsupported("pack-frame-open");
+            Discrim1494PresentProbe.noteK35ChainOutcome(1, "pack-frame-open");
+            return refused;
         }
         VulkanContext context = this.context;
         VulkanCommandBufferState state = this.commandState;
@@ -141,7 +144,10 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         if (context == null || context.device() == null || this.gpuStalled
                 || this.funnel.frameTarget == null || this.commandBuffer == null
                 || state == null || !state.recording() || state.inRenderPass()) {
-            return executor.refuseUnsupported("vanilla post requires a frame recording outside a rendering instance");
+            VanillaPostOutcome refused = executor.refuseUnsupported(
+                    "vanilla post requires a frame recording outside a rendering instance");
+            Discrim1494PresentProbe.noteK35ChainOutcome(1, "not-recording");
+            return refused;
         }
         if (this.vanillaPostContext == null) {
             this.vanillaPostContext = context;
@@ -152,6 +158,12 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         }
         VanillaPostOutcome outcome = executor.run(context, this.commandBuffer, this.frameSlot, this.funnel.frameTarget,
                 this.funnel.targetRegistry, this.vanillaPostPublications, specs);
+        // #1494 K35: the chain's outcome in the census interval, with the
+        // executor's refusal reason when it refused.
+        Discrim1494PresentProbe.noteK35ChainOutcome(
+                outcome == VanillaPostOutcome.EXECUTED ? 0
+                        : outcome == VanillaPostOutcome.REFUSED_CREATION ? 2 : 1,
+                outcome == VanillaPostOutcome.EXECUTED ? null : executor.lastRefusalReason());
         if (outcome == VanillaPostOutcome.EXECUTED && this.funnel != null) {
             // Each executed pass binds a FullscreenPassPipeline (VIEWPORT/SCISSOR dynamic
             // only) into this frame's unified command buffer and issues its viewport
@@ -186,7 +198,9 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             this.vanillaPost = new VanillaPostExecutor();
         }
         this.lastVanillaPostRefusal = null;
-        return this.vanillaPost.refuseUnsupported(reason);
+        VanillaPostOutcome refused = this.vanillaPost.refuseUnsupported(reason);
+        Discrim1494PresentProbe.noteK35ChainOutcome(1, reason);
+        return refused;
     }
 
     public String lastVanillaPostRefusalReason() {

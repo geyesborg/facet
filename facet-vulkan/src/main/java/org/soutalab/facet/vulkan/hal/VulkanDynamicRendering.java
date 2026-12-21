@@ -203,7 +203,8 @@ public final class VulkanDynamicRendering {
                         .facet$pairColorImageForView(k32View.imageViewHandle());
                 if (k32PairImg != 0L) {
                     org.soutalab.facet.vulkan.Discrim1494PresentProbe.noteK32PairPassBegin(
-                            k32PairImg, loadOp(k32View.loadOp()), k32DrawsStart);
+                            k32PairImg, loadOp(k32View.loadOp()), k32DrawsStart,
+                            org.soutalab.facet.vulkan.Discrim1494PresentProbe.K35_SEAT_FUNNEL);
                 }
             }
         }
