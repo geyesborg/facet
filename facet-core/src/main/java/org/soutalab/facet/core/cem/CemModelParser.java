@@ -226,20 +226,34 @@ public final class CemModelParser {
             String modelRef = optionalString(new CemJson.Obj(merged), "model");
             if (modelRef != null) {
                 String resolvedPath = resolveJpmPath(jemPath, modelRef);
-                byte[] bytes;
+                byte[] bytes = null;
                 try {
-                    bytes = loader.read(resolvedPath);
-                    if (bytes == null) {
-                        // Windows-authored packs ship hat.JPM beside a bare
-                        // "hat" ref (or name hat.JPM while the file is
-                        // hat.jpm) in a zip / on a case-sensitive file
-                        // system. The resolved spelling is read first, so
-                        // the canonical lowercase file wins a bare ref;
-                        // the other-case extension twin is the fallback.
-                        String stem = resolvedPath.substring(0, resolvedPath.length() - 4);
-                        String twin = resolvedPath.endsWith(".jpm") ? stem + ".JPM" : stem + ".jpm";
-                        if (!twin.equals(resolvedPath)) {
-                            bytes = loader.read(twin);
+                    // Windows-authored packs ship hat.JPM beside a bare
+                    // "hat" ref (or name hat.JPM while the file is
+                    // hat.jpm) in a zip / on a case-sensitive file
+                    // system, and the mixed spellings (hat.Jpm) are the
+                    // same authoring accident: resolveJpmPath already
+                    // keeps any-case .jpm as authored, so every
+                    // extension case variant is a possible file. The
+                    // resolved spelling is read first, so the canonical
+                    // lowercase file wins a bare ref and an authored
+                    // spelling wins its own file; .jpm/.JPM come next,
+                    // then the mixed spellings. The stem and folders
+                    // stay exact.
+                    String stem = resolvedPath.substring(0, resolvedPath.length() - 4);
+                    List<String> candidates = new ArrayList<>();
+                    candidates.add(resolvedPath);
+                    for (String ext : List.of(".jpm", ".JPM", ".Jpm", ".jPm",
+                            ".jpM", ".JPm", ".JpM", ".jPM")) {
+                        String candidate = stem + ext;
+                        if (!candidates.contains(candidate)) {
+                            candidates.add(candidate);
+                        }
+                    }
+                    for (String candidate : candidates) {
+                        bytes = loader.read(candidate);
+                        if (bytes != null) {
+                            break;
                         }
                     }
                 } catch (IOException e) {
