@@ -221,8 +221,8 @@ public class ProgramDirectives {
 	}
 
 	/**
-	 * The {@code RENDERTARGETS} list, in order, each target once. A token that is empty (before or
-	 * between commas), not a number, negative, or above the last color buffer
+	 * The {@code RENDERTARGETS} list, in order, each target once. A token that is empty (before,
+	 * between, or after commas), not a number, negative, or above the last color buffer
 	 * ({@code IrisLimits.MAX_COLOR_BUFFERS - 1}; colortex16 and up do not exist) makes the whole
 	 * directive unusable: null, for the same reason as {@link #parseDigits}. A blank directive is
 	 * the empty list.
@@ -234,7 +234,9 @@ public class ProgramDirectives {
 
 		java.util.LinkedHashSet<Integer> buffers = new java.util.LinkedHashSet<>();
 
-		for (String token : digitListString.split(",")) {
+		// Limit -1 keeps the trailing empty token: split(",") discards it, so
+		// "0,1," landed as [0, 1] instead of refusing like ",0" and "0,,1".
+		for (String token : digitListString.split(",", -1)) {
 			String trimmed = token.trim();
 
 			try {
