@@ -112,4 +112,33 @@ class LanguageMapTranslateContractTest {
         assertEquals(Optional.of("Canonical"), map.translate("en_us", "option.SHADOWS"));
         assertEquals(Optional.of("Schatten"), map.translate("de_DE", "option.SHADOWS"));
     }
+
+    @Test
+    void anUppercaseLangFolderLoadsAndLowercaseWins(@TempDir Path dir) throws IOException {
+        // ShaderPack always asks for shaders/lang; a pack shipping only
+        // shaders/LANG lost every translation on a case-sensitive file system
+        Path upper = Files.createDirectory(dir.resolve("LANG"));
+        Files.writeString(upper.resolve("en_us.lang"), "option.SHADOWS=UpperFolder\n",
+                StandardCharsets.UTF_8);
+        LanguageMap map = new LanguageMap(dir.resolve("lang"));
+        assertEquals(Optional.of("UpperFolder"), map.translate("en_us", "option.SHADOWS"));
+
+        // both spellings ship: the canonical lowercase folder wins
+        Path lower = Files.createDirectory(dir.resolve("lang"));
+        Files.writeString(lower.resolve("en_us.lang"), "option.SHADOWS=LowerFolder\n",
+                StandardCharsets.UTF_8);
+        assertEquals(Optional.of("LowerFolder"),
+                new LanguageMap(dir.resolve("lang")).translate("en_us", "option.SHADOWS"));
+    }
+
+    @Test
+    void aRegularFileNamedLangDoesNotFallThroughToUppercase(@TempDir Path dir) throws IOException {
+        Files.writeString(dir.resolve("lang"), "not a folder", StandardCharsets.UTF_8);
+        Path upper = Files.createDirectory(dir.resolve("LANG"));
+        Files.writeString(upper.resolve("en_us.lang"), "option.SHADOWS=UpperFolder\n",
+                StandardCharsets.UTF_8);
+        // present-but-not-a-folder keeps the warn-and-ignore, no fall-through
+        assertEquals(Optional.empty(),
+                new LanguageMap(dir.resolve("lang")).translate("en_us", "option.SHADOWS"));
+    }
 }
