@@ -913,7 +913,7 @@ public final class SkyLayer {
         }
     }
 
-/**
+    /**
      * Parses a {@code rotate=}/{@code fade=} boolean. The grammar is
      * {@code true}/{@code 1}/{@code on}/{@code yes} and
      * {@code false}/{@code 0}/{@code off}/{@code no} (case-insensitive):
