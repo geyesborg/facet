@@ -591,10 +591,14 @@ public class ShaderProperties {
 				// cap slot. A sampler identifier has no
 				// dimension-qualified form, so any slash is
 				// malformed; a slash after a dot is already truncated
-				// away above. Refuse log-and-drop here only, so the
-				// flip. two-arg sibling stays untouched, before any
-				// slot is spent.
-				if (samplerName.indexOf('/') >= 0) {
+				// away above. A whitespace-bearing name
+				// (texture.composite.foo\ bar, an escaped space in
+				// the properties key) is the same phantom, since no
+				// GLSL identifier contains whitespace. Refuse
+				// log-and-drop here only, so the flip. two-arg
+				// sibling stays untouched, before any slot is spent.
+				if (samplerName.indexOf('/') >= 0
+						|| samplerName.chars().anyMatch(Character::isWhitespace)) {
 					ShaderLogger.LOGGER.warn("Ignoring malformed texture directive \"" + key
 							+ "\" in shaders.properties: expected texture.<stage>.<sampler>");
 					return;
