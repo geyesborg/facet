@@ -40,6 +40,7 @@ class HudCacheControllerBatchingTest {
         boolean redirectActive;
         final List<Boolean> transitions = new ArrayList<>();
         int frameEnds;
+        int abandons;
         int composites;
         long cycles;
         int structuralInvalidations;
@@ -90,6 +91,11 @@ class HudCacheControllerBatchingTest {
         @Override
         public void onFrameEnd(long guiNanos) {
             this.frameEnds++;
+        }
+
+        @Override
+        public void abandonPass() {
+            this.abandons++;
         }
 
         @Override
@@ -803,6 +809,90 @@ class HudCacheControllerBatchingTest {
         assertEquals(2, bridge.postAllSkips);
         assertEquals(1, bridge.postAllCaptures);
         assertEquals(1, bridge.postAllLiveDraws);
+    }
+
+    /**
+     * Drives the LOWEST abort seat the way the bus would after a later listener
+     * cancelled Pre(ALL). Reflective so this contract fails by assertion, not by
+     * compilation, on a controller without the seat; the seat's priority and
+     * receiveCanceled shape are pinned by the annotation test below. (Posting to a
+     * real EventBus cannot drive this in the unit environment: registration
+     * silently no-ops without an active mod container, verified by empty
+     * listener lists on MinecraftForge.EVENT_BUS.)
+     */
+    private static void deliverPreAllToAbortSeat(
+            HudCacheController controller, RenderGameOverlayEvent.Pre event) throws Exception {
+        try {
+            Method seat = HudCacheController.class.getMethod(
+                    "onOverlayPreAllCancelled", RenderGameOverlayEvent.Pre.class);
+            seat.invoke(controller, event);
+        } catch (NoSuchMethodException missingSeat) {
+            // No abort seat: the frame-end assertions below are the failure.
+        }
+    }
+
+    @Test
+    void laterListenerCancellingPreAllAbortsFrameWithoutCompositeOrPassCompletion()
+            throws Exception {
+        // Forge's pre(ALL) gate returns from renderGameOverlay when a later listener
+        // cancels it: no element and no Post(ALL) runs, but frameHead already started
+        // a pass and the RETURN seat still fires frameEnd. The frame must present
+        // nothing cached over the hidden HUD and must abandon, not complete, the pass
+        // (completing a final pass would flip to a face missing that pass's elements).
+        // Calls below run in bus priority order: Facet's HIGHEST gate, a NORMAL
+        // whole-HUD-hide listener, then Facet's LOWEST abort seat.
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.rebuilding = true;
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+
+        RenderGameOverlayEvent.Pre all = pre(ElementType.ALL);
+        controller.onOverlayPre(all);
+        assertFalse(all.isCanceled(), "Facet's gate never cancels Pre(ALL) itself");
+        all.setCanceled(true);
+        deliverPreAllToAbortSeat(controller, all);
+        controller.frameEnd(1L);
+        assertEquals(0, bridge.composites,
+                "cached HUD must not composite over a frame another mod hid");
+        assertEquals(0, bridge.frameEnds, "the pass must not complete as if captured");
+        assertEquals(1, bridge.abandons, "the pass must be abandoned exactly once");
+        assertFalse(bridge.redirectActive);
+
+        // Neighbour: the next normal frame is unaffected.
+        controller.setActiveForTest(true);
+        controller.onOverlayPre(pre(ElementType.ALL));
+        controller.onOverlayPre(pre(ElementType.HEALTH));
+        controller.frameEnd(1L);
+        assertEquals(1, bridge.composites, "normal frame still composites");
+        assertEquals(1, bridge.frameEnds, "normal frame still completes its pass");
+        assertEquals(1, bridge.abandons);
+
+        // Neighbour: if a still-later listener un-cancels Pre(ALL) and elements run,
+        // the overlay proceeded, so the abort mark must not suppress that frame.
+        controller.setActiveForTest(true);
+        RenderGameOverlayEvent.Pre uncancelled = pre(ElementType.ALL);
+        controller.onOverlayPre(uncancelled);
+        uncancelled.setCanceled(true);
+        deliverPreAllToAbortSeat(controller, uncancelled);
+        controller.onOverlayPre(pre(ElementType.HEALTH));
+        controller.frameEnd(1L);
+        assertEquals(2, bridge.composites,
+                "an overlay that proceeded after Pre(ALL) must present normally");
+        assertEquals(2, bridge.frameEnds);
+        assertEquals(1, bridge.abandons);
+    }
+
+    @Test
+    void preAllCancelSeatRunsAtLowestPriorityReceivingCancelledEvents() throws Exception {
+        // Default handlers never run on a cancelled event, so the abort seat only
+        // works as LOWEST + receiveCanceled: it must observe the final cancellation
+        // state after every ordinary listener has had its say.
+        Method seat = HudCacheController.class.getMethod(
+                "onOverlayPreAllCancelled", RenderGameOverlayEvent.Pre.class);
+        SubscribeEvent annotation = seat.getAnnotation(SubscribeEvent.class);
+        assertEquals(EventPriority.LOWEST, annotation.priority());
+        assertTrue(annotation.receiveCanceled(),
+                "the Pre(ALL) abort seat must receive cancelled events");
     }
 
     @Test
