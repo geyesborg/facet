@@ -459,19 +459,6 @@ public class IrisFunctions {
 				// atan(vec, vec)) were registered, so
 				// sin(sunVec) over a declared vecN dropped the
 				// custom uniform, unlike sign/fract/round.
-				IrisFunctions.addFloatVecUnary("radians", (a) -> (float) Math.toRadians(a));
-				IrisFunctions.addFloatVecUnary("degrees", (a) -> (float) Math.toDegrees(a));
-				IrisFunctions.addFloatVecUnary("sin", (a) -> (float) Math.sin(a));
-				IrisFunctions.addFloatVecUnary("cos", (a) -> (float) Math.cos(a));
-				IrisFunctions.addFloatVecUnary("tan", (a) -> (float) Math.tan(a));
-				IrisFunctions.addFloatVecUnary("asin", (a) -> (float) Math.asin(a));
-				IrisFunctions.addFloatVecUnary("acos", (a) -> (float) Math.acos(a));
-				IrisFunctions.addFloatVecUnary("atan", (a) -> (float) Math.atan(a));
-				IrisFunctions.addFloatVecUnary("sinh", (a) -> (float) Math.sinh(a));
-				IrisFunctions.addFloatVecUnary("cosh", (a) -> (float) Math.cosh(a));
-				IrisFunctions.addFloatVecUnary("tanh", (a) -> (float) Math.tanh(a));
-				IrisFunctions.addFloatVecUnary("asinh", (a) -> (float) Math.log(a + Math.sqrt((double) a * a + 1.0)));
-				IrisFunctions.addFloatVecUnary("acosh", (a) -> (float) Math.log(a + Math.sqrt((double) a * a - 1.0)));
 				IrisFunctions.addFloatVecUnary("atanh", (a) -> (float) (0.5 * Math.log((1.0 + a) / (1.0 - a))));
 			}
 			{
@@ -991,7 +978,6 @@ public class IrisFunctions {
 				// Scalar-broadcast mirrors, as min/max already have:
 				// step(edgeVec, 0.5), step(cellVec, 240) and
 				// step(0, cellVec) were unregistered and dropped.
-				IrisFunctions.addVecScalarBinary("step", (edge, x) -> (x < edge) ? 0.0f : 1.0f);
 				IrisFunctions.addIntVecScalarBinary("step", (edge, x) -> (x < edge) ? 0 : 1);
 				IrisFunctions.addScalarIntVecBinary("step", (edge, x) -> (x < edge) ? 0 : 1);
 			}
