@@ -926,6 +926,12 @@ public class IrisFunctions {
 						(a, b, c) -> (float) Math.fma(a, b, c));
 				IrisFunctions.addVecScalarScalarTernary("fma",
 						(a, b, c) -> (float) Math.fma(a, b, c));
+				// The scalar-first/middle broadcast mirrors were
+				// missing, so fma(gain, sunVec, biasVec),
+				// fma(sunVec, gain, biasVec), fma(gain, scale,
+				// biasVec) and fma(gain, sunVec, bias) dropped.
+				IrisFunctions.addFmaBroadcastTernary(
+						(a, b, c) -> (float) Math.fma(a, b, c));
 
 				IrisFunctions.<II2IFunction>addVectorizable("step", (edge, x) -> (x < edge) ? 0 : 1);
 				IrisFunctions.addIntVecBinary("step", (edge, x) -> (x < edge) ? 0 : 1);
@@ -3504,6 +3510,81 @@ public class IrisFunctions {
 					float[] out = new float[c.length];
 					for (int i = 0; i < c.length; i++) {
 						out[i] = op.apply(a, b, c[i]);
+					}
+					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+		}
+	}
+
+	// Remaining fma broadcast forms: (float, vecN, vecN),
+	// (vecN, float, vecN), (float, float, vecN) and
+	// (float, vecN, float), the scalar applying to every
+	// component in operand order. Dedicated name so it does
+	// not collide with helpers in open pull requests.
+	static void addFmaBroadcastTernary(FloatTernaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = floatVecType(size);
+			add("fma", new AbstractTypedFunction(type, new Type[]{Type.Float, type, type}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float a = functionReturn.floatReturn;
+					params[1].evaluateTo(context, functionReturn);
+					float[] b = floatVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					float[] c = floatVecComponents(functionReturn.objectReturn);
+					float[] out = new float[b.length];
+					for (int i = 0; i < b.length; i++) {
+						out[i] = op.apply(a, b[i], c[i]);
+					}
+					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+			add("fma", new AbstractTypedFunction(type, new Type[]{type, Type.Float, type}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float[] a = floatVecComponents(functionReturn.objectReturn);
+					params[1].evaluateTo(context, functionReturn);
+					float b = functionReturn.floatReturn;
+					params[2].evaluateTo(context, functionReturn);
+					float[] c = floatVecComponents(functionReturn.objectReturn);
+					float[] out = new float[a.length];
+					for (int i = 0; i < a.length; i++) {
+						out[i] = op.apply(a[i], b, c[i]);
+					}
+					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+			add("fma", new AbstractTypedFunction(type, new Type[]{Type.Float, Type.Float, type}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float a = functionReturn.floatReturn;
+					params[1].evaluateTo(context, functionReturn);
+					float b = functionReturn.floatReturn;
+					params[2].evaluateTo(context, functionReturn);
+					float[] c = floatVecComponents(functionReturn.objectReturn);
+					float[] out = new float[c.length];
+					for (int i = 0; i < c.length; i++) {
+						out[i] = op.apply(a, b, c[i]);
+					}
+					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+			add("fma", new AbstractTypedFunction(type, new Type[]{Type.Float, type, Type.Float}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float a = functionReturn.floatReturn;
+					params[1].evaluateTo(context, functionReturn);
+					float[] b = floatVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					float c = functionReturn.floatReturn;
+					float[] out = new float[b.length];
+					for (int i = 0; i < b.length; i++) {
+						out[i] = op.apply(a, b[i], c);
 					}
 					functionReturn.objectReturn = buildFloatVec(out);
 				}
