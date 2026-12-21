@@ -93,6 +93,40 @@ class CitLayerTextureContractTest {
     }
 
     @Test
+    void uppercaseLayerSuffixSwapsDigitKeepingAuthorSpelling() {
+        // Named texture.<material>_LAYER_N keys and .PNG are already
+        // recognised in any case; a bare texture naming the uppercase
+        // layer sheet must swap the digit instead of deriving a dead
+        // diamond_LAYER_1_layer_2.
+        CitRule upper = rule("type=armor\nitems=minecraft:diamond_chestplate\n"
+                + "texture=diamond_LAYER_1.PNG\n");
+        assertEquals("minecraft:optifine/cit/armor/diamond_LAYER_1.PNG",
+                CitArmorTextures.textureFor(upper, CitArmorTextures.LAYER_MAIN, false));
+        assertEquals("minecraft:optifine/cit/armor/diamond_LAYER_2.PNG",
+                CitArmorTextures.textureFor(upper, CitArmorTextures.LAYER_LEGGINGS, false));
+        assertEquals("minecraft:optifine/cit/armor/diamond_LAYER_1_OVERLAY.PNG",
+                CitArmorTextures.textureFor(upper, CitArmorTextures.LAYER_MAIN, true));
+
+        CitRule mixed = rule("type=armor\nitems=minecraft:leather_chestplate\n"
+                + "texture=leather_Layer_2\n");
+        assertEquals("minecraft:optifine/cit/armor/leather_Layer_1.png",
+                CitArmorTextures.textureFor(mixed, CitArmorTextures.LAYER_MAIN, false));
+        assertEquals("minecraft:optifine/cit/armor/leather_Layer_2_overlay.png",
+                CitArmorTextures.textureFor(mixed, CitArmorTextures.LAYER_LEGGINGS, true));
+
+        // Controls: bare base and lowercase suffix derivation unchanged,
+        // and a non-layer digit is not a layer suffix.
+        CitRule bare = rule("type=armor\nitems=minecraft:diamond_chestplate\n"
+                + "texture=diamond\n");
+        assertEquals("minecraft:optifine/cit/armor/diamond_layer_1_overlay.png",
+                CitArmorTextures.textureFor(bare, CitArmorTextures.LAYER_MAIN, true));
+        CitRule other = rule("type=armor\nitems=minecraft:diamond_chestplate\n"
+                + "texture=diamond_LAYER_3\n");
+        assertEquals("minecraft:optifine/cit/armor/diamond_LAYER_3_layer_1.png",
+                CitArmorTextures.textureFor(other, CitArmorTextures.LAYER_MAIN, false));
+    }
+
+    @Test
     void duplicateNamedSheetLastValueWins() {
         CitRule rule = rule("type=armor\nitems=minecraft:diamond_chestplate\n"
                 + "texture.diamond_layer_1=first\ntexture.diamond_layer_1=second\n");
