@@ -41,7 +41,16 @@ public enum TextureStage {
 	COMPOSITE_AND_FINAL;
 
 	public static Optional<TextureStage> parse(String name) {
-		return switch (name) {
+		if (name == null) {
+			return Optional.empty();
+		}
+		// The stage is a single token from pack text
+		// (texture.COMPOSITE.<name> in shaders.properties); the
+		// raw-definition tokens in the same directive are
+		// case-normalised, so recognise it stripped any-case
+		// instead of warning unknown stage and dropping the
+		// custom texture.
+		return switch (name.trim().toLowerCase(java.util.Locale.ROOT)) {
 			case "setup" -> Optional.of(SETUP);
 			case "begin" -> Optional.of(BEGIN);
 			case "shadowcomp" -> Optional.of(SHADOWCOMP);
