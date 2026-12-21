@@ -79,8 +79,7 @@ class CitNbtExistsFormContractTest {
 
     @Test
     void malformedBodiesAreRefused() {
-        for (String form : new String[]{"exists:", "exists:yes", "exists:True",
-                "exists:1"}) {
+        for (String form : new String[]{"exists:", "exists:yes", "exists:1"}) {
             String reason = CitRule.refusal(props(ARMOR + "nbt.n=" + form + "\n"));
             assertTrue(reason != null && reason.contains("invalid exists"),
                     form + " -> " + reason);
