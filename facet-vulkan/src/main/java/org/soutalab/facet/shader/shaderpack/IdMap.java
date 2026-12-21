@@ -17,6 +17,7 @@ import org.soutalab.facet.shader.shaderpack.materialmap.TagEntry;
 import org.soutalab.facet.shader.shaderpack.option.ShaderPackOptions;
 import org.soutalab.facet.shader.shaderpack.preprocessor.PropertiesPreprocessor;
 import java.util.Collection;
+import java.util.Locale;
 import java.util.function.Supplier;
 
 import java.io.IOException;
@@ -181,23 +182,42 @@ public class IdMap {
         return Optional.of(properties);
     }
 
+    /**
+     * The case spellings of a fixed {@code <stem>.properties} name in
+     * precedence order: exact, uppercase extension, uppercase stem,
+     * both uppercase. A name without the extension has only itself.
+     */
+    private static List<String> propertiesSpellings(String name) {
+        if (!name.endsWith(".properties")) {
+            return List.of(name);
+        }
+        String stem = name.substring(0, name.length() - ".properties".length());
+        String upperStem = stem.toUpperCase(Locale.ROOT);
+        return List.of(name, stem + ".PROPERTIES", upperStem + ".properties",
+                upperStem + ".PROPERTIES");
+    }
+
     private static String readProperties(Path shaderPath, String name) {
         try {
-            try {
-                return Files.readString(shaderPath.resolve(name), StandardCharsets.ISO_8859_1);
-            } catch (NoSuchFileException missing) {
-                // Windows-authored packs ship block.PROPERTIES; inside a zip or on a
-                // case-sensitive file system the exact lowercase name misses and the
-                // id map is silently dead. The stem stays exact, the canonical
-                // lowercase spelling above wins when both ship, and only absence
-                // falls through - a present but unreadable file still errors below.
-                if (!name.endsWith(".properties")) {
-                    throw missing;
+            // Windows-authored packs ship BLOCK.properties or
+            // block.PROPERTIES; inside a zip or on a case-sensitive file
+            // system the exact lowercase name misses and the id map is
+            // silently dead. Fall back through the other case spellings,
+            // an exact stem outranking an exact extension (so
+            // block.PROPERTIES beats BLOCK.properties), so the
+            // canonical lowercase spelling wins when several ship. Only
+            // absence falls through - a present but unreadable file
+            // still errors below.
+            NoSuchFileException missing = null;
+            for (String candidate : propertiesSpellings(name)) {
+                try {
+                    return Files.readString(shaderPath.resolve(candidate),
+                            StandardCharsets.ISO_8859_1);
+                } catch (NoSuchFileException e) {
+                    missing = e;
                 }
-                return Files.readString(shaderPath.resolve(
-                        name.substring(0, name.length() - ".properties".length()) + ".PROPERTIES"),
-                        StandardCharsets.ISO_8859_1);
             }
+            throw missing;
         } catch (NoSuchFileException e) {
             ShaderLogger.LOGGER.debug("An " + name + " file was not found in the current shaderpack");
             return null;
