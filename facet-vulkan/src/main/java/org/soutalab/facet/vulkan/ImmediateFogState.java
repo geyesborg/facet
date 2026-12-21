@@ -110,7 +110,23 @@ public final class ImmediateFogState {
         colorInternal(r, g, b, a, false);
     }
 
+    /**
+     * Whether a fog colour can be stored: every component finite. A
+     * non-finite component is refused by both fog stores with no mutation
+     * and no fed flag, the same rule {@link #validParameter} applies to the
+     * scalar parameters - storing it marked the parameters fed and handed
+     * NaN/Infinity to the terrain FogBlock and the immediate snapshot.
+     * Finite values are stored as given. Shared so the table store and this
+     * owner cannot drift on the rule.
+     */
+    public static boolean validColor(float r, float g, float b, float a) {
+        return Float.isFinite(r) && Float.isFinite(g) && Float.isFinite(b) && Float.isFinite(a);
+    }
+
     private void colorInternal(float r, float g, float b, float a, boolean genuine) {
+        if (!validColor(r, g, b, a)) {
+            return;
+        }
         if (genuine) {
             this.parametersFed = true;
             this.colorArrivals++;
