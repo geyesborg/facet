@@ -34,6 +34,7 @@ public class IrisOptions {
 	static final UnaryOp Not = new UnaryOp("not");
 	static final UnaryOp Negate = new UnaryOp("negate");
 	static final UnaryOp BitwiseNot = new UnaryOp("bitwiseNot");
+	static final UnaryOp Plus = new UnaryOp("plus");
 
 	static {
 		final ParserOptions.Builder builder = new ParserOptions.Builder();
@@ -69,6 +70,7 @@ public class IrisOptions {
 		builder.addUnaryOp("!", Not);
 		builder.addUnaryOp("-", Negate);
 		builder.addUnaryOp("~", BitwiseNot);
+		builder.addUnaryOp("+", Plus);
 
 		options = builder.build();
 	}
