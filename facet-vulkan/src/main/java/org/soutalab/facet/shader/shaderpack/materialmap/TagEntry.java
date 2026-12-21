@@ -11,7 +11,14 @@ public record TagEntry(NamespacedId id, Map<String, String> propertyPredicates) 
 		}
 
 		String tag = entry.charAt(0) == '%' ? entry.substring(1) : entry;
-		String[] fields = tag.split(":");
+		String[] fields = tag.split(":", -1);
+		if (fields.length > 1 && fields[fields.length - 1].isEmpty()) {
+			// A trailing colon leaves an empty field the author meant to narrow
+			// with; dropping it would widen the tag to every member, so the
+			// whole entry is refused (IdMap logs and drops it).
+			throw new IllegalArgumentException("Malformed material tag '" + entry
+					+ "'. A trailing ':' needs a field after it.");
+		}
 		if (fields.length == 1) {
 			return new TagEntry(new NamespacedId("minecraft", tag), Map.of());
 		}
