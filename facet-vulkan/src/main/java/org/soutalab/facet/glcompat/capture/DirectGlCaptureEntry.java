@@ -3481,13 +3481,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         if (name == 0) {
             return 0;
         }
-        NativeGeometryBuffer nativeBuffer = NativeGeometryBuffer.find(name);
-        if (nativeBuffer != null) {
-            return (int) nativeBuffer.byteSize();
-        }
-        ByteBuffer storage = GlsmBufferState.current().storage(name);
-        return storage == null ? 0
-                : BufferStorageRecord.current().logicalSizeOf(name, storage.capacity());
+        return (int) DirectGlCaptureBufferQuery.bufferSize(name);
     }
 
     private void infoLogAnswer(GlFn fn, long[] c) {
