@@ -1350,6 +1350,22 @@ public class ShaderProperties {
 				samplerName = null;
 			}
 
+			// A dotted or slash-bearing sampler name
+			// (image.foo = bar.baz / bar/baz ...) names no sampler:
+			// stored as-is it lands as a phantom sampler no GLSL
+			// identifier lookup can match, spending one of the 16
+			// image slots - the value-side sibling of the dotted/
+			// slash image name refused in the image. handler. A
+			// sampler identifier has no dimension-qualified form,
+			// so any slash is malformed. Refuse log-and-drop here;
+			// named and none/null forms are unchanged.
+			if (samplerName != null && (samplerName.indexOf('.') >= 0
+					|| samplerName.indexOf('/') >= 0)) {
+				ShaderLogger.LOGGER.error("Invalid custom image sampler name for {}: {} (expected a plain sampler name or none), ignoring",
+						imageName, samplerName);
+				return;
+			}
+
 			// Locale.ROOT on all three parses (MO-4): the format names are ASCII,
 			// and a locale-sensitive uppercase breaks them (tr-TR turns the 'i'
 			// of "unsigned_int" into 'İ' and the parse fails).
