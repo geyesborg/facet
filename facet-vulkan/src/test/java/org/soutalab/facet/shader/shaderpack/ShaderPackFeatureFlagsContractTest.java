@@ -13,6 +13,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.soutalab.facet.shader.features.FeatureFlags;
+import org.soutalab.facet.shader.features.PackCompilerCapabilities;
 
 /**
  * {@code iris.features.required} / {@code .optional} in shaders.properties: an unrecognized
@@ -62,6 +63,31 @@ class ShaderPackFeatureFlagsContractTest {
                 "refusal must name the flag, got: " + thrown.getMessage());
         assertTrue(thrown.getMessage().contains("shader engine"),
                 "refusal must carry the support status, got: " + thrown.getMessage());
+    }
+
+    @Test
+    void requiredHardwareSplitFlagRefusesAsUnsupportedOnThisDevice(@TempDir Path tempDir)
+            throws IOException {
+        // #2785: the engine supplies compute, this device does not - the
+        // refusal must name the device axis, not the engine, per flag, so a
+        // mixed refusal still says which flag is which.
+        Path shaders = packDir(tempDir,
+                "iris.features.required=COMPUTE_SHADERS SEPARATE_HARDWARE_SAMPLERS\n");
+        PackCompilerCapabilities previous = PackCompilerCapabilities.active();
+        PackCompilerCapabilities.setActive(new PackCompilerCapabilities(
+                false, true, true, true, false, true, 450, 8, 8, 8, true, true));
+        try {
+            IOException thrown = assertThrows(IOException.class,
+                    () -> new ShaderPack(shaders, Map.of(), List.of()));
+            assertTrue(thrown.getMessage().contains(
+                    "Compute Shaders (Unsupported on this device)"),
+                    "device-split flag must carry the device axis, got: " + thrown.getMessage());
+            assertTrue(thrown.getMessage().contains(
+                    "Separate Hardware Samplers (Unsupported by Facet shader engine)"),
+                    "engine-unsupported flag must carry the engine axis, got: " + thrown.getMessage());
+        } finally {
+            PackCompilerCapabilities.setActive(previous);
+        }
     }
 
     @Test

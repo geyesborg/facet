@@ -303,18 +303,20 @@ public class ShaderPack {
 		for (String flag : shaderProperties.getRequiredFeatureFlags()) {
 			if (FeatureFlags.isInvalid(flag)) {
                 final FeatureFlags resolved = FeatureFlags.getValue(flag);
+				// Each recognized flag carries its own support axis (#2785): a
+				// hardware-split flag says unsupported on this device, an
+				// engine-unsupported flag says so by name, and a mixed refusal
+				// never leaves which flag is which to guesswork - the field
+				// report this message feeds ranks flags by that axis.
 				namedInvalidRequired.add(resolved == FeatureFlags.UNKNOWN
-						? "\"" + flag + "\" (unrecognized)" : resolved.getHumanReadableName());
+						? "\"" + flag + "\" (unrecognized)"
+						: resolved.getHumanReadableName() + " ("
+								+ resolved.getSupportStatus(PackCompilerCapabilities.active()) + ")");
 			}
 		}
 		if (!namedInvalidRequired.isEmpty()) {
-			List<FeatureFlags> recognizedInvalid = shaderProperties.getRequiredFeatureFlags().stream()
-					.filter(FeatureFlags::isInvalid).map(FeatureFlags::getValue)
-					.filter(flag -> flag != FeatureFlags.UNKNOWN).collect(Collectors.toList());
-            final String support = recognizedInvalid.isEmpty() ? ""
-					: " (" + FeatureFlags.getInvalidStatus(recognizedInvalid) + ")";
 			throw new IOException("Shader pack requires feature flags it cannot run without: "
-					+ namedInvalidRequired + support);
+					+ namedInvalidRequired);
 		}
 
 		List<String> namedInvalidOptional = new ArrayList<>();
