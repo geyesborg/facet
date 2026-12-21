@@ -261,6 +261,19 @@ public final class CommandBufferExecutor {
                         GLSMBlend.glBlendEquationSeparate(modeRgb, modeAlpha);
                     }
                 }
+                case GLCommand.PIXEL_STORE_I -> {
+                    final int pname = memGetInt(ptr);
+                    final int param = memGetInt(ptr + 4);
+                    ptr += 8;
+                    GLSMTextures.glPixelStorei(pname, param);
+                }
+                case GLCommand.BIND_MULTI_TEXTURE_EXT -> {
+                    final int texunit = memGetInt(ptr);
+                    final int target = memGetInt(ptr + 4);
+                    final int texture = memGetInt(ptr + 8);
+                    ptr += 12;
+                    GLSMTextures.glBindMultiTextureEXT(texunit, target, texture);
+                }
                 case GLCommand.COLOR_MASK -> {
                     final boolean r = memGetInt(ptr) != 0;
                     final boolean g = memGetInt(ptr + 4) != 0;

@@ -804,7 +804,8 @@ public final class GLSMTextures {
 
     public static void glPixelStorei(int pname, int param) {
         rejectExitCapture();
-        requireNotRecording("glPixelStorei in display lists not yet implemented - if you see this, please report!");
+        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordPixelStorei(pname, param));
+        if (mode == RecordMode.COMPILE) return;
         if (isCachingEnabled()) {
             if (PixelStoreState.isPack(pname)) {
                 ctx().pixelPackState = ctx().pixelPackState.with(pname, param);
@@ -1160,7 +1161,8 @@ public final class GLSMTextures {
     }
 
     public static void glBindMultiTextureEXT(int texunit, int target, int texture) {
-        requireNotRecording("glBindMultiTextureEXT in display lists not yet implemented");
+        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordBindMultiTextureEXT(texunit, target, texture));
+        if (mode == RecordMode.COMPILE) return;
         if (isValidTextureUnit(texunit - GL13.GL_TEXTURE0, texunit, "glBindMultiTextureEXT")) {
             final int saved = getActiveTextureUnit();
             glActiveTexture(texunit);
