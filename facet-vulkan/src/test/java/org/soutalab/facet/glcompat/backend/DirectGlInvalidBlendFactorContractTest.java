@@ -9,7 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * glBlendFunc, glBlendFuncSeparate and glBlendFuncSeparatei accept
  * only the blend factors; any other value generates GL_INVALID_ENUM
  * and leaves the recorded state unchanged. The tracker recorded any
- * value verbatim, so the GL_BLEND_SRC_*/GL_BLEND_DST_* queries
+ * value verbatim, so the GL_BLEND_SRC_* and GL_BLEND_DST_* queries
  * answered the garbage back and blendFactor() silently mapped it to
  * ONE. Valid factors, the SRC1 dual-source set included, stay legal.
  */
