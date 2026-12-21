@@ -1,5 +1,6 @@
 package org.soutalab.facet.glcompat.capture;
 
+import org.lwjgl.system.MemoryUtil;
 import org.soutalab.facet.vulkan.CaptureUploadContext;
 import org.soutalab.facet.vulkan.NativeTextureBindings;
 import org.soutalab.facet.vulkan.VulkanTextureRegistry;
@@ -50,6 +51,30 @@ final class DirectGlCaptureTexLevelQuery {
                 .get(CaptureUploadContext.texLevelKey(texture, level));
         return extent == null ? 0
                 : org.soutalab.facet.vulkan.TextureLevelAnswer.answer(extent[0], extent[1], pname);
+    }
+
+    /** {@code glGetTextureLevelParameteriv/i64v}: the DSA spelling of the recorded level extent. */
+    static void getTexLevelParameterNamed(int texture, int level, int pname, long out, boolean wide) {
+        if (out == 0L) {
+            return;
+        }
+        long value = 0L;
+        int[] extent = texture > 0 ? VulkanTextureRegistry.captureStore().texLevels()
+                .get(CaptureUploadContext.texLevelKey(texture, level)) : null;
+        if (extent != null) {
+            if (pname == 0x1000) {
+                value = extent[0]; // GL_TEXTURE_WIDTH
+            } else if (pname == 0x1001) {
+                value = extent[1]; // GL_TEXTURE_HEIGHT
+            } else if (pname == 0x1003) {
+                value = extent[2]; // GL_TEXTURE_INTERNAL_FORMAT
+            }
+        }
+        if (wide) {
+            MemoryUtil.memPutLong(out, value);
+        } else {
+            MemoryUtil.memPutInt(out, (int) value);
+        }
     }
 
 }
