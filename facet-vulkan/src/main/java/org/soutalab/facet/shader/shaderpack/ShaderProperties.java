@@ -619,6 +619,21 @@ public class ShaderProperties {
 					return;
 				}
 
+				// Only the canonical spelling names an offset
+				// either: indirect.composite=1 +16 / 1 016 /
+				// 1 -0 parse to 16/16/0 and silently overwrite
+				// the genuine indirect entry for that pass
+				// depending on file order, the same alias shape
+				// the buffer check above refuses. Refuse
+				// log-and-drop; canonical offsets and the
+				// negative/unaligned refusal below are unchanged.
+				if (!locations[1].equals(Long.toString(offset))) {
+					ShaderLogger.LOGGER.error("Unable to use indirect directive for " + pass
+							+ ": invalid offset \"" + locations[1]
+							+ "\", expected indirect.<pass>=<0-8> <offset>: " + value);
+					return;
+				}
+
 				if (buffer < 0 || buffer > 8) {
 					ShaderLogger.LOGGER.error("Unable to use indirect directive for " + pass
 							+ ": SSBO index " + buffer + " is outside 0-8, buffers 9+ are reserved: " + value);
