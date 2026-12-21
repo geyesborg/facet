@@ -575,50 +575,16 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     // with zero, because both upcall entries end in native code that cannot receive a Java
     // exception (audit-gl-deep G1).
 
-    private static final java.util.concurrent.atomic.AtomicLong DISPATCH_FAILURES =
-            new java.util.concurrent.atomic.AtomicLong();
-    private static final java.util.Map<String, java.util.concurrent.atomic.AtomicLong> DISPATCH_FAILURES_BY_NAME =
-            new java.util.concurrent.ConcurrentHashMap<>();
-    private static final java.util.concurrent.atomic.AtomicInteger DISPATCH_FAILURE_LOGS =
-            new java.util.concurrent.atomic.AtomicInteger();
     private static final java.util.concurrent.atomic.AtomicLong FOREIGN_DISPATCH_REFUSALS =
             new java.util.concurrent.atomic.AtomicLong();
 
     private static void facet$noteDispatchFailure(String name, Throwable failure) {
-        ModProfileCensus.noteBreach("dispatch failure " + name);
-        long total = DISPATCH_FAILURES.incrementAndGet();
-        java.util.concurrent.atomic.AtomicLong counter = DISPATCH_FAILURES_BY_NAME.get(name);
-        if (counter == null) {
-            java.util.concurrent.atomic.AtomicLong fresh = new java.util.concurrent.atomic.AtomicLong();
-            java.util.concurrent.atomic.AtomicLong raced = DISPATCH_FAILURES_BY_NAME.putIfAbsent(name, fresh);
-            counter = raced == null ? fresh : raced;
-        }
-        long forName = counter.incrementAndGet();
-        if (DISPATCH_FAILURE_LOGS.incrementAndGet() <= 8) {
-            System.out.println("[Facet] FACET_GL_DISPATCH_FAILURE fn=" + name + " count=" + forName
-                    + " total=" + total + " error=" + failure.getClass().getName() + ": " + failure.getMessage()
-                    + " (the call is answered with zero; a Java exception must not cross the upcall boundary)");
-            failure.printStackTrace(System.err);
-        }
+        DirectGlCaptureCensus.noteDispatchFailure(name, failure);
     }
 
     /** {@return the dispatch failures so far: the total and the worst offenders by name}. */
     public static String dispatchFailureSummary() {
-        long total = DISPATCH_FAILURES.get();
-        if (total == 0L) {
-            return "dispatchFailures=0";
-        }
-        java.util.List<java.util.Map.Entry<String, java.util.concurrent.atomic.AtomicLong>> entries =
-                new java.util.ArrayList<>(DISPATCH_FAILURES_BY_NAME.entrySet());
-        entries.sort((a, b) -> Long.compare(b.getValue().get(), a.getValue().get()));
-        StringBuilder line = new StringBuilder("dispatchFailures=").append(total).append(" top=[");
-        for (int i = 0; i < entries.size() && i < 8; i++) {
-            if (i > 0) {
-                line.append(' ');
-            }
-            line.append(entries.get(i).getKey()).append('=').append(entries.get(i).getValue().get());
-        }
-        return line.append(']').toString();
+        return DirectGlCaptureCensus.dispatchFailureSummary();
     }
 
     private final long[] dispatchScratch = new long[GlTrampolines.SLOTS];
