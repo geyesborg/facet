@@ -1052,6 +1052,21 @@ public class ShaderProperties {
             final String stage = key.substring(prefix.length(), endOfPassIndex);
             final String sampler = key.substring(endOfPassIndex + 1);
 
+			// An empty segment names nothing: texture.<stage>. stored
+			// a phantom empty-sampler patching entry (and spent a
+			// custom-texture cap slot), and flip..buffer /
+			// flip.<pass>. stored phantom empty pass/buffer flips no
+			// lookup can match. Refuse log-and-drop, like the empty
+			// profile/screen/image/pass names; named segments,
+			// including dotted sampler names, are unchanged. (An
+			// empty texture stage was already refused downstream by
+			// TextureStage.parse; it now takes this same warning.)
+			if (stage.isEmpty() || sampler.isEmpty() || sampler.startsWith(".")) {
+				ShaderLogger.LOGGER.warn("Malformed directive key " + "\"" + key + "\""
+						+ " (expected " + prefix + "<stage>.<name>), ignoring: " + value);
+				return;
+			}
+
 			handler.accept(stage, sampler);
 		}
 	}
