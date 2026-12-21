@@ -1131,10 +1131,10 @@ class ModGlslTranslatorTest {
     }
 
     @Test
-    void lowersThe1DShadowCallWithItsCoordinateNarrowed() {
+    void lowersThe1DShadowCallWithItsCoordinateCarriedOver() {
         // GLSL 1.20's shadow1D takes a vec3 (the coordinate in .x, the reference value in .z, the middle
-        // component ignored); the modern fetch on a sampler1DShadow takes a vec2 of exactly those two
-        // components, so the coordinate is repacked, not carried over at its old width.
+        // component ignored), and the modern fetch on a sampler1DShadow takes the same vec3 with the
+        // same ignored middle component, so the coordinate carries over at its old width.
         String fragment = """
                 #version 120
                 varying vec2 uv;
@@ -1146,8 +1146,9 @@ class ModGlslTranslatorTest {
         ModGlslTranslator.Result result = ModGlslTranslator.translate(QUAD_VERTEX, fragment);
         assertTrue(result.ok(), result.failure());
         assertTrue(result.fragment().contains(
-                "vec4(vec3(texture(smap, vec2((vec3(uv.x, 0.0, 0.5)).x, (vec3(uv.x, 0.0, 0.5)).z))), 1.0)"),
+                "vec4(vec3(texture(smap, vec3(uv.x, 0.0, 0.5))), 1.0)"),
                 result.fragment());
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
     }
 
     @Test
@@ -1167,6 +1168,173 @@ class ModGlslTranslatorTest {
         assertFalse(result.ok());
         assertNotNull(result.failure());
         assertTrue(result.failure().contains("shadow2D"), result.failure());
+    }
+
+    @Test
+    void lowersTheRemainingLegacyTextureForms() {
+        // The rest of the legacy table: GLSL 1.20's projective-Lod fetches for 1D and 3D (the 2D
+        // form was already lowered) and ARB_shader_texture_lod's explicit-gradient fetches beyond
+        // the 2D and cube forms. Each is a name-only rewrite - the modern call takes the same
+        // sampler, coordinate and lod/derivative arguments at the same widths - so a pack using
+        // one must not reach shaderc still spelling the legacy name.
+        String fragment = """
+                #version 120
+                #extension GL_ARB_shader_texture_lod : enable
+                varying vec2 uv;
+                uniform sampler1D lut;
+                uniform sampler2D first;
+                uniform sampler3D vol;
+                uniform sampler2DRect rect;
+                void main() {
+                    vec4 c = texture1DProjLod(lut, vec4(uv, 0.0, 1.0), 1.0);
+                    c += texture3DProjLod(vol, vec4(uv, 0.0, 1.0), 1.0);
+                    c += texture1DGradARB(lut, uv.x, 0.01, 0.02);
+                    c += texture1DProjGradARB(lut, vec4(uv, 0.0, 1.0), 0.01, 0.02);
+                    c += texture2DProjGradARB(first, vec4(uv, 0.0, 1.0), vec2(0.01), vec2(0.02));
+                    c += texture3DGradARB(vol, vec3(uv, 0.5), vec3(0.01), vec3(0.02));
+                    c += texture3DProjGradARB(vol, vec4(uv, 0.0, 1.0), vec3(0.01), vec3(0.02));
+                    c += texture2DRectGradARB(rect, uv * 64.0, vec2(0.01), vec2(0.02));
+                    c += texture2DRectProjGradARB(rect, vec4(uv * 64.0, 0.0, 1.0), vec2(0.01), vec2(0.02));
+                    gl_FragColor = c;
+                }
+                """;
+        ModGlslTranslator.Result result = ModGlslTranslator.translate(QUAD_VERTEX, fragment);
+        assertTrue(result.ok(), result.failure());
+        assertTrue(result.fragment().contains("textureProjLod(lut, vec4(uv, 0.0, 1.0), 1.0)"),
+                result.fragment());
+        assertTrue(result.fragment().contains("textureProjLod(vol, vec4(uv, 0.0, 1.0), 1.0)"),
+                result.fragment());
+        assertTrue(result.fragment().contains("textureGrad(lut, uv.x, 0.01, 0.02)"), result.fragment());
+        assertTrue(result.fragment().contains("textureProjGrad(lut, vec4(uv, 0.0, 1.0), 0.01, 0.02)"),
+                result.fragment());
+        assertTrue(result.fragment().contains(
+                "textureProjGrad(first, vec4(uv, 0.0, 1.0), vec2(0.01), vec2(0.02))"), result.fragment());
+        assertTrue(result.fragment().contains("textureGrad(vol, vec3(uv, 0.5), vec3(0.01), vec3(0.02))"),
+                result.fragment());
+        assertTrue(result.fragment().contains(
+                "textureProjGrad(vol, vec4(uv, 0.0, 1.0), vec3(0.01), vec3(0.02))"), result.fragment());
+        assertTrue(result.fragment().contains("textureGrad(rect, uv * 64.0, vec2(0.01), vec2(0.02))"),
+                result.fragment());
+        assertTrue(result.fragment().contains(
+                "textureProjGrad(rect, vec4(uv * 64.0, 0.0, 1.0), vec2(0.01), vec2(0.02))"),
+                result.fragment());
+        assertFalse(result.fragment().contains("GradARB"), result.fragment());
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    @Test
+    void lowersTheRemainingLegacyShadowForms() {
+        // The shadow half of the same table: GLSL 1.20's Lod and ProjLod shadow fetches, the
+        // rectangle shadow fetches, and ARB_shader_texture_lod's explicit-gradient shadow
+        // fetches. Like shadow2D they answer with the legacy vec4, so each wraps the modern
+        // comparison fetch; the coordinate and the lod/derivative arguments carry over at the
+        // widths the modern signatures take (a vec3 for the 1D forms, whose middle component
+        // the modern fetch likewise ignores).
+        String fragment = """
+                #version 120
+                #extension GL_ARB_shader_texture_lod : enable
+                varying vec2 uv;
+                uniform sampler1DShadow smap1;
+                uniform sampler2DShadow smap2;
+                uniform sampler2DRectShadow smapRect;
+                void main() {
+                    float d = shadow1DLod(smap1, vec3(uv.x, 0.0, 0.5), 1.0).x;
+                    d += shadow2DLod(smap2, vec3(uv, 0.5), 1.0).x;
+                    d += shadow1DProjLod(smap1, vec4(uv, 0.5, 1.0), 1.0).x;
+                    d += shadow2DProjLod(smap2, vec4(uv, 0.5, 1.0), 1.0).x;
+                    d += shadow2DRect(smapRect, vec3(uv * 64.0, 0.5)).x;
+                    d += shadow2DRectProj(smapRect, vec4(uv * 64.0, 0.5, 1.0)).x;
+                    d += shadow1DGradARB(smap1, vec3(uv.x, 0.0, 0.5), 0.01, 0.02).x;
+                    d += shadow1DProjGradARB(smap1, vec4(uv, 0.5, 1.0), 0.01, 0.02).x;
+                    d += shadow2DGradARB(smap2, vec3(uv, 0.5), vec2(0.01), vec2(0.02)).x;
+                    d += shadow2DProjGradARB(smap2, vec4(uv, 0.5, 1.0), vec2(0.01), vec2(0.02)).x;
+                    d += shadow2DRectGradARB(smapRect, vec3(uv * 64.0, 0.5), vec2(0.01), vec2(0.02)).x;
+                    d += shadow2DRectProjGradARB(smapRect, vec4(uv * 64.0, 0.5, 1.0), vec2(0.01), vec2(0.02)).x;
+                    gl_FragColor = vec4(d);
+                }
+                """;
+        ModGlslTranslator.Result result = ModGlslTranslator.translate(QUAD_VERTEX, fragment);
+        assertTrue(result.ok(), result.failure());
+        assertTrue(result.fragment().contains(
+                "vec4(vec3(textureLod(smap1, vec3(uv.x, 0.0, 0.5), 1.0)), 1.0).x"), result.fragment());
+        assertTrue(result.fragment().contains(
+                "vec4(vec3(textureLod(smap2, vec3(uv, 0.5), 1.0)), 1.0).x"), result.fragment());
+        assertTrue(result.fragment().contains(
+                "vec4(vec3(textureProjLod(smap1, vec4(uv, 0.5, 1.0), 1.0)), 1.0).x"), result.fragment());
+        assertTrue(result.fragment().contains(
+                "vec4(vec3(textureProjLod(smap2, vec4(uv, 0.5, 1.0), 1.0)), 1.0).x"), result.fragment());
+        assertTrue(result.fragment().contains(
+                "vec4(vec3(texture(smapRect, vec3(uv * 64.0, 0.5))), 1.0).x"), result.fragment());
+        assertTrue(result.fragment().contains(
+                "vec4(vec3(textureProj(smapRect, vec4(uv * 64.0, 0.5, 1.0))), 1.0).x"),
+                result.fragment());
+        assertTrue(result.fragment().contains(
+                "vec4(vec3(textureGrad(smap1, vec3(uv.x, 0.0, 0.5), 0.01, 0.02)), 1.0).x"),
+                result.fragment());
+        assertTrue(result.fragment().contains(
+                "vec4(vec3(textureProjGrad(smap1, vec4(uv, 0.5, 1.0), 0.01, 0.02)), 1.0).x"),
+                result.fragment());
+        assertTrue(result.fragment().contains(
+                "vec4(vec3(textureGrad(smap2, vec3(uv, 0.5), vec2(0.01), vec2(0.02))), 1.0).x"),
+                result.fragment());
+        assertTrue(result.fragment().contains(
+                "vec4(vec3(textureProjGrad(smap2, vec4(uv, 0.5, 1.0), vec2(0.01), vec2(0.02))), 1.0).x"),
+                result.fragment());
+        assertTrue(result.fragment().contains(
+                "vec4(vec3(textureGrad(smapRect, vec3(uv * 64.0, 0.5), vec2(0.01), vec2(0.02))), 1.0).x"),
+                result.fragment());
+        assertTrue(result.fragment().contains(
+                "vec4(vec3(textureProjGrad(smapRect, vec4(uv * 64.0, 0.5, 1.0), vec2(0.01), vec2(0.02))), 1.0).x"),
+                result.fragment());
+        assertFalse(result.fragment().contains("shadow1D"), result.fragment());
+        assertFalse(result.fragment().contains("shadow2D"), result.fragment());
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    @Test
+    void aShadowFormWithTheWrongArgumentCountIsNamedNotPassedThrough() {
+        // Each legacy shadow form takes a fixed argument count - a Lod form its lod, a GradARB
+        // form its two derivatives, a rectangle form no bias at all (rectangle textures have no
+        // mipmaps for a bias to bias). A call at the wrong count is not a shape this lowering
+        // can carry over, so it is refused by name like the plain forms already were.
+        String lodFragment = """
+                #version 120
+                varying vec2 uv;
+                uniform sampler2DShadow smap;
+                void main() {
+                    gl_FragColor = shadow2DLod(smap, vec3(uv, 0.5));
+                }
+                """;
+        ModGlslTranslator.Result lod = ModGlslTranslator.translate(QUAD_VERTEX, lodFragment);
+        assertFalse(lod.ok());
+        assertNotNull(lod.failure());
+        assertTrue(lod.failure().contains("shadow2DLod"), lod.failure());
+
+        String rectFragment = """
+                #version 120
+                varying vec2 uv;
+                uniform sampler2DRectShadow smap;
+                void main() {
+                    gl_FragColor = shadow2DRect(smap, vec3(uv, 0.5), 0.25);
+                }
+                """;
+        ModGlslTranslator.Result rect = ModGlslTranslator.translate(QUAD_VERTEX, rectFragment);
+        assertFalse(rect.ok());
+        assertNotNull(rect.failure());
+        assertTrue(rect.failure().contains("shadow2DRect"), rect.failure());
+
+        String gradFragment = """
+                #version 120
+                varying vec2 uv;
+                uniform sampler2DShadow smap;
+                void main() {
+                    gl_FragColor = shadow2DGradARB(smap, vec3(uv, 0.5), vec2(0.01));
+                }
+                """;
+        ModGlslTranslator.Result grad = ModGlslTranslator.translate(QUAD_VERTEX, gradFragment);
+        assertFalse(grad.ok());
+        assertNotNull(grad.failure());
+        assertTrue(grad.failure().contains("shadow2DGradARB"), grad.failure());
     }
 
     @Test
@@ -1720,7 +1888,9 @@ class ModGlslTranslatorTest {
                     float z = texture(shadowtex0, vec3(uv, 0.5)).z;
                     float bare = texture(shadowtex0, vec3(uv, 0.25));
                     vec3 rgb = texture(shadowtex0, vec3(uv, 0.75)).rgb;
-                    fragColor = texture(colortex0, uv) * (z + bare) + vec4(rgb, 1.0);
+                    float grad = textureGrad(shadowtex0, vec3(uv, 0.5), vec2(0.01), vec2(0.02)).z;
+                    float projLod = textureProjLod(shadowtex0, vec4(uv, 0.5, 1.0), 1.0).z;
+                    fragColor = texture(colortex0, uv) * (z + bare + grad + projLod) + vec4(rgb, 1.0);
                 }
                 """;
         ModGlslTranslator.Result result = ModGlslTranslator.translate(vertex, fragment);
@@ -1731,6 +1901,12 @@ class ModGlslTranslatorTest {
                 () -> "bare fetch keeps the scalar form:\n" + result.fragment());
         assertTrue(result.fragment().contains("vec4(vec3(texture(shadowtex0, vec3(uv, 0.75))), 1.0).rgb"),
                 () -> "rgb fetch wrapped:\n" + result.fragment());
+        assertTrue(result.fragment().contains(
+                "vec4(vec3(textureGrad(shadowtex0, vec3(uv, 0.5), vec2(0.01), vec2(0.02))), 1.0).z"),
+                () -> "swizzled gradient fetch wrapped:\n" + result.fragment());
+        assertTrue(result.fragment().contains(
+                "vec4(vec3(textureProjLod(shadowtex0, vec4(uv, 0.5, 1.0), 1.0)), 1.0).z"),
+                () -> "swizzled projective-lod fetch wrapped:\n" + result.fragment());
         assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
         assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
     }

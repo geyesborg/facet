@@ -58,9 +58,11 @@ import org.soutalab.facet.core.shader.PackImageNames;
  * the block, so a program above it is lowered, not refused. Samplers -> combined image samplers at set 0,
  * bindings 0..n-1.</li>
  * <li>{@code gl_FragColor}/{@code gl_FragData[0]} -> an output at location 0; {@code gl_FragData[n]} -> an output
- * at location n, up to {@link #MAX_FRAG_OUTPUTS} draw buffers; {@code texture2D}, {@code texture2DLod}
- * -> {@code texture}, {@code textureLod}. The legacy shadow calls ({@code shadow1D}/{@code shadow2D} and
- * their Proj forms) -> the modern comparison fetch wrapped back into the {@code vec4} the legacy call
+ * at location n, up to {@link #MAX_FRAG_OUTPUTS} draw buffers; the legacy texture calls
+ * ({@code texture1D}/{@code texture2D}/{@code texture3D}/{@code textureCube}/{@code texture2DRect} and
+ * their Proj, Lod, ProjLod and GradARB forms) -> the modern {@code texture} family. The legacy shadow
+ * calls ({@code shadow1D}/{@code shadow2D}/{@code shadow2DRect} and their Proj, Lod, ProjLod and
+ * GradARB forms) -> the modern comparison fetch wrapped back into the {@code vec4} the legacy call
  * answers with, and a shadow sampler type is carried as declared: whether the texture a binding resolves
  * to has a comparing sampler is a property of that texture, checked by the prepare path, not here.</li>
  * <li>On by default ({@code -Dfacet.vulkan.fractionalPowGuard=false} opts out): a {@code pow} whose
@@ -325,39 +327,64 @@ public final class ModGlslTranslator {
             "modelViewMatrixInverse", "gbufferModelViewInverse",
             "projectionMatrix", "gbufferProjection",
             "projectionMatrixInverse", "gbufferProjectionInverse");
+    // The legacy texture calls, GLSL 1.20's table plus ARB_shader_texture_lod's GradARB forms and
+    // ARB_texture_rectangle's rectangle forms. Every one is a name-only rewrite: the modern call
+    // takes the same sampler, coordinate and bias/lod/derivative arguments at the same widths, so
+    // only the name changes (Proj -> textureProj, Lod -> textureLod, ProjLod -> textureProjLod,
+    // GradARB -> textureGrad, ProjGradARB -> textureProjGrad, the plain forms -> texture).
+    private static final Pattern TEX1D_PROJ_LOD_PATTERN = Pattern.compile("\\btexture1DProjLod\\s*\\(");
     private static final Pattern TEX1D_LOD_PATTERN = Pattern.compile("\\btexture1DLod\\s*\\(");
+    private static final Pattern TEX1D_PROJ_GRAD_ARB_PATTERN =
+            Pattern.compile("\\btexture1DProjGradARB\\s*\\(");
+    private static final Pattern TEX1D_GRAD_ARB_PATTERN = Pattern.compile("\\btexture1DGradARB\\s*\\(");
     private static final Pattern TEX1D_PROJ_PATTERN = Pattern.compile("\\btexture1DProj\\s*\\(");
     private static final Pattern TEX1D_PATTERN = Pattern.compile("\\btexture1D\\s*\\(");
     private static final Pattern TEX2D_PROJ_LOD_PATTERN = Pattern.compile("\\btexture2DProjLod\\s*\\(");
+    private static final Pattern TEX2D_PROJ_GRAD_ARB_PATTERN =
+            Pattern.compile("\\btexture2DProjGradARB\\s*\\(");
     private static final Pattern TEX2D_PROJ_PATTERN = Pattern.compile("\\btexture2DProj\\s*\\(");
     private static final Pattern TEX2D_LOD_PATTERN = Pattern.compile("\\btexture2DLod\\s*\\(");
     private static final Pattern TEX2D_GRAD_ARB_PATTERN = Pattern.compile("\\btexture2DGradARB\\s*\\(");
+    private static final Pattern TEX2D_RECT_PROJ_GRAD_ARB_PATTERN =
+            Pattern.compile("\\btexture2DRectProjGradARB\\s*\\(");
+    private static final Pattern TEX2D_RECT_GRAD_ARB_PATTERN =
+            Pattern.compile("\\btexture2DRectGradARB\\s*\\(");
     private static final Pattern TEX2D_RECT_PROJ_PATTERN = Pattern.compile("\\btexture2DRectProj\\s*\\(");
     private static final Pattern TEX2D_RECT_PATTERN = Pattern.compile("\\btexture2DRect\\s*\\(");
     private static final Pattern TEX2D_PATTERN = Pattern.compile("\\btexture2D\\s*\\(");
+    private static final Pattern TEX3D_PROJ_LOD_PATTERN = Pattern.compile("\\btexture3DProjLod\\s*\\(");
     private static final Pattern TEX3D_LOD_PATTERN = Pattern.compile("\\btexture3DLod\\s*\\(");
+    private static final Pattern TEX3D_PROJ_GRAD_ARB_PATTERN =
+            Pattern.compile("\\btexture3DProjGradARB\\s*\\(");
+    private static final Pattern TEX3D_GRAD_ARB_PATTERN = Pattern.compile("\\btexture3DGradARB\\s*\\(");
     private static final Pattern TEX3D_PROJ_PATTERN = Pattern.compile("\\btexture3DProj\\s*\\(");
     private static final Pattern TEX3D_PATTERN = Pattern.compile("\\btexture3D\\s*\\(");
     private static final Pattern TEXCUBE_LOD_PATTERN = Pattern.compile("\\btextureCubeLod\\s*\\(");
     private static final Pattern TEXCUBE_GRAD_ARB_PATTERN = Pattern.compile("\\btextureCubeGradARB\\s*\\(");
     private static final Pattern TEXCUBE_PATTERN = Pattern.compile("\\btextureCube\\s*\\(");
     /**
-     * The legacy shadow-sampling calls. GLSL 1.20 answers them with a {@code vec4} - the comparison result
-     * in the first three components, 1.0 in the fourth - where the modern {@code texture} on a shadow
+     * The legacy shadow-sampling calls: GLSL 1.20's table, ARB_texture_rectangle's rectangle forms and
+     * ARB_shader_texture_lod's GradARB forms. GLSL 1.20 answers them with a {@code vec4} - the comparison
+     * result in the first three components, 1.0 in the fourth - where the modern fetch on a shadow
      * sampler returns the comparison alone, so the lowering wraps the fetch: {@code shadow2D(s, c)} becomes
-     * {@code vec4(vec3(texture(s, c)), 1.0)}, and the Proj forms wrap {@code textureProj} the same way. The
-     * coordinate text carries over for the 2D forms (a {@code vec3} whose third component is the reference
-     * value; a {@code vec4} divided through for Proj) and for {@code shadow1DProj}; {@code shadow1D}'s
-     * {@code vec3} narrows to the {@code vec2} the modern signature takes, keeping the coordinate and the
-     * reference value and dropping the ignored middle component. A call whose argument list this lowering
-     * cannot parse - it does not close, or it does not split into a sampler, a coordinate and an optional
-     * bias - is refused by name, not passed through to die at shader compilation as an unknown function.
+     * {@code vec4(vec3(texture(s, c)), 1.0)}, and the Proj, Lod, ProjLod, GradARB and ProjGradARB forms wrap
+     * {@code textureProj}, {@code textureLod}, {@code textureProjLod}, {@code textureGrad} and
+     * {@code textureProjGrad} the same way. The argument text carries over unchanged: the coordinate at the
+     * width the modern signature takes (a {@code vec3} whose third component is the reference value - the
+     * 1D forms' middle component ignored by both spellings - and a {@code vec4} divided through for Proj),
+     * then the optional bias, the lod, or the two derivatives the form takes; the rectangle forms take no
+     * bias, rectangle textures having no mipmaps for one to bias. A call whose argument list this lowering
+     * cannot parse - it does not close, or its argument count is not the count its form takes - is refused
+     * by name, not passed through to die at shader compilation as an unknown function.
      */
     private static final Pattern SHADOW_CALL_PATTERN = Pattern.compile(
-            "\\b(shadow1DProj|shadow2DProj|shadow1D|shadow2D)\\s*\\(");
+            "\\b(shadow1DProjGradARB|shadow2DProjGradARB|shadow2DRectProjGradARB"
+                    + "|shadow1DGradARB|shadow2DGradARB|shadow2DRectGradARB"
+                    + "|shadow1DProjLod|shadow2DProjLod|shadow1DLod|shadow2DLod"
+                    + "|shadow2DRectProj|shadow2DRect|shadow1DProj|shadow2DProj|shadow1D|shadow2D)\\s*\\(");
     /** A modern fetch on a possibly-shadow sampler: the name, then the opening parenthesis. */
     private static final Pattern MODERN_TEXTURE_CALL_PATTERN = Pattern.compile(
-            "\\b(textureProj|textureLod|texture)\\s*\\(");
+            "\\b(textureProjGrad|textureProjLod|textureGrad|textureProj|textureLod|texture)\\s*\\(");
     /** A call to the built-in {@code pow}: the name, then the opening parenthesis of its argument list. */
     private static final Pattern POW_CALL_PATTERN = Pattern.compile("(?<![\\w.])pow\\s*\\(");
     /** A vector constructor heading an exponent written as one call: the type name and the argument text. */
@@ -4368,25 +4395,48 @@ public final class ModGlslTranslator {
             for (String arg : splitDeclarators(s.substring(open + 1, close))) {
                 args.add(arg.strip());
             }
-            if (args.size() < 2 || args.size() > 3 || args.get(0).isEmpty() || args.get(1).isEmpty()) {
+            // The modern name and the argument count follow from the form's suffix: GradARB forms
+            // take the sampler, coordinate and two derivatives, Lod forms the sampler, coordinate
+            // and lod, the rectangle forms the sampler and coordinate alone, and the plain and
+            // Proj forms the sampler, coordinate and an optional bias.
+            String modern;
+            int minArgs;
+            int maxArgs;
+            String expected;
+            if (call.endsWith("ProjGradARB")) {
+                modern = "textureProjGrad";
+                minArgs = maxArgs = 4;
+                expected = "the sampler, coordinate and two derivatives it takes";
+            } else if (call.endsWith("GradARB")) {
+                modern = "textureGrad";
+                minArgs = maxArgs = 4;
+                expected = "the sampler, coordinate and two derivatives it takes";
+            } else if (call.endsWith("ProjLod")) {
+                modern = "textureProjLod";
+                minArgs = maxArgs = 3;
+                expected = "the sampler, coordinate and lod it takes";
+            } else if (call.endsWith("Lod")) {
+                modern = "textureLod";
+                minArgs = maxArgs = 3;
+                expected = "the sampler, coordinate and lod it takes";
+            } else if (call.contains("Rect")) {
+                modern = call.endsWith("Proj") ? "textureProj" : "texture";
+                minArgs = maxArgs = 2;
+                expected = "the sampler and coordinate it takes";
+            } else {
+                modern = call.endsWith("Proj") ? "textureProj" : "texture";
+                minArgs = 2;
+                maxArgs = 3;
+                expected = "the sampler, coordinate and optional bias it takes";
+            }
+            if (args.size() < minArgs || args.size() > maxArgs
+                    || args.stream().anyMatch(String::isEmpty)) {
                 throw new IllegalArgumentException("shadow sampling call " + call + " is not lowered: it has "
-                        + args.size() + " argument(s), not the sampler, coordinate and optional bias it takes");
+                        + args.size() + " argument(s), not " + expected);
             }
             out.append(s, copied, m.start());
-            out.append("vec4(vec3(").append(call.endsWith("Proj") ? "textureProj(" : "texture(");
-            out.append(args.get(0)).append(", ");
-            if ("shadow1D".equals(call)) {
-                // GLSL 1.20's shadow1D takes a vec3 whose middle component is ignored (the coordinate is
-                // .x, the reference value .z); the modern fetch on a sampler1DShadow takes a vec2 of
-                // exactly those two. The parentheses keep the swizzles on the whole coordinate
-                // expression, whatever it is.
-                out.append("vec2((").append(args.get(1)).append(").x, (").append(args.get(1)).append(").z)");
-            } else {
-                out.append(args.get(1));
-            }
-            if (args.size() == 3) {
-                out.append(", ").append(args.get(2));
-            }
+            out.append("vec4(vec3(").append(modern).append('(');
+            out.append(String.join(", ", args));
             out.append(")), 1.0)");
             copied = close + 1;
             if (!m.find(copied)) {
@@ -4793,17 +4843,26 @@ public final class ModGlslTranslator {
     }
 
     private static String lowerTextureCalls(String s) {
+        s = TEX1D_PROJ_LOD_PATTERN.matcher(s).replaceAll("textureProjLod(");
         s = TEX1D_LOD_PATTERN.matcher(s).replaceAll("textureLod(");
+        s = TEX1D_PROJ_GRAD_ARB_PATTERN.matcher(s).replaceAll("textureProjGrad(");
+        s = TEX1D_GRAD_ARB_PATTERN.matcher(s).replaceAll("textureGrad(");
         s = TEX1D_PROJ_PATTERN.matcher(s).replaceAll("textureProj(");
         s = TEX1D_PATTERN.matcher(s).replaceAll("texture(");
         s = TEX2D_PROJ_LOD_PATTERN.matcher(s).replaceAll("textureProjLod(");
+        s = TEX2D_PROJ_GRAD_ARB_PATTERN.matcher(s).replaceAll("textureProjGrad(");
         s = TEX2D_PROJ_PATTERN.matcher(s).replaceAll("textureProj(");
         s = TEX2D_LOD_PATTERN.matcher(s).replaceAll("textureLod(");
         s = TEX2D_GRAD_ARB_PATTERN.matcher(s).replaceAll("textureGrad(");
+        s = TEX2D_RECT_PROJ_GRAD_ARB_PATTERN.matcher(s).replaceAll("textureProjGrad(");
+        s = TEX2D_RECT_GRAD_ARB_PATTERN.matcher(s).replaceAll("textureGrad(");
         s = TEX2D_RECT_PROJ_PATTERN.matcher(s).replaceAll("textureProj(");
         s = TEX2D_RECT_PATTERN.matcher(s).replaceAll("texture(");
         s = TEX2D_PATTERN.matcher(s).replaceAll("texture(");
+        s = TEX3D_PROJ_LOD_PATTERN.matcher(s).replaceAll("textureProjLod(");
         s = TEX3D_LOD_PATTERN.matcher(s).replaceAll("textureLod(");
+        s = TEX3D_PROJ_GRAD_ARB_PATTERN.matcher(s).replaceAll("textureProjGrad(");
+        s = TEX3D_GRAD_ARB_PATTERN.matcher(s).replaceAll("textureGrad(");
         s = TEX3D_PROJ_PATTERN.matcher(s).replaceAll("textureProj(");
         s = TEX3D_PATTERN.matcher(s).replaceAll("texture(");
         s = TEXCUBE_LOD_PATTERN.matcher(s).replaceAll("textureLod(");
