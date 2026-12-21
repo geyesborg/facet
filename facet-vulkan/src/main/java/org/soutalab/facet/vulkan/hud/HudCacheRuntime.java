@@ -133,6 +133,7 @@ public final class HudCacheRuntime {
      * poked while disabled (its frame head otherwise returns before reaching here).
      */
     private static volatile boolean releasePending;
+    /**
      * Clear owed to the back face by the in-progress cycle: armed when a cycle's first
      * pass is handed out, consumed by the cycle's first capture window whenever it
      * opens, and dropped when the cycle flips or is abandoned. It is per-cycle, not
