@@ -274,12 +274,17 @@ public final class HudCacheController {
         // cycle happened to rebuild (and an in-flight cycle captured some
         // slots under the old classification, so its mixed face could flip
         // first). Spend one structural invalidation, which abandons any
-        // mixed cycle and rebuilds under the new set at once. With no front
-        // face presentable and no cycle in flight (the startup push, cache
-        // disabled, faces released) the next cycle already builds under the
-        // new set, so invalidating would be spurious; an unchanged re-push
-        // (settings Apply) never invalidates either.
-        if (classificationChanged && (this.bridge.presentable() || this.bridge.rebuilding())) {
+        // mixed cycle and rebuilds under the new set at once. The cycle test
+        // is cycleActive(), not rebuilding(): between pass frames no pass is
+        // in flight, yet earlier passes already captured under the old set
+        // (and on a first/resize/seat cycle nothing is presentable yet), so
+        // rebuilding() alone would let the mixed face flip. With no front
+        // face presentable and no cycle active (the startup push, cache
+        // disabled, faces released, a merely pending cycle) the next cycle
+        // already builds under the new set, so invalidating would be
+        // spurious; an unchanged re-push (settings Apply) never invalidates
+        // either.
+        if (classificationChanged && (this.bridge.presentable() || this.bridge.cycleActive())) {
             this.bridge.invalidateStructural();
         }
     }
