@@ -40,8 +40,8 @@ public final class TileRange {
             long contribution = 1;
             if (dash > 0) {
                 try {
-                    int a = Integer.parseInt(s.substring(0, dash).trim());
-                    int b = Integer.parseInt(s.substring(dash + 1).trim());
+                    int a = parseTileIndex(s.substring(0, dash).trim());
+                    int b = parseTileIndex(s.substring(dash + 1).trim());
                     long span = Math.abs((long) b - (long) a);
                     contribution = span > MAX_RANGE_SPAN ? 1 : span + 1;
                 } catch (NumberFormatException ignored) {
@@ -92,8 +92,8 @@ public final class TileRange {
             int dash = t.indexOf('-', 1);
             if (dash > 0) {
                 try {
-                    int a = Integer.parseInt(t.substring(0, dash).trim());
-                    int b = Integer.parseInt(t.substring(dash + 1).trim());
+                    int a = parseTileIndex(t.substring(0, dash).trim());
+                    int b = parseTileIndex(t.substring(dash + 1).trim());
                     long span = Math.abs((long) b - (long) a);
                     if (span > MAX_RANGE_SPAN) {
                         out.add(SKIP);
@@ -115,12 +115,41 @@ public final class TileRange {
                 }
             }
             try {
-                out.add(Integer.parseInt(t));
+                out.add(parseTileIndex(t));
             } catch (NumberFormatException e) {
                 out.add(SKIP);
             }
         }
         return out;
+    }
+
+    /**
+     * One tile index: plain digits, with a leading {@code -} only
+     * before a non-zero value. {@link Integer#parseInt} alone would
+     * also accept a leading {@code +} (and signed zero), landing
+     * {@code tiles=+5} / {@code -0} as the plain form even though
+     * the grammar writes plain digits; those spellings are garbled
+     * and degrade like any other unparseable token. Shared with
+     * {@link TileRef}'s numeric-range seat so both expansion sites
+     * agree on which tokens are numeric.
+     */
+    static int parseTileIndex(String s) {
+        int start = s.startsWith("-") ? 1 : 0;
+        if (start == s.length()) {
+            throw new NumberFormatException(s);
+        }
+        boolean nonZero = false;
+        for (int i = start; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') {
+                throw new NumberFormatException(s);
+            }
+            nonZero |= c != '0';
+        }
+        if (start == 1 && !nonZero) {
+            throw new NumberFormatException(s);
+        }
+        return Integer.parseInt(s);
     }
 
     /**
