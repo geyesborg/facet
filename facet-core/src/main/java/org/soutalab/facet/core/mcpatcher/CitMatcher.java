@@ -267,7 +267,11 @@ public final class CitMatcher {
                 for (Object element : list) {
                     collect(element, parts, depth + 1, out);
                 }
-            } else {
+            } else if (isPlainDigits(part)) {
+                // Plain digits only: parseInt would also accept a
+                // leading '+' (+0) and signed zero (-0) as the plain
+                // index, even though the path grammar writes neither
+                // and a non-numeric segment already matches nothing.
                 try {
                     int index = Integer.parseInt(part);
                     if (index >= 0 && index < list.size()) {
@@ -278,6 +282,20 @@ public final class CitMatcher {
                 }
             }
         }
+    }
+
+    /** True for a non-empty run of ASCII digits (a plain list index). */
+    private static boolean isPlainDigits(String s) {
+        if (s.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
