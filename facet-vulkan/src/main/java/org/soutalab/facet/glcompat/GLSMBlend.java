@@ -111,17 +111,17 @@ public final class GLSMBlend {
     }
 
     public static void glBlendEquationSeparate(int modeRGB, int modeAlpha) {
-        applyBlendEquation(modeRGB, modeAlpha, true, false,
-                "glBlendEquationSeparate in display lists not yet implemented - if you see this, please report!");
+        applyBlendEquation(modeRGB, modeAlpha, true, false);
     }
 
     private static void applyBlendEquation(int modeRGB, int modeAlpha, boolean separate,
-                                           boolean bufferZeroOnly, String recordingMessage) {
+                                           boolean bufferZeroOnly) {
         rejectExitCapture();
-        if (DisplayListManager.isRecording()) {
-            if (bufferZeroOnly) {
-                throw new UnsupportedOperationException(recordingMessage);
-            }
+        // The bufferZeroOnly caller (glBlendEquationSeparatei for buffer 0) runs
+        // only when not recording - and since the indexed form records at its own
+        // head, no recording caller reaches this helper with bufferZeroOnly set.
+        // The unindexed forms record through compileOnly here.
+        if (DisplayListManager.isRecording() && !bufferZeroOnly) {
             if (compileOnly(() -> DisplayListManager.recordBlendEquation(modeRGB, modeAlpha))) {
                 return;
             }
@@ -314,8 +314,7 @@ public final class GLSMBlend {
         if (buf == 0 && !DisplayListManager.isRecording()) {
             // As in glBlendFuncSeparatei(0, ...): cache/deferred seats via the unindexed
             // path, no broadcast over buffers above 0, unknown marking kept for them.
-            applyBlendEquation(modeRGB, modeAlpha, true, true,
-                    "glBlendEquationSeparatei in display lists not yet implemented - if you see this, please report!");
+            applyBlendEquation(modeRGB, modeAlpha, true, true);
             ctx().blendState.setEquationUnknownState(ctx().attribDepth);
             return;
         }
@@ -374,8 +373,7 @@ public final class GLSMBlend {
     }
 
     public static void glBlendEquation(int mode) {
-        applyBlendEquation(mode, mode, false, false,
-                "glBlendEquation in display lists not yet implemented - if you see this, please report!");
+        applyBlendEquation(mode, mode, false, false);
     }
 
     public static void tryBlendFuncSeparate(int srcRgb, int dstRgb, int srcAlpha, int dstAlpha) {
