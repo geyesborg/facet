@@ -549,15 +549,25 @@ public final class ShaderPackRuntime {
         boolean entryLevel = true;
         while (!level.isEmpty()) {
             java.util.ArrayDeque<Path> nextLevel = new java.util.ArrayDeque<>();
+            // A non-canonical spelling (SHADERS) at this depth is only a
+            // fallback: an exact shaders at the same depth still wins, so
+            // the rest of the level is scanned before settling for it. A
+            // shallower fallback still beats a deeper exact root.
+            Path caseFallback = null;
             for (Path dir : level) {
                 try (java.util.stream.Stream<Path> children = Files.list(dir)) {
                     java.util.Iterator<Path> it = children.iterator();
                     while (it.hasNext()) {
                         Path child = it.next();
                         Path fileName = child.getFileName();
-                        if (fileName != null && fileName.toString().equals("shaders")
+                        if (fileName != null && fileName.toString().equalsIgnoreCase("shaders")
                                 && Files.isDirectory(child)) {
-                            return child;
+                            if (fileName.toString().equals("shaders")) {
+                                return child;
+                            }
+                            if (caseFallback == null) {
+                                caseFallback = child;
+                            }
                         }
                         if (Files.isDirectory(child,
                                 java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
@@ -571,6 +581,9 @@ public final class ShaderPackRuntime {
                     // An unreadable sibling subtree holds no root this search
                     // could use; skip it rather than fail the whole pack.
                 }
+            }
+            if (caseFallback != null) {
+                return caseFallback;
             }
             entryLevel = false;
             level = nextLevel;
