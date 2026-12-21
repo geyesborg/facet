@@ -970,6 +970,19 @@ public class ShaderProperties {
 
             final String affixStrippedKey = key.substring(substrBegin, substrEnd);
 
+			// screen.foo.bar.columns names no sub-screen either:
+			// stored as-is it lands as a phantom dotted-name
+			// column-count key no menu entry can select, the
+			// dotted sibling of the empty name above (this
+			// handler claims the key before the screen. list
+			// handler can judge it). Refuse log-and-drop here;
+			// named and any-case forms are unchanged.
+			if (affixStrippedKey.indexOf('.') >= 0) {
+				ShaderLogger.LOGGER.warn("Ignoring malformed screen columns directive \"" + key
+						+ "\" in shaders.properties: expected screen.<name>.columns");
+				return true;
+			}
+
 			Integer columns = parseColumnCount(key, value);
 			if (columns != null) {
 				handler.accept(affixStrippedKey, columns);
