@@ -655,6 +655,13 @@ public class IrisFunctions {
 				// GLSL mod(genType, genType) and mod(genType, float).
 				IrisFunctions.addVecVecBinary("mod", (a, b) -> (float) (a - b * Math.floor(a / b)));
 				IrisFunctions.addVecScalarBinary("mod", (a, b) -> (float) (a - b * Math.floor(a / b)));
+				// Scalar-first mirrors mod(float, genType) and
+				// mod(int, genIType): without them mod(360.0, angles)
+				// / mod(240, cell) dropped, unlike min/max/step which
+				// have scalar-first forms. Zero int divisor reads 0,
+				// like the ivec-ivec form above.
+				IrisFunctions.addScalarVecBinary("mod", (a, b) -> (float) (a - b * Math.floor(a / b)));
+				IrisFunctions.addScalarIntVecBinary("mod", (a, b) -> b == 0 ? 0 : Math.floorMod(a, b));
 				IrisFunctions.<FFF2FFunction>add("smoothstep", (edge0, edge1, x) -> {
 					// GLSL leaves edge0 == edge1 undefined; Facet defines it as
 					// step(edge0, x) so packs get a deterministic boundary value.
@@ -1012,6 +1019,11 @@ public class IrisFunctions {
 					IrisFunctions.addIntVecBinary("fmod", (a, b) -> b == 0 ? 0 : Math.floorMod(a, b));
 					IrisFunctions.<FF2FFunction>add("fmod", (a, b) -> (a % b + b) % b);
 					IrisFunctions.addVecVecBinary("fmod", (a, b) -> (a % b + b) % b);
+					// Scalar-first mirrors fmod(float, genType) and
+					// fmod(int, genIType), as for mod above; zero int
+					// divisor reads 0.
+					IrisFunctions.addScalarVecBinary("fmod", (a, b) -> (a % b + b) % b);
+					IrisFunctions.addScalarIntVecBinary("fmod", (a, b) -> b == 0 ? 0 : Math.floorMod(a, b));
 				}
 				{
 					Random random = new Random();
