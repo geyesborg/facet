@@ -1088,10 +1088,15 @@ public class ShaderProperties {
 			// handler can judge it). A slash in the name
 			// (screen.foo/bar.columns) is the same phantom: a
 			// sub-screen name has no dimension-qualified form,
-			// so any slash is malformed. Refuse log-and-drop
-			// here; named and any-case forms are unchanged.
+			// so any slash is malformed. A whitespace-bearing
+			// name (screen.foo\ bar.columns, an escaped space
+			// in the properties key) is the same phantom: no
+			// sub-screen name contains whitespace. Refuse
+			// log-and-drop here; named and any-case forms are
+			// unchanged.
 			if (affixStrippedKey.indexOf('.') >= 0
-					|| affixStrippedKey.indexOf('/') >= 0) {
+					|| affixStrippedKey.indexOf('/') >= 0
+					|| affixStrippedKey.chars().anyMatch(Character::isWhitespace)) {
 				ShaderLogger.LOGGER.warn("Ignoring malformed screen columns directive \"" + key
 						+ "\" in shaders.properties: expected screen.<name>.columns");
 				return true;
