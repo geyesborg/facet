@@ -614,4 +614,46 @@ class HudCacheRuntimeContractTest {
         assertEquals(1, seat.compositedFaces.size(),
                 "composite resumes once the screen has closed");
     }
+
+    @Test
+    void compositeSeatChangeInvalidatesAndClosesPresentable() {
+        HudCacheTarget target = allocatedFakeTarget(854, 480);
+        HudCacheRuntime.bindForTest(new HudScheduler(1_000L, 10_000_000L, 4), target);
+        RecordingCompositeSeat seat = new RecordingCompositeSeat();
+        HudCacheRuntime.registerCompositeSeat(seat);
+        HudCacheRuntime.configure(true, 20);
+
+        // Complete one wired cycle: the front face is presentable and skippable.
+        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        HudCacheRuntime.onFrameEnd(4_000L);
+        assertTrue(HudCacheRuntime.presentable());
+        assertNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        assertTrue(HudCacheRuntime.canSkipCachedElements());
+
+        // Unregistering the seat drops the front face: nothing may present or skip
+        // behind a composite that no longer exists, and a fresh cycle is owed.
+        HudCacheRuntime.unregisterCompositeSeat(seat);
+        assertFalse(HudCacheRuntime.presentable(),
+                "seat unregister must close presentable");
+        assertFalse(HudCacheRuntime.canSkipCachedElements());
+        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4),
+                "seat unregister must invalidate so a fresh cycle starts");
+        HudCacheRuntime.onFrameEnd(4_000L);
+        assertFalse(HudCacheRuntime.canSkipCachedElements(),
+                "a cycle completed unwired must never open element skip");
+
+        // Re-registering (a new backend adapter) must not resurrect the face captured
+        // before or during the unwired interval: presentable stays closed until a
+        // fresh wired cycle completes.
+        RecordingCompositeSeat newSeat = new RecordingCompositeSeat();
+        HudCacheRuntime.registerCompositeSeat(newSeat);
+        assertFalse(HudCacheRuntime.presentable(),
+                "seat register must close presentable until a fresh wired cycle completes");
+        assertFalse(HudCacheRuntime.canSkipCachedElements());
+        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4),
+                "seat register must invalidate so a fresh cycle starts");
+        HudCacheRuntime.onFrameEnd(4_000L);
+        assertTrue(HudCacheRuntime.presentable(),
+                "a fresh wired cycle makes the front face presentable again");
+    }
 }
