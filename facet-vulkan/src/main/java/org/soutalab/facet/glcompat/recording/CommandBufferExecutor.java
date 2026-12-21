@@ -273,6 +273,7 @@ public final class CommandBufferExecutor {
                     final int texture = memGetInt(ptr + 8);
                     ptr += 12;
                     GLSMTextures.glBindMultiTextureEXT(texunit, target, texture);
+                }
                 case GLCommand.BLEND_EQUATION_SEPARATE_I -> {
                     final int buf = memGetInt(ptr);
                     final int modeRgb = memGetInt(ptr + 4);

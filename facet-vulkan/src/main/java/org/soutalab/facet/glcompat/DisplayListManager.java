@@ -366,6 +366,8 @@ public final class DisplayListManager {
         if (currentRecorder == null) return;
         drawBarrier();
         currentRecorder.recordBindMultiTextureEXT(texunit, target, texture);
+    }
+
     public static void recordBlendEquationSeparatei(int buf, int modeRgb, int modeAlpha) {
         if (currentRecorder == null) return;
         drawBarrier();
