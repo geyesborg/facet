@@ -2312,17 +2312,20 @@ public final class Lane1Shaders {
      */
     public static String cutoutFragDiagFragment(String source, String mode) {
         if ("nofetch".equals(mode)) {
+            // Explicit \n concatenation, not a text block: a text block strips
+            // the common leading indentation, which silently un-indented this
+            // pattern so it never matched the compiled shader string.
             return source
-                    .replace("""
-    if (fragTiled > 0.5) {
-        vec2 uv = fragSpriteRect.xy + fract(fragAtlasUv) * fragSpriteRect.zw;
-        texel = textureGrad(atlas, uv,
-                dFdx(fragAtlasUv) * fragSpriteRect.zw,
-                dFdy(fragAtlasUv) * fragSpriteRect.zw);
-    } else {
-        texel = texture(atlas, fragAtlasUv);
-    }
-    if (texel.a < fog.alphaCutoff) discard;""", "    texel = vec4(1.0);");
+                    .replace("    if (fragTiled > 0.5) {\n"
+                            + "        vec2 uv = fragSpriteRect.xy + fract(fragAtlasUv) * fragSpriteRect.zw;\n"
+                            + "        texel = textureGrad(atlas, uv,\n"
+                            + "                dFdx(fragAtlasUv) * fragSpriteRect.zw,\n"
+                            + "                dFdy(fragAtlasUv) * fragSpriteRect.zw);\n"
+                            + "    } else {\n"
+                            + "        texel = texture(atlas, fragAtlasUv);\n"
+                            + "    }\n"
+                            + "    if (texel.a < fog.alphaCutoff) discard;",
+                            "    texel = vec4(1.0);");
         }
         if ("earlyz".equals(mode)) {
             return source.replace("#version 450\n",
