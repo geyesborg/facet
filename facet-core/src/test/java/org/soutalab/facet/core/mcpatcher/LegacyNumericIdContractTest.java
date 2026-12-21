@@ -62,6 +62,37 @@ class LegacyNumericIdContractTest {
     }
 
     @Test
+    void uppercaseBlockFilenameFormsResolveAndInfer() throws IOException {
+        // BLOCK20 resolves the legacy id like block20, instead of
+        // scanning as a rule that matches nothing.
+        var numeric = scan("assets/minecraft/mcpatcher/ctm/glass/BLOCK20.properties",
+                "method=fixed\ntiles=x\n", REGISTRY);
+        assertEquals(1, numeric.index().ctmRules().size(), numeric.refusals().toString());
+        assertTrue(numeric.index().ctmRules().get(0).matchesBlock("minecraft:glass"));
+
+        // An unresolvable uppercase form refuses by name too.
+        var refused = scan("assets/minecraft/mcpatcher/ctm/glass/BLOCK9999.properties",
+                "method=fixed\ntiles=x\n", REGISTRY);
+        assertEquals(0, refused.index().ctmRules().size());
+        assertTrue(refused.refusals().values().stream()
+                .anyMatch(r -> r.contains("block9999")), refused.refusals().toString());
+
+        // BLOCK_<name> infers matchBlocks like block_<name>; the
+        // extracted name keeps its spelling and matching lowercases it.
+        var named = scan("assets/minecraft/mcpatcher/ctm/BLOCK_GLASS.properties",
+                "method=fixed\ntiles=x\n", REGISTRY);
+        assertEquals(1, named.index().ctmRules().size(), named.refusals().toString());
+        assertTrue(named.index().ctmRules().get(0).matchesBlock("minecraft:glass"));
+        assertFalse(named.index().ctmRules().get(0).matchesBlock("minecraft:wool"));
+
+        // Near-miss prefixes infer and resolve nothing.
+        var nearMiss = scan("assets/minecraft/mcpatcher/ctm/blocks_glass.properties",
+                "method=fixed\ntiles=x\n", REGISTRY);
+        assertEquals(1, nearMiss.index().ctmRules().size(), nearMiss.refusals().toString());
+        assertFalse(nearMiss.index().ctmRules().get(0).matchesBlock("minecraft:glass"));
+    }
+
+    @Test
     void citItemsNumericIdResolves() throws IOException {
         var result = scan("assets/minecraft/mcpatcher/cit/armor.properties",
                 "type=armor\nitems=311\ntexture=plate.png\n", REGISTRY);
