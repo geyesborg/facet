@@ -1613,6 +1613,22 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             if (count > 0) {
                 cmd.bindTerrainProgram(program);
                 drawSink.draw(cmd, kind, drawPacked, 0, count);
+                if (kind == TerrainPassKind.MAIN_CUTOUT) {
+                    // Single-program shape: the streams share one program, so the
+                    // census can only file the emitted split (no suppression seat
+                    // exists here - the group dispatch below is the split seat).
+                    long axisQ = 0L;
+                    long generalQ = 0L;
+                    for (int i = 0; i < count; i++) {
+                        if (drawPacked[i * 4 + 3] != 0) {
+                            generalQ += drawPacked[i * 4] / 6;
+                        } else {
+                            axisQ += drawPacked[i * 4] / 6;
+                        }
+                    }
+                    org.soutalab.facet.vulkan.CutoutStreamCensus.noteCpuEmitted(
+                            axisQ, generalQ, 0L, 0L);
+                }
             }
         } else {
             // Method A (diagnosis T0-2): the axis and general streams unpack
@@ -1629,7 +1645,27 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                     end++;
                 }
                 cmd.bindTerrainProgram(general ? generalVariant : program);
-                drawSink.draw(cmd, kind, drawPacked, start, end - start);
+                // q-facet-v040-2460 census: the suppression arm drops this stream
+                // group's MAIN_CUTOUT draws; the group quad totals are filed as
+                // emitted or suppressed so the leg can prove the seat fired.
+                boolean cutoutSuppressed = kind == TerrainPassKind.MAIN_CUTOUT
+                        && org.soutalab.facet.vulkan.CutoutStreamCensus.suppresses(
+                                general ? org.soutalab.facet.vulkan.CutoutStreamCensus.STREAM_GENERAL
+                                        : org.soutalab.facet.vulkan.CutoutStreamCensus.STREAM_AXIS);
+                if (kind == TerrainPassKind.MAIN_CUTOUT) {
+                    long groupQuads = 0L;
+                    for (int i = start; i < end; i++) {
+                        groupQuads += drawPacked[i * 4] / 6;
+                    }
+                    org.soutalab.facet.vulkan.CutoutStreamCensus.noteCpuEmitted(
+                            !general && !cutoutSuppressed ? groupQuads : 0L,
+                            general && !cutoutSuppressed ? groupQuads : 0L,
+                            !general && cutoutSuppressed ? groupQuads : 0L,
+                            general && cutoutSuppressed ? groupQuads : 0L);
+                }
+                if (!cutoutSuppressed) {
+                    drawSink.draw(cmd, kind, drawPacked, start, end - start);
+                }
                 start = end;
             }
             org.soutalab.facet.vulkan.FramePassTimings.end("tdsSinkGroupDispatch");
