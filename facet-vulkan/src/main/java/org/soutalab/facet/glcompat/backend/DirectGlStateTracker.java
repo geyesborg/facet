@@ -1246,6 +1246,10 @@ public final class DirectGlStateTracker {
     }
 
     public void stencilOp(int sfail, int dpfail, int dppass) {
+        if (!isStencilAction(sfail) || !isStencilAction(dpfail) || !isStencilAction(dppass)) {
+            recordError(0x0500); // GL_INVALID_ENUM
+            return;
+        }
         this.stencilFail = sfail;
         this.stencilDepthFail = dpfail;
         this.stencilPass = dppass;
@@ -1255,6 +1259,13 @@ public final class DirectGlStateTracker {
     }
 
     public void stencilOpSeparate(int face, int sfail, int dpfail, int dppass) {
+        // GL_KEEP/GL_ZERO/GL_REPLACE/GL_INCR/GL_INCR_WRAP/GL_DECR/
+        // GL_DECR_WRAP/GL_INVERT only; anything else is GL_INVALID_ENUM
+        // and leaves every recorded action unchanged.
+        if (!isStencilAction(sfail) || !isStencilAction(dpfail) || !isStencilAction(dppass)) {
+            recordError(0x0500); // GL_INVALID_ENUM
+            return;
+        }
         if (face == 0x0405) { // GL_BACK
             this.stencilBackFail = sfail;
             this.stencilBackDepthFail = dpfail;
@@ -1266,6 +1277,13 @@ public final class DirectGlStateTracker {
         } else { // GL_FRONT_AND_BACK
             stencilOp(sfail, dpfail, dppass);
         }
+    }
+
+    private static boolean isStencilAction(int action) {
+        return switch (action) {
+            case 0, 0x1E00, 0x1E01, 0x1E02, 0x1E03, 0x150A, 0x8507, 0x8508 -> true;
+            default -> false;
+        };
     }
 
     public void stencilMask(int mask) {
