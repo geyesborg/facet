@@ -21,7 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * carries the pairs on the index, and paired sheets are no longer
  * reported as an unsupported feature. Also pins the custom suffix
  * (#2605): a valid {@code suffix.emissive} replaces {@code _e} and
- * leaves the unsupported list; an invalid one keeps both.
+ * leaves the unsupported list; an invalid one keeps both. An empty or
+ * comment-only config declares nothing and stays silent (#3124).
  */
 class EmissiveTexturesContractTest {
 
@@ -148,7 +149,7 @@ class EmissiveTexturesContractTest {
 
     @Test
     void invalidSuffixKeepsDefaultPairingAndUnsupportedEntry() throws IOException {
-        for (String declared : List.of("", "../_glow", "_glow.png", "_g low", "_glow/glow",
+        for (String declared : List.of("", "../x", "../_glow", "_glow.png", "_g low", "_glow/glow",
                 "_glowglowglowglow1")) {
             Map<String, byte[]> pack = Map.of(
                     "assets/minecraft/optifine/emissive.properties",
@@ -168,9 +169,28 @@ class EmissiveTexturesContractTest {
     }
 
     @Test
-    void missingKeyKeepsDefaultPairingAndUnsupportedEntry() throws IOException {
+    void emptyOrCommentOnlyConfigKeepsDefaultPairingAndStaysSilent() throws IOException {
+        // A config that declares nothing asks for nothing Facet does not
+        // implement, so it must not warn as unsupported (#3124). This is
+        // distinct from a declared-but-invalid suffix, pinned above.
+        for (String declared : List.of("", "# nothing declared\n", "! nothing declared\n\n")) {
+            Map<String, byte[]> pack = Map.of(
+                    "assets/minecraft/optifine/emissive.properties", text(declared),
+                    "assets/minecraft/textures/blocks/redstone_ore.png", new byte[0],
+                    "assets/minecraft/textures/blocks/redstone_ore_e.png", new byte[0]);
+            McPatcherPackScanner.Result r = McPatcherPackScanner.scan(PackResourceSource.ofMap(pack));
+            assertEquals(Map.of(
+                    "assets/minecraft/textures/blocks/redstone_ore.png",
+                            "assets/minecraft/textures/blocks/redstone_ore_e.png"),
+                    r.index().emissiveTextures(), "declared: '" + declared + "'");
+            assertEquals(List.of(), r.unsupported(), "declared: '" + declared + "'");
+        }
+    }
+
+    @Test
+    void unknownKeyWithoutSuffixStaysReported() throws IOException {
         Map<String, byte[]> pack = Map.of(
-                "assets/minecraft/optifine/emissive.properties", text("# nothing declared\n"),
+                "assets/minecraft/optifine/emissive.properties", text("suffix.other=_x\n"),
                 "assets/minecraft/textures/blocks/redstone_ore.png", new byte[0],
                 "assets/minecraft/textures/blocks/redstone_ore_e.png", new byte[0]);
         McPatcherPackScanner.Result r = McPatcherPackScanner.scan(PackResourceSource.ofMap(pack));
