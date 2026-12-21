@@ -4,6 +4,7 @@ import org.soutalab.facet.shader.stareval.expression.Expression;
 import org.soutalab.facet.shader.stareval.function.AbstractTypedFunction;
 import org.soutalab.facet.shader.stareval.function.B2BFunction;
 import org.soutalab.facet.shader.stareval.function.BB2BFunction;
+import org.soutalab.facet.shader.stareval.function.F2BFunction;
 import org.soutalab.facet.shader.stareval.function.F2FFunction;
 import org.soutalab.facet.shader.stareval.function.F2IFunction;
 import org.soutalab.facet.shader.stareval.function.FF2BFunction;
@@ -483,6 +484,13 @@ public class IrisFunctions {
 				IrisFunctions.<F2FFunction>add("trunc", (a) -> a < 0.0f ? (float) Math.ceil(a) : (float) Math.floor(a));
 				IrisFunctions.addFloatVecUnary("trunc",
 						(a) -> a < 0.0f ? (float) Math.ceil(a) : (float) Math.floor(a));
+				// GLSL isnan/isinf(genType) return bool/bvec; neither was
+				// registered, so a custom uniform guarding with isnan(x)
+				// or isnan(vec3(...)) failed to resolve and dropped.
+				IrisFunctions.<F2BFunction>add("isnan", Float::isNaN);
+				IrisFunctions.addFloatVecToBoolVecUnary("isnan", Float::isNaN);
+				IrisFunctions.<F2BFunction>add("isinf", Float::isInfinite);
+				IrisFunctions.addFloatVecToBoolVecUnary("isinf", Float::isInfinite);
 				// Math.floorMod throws ArithmeticException for a zero divisor; like divide/remainder
 				// above, the guarded result is 0 (see fmod below).
 				IrisFunctions.<II2IFunction>addVectorizable("mod", (a, b) -> b == 0 ? 0 : Math.floorMod(a, b));
@@ -2108,6 +2116,37 @@ public class IrisFunctions {
 						out[i] = op.apply(a[i]);
 					}
 					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+		}
+	}
+
+	interface FloatToBoolOp {
+		boolean apply(float a);
+	}
+
+	// Component-wise vec2/3/4 -> bvec2/3/4 form of a scalar
+	// float-to-bool predicate (isnan/isinf). Every evaluation
+	// builds a fresh boolean array, as the float helpers build a
+	// fresh result vector.
+	static void addFloatVecToBoolVecUnary(String name, FloatToBoolOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = floatVecType(size);
+			VectorType boolType = switch (size) {
+				case 2 -> VectorType.B_VEC2;
+				case 3 -> VectorType.B_VEC3;
+				default -> VectorType.B_VEC4;
+			};
+			add(name, new AbstractTypedFunction(boolType, new Type[]{type}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float[] a = floatVecComponents(functionReturn.objectReturn);
+					boolean[] out = new boolean[a.length];
+					for (int i = 0; i < a.length; i++) {
+						out[i] = op.apply(a[i]);
+					}
+					functionReturn.objectReturn = out;
 				}
 			});
 		}
