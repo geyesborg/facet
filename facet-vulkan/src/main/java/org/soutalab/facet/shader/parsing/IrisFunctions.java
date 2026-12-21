@@ -1291,6 +1291,15 @@ public class IrisFunctions {
 				addFloatVectorConstructors(size, new int[size], 0, 0);
 			}
 
+			// GLSL cross-type vector conversion constructors:
+			// vec3(ivec3), ivec3(vec3), vec3(bvec3), bvec3(vec3),
+			// ivec3(bvec3), bvec3(ivec3), and truncating larger-source
+			// forms such as vec2(ivec4). Only same-type mixed/truncating
+			// forms were registered, so a custom uniform written with a
+			// conversion constructor failed to resolve and dropped.
+			// Under-filled forms (vec4(ivec2)) stay unregistered.
+			addVectorConversionConstructors();
+
 			// Matrix constructors (hunt H4-04): the diagonal form of each size
 			// and the mat4 -> mat3 truncation, the shapes a pack can use to
 			// give a mat* custom uniform a value. Same-type copies resolve
@@ -2084,6 +2093,91 @@ public class IrisFunctions {
 				add("vec" + size, new MixedVectorConstructor(size, parameterTypes));
 			}
 		}
+	}
+
+	// Cross-type vector conversion constructors, one ordered pair of
+	// distinct component types at a time. Kinds: 0 = float (vec),
+	// 1 = int (ivec), 2 = bool (bvec). A form is registered exactly
+	// when the source has at least as many components as the result;
+	// excess source components truncate, under-filled forms stay
+	// unregistered. Conversion semantics match the scalar cast
+	// constructors: float to int truncates toward zero, bool converts
+	// to 1/0, numeric converts to bool when non-zero. Components are
+	// copied out of the evaluated argument immediately and every
+	// evaluation builds a fresh result.
+	static void addVectorConversionConstructors() {
+		String[] names = {"vec", "ivec", "bvec"};
+		for (int target = 0; target < 3; target++) {
+			for (int source = 0; source < 3; source++) {
+				if (source == target) {
+					continue;
+				}
+				for (int targetSize = 2; targetSize <= 4; targetSize++) {
+					for (int sourceSize = targetSize; sourceSize <= 4; sourceSize++) {
+						int targetKind = target;
+						int sourceKind = source;
+						int resultSize = targetSize;
+						add(names[target] + targetSize, new AbstractTypedFunction(
+								vectorTypeOfKind(target, targetSize),
+								new Type[]{vectorTypeOfKind(source, sourceSize)}) {
+							@Override
+							public void evaluateTo(Expression[] params, FunctionContext context,
+									FunctionReturn functionReturn) {
+								params[0].evaluateTo(context, functionReturn);
+								Object value = functionReturn.objectReturn;
+								functionReturn.objectReturn = convertVector(
+										value, sourceKind, targetKind, resultSize);
+							}
+						});
+					}
+				}
+			}
+		}
+	}
+
+	private static VectorType vectorTypeOfKind(int kind, int size) {
+		return switch (kind) {
+			case 0 -> floatVecType(size);
+			case 1 -> intVecType(size);
+			default -> switch (size) {
+				case 2 -> VectorType.B_VEC2;
+				case 3 -> VectorType.B_VEC3;
+				case 4 -> VectorType.B_VEC4;
+				default -> throw new IllegalArgumentException("bad vector size " + size);
+			};
+		};
+	}
+
+	private static Object convertVector(Object value, int sourceKind, int targetKind, int size) {
+		float[] floats = null;
+		int[] ints = null;
+		boolean[] bools = null;
+		if (sourceKind == 0) {
+			floats = floatVecComponents(value);
+		} else if (sourceKind == 1) {
+			ints = intVecComponents(value);
+		} else {
+			bools = (boolean[]) value;
+		}
+		if (targetKind == 0) {
+			float[] out = new float[size];
+			for (int i = 0; i < size; i++) {
+				out[i] = sourceKind == 1 ? ints[i] : (bools[i] ? 1.0f : 0.0f);
+			}
+			return buildFloatVec(out);
+		}
+		if (targetKind == 1) {
+			int[] out = new int[size];
+			for (int i = 0; i < size; i++) {
+				out[i] = sourceKind == 0 ? (int) floats[i] : (bools[i] ? 1 : 0);
+			}
+			return buildIntVec(out);
+		}
+		boolean[] out = new boolean[size];
+		for (int i = 0; i < size; i++) {
+			out[i] = sourceKind == 0 ? floats[i] != 0.0f : ints[i] != 0;
+		}
+		return out;
 	}
 
 	// Component-wise vec2/3/4 form of a scalar float unary common
