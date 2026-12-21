@@ -185,10 +185,11 @@ public record TileRef(Kind kind, String path) {
         int dash = t.indexOf('-', 1);
         try {
             if (dash > 0) {
-                return new int[]{Integer.parseInt(t.substring(0, dash).trim()),
-                        Integer.parseInt(t.substring(dash + 1).trim())};
+                return new int[]{TileRange.parseTileIndex(t.substring(0, dash).trim()),
+                        TileRange.parseTileIndex(t.substring(dash + 1).trim())};
             }
-            return new int[]{Integer.parseInt(t), Integer.parseInt(t)};
+            int single = TileRange.parseTileIndex(t);
+            return new int[]{single, single};
         } catch (NumberFormatException e) {
             return null;
         }
