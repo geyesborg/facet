@@ -1,0 +1,95 @@
+package org.soutalab.facet.glcompat.recording.commands;
+/*
+ * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
+ * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
+ * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
+ * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
+ * BackendManager) was NOT carried over; execution bottoms out on facet's
+ * own DirectGlVulkanSink through DirectGlExecutor.
+ */
+
+
+import org.soutalab.facet.glcompat.GLDebug;
+import org.soutalab.facet.glcompat.GLStateManager;
+import org.soutalab.facet.glcompat.GLTypes;
+import org.soutalab.facet.glcompat.states.PixelStoreState;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
+import java.nio.ByteBuffer;
+import java.nio.DoubleBuffer;
+import java.nio.FloatBuffer;
+import java.nio.IntBuffer;
+
+import static org.soutalab.facet.glcompat.gtnh.bytebuf.MemoryUtilities.memFree;
+import org.soutalab.facet.glcompat.GLSMTextures;
+
+/**
+ * Command: glTexSubImage1D(target, level, xoffset, width, format, type, pixels)
+ * Specifies a subregion of a one-dimensional texture image during display list playback.
+ *
+ * <p>Pixel data is deep-copied off-heap at record time and the pixel-unpack state is
+ * snapshotted alongside, so replay applies the same UNPACK_* parameters the recorder saw.
+ */
+public record TexSubImage1DCmd(
+    int target,
+    int level,
+    int xoffset,
+    int width,
+    int format,
+    int type,
+    @Nullable ByteBuffer pixels,
+    @Nullable PixelStoreState unpack
+) implements DisplayListCommand {
+
+    public TexSubImage1DCmd {
+        if (pixels == null) {
+            unpack = null;
+        }
+    }
+
+    public static TexSubImage1DCmd fromIntBuffer(int target, int level, int xoffset, int width, int format, int type, @Nullable IntBuffer pixels, PixelStoreState unpack) {
+        return new TexSubImage1DCmd(target, level, xoffset, width, format, type, PixelDataSnapshot.copy(pixels), unpack);
+    }
+
+    public static TexSubImage1DCmd fromFloatBuffer(int target, int level, int xoffset, int width, int format, int type, @Nullable FloatBuffer pixels, PixelStoreState unpack) {
+        return new TexSubImage1DCmd(target, level, xoffset, width, format, type, PixelDataSnapshot.copy(pixels), unpack);
+    }
+
+    public static TexSubImage1DCmd fromDoubleBuffer(int target, int level, int xoffset, int width, int format, int type, @Nullable DoubleBuffer pixels, PixelStoreState unpack) {
+        return new TexSubImage1DCmd(target, level, xoffset, width, format, type, PixelDataSnapshot.copy(pixels), unpack);
+    }
+
+    public static TexSubImage1DCmd fromByteBuffer(int target, int level, int xoffset, int width, int format, int type, @Nullable ByteBuffer pixels, PixelStoreState unpack) {
+        return new TexSubImage1DCmd(target, level, xoffset, width, format, type, PixelDataSnapshot.copy(pixels), unpack);
+    }
+
+    @Override
+    public void execute() {
+        if (pixels == null) {
+            GLSMTextures.glTexSubImage1D(target, level, xoffset, width, format, type, (ByteBuffer) null);
+            return;
+        }
+        GLStateManager.forcePixelUnpackState(unpack);
+        try {
+            GLSMTextures.glTexSubImage1D(target, level, xoffset, width, format, type, pixels);
+        } finally {
+            GLStateManager.restorePixelUnpackState(unpack);
+        }
+    }
+
+    @Override
+    public void delete() {
+        if (pixels != null) {
+            memFree(pixels);
+        }
+    }
+
+    @Override
+    public @NotNull String toString() {
+        String dataStr = pixels != null ? (pixels.remaining() + " bytes") : "null";
+        return String.format("TexSubImage1D(target=%s, level=%d, offset=%d, width=%d, format=%s, type=%s, data=%s, unpack=%s)",
+            GLDebug.getTextureTargetName(target), level, xoffset, width,
+            GLDebug.getTextureFormatName(format), GLTypes.name(type), dataStr, unpack);
+    }
+}

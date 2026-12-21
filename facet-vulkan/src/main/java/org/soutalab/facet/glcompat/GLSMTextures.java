@@ -30,7 +30,11 @@ import org.soutalab.facet.glcompat.hooks.GLSMHooks;
 import org.soutalab.facet.glcompat.hooks.GpuCommandPhase;
 import org.soutalab.facet.glcompat.hooks.GpuCommandType;
 import org.soutalab.facet.glcompat.recording.CommandRecorder;
+import org.soutalab.facet.glcompat.recording.commands.TexImage1DCmd;
 import org.soutalab.facet.glcompat.recording.commands.TexImage2DCmd;
+import org.soutalab.facet.glcompat.recording.commands.TexImage3DCmd;
+import org.soutalab.facet.glcompat.recording.commands.TexSubImage1DCmd;
+import org.soutalab.facet.glcompat.recording.commands.TexSubImage3DCmd;
 import org.soutalab.facet.glcompat.recording.commands.TexSubImage2DCmd;
 import org.soutalab.facet.glcompat.stacks.TextureBindingStack;
 import org.soutalab.facet.glcompat.states.PixelStoreState;
@@ -1187,7 +1191,8 @@ public final class GLSMTextures {
         rejectExitCapture();
             final int internalFormat = changeFormatIfDeprecated(internalformat);
             final int pixelType = remapUploadType(internalFormat, format, type);
-            requireNotRecording("glTexImage1D in display lists not yet implemented");
+            final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordComplexCommand(TexImage1DCmd.fromByteBuffer(target, level, internalFormat, width, border, format, pixelType, pixels, ctx().pixelUnpackState)));
+            if (mode == RecordMode.COMPILE) return;
             suspendPixelUnpackBuffer();
             EXECUTOR.texImage1D(target, level, internalFormat, width, border, format, pixelType, pixels);
             restorePixelUnpackBuffer();
@@ -1197,7 +1202,8 @@ public final class GLSMTextures {
         rejectExitCapture();
             final int internalFormat = changeFormatIfDeprecated(internalformat);
             final int pixelType = remapUploadType(internalFormat, format, type);
-            requireNotRecording("glTexImage3D in display lists not yet implemented");
+            final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordComplexCommand(TexImage3DCmd.fromByteBuffer(target, level, internalFormat, width, height, depth, border, format, pixelType, pixels, ctx().pixelUnpackState)));
+            if (mode == RecordMode.COMPILE) return;
             runGpuBracket(GpuCommandType.TEX_IMAGE_3D, () -> target, () -> packDimensions(width, height), true, () -> {
                 EXECUTOR.texImage3D(target, level, internalFormat, width, height, depth, border, format, pixelType, pixels);
             });
@@ -1207,7 +1213,8 @@ public final class GLSMTextures {
         rejectExitCapture();
             final int internalFormat = changeFormatIfDeprecated(internalformat);
             final int pixelType = remapUploadType(internalFormat, format, type);
-            requireNotRecording("glTexImage3D in display lists not yet implemented");
+            final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordComplexCommand(TexImage3DCmd.fromIntBuffer(target, level, internalFormat, width, height, depth, border, format, pixelType, pixels, ctx().pixelUnpackState)));
+            if (mode == RecordMode.COMPILE) return;
             runGpuBracket(GpuCommandType.TEX_IMAGE_3D, () -> target, () -> packDimensions(width, height), true, () -> {
                 EXECUTOR.texImage3D(target, level, internalFormat, width, height, depth, border, format, pixelType, pixels);
             });
@@ -1215,7 +1222,8 @@ public final class GLSMTextures {
 
     public static void glTexSubImage1D(int target, int level, int xoffset, int width, int format, int type, ByteBuffer pixels) {
         rejectExitCapture();
-            requireNotRecording("glTexSubImage1D in display lists not yet implemented");
+            final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordComplexCommand(TexSubImage1DCmd.fromByteBuffer(target, level, xoffset, width, format, type, pixels, ctx().pixelUnpackState)));
+            if (mode == RecordMode.COMPILE) return;
             suspendPixelUnpackBuffer();
             EXECUTOR.texSubImage1D(target, level, xoffset, width, format, type, pixels);
             restorePixelUnpackBuffer();
@@ -1223,7 +1231,8 @@ public final class GLSMTextures {
 
     public static void glTexSubImage3D(int target, int level, int xoffset, int yoffset, int zoffset, int width, int height, int depth, int format, int type, ByteBuffer pixels) {
         rejectExitCapture();
-            requireNotRecording("glTexSubImage3D in display lists not yet implemented - if you see this, please report!");
+            final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordComplexCommand(TexSubImage3DCmd.fromByteBuffer(target, level, xoffset, yoffset, zoffset, width, height, depth, format, type, pixels, ctx().pixelUnpackState)));
+            if (mode == RecordMode.COMPILE) return;
             runGpuBracket(GpuCommandType.TEX_SUB_IMAGE_3D, () -> target, () -> packDimensions(width, height), true, () -> {
                 EXECUTOR.texSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, type, pixels);
             });
