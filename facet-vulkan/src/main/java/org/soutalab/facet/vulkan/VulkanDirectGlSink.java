@@ -2499,13 +2499,21 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 bindings = VkVertexInputBindingDescription.calloc(1, stack);
                 bindings.get(0).binding(0).stride(vertices.strideBytes())
                         .inputRate(VK10.VK_VERTEX_INPUT_RATE_VERTEX);
-                attributes = VkVertexInputAttributeDescription.calloc(layout.length, stack);
-                int offset = 0;
-                for (int i = 0; i < layout.length; i++) {
-                    AttribDesc attrib = layout[i];
-                    attributes.get(i).location(attrib.location()).binding(0)
-                            .format(attrib.vkFormat()).offset(offset);
-                    offset += attribByteSize(attrib.vkFormat());
+                // The pipeline describes only the attributes the bound program's vertex
+                // shader declares. A span can carry an attribute the program never
+                // reads - a recorded normal (location 4 in the fixed-function scheme)
+                // under a program whose shader does not mention gl_Normal, say - and
+                // describing it is dead fetch weight the validation layer reports on
+                // every pipeline creation (WARNING-Shader-OutputNotConsumed, the one
+                // warning the E2EE census run carried). The span's layout still fixes
+                // the offsets: they accumulate over the full list, so an undescribed
+                // attribute keeps its bytes and the binding stride is unchanged.
+                VertexInputAttribute[] described = vertexInputAttributes(layout,
+                        layout != program.attribs ? program.attribs : null);
+                attributes = VkVertexInputAttributeDescription.calloc(described.length, stack);
+                for (int i = 0; i < described.length; i++) {
+                    attributes.get(i).location(described[i].location()).binding(0)
+                            .format(described[i].vkFormat()).offset(described[i].offset());
                 }
             }
             VkPipelineVertexInputStateCreateInfo vertexInput = VkPipelineVertexInputStateCreateInfo
@@ -2850,6 +2858,42 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
      */
     static int frontFaceOf(boolean frontFaceCcw) {
         return frontFaceCcw ? VK10.VK_FRONT_FACE_CLOCKWISE : VK10.VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    }
+
+    /** One vertex-input attribute description the pipeline state will carry. */
+    record VertexInputAttribute(int location, int vkFormat, int offset) {
+    }
+
+    /**
+     * The attribute descriptions for a pipeline over {@code layout}: every entry
+     * of the layout, at the offset the layout's own packing gives it, except the
+     * entries whose location the bound program's declared list ({@code declared})
+     * does not contain. A {@code null} or empty declared list means the program
+     * registered no list of its own - the layout is then described whole. The
+     * offsets accumulate over the full layout either way, so dropping an entry
+     * never moves the entries after it.
+     */
+    static VertexInputAttribute[] vertexInputAttributes(AttribDesc[] layout, AttribDesc[] declared) {
+        boolean intersect = declared != null && declared.length > 0;
+        VertexInputAttribute[] out = new VertexInputAttribute[layout.length];
+        int offset = 0;
+        int written = 0;
+        for (AttribDesc attrib : layout) {
+            if (!intersect || declaresLocation(declared, attrib.location())) {
+                out[written++] = new VertexInputAttribute(attrib.location(), attrib.vkFormat(), offset);
+            }
+            offset += attribByteSize(attrib.vkFormat());
+        }
+        return written == out.length ? out : java.util.Arrays.copyOf(out, written);
+    }
+
+    private static boolean declaresLocation(AttribDesc[] attribs, int location) {
+        for (AttribDesc attrib : attribs) {
+            if (attrib.location() == location) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The mix the pipeline cache separates vertex layouts by, over (location, format) pairs. */
