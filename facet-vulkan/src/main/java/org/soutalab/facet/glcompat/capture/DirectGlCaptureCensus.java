@@ -96,6 +96,35 @@ private static final java.util.Set<String> DRAWING_ENTRY_NAMES = java.util.Colle
                         + " glDrawElementsIndirect glArrayElement glRects glBitmap glDrawPixels glCopyPixels")
                 .split(" "))));
 
+// ---- fn census summary ------------------------------------------------------
+
+/**
+ * {@return the fn census line for {@code table}: the called rows, most-called
+ * first, capped at 24 names}. Rows with no arrivals are skipped. Split out of
+ * {@link DirectGlCaptureEntry} with the rest of the census (issue #449); the
+ * entry keeps the {@code facet.debug.fnCensus} flag and the delegating call,
+ * so the printed line is byte-identical to the in-entry form.
+ */
+public static String fnCensusSummary(java.util.List<GlFn> table) {
+    java.util.List<GlFn> rows = new java.util.ArrayList<>(table);
+    rows.sort((a, b) -> Long.compare(b.calls, a.calls));
+    StringBuilder line = new StringBuilder("fn=[");
+    int named = 0;
+    for (GlFn fn : rows) {
+        if (fn.calls <= 0L) {
+            continue;
+        }
+        if (named > 0) {
+            line.append(' ');
+        }
+        line.append(fn.name).append('=').append(fn.calls);
+        if (++named >= 24) {
+            break;
+        }
+    }
+    return line.append(']').toString();
+}
+
 /**
  * {@return whether {@code key} names a drawing entry point, with or without a descriptor}.
  * The transformer's unrouted census holds JVM keys ({@code glDrawElements(IIIJ)V}); the
