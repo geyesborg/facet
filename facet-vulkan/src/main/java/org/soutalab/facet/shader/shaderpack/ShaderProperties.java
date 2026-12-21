@@ -1200,9 +1200,21 @@ public class ShaderProperties {
 				// Absolute: size only
 				info = new ShaderStorageInfo(size, false, 1.0f, 1.0f);
 			} else if (parts.length == 4 && "true".equalsIgnoreCase(parts[1])) {
-				// Relative: size true scaleX scaleY
+				// Relative: size true scaleX scaleY. parseFloat accepts
+				// NaN/Infinity (and overflow such as 1e999 becomes
+				// Infinity); a non-finite or non-positive scale stored
+				// as-is only fails later at allocation, like the custom
+				// image relative dimensions refused above. Refuse it
+				// here, log-and-drop. Scales above 1 stay accepted.
 				float scaleX = Float.parseFloat(parts[2]);
 				float scaleY = Float.parseFloat(parts[3]);
+				if (!Float.isFinite(scaleX) || scaleX <= 0.0f
+						|| !Float.isFinite(scaleY) || scaleY <= 0.0f) {
+					ShaderLogger.LOGGER.error("Invalid relative scale for bufferObject." + index
+							+ ": scaleX=" + parts[2] + " scaleY=" + parts[3]
+							+ " (must be finite and positive), ignoring");
+					return;
+				}
 				info = new ShaderStorageInfo(size, true, scaleX, scaleY);
 			} else if (parts.length == 4 && "false".equalsIgnoreCase(parts[1])) {
 				// Absolute with explicit relative=false; scales parsed but unused
