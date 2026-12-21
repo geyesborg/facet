@@ -43,6 +43,7 @@ class HudCacheControllerBatchingTest {
     private static final class RecordingBridge implements HudCacheController.RuntimeBridge {
         boolean canSkip;
         boolean rebuilding;
+        boolean cycleActive;
         boolean presentable;
         boolean compositeWired = true;
         org.soutalab.facet.vulkan.hud.HudPassPartition.Range range;
@@ -86,6 +87,11 @@ class HudCacheControllerBatchingTest {
         @Override
         public boolean rebuilding() {
             return this.rebuilding;
+        }
+
+        @Override
+        public boolean cycleActive() {
+            return this.cycleActive;
         }
 
         @Override
@@ -946,7 +952,6 @@ class HudCacheControllerBatchingTest {
     }
 
     @Test
-    @Test
     void liveExclusionChangesInvalidateFrontFaceExceptHotbarOnlyAndNoChange() {
         // #3377: HOTBAR has a transition seat, but every other element and
         // Post(ALL) reclassify instantly while the completed front face was
@@ -1005,9 +1010,27 @@ class HudCacheControllerBatchingTest {
         // still invalidates and abandons the mixed cycle.
         bridge.presentable = false;
         bridge.rebuilding = true;
+        bridge.cycleActive = true;
         controller.applyLiveExclusionsOverride(null);
         assertEquals(4, bridge.structuralInvalidations,
                 "change during a rebuild must abandon the mixed-classification cycle");
+
+        // Between pass frames of that first cycle: no pass is in flight
+        // (rebuilding false) and no face is presentable yet, but the cycle
+        // is still active and its earlier passes already captured under the
+        // old set. Adding an exclusion here must still invalidate, or the
+        // flipped face presents the captured element under its live draw.
+        bridge.rebuilding = false;
+        controller.applyLiveExclusionsOverride(List.of("HEALTH"));
+        assertEquals(5, bridge.structuralInvalidations,
+                "change between pass frames of an active cycle must abandon it");
+
+        // No face and no active cycle (a merely pending cycle builds under
+        // the new set): still no invalidation.
+        bridge.cycleActive = false;
+        controller.applyLiveExclusionsOverride(null);
+        assertEquals(5, bridge.structuralInvalidations,
+                "change with no face and no active cycle must not invalidate");
     }
 
     @Test
@@ -1043,7 +1066,6 @@ class HudCacheControllerBatchingTest {
                 "animated model behind a throwing hasEffect still live-excludes");
         assertEquals(null, observeHotbarDraw(stackWithEffect(null), stubModel(false, false, true)),
                 "throwing hasEffect with a static model neither throws nor live-excludes");
-    }
     }
 
     @Test
