@@ -354,10 +354,13 @@ public class ShaderProperties {
 
                 final String[] parts = value.strip().split("\\s+");
 
-				if (parts.length > 2) {
-					ShaderLogger.LOGGER.warn("Weird alpha test directive for " + pass + " contains more parts than we expected: " + value);
-				} else if (parts.length < 2) {
-					ShaderLogger.LOGGER.error("Invalid alpha test directive for " + pass + ": " + value);
+				// Exactly "<function> <reference>", like the neighbouring
+				// scale./size.buffer./blend. handlers refuse any other token
+				// count. Extra tokens used to warn and then apply the first
+				// two anyway.
+				if (parts.length != 2) {
+					ShaderLogger.LOGGER.error("Invalid alpha test directive for " + pass
+							+ ": expected 2 values, got " + parts.length + ": " + value);
 					return;
 				}
 
@@ -374,6 +377,16 @@ public class ShaderProperties {
 					reference = Float.parseFloat(parts[1]);
 				} catch (NumberFormatException e) {
 					ShaderLogger.LOGGER.error("Unable to parse alpha test directive for " + pass + ": " + value, e);
+					return;
+				}
+
+				// parseFloat accepts NaN/Infinity (and overflow such as 1e999
+				// becomes Infinity); a non-finite threshold baked into the
+				// program discards or keeps every fragment. Finite values
+				// outside 0..1 stay accepted, as before.
+				if (!Float.isFinite(reference)) {
+					ShaderLogger.LOGGER.error("Unable to use alpha test directive for " + pass
+							+ ": reference must be finite: " + value);
 					return;
 				}
 
