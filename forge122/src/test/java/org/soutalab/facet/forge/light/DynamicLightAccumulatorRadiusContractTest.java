@@ -29,6 +29,21 @@ class DynamicLightAccumulatorRadiusContractTest {
     }
 
     @Test
+    void offerRefusesNonFiniteLevels() {
+        DynamicLightAccumulator accumulator = new DynamicLightAccumulator();
+        accumulator.begin(0.0, 0.0, 0.0);
+        accumulator.offer(0.0, 0.0, 0.0, Float.NaN);
+        assertEquals(0, accumulator.count(), "a NaN level must not consume a slot");
+        accumulator.offer(0.0, 0.0, 0.0, Float.POSITIVE_INFINITY);
+        assertEquals(0, accumulator.count(), "an infinite level must not consume a slot");
+        accumulator.offer(0.0, 0.0, 0.0, 15.0f);
+        assertEquals(1, accumulator.count(), "a finite level is still kept");
+        float[] out = new float[4];
+        assertEquals(1, accumulator.finish(out));
+        assertEquals(15.0f, out[3], 1e-6f);
+    }
+
+    @Test
     void offerMeasuresDistanceFromTheGatherCamera() {
         double radius = DynamicLightService.GATHER_RADIUS;
         DynamicLightAccumulator accumulator = new DynamicLightAccumulator();
