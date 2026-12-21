@@ -353,6 +353,9 @@ public class IrisFunctions {
 					}
 				});
 				IrisFunctions.addVecIVecBinary("ldexp", Math::scalb);
+				// Scalar exponent broadcasts, as mod/min/step do:
+				// ldexp(sunVec, 2) scales every component by 2^2.
+				IrisFunctions.addVecIntScalarBinary("ldexp", Math::scalb);
 
 			}
 
@@ -2126,6 +2129,28 @@ public class IrisFunctions {
 					float[] out = new float[a.length];
 					for (int i = 0; i < a.length; i++) {
 						out[i] = op.apply(a[i], b[i]);
+					}
+					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+		}
+	}
+
+	// Component-wise vec2/3/4 x int -> vec2/3/4 form (ldexp
+	// with a scalar exponent broadcast to every component).
+	static void addVecIntScalarBinary(String name, FloatIntBinaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = floatVecType(size);
+			add(name, new AbstractTypedFunction(type, new Type[]{type, Type.Int}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float[] a = floatVecComponents(functionReturn.objectReturn);
+					params[1].evaluateTo(context, functionReturn);
+					int b = functionReturn.intReturn;
+					float[] out = new float[a.length];
+					for (int i = 0; i < a.length; i++) {
+						out[i] = op.apply(a[i], b);
 					}
 					functionReturn.objectReturn = buildFloatVec(out);
 				}
