@@ -61,6 +61,8 @@ public final class HudCacheController {
         HudPassPartition.Range currentPassRange();
         /** Whether a completed front face exists to cover elements this pass suppresses. */
         boolean presentable();
+        /** Whether a recorder-side composite seat will actually present the front face. */
+        boolean compositeWired();
         long cyclesCompleted();
         void invalidateStructural();
         void noteLiveElementDraw();
@@ -108,6 +110,11 @@ public final class HudCacheController {
         @Override
         public boolean presentable() {
             return HudCacheRuntime.presentable();
+        }
+
+        @Override
+        public boolean compositeWired() {
+            return HudCacheRuntime.compositeWired();
         }
 
         @Override
@@ -561,17 +568,23 @@ public final class HudCacheController {
         boolean classifiedLive = isLiveElement(event.getType(), LIVE_BY_NAME);
         if (hotbar && !classifiedLive && this.pendingHotbarLive != null) {
             if (this.pendingHotbarLive.booleanValue()) {
-                if (this.bridge.presentable()) {
-                    // Transition cycle: the old front face still presents HOTBAR.
-                    // Suppress the element until a cycle excluding it completes;
-                    // drawing it live now would double-draw under the composite.
+                if (this.bridge.presentable() && this.bridge.compositeWired()
+                        && !(this.bridge.rebuilding() && finalPass())) {
+                    // Transition cycle: the old front face still presents HOTBAR
+                    // and composites this frame. Suppress the element until a
+                    // cycle excluding it completes; drawing it live now would
+                    // double-draw under the composite.
                     event.setCanceled(true);
                     this.bridge.setRedirectToBackFace(false);
                     this.bridge.noteHotbarTransitionSkip();
                     return;
                 }
-                // No front face can cover a suppression, so draw live while still
-                // excluding HOTBAR from the transition cycle's capture.
+                // No old front face will composite this frame: either none can
+                // cover a suppression, no composite seat is wired, or this is
+                // the cycle's final pass, whose frame-end flip composites the
+                // new face (which excludes HOTBAR) in this same frame. Draw
+                // live while still excluding HOTBAR from capture, so the
+                // transition never drops the hotbar for a frame.
                 this.bridge.setRedirectToBackFace(false);
                 this.bridge.noteLiveElementDraw();
                 beginHotbarDraw();
