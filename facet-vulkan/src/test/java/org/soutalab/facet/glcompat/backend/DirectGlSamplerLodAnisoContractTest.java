@@ -120,7 +120,7 @@ final class DirectGlSamplerLodAnisoContractTest {
                 "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanDirectGlSink.java"));
         int start = source.indexOf("private long createSampler(SamplerKey key)");
         assertTrue(start >= 0, "createSampler present");
-        String body = source.substring(start, source.indexOf("facet$addressModeOf", start));
+        String body = source.substring(start, source.indexOf("static int facet$addressModeOf", start));
         assertTrue(body.contains("SamplerLodRange.resolve("),
                 "the LOD range/bias resolve through the mirror route's mapping");
         assertTrue(body.contains("SamplerAnisotropy.resolve("),
