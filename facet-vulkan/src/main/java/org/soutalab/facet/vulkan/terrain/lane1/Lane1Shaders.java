@@ -2304,6 +2304,41 @@ public final class Lane1Shaders {
                         "outColor = vec4(vec3(rgb), float(texel.a) * fragColor.a);");
     }
 
+    /**
+     * q-facet-v040-2461 diagnostic variants of the general-stream NO_DYNLIGHT
+     * cutout fragment stage ({@link #GENERAL_FRAGMENT_NO_DYNLIGHT}), selected by
+     * the {@code facet.debug.cutoutFragDiag} property. These are measurement
+     * instruments, not production shading: {@code nofetch} replaces the atlas
+     * fetch and the alpha discard with a constant opaque texel (pricing the
+     * fetch+discard seat), and {@code earlyz} declares
+     * {@code early_fragment_tests} (pricing the fragments behind existing depth;
+     * NOT production-safe, because a discarded texel may already have written
+     * depth). Any other mode returns the source unchanged.
+     */
+    public static String cutoutFragDiagFragment(String source, String mode) {
+        if ("nofetch".equals(mode)) {
+            // Explicit \n concatenation, not a text block: a text block strips
+            // the common leading indentation, which silently un-indented this
+            // pattern so it never matched the compiled shader string.
+            return source
+                    .replace("    if (fragTiled > 0.5) {\n"
+                            + "        vec2 uv = fragSpriteRect.xy + fract(fragAtlasUv) * fragSpriteRect.zw;\n"
+                            + "        texel = textureGrad(atlas, uv,\n"
+                            + "                dFdx(fragAtlasUv) * fragSpriteRect.zw,\n"
+                            + "                dFdy(fragAtlasUv) * fragSpriteRect.zw);\n"
+                            + "    } else {\n"
+                            + "        texel = texture(atlas, fragAtlasUv);\n"
+                            + "    }\n"
+                            + "    if (texel.a < fog.alphaCutoff) discard;",
+                            "    texel = vec4(1.0);");
+        }
+        if ("earlyz".equals(mode)) {
+            return source.replace("#version 450\n",
+                    "#version 450\nlayout(early_fragment_tests) in;\n");
+        }
+        return source;
+    }
+
     private static String opaqueFragment(String source) {
         return source.replace("#version 450\n", "#version 450\nlayout(early_fragment_tests) in;\n")
                 .replace("    if (texel.a < fog.alphaCutoff) discard;\n", "")
