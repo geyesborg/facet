@@ -48,7 +48,11 @@ public record ScannedCtmRule(
             return false;
         }
         List<String> entries = rule.matchTiles();
-        if (entries.isEmpty() && effectiveMatchBlocks().isEmpty() && propertiesPath.endsWith(".properties")) {
+        if (entries.isEmpty() && effectiveMatchBlocks().isEmpty()
+                && propertiesPath.length() >= ".properties".length()
+                && propertiesPath.regionMatches(true,
+                        propertiesPath.length() - ".properties".length(), ".properties", 0,
+                        ".properties".length())) {
             entries = List.of(propertiesPath.substring(propertiesPath.lastIndexOf('/') + 1,
                     propertiesPath.length() - ".properties".length()));
         }
