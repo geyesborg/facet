@@ -73,11 +73,11 @@ public final class CustomColors {
     public static CustomColors parse(McPatcherProperties props) {
         CustomColors out = new CustomColors();
         for (Channel channel : Channel.values()) {
-            Integer colour = parseHex(props.get(channel.key));
+            Integer colour = parseHex(value(props, channel.key));
             if (colour != null) {
                 out.fixed.put(channel, colour);
             }
-            String palette = props.get(channel.key + ".palette");
+            String palette = value(props, channel.key + ".palette");
             if (palette != null && !palette.isBlank()) {
                 String declared = palette.trim();
                 if (!hasTraversalSegment(declared)) {
@@ -87,7 +87,11 @@ public final class CustomColors {
             Map<String, Integer> perBiome = new HashMap<>();
             for (Map.Entry<String, java.util.List<String>> e : props.asMap().entrySet()) {
                 String prefix = channel.key + ".";
-                if (!e.getKey().startsWith(prefix) || e.getKey().equals(channel.key + ".palette")) {
+                // The channel segment is a known key, recognised in any
+                // case like the bare channel key; the biome segment
+                // after it is lowercased below either way.
+                if (!e.getKey().regionMatches(true, 0, prefix, 0, prefix.length())
+                        || e.getKey().equalsIgnoreCase(channel.key + ".palette")) {
                     continue;
                 }
                 if (e.getValue().isEmpty()) {
@@ -106,12 +110,34 @@ public final class CustomColors {
                 out.biomeFixed.put(channel, perBiome);
             }
         }
-        out.sky = parseHex(props.get("sky"));
-        out.fog = parseHex(props.get("fog"));
-        out.lilypad = parseHex(props.get("lilypad"));
-        out.paletteFormat = parsePaletteFormat(props.get("palette.format"));
+        out.sky = parseHex(value(props, "sky"));
+        out.fog = parseHex(value(props, "fog"));
+        out.lilypad = parseHex(value(props, "lilypad"));
+        out.paletteFormat = parsePaletteFormat(value(props, "palette.format"));
         out.collectUnsupportedKeys(props);
         return out;
+    }
+
+    /**
+     * The last value of a known key, recognised in any case: a pack
+     * writing {@code GRASS=} or {@code Lilypad=} names the same key the
+     * lowercase spelling does (the {@code COLOR.properties} stem and
+     * folders around this file already accept any case, and the
+     * {@code palette.format} value is case-folded). The exact
+     * lowercase spelling wins when both ship, so adding the variant
+     * never changes a pack that already worked.
+     */
+    private static String value(McPatcherProperties props, String key) {
+        if (props.contains(key)) {
+            return props.get(key);
+        }
+        String found = null;
+        for (Map.Entry<String, List<String>> e : props.asMap().entrySet()) {
+            if (e.getKey().equalsIgnoreCase(key) && !e.getValue().isEmpty()) {
+                found = e.getValue().get(e.getValue().size() - 1);
+            }
+        }
+        return found;
     }
 
     /** Era {@code palette.format} values; null when absent or garbled. */
@@ -246,21 +272,22 @@ public final class CustomColors {
 
     private boolean isHonoured(String key, String value) {
         for (Channel channel : Channel.values()) {
-            if (key.equals(channel.key)) {
+            if (key.equalsIgnoreCase(channel.key)) {
                 return parseHex(value) != null;
             }
-            if (key.equals(channel.key + ".palette")) {
+            if (key.equalsIgnoreCase(channel.key + ".palette")) {
                 return value != null && !value.isBlank() && !hasTraversalSegment(value.trim());
             }
-            if (key.startsWith(channel.key + ".")) {
+            String prefix = channel.key + ".";
+            if (key.regionMatches(true, 0, prefix, 0, prefix.length())) {
                 return !key.substring(channel.key.length() + 1).isBlank()
                         && parseHex(value) != null;
             }
         }
-        if (key.equals("lilypad")) {
+        if (key.equalsIgnoreCase("lilypad")) {
             return parseHex(value) != null;
         }
-        if (key.equals("palette.format")) {
+        if (key.equalsIgnoreCase("palette.format")) {
             // vanilla is the sampling resolve() already performs;
             // grid stays unsupported until its consumer seat lands.
             return "vanilla".equals(parsePaletteFormat(value));
