@@ -314,7 +314,7 @@ public final class SkyPackScanner {
                     "unreadable or unparseable celestial properties file: " + e.getMessage()));
             return null;
         }
-        String resolved = SkyLayer.resolveSource(props.get("source"), path);
+        String resolved = SkyLayer.resolveSource(SkyLayer.value(props, "source"), path);
         if (resolved == null || resolved.isBlank()) {
             rejected.add(new RejectedEntry(path, "missing or unsafe celestial source path"));
             return null;

@@ -6,6 +6,7 @@ import java.util.EnumSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -358,25 +359,26 @@ public final class SkyLayer {
 
         List<String> warnings = new ArrayList<>();
         for (String key : props.asMap().keySet()) {
-            if (!KNOWN_KEYS.contains(key)) {
+            String canonical = canonicalKey(key);
+            if (canonical == null) {
                 warnings.add("unknown key '" + key + "' ignored");
-            } else if (profileInapplicable(key, profile)) {
+            } else if (profileInapplicable(canonical, profile)) {
                 warnings.add("key '" + key + "' is inapplicable under " + profile + "; ignored");
             }
         }
 
-        String source = resolveSource(props.get("source"), propertiesPath);
+        String source = resolveSource(value(props, "source"), propertiesPath);
         if (source == null || source.isBlank()) {
             return ParseResult.rejected("missing or unsafe source path", warnings);
         }
 
-        Blend blend = Blend.parse(props.get("blend"), profile, warnings);
+        Blend blend = Blend.parse(value(props, "blend"), profile, warnings);
         if (blend == null) {
-            return ParseResult.rejected("invalid blend '" + props.get("blend") + "'", warnings);
+            return ParseResult.rejected("invalid blend '" + value(props, "blend") + "'", warnings);
         }
 
-        boolean rotate = parseBoolean(props.get("rotate"), "rotate", warnings);
-        float speed = parseFloat(props.get("speed"), 1.0f, "speed", warnings);
+        boolean rotate = parseBoolean(value(props, "rotate"), "rotate", warnings);
+        float speed = parseFloat(value(props, "speed"), 1.0f, "speed", warnings);
         // Non-finite speed is garbled in both profiles (Float.parseFloat accepts
         // NaN/Infinity forms; a NaN rotation would be silent). Negative speed
         // stays MCPatcher-legal (reverse rotation) and G5-invalid.
@@ -384,13 +386,66 @@ public final class SkyLayer {
             return ParseResult.rejected("invalid speed: " + speed, warnings);
         }
 
-        Axis axis = parseAxis(props.get("axis"), warnings);
+        Axis axis = parseAxis(value(props, "axis"), warnings);
 
         if (profile == Profile.OPTIFINE_G5) {
             return parseOptifineG5(props, propertiesPath, source, blend, rotate, speed, axis, warnings);
         } else {
             return parseMcpatcher(props, propertiesPath, source, blend, rotate, speed, axis, warnings);
         }
+    }
+
+    /**
+     * Known Custom Sky keys are recognised in any case: a pack
+     * writing {@code SOURCE=}, {@code BLEND=} or
+     * {@code STARTFADEIN=} names the same keys the canonical
+     * spellings do (the {@code blend}/{@code weather}/boolean
+     * values already fold case), instead of reading as defaults
+     * (or a G5 layer rejected for missing fade times) and warning
+     * as unknown keys. The exact canonical spelling wins when
+     * both ship, so adding the variant never changes a pack that
+     * already worked. Only the key folds; values keep their case.
+     * The scanner's celestial {@code source} read goes through
+     * {@link #value} too.
+     */
+    static String value(McPatcherProperties props, String key) {
+        if (props.contains(key)) {
+            return props.get(key);
+        }
+        String found = null;
+        for (Map.Entry<String, List<String>> e : props.asMap().entrySet()) {
+            if (e.getKey().equalsIgnoreCase(key) && !e.getValue().isEmpty()) {
+                found = e.getValue().get(e.getValue().size() - 1);
+            }
+        }
+        return found;
+    }
+
+    private static boolean contains(McPatcherProperties props, String key) {
+        for (String k : props.asMap().keySet()) {
+            if (k.equalsIgnoreCase(key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<String> tokens(McPatcherProperties props, String key) {
+        String v = value(props, key);
+        if (v == null || v.isBlank()) {
+            return List.of();
+        }
+        return List.of(v.trim().split("\\s+"));
+    }
+
+    /** The canonical spelling of a known key in any case, or {@code null} when unknown. */
+    private static String canonicalKey(String key) {
+        for (String known : KNOWN_KEYS) {
+            if (known.equalsIgnoreCase(key)) {
+                return known;
+            }
+        }
+        return null;
     }
 
     /**
@@ -417,16 +472,16 @@ public final class SkyLayer {
             float speed,
             Axis axis,
             List<String> warnings) {
-        int s0 = parseG5TimeTicks(props.get("startFadeIn"));
-        int s1 = parseG5TimeTicks(props.get("endFadeIn"));
-        int e1 = parseG5TimeTicks(props.get("endFadeOut"));
+        int s0 = parseG5TimeTicks(value(props, "startFadeIn"));
+        int s1 = parseG5TimeTicks(value(props, "endFadeIn"));
+        int e1 = parseG5TimeTicks(value(props, "endFadeOut"));
         if (s0 < 0 || s1 < 0 || e1 < 0) {
             return ParseResult.rejected("missing or invalid required fade times (startFadeIn/endFadeIn/endFadeOut)",
                     warnings);
         }
 
         int e0;
-        String rawStartFadeOut = props.get("startFadeOut");
+        String rawStartFadeOut = value(props, "startFadeOut");
         if (rawStartFadeOut != null && !rawStartFadeOut.isBlank()) {
             e0 = parseG5TimeTicks(rawStartFadeOut);
             if (e0 < 0) {
@@ -466,7 +521,7 @@ public final class SkyLayer {
         }
 
         int daysLoop = DEFAULT_DAYS_LOOP;
-        String rawDaysLoop = props.get("daysLoop");
+        String rawDaysLoop = value(props, "daysLoop");
         if (rawDaysLoop != null && !rawDaysLoop.isBlank()) {
             try {
                 daysLoop = Integer.parseInt(rawDaysLoop.trim());
@@ -478,9 +533,9 @@ public final class SkyLayer {
             return ParseResult.rejected("daysLoop must be > 0 (got " + daysLoop + ")", warnings);
         }
 
-        float transition = parseFloat(props.get("transition"), DEFAULT_TRANSITION_SECONDS, "transition", warnings);
+        float transition = parseFloat(value(props, "transition"), DEFAULT_TRANSITION_SECONDS, "transition", warnings);
         if (Float.isNaN(transition) || Float.isInfinite(transition) || transition < 0.0f) {
-            warnings.add("invalid transition '" + props.get("transition")
+            warnings.add("invalid transition '" + value(props, "transition")
                     + "'; using default " + DEFAULT_TRANSITION_SECONDS);
             transition = DEFAULT_TRANSITION_SECONDS;
         }
@@ -514,7 +569,7 @@ public final class SkyLayer {
             float speed,
             Axis axis,
             List<String> warnings) {
-        boolean fade = parseBoolean(props.get("fade"), "fade", warnings);
+        boolean fade = parseBoolean(value(props, "fade"), "fade", warnings);
         int s0Ticks = -1;
         int s1Ticks = -1;
         int e0Ticks = -1;
@@ -524,9 +579,9 @@ public final class SkyLayer {
         double cosC = 0.0;
 
         if (fade) {
-            int s0Sec = parseMcpatcherTimeSeconds(props.get("startFadeIn"));
-            int s1Sec = parseMcpatcherTimeSeconds(props.get("endFadeIn"));
-            int e1Sec = parseMcpatcherTimeSeconds(props.get("endFadeOut"));
+            int s0Sec = parseMcpatcherTimeSeconds(value(props, "startFadeIn"));
+            int s1Sec = parseMcpatcherTimeSeconds(value(props, "endFadeIn"));
+            int e1Sec = parseMcpatcherTimeSeconds(value(props, "endFadeOut"));
             if (s0Sec < 0 || s1Sec < 0 || e1Sec < 0) {
                 return ParseResult.rejected(
                         "missing or invalid fade times with fade=true (startFadeIn/endFadeIn/endFadeOut)", warnings);
@@ -829,11 +884,11 @@ public final class SkyLayer {
      * warns.
      */
     private static Set<Weather> parseWeather(McPatcherProperties props, List<String> warnings) {
-        if (!props.contains("weather")) {
+        if (!contains(props, "weather")) {
             return Collections.unmodifiableSet(EnumSet.of(Weather.CLEAR));
         }
         EnumSet<Weather> set = EnumSet.noneOf(Weather.class);
-        for (String token : props.tokens("weather")) {
+        for (String token : tokens(props, "weather")) {
             switch (token.toLowerCase(Locale.ROOT)) {
                 case "clear" -> set.add(Weather.CLEAR);
                 case "rain" -> set.add(Weather.RAIN);
@@ -853,11 +908,11 @@ public final class SkyLayer {
      * only warns, by name; duplicates past the cap lose nothing and do not reject.
      */
     private static Set<String> parseBiomes(McPatcherProperties props, List<String> warnings) {
-        if (!props.contains("biomes")) {
+        if (!contains(props, "biomes")) {
             return Set.of();
         }
         Set<String> out = new LinkedHashSet<>();
-        for (String token : props.tokens("biomes")) {
+        for (String token : tokens(props, "biomes")) {
             String norm = normalizeBiomeName(token);
             if (norm == null) {
                 warnings.add("invalid biomes token '" + token + "' ignored");
@@ -881,10 +936,10 @@ public final class SkyLayer {
      * ({@code (-3)-64}), mirroring CTM; {@code days=} keeps the plain form.
      */
     private static List<IntRange> parseRangeList(McPatcherProperties props, String key, List<String> warnings) {
-        if (!props.contains(key)) {
+        if (!contains(props, key)) {
             return List.of();
         }
-        List<String> tokens = props.tokens(key);
+        List<String> tokens = tokens(props, key);
         boolean parenthesisedEnds = "heights".equals(key);
         List<IntRange> out = new ArrayList<>();
         for (String token : tokens) {
