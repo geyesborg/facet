@@ -44,7 +44,8 @@ public final class DirectGlShaderCompiler {
             int fragmentOutputs,
             List<ModGlslTranslator.BlockBinding> blocks,
             String failure,
-            boolean compute) {
+            boolean compute,
+            DirectGlRefusalCensus.Reason refusalReason) {
 
         /** The graphics form: every field of the pair shape, not a compute program. */
         public CompiledProgram(SpirvModuleBundle bundle,
@@ -56,7 +57,7 @@ public final class DirectGlShaderCompiler {
                                List<ModGlslTranslator.BlockBinding> blocks,
                                String failure) {
             this(bundle, attributes, uniforms, uniformBlockSize, samplers, fragmentOutputs,
-                    blocks, failure, false);
+                    blocks, failure, false, null);
         }
 
         public boolean ok() {
@@ -65,6 +66,11 @@ public final class DirectGlShaderCompiler {
 
         static CompiledProgram refused(String failure) {
             return new CompiledProgram(null, List.of(), List.of(), 0, List.of(), 0, List.of(), failure);
+        }
+
+        static CompiledProgram refused(DirectGlRefusalCensus.Reason reason, String failure) {
+            return new CompiledProgram(null, List.of(), List.of(), 0, List.of(), 0, List.of(),
+                    failure, false, reason);
         }
     }
 
@@ -125,12 +131,16 @@ public final class DirectGlShaderCompiler {
         int[] vertexWords;
         try {
             vertexWords = toWords(ModShaderCompiler.compile(translated.vertex(), true));
+        } catch (ModShaderCompiler.ShadercTimeoutException timeout) {
+            return refuse(COMPILE_TIMEOUT, "vertex stage: " + timeout.getMessage());
         } catch (RuntimeException | LinkageError failure) {
             return refuse(COMPILE_FAILED, "vertex stage: " + failure.getMessage());
         }
         int[] fragmentWords;
         try {
             fragmentWords = toWords(ModShaderCompiler.compile(translated.fragment(), false));
+        } catch (ModShaderCompiler.ShadercTimeoutException timeout) {
+            return refuse(COMPILE_TIMEOUT, "fragment stage: " + timeout.getMessage());
         } catch (RuntimeException | LinkageError failure) {
             return refuse(COMPILE_FAILED, "fragment stage: " + failure.getMessage());
         }
@@ -138,6 +148,8 @@ public final class DirectGlShaderCompiler {
         if (translated.geometry() != null) {
             try {
                 geometryWords = toWords(ModShaderCompiler.compileGeometry(translated.geometry()));
+            } catch (ModShaderCompiler.ShadercTimeoutException timeout) {
+                return refuse(COMPILE_TIMEOUT, "geometry stage: " + timeout.getMessage());
             } catch (RuntimeException | LinkageError failure) {
                 return refuse(COMPILE_FAILED, "geometry stage: " + failure.getMessage());
             }
@@ -213,7 +225,9 @@ public final class DirectGlShaderCompiler {
             return new CompiledProgram(
                     SpirvModuleBundle.compute(computeWords),
                     List.of(), translated.uniforms(), translated.uniformBlockSize(),
-                    translated.samplers(), 0, translated.blocks(), null, true);
+                    translated.samplers(), 0, translated.blocks(), null, true, null);
+        } catch (ModShaderCompiler.ShadercTimeoutException timeout) {
+            return refuse(COMPILE_TIMEOUT, "compilation timed out: " + timeout.getMessage());
         } catch (RuntimeException | LinkageError failure) {
             return refuse(COMPILE_FAILED, "compilation failed: " + failure.getMessage());
         }
@@ -221,7 +235,7 @@ public final class DirectGlShaderCompiler {
 
     static CompiledProgram refuse(DirectGlRefusalCensus.Reason reason, String detail) {
         DirectGlRefusalCensus.note(reason, detail);
-        return CompiledProgram.refused(detail);
+        return CompiledProgram.refused(reason, detail);
     }
 
     private static int[] toWords(byte[] bytes) {

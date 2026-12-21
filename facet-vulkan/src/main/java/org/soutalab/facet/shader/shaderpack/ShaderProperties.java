@@ -309,7 +309,7 @@ public class ShaderProperties {
 			// TODO: Min optifine versions, shader options layout / appearance / profiles
 			// TODO: Custom uniforms
 
-			handlePassDirective("scale.", key, value, pass -> {
+			handlePassDirective("scale.", key, value, true, pass -> {
 				float scale, offsetX = 0.0f, offsetY = 0.0f;
 				String[] parts = value.strip().split("\\s+");
 
@@ -343,7 +343,7 @@ public class ShaderProperties {
 				viewportScaleOverrides.put(pass, new ViewportData(scale, offsetX, offsetY));
 			});
 
-			handlePassDirective("size.buffer.", key, value, pass -> {
+			handlePassDirective("size.buffer.", key, value, true, pass -> {
                 final String[] parts = value.strip().split("\\s+");
 
 				if (parts.length != 2) {
@@ -501,7 +501,7 @@ public class ShaderProperties {
 				indirectPointers.put(pass, new IndirectPointer(buffer, offset));
 			});
 
-			handleTwoArgDirective("texture.", key, value, (stageName, samplerName) -> {
+			handleTwoArgDirective("texture.", key, value, true, (stageName, samplerName) -> {
 				String[] parts = value.strip().split("\\s+");
 				// Handle sampler names with dots by taking only the first part
 				samplerName = samplerName.split("\\.")[0];
@@ -563,7 +563,7 @@ public class ShaderProperties {
 						.put(newSamplerName, new TextureDefinition.PNGDefinition(value));
 			});
 
-			handleTwoArgDirective("flip.", key, value, (pass, buffer) -> {
+			handleTwoArgDirective("flip.", key, value, true, (pass, buffer) -> {
 				handleBooleanValue(key, value, shouldFlip -> {
 					explicitFlips.computeIfAbsent(pass, _pass -> new Object2BooleanOpenHashMap<>())
 							.put(buffer, shouldFlip);
@@ -575,12 +575,12 @@ public class ShaderProperties {
 			handleWhitespacedListDirective(key, value, "iris.features.optional", options -> optionalFeatureFlags = options);
 
 			// Parse custom images: image.<name> = <sampler> <pixelFormat> <internalFormat> <pixelType> <clear> <relative> [dimensions...]
-			handlePassDirective("image.", key, value, imageName -> {
+			handlePassDirective("image.", key, value, true, imageName -> {
 				parseCustomImage(imageName, value);
 			});
 
 			// Parse buffer objects: bufferObject.<index> = <size> [true <scaleX> <scaleY>]
-			handlePassDirective("bufferObject.", key, value, indexStr -> {
+			handlePassDirective("bufferObject.", key, value, true, indexStr -> {
 				parseBufferObject(indexStr, value);
 			});
 
@@ -596,7 +596,7 @@ public class ShaderProperties {
 				}
 			});
 
-            handlePassDirective("variable.", key, value, pass -> {
+            handlePassDirective("variable.", key, value, true, pass -> {
                 String[] parts = pass.split("\\.");
                 if (parts.length != 2) {
                     ShaderLogger.LOGGER.warn("Custom variables should take the form of `variable.<type>.<name> = <expression>. Ignoring " + key);
@@ -606,7 +606,7 @@ public class ShaderProperties {
                 customUniforms.addVariable(parts[0], parts[1], value, false);
             });
 
-			handlePassDirective("uniform.", key, value, pass -> {
+			handlePassDirective("uniform.", key, value, true, pass -> {
 				String[] parts = pass.split("\\.");
 				if (parts.length != 2) {
 					ShaderLogger.LOGGER.warn("Custom uniforms sould take the form of `uniform.<type>.<name> = <expression>. Ignoring " + key);
@@ -724,11 +724,13 @@ public class ShaderProperties {
 	// as the canonical spelling, like the any-case values those
 	// directives already accept (clouds=OFF, sun=TRUE) and the
 	// any-case known keys of the neighbouring CIT/CTM/sky/colors
-	// families. Other prefixed families (scale. etc.) keep
-	// their exact prefixes for now; blend., alphaTest. and
-	// indirect. fold their prefix, and profile./profile2./screen. fold
-	// their prefix (and the .columns suffix) in the handlers
-	// below. Names inside values keep their case.
+	// families. The blend., alphaTest. and indirect.
+	// families fold their prefix (blend. also its target
+	// name); profile./profile2./screen. fold their prefix
+	// (and the .columns suffix) in the handlers below;
+	// the scale. and size.buffer. families fold their
+	// known prefix token. Names inside values keep their
+	// case.
 	private static boolean isKnownKey(String key, String expectedKey) {
 		return expectedKey.equalsIgnoreCase(key);
 	}
@@ -870,8 +872,8 @@ public class ShaderProperties {
 		handlePassDirective(prefix, key, value, false, handler);
 	}
 
-	// A fixed known prefix in any case (blend., alphaTest. and
-	// indirect. today): the segment
+	// A fixed known prefix in any case (blend., alphaTest.,
+	// indirect., scale. and size.buffer. today): the segment
 	// after the prefix is a program or buffer name and keeps its
 	// case, only the known token itself folds.
 	private void handlePassDirective(String prefix, String key, String value,
@@ -954,8 +956,16 @@ public class ShaderProperties {
 		}
 	}
 
-	private void handleTwoArgDirective(String prefix, String key, String value, BiConsumer<String, String> handler) {
-		if (key.startsWith(prefix)) {
+	// The two-arg families (texture./flip.) fold their known
+	// prefix in any case like blend.: TEXTURE.deferred.<sampler>
+	// and FLIP.composite.<buffer> mean the canonical directives,
+	// while stage/pass/sampler/buffer names keep their case.
+	private void handleTwoArgDirective(String prefix, String key, String value,
+			boolean anyCasePrefix, BiConsumer<String, String> handler) {
+		boolean matches = anyCasePrefix
+				? key.regionMatches(true, 0, prefix, 0, prefix.length())
+				: key.startsWith(prefix);
+		if (matches) {
 			handledKeys.add(key);
             final int endOfPassIndex = key.indexOf(".", prefix.length());
 			// A key with no second segment (texture.<stage> alone) has no

@@ -229,7 +229,7 @@ final class Prodwave25DrawAllocContractTest {
 
     private static DirectGlShaderCompiler.CompiledProgram compiledWith(ModGlslTranslator.Attribute... attributes) {
         return new DirectGlShaderCompiler.CompiledProgram(null, List.of(attributes), List.of(), 0, List.of(), 0,
-                List.of(), null, false);
+                List.of(), null, false, null);
     }
 
     // -- structural exceptions --------------------------
