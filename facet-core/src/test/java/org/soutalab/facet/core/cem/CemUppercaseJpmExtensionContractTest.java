@@ -65,6 +65,28 @@ class CemUppercaseJpmExtensionContractTest {
     }
 
     @Test
+    void uppercaseAssetsRootIsPreservedForRootRelativeRefs() {
+        // ~/ , / and folder refs resolve against the asset root
+        // extracted from the .jem path; an ASSETS/ tree must keep its
+        // actual spelling instead of falling back to canonical
+        // assets/minecraft/ (which a zip/case-sensitive pack shipping
+        // only ASSETS/ does not contain).
+        String jem = "ASSETS/minecraft/optifine/cem/cow.jem";
+        assertEquals("ASSETS/minecraft/optifine/shared/hat.jpm",
+                CemModelParser.resolveJpmPath(jem, "~/shared/hat"));
+        assertEquals("ASSETS/minecraft/shared/hat.jpm",
+                CemModelParser.resolveJpmPath(jem, "/shared/hat"));
+        assertEquals("ASSETS/minecraft/shared/hat.jpm",
+                CemModelParser.resolveJpmPath(jem, "shared/hat"));
+        // Canonical tree and non-assets fallback are unchanged.
+        assertEquals("assets/minecraft/optifine/shared/hat.jpm",
+                CemModelParser.resolveJpmPath(
+                        "assets/minecraft/optifine/cem/cow.jem", "~/shared/hat"));
+        assertEquals("assets/minecraft/optifine/shared/hat.jpm",
+                CemModelParser.resolveJpmPath("cow.jem", "~/shared/hat"));
+    }
+
+    @Test
     void lowercaseFileWinsBareRefAndUppercaseRefFallsBackToLowercase() {
         CemPackScanner.Result both = scan(Map.of(
                 "assets/minecraft/optifine/cem/cow.jem", jem("./hat"),
