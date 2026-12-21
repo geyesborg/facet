@@ -702,6 +702,49 @@ class HudCacheControllerBatchingTest {
     }
 
     @Test
+    void animatedContentObservedUnderUserExclusionDoesNotSuppressHotbarAfterRemoval() {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.presentable = true;
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+
+        // HOTBAR becomes user-live before any draw observes its new glinting
+        // content. The excluding cycle is single-pass, so it completes (and the
+        // front face flips to one without HOTBAR) on this same frame.
+        HudCacheController.setLiveExclusionsOverride(List.of("HOTBAR"));
+        controller.beginHotbarTransitionFrame();
+        RenderGameOverlayEvent.Pre userLive = pre(ElementType.HOTBAR);
+        controller.onOverlayPre(userLive);
+        assertFalse(userLive.isCanceled());
+        controller.noteGuiItemDraw(glintingStack(), null);
+        controller.onOverlayPost(post(ElementType.HOTBAR));
+        bridge.cycles++;
+        controller.frameEnd(1L);
+        controller.setActiveForTest(true);
+
+        // The exclusion is removed (via a screen, so no active frame head ran
+        // in between) and the next cycle is multi-pass. Its non-final passes
+        // composite the front face that already excludes HOTBAR, so suppressing
+        // HOTBAR behind it would drop the hotbar for those frames.
+        HudCacheController.setLiveExclusionsOverride(null);
+        controller.beginHotbarTransitionFrame();
+        bridge.rebuilding = true;
+        bridge.range = new org.soutalab.facet.vulkan.hud.HudPassPartition.Range(0, 2);
+        int liveDrawsBefore = bridge.liveDraws;
+        RenderGameOverlayEvent.Pre hotbar = pre(ElementType.HOTBAR);
+        controller.onOverlayPre(hotbar);
+        assertFalse(hotbar.isCanceled(),
+                "front face already excludes HOTBAR, so it must draw live, not be suppressed");
+        assertFalse(bridge.redirectActive);
+        assertEquals(liveDrawsBefore + 1, bridge.liveDraws);
+        assertEquals(0, bridge.transitionSkips);
+        assertTrue(controller.hotbarLiveAnimated(),
+                "observation under user exclusion is absorbed into the applied state");
+        assertEquals(null, controller.pendingHotbarLive(),
+                "no toggle-on transition is owed over an already-excluding face");
+    }
+
+    @Test
     void elementAndPostAllCountersCountEachDecisionExactlyOnce() {
         RecordingBridge bridge = new RecordingBridge();
         HudCacheController controller = new HudCacheController(bridge);
