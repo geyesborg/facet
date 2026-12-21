@@ -251,13 +251,16 @@ public final class CitMatcher {
         if (node instanceof Map<?, ?> map) {
             collect(map.get(part), parts, depth + 1, out);
         } else if (node instanceof List<?> list) {
-            // The reserved list-size segment is recognised in any
-            // case (COUNT means count), as the exists: form beside
-            // it and CIT type/hand/boolean values already are. Only
-            // a list reads it this way: a COUNT key on a compound
-            // stays a literal key lookup above, and every other
-            // path segment keeps its exact case.
-            if (part.equalsIgnoreCase("count")) {
+            // The reserved list-size segment is recognised in its
+            // two canonical spellings (count and COUNT mean count),
+            // as the exists: form beside it and CIT type/hand/boolean
+            // values already are. Mixed-case spellings stay literal:
+            // the segment contract pins Count as an ordinary key
+            // (CitNbtCountSegmentContractTest). Only a list reads it
+            // this way: a COUNT key on a compound stays a literal key
+            // lookup above, and every other path segment keeps its
+            // exact case.
+            if (part.equals("count") || part.equals("COUNT")) {
                 collect(list.size(), parts, depth + 1, out);
             } else if (part.equals("*")) {
                 for (Object element : list) {
