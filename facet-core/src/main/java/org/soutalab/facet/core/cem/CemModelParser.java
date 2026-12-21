@@ -569,10 +569,16 @@ public final class CemModelParser {
         }
 
         private int resolveRootSegment(String seg, PendingEntry pe) {
-            if ("this".equals(seg)) {
+            // The reserved this/part roots are recognised in any case,
+            // like the animation variable seat (this.TX) and the
+            // axis-letter fields: THIS.tx or Part.tx means that root,
+            // not an unresolvable target that rejects the whole model.
+            // Vanilla part names and custom part ids below keep their
+            // exact case.
+            if ("this".equalsIgnoreCase(seg)) {
                 return pe.customPart.index();
             }
-            if ("part".equals(seg)) {
+            if ("part".equalsIgnoreCase(seg)) {
                 return pe.vanillaPartIndex;
             }
             Integer vanillaIdx = vanillaIndices.get(seg);
