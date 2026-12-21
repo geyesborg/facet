@@ -75,7 +75,7 @@ class ShaderPropertiesUppercaseProgramCustomTextureContractTest {
         assertEquals(1, p.getConditionallyEnabledPrograms().size(),
                 "only the canonical program lands; malformed uppercase keys store nothing");
         assertEquals(1, p.getIrisCustomTextures().size());
-        assertEquals(List.of("customTextur.nope", "progra.nope.enabled"), p.getUnknownKeys(),
-                "typo prefixes still warn as unknown; malformed program keys are claimed and dropped");
+        assertEquals(List.of("progra.nope.enabled", "customTextur.nope"), p.getUnknownKeys(),
+                "typo prefixes still warn as unknown in file order; malformed program keys are claimed and dropped");
     }
 }
