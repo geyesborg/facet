@@ -771,6 +771,28 @@ public class ShaderPack {
 	 * Gson's runtime parse errors aborted the whole pack despite that message.
 	 */
 	static TextureFilteringData readMcMetaFiltering(Path mcMetaFile, String displayPath, boolean blur, boolean clamp) {
+		if (!Files.exists(mcMetaFile)) {
+			// Windows-authored packs ship tex.png.MCMETA; inside a zip or on a
+			// case-sensitive file system the exact lowercase sidecar name misses
+			// and its blur/clamp filtering is silently lost. The stem stays
+			// exact, the canonical lowercase spelling above wins when both
+			// ship, and only absence falls through - a present but unreadable
+			// lowercase file still keeps the defaults below.
+			Path fileName = mcMetaFile.getFileName();
+			if (fileName != null && fileName.toString().endsWith(".mcmeta")) {
+				String upperName = fileName.toString().substring(0,
+						fileName.toString().length() - ".mcmeta".length()) + ".MCMETA";
+				Path parent = mcMetaFile.getParent();
+				Path upper = parent == null ? Path.of(upperName) : parent.resolve(upperName);
+				if (Files.exists(upper)) {
+					mcMetaFile = upper;
+					if (displayPath.endsWith(".mcmeta")) {
+						displayPath = displayPath.substring(0,
+								displayPath.length() - ".mcmeta".length()) + ".MCMETA";
+					}
+				}
+			}
+		}
 		if (Files.exists(mcMetaFile)) {
 			try {
 				JsonObject meta = loadMcMeta(mcMetaFile);
