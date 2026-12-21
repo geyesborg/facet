@@ -714,10 +714,14 @@ public class ShaderProperties {
 				// lookup can match, spending one of the 16 image slots.
 				// Unlike a pass name, an image identifier has no
 				// dimension-qualified form, so any slash is malformed.
-				// Refuse log-and-drop like the empty profile/screen names
+				// A whitespace-bearing name (image.foo\ bar, an escaped
+				// space in the properties key) is the same phantom: no
+				// GLSL identifier contains whitespace. Refuse
+				// log-and-drop like the empty profile/screen names
 				// and the dotted program. name, before the slot is spent.
 				if (imageName.isEmpty() || imageName.indexOf('.') >= 0
-						|| imageName.indexOf('/') >= 0) {
+						|| imageName.indexOf('/') >= 0
+						|| imageName.chars().anyMatch(Character::isWhitespace)) {
 					ShaderLogger.LOGGER.warn("Ignoring malformed image directive \"" + key
 							+ "\" in shaders.properties: expected image.<name>");
 					return;
@@ -739,12 +743,17 @@ public class ShaderProperties {
 				// acceptCustomTexture below spends a capped slot on it
 				// before the name is judged. Unlike a pass name, a sampler
 				// identifier has no dimension-qualified form, so any slash
-				// is malformed. Refuse log-and-drop like the empty
-				// profile/screen names and the dotted program. name, before
-				// the slot is spent. (texture.<stage>.<sampler.extra> is
+				// is malformed, and a whitespace-bearing name
+				// (customTexture.foo\ bar, an escaped space in the
+				// properties key) is the same phantom, since no GLSL
+				// identifier contains whitespace. Refuse log-and-drop
+				// like the empty profile/screen names and the dotted
+				// program. name, before the slot is spent.
+				// (texture.<stage>.<sampler.extra> is
 				// different: it truncates to the first sampler segment.)
 				if (samplerName.isEmpty() || samplerName.indexOf('.') >= 0
-						|| samplerName.indexOf('/') >= 0) {
+						|| samplerName.indexOf('/') >= 0
+						|| samplerName.chars().anyMatch(Character::isWhitespace)) {
 					ShaderLogger.LOGGER.warn("Ignoring malformed customTexture directive \"" + key
 							+ "\" in shaders.properties: expected customTexture.<name>");
 					return;
