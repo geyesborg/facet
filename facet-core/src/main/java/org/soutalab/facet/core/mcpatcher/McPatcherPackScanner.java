@@ -182,6 +182,17 @@ public final class McPatcherPackScanner {
                     refusals.put(path, budgetRefusal);
                     continue;
                 }
+                // A garbled or negative weights= token silently became 1
+                // or 0 in TileRange.weights, and a present-but-empty value
+                // read as all 1s, so random picks applied different shares
+                // than the pack asked for; refuse the rule whole, named,
+                // mirroring the Random Entities weights.N seat.
+                String weightsRefusal = CtmRule.weightsRefusal(props);
+                if (weightsRefusal != null) {
+                    skipped.add(path);
+                    refusals.put(path, weightsRefusal);
+                    continue;
+                }
                 String dir = path.substring(0, path.lastIndexOf('/'));
                 String assetsRoot = "assets/" + l.namespace();
                 List<TileRef> tiles = TileRef.expand(props.tokens("tiles"), dir, assetsRoot);
@@ -220,6 +231,19 @@ public final class McPatcherPackScanner {
                 if (facesBiomesRefusal != null) {
                     skipped.add(path);
                     refusals.put(path, facesBiomesRefusal);
+                    continue;
+                }
+                // A present-but-garbled width/height/tintIndex/weight/
+                // innerSeams/linked/symmetry reads as its default, so the
+                // rule would apply with different matching than the pack
+                // asked for; refuse it whole, named, like randomLoops.
+                // Absent keys keep their defaults.
+                String garbled = CtmRule.garbledKnownKey(props);
+                if (garbled != null) {
+                    skipped.add(path);
+                    refusals.put(path, "garbled CTM key " + garbled
+                            + " does not parse; the rule is refused instead of "
+                            + "applying with the default value");
                     continue;
                 }
                 int repeatWidth = props.getInt("width", 1);

@@ -35,7 +35,9 @@ import java.util.TreeSet;
  * the entity's live profession, and only entities that have one can
  * match). A skin range spanning more than 65536 collapses
  * to one {@link TileRange#SKIP} slot, mirroring {@link TileRange}, instead
- * of expanding unboundedly during pack scan.</p>
+ * of expanding unboundedly during pack scan; repeated legal ranges are
+ * counted before expanding and refused whole past
+ * {@link TileRange#MAX_EXPANDED_SLOTS} slots per entry (#2773 budget).</p>
  *
  * <p>Parsing fails closed: an entry carrying a condition Facet cannot
  * evaluate (any {@code *.N} key outside the allowlist above, e.g.
@@ -296,14 +298,19 @@ public final class MobRuleList {
             }
             boolean neverMatches = !reasons.isEmpty();
             // skins.N takes precedence over textures.N when both are present.
-            List<String> skinTokens = props.tokens(actualKey.apply("skins"));
+            String skinKey = actualKey.apply("skins");
+            List<String> skinTokens = props.tokens(skinKey);
             if (skinTokens.isEmpty()) {
-                skinTokens = props.tokens(actualKey.apply("textures"));
+                skinKey = actualKey.apply("textures");
+                skinTokens = props.tokens(skinKey);
             }
+            // Count before expanding (#2773 budget, Random seat): the
+            // per-token span cap does not bound repeated legal tokens.
+            String skinBudgetRefusal = skinBudgetRefusal(skinKey, skinTokens);
             boolean allSkins = false;
             boolean skinsUnparseable = false;
             List<Integer> skins = new ArrayList<>();
-            for (String token : skinTokens) {
+            for (String token : skinBudgetRefusal == null ? skinTokens : List.<String>of()) {
                 String lower = token.toLowerCase(Locale.ROOT);
                 if (lower.equals("*") || lower.equals("all") || lower.equals("any")) {
                     // The wildcard is only valid as the sole token: beside
@@ -330,7 +337,10 @@ public final class MobRuleList {
                             + "' has an unparseable skin token or a wildcard beside other tokens");
                 }
             }
-            if (!allSkins && skins.isEmpty()) {
+            if (skinBudgetRefusal != null) {
+                neverMatches = true;
+                reasons.add(skinBudgetRefusal);
+            } else if (!allSkins && skins.isEmpty()) {
                 // No skins at all (condition-only entry) or present but
                 // unparseable skins: retain as never-matching rather than
                 // dropping the entry (a dropped sole entry would fall
@@ -508,6 +518,36 @@ public final class MobRuleList {
             }
         }
         return out;
+    }
+
+    /**
+     * The named total-expansion refusal for {@code key}'s tokens, or
+     * {@code null} when they fit {@link TileRange#MAX_EXPANDED_SLOTS}.
+     * Counted in the skins grammar without expanding: a range inside the
+     * per-token cap contributes its span plus one, every other token
+     * (single, wildcard, unparseable, or a range wider than the cap
+     * collapsing to one SKIP) contributes one.
+     */
+    private static String skinBudgetRefusal(String key, List<String> tokens) {
+        long total = 0;
+        for (String token : tokens) {
+            long contribution = 1;
+            int dash = token.indexOf('-');
+            if (dash > 0 && dash + 1 < token.length()) {
+                Integer start = parsePositiveInt(token.substring(0, dash));
+                Integer end = parsePositiveInt(token.substring(dash + 1));
+                if (start != null && end != null) {
+                    long span = Math.abs((long) end - (long) start);
+                    contribution = span > TileRange.MAX_RANGE_SPAN ? 1 : span + 1;
+                }
+            }
+            total += contribution;
+        }
+        if (total <= TileRange.MAX_EXPANDED_SLOTS) {
+            return null;
+        }
+        return key + "= expands to " + total + " slots, exceeding the per-rule budget of "
+                + TileRange.MAX_EXPANDED_SLOTS + " slots";
     }
 
     private static boolean parseSkinToken(String token, List<Integer> out) {
