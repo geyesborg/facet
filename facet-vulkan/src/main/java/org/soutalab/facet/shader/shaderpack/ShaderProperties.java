@@ -1172,6 +1172,18 @@ public class ShaderProperties {
 				return;
 			}
 
+			// profile.foo/bar / profile2./foo / screen.foo/ name
+			// nothing either: a profile/screen name has no
+			// dimension-qualified form, so a slash lands a phantom
+			// slash-bearing profile or sub-screen no menu entry
+			// can select, the slash sibling of the dotted name
+			// above. Refuse log-and-drop; named entries unchanged.
+			if (prefixStrippedKey.indexOf('/') >= 0) {
+				ShaderLogger.LOGGER.warn("Ignoring malformed directive \"" + key
+						+ "\" in shaders.properties: expected " + prefix + "<name>");
+				return;
+			}
+
 			handler.accept(prefixStrippedKey, splitWhitespacedList(value));
 		}
 	}
