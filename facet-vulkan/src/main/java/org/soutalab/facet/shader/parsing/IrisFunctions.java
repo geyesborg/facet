@@ -188,6 +188,13 @@ public class IrisFunctions {
 				IrisFunctions.<II2IFunction>addVectorizable("remainder", (a, b) -> b == 0 ? 0 : a % b);
 				IrisFunctions.addIntVecBinary("remainder", (a, b) -> b == 0 ? 0 : a % b);
 				IrisFunctions.<FF2FFunction>add("remainder", (a, b) -> a % b);
+				// The % operator maps to remainder, but float
+				// remainder was scalar-only while int/ivec had
+				// every vec form, so sunVec % divisorVec,
+				// sunVec % 2.0 and 1.0 % sunVec dropped.
+				IrisFunctions.addVecVecBinary("remainder", (a, b) -> a % b);
+				IrisFunctions.addVecScalarBinary("remainder", (a, b) -> a % b);
+				IrisFunctions.addScalarVecBinary("remainder", (a, b) -> a % b);
 				IrisFunctions.addIntVecScalarBinary("remainder", (a, b) -> b == 0 ? 0 : a % b);
 				IrisFunctions.addScalarIntVecBinary("remainder", (a, b) -> b == 0 ? 0 : a % b);
 
