@@ -51,7 +51,9 @@ public final class CemModelParser {
      *   <li>{@code ~/foo} -> relative to {@code assets/<namespace>/optifine/}</li>
      *   <li>path with {@code /} -> relative to {@code assets/<namespace>/}</li>
      * </ul>
-     * Always appends {@code .jpm} if absent and rejects {@code ..} traversal.
+     * Always appends {@code .jpm} if absent (an any-case {@code .JPM}
+     * extension already present is kept as authored) and rejects
+     * {@code ..} traversal.
      */
     public static String resolveJpmPath(String jemPath, String modelRef) {
         if (modelRef == null || modelRef.isEmpty()) {
@@ -61,7 +63,9 @@ public final class CemModelParser {
         if (normalizedRef.contains("..")) {
             throw new CemParseException("External model path escapes pack root: " + modelRef);
         }
-        String withExt = normalizedRef.endsWith(".jpm") ? normalizedRef : normalizedRef + ".jpm";
+        String withExt = normalizedRef.length() >= 4
+                && normalizedRef.regionMatches(true, normalizedRef.length() - 4, ".jpm", 0, 4)
+                ? normalizedRef : normalizedRef + ".jpm";
         String jemNorm = jemPath.replace('\\', '/');
         int lastSlash = jemNorm.lastIndexOf('/');
         String jemDir = lastSlash >= 0 ? jemNorm.substring(0, lastSlash + 1) : "";
@@ -221,6 +225,19 @@ public final class CemModelParser {
                 byte[] bytes;
                 try {
                     bytes = loader.read(resolvedPath);
+                    if (bytes == null) {
+                        // Windows-authored packs ship hat.JPM beside a bare
+                        // "hat" ref (or name hat.JPM while the file is
+                        // hat.jpm) in a zip / on a case-sensitive file
+                        // system. The resolved spelling is read first, so
+                        // the canonical lowercase file wins a bare ref;
+                        // the other-case extension twin is the fallback.
+                        String stem = resolvedPath.substring(0, resolvedPath.length() - 4);
+                        String twin = resolvedPath.endsWith(".jpm") ? stem + ".JPM" : stem + ".jpm";
+                        if (!twin.equals(resolvedPath)) {
+                            bytes = loader.read(twin);
+                        }
+                    }
                 } catch (IOException e) {
                     throw new CemParseException("Failed reading external model '" + resolvedPath + "'", e);
                 }
