@@ -88,10 +88,38 @@ public record CtmRule(
             return fallback;
         }
         try {
-            return Integer.parseInt(v.trim());
+            return parsePlainInt(v.trim());
         } catch (NumberFormatException e) {
             return fallback;
         }
+    }
+
+    /**
+     * One integer-key value: plain digits, with a leading {@code -}
+     * only before a non-zero value. {@link Integer#parseInt} would
+     * otherwise accept a leading {@code +} ({@code weight=+5},
+     * {@code randomLoops=+3}) and signed zero ({@code minHeight=-0})
+     * as the plain form, even though the grammar writes neither and
+     * other garbled values already refuse the rule whole, mirroring
+     * CIT {@code weight=} ends.
+     */
+    private static int parsePlainInt(String t) {
+        int start = t.startsWith("-") ? 1 : 0;
+        if (start == t.length()) {
+            throw new NumberFormatException(t);
+        }
+        boolean nonZero = false;
+        for (int i = start; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (c < '0' || c > '9') {
+                throw new NumberFormatException(t);
+            }
+            nonZero |= c != '0';
+        }
+        if (start == 1 && !nonZero) {
+            throw new NumberFormatException(t);
+        }
+        return Integer.parseInt(t);
     }
 
     public static boolean booleanValue(McPatcherProperties props, String key, boolean fallback) {
@@ -198,7 +226,7 @@ public record CtmRule(
                 continue;
             }
             try {
-                Integer.parseInt(value.trim());
+                parsePlainInt(value.trim());
             } catch (NumberFormatException e) {
                 return true;
             }
@@ -242,7 +270,7 @@ public record CtmRule(
             return false;
         }
         try {
-            int loops = Integer.parseInt(value.trim());
+            int loops = parsePlainInt(value.trim());
             return loops < 0 || loops > MAX_RANDOM_LOOPS;
         } catch (NumberFormatException e) {
             return true;
@@ -396,7 +424,7 @@ public record CtmRule(
                 continue;
             }
             try {
-                Integer.parseInt(value.trim());
+                parsePlainInt(value.trim());
             } catch (NumberFormatException e) {
                 return key + "=" + value;
             }
