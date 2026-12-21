@@ -1,6 +1,7 @@
 package org.soutalab.facet.shader.shaderpack;
 
 import org.joml.Vector3i;
+import org.joml.Vector4f;
 import org.junit.jupiter.api.Test;
 
 import java.util.concurrent.atomic.AtomicReference;
@@ -69,6 +70,45 @@ class VecConstructorDirectiveRobustnessTest {
         assertDoesNotThrow(() -> holder.processDirective(
                 directive(ConstDirectiveParser.Type.VEC4, "someClearColor", "vec4(1.0, 0.5)")));
         assertNull(seen.get());
+    }
+
+    @Test
+    void holderVec4NonFiniteComponentIsDroppedKeepingEarlierValue() {
+        DispatchingDirectiveHolder holder = new DispatchingDirectiveHolder();
+        AtomicReference<Vector4f> seen = new AtomicReference<>();
+        holder.acceptConstVec4Directive("colortex0ClearColor", seen::set);
+
+        holder.processDirective(
+                directive(ConstDirectiveParser.Type.VEC4, "colortex0ClearColor", "vec4(0.25, 0.5, 0.75, 1.0)"));
+        assertEquals(new Vector4f(0.25f, 0.5f, 0.75f, 1.0f), seen.get());
+
+        // A non-finite clear colour would poison every deferred/composite
+        // derivation sampling the buffer; each spelling is refused whole
+        // and the earlier clear colour stays.
+        for (String bad : new String[] {
+                "vec4(NaN, 0.0, 0.0, 1.0)",
+                "vec4(0.0, Infinity, 0.0, 1.0)",
+                "vec4(0.0, 0.0, -Infinity, 1.0)",
+                "vec4(1e999, 0.0, 0.0, 1.0)",
+                "vec4(0.0, 0.0, 0.0, NaN)",
+                "vec4(NaN)"}) {
+            assertDoesNotThrow(() -> holder.processDirective(
+                    directive(ConstDirectiveParser.Type.VEC4, "colortex0ClearColor", bad)));
+            assertEquals(new Vector4f(0.25f, 0.5f, 0.75f, 1.0f), seen.get(),
+                    bad + " must be refused, keeping the earlier clear colour");
+        }
+    }
+
+    @Test
+    void holderVec4FiniteHdrComponentsStillApply() {
+        DispatchingDirectiveHolder holder = new DispatchingDirectiveHolder();
+        AtomicReference<Vector4f> seen = new AtomicReference<>();
+        holder.acceptConstVec4Directive("shadowcolor0ClearColor", seen::set);
+
+        // Finite components outside 0..1 are legitimate HDR clears.
+        holder.processDirective(
+                directive(ConstDirectiveParser.Type.VEC4, "shadowcolor0ClearColor", "vec4(2.0, -0.5, 0.0, 1.0)"));
+        assertEquals(new Vector4f(2.0f, -0.5f, 0.0f, 1.0f), seen.get());
     }
 
     @Test
