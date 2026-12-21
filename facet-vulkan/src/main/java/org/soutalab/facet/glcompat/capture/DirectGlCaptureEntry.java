@@ -2181,26 +2181,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
 
     /** {@code glGetTextureLevelParameteriv/i64v}: the DSA spelling of the recorded level extent. */
     public static void getTexLevelParameterNamed(int texture, int level, int pname, long out, boolean wide) {
-        if (out == 0L) {
-            return;
-        }
-        long value = 0L;
-        int[] extent = texture > 0 ? VulkanTextureRegistry.captureStore().texLevels()
-                .get(CaptureUploadContext.texLevelKey(texture, level)) : null;
-        if (extent != null) {
-            if (pname == 0x1000) {
-                value = extent[0]; // GL_TEXTURE_WIDTH
-            } else if (pname == 0x1001) {
-                value = extent[1]; // GL_TEXTURE_HEIGHT
-            } else if (pname == 0x1003) {
-                value = extent[2]; // GL_TEXTURE_INTERNAL_FORMAT
-            }
-        }
-        if (wide) {
-            MemoryUtil.memPutLong(out, value);
-        } else {
-            MemoryUtil.memPutInt(out, (int) value);
-        }
+        DirectGlCaptureTexLevelQuery.getTexLevelParameterNamed(texture, level, pname, out, wide);
     }
 
     /**
