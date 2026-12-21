@@ -140,6 +140,20 @@ class VanillaPostChainContractTest {
     }
 
     @Test
+    void chainProgramsSignatureNamesEveryPassAndItsClassification() {
+        assertEquals("blur:bundled, modded_post:foreign",
+                FrameCoordinator.chainProgramsSignature(
+                        List.of(pass("blur", 10, 11), pass("modded_post", 11, 12))));
+        assertEquals("entity_outline:bundled, blur:bundled, blit:bundled",
+                FrameCoordinator.chainProgramsSignature(List.of(pass("entity_outline", 10, 11),
+                        pass("blur", 11, 12), pass("blit", 12, 10))));
+        assertEquals(":foreign", FrameCoordinator.chainProgramsSignature(List.of(pass("", 10, 11))),
+                "an empty program name (null filename reduction) is foreign, the K36-C seat");
+        assertEquals("", FrameCoordinator.chainProgramsSignature(List.of()));
+        assertEquals("", FrameCoordinator.chainProgramsSignature(null));
+    }
+
+    @Test
     void repeatedBoundaryRefusalsAccumulateAndKeepTheLatestReason() {
         var coordinator = new FrameCoordinator(null, null);
         for (int i = 1; i <= 3; i++) {
@@ -159,6 +173,10 @@ class VanillaPostChainContractTest {
                 "the chain runs through the frame coordinator's entrance (ruling 5.2)");
         assertTrue(mixin.contains("FrameCoordinator.isBundledVanillaPostChain(passes)"),
                 "the category B gate is the bundled-set check, decided before any run");
+        assertTrue(mixin.contains("FACET_CHAIN_PROGRAMS"),
+                "the K36 instrument prints the program set at the non-vanilla-program gate");
+        assertTrue(mixin.contains("FrameCoordinator.chainProgramsSignature(passes)"),
+                "the K36 line is built from the collected passes through the coordinator");
         assertTrue(mixin.contains("coordinator.refuseVanillaPostChain("),
                 "boundary refusals are counted through the coordinator");
         assertFalse(mixin.contains("VulkanPostChain"),
