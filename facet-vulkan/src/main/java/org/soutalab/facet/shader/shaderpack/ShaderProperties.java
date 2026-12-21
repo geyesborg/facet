@@ -987,7 +987,13 @@ public class ShaderProperties {
 
 		try {
 			String samplerName = parts[0];
-			if (samplerName.equals("none") || samplerName.equals("null") || samplerName.isEmpty()) {
+			// The no-sampler spellings are recognised in any case, like the
+			// format tokens below (uppercased) and the clear/relative fields
+			// (singleToken case-folds): NONE is the same absent sampler, not
+			// a sampler literally named NONE that a second NONE image then
+			// clash-drops against. A named sampler keeps its spelling.
+			if (samplerName.equalsIgnoreCase("none") || samplerName.equalsIgnoreCase("null")
+					|| samplerName.isEmpty()) {
 				samplerName = null;
 			}
 
