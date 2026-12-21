@@ -241,6 +241,14 @@ public record CitRule(
         if (props.tokens("items").isEmpty()) {
             return "items= is missing, so the rule would match every item";
         }
+        for (String token : props.tokens("items")) {
+            if (!validItemToken(token)) {
+                // A garbled token used to install and then never match any
+                // registry name, so the rule was dead with no diagnostic.
+                return "items token " + token + " is not an item name,"
+                        + " a namespace:path registry name or a legacy numeric id";
+            }
+        }
         String layerRefusal = layerTextureRefusal(props);
         if (layerRefusal != null) {
             return layerRefusal;
@@ -613,6 +621,38 @@ public record CitRule(
             return null;
         }
         return name;
+    }
+
+    /**
+     * Whether an {@code items=} token can name an item: a bare name (the
+     * matcher reads it in the minecraft namespace), a {@code namespace:path}
+     * registry name — including the matcher's trailing {@code :props} form —
+     * or a legacy numeric id, bare or {@code minecraft:}-prefixed, which the
+     * scanner resolves against the live registry. A numeric form the
+     * resolver cannot read exactly ({@code 311:5}, {@code -311}, past int
+     * range) refuses here by name instead of at scan time. Case is free:
+     * the matcher lower-cases both sides.
+     */
+    private static boolean validItemToken(String token) {
+        if (LegacyNumericIdResolver.isNumericForm(token)) {
+            return false;
+        }
+        String name = token.trim().toLowerCase(Locale.ROOT);
+        if (name.endsWith(":props")) {
+            String head = name.substring(0, name.length() - ":props".length());
+            if (head.indexOf(':') >= 0) {
+                name = head;
+            }
+        }
+        int colon = name.indexOf(':');
+        if (colon < 0) {
+            return name.matches("[a-z0-9_./-]+") && name.matches(".*[a-z0-9].*");
+        }
+        String namespace = name.substring(0, colon);
+        String path = name.substring(colon + 1);
+        return colon == name.lastIndexOf(':')
+                && namespace.matches("[a-z0-9_.-]+") && namespace.matches(".*[a-z0-9].*")
+                && path.matches("[a-z0-9_./-]+") && path.matches(".*[a-z0-9].*");
     }
 
     /**
