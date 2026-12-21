@@ -57,16 +57,26 @@ record BufferBlendDirective(String key, String value, String program, BufferBlen
 	}
 
 	private static int targetSeparator(String key) {
-		return key.startsWith(PREFIX) ? key.indexOf('.', PREFIX.length()) : -1;
+		// The blend. prefix is a fixed known token, recognised in any
+		// case like the fixed known shaders.properties keys: a pack
+		// writing BLEND.composite.colortex0 means the same directive.
+		// The program segment after it keeps its case.
+		return key.regionMatches(true, 0, PREFIX, 0, PREFIX.length())
+				? key.indexOf('.', PREFIX.length()) : -1;
 	}
 
 	/** The buffer index for a target name, or -1 (after logging) when it does not resolve. */
 	private static int resolveTarget(String key, String target) {
-		int index = PackRenderTargetDirectives.LEGACY_RENDER_TARGETS.indexOf(target);
-		if (index != -1) {
-			return index;
+		// Target names are fixed known tokens too: COLORTEX0 and
+		// GCOLOR name the same buffers as their canonical spellings,
+		// like the off value and factor names already fold case.
+		for (int i = 0; i < PackRenderTargetDirectives.LEGACY_RENDER_TARGETS.size(); i++) {
+			if (PackRenderTargetDirectives.LEGACY_RENDER_TARGETS.get(i).equalsIgnoreCase(target)) {
+				return i;
+			}
 		}
-		if (target.startsWith(COLOR_TARGET)) {
+		int index = -1;
+		if (target.regionMatches(true, 0, COLOR_TARGET, 0, COLOR_TARGET.length())) {
 			try {
 				index = Integer.parseInt(target, COLOR_TARGET.length(), target.length(), 10);
 			} catch (NumberFormatException e) {
@@ -74,7 +84,8 @@ record BufferBlendDirective(String key, String value, String program, BufferBlen
 			}
 			// Only colortex0..colortex15, spelled canonically: colortex99 has no buffer, and
 			// colortex01 or colortex+1 would alias colortex1.
-			if (index >= 0 && index < IrisLimits.MAX_COLOR_BUFFERS && target.equals(COLOR_TARGET + index)) {
+			if (index >= 0 && index < IrisLimits.MAX_COLOR_BUFFERS
+					&& target.substring(COLOR_TARGET.length()).equals(Integer.toString(index))) {
 				return index;
 			}
 		}
