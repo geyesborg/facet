@@ -794,7 +794,74 @@ public class IrisFunctions {
 			}
 
 			{
-				// TODO: Geometric Functions
+				// GLSL geometric functions on genType (float and
+				// vec2/3/4; cross is vec3 only). None were registered,
+				// so a custom uniform using e.g. normalize(vec3(...))
+				// or dot(vec3(...), vec3(...)) failed to resolve and
+				// the whole uniform dropped, while the neighbouring
+				// common functions resolve on vectors.
+				IrisFunctions.<F2FFunction>add("length", Math::abs);
+				IrisFunctions.addVecToFloatUnary("length", IrisFunctions::geometricLength);
+				IrisFunctions.<FF2FFunction>add("distance", (a, b) -> Math.abs(a - b));
+				IrisFunctions.addVecVecToFloatBinary("distance", (a, b) -> {
+					float[] diff = new float[a.length];
+					for (int i = 0; i < a.length; i++) {
+						diff[i] = a[i] - b[i];
+					}
+					return geometricLength(diff);
+				});
+				IrisFunctions.<FF2FFunction>add("dot", (a, b) -> a * b);
+				IrisFunctions.addVecVecToFloatBinary("dot", IrisFunctions::geometricDot);
+				IrisFunctions.addCross();
+				IrisFunctions.<F2FFunction>add("normalize",
+						a -> a == 0.0f ? 0.0f : a / Math.abs(a));
+				IrisFunctions.addVecUnaryGeometric("normalize", a -> {
+					float length = geometricLength(a);
+					float[] out = new float[a.length];
+					if (length > 0.0f) {
+						for (int i = 0; i < a.length; i++) {
+							out[i] = a[i] / length;
+						}
+					}
+					return out;
+				});
+				IrisFunctions.<FFF2FFunction>add("faceforward",
+						(n, i, nref) -> nref * i < 0.0f ? n : -n);
+				IrisFunctions.addVecVecVecGeometric("faceforward", (n, i, nref) -> {
+					float sign = geometricDot(nref, i) < 0.0f ? 1.0f : -1.0f;
+					float[] out = new float[n.length];
+					for (int j = 0; j < n.length; j++) {
+						out[j] = sign * n[j];
+					}
+					return out;
+				});
+				IrisFunctions.<FF2FFunction>add("reflect",
+						(i, n) -> i - 2.0f * n * i * n);
+				IrisFunctions.addVecVecGeometric("reflect", (i, n) -> {
+					float scale = 2.0f * geometricDot(n, i);
+					float[] out = new float[i.length];
+					for (int j = 0; j < i.length; j++) {
+						out[j] = i[j] - scale * n[j];
+					}
+					return out;
+				});
+				IrisFunctions.<FFF2FFunction>add("refract", (i, n, eta) -> {
+					float dot = n * i;
+					float k = 1.0f - eta * eta * (1.0f - dot * dot);
+					return k < 0.0f ? 0.0f : eta * i - (eta * dot + (float) Math.sqrt(k)) * n;
+				});
+				IrisFunctions.addVecVecScalarGeometric("refract", (i, n, eta) -> {
+					float dot = geometricDot(n, i);
+					float k = 1.0f - eta * eta * (1.0f - dot * dot);
+					float[] out = new float[i.length];
+					if (k >= 0.0f) {
+						float scale = eta * dot + (float) Math.sqrt(k);
+						for (int j = 0; j < i.length; j++) {
+							out[j] = eta * i[j] - scale * n[j];
+						}
+					}
+					return out;
+				});
 			}
 
 			{
@@ -2955,6 +3022,159 @@ public class IrisFunctions {
 				}
 			});
 		}
+	}
+
+	// ---- GLSL geometric functions ---------------------------------------
+	// Unlike the component-wise helpers above, these combine components
+	// (dot/length) or return a differently-typed result. Components are
+	// copied out before the next parameter is evaluated and every
+	// evaluation builds a fresh result vector, as above.
+
+	interface FloatVecUnaryOp {
+		float[] apply(float[] a);
+	}
+
+	interface FloatVecBinaryOp {
+		float[] apply(float[] a, float[] b);
+	}
+
+	interface FloatVecTernaryOp {
+		float[] apply(float[] a, float[] b, float[] c);
+	}
+
+	interface FloatVecScalarOp {
+		float[] apply(float[] a, float[] b, float c);
+	}
+
+	interface VecToFloatUnaryOp {
+		float apply(float[] a);
+	}
+
+	interface VecVecToFloatBinaryOp {
+		float apply(float[] a, float[] b);
+	}
+
+	static float geometricDot(float[] a, float[] b) {
+		float sum = 0.0f;
+		for (int i = 0; i < a.length; i++) {
+			sum += a[i] * b[i];
+		}
+		return sum;
+	}
+
+	static float geometricLength(float[] a) {
+		return (float) Math.sqrt(geometricDot(a, a));
+	}
+
+	static void addVecToFloatUnary(String name, VecToFloatUnaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = floatVecType(size);
+			add(name, new AbstractTypedFunction(Type.Float, new Type[]{type}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					functionReturn.floatReturn = op.apply(floatVecComponents(functionReturn.objectReturn));
+				}
+			});
+		}
+	}
+
+	static void addVecVecToFloatBinary(String name, VecVecToFloatBinaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = floatVecType(size);
+			add(name, new AbstractTypedFunction(Type.Float, new Type[]{type, type}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float[] a = floatVecComponents(functionReturn.objectReturn);
+					params[1].evaluateTo(context, functionReturn);
+					float[] b = floatVecComponents(functionReturn.objectReturn);
+					functionReturn.floatReturn = op.apply(a, b);
+				}
+			});
+		}
+	}
+
+	static void addVecUnaryGeometric(String name, FloatVecUnaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = floatVecType(size);
+			add(name, new AbstractTypedFunction(type, new Type[]{type}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					functionReturn.objectReturn = buildFloatVec(
+							op.apply(floatVecComponents(functionReturn.objectReturn)));
+				}
+			});
+		}
+	}
+
+	static void addVecVecGeometric(String name, FloatVecBinaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = floatVecType(size);
+			add(name, new AbstractTypedFunction(type, new Type[]{type, type}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float[] a = floatVecComponents(functionReturn.objectReturn);
+					params[1].evaluateTo(context, functionReturn);
+					float[] b = floatVecComponents(functionReturn.objectReturn);
+					functionReturn.objectReturn = buildFloatVec(op.apply(a, b));
+				}
+			});
+		}
+	}
+
+	static void addVecVecVecGeometric(String name, FloatVecTernaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = floatVecType(size);
+			add(name, new AbstractTypedFunction(type, new Type[]{type, type, type}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float[] a = floatVecComponents(functionReturn.objectReturn);
+					params[1].evaluateTo(context, functionReturn);
+					float[] b = floatVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					float[] c = floatVecComponents(functionReturn.objectReturn);
+					functionReturn.objectReturn = buildFloatVec(op.apply(a, b, c));
+				}
+			});
+		}
+	}
+
+	static void addVecVecScalarGeometric(String name, FloatVecScalarOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = floatVecType(size);
+			add(name, new AbstractTypedFunction(type, new Type[]{type, type, Type.Float}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float[] a = floatVecComponents(functionReturn.objectReturn);
+					params[1].evaluateTo(context, functionReturn);
+					float[] b = floatVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					functionReturn.objectReturn = buildFloatVec(op.apply(a, b, functionReturn.floatReturn));
+				}
+			});
+		}
+	}
+
+	static void addCross() {
+		add("cross", new AbstractTypedFunction(VectorType.VEC3,
+				new Type[]{VectorType.VEC3, VectorType.VEC3}) {
+			@Override
+			public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+				params[0].evaluateTo(context, functionReturn);
+				float[] a = floatVecComponents(functionReturn.objectReturn);
+				params[1].evaluateTo(context, functionReturn);
+				float[] b = floatVecComponents(functionReturn.objectReturn);
+				functionReturn.objectReturn = new Vector3f(
+						a[1] * b[2] - a[2] * b[1],
+						a[2] * b[0] - a[0] * b[2],
+						a[0] * b[1] - a[1] * b[0]);
+			}
+		});
 	}
 
 	static void addCast(final String name, final Type from, final Type to, final Consumer<FunctionReturn> function) {
