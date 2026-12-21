@@ -645,6 +645,17 @@ public class IrisFunctions {
 					(edge0, edge1, x) -> edge0 == edge1
 						? (x < edge0 ? 0.0f : 1.0f)
 						: smoothstepComponent(edge0, edge1, x));
+				// Single-vec-edge scalar-x mirrors: smoothstep(lowVec, 1.0,
+				// phase) / smoothstep(0.0, highVec, phase) dropped while the
+				// scalar, scalar-scalar-vec and vec-vec-vec forms resolved.
+				IrisFunctions.addVecScalarScalarTernary("smoothstep",
+					(edge0, edge1, x) -> edge0 == edge1
+						? (x < edge0 ? 0.0f : 1.0f)
+						: smoothstepComponent(edge0, edge1, x));
+				IrisFunctions.addScalarVecScalarTernary("smoothstep",
+					(edge0, edge1, x) -> edge0 == edge1
+						? (x < edge0 ? 0.0f : 1.0f)
+						: smoothstepComponent(edge0, edge1, x));
 
 				// OptiFine vararg min/max (3-16 args) is registered below as a
 				// fake vararg; the GLSL vecn min/max(vecn, float) forms follow
@@ -3138,6 +3149,28 @@ public class IrisFunctions {
 					float[] out = new float[c.length];
 					for (int i = 0; i < c.length; i++) {
 						out[i] = op.apply(a, b, c[i]);
+					}
+					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+		}
+	}
+
+	static void addScalarVecScalarTernary(String name, FloatTernaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = floatVecType(size);
+			add(name, new AbstractTypedFunction(type, new Type[]{Type.Float, type, Type.Float}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float a = functionReturn.floatReturn;
+					params[1].evaluateTo(context, functionReturn);
+					float[] b = floatVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					float c = functionReturn.floatReturn;
+					float[] out = new float[b.length];
+					for (int i = 0; i < b.length; i++) {
+						out[i] = op.apply(a, b[i], c);
 					}
 					functionReturn.objectReturn = buildFloatVec(out);
 				}
