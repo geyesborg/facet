@@ -240,6 +240,99 @@ class LightGridBuilderTest {
     }
 
     @Test
+    void nonFiniteColourIsRefusedAndSetsNoMaskBits() {
+        // A NaN/infinite channel written verbatim into the UBO reaches
+        // Lane1Shaders.evaluateLights, where a NaN red fails both marker
+        // tests and the added-colour sum NaNs the terrain colour. The
+        // builder refuses such a light like a non-finite radius.
+        LightGridBuilder.PointLight[] bad = {
+                new LightGridBuilder.PointLight(8, 64, 8, 12f, Float.NaN, 0.5f, 0.25f, 2f),
+                new LightGridBuilder.PointLight(8, 64, 8, 12f, 1f, Float.NaN, 0.25f, 2f),
+                new LightGridBuilder.PointLight(8, 64, 8, 12f, Float.POSITIVE_INFINITY, 0.5f, 0.25f, 2f),
+                new LightGridBuilder.PointLight(8, 64, 8, 12f, 1f, 0.5f, Float.NEGATIVE_INFINITY, 2f),
+        };
+        for (LightGridBuilder.PointLight light : bad) {
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment ubo = arena.allocate(LightGridBuilder.UBO_BYTES);
+                MemorySegment masks = arena.allocate(LightGridBuilder.CLUSTER_MASK_BYTES);
+                LightGridBuilder.Result result = build(List.of(light), 8, 64, 8, ubo, masks);
+                assertEquals(0, result.lightCount(), "refused: " + light);
+                for (int i = 0; i < LightGridBuilder.CLUSTER_COUNT; i++) {
+                    assertEquals(0L, masks.get(ValueLayout.JAVA_LONG, (long) i * 8L),
+                            "no mask bits for " + light);
+                }
+            }
+        }
+    }
+
+    @Test
+    void nonFiniteColourDoesNotConsumeASlot() {
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ubo = arena.allocate(LightGridBuilder.UBO_BYTES);
+            MemorySegment masks = arena.allocate(LightGridBuilder.CLUSTER_MASK_BYTES);
+            // The bad light ranks first (stronger), so a placement would
+            // take slot 0 and push the good light to slot 1.
+            LightGridBuilder.PointLight bad =
+                    new LightGridBuilder.PointLight(8, 64, 8, 12f, Float.NaN, 1f, 1f, 100f);
+            LightGridBuilder.PointLight good =
+                    new LightGridBuilder.PointLight(8, 64, 8, 12f, 0.25f, 0.5f, 0.75f, 1f);
+            LightGridBuilder.Result result = build(List.of(bad, good), 8, 64, 8, ubo, masks);
+            assertEquals(1, result.lightCount());
+            assertEquals(0.25f, ubo.get(ValueLayout.JAVA_FLOAT, 16L), 0.001f,
+                    "the good light takes slot 0");
+            int cluster = (4 * LightGridBuilder.CLUSTER_Z + 8) * LightGridBuilder.CLUSTER_X + 8;
+            assertEquals(1L, masks.get(ValueLayout.JAVA_LONG, (long) cluster * 8L),
+                    "only slot 0 is masked");
+        }
+    }
+
+    @Test
+    void nonFinitePositionIsRefusedByRule() {
+        LightGridBuilder.PointLight[] bad = {
+                new LightGridBuilder.PointLight(Double.NaN, 64, 8, 12f, 1f, 1f, 1f, 2f),
+                new LightGridBuilder.PointLight(8, Double.POSITIVE_INFINITY, 8, 12f, 1f, 1f, 1f, 2f),
+                new LightGridBuilder.PointLight(8, 64, Double.NEGATIVE_INFINITY, 12f, 1f, 1f, 1f, 2f),
+        };
+        for (LightGridBuilder.PointLight light : bad) {
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment ubo = arena.allocate(LightGridBuilder.UBO_BYTES);
+                MemorySegment masks = arena.allocate(LightGridBuilder.CLUSTER_MASK_BYTES);
+                LightGridBuilder.Result result = build(List.of(light), 8, 64, 8, ubo, masks);
+                assertEquals(0, result.lightCount(), "refused: " + light);
+                for (int i = 0; i < LightGridBuilder.CLUSTER_COUNT; i++) {
+                    assertEquals(0L, masks.get(ValueLayout.JAVA_LONG, (long) i * 8L),
+                            "no mask bits for " + light);
+                }
+            }
+        }
+    }
+
+    @Test
+    void finiteHdrAndMarkerColoursStillPlace() {
+        // No range clamp is invented: finite colour above 1 (HDR) and the
+        // finite negative-red markers (Minecraft source, tinted source)
+        // place verbatim exactly as before.
+        float[][] colours = {
+                {4f, 2.5f, 0f},
+                {-15f, 0f, 0f},
+                {-3.5f, 0.5f, 0.25f},
+        };
+        for (float[] colour : colours) {
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment ubo = arena.allocate(LightGridBuilder.UBO_BYTES);
+                MemorySegment masks = arena.allocate(LightGridBuilder.CLUSTER_MASK_BYTES);
+                LightGridBuilder.PointLight light = new LightGridBuilder.PointLight(
+                        8, 64, 8, 12f, colour[0], colour[1], colour[2], 2f);
+                LightGridBuilder.Result result = build(List.of(light), 8, 64, 8, ubo, masks);
+                assertEquals(1, result.lightCount(), "placed: " + light);
+                assertEquals(colour[0], ubo.get(ValueLayout.JAVA_FLOAT, 16L), 0.001f);
+                assertEquals(colour[1], ubo.get(ValueLayout.JAVA_FLOAT, 20L), 0.001f);
+                assertEquals(colour[2], ubo.get(ValueLayout.JAVA_FLOAT, 24L), 0.001f);
+            }
+        }
+    }
+
+    @Test
     void emptyResultMatchesEmptyBuildOriginAndCount() {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment ubo = arena.allocate(LightGridBuilder.UBO_BYTES);
