@@ -1349,7 +1349,6 @@ public class IrisFunctions {
 			IrisFunctions.<FFF2BFunction>add("equals", (a, b, epsilon) -> Math.abs(a - b) <= epsilon);
 
 			// TODO: varargs
-			// TODO also for other types
 			{
 				// FAKE vararg
 				for (int length = 2; length <= 32; length++) {
@@ -1367,6 +1366,33 @@ public class IrisFunctions {
 							for (int i = 1; i < finalLength; i++) {
 								params[i].evaluateTo(context, functionReturn);
 								if (functionReturn.floatReturn == value) {
+									functionReturn.booleanReturn = true;
+									return;
+								}
+							}
+							functionReturn.booleanReturn = false;
+						}
+					});
+				}
+				// Int mirror of in(...) above: without it an int
+				// custom uniform such as in(biome, 1, 2, 3) could
+				// only resolve through float casts, which collapse
+				// distinct ints above 2^24 onto each other.
+				for (int length = 2; length <= 32; length++) {
+					Type[] params = new Type[length];
+					Arrays.fill(params, Type.Int);
+					int finalLength = length;
+					IrisFunctions.add("in", new AbstractTypedFunction(
+						Type.Boolean,
+						params
+					) {
+						@Override
+						public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+							params[0].evaluateTo(context, functionReturn);
+							int value = functionReturn.intReturn;
+							for (int i = 1; i < finalLength; i++) {
+								params[i].evaluateTo(context, functionReturn);
+								if (functionReturn.intReturn == value) {
 									functionReturn.booleanReturn = true;
 									return;
 								}
