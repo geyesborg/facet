@@ -22,16 +22,25 @@ public class LanguageMap {
 	public LanguageMap(Path root) throws IOException {
 		this.translationMaps = new HashMap<>();
 
+		Path parent = root.getParent() == null ? Path.of(".") : root.getParent();
 		if (!Files.exists(root) && root.getFileName() != null
-				&& "lang".equals(root.getFileName().toString())) {
-			// Windows-authored packs ship shaders/LANG; inside a zip or on a
-			// case-sensitive file system the exact lowercase folder misses and
-			// every translation is silently dead. The canonical lowercase
-			// folder wins when both ship, and only absence falls through - a
-			// regular file named lang keeps the warn-and-ignore below.
-			Path uppercase = root.resolveSibling("LANG");
-			if (Files.isDirectory(uppercase)) {
-				root = uppercase;
+				&& "lang".equals(root.getFileName().toString())
+				&& Files.isDirectory(parent)) {
+			// Windows-authored packs ship shaders/LANG or shaders/Lang; inside
+			// a zip or on a case-sensitive file system the exact lowercase
+			// folder misses and every translation is silently dead. The
+			// canonical lowercase folder wins when both ship, and only absence
+			// falls through - a regular file named lang keeps the
+			// warn-and-ignore below. Name order keeps the pick deterministic
+			// when several case spellings ship (exact LANG sorts first).
+			try (Stream<Path> siblings = Files.list(parent)) {
+				root = siblings
+						.filter(path -> Files.isDirectory(path)
+								&& "lang".equalsIgnoreCase(path.getFileName().toString()))
+						.sorted(java.util.Comparator
+								.comparing((Path path) -> path.getFileName().toString()))
+						.findFirst()
+						.orElse(root);
 			}
 		}
 
