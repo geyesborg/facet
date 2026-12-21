@@ -40,7 +40,12 @@ import org.soutalab.facet.core.shader.PackImageNames;
  * matched by name, and a fragment {@code out} is a draw-buffer output. A {@code layout(location = N)} the source
  * already carries is kept - the mod's own vertex setup binds by it - and one stage's number binds the other; a
  * declaration with no number is given the next free location, so no user input/output reaches shaderc without
- * one (SPIR-V refuses it otherwise). Interpolation qualifiers ({@code flat} and peers) are carried through.</li>
+ * one (SPIR-V refuses it otherwise). Interpolation qualifiers ({@code flat} and peers) are carried through, as are
+ * the {@code invariant}, {@code precise} and {@code sample} qualifiers on the same declarations: the qualifier
+ * run ahead of the storage word is captured whole and re-emitted, so no qualifier token is left behind in the
+ * body as a bare identifier ({@code invariant} is re-emitted on the output side only, the one seat Vulkan
+ * GLSL allows it). A run this lowering cannot carry (on an attribute or a uniform, or a combination
+ * GLSL does not allow) is a refusal naming the declaration.</li>
  * <li>A named interface block ({@code out VS_OUT { ... } vs_out;}) is flattened onto one varying per member,
  * named for the block ({@code VS_OUT_pos}) - the block name is the identity the two stages share, where the
  * instance names are stage-local (fp2's heightmap writes {@code vs_out} and reads {@code fs_in}). Member
@@ -196,7 +201,9 @@ public final class ModGlslTranslator {
             "GL_EXT_samplerless_texture_functions",
             "GL_EXT_shader_image_load_formatted");
     /**
-     * A global declaration with a storage qualifier: optional layout/interpolation, qualifier, optional precision,
+     * A global declaration with a storage qualifier: optional layout, an optional qualifier run (group 2 -
+     * {@code invariant}/{@code precise} and the interpolation qualifiers, {@code sample} included), qualifier,
+     * optional precision,
      * type, declarators. A {@code location = N} inside the layout is captured (group 1): the modern spelling
      * ({@link #IO_DECLARATION}) already honours it, and dropping it here silently renumbered an explicitly laid
      * out attribute or varying by declaration order instead. The declarator part allows parentheses because a
@@ -216,7 +223,7 @@ public final class ModGlslTranslator {
      */
     private static final Pattern DECLARATION = Pattern.compile(
             "(?<![\\w.])(?:layout\\s*\\(([^)]*)\\)\\s*)?"
-                    + "(?:(flat|smooth|noperspective|centroid)\\s+)?"
+                    + "((?:(?:invariant|facet_r_precise|flat|smooth|noperspective|centroid|facet_r_sample)\\s+)*)"
                     + "((?:(?:(?:readonly|writeonly|coherent|volatile|restrict)"
                     + "|facet_r_(?:readonly|writeonly|coherent|volatile|restrict))\\s+)*)"
                     + "(attribute|varying|uniform)\\s+(?:(?:lowp|mediump|highp)\\s+)?"
@@ -239,16 +246,18 @@ public final class ModGlslTranslator {
             "[+-]?(?:0[xX][0-9a-fA-F]+|(?:\\d+\\.\\d*|\\.\\d+|\\d+)(?:[eE][+-]?\\d+)?)[fF]?");
     /**
      * A modern global input/output declaration: an optional {@code layout(... location = N ...)}, an optional
-     * interpolation qualifier, {@code in}/{@code out}, optional precision, type, declarators. The declarator part
+     * qualifier run (group 2, as on {@link #DECLARATION}), {@code in}/{@code out}, optional precision, type,
+     * declarators. The declarator part
      * excludes parentheses, so a function parameter list ({@code const in float f}) can never match.
      */
     private static final Pattern IO_DECLARATION = Pattern.compile(
             "(?<![\\w.])(?:layout\\s*\\([^)]*?location\\s*=\\s*(\\d+)[^)]*?\\)\\s*)?"
-                    + "(?:(flat|smooth|noperspective|centroid)\\s+)?(in|out)\\s+"
+                    + "((?:(?:invariant|facet_r_precise|flat|smooth|noperspective|centroid|facet_r_sample)\\s+)*)"
+                    + "(in|out)\\s+"
                     + "(?:(?:lowp|mediump|highp)\\s+)?(\\w+)\\s+([^;{}()]+);");
     /**
      * A named interface block's head: an optional layout (a {@code location = N} inside it is the block's
-     * base location, group 1), an optional interpolation qualifier that applies to every member (group 2),
+     * base location, group 1), an optional qualifier run that applies to every member (group 2),
      * {@code in}/{@code out} (group 3), the block name (group 4) and the opening brace. Uniform and buffer
      * blocks are a different family (see {@code BLOCK_HEAD}) and do not match: their storage word is not in
      * this pattern's vocabulary. The two declaration patterns above cannot see this shape either - a block's
@@ -257,7 +266,8 @@ public final class ModGlslTranslator {
      */
     private static final Pattern INTERFACE_BLOCK_HEAD = Pattern.compile(
             "(?<![\\w.])(?:layout\\s*\\((?:[^)]*?location\\s*=\\s*(\\d+))?[^)]*\\)\\s*)?"
-                    + "(?:(flat|smooth|noperspective|centroid)\\s+)?(in|out)\\s+(\\w+)\\s*\\{");
+                    + "((?:(?:invariant|facet_r_precise|flat|smooth|noperspective|centroid|facet_r_sample)\\s+)*)"
+                    + "(in|out)\\s+(\\w+)\\s*\\{");
     /**
      * What follows an interface block's closing brace: an optional instance name (group 1), an optional
      * array bracket (group 2, its size in group 3 - empty for the unsized form) and the semicolon.
@@ -266,13 +276,14 @@ public final class ModGlslTranslator {
             "\\s*(\\w+)?\\s*(\\[\\s*(\\d*)\\s*\\])?\\s*;");
     /**
      * One member of an interface block: an optional layout (its {@code location = N} in group 1), an
-     * optional interpolation qualifier (group 2), an optional precision qualifier, the type (group 3) and
+     * optional qualifier run (group 2), an optional precision qualifier, the type (group 3) and
      * the declarators (group 4). The declarator part excludes braces, so a nested definition cannot parse
      * as a member.
      */
     private static final Pattern INTERFACE_BLOCK_MEMBER = Pattern.compile(
             "\\s*(?:layout\\s*\\((?:[^)]*?location\\s*=\\s*(\\d+))?[^)]*\\)\\s*)?"
-                    + "(?:(flat|smooth|noperspective|centroid)\\s+)?(?:(?:lowp|mediump|highp)\\s+)?"
+                    + "((?:(?:invariant|facet_r_precise|flat|smooth|noperspective|centroid|facet_r_sample)\\s+)*)"
+                    + "(?:(?:lowp|mediump|highp)\\s+)?"
                     + "(\\w+)\\s+([^;{}]+);");
     private static final Pattern MAIN = Pattern.compile("\\bvoid\\s+main\\s*\\(\\s*(?:void)?\\s*\\)");
     private static final Pattern LAID_OUT_IMAGE = Pattern.compile(
@@ -396,7 +407,8 @@ public final class ModGlslTranslator {
 
     /**
      * One parsed global declaration. {@code explicitLocation} is the source's own {@code layout(location = N)},
-     * or -1 when it declared none; {@code interpolation} is its interpolation qualifier, or "";
+     * or -1 when it declared none; {@code interpolation} is its normalised qualifier run ({@code invariant},
+     * {@code precise} and the interpolation qualifiers in canonical order), or "";
      * {@code memoryQualifiers} is its memory-qualifier run ({@code writeonly} and friends), or "" - only the
      * legacy-spelling parse captures it, and only image declarations consume it.
      * The qualifier vocabulary is the legacy one plus {@code fragout} for a fragment stage's own {@code out}:
@@ -1595,11 +1607,11 @@ public final class ModGlslTranslator {
             Declaration f = fragmentVaryings.get(d.name);
             int location = varyingLocationByName.get(d.name);
             String array = d.arrayLength > 0 ? "[" + d.arrayLength + "]" : "";
-            vs.append("layout(location = ").append(location).append(") ").append(interpolationPrefix(d))
+            vs.append("layout(location = ").append(location).append(") ").append(interpolationPrefix(d, true))
                     .append("out ").append(d.type).append(' ').append(d.name).append(array).append(";\n");
             if (f != null) {
                 String fragmentArray = f.arrayLength > 0 ? "[" + f.arrayLength + "]" : "";
-                fs.append("layout(location = ").append(location).append(") ").append(interpolationPrefix(f))
+                fs.append("layout(location = ").append(location).append(") ").append(interpolationPrefix(f, false))
                         .append("in ").append(f.type).append(' ').append(f.name).append(fragmentArray).append(";\n");
             }
         }
@@ -1653,7 +1665,7 @@ public final class ModGlslTranslator {
                 int location = claimLocation(outputLocations, d.explicitLocation, width,
                         "fragment output " + d.name);
                 String array = d.arrayLength > 0 ? "[" + d.arrayLength + "]" : "";
-                fs.append("layout(location = ").append(location).append(") ").append(interpolationPrefix(d))
+                fs.append("layout(location = ").append(location).append(") ").append(interpolationPrefix(d, true))
                         .append("out ").append(d.type).append(' ').append(d.name).append(array).append(";\n");
                 fragOutputCount = Math.max(fragOutputCount, location + width);
             }
@@ -1872,7 +1884,7 @@ public final class ModGlslTranslator {
         }
         for (Declaration d : geometryIns.values()) {
             gs.append("layout(location = ").append(varyingLocationByName.get(d.name)).append(") ")
-                    .append(interpolationPrefix(d)).append("in ").append(d.type).append(' ')
+                    .append(interpolationPrefix(d, false)).append("in ").append(d.type).append(' ')
                     .append(d.name).append("[];\n");
         }
         for (Declaration d : geometryOuts.values()) {
@@ -1883,7 +1895,7 @@ public final class ModGlslTranslator {
                             "geometry output " + d.name);
             String array = d.arrayLength > 0 ? "[" + d.arrayLength + "]" : "";
             gs.append("layout(location = ").append(location).append(") ")
-                    .append(interpolationPrefix(d)).append("out ").append(d.type).append(' ')
+                    .append(interpolationPrefix(d, true)).append("out ").append(d.type).append(' ')
                     .append(d.name).append(array).append(";\n");
         }
         gs.append(geometry).append("\nvoid main() {\n    facet_user_main();\n}\n");
@@ -3883,8 +3895,11 @@ public final class ModGlslTranslator {
                     explicitBinding = Integer.parseInt(bnd.group(1));
                 }
             }
-            String interpolation = m.group(2) == null ? "" : m.group(2);
+            String interpolation = qualifierRun(m.group(2), m.group(0).strip());
             String qualifier = m.group(4);
+            if (!"varying".equals(qualifier)) {
+                refuseUncarriedQualifiers(interpolation, qualifier, m.group(0).strip());
+            }
             // The reserved-word rename runs before this parse and rewrites
             // the qualifier words themselves (writeonly -> facet_r_writeonly:
             // they are GLSL reserved words), so the runs accept both
@@ -3924,6 +3939,10 @@ public final class ModGlslTranslator {
                 continue;
             }
             String type = io.group(4);
+            String ioQualifiers = qualifierRun(io.group(2), io.group(0).strip());
+            if (stage == STAGE_VERTEX && "in".equals(io.group(3))) {
+                refuseUncarriedQualifiers(ioQualifiers, "attribute", io.group(0).strip());
+            }
             List<Declaration> parsed = new ArrayList<>();
             boolean builtin = false;
             for (String declarator : io.group(5).split(",")) {
@@ -3939,7 +3958,7 @@ public final class ModGlslTranslator {
                     default -> "in".equals(io.group(3)) ? "varying" : "fragout";
                 };
                 int explicit = io.group(1) == null ? -1 : Integer.parseInt(io.group(1));
-                String interpolation = io.group(2) == null ? "" : io.group(2);
+                String interpolation = ioQualifiers;
                 parsed.add(new Declaration(qualifier, type, d.group(1), length, explicit, interpolation, null));
             }
             if (builtin) {
@@ -4060,7 +4079,10 @@ public final class ModGlslTranslator {
                 throw new IllegalArgumentException("interface block " + blockName
                         + " carries a location on an arrayed instance, which is not lowered");
             }
-            String blockInterpolation = m.group(2) == null ? "" : m.group(2);
+            String blockInterpolation = qualifierRun(m.group(2), m.group(0).strip());
+            if (stage == STAGE_VERTEX && "in".equals(m.group(3))) {
+                refuseUncarriedQualifiers(blockInterpolation, "attribute", m.group(0).strip());
+            }
             List<InterfaceMember> members = parseInterfaceBlockMembers(blockName,
                     source.substring(m.end(), close));
             String qualifier = switch (stage) {
@@ -4083,12 +4105,17 @@ public final class ModGlslTranslator {
                 if (explicit < 0 && base >= 0) {
                     explicit = base + running;
                 }
+                if ("attribute".equals(qualifier)) {
+                    refuseUncarriedQualifiers(member.interpolation(), "attribute",
+                            blockName + "." + member.name());
+                }
                 running += locationsFor(member.type()) * Math.max(1, member.arrayLength());
                 String flat = instance == null ? member.name() : blockName + "_" + member.name();
                 flatNameByMember.put(member.name(), flat);
                 out.add(new Declaration(qualifier, member.type(), flat,
                         instanceLength == -1 ? -1 : Math.max(member.arrayLength(), instanceLength), explicit,
-                        member.interpolation().isEmpty() ? blockInterpolation : member.interpolation(), null));
+                        mergeQualifierRuns(blockInterpolation, member.interpolation(),
+                                blockName + "." + member.name()), null));
             }
             if (instance != null) {
                 instances.add(new InterfaceInstance(instance, flatNameByMember));
@@ -4114,7 +4141,7 @@ public final class ModGlslTranslator {
                 break;
             }
             int explicit = mm.group(1) == null ? -1 : Integer.parseInt(mm.group(1));
-            String interpolation = mm.group(2) == null ? "" : mm.group(2);
+            String interpolation = qualifierRun(mm.group(2), mm.group(0).strip());
             for (String declarator : splitDeclarators(mm.group(4))) {
                 Matcher d = DECLARATOR.matcher(declarator);
                 if (!d.matches()) {
@@ -4870,13 +4897,89 @@ public final class ModGlslTranslator {
         return TEXCUBE_PATTERN.matcher(s).replaceAll("texture(");
     }
 
-    private static String interpolationPrefix(Declaration d) {
-        return d.interpolation.isEmpty() ? "" : d.interpolation + " ";
+    /**
+     * {@return the qualifier run as re-emitted ahead of an {@code in} or {@code out} declaration}. Vulkan GLSL
+     * allows {@code invariant} on an output only - shaderc refuses {@code invariant in} outright - where the
+     * desktop source spells it on both sides of the interface, so the input side drops that one token: the
+     * invariance is the producer's property, and the cross-stage check has already seen both declarations
+     * agree on it. Every other qualifier in the run is spelled on both sides as declared.
+     */
+    private static String interpolationPrefix(Declaration d, boolean output) {
+        String run = output ? d.interpolation
+                : (" " + d.interpolation + " ").replace(" invariant ", " ").strip();
+        return run.isEmpty() ? "" : run + " ";
     }
 
-    /** {@return the interpolation a declaration effectively carries}: an unqualified varying is {@code smooth}. */
+    /**
+     * {@return the qualifier run a declaration effectively carries, for the cross-stage comparison}: an
+     * unqualified varying is {@code smooth}, and an explicit {@code smooth} is that same default, so it does
+     * not make two declarations disagree.
+     */
     private static String effectiveInterpolation(Declaration d) {
-        return d.interpolation.isEmpty() ? "smooth" : d.interpolation;
+        String run = (" " + d.interpolation + " ").replace(" smooth ", " ").strip();
+        return run.isEmpty() ? "smooth" : run;
+    }
+
+    /** The qualifier-run vocabulary in the canonical order the run is stored and re-emitted in. */
+    private static final List<String> QUALIFIER_ORDER = List.of(
+            "invariant", "precise", "flat", "smooth", "noperspective", "centroid", "sample");
+
+    /**
+     * Normalises one captured qualifier run: the reserved-word rename has already rewritten {@code precise}
+     * and {@code sample} to their {@code facet_r_} spellings, so those are restored, and the tokens are put in
+     * {@link #QUALIFIER_ORDER} so the same set written in a different order in the other stage still matches.
+     * A combination GLSL does not allow - a repeated qualifier, two interpolation qualifiers, {@code centroid}
+     * with {@code sample}, or either of those with {@code flat} - is a refusal naming the declaration, not a
+     * run re-emitted for shaderc to reject after this lowering reported success.
+     */
+    private static String qualifierRun(String captured, String declaration) {
+        return qualifierRun(captured, declaration, false);
+    }
+
+    private static String qualifierRun(String captured, String declaration, boolean dedupe) {
+        if (captured == null || captured.isBlank()) {
+            return "";
+        }
+        java.util.Set<String> tokens = new java.util.LinkedHashSet<>();
+        for (String token : captured.strip().split("\\s+")) {
+            String word = token.replace("facet_r_", "");
+            if (!tokens.add(word) && !dedupe) {
+                throw new IllegalArgumentException("declaration " + declaration + " repeats the " + word
+                        + " qualifier, which is not lowered");
+            }
+        }
+        long interpolation = tokens.stream()
+                .filter(t -> t.equals("flat") || t.equals("smooth") || t.equals("noperspective")).count();
+        if (interpolation > 1 || (tokens.contains("centroid") && tokens.contains("sample"))
+                || (tokens.contains("flat") && (tokens.contains("centroid") || tokens.contains("sample")))) {
+            throw new IllegalArgumentException("declaration " + declaration + " combines qualifiers "
+                    + String.join(" ", tokens) + ", which is not lowered");
+        }
+        return QUALIFIER_ORDER.stream().filter(tokens::contains)
+                .collect(java.util.stream.Collectors.joining(" "));
+    }
+
+    /**
+     * The run a flattened interface-block member carries: the block head's run and the member's own, merged.
+     * The same qualifier spelled at both seats is one qualifier, not a repetition.
+     */
+    private static String mergeQualifierRuns(String block, String member, String declaration) {
+        return qualifierRun(block + " " + member, declaration, true);
+    }
+
+    /**
+     * Refuses an {@code invariant}/{@code precise}/{@code sample} qualifier on a declaration whose re-emission
+     * has no seat for it (an attribute or a uniform): carrying the declaration without the qualifier would
+     * silently drop what the source declared, and leaving the token in the body is the stray-token failure
+     * this run capture exists to end.
+     */
+    private static void refuseUncarriedQualifiers(String run, String storage, String declaration) {
+        for (String word : List.of("invariant", "precise", "sample")) {
+            if ((" " + run + " ").contains(" " + word + " ")) {
+                throw new IllegalArgumentException("declaration " + declaration + " carries the " + word
+                        + " qualifier on a " + storage + ", which is not lowered");
+            }
+        }
     }
 
     /**
