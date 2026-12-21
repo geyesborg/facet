@@ -42,7 +42,7 @@ final class DirectGlCaptureCensusFnTest {
         }
         String line = DirectGlCaptureCensus.fnCensusSummary(table);
         assertTrue(line.startsWith("fn=[gl0=100 gl1=99 "), line);
-        assertEquals(24, line.chars().filter(c -> c == '=').count(), line);
+        assertEquals(24, line.substring("fn=[".length()).chars().filter(c -> c == '=').count(), line);
         assertTrue(line.contains("gl23=77"), line);
         assertTrue(!line.contains("gl24="), line);
     }
