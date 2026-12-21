@@ -441,6 +441,31 @@ public final class HudCacheRuntime {
         passesCompleted++;
     }
 
+    /**
+     * Frame tail for a frame another mod hid by cancelling {@code Pre(ALL)}: no element
+     * drew, so the in-flight pass is abandoned rather than completed - completing it
+     * could flip to a back face missing that pass's elements, and dropping the
+     * back-face clear flag without a capture window consuming it would leave stale
+     * content in the next cycle. The scheduler invalidation queues a fresh cycle for
+     * the next frame head (whose first pass re-arms the clear); the front face keeps
+     * presenting the last complete image. On a HIT frame no pass is in flight and
+     * nothing was consumed that needs redoing, so this is a no-op beyond the redirect.
+     */
+    public static synchronized void abandonFramePass() {
+        if (redirectActive) {
+            setRedirectToBackFace(false);
+        }
+        if (!passInFlight) {
+            return;
+        }
+        passInFlight = false;
+        backFaceNeedsClear = false;
+        currentRange = null;
+        if (scheduler != null) {
+            scheduler.invalidate();
+        }
+    }
+
     /** {@return whether the current frame is rebuilding the back face (MISS frame)}. */
     public static synchronized boolean rebuilding() {
         return enabled && passInFlight;
