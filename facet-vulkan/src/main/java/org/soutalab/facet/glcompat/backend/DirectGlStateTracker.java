@@ -1762,10 +1762,22 @@ public final class DirectGlStateTracker {
     }
 
     public void lineWidth(float width) {
+        if (!(width > 0.0f)) {
+            // GL_INVALID_VALUE: a non-positive line width is an error and
+            // leaves the recorded width unchanged.
+            recordError(0x0501);
+            return;
+        }
         this.lineWidth = width;
     }
 
     public void pointSize(float size) {
+        if (!(size > 0.0f)) {
+            // GL_INVALID_VALUE: a non-positive point size is an error and
+            // leaves the recorded size unchanged.
+            recordError(0x0501);
+            return;
+        }
         this.pointSize = size;
     }
 
