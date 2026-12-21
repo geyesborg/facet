@@ -1156,6 +1156,14 @@ public class IrisFunctions {
 
 					IrisFunctions.addIfBoolVecSelector();
 
+					// Mixed scalar/vector value forms: if(isDay, sunVec, 0.0),
+					// if(isDay, 0.0, sunVec) and the ivec/int mirrors. Only the
+					// same-shape forms above were registered, so a mixed call
+					// failed to resolve and dropped the custom uniform, unlike
+					// mix's mixed endpoints. The scalar branch splats to every
+					// component, like the vecN(float) constructor.
+					addIfMixedScalarVector();
+
 					{
 						// FAKE vararg
 						for (int length = 2; length <= 16; length++) {
@@ -2183,6 +2191,66 @@ public class IrisFunctions {
 	// to a single bool. anyComponent=true is any (true when some
 	// component is true); false is all (true only when every
 	// component is true).
+	// if(bool, vecN, float) / if(bool, float, vecN) and the
+	// ivec/int mirrors. Only the chosen branch evaluates, like
+	// the same-shape if forms; a chosen scalar splats to every
+	// component of a fresh vector.
+	static void addIfMixedScalarVector() {
+		VectorType[] floatTypes = {VectorType.VEC2, VectorType.VEC3, VectorType.VEC4};
+		VectorType[] intTypes = {VectorType.I_VEC2, VectorType.I_VEC3, VectorType.I_VEC4};
+		for (int i = 0; i < floatTypes.length; i++) {
+			int size = i + 2;
+			VectorType floatType = floatTypes[i];
+			VectorType intType = intTypes[i];
+			for (boolean vectorFirst : new boolean[]{true, false}) {
+				Type[] floatParams = vectorFirst
+					? new Type[]{Type.Boolean, floatType, Type.Float}
+					: new Type[]{Type.Boolean, Type.Float, floatType};
+				add("if", new AbstractTypedFunction(floatType, floatParams) {
+					@Override
+					public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+						params[0].evaluateTo(context, functionReturn);
+						boolean condition = functionReturn.booleanReturn;
+						params[condition ? 1 : 2].evaluateTo(context, functionReturn);
+						if (condition != vectorFirst) {
+							functionReturn.objectReturn = splatFloat(size, functionReturn.floatReturn);
+						}
+					}
+				});
+				Type[] intParams = vectorFirst
+					? new Type[]{Type.Boolean, intType, Type.Int}
+					: new Type[]{Type.Boolean, Type.Int, intType};
+				add("if", new AbstractTypedFunction(intType, intParams) {
+					@Override
+					public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+						params[0].evaluateTo(context, functionReturn);
+						boolean condition = functionReturn.booleanReturn;
+						params[condition ? 1 : 2].evaluateTo(context, functionReturn);
+						if (condition != vectorFirst) {
+							functionReturn.objectReturn = splatInt(size, functionReturn.intReturn);
+						}
+					}
+				});
+			}
+		}
+	}
+
+	private static Object splatFloat(int size, float value) {
+		return switch (size) {
+			case 2 -> new Vector2f(value, value);
+			case 3 -> new Vector3f(value, value, value);
+			default -> new Vector4f(value, value, value, value);
+		};
+	}
+
+	private static Object splatInt(int size, int value) {
+		return switch (size) {
+			case 2 -> new Vector2i(value, value);
+			case 3 -> new Vector3i(value, value, value);
+			default -> new Vector4i(value, value, value, value);
+		};
+	}
+
 	static void addBvecReduction(String name, boolean anyComponent) {
 		for (int size = 2; size <= 4; size++) {
 			VectorType type = VectorType.of(Type.Boolean, size);
