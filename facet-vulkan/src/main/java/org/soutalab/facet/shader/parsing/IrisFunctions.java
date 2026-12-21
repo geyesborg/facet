@@ -435,6 +435,12 @@ public class IrisFunctions {
 				// whole custom uniform, as pow/mod below did.
 				IrisFunctions.addVecVecBinary("atan", (y, x) -> (float) Math.atan2(y, x));
 				IrisFunctions.addVecVecBinary("atan2", (y, x) -> (float) Math.atan2(y, x));
+				// Scalar-broadcast mirrors, as mod/min/step below:
+				// without them atan(sunVec, 1.0) dropped.
+				IrisFunctions.addVecScalarBinary("atan", (y, x) -> (float) Math.atan2(y, x));
+				IrisFunctions.addScalarVecBinary("atan", (y, x) -> (float) Math.atan2(y, x));
+				IrisFunctions.addVecScalarBinary("atan2", (y, x) -> (float) Math.atan2(y, x));
+				IrisFunctions.addScalarVecBinary("atan2", (y, x) -> (float) Math.atan2(y, x));
 
 				// R-314 (#443): hyperbolic trigonometry
 				IrisFunctions.<F2FFunction>add("sinh", (a) -> (float) Math.sinh(a));
@@ -454,6 +460,10 @@ public class IrisFunctions {
 				// Exponential Functions
 				IrisFunctions.<FF2FFunction>add("pow", (a, b) -> (float) Math.pow(a, b));
 				IrisFunctions.addVecVecBinary("pow", (a, b) -> (float) Math.pow(a, b));
+				// Scalar-broadcast mirrors: pow(sunVec, 2.0) and
+				// pow(2.0, sunVec) dropped without them.
+				IrisFunctions.addVecScalarBinary("pow", (a, b) -> (float) Math.pow(a, b));
+				IrisFunctions.addScalarVecBinary("pow", (a, b) -> (float) Math.pow(a, b));
 				IrisFunctions.<F2FFunction>add("exp", (a) -> (float) Math.exp(a));
 				IrisFunctions.addFloatVecUnary("exp", (a) -> (float) Math.exp(a));
 				IrisFunctions.<F2FFunction>add("log", (a) -> (float) Math.log(a));
@@ -477,6 +487,12 @@ public class IrisFunctions {
 				IrisFunctions.<FF2FFunction>add("log",
 					(base, value) -> (float) (Math.log(value) / Math.log(base)));
 				IrisFunctions.addVecVecBinary("log",
+					(base, value) -> (float) (Math.log(value) / Math.log(base)));
+				// Scalar-broadcast mirrors: log(2.0, sunVec) and
+				// log(bases, 64.0) dropped without them.
+				IrisFunctions.addVecScalarBinary("log",
+					(base, value) -> (float) (Math.log(value) / Math.log(base)));
+				IrisFunctions.addScalarVecBinary("log",
 					(base, value) -> (float) (Math.log(value) / Math.log(base)));
 
 				// cause I want consistency
