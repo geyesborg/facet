@@ -50,6 +50,22 @@ class DrawBufferDirectiveContractTest {
     }
 
     @Test
+    void aRenderTargetAbove15RefusesTheListInsteadOfNamingABufferThatDoesNotExist() {
+        // IrisLimits.MAX_COLOR_BUFFERS is 16, so colortex0..colortex15 are the
+        // only buffers; 16 and up name nothing (blend.<program>.colortex99 is
+        // already refused for the same reason). Dropping just that token would
+        // shift every later output, so the whole list is refused like a
+        // negative or garbled token.
+        assertFallback("/* RENDERTARGETS:16 */");
+        assertFallback("/* RENDERTARGETS:0,16,1 */");
+        assertFallback("/* RENDERTARGETS:99 */");
+        assertFallback("/* RENDERTARGETS:2147483647 */");
+        // The top of the real range still lands.
+        assertArrayEquals(new int[]{0, 15}, directives("/* RENDERTARGETS:0,15 */").getDrawBuffers());
+        assertFalse(directives("/* RENDERTARGETS:15 */").hasUnknownDrawBuffers());
+    }
+
+    @Test
     void wellFormedDirectivesAreUnchanged() {
         assertArrayEquals(new int[]{0, 1, 4}, directives("/* DRAWBUFFERS:014 */").getDrawBuffers());
         assertArrayEquals(new int[]{0, 1, 4}, directives("/* RENDERTARGETS: 0, 1, 4 */").getDrawBuffers());
