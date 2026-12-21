@@ -124,6 +124,34 @@ class FixedNameColormapContractTest {
     }
 
     @Test
+    void uppercasePngExtensionFixedNameIsConsumed() throws IOException {
+        Map<String, byte[]> pack = new HashMap<>();
+        pack.put("assets/minecraft/optifine/colormap/water.PNG", text(""));
+        pack.put("assets/minecraft/optifine/colormap/grass.Png", text(""));
+        pack.put("assets/minecraft/optifine/colormap/foliage.png", text(""));
+        pack.put("assets/minecraft/optifine/colormap/FOLIAGE.PNG", text(""));
+        pack.put("assets/minecraft/optifine/colormap/redstone.PNG", text(""));
+
+        McPatcherPackScanner.Result r = McPatcherPackScanner.scan(PackResourceSource.ofMap(pack));
+
+        CustomColors colors = r.index().customColors();
+        assertNotNull(colors, "uppercase-extension fixed names are Custom Colors content");
+        assertEquals("assets/minecraft/optifine/colormap/water.PNG",
+                colors.fixedNamePalettePath(CustomColors.Channel.WATER));
+        assertEquals("assets/minecraft/optifine/colormap/grass.Png",
+                colors.fixedNamePalettePath(CustomColors.Channel.GRASS));
+        assertEquals("assets/minecraft/optifine/colormap/foliage.png",
+                colors.fixedNamePalettePath(CustomColors.Channel.FOLIAGE),
+                "the canonical lowercase spelling wins when both ship");
+        // The consumed/shadowed fixed names are not warned about; the
+        // uppercase-extension orphan is reported like a lowercase one,
+        // and the uppercase channel name is not a fixed name.
+        assertEquals(List.of(
+                "unreferenced colormap PNGs (assets/minecraft/optifine/colormap/) x2"),
+                r.unsupported());
+    }
+
+    @Test
     void packsWithoutColormapsAreUnchanged() throws IOException {
         Map<String, byte[]> declared = new HashMap<>();
         declared.put("assets/minecraft/optifine/color.properties", text("grass=112233\n"));
