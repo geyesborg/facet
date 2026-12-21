@@ -384,6 +384,29 @@ class HudCacheControllerBatchingTest {
     }
 
     @Test
+    void passSplitNeverGatesWithoutACompositeSeat() {
+        // A presentable front face nobody composites cannot cover a suppressed element:
+        // with the composite seat unwired, out-of-pass elements and Post(ALL) must draw
+        // (the redirect no-ops unwired, so they land on main), never gate-skip.
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.rebuilding = true;
+        bridge.presentable = true;
+        bridge.compositeWired = false;
+        bridge.range = new org.soutalab.facet.vulkan.hud.HudPassPartition.Range(0, 2);
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+
+        RenderGameOverlayEvent.Pre chat = pre(ElementType.CHAT);
+        controller.onOverlayPre(chat);
+        assertFalse(chat.isCanceled(),
+                "unwired composite must not suppress an out-of-pass element");
+        assertEquals(0, bridge.gatedSkips);
+        assertFalse(controller.shouldSkipPostAll(),
+                "unwired composite must not skip Post(ALL) on a rebuilding frame");
+        assertEquals(0, bridge.postAllSkips);
+    }
+
+    @Test
     void glintObservedInActualHotbarDrawTransitionsLiveAfterExcludingCycle() {
         RecordingBridge bridge = new RecordingBridge();
         bridge.rebuilding = true;
