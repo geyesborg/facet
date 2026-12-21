@@ -182,9 +182,13 @@ public class ProfileSet {
 	 */
 	private static void addValue(Profile.Builder builder, OptionSet optionSet, String name, String value) {
 		if (optionSet.isBooleanOption(name)) {
-			if (value.equals("true") || value.equals("1")) {
+			// The true/false spelling is stripped and recognised in any
+			// case, like the shaders.properties boolean grammar: TRUE is
+			// the same boolean, not an invalid value to warn about and drop.
+			String token = value.strip();
+			if (token.equalsIgnoreCase("true") || token.equals("1")) {
 				value = "true";
-			} else if (value.equals("false") || value.equals("0")) {
+			} else if (token.equalsIgnoreCase("false") || token.equals("0")) {
 				value = "false";
 			} else {
 				ShaderLogger.LOGGER.warn("Invalid value for boolean pack option " + name + " in a profile: got " + value
