@@ -264,7 +264,7 @@ public final class PropertiesTokenizer {
 			String segment = splitStates[index];
 
 			if (segment.contains("=")) {
-				for (String property : segment.split(",")) {
+				for (String property : segment.split(",", -1)) {
 					int separator = property.indexOf('=');
 					if (separator <= 0 || separator >= property.length() - 1) {
 						// Skipping it would map every state of the block, not the one the
@@ -275,7 +275,7 @@ public final class PropertiesTokenizer {
 					stateProperties.put(property.substring(0, separator), property.substring(separator + 1));
 				}
 			} else {
-				for (String metaPart : segment.split(",")) {
+				for (String metaPart : segment.split(",", -1)) {
 					try {
 						metas.add(Integer.parseInt(metaPart));
 					} catch (NumberFormatException e) {
