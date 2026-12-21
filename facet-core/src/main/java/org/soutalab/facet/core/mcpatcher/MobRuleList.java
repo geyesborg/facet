@@ -593,8 +593,8 @@ public final class MobRuleList {
         if (minText == null && maxText == null) {
             return null;
         }
-        Integer min = minText == null ? Integer.valueOf(Integer.MIN_VALUE) : parseSignedInt(minText);
-        Integer max = maxText == null ? Integer.valueOf(Integer.MAX_VALUE) : parseSignedInt(maxText);
+        Integer min = minText == null ? Integer.valueOf(Integer.MIN_VALUE) : parseHeightInt(minText);
+        Integer max = maxText == null ? Integer.valueOf(Integer.MAX_VALUE) : parseHeightInt(maxText);
         if (min == null || max == null || min > max) {
             return INVALID_BOUNDS;
         }
@@ -786,7 +786,7 @@ public final class MobRuleList {
         if (parenthesised) {
             t = t.substring(1, t.length() - 1);
         }
-        Integer value = parseSignedInt(t);
+        Integer value = parseHeightInt(t);
         // Parentheses are only the negative-end spelling ((-3)-64);
         // a parenthesised non-negative end such as (64) is garbled,
         // not the plain 64 form, mirroring CTM heights=.
@@ -827,6 +827,24 @@ public final class MobRuleList {
     private static Integer parsePositiveInt(String s) {
         Integer v = parseSignedInt(s);
         return v != null && v >= 1 ? v : null;
+    }
+
+    /**
+     * One {@code heights.N}/{@code minHeight.N}/{@code maxHeight.N}
+     * value: plain digits, a negative value only as {@code -N} (or
+     * {@code (-N)} in {@code heights.N}). {@code parseInt} would also
+     * accept a leading {@code +} ({@code +64}) and signed zero
+     * ({@code -0}), landing them as the plain form, mirroring Sky
+     * {@code heights=} / CTM {@code heights=} ends.
+     */
+    private static Integer parseHeightInt(String s) {
+        String t = s.trim();
+        String digits = t.startsWith("-") ? t.substring(1) : t;
+        if (digits.isEmpty() || !digits.chars().allMatch(c -> c >= '0' && c <= '9')
+                || (t.startsWith("-") && digits.chars().allMatch(c -> c == '0'))) {
+            return null;
+        }
+        return parseSignedInt(t);
     }
 
     private static Integer parseSignedInt(String s) {
