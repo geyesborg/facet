@@ -2465,9 +2465,11 @@ public final class ModGlslTranslator {
      * {@code sampler}, which 450 tokenises as the SAMPLER keyword, so the re-emitted declaration died in
      * shaderc with "syntax error, unexpected SAMPLER"). They are renamed in both stages; the reported
      * interface keeps the GL name, because that is what {@code glGetUniformLocation} is asked for.
-     * In a modern-dialect source {@code sampler} is also the sampler-object type keyword; that one
-     * keyword position ({@code uniform sampler name;}) is guarded in {@link #renameReserved} and
-     * survives, while every name-position occurrence is renamed on both dialect patterns.
+     * In a modern-dialect source {@code sampler} is also the sampler-object type keyword, and
+     * {@code shared} is the compute shared-memory storage qualifier; those keyword positions
+     * ({@code uniform highp sampler name;}, {@code shared float tile[64];}) are guarded in
+     * {@link #renameReserved} and survive, while every name-position occurrence is renamed on
+     * both dialect patterns.
      */
     private static final java.util.Set<String> RESERVED_IN_450 = java.util.Set.of("texture", "sample", "sampler",
             "buffer", "shared", "input", "output", "filter", "image", "active", "common", "partition", "patch", "resource",
@@ -2510,15 +2512,23 @@ public final class ModGlslTranslator {
                     break;
                 }
             }
-            // The one keyword position the word sampler legitimately occupies in a modern
-            // source: the sampler-object type, spelled `uniform sampler name;` (with any
-            // layout ahead of the uniform). That occurrence is grammar, not a chosen name,
-            // and renaming it would unmake the declaration; every other occurrence is a
-            // name the source chose (Albedo's `uniform sampler2D sampler;`), which 450
-            // tokenises as the SAMPLER keyword and refuses.
+            // The keyword positions the words sampler and shared legitimately occupy in a
+            // modern source: the sampler-object type, spelled `uniform sampler name;` or
+            // precision-qualified `uniform highp sampler name;`, and as a function
+            // parameter `in sampler name` / `inout sampler name`; and the compute
+            // shared-memory storage qualifier at a declaration head, spelled
+            // `shared float tile[64];`. Those occurrences are grammar, not chosen names,
+            // and renaming one unmakes the declaration (the precision-qualified sampler
+            // died as an unlowered `facet_r_sampler` uniform type, the shared tile as a
+            // syntax error at the renamed head). Every other occurrence is a name the
+            // source chose (Albedo's `uniform sampler2D sampler;`, a local
+            // `float shared;`), which 450 tokenises as a keyword and refuses.
             boolean samplerType = "sampler".equals(m.group())
-                    && "uniform".equals(precedingWord(source, m.start()));
-            m.appendReplacement(sb, inHead || samplerType ? m.group() : RENAMED + m.group());
+                    && SAMPLER_TYPE_PRECEDERS.contains(precedingWord(source, m.start()));
+            boolean sharedStorage = "shared".equals(m.group())
+                    && sharedDeclaration(source, m.start(), m.end());
+            m.appendReplacement(sb,
+                    inHead || samplerType || sharedStorage ? m.group() : RENAMED + m.group());
         } while (m.find());
         m.appendTail(sb);
         return sb.toString();
@@ -2539,6 +2549,105 @@ public final class ModGlslTranslator {
             start--;
         }
         return source.substring(start, end);
+    }
+
+    /** Words that may immediately precede the {@code sampler} object type in keyword position. */
+    private static final java.util.Set<String> SAMPLER_TYPE_PRECEDERS = java.util.Set.of(
+            "uniform", "lowp", "mediump", "highp", "in", "inout");
+    /** Precision qualifiers, which may sit between {@code shared} and its type. */
+    private static final java.util.Set<String> PRECISION_QUALIFIERS = java.util.Set.of(
+            "lowp", "mediump", "highp");
+
+    /**
+     * {@return whether the {@code shared} at {@code [start, end)} is the compute
+     * shared-memory storage qualifier}: it stands at a declaration head and is
+     * followed by an optional precision qualifier, a type and a declarator name
+     * ({@code shared float tile[64];}, {@code shared highp vec4 acc;}). A variable
+     * the source named {@code shared} never has that shape: its declaration puts a
+     * type before it and its uses put an operator, bracket or semicolon after it.
+     */
+    private static boolean sharedDeclaration(String source, int start, int end) {
+        if (!declarationHead(source, start)) {
+            return false;
+        }
+        int at = skipWhitespace(source, end);
+        String word = wordAt(source, at);
+        if (PRECISION_QUALIFIERS.contains(word)) {
+            at = skipWhitespace(source, at + word.length());
+            word = wordAt(source, at);
+        }
+        if (word.isEmpty()) {
+            return false;
+        }
+        at = skipWhitespace(source, at + word.length());
+        String name = wordAt(source, at);
+        if (name.isEmpty()) {
+            return false;
+        }
+        at = skipWhitespace(source, at + name.length());
+        if (at >= source.length()) {
+            return false;
+        }
+        char next = source.charAt(at);
+        return next == ';' || next == '[' || next == ',' || next == '=';
+    }
+
+    /**
+     * {@return whether {@code start} opens a declaration}: nothing but whitespace
+     * before it on its line and the previous token ends a declaration or a block,
+     * a preprocessor line precedes it, or it follows a {@code ;}/{@code {}/{@code }}
+     * on the same line. A type or operator before the word means the word is a
+     * name the source chose, not a qualifier.
+     */
+    private static boolean declarationHead(String source, int start) {
+        int before = start;
+        while (before > 0 && Character.isWhitespace(source.charAt(before - 1))) {
+            before--;
+        }
+        if (before == 0) {
+            return true;
+        }
+        char prev = source.charAt(before - 1);
+        if (prev == ';' || prev == '{' || prev == '}') {
+            return true;
+        }
+        // First token on its line, with a preprocessor line above it: the
+        // directive's own last word is not a type qualifying this one.
+        int lineStart = source.lastIndexOf('\n', start - 1) + 1;
+        if (!source.substring(lineStart, start).isBlank()) {
+            return false;
+        }
+        int prevLineEnd = lineStart - 1;
+        while (prevLineEnd > 0) {
+            int prevLineStart = source.lastIndexOf('\n', prevLineEnd - 1) + 1;
+            String prevLine = source.substring(prevLineStart, prevLineEnd).strip();
+            if (!prevLine.isEmpty()) {
+                return prevLine.startsWith("#");
+            }
+            prevLineEnd = prevLineStart - 1;
+        }
+        return false;
+    }
+
+    /** The index of the first non-whitespace character at or after {@code at}. */
+    private static int skipWhitespace(String source, int at) {
+        while (at < source.length() && Character.isWhitespace(source.charAt(at))) {
+            at++;
+        }
+        return at;
+    }
+
+    /** The word (letters/digits/underscore run) starting at {@code at}, or empty if there is none. */
+    private static String wordAt(String source, int at) {
+        int end = at;
+        while (end < source.length()) {
+            char c = source.charAt(end);
+            if (!Character.isLetterOrDigit(c) && c != '_') {
+                break;
+            }
+            end++;
+        }
+        return source.substring(at, end);
     }
 
     /**
