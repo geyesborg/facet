@@ -145,7 +145,13 @@ public record TileRef(Kind kind, String path) {
         if (token.contains("/")) {
             return assetsRoot + "/" + token;
         }
-        return propertiesDir + "/" + (token.endsWith(".png") ? token : token + ".png");
+        // The extension check is case-insensitive: a pack file named
+        // glass.PNG referenced as tiles=glass.PNG keeps its spelling
+        // instead of resolving to the dead glass.PNG.png (the path form
+        // above already keeps it verbatim).
+        boolean hasPngExtension = token.length() >= 4
+                && token.regionMatches(true, token.length() - 4, ".png", 0, 4);
+        return propertiesDir + "/" + (hasPngExtension ? token : token + ".png");
     }
 
     /** True when any {@code /}- or {@code \}-separated segment of {@code path} is {@code ..}. */
