@@ -94,8 +94,12 @@ public final class CustomColors {
                     continue;
                 }
                 Integer biomeColour = parseHex(e.getValue().get(e.getValue().size() - 1));
-                if (biomeColour != null) {
-                    perBiome.put(e.getKey().substring(prefix.length()).toLowerCase(Locale.ROOT), biomeColour);
+                String biome = e.getKey().substring(prefix.length()).trim().toLowerCase(Locale.ROOT);
+                // An empty biome segment (grass.=RRGGBB) can never match
+                // the name resolve() looks up; storing it under "" would
+                // count the key honoured while the colour stays dead.
+                if (biomeColour != null && !biome.isEmpty()) {
+                    perBiome.put(biome, biomeColour);
                 }
             }
             if (!perBiome.isEmpty()) {
@@ -249,7 +253,8 @@ public final class CustomColors {
                 return value != null && !value.isBlank() && !hasTraversalSegment(value.trim());
             }
             if (key.startsWith(channel.key + ".")) {
-                return parseHex(value) != null;
+                return !key.substring(channel.key.length() + 1).isBlank()
+                        && parseHex(value) != null;
             }
         }
         if (key.equals("lilypad")) {

@@ -37,7 +37,40 @@ public final class ImmediateFogState {
         parameterInternal(pname, value, false);
     }
 
+    /**
+     * Whether a {@code glFog} parameter is one this owner stores, with a value GL accepts: mode
+     * (0x0B65) one of GL_LINEAR/GL_EXP/GL_EXP2, density (0x0B62) finite and non-negative (GL makes
+     * a negative density GL_INVALID_VALUE with state unchanged), start/end (0x0B63/0x0B64) as given,
+     * fog-distance mode (0x855A) GL_EYE_RADIAL_NV (0x855B) or GL_EYE_PLANE_ABSOLUTE_NV (0x855C).
+     * Anything else - GL_FOG_INDEX, a scalar colour pname, garbage - is refused by both fog stores
+     * with no mutation and no fed flag: counting it as a feed defeated the {@link #parametersFed()}
+     * black-fog guard with zero parameters stored (issue #3072). Shared so the table store and this
+     * owner cannot drift on the rule.
+     */
+    public static boolean validParameter(int pname, float value) {
+        switch (pname) {
+            case 0x0B65: {
+                int mode = (int) value;
+                return mode == 9729 || mode == 2048 || mode == 2049;
+            }
+            case 0x0B62:
+                return Float.isFinite(value) && value >= 0.0f;
+            case 0x0B63:
+            case 0x0B64:
+                return true;
+            case 0x855A: {
+                int distanceMode = (int) value;
+                return distanceMode == 0x855B || distanceMode == 0x855C;
+            }
+            default:
+                return false;
+        }
+    }
+
     private void parameterInternal(int pname, float value, boolean genuine) {
+        if (!validParameter(pname, value)) {
+            return;
+        }
         if (genuine) {
             this.parametersFed = true;
             this.paramArrivals++;

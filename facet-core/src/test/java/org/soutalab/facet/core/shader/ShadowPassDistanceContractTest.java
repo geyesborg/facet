@@ -85,4 +85,21 @@ class ShadowPassDistanceContractTest {
         var widened = pass(0.5f, true, 2.0f);
         assertEquals(320.0f, widened.entityCullDistance(160.0f));
     }
+
+    @Test
+    void invalidEntityMultiplierResolvesToGateOff() {
+        // Issue #3074: a negative or non-finite entity multiplier has no
+        // meaning (neutral 1.0 is off, 0 is cull-all), so it must resolve to
+        // the -1 gate-off sentinel like the terrain sibling, never to a
+        // scaled negative or NaN/Infinity cull distance.
+        for (float invalid : new float[]{-0.5f, -1.0f, Float.NaN,
+                Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY}) {
+            assertEquals(-1.0f, pass(-1.0f, false, invalid).entityCullDistance(160.0f),
+                    "entityShadowDistanceMul=" + invalid);
+        }
+        // The valid edge states are unchanged: 0 culls everything, a value
+        // above 1 widens past the base distance.
+        assertEquals(0.0f, pass(-1.0f, false, 0.0f).entityCullDistance(160.0f));
+        assertEquals(320.0f, pass(-1.0f, false, 2.0f).entityCullDistance(160.0f));
+    }
 }

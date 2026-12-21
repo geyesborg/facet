@@ -87,13 +87,15 @@ public final class HudPassPartition {
             long cost = groupCost(i, observedGroupNanos, fallback);
             // The budget check runs before the add so a group that alone exceeds the budget still gets a
             // pass of its own rather than an empty one, and a pass is closed only when the next group would
-            // push it over.
-            if (i > start && passNanos + cost > budgetNanos && ranges.size() < cap - 1) {
+            // push it over. Compare against the remaining budget instead of adding: passNanos + cost wraps
+            // negative for costs near Long.MAX_VALUE, which would keep an over-budget pass open.
+            if (i > start && cost > budgetNanos - Math.min(passNanos, budgetNanos)
+                    && ranges.size() < cap - 1) {
                 ranges.add(new Range(start, i));
                 start = i;
                 passNanos = 0L;
             }
-            passNanos += cost;
+            passNanos = cost >= Long.MAX_VALUE - passNanos ? Long.MAX_VALUE : passNanos + cost;
         }
         ranges.add(new Range(start, groupCount));
         return ranges;

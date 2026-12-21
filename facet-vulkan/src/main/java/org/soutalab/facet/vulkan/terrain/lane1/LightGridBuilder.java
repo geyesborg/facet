@@ -229,8 +229,18 @@ public final class LightGridBuilder {
                 break;
             }
             PointLight light = ranked[i];
+            // A non-finite colour must not reach the UBO: a NaN red fails
+            // both shader marker tests and the added-colour sum NaNs the
+            // terrain colour. Non-finite position is refused by the same
+            // rule instead of relying on the sphere comparisons to drop
+            // it. Finite colour is not range-clamped: HDR values above 1
+            // and the negative-red markers place verbatim.
             if (!(light.radius() > 0.0f) || !Float.isFinite(light.radius())
-                    || !(light.intensity() > 0.0f) || !Float.isFinite(light.intensity())) {
+                    || !(light.intensity() > 0.0f) || !Float.isFinite(light.intensity())
+                    || !Float.isFinite(light.red()) || !Float.isFinite(light.green())
+                    || !Float.isFinite(light.blue())
+                    || !Double.isFinite(light.x()) || !Double.isFinite(light.y())
+                    || !Double.isFinite(light.z())) {
                 continue;
             }
             // A light occupies exactly one bit; cluster membership is recorded per cluster below by

@@ -6,7 +6,9 @@ import org.soutalab.facet.shader.ShaderLogger;
 import org.soutalab.facet.shader.model.InternalTextureFormat;
 import org.joml.Vector4f;
 
+import java.util.HashSet;
 import java.util.Optional;
+import java.util.Set;
 
 public class PackShadowDirectives {
 	public static final int MAX_SHADOW_COLOR_BUFFERS_IRIS = 8;
@@ -43,6 +45,11 @@ public class PackShadowDirectives {
 
 	private final ImmutableList<DepthSamplingSettings> depthSamplingSettings;
 	private final ImmutableList<SamplingSettings> colorSamplingSettings;
+	// Directive names already warned about in acceptDirectives: the same
+	// invalid declaration rides every program that repeats it, so the
+	// rejection warning is bounded to once per name per pack, mirroring
+	// PackDirectives.warnedInvalidScalarDirectives.
+	private final Set<String> warnedInvalidDirectives = new HashSet<>();
 
 	public PackShadowDirectives(ShaderProperties properties) {
 		// By default, the shadow map has a resolution of 1024x1024. It's recommended to increase this for better
@@ -129,6 +136,7 @@ public class PackShadowDirectives {
 		this.colorSamplingSettings = shadowDirectives.colorSamplingSettings;
 		this.shadowEnabled = shadowDirectives.shadowEnabled;
 		this.dhShadowEnabled = shadowDirectives.dhShadowEnabled;
+		this.warnedInvalidDirectives.addAll(shadowDirectives.warnedInvalidDirectives);
 	}
 
 	public int getResolution() {
@@ -239,8 +247,11 @@ public class PackShadowDirectives {
 				nearPlane -> acceptPositiveFinite("shadowNearPlane", nearPlane, value -> this.nearPlane = value));
 		directives.acceptConstFloatDirective("shadowFarPlane",
 				farPlane -> acceptPositiveFinite("shadowFarPlane", farPlane, value -> this.farPlane = value));
+		// Zero is cull-all and a value above 1 widens, but a negative entity
+		// multiplier has no meaning: its off state is the neutral 1.0, unlike
+		// shadowDistanceRenderMul below, whose negative value is gate-off.
 		directives.acceptConstFloatDirective("entityShadowDistanceMul",
-				distance -> acceptFinite("entityShadowDistanceMul", distance,
+				distance -> acceptNonNegativeFinite("entityShadowDistanceMul", distance,
 						value -> this.entityShadowDistanceMul = value));
 
 		directives.acceptConstFloatDirective("shadowDistanceRenderMul",
@@ -269,16 +280,18 @@ public class PackShadowDirectives {
 
 	/**
 	 * A rejected scalar declaration keeps the current value (the default, or
-	 * an earlier valid declaration) and warns once, naming the directive:
-	 * the consumers of these values (the shadow extent, the ortho/perspective
-	 * projection, the cull distances) have no usable reading of a
-	 * non-positive, non-finite, or oversized declaration.
+	 * an earlier valid declaration) and warns once per directive name, naming
+	 * the directive: the consumers of these values (the shadow extent, the
+	 * ortho/perspective projection, the cull distances) have no usable reading
+	 * of a non-positive, non-finite, or oversized declaration.
 	 */
 	private void acceptResolution(String name, int value) {
 		if (value < 1 || value > MAX_SHADOW_RESOLUTION) {
-			ShaderLogger.LOGGER.warn(
-					"Dropping shadow directive '{}': {} is outside 1..{}, keeping {}",
-					name, value, MAX_SHADOW_RESOLUTION, this.resolution);
+			if (rejectionWarnOnce(name)) {
+				ShaderLogger.LOGGER.warn(
+						"Dropping shadow directive '{}': {} is outside 1..{}, keeping {}",
+						name, value, MAX_SHADOW_RESOLUTION, this.resolution);
+			}
 			return;
 		}
 		this.resolution = value;
@@ -286,44 +299,57 @@ public class PackShadowDirectives {
 
 	private void acceptFov(String name, float value) {
 		if (!Float.isFinite(value) || value <= 0.0f || value >= 180.0f) {
-			ShaderLogger.LOGGER.warn(
-					"Dropping shadow directive '{}': {} is not a finite fov in (0, 180), keeping {}",
-					name, value, this.fov);
+			if (rejectionWarnOnce(name)) {
+				ShaderLogger.LOGGER.warn(
+						"Dropping shadow directive '{}': {} is not a finite fov in (0, 180), keeping {}",
+						name, value, this.fov);
+			}
 			return;
 		}
 		this.fov = value;
 	}
 
-	private static void acceptPositiveFinite(String name, float value, FloatConsumer setter) {
+	private void acceptPositiveFinite(String name, float value, FloatConsumer setter) {
 		if (!Float.isFinite(value) || value <= 0.0f) {
-			ShaderLogger.LOGGER.warn(
-					"Dropping shadow directive '{}': {} is not positive and finite, keeping the current value",
-					name, value);
+			if (rejectionWarnOnce(name)) {
+				ShaderLogger.LOGGER.warn(
+						"Dropping shadow directive '{}': {} is not positive and finite, keeping the current value",
+						name, value);
+			}
 			return;
 		}
 		setter.accept(value);
 	}
 
-	private static void acceptNonNegativeFinite(String name, float value, FloatConsumer setter) {
+	private void acceptNonNegativeFinite(String name, float value, FloatConsumer setter) {
 		if (!Float.isFinite(value) || value < 0.0f) {
-			ShaderLogger.LOGGER.warn(
-					"Dropping shadow directive '{}': {} is not non-negative and finite, keeping the current value",
-					name, value);
+			if (rejectionWarnOnce(name)) {
+				ShaderLogger.LOGGER.warn(
+						"Dropping shadow directive '{}': {} is not non-negative and finite, keeping the current value",
+						name, value);
+			}
 			return;
 		}
 		setter.accept(value);
+	}
+
+	/** Whether this directive name's rejection still owes its one warning; marks it warned. */
+	private boolean rejectionWarnOnce(String name) {
+		return warnedInvalidDirectives.add(name);
 	}
 
 	/**
-	 * The distance multipliers keep every finite value, including the
-	 * negative/zero gate-off states; only a non-finite declaration, which
+	 * The terrain distance multiplier keeps every finite value, including
+	 * the negative/zero gate-off states; only a non-finite declaration, which
 	 * would resolve to a non-finite cull distance, is dropped.
 	 */
-	private static void acceptFinite(String name, float value, FloatConsumer setter) {
+	private void acceptFinite(String name, float value, FloatConsumer setter) {
 		if (!Float.isFinite(value)) {
-			ShaderLogger.LOGGER.warn(
-					"Dropping shadow directive '{}': {} is not finite, keeping the current value",
-					name, value);
+			if (rejectionWarnOnce(name)) {
+				ShaderLogger.LOGGER.warn(
+						"Dropping shadow directive '{}': {} is not finite, keeping the current value",
+						name, value);
+			}
 			return;
 		}
 		setter.accept(value);
@@ -446,7 +472,7 @@ public class PackShadowDirectives {
 
 				if (internalFormat.isPresent()) {
 					settings.get(finalI).setFormat(internalFormat.get());
-				} else {
+				} else if (rejectionWarnOnce(bufferName + "Format")) {
 					ShaderLogger.LOGGER.warn("Unrecognized internal texture format " + format + " specified for " + bufferName + "Format, ignoring.");
 				}
 			});

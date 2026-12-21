@@ -177,10 +177,16 @@ public record ScannedCtmRule(
      * canonicalises, so a mixed-case entry names the same block or tile
      * rather than a different one. Lower-casing here covers the entry and
      * the candidate alike; state-property restrictions never pass through
-     * this method and stay verbatim.
+     * this method and stay verbatim. An empty namespace ({@code :stone})
+     * defaults to {@code minecraft}, as a bare name and the sibling
+     * {@code NamespacedId} grammar do, instead of staying a dead
+     * {@code :stone} that equals no registry name.
      */
     private static String namespaced(String name) {
         String lower = name.toLowerCase(Locale.ROOT);
+        if (lower.startsWith(":")) {
+            return "minecraft" + lower;
+        }
         return lower.indexOf(':') < 0 ? "minecraft:" + lower : lower;
     }
 

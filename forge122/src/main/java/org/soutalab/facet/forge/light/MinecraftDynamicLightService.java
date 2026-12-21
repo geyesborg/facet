@@ -420,8 +420,18 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
      * The group-3 form of {@link #stackLight(ItemStack)}: a modpack item
      * override (meta-specific first, then item-wide) wins over the built-in
      * rules, so a pack can both add glowing items and suppress built-in ones.
+     * The result clamps to vanilla's 0..15 scale (issue #3071): a modded block
+     * or fluid reporting emission past 15 - or below 0 - offers the clamped
+     * level to every caller (the gather, the held-light uniform, Baubles, item
+     * frames), the same clamp policy overrides already apply.
      */
     public static int stackLight(ItemStack stack, DynamicLightPolicy policy) {
+        return Math.max(0, Math.min(DynamicLightPolicy.MAX_LEVEL,
+                stackLightUnclamped(stack, policy)));
+    }
+
+    /** The stack-light rules before the 0..15 clamp {@link #stackLight} applies. */
+    private static int stackLightUnclamped(ItemStack stack, DynamicLightPolicy policy) {
         if (stack == null || stack.isEmpty()) {
             return 0;
         }

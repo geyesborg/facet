@@ -47,6 +47,38 @@ class HudSchedulingContractTest {
     }
 
     @Test
+    void hugeCostsStillSplitInsteadOfWrapping() {
+        long max = Long.MAX_VALUE;
+        List<HudPassPartition.Range> ranges =
+                HudPassPartition.partition(3, new long[]{max, max, max}, 100, 1000, 8);
+        assertEquals(3, ranges.size());
+        assertEquals(3, HudPassPartition.groupCover(ranges));
+        // Same wrap through the fallback cost.
+        List<HudPassPartition.Range> fallback =
+                HudPassPartition.partition(3, null, max, max, 8);
+        assertEquals(3, fallback.size());
+        assertEquals(3, HudPassPartition.groupCover(fallback));
+    }
+
+    @Test
+    void exactFitAtTheLongCeilingStaysTogetherAndOneOverSplits() {
+        long max = Long.MAX_VALUE;
+        assertEquals(1, HudPassPartition.partition(
+                2, new long[]{max - 10, 10}, 100, max, 8).size());
+        assertEquals(2, HudPassPartition.partition(
+                2, new long[]{max - 10, 11}, 100, max, 8).size());
+    }
+
+    @Test
+    void capAbsorbsHugeRemainder() {
+        long max = Long.MAX_VALUE;
+        List<HudPassPartition.Range> ranges =
+                HudPassPartition.partition(4, new long[]{max, max, max, max}, 100, 1000, 2);
+        assertEquals(2, ranges.size());
+        assertEquals(4, HudPassPartition.groupCover(ranges));
+    }
+
+    @Test
     void noBudgetMeansOnePassAndNoGroupsMeansNoPass() {
         assertEquals(1, HudPassPartition.partition(9, null, 100, 0, 4).size());
         assertTrue(HudPassPartition.partition(0, null, 100, 1000, 4).isEmpty());

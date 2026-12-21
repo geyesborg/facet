@@ -186,4 +186,48 @@ class ShaderPropertiesMalformedDirectivesContractTest {
         assertEquals(3, properties.getSubScreenColumnCount().get("BAZ"),
                 "a usual column count still lands");
     }
+
+    @Test
+    void alphaTestExtraTokensDropOnlyThatDirective(@TempDir Path tempDir) {
+        ShaderProperties properties = properties(tempDir, """
+                alphaTest.gbuffers_terrain = GREATER 0.1 junk
+                alphaTest.gbuffers_water = LESS 0.5
+                alphaTest.composite = off
+                """);
+
+        assertFalse(properties.getAlphaTestOverrides().containsKey("gbuffers_terrain"),
+                "extra tokens refuse the directive instead of warn-but-apply");
+        assertEquals(0.5f, properties.getAlphaTestOverrides().get("gbuffers_water").getReference(),
+                "the well-formed directive after it still lands");
+        assertNull(properties.getAlphaTestOverrides().get("composite").getAlphaTest(),
+                "the off form is unchanged");
+    }
+
+    @Test
+    void alphaTestNonFiniteReferenceDropsOnlyThatDirective(@TempDir Path tempDir) {
+        ShaderProperties properties = properties(tempDir, """
+                alphaTest.gbuffers_terrain = GREATER NaN
+                alphaTest.gbuffers_water = LESS Infinity
+                alphaTest.shadow = GREATER -Infinity
+                alphaTest.composite = GREATER 1e999
+                alphaTest.prepare = GREATER 0.25
+                alphaTest.deferred = LESS 2.0
+                alphaTest.final = GREATER -0.5
+                """);
+
+        assertFalse(properties.getAlphaTestOverrides().containsKey("gbuffers_terrain"),
+                "a NaN reference is refused, not baked as the threshold");
+        assertFalse(properties.getAlphaTestOverrides().containsKey("gbuffers_water"),
+                "an Infinity reference is refused");
+        assertFalse(properties.getAlphaTestOverrides().containsKey("shadow"),
+                "a -Infinity reference is refused");
+        assertFalse(properties.getAlphaTestOverrides().containsKey("composite"),
+                "an overflowing reference (1e999 parses to Infinity) is refused");
+        assertEquals(0.25f, properties.getAlphaTestOverrides().get("prepare").getReference(),
+                "the well-formed directive after them still lands");
+        assertEquals(2.0f, properties.getAlphaTestOverrides().get("deferred").getReference(),
+                "a finite reference above 1 stays accepted, as before");
+        assertEquals(-0.5f, properties.getAlphaTestOverrides().get("final").getReference(),
+                "a finite reference below 0 stays accepted, as before");
+    }
 }
