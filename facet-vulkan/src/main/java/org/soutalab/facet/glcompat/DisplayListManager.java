@@ -515,6 +515,36 @@ public final class DisplayListManager {
         currentRecorder.recordClampColor(target, mode);
     }
 
+    public static void recordCopyTexImage2D(int target, int level, int internalFormat, int x, int y, int width, int height, int border) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordCopyTexImage2D(target, level, internalFormat, x, y, width, height, border);
+    }
+
+    public static void recordCopyTexSubImage2D(int target, int level, int xoffset, int yoffset, int x, int y, int width, int height) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordCopyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height);
+    }
+
+    public static void recordCopyTexImage1D(int target, int level, int internalFormat, int x, int y, int width, int border) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordCopyTexImage1D(target, level, internalFormat, x, y, width, border);
+    }
+
+    public static void recordCopyTexSubImage1D(int target, int level, int xoffset, int x, int y, int width) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordCopyTexSubImage1D(target, level, xoffset, x, y, width);
+    }
+
+    public static void recordCopyTexSubImage3D(int target, int level, int xoffset, int yoffset, int zoffset, int x, int y, int width, int height) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordCopyTexSubImage3D(target, level, xoffset, yoffset, zoffset, x, y, width, height);
+    }
+
     public static void recordPolygonMode(int face, int mode) {
         if (currentRecorder == null) return;
         drawBarrier();

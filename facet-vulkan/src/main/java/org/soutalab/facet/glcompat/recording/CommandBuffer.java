@@ -418,6 +418,69 @@ public final class CommandBuffer {
         writeInt(mode);
     }
 
+    public void writeCopyTexImage2D(int target, int level, int internalFormat, int x, int y, int width, int height, int border) {
+        ensureCapacity(36);
+        writeInt(GLCommand.COPY_TEX_IMAGE_2D);
+        writeInt(target);
+        writeInt(level);
+        writeInt(internalFormat);
+        writeInt(x);
+        writeInt(y);
+        writeInt(width);
+        writeInt(height);
+        writeInt(border);
+    }
+
+    public void writeCopyTexSubImage2D(int target, int level, int xoffset, int yoffset, int x, int y, int width, int height) {
+        ensureCapacity(36);
+        writeInt(GLCommand.COPY_TEX_SUB_IMAGE_2D);
+        writeInt(target);
+        writeInt(level);
+        writeInt(xoffset);
+        writeInt(yoffset);
+        writeInt(x);
+        writeInt(y);
+        writeInt(width);
+        writeInt(height);
+    }
+
+    public void writeCopyTexImage1D(int target, int level, int internalFormat, int x, int y, int width, int border) {
+        ensureCapacity(32);
+        writeInt(GLCommand.COPY_TEX_IMAGE_1D);
+        writeInt(target);
+        writeInt(level);
+        writeInt(internalFormat);
+        writeInt(x);
+        writeInt(y);
+        writeInt(width);
+        writeInt(border);
+    }
+
+    public void writeCopyTexSubImage1D(int target, int level, int xoffset, int x, int y, int width) {
+        ensureCapacity(28);
+        writeInt(GLCommand.COPY_TEX_SUB_IMAGE_1D);
+        writeInt(target);
+        writeInt(level);
+        writeInt(xoffset);
+        writeInt(x);
+        writeInt(y);
+        writeInt(width);
+    }
+
+    public void writeCopyTexSubImage3D(int target, int level, int xoffset, int yoffset, int zoffset, int x, int y, int width, int height) {
+        ensureCapacity(40);
+        writeInt(GLCommand.COPY_TEX_SUB_IMAGE_3D);
+        writeInt(target);
+        writeInt(level);
+        writeInt(xoffset);
+        writeInt(yoffset);
+        writeInt(zoffset);
+        writeInt(x);
+        writeInt(y);
+        writeInt(width);
+        writeInt(height);
+    }
+
     public void writeColor(float r, float g, float b, float a) {
         ensureCapacity(20);
         writeInt(GLCommand.COLOR);

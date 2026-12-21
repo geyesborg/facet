@@ -788,7 +788,8 @@ public final class GLSMTextures {
 
     public static void glCopyTexImage2D(int target, int level, int internalFormat, int x, int y, int width, int height, int border) {
         rejectExitCapture();
-        requireNotRecording("glCopyTexImage2D in display lists not yet implemented - if you see this, please report!");
+        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordCopyTexImage2D(target, level, internalFormat, x, y, width, height, border));
+        if (mode == RecordMode.COMPILE) return;
         runGpuBracket(GpuCommandType.COPY_TEX_IMAGE_2D, () -> getBoundTextureForGpuDiagnostics(), () -> packDimensions(width, height), false, () -> {
             EXECUTOR.copyTexImage2D(target, level, internalFormat, x, y, width, height, border);
         });
@@ -796,7 +797,8 @@ public final class GLSMTextures {
 
     public static void glCopyTexSubImage2D(int target, int level, int xoffset, int yoffset, int x, int y, int width, int height) {
         rejectExitCapture();
-        requireNotRecording("glCopyTexSubImage2D in display lists not yet implemented - if you see this, please report!");
+        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordCopyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height));
+        if (mode == RecordMode.COMPILE) return;
         runGpuBracket(GpuCommandType.COPY_TEX_SUB_IMAGE_2D, () -> getBoundTextureForGpuDiagnostics(), () -> packDimensions(width, height), false, () -> {
             EXECUTOR.copyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height);
         });
@@ -1229,19 +1231,22 @@ public final class GLSMTextures {
 
     public static void glCopyTexImage1D(int target, int level, int internalFormat, int x, int y, int width, int border) {
         rejectExitCapture();
-            requireNotRecording("glCopyTexImage1D in display lists not yet implemented - if you see this, please report!");
+            final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordCopyTexImage1D(target, level, internalFormat, x, y, width, border));
+            if (mode == RecordMode.COMPILE) return;
             EXECUTOR.copyTexImage1D(target, level, internalFormat, x, y, width, border);
         }
 
     public static void glCopyTexSubImage1D(int target, int level, int xoffset, int x, int y, int width) {
         rejectExitCapture();
-            requireNotRecording("glCopyTexSubImage1D in display lists not yet implemented - if you see this, please report!");
+            final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordCopyTexSubImage1D(target, level, xoffset, x, y, width));
+            if (mode == RecordMode.COMPILE) return;
             EXECUTOR.copyTexSubImage1D(target, level, xoffset, x, y, width);
         }
 
     public static void glCopyTexSubImage3D(int target, int level, int xoffset, int yoffset, int zoffset, int x, int y, int width, int height) {
         rejectExitCapture();
-            requireNotRecording("glCopyTexSubImage3D in display lists not yet implemented - if you see this, please report!");
+            final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordCopyTexSubImage3D(target, level, xoffset, yoffset, zoffset, x, y, width, height));
+            if (mode == RecordMode.COMPILE) return;
             EXECUTOR.copyTexSubImage3D(target, level, xoffset, yoffset, zoffset, x, y, width, height);
         }
 

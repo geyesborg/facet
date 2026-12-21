@@ -89,6 +89,11 @@ public final class CommandBufferProcessor {
                 raw.readFloat(), raw.readFloat(), raw.readFloat(), raw.readFloat());
             case GLCommand.PROVOKING_VERTEX -> out.writeProvokingVertex(raw.readInt());
             case GLCommand.CLAMP_COLOR -> out.writeClampColor(raw.readInt(), raw.readInt());
+            case GLCommand.COPY_TEX_IMAGE_2D -> out.writeCopyTexImage2D(raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt());
+            case GLCommand.COPY_TEX_SUB_IMAGE_2D -> out.writeCopyTexSubImage2D(raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt());
+            case GLCommand.COPY_TEX_IMAGE_1D -> out.writeCopyTexImage1D(raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt());
+            case GLCommand.COPY_TEX_SUB_IMAGE_1D -> out.writeCopyTexSubImage1D(raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt());
+            case GLCommand.COPY_TEX_SUB_IMAGE_3D -> out.writeCopyTexSubImage3D(raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt());
             case GLCommand.COLOR -> out.writeColor(raw.readFloat(), raw.readFloat(), raw.readFloat(), raw.readFloat());
             case GLCommand.SECONDARY_COLOR -> out.writeSecondaryColor(raw.readFloat(), raw.readFloat(), raw.readFloat());
             case GLCommand.CLEAR_COLOR -> out.writeClearColor(raw.readFloat(), raw.readFloat(), raw.readFloat(), raw.readFloat());

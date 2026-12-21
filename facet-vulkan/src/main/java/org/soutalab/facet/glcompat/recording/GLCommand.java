@@ -119,6 +119,11 @@ public final class GLCommand {
     public static final int PRIMITIVE_BOUNDING_BOX = 135; // [cmd:4][minX..maxW:32f] = 36 bytes
     public static final int PROVOKING_VERTEX = 136;     // [cmd:4][mode:4]
     public static final int CLAMP_COLOR = 137;          // [cmd:4][target:4][mode:4]
+    public static final int COPY_TEX_IMAGE_2D = 141;    // [cmd:4][target:4][level:4][internalFormat:4][x:4][y:4][width:4][height:4][border:4]
+    public static final int COPY_TEX_SUB_IMAGE_2D = 142; // [cmd:4][target:4][level:4][xoffset:4][yoffset:4][x:4][y:4][width:4][height:4]
+    public static final int COPY_TEX_IMAGE_1D = 143;    // [cmd:4][target:4][level:4][internalFormat:4][x:4][y:4][width:4][border:4]
+    public static final int COPY_TEX_SUB_IMAGE_1D = 144; // [cmd:4][target:4][level:4][xoffset:4][x:4][y:4][width:4]
+    public static final int COPY_TEX_SUB_IMAGE_3D = 145; // [cmd:4][target:4][level:4][xoffset:4][yoffset:4][zoffset:4][x:4][y:4][width:4][height:4]
     public static final int BLEND_EQUATION_SEPARATE_I = 138; // [cmd:4][buf:4][modeRgb:4][modeAlpha:4]
     public static final int PIXEL_STORE_I = 139;        // [cmd:4][pname:4][param:4]
     public static final int BIND_MULTI_TEXTURE_EXT = 140; // [cmd:4][texunit:4][target:4][texture:4]
@@ -213,6 +218,11 @@ public final class GLCommand {
             case PRIMITIVE_BOUNDING_BOX -> "PRIMITIVE_BOUNDING_BOX";
             case PROVOKING_VERTEX -> "PROVOKING_VERTEX";
             case CLAMP_COLOR -> "CLAMP_COLOR";
+            case COPY_TEX_IMAGE_2D -> "COPY_TEX_IMAGE_2D";
+            case COPY_TEX_SUB_IMAGE_2D -> "COPY_TEX_SUB_IMAGE_2D";
+            case COPY_TEX_IMAGE_1D -> "COPY_TEX_IMAGE_1D";
+            case COPY_TEX_SUB_IMAGE_1D -> "COPY_TEX_SUB_IMAGE_1D";
+            case COPY_TEX_SUB_IMAGE_3D -> "COPY_TEX_SUB_IMAGE_3D";
             case BIND_VBO -> "BIND_VBO";
             default -> "UNKNOWN(" + opcode + ")";
         };
@@ -246,7 +256,14 @@ public final class GLCommand {
                  GLCommand.SECONDARY_COLOR, GLCommand.BLEND_EQUATION_SEPARATE_I,
                  GLCommand.POLYGON_OFFSET_CLAMP, GLCommand.BIND_MULTI_TEXTURE_EXT -> 16;
 
-            case GLCommand.PRIMITIVE_BOUNDING_BOX -> 36;
+            case GLCommand.PRIMITIVE_BOUNDING_BOX, GLCommand.COPY_TEX_IMAGE_2D,
+                 GLCommand.COPY_TEX_SUB_IMAGE_2D -> 36;
+
+            case GLCommand.COPY_TEX_IMAGE_1D -> 32;
+
+            case GLCommand.COPY_TEX_SUB_IMAGE_1D -> 28;
+
+            case GLCommand.COPY_TEX_SUB_IMAGE_3D -> 40;
 
             case GLCommand.PATCH_PARAMETERFV -> {
                 final int count = memGetInt(ptr + 8);  // pname at +4, count at +8

@@ -249,6 +249,26 @@ public final class CommandRecorder {
         track(() -> buffer.writeClampColor(target, mode));
     }
 
+    public void recordCopyTexImage2D(int target, int level, int internalFormat, int x, int y, int width, int height, int border) {
+        track(() -> buffer.writeCopyTexImage2D(target, level, internalFormat, x, y, width, height, border));
+    }
+
+    public void recordCopyTexSubImage2D(int target, int level, int xoffset, int yoffset, int x, int y, int width, int height) {
+        track(() -> buffer.writeCopyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height));
+    }
+
+    public void recordCopyTexImage1D(int target, int level, int internalFormat, int x, int y, int width, int border) {
+        track(() -> buffer.writeCopyTexImage1D(target, level, internalFormat, x, y, width, border));
+    }
+
+    public void recordCopyTexSubImage1D(int target, int level, int xoffset, int x, int y, int width) {
+        track(() -> buffer.writeCopyTexSubImage1D(target, level, xoffset, x, y, width));
+    }
+
+    public void recordCopyTexSubImage3D(int target, int level, int xoffset, int yoffset, int zoffset, int x, int y, int width, int height) {
+        track(() -> buffer.writeCopyTexSubImage3D(target, level, xoffset, yoffset, zoffset, x, y, width, height));
+    }
+
     public void recordPolygonMode(int face, int mode) {
         track(() -> buffer.writePolygonMode(face, mode));
     }
