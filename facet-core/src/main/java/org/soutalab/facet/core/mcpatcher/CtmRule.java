@@ -331,10 +331,25 @@ public record CtmRule(
             return "weights= has no weight";
         }
         for (String token : weights) {
+            String t = token.trim();
+            // Plain digits only: parseInt would also accept a leading
+            // '+' (+5) and signed zero (-0), landing them as the plain
+            // form, mirroring tiles=/heights= ends.
+            if (!t.isEmpty() && t.chars().allMatch(c -> c >= '0' && c <= '9')) {
+                try {
+                    Integer.parseInt(t);
+                    continue;
+                } catch (NumberFormatException e) {
+                    return "weights= has a weight '" + token
+                            + "' that is not a non-negative whole number";
+                }
+            }
             try {
-                if (Integer.parseInt(token.trim()) < 0) {
+                if (Integer.parseInt(t) < 0) {
                     return "weights= has a negative weight '" + token + "'";
                 }
+                return "weights= has a weight '" + token
+                        + "' that is not a non-negative whole number";
             } catch (NumberFormatException e) {
                 return "weights= has a weight '" + token
                         + "' that is not a non-negative whole number";
