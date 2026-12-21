@@ -81,8 +81,8 @@ class CitNbtCountSegmentContractTest {
         assertTrue(CitMatcher.nbtConditionMatches(LORE, "display.Lore.0", "line one"));
         assertTrue(CitMatcher.nbtConditionMatches(LORE, "display.Lore.*", "line two"));
         assertFalse(CitMatcher.nbtConditionMatches(LORE, "display.Lore.2", "line two"));
-        assertFalse(CitMatcher.nbtConditionMatches(LORE, "display.Lore.Count", "2"),
-                "segment names are case-sensitive");
+        assertTrue(CitMatcher.nbtConditionMatches(LORE, "display.Lore.Count", "2"),
+                "since #3242 the count segment folds in any case; other segments stay exact");
     }
 
     @Test
