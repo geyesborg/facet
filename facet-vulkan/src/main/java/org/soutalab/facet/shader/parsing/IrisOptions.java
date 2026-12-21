@@ -11,21 +11,29 @@ public class IrisOptions {
 	static final BinaryOp Remainder = new BinaryOp("remainder", 0);
 	static final BinaryOp Add = new BinaryOp("add", 1);
 	static final BinaryOp Subtract = new BinaryOp("subtract", 1);
-	// Relational operators bind tighter than equality, as in GLSL/C:
-	// true == 1 < 2 is true == (1 < 2), not (true == 1) < 2.
-	static final BinaryOp LessThan = new BinaryOp("lessThan", 2);
-	static final BinaryOp MoreThan = new BinaryOp("moreThan", 2);
-	static final BinaryOp LessThanOrEquals = new BinaryOp("lessThanOrEquals", 2);
-	static final BinaryOp MoreThanOrEquals = new BinaryOp("moreThanOrEquals", 2);
-	static final BinaryOp Equals = new BinaryOp("equals", 3);
-	static final BinaryOp NotEquals = new BinaryOp("notEquals", 3);
-	// Logical operators in GLSL order: && binds tighter than ^^,
-	// which binds tighter than ||.
-	static final BinaryOp And = new BinaryOp("and", 4);
-	static final BinaryOp Xor = new BinaryOp("xor", 5);
-	static final BinaryOp Or = new BinaryOp("or", 6);
+	// GLSL precedence, tightest first: multiplicative, additive,
+	// shift, relational, equality, bitwise &, ^, |, logical &&, ^^, ||.
+	// Relational binds tighter than equality (true == 1 < 2 is
+	// true == (1 < 2)); shift binds looser than additive
+	// (1 << 2 + 1 is 1 << 3); equality binds tighter than &
+	// (1 & 3 == 1 is 1 & (3 == 1), a type error, as in GLSL).
+	static final BinaryOp ShiftLeft = new BinaryOp("shiftLeft", 2);
+	static final BinaryOp ShiftRight = new BinaryOp("shiftRight", 2);
+	static final BinaryOp LessThan = new BinaryOp("lessThan", 3);
+	static final BinaryOp MoreThan = new BinaryOp("moreThan", 3);
+	static final BinaryOp LessThanOrEquals = new BinaryOp("lessThanOrEquals", 3);
+	static final BinaryOp MoreThanOrEquals = new BinaryOp("moreThanOrEquals", 3);
+	static final BinaryOp Equals = new BinaryOp("equals", 4);
+	static final BinaryOp NotEquals = new BinaryOp("notEquals", 4);
+	static final BinaryOp BitwiseAnd = new BinaryOp("bitwiseAnd", 5);
+	static final BinaryOp BitwiseXor = new BinaryOp("bitwiseXor", 6);
+	static final BinaryOp BitwiseOr = new BinaryOp("bitwiseOr", 7);
+	static final BinaryOp And = new BinaryOp("and", 8);
+	static final BinaryOp Xor = new BinaryOp("xor", 9);
+	static final BinaryOp Or = new BinaryOp("or", 10);
 	static final UnaryOp Not = new UnaryOp("not");
 	static final UnaryOp Negate = new UnaryOp("negate");
+	static final UnaryOp BitwiseNot = new UnaryOp("bitwiseNot");
 
 	static {
 		final ParserOptions.Builder builder = new ParserOptions.Builder();
@@ -47,12 +55,20 @@ public class IrisOptions {
 		builder.addBinaryOp("≤", LessThanOrEquals);
 		builder.addBinaryOp("≥", MoreThanOrEquals);
 
+		builder.addBinaryOp("<<", ShiftLeft);
+		builder.addBinaryOp(">>", ShiftRight);
+
+		builder.addBinaryOp("&", BitwiseAnd);
+		builder.addBinaryOp("^", BitwiseXor);
+		builder.addBinaryOp("|", BitwiseOr);
+
 		builder.addBinaryOp("&&", And);
 		builder.addBinaryOp("^^", Xor);
 		builder.addBinaryOp("||", Or);
 
 		builder.addUnaryOp("!", Not);
 		builder.addUnaryOp("-", Negate);
+		builder.addUnaryOp("~", BitwiseNot);
 
 		options = builder.build();
 	}
