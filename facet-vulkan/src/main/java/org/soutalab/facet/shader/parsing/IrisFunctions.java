@@ -101,6 +101,18 @@ public class IrisFunctions {
 				IrisFunctions.addBinaryOpJOML("add", VectorType.VEC2, Vector2f::add);
 				IrisFunctions.addBinaryOpJOML("add", VectorType.VEC3, Vector3f::add);
 				IrisFunctions.addBinaryOpJOML("add", VectorType.VEC4, Vector4f::add);
+
+				// GLSL vector-scalar arithmetic: only the same-type
+				// vec-vec and scalar forms above were registered (the
+				// vec-scalar helpers only served min/max/mod), so a
+				// custom uniform written f3 * 2.0 or 2 * i3 failed to
+				// resolve and dropped. The scalar applies
+				// component-wise in operand order; integer
+				// division/remainder keep the guarded 0 above.
+				IrisFunctions.addVecScalarBinary("add", Float::sum);
+				IrisFunctions.addScalarVecBinary("add", Float::sum);
+				IrisFunctions.addIntVecScalarBinary("add", Integer::sum);
+				IrisFunctions.addScalarIntVecBinary("add", Integer::sum);
 			}
 
 			{
@@ -111,6 +123,10 @@ public class IrisFunctions {
 				IrisFunctions.addBinaryOpJOML("subtract", VectorType.VEC2, Vector2f::sub);
 				IrisFunctions.addBinaryOpJOML("subtract", VectorType.VEC3, Vector3f::sub);
 				IrisFunctions.addBinaryOpJOML("subtract", VectorType.VEC4, Vector4f::sub);
+				IrisFunctions.addVecScalarBinary("subtract", (a, b) -> a - b);
+				IrisFunctions.addScalarVecBinary("subtract", (a, b) -> a - b);
+				IrisFunctions.addIntVecScalarBinary("subtract", (a, b) -> a - b);
+				IrisFunctions.addScalarIntVecBinary("subtract", (a, b) -> a - b);
 			}
 
 			{
@@ -121,6 +137,10 @@ public class IrisFunctions {
 				IrisFunctions.addBinaryOpJOML("multiply", VectorType.VEC2, Vector2f::mul);
 				IrisFunctions.addBinaryOpJOML("multiply", VectorType.VEC3, Vector3f::mul);
 				IrisFunctions.addBinaryOpJOML("multiply", VectorType.VEC4, Vector4f::mul);
+				IrisFunctions.addVecScalarBinary("multiply", (a, b) -> a * b);
+				IrisFunctions.addScalarVecBinary("multiply", (a, b) -> a * b);
+				IrisFunctions.addIntVecScalarBinary("multiply", (a, b) -> a * b);
+				IrisFunctions.addScalarIntVecBinary("multiply", (a, b) -> a * b);
 			}
 
 			{
@@ -142,12 +162,18 @@ public class IrisFunctions {
 				IrisFunctions.addBinaryOpJOML("divide", VectorType.VEC2, Vector2f::div);
 				IrisFunctions.addBinaryOpJOML("divide", VectorType.VEC3, Vector3f::div);
 				IrisFunctions.addBinaryOpJOML("divide", VectorType.VEC4, Vector4f::div);
+				IrisFunctions.addVecScalarBinary("divide", (a, b) -> a / b);
+				IrisFunctions.addScalarVecBinary("divide", (a, b) -> a / b);
+				IrisFunctions.addIntVecScalarBinary("divide", (a, b) -> b == 0 ? 0 : a / b);
+				IrisFunctions.addScalarIntVecBinary("divide", (a, b) -> b == 0 ? 0 : a / b);
 			}
 
 			{
 				IrisFunctions.<II2IFunction>addVectorizable("remainder", (a, b) -> b == 0 ? 0 : a % b);
 				IrisFunctions.addIntVecBinary("remainder", (a, b) -> b == 0 ? 0 : a % b);
 				IrisFunctions.<FF2FFunction>add("remainder", (a, b) -> a % b);
+				IrisFunctions.addIntVecScalarBinary("remainder", (a, b) -> b == 0 ? 0 : a % b);
+				IrisFunctions.addScalarIntVecBinary("remainder", (a, b) -> b == 0 ? 0 : a % b);
 
 			}
 
