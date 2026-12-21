@@ -187,7 +187,20 @@ public class ShaderProperties {
 
 			if (isKnownKey(key, "texture.noise")) {
 				handledKeys.add(key);
-				noiseTexturePath = value;
+				// The path is one token like the neighbouring
+				// single-token directives, which strip their value:
+				// stored raw, a trailing space stayed part of a dead
+				// path and an empty value landed as Optional.of("")
+				// instead of no noise texture. Strip it and refuse an
+				// empty one log-and-drop, like the empty profile/
+				// screen/image names; named paths are unchanged.
+				final String noisePath = value.strip();
+				if (noisePath.isEmpty()) {
+					ShaderLogger.LOGGER.warn("Ignoring malformed texture.noise directive \"" + key
+							+ "\" in shaders.properties: expected texture.noise=<path>");
+					return;
+				}
+				noiseTexturePath = noisePath;
 				return;
 			}
 
