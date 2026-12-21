@@ -691,7 +691,7 @@ public class ShaderProperties {
 				// slash) and a buffer name has no qualified form.
 				// Refuse log-and-drop here only; plain,
 				// dimension-qualified and any-case forms unchanged.
-				if (pass.startsWith("/") || pass.endsWith("/") || buffer.indexOf('/') >= 0) {
+				if (pass.startsWith("/") || pass.endsWith("/") || pass.contains("//") || buffer.indexOf('/') >= 0) {
 					ShaderLogger.LOGGER.warn("Ignoring malformed flip directive \"" + key
 							+ "\" in shaders.properties: expected flip.<pass>.<buffer>");
 					return;
@@ -1128,9 +1128,12 @@ public class ShaderProperties {
 	// slash in the program name; these handlers refuse empty (and,
 	// except blend., dotted) names but not this one.
 	// Dimension-qualified names (world0/composite) carry the
-	// slash inside and are unchanged, as are plain names.
+	// slash inside and are unchanged, as are plain names. A
+	// doubled interior slash (world0//composite) is the same
+	// phantom with an empty dimension segment, so it refuses
+	// here too.
 	private boolean refuseSlashEdgedPassName(String key, String pass) {
-		if (!pass.startsWith("/") && !pass.endsWith("/")) {
+		if (!pass.startsWith("/") && !pass.endsWith("/") && !pass.contains("//")) {
 			return false;
 		}
 		ShaderLogger.LOGGER.warn("Ignoring directive \"" + key
@@ -1183,7 +1186,8 @@ public class ShaderProperties {
 		}
 		final String program = key.substring(prefix.length(), key.length() - suffix.length());
 		if (program.isEmpty() || program.indexOf('.') >= 0
-				|| program.startsWith("/") || program.endsWith("/")) {
+				|| program.startsWith("/") || program.endsWith("/")
+				|| program.contains("//")) {
 			ShaderLogger.LOGGER.warn("Ignoring malformed program directive \"" + key
 					+ "\" in shaders.properties: bad program name \"" + program + "\"");
 			return;
