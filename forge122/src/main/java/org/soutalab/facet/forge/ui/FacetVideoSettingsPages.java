@@ -106,7 +106,7 @@ public final class FacetVideoSettingsPages {
                         "facet.options.fps_limit.tooltip",
                         ConfigTarget.VANILLA,
                         NONE,
-                        10, 260, 10,
+                        10, 260, 1,
                         FacetVideoSettingsPages::formatFpsLimit,
                         () -> vanillaOpts.getData().limitFramerate,
                         v -> vanillaOpts.getData().limitFramerate = v
@@ -689,7 +689,7 @@ public final class FacetVideoSettingsPages {
                         "facet.options.unfocused_frame_limit.tooltip",
                         ConfigTarget.FACET,
                         NONE,
-                        10, 260, 10,
+                        10, 260, 1,
                         FacetVideoSettingsPages::formatFpsLimit,
                         () -> facetOpts.performance.unfocusedFrameLimit,
                         v -> facetOpts.performance.unfocusedFrameLimit = v
@@ -699,7 +699,7 @@ public final class FacetVideoSettingsPages {
                         "facet.options.idle_frame_limit.tooltip",
                         ConfigTarget.FACET,
                         NONE,
-                        10, 260, 10,
+                        10, 260, 1,
                         FacetVideoSettingsPages::formatFpsLimit,
                         () -> facetOpts.performance.idleFrameLimit,
                         v -> facetOpts.performance.idleFrameLimit = v
