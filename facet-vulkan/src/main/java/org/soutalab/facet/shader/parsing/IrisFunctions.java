@@ -514,6 +514,14 @@ public class IrisFunctions {
 
 				IrisFunctions.<F2FFunction>add("sign", Math::signum);
 				IrisFunctions.addFloatVecUnary("sign", Math::signum);
+				// GLSL sign(genIType): the int form was missing while
+				// abs/min/max/clamp register scalar-int and ivec forms,
+				// so sign(ivec3(...)) dropped the custom uniform and
+				// sign(intVar) only resolved through the float overload.
+				IrisFunctions.<I2IFunction>addVectorizable("sign",
+						(a) -> a > 0 ? 1 : (a < 0 ? -1 : 0));
+				IrisFunctions.addIntVecUnary("sign",
+						(a) -> a > 0 ? 1 : (a < 0 ? -1 : 0));
 
 				// optifine
 				IrisFunctions.<F2FFunction>add("signum", Math::signum);
