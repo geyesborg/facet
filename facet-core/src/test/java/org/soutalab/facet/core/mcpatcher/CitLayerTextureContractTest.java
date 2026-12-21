@@ -67,6 +67,32 @@ class CitLayerTextureContractTest {
     }
 
     @Test
+    void uppercasePngExtensionKeepsAuthorSpelling() {
+        // Windows-authored packs ship .PNG sheets; the extension is
+        // recognised case-insensitively and the derived layer sheets
+        // keep the author's spelling instead of deriving dead paths
+        // like diamond.PNG_layer_1.png.
+        CitRule bare = rule("type=armor\nitems=minecraft:diamond_chestplate\n"
+                + "texture=diamond.PNG\n");
+        assertEquals("minecraft:optifine/cit/armor/diamond_layer_1.PNG",
+                CitArmorTextures.textureFor(bare, CitArmorTextures.LAYER_MAIN, false));
+        assertEquals("minecraft:optifine/cit/armor/diamond_layer_2.PNG",
+                CitArmorTextures.textureFor(bare, CitArmorTextures.LAYER_LEGGINGS, false));
+
+        CitRule layered = rule("type=armor\nitems=minecraft:diamond_chestplate\n"
+                + "texture=diamond_layer_1.PNG\n");
+        assertEquals("minecraft:optifine/cit/armor/diamond_layer_1.PNG",
+                CitArmorTextures.textureFor(layered, CitArmorTextures.LAYER_MAIN, false));
+        assertEquals("minecraft:optifine/cit/armor/diamond_layer_2.PNG",
+                CitArmorTextures.textureFor(layered, CitArmorTextures.LAYER_LEGGINGS, false));
+
+        CitRule named = rule("type=armor\nitems=minecraft:diamond_chestplate\n"
+                + "texture.diamond_layer_1=custom_top.PNG\n");
+        assertEquals("minecraft:optifine/cit/armor/custom_top.PNG",
+                CitArmorTextures.textureFor(named, CitArmorTextures.LAYER_MAIN, false));
+    }
+
+    @Test
     void duplicateNamedSheetLastValueWins() {
         CitRule rule = rule("type=armor\nitems=minecraft:diamond_chestplate\n"
                 + "texture.diamond_layer_1=first\ntexture.diamond_layer_1=second\n");
