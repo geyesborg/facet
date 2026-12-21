@@ -105,6 +105,34 @@ class PackDimensionIdContractTest {
         assertNull(pack.folderForDimension("the_nether_realm"));
     }
 
+    @Test
+    void uppercaseLegacyWorldFoldersResolve(@TempDir Path shaders) throws IOException {
+        writeProgram(shaders, null);
+        writeProgram(shaders, "WORLD0");
+        writeProgram(shaders, "WORLD-1");
+        writeProgram(shaders, "WORLD1");
+
+        ShaderPack pack = new ShaderPack(shaders, Map.of(), List.of());
+
+        // The actual pack spelling is carried through, not the canonical lowercase.
+        assertEquals("WORLD0", pack.folderForDimension("minecraft:overworld"));
+        assertEquals("WORLD-1", pack.folderForDimension("minecraft:the_nether"));
+        assertEquals("WORLD1", pack.folderForDimension("minecraft:the_end"));
+        // An unknown dimension falls to the uppercase legacy default.
+        assertEquals("WORLD0", pack.folderForDimension("twilight_forest"));
+    }
+
+    @Test
+    void canonicalLowercaseWorldFolderWinsBothShip(@TempDir Path shaders) throws IOException {
+        writeProgram(shaders, null);
+        writeProgram(shaders, "world0");
+        writeProgram(shaders, "WORLD0");
+
+        ShaderPack pack = new ShaderPack(shaders, Map.of(), List.of());
+
+        assertEquals("world0", pack.folderForDimension("minecraft:overworld"));
+    }
+
     private static void writeProgram(Path shaders, String folder) throws IOException {
         Path dir = folder == null ? shaders : shaders.resolve(folder);
         Files.createDirectories(dir);

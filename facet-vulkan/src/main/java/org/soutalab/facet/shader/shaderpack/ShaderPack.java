@@ -208,7 +208,10 @@ public class ShaderPack {
 					.filter(Files::isDirectory)
 					.map(Path::getFileName)
 					.map(Path::toString)
-					.filter(name -> name.matches("world-?\\d+"))
+					// Windows-authored packs ship WORLD0; inside a zip or on a
+					// case-sensitive filesystem the exact lowercase filter silently
+					// dropped every per-dimension program in that folder.
+					.filter(name -> name.matches("(?i)world-?\\d+"))
 					.forEach(folderName -> {
 						try {
 							boolean exists = checkAndAddDimensionFolder(starts, root, potentialFileNames, folderName);
@@ -224,15 +227,18 @@ public class ShaderPack {
 				ShaderLogger.LOGGER.warn("Failed to scan for dimension folders", e);
 			}
 
-			if (foundFolders.contains("world0")) {
-				dimensionMap.put(DimensionId.OVERWORLD.getCanonicalId(), "world0");
-				legacyDefault = "world0";
+			String overworldFolder = legacyFolderSpelling(foundFolders, "world0");
+			if (overworldFolder != null) {
+				dimensionMap.put(DimensionId.OVERWORLD.getCanonicalId(), overworldFolder);
+				legacyDefault = overworldFolder;
 			}
-			if (foundFolders.contains("world-1")) {
-				dimensionMap.put(DimensionId.NETHER.getCanonicalId(), "world-1");
+			String netherFolder = legacyFolderSpelling(foundFolders, "world-1");
+			if (netherFolder != null) {
+				dimensionMap.put(DimensionId.NETHER.getCanonicalId(), netherFolder);
 			}
-			if (foundFolders.contains("world1")) {
-				dimensionMap.put(DimensionId.END.getCanonicalId(), "world1");
+			String endFolder = legacyFolderSpelling(foundFolders, "world1");
+			if (endFolder != null) {
+				dimensionMap.put(DimensionId.END.getCanonicalId(), endFolder);
 			}
 		}
 		this.legacyDefaultFolder = legacyDefault;
@@ -1073,6 +1079,23 @@ public class ShaderPack {
 	}
 
 	/**
+	 * The actual spelling of a legacy {@code world<id>} folder among the folders present, or
+	 * null when none matches. The canonical lowercase spelling wins when both ship; among
+	 * non-canonical spellings ({@code WORLD0}, {@code World0}) the lexicographically first
+	 * wins so the pick never depends on directory-listing order.
+	 */
+	@Nullable
+	static String legacyFolderSpelling(Set<String> availableFolders, String canonicalFolder) {
+		if (availableFolders.contains(canonicalFolder)) {
+			return canonicalFolder;
+		}
+		return availableFolders.stream()
+				.filter(canonicalFolder::equalsIgnoreCase)
+				.min(String::compareTo)
+				.orElse(null);
+	}
+
+	/**
 	 * Resolves a dimension folder without loading shader sources or touching OpenGL state.
 	 */
 	@Nullable
@@ -1092,8 +1115,8 @@ public class ShaderPack {
 		}
 
 		if (folderName == null) {
-			String legacyFolder = "world" + dimensionId;
-			folderName = availableFolders.contains(legacyFolder) ? legacyFolder : legacyDefaultFolder;
+			String legacyFolder = legacyFolderSpelling(availableFolders, "world" + dimensionId);
+			folderName = legacyFolder != null ? legacyFolder : legacyDefaultFolder;
 		}
 
 		return folderName != null && availableFolders.contains(folderName) ? folderName : null;
