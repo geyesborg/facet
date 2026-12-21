@@ -42,11 +42,16 @@ public class ShaderPackSourceNames {
 		}
 
 		for (String candidate : candidates) {
-			if (!found.contains(candidate)) {
+			// A Windows-authored pack can ship composite.FSH inside a zip or on a
+			// case-sensitive file system: the stem-exact uppercase-extension
+			// spelling is the same program, so it enumerates as a fallback. The
+			// canonical lowercase spelling wins when both ship.
+			String actual = found.contains(candidate) ? candidate : uppercaseExtension(candidate);
+			if (!found.contains(actual)) {
 				continue;
 			}
 
-			Path sourcePath = directoryPath.resolve(candidate);
+			Path sourcePath = directoryPath.resolve(actual);
 
 			if (!Files.isRegularFile(sourcePath) || !Files.isReadable(sourcePath)) {
 				// The listing only proves the name exists: a pack can ship a folder named like a
@@ -58,11 +63,21 @@ public class ShaderPackSourceNames {
 				continue;
 			}
 
-			starts.add(directory.resolve(candidate));
+			starts.add(directory.resolve(actual));
 			anyFound = true;
 		}
 
 		return anyFound;
+	}
+
+	/** {@code composite.fsh} -> {@code composite.FSH}; a name with no extension is unchanged. */
+	private static String uppercaseExtension(String candidate) {
+		int dot = candidate.lastIndexOf('.');
+		if (dot < 0) {
+			return candidate;
+		}
+		return candidate.substring(0, dot + 1)
+				+ candidate.substring(dot + 1).toUpperCase(java.util.Locale.ROOT);
 	}
 
 	private static ImmutableList<String> findPotentialStarts() {
