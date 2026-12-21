@@ -147,8 +147,8 @@ public final class SkyLayer {
                     String[] parts = trimmed.split("\\s+");
                     if (parts.length == 2) {
                         try {
-                            int src = Integer.parseInt(parts[0]);
-                            int dst = Integer.parseInt(parts[1]);
+                            int src = parsePlainInt(parts[0]);
+                            int dst = parsePlainInt(parts[1]);
                             if (MCPATCHER_SOURCE_FACTORS.contains(src)
                                     && MCPATCHER_DESTINATION_FACTORS.contains(dst)) {
                                 if (profile == Profile.MCPATCHER) {
@@ -524,7 +524,7 @@ public final class SkyLayer {
         String rawDaysLoop = value(props, "daysLoop");
         if (rawDaysLoop != null && !rawDaysLoop.isBlank()) {
             try {
-                daysLoop = Integer.parseInt(rawDaysLoop.trim());
+                daysLoop = parsePlainInt(rawDaysLoop.trim());
             } catch (NumberFormatException e) {
                 return ParseResult.rejected("invalid daysLoop: " + rawDaysLoop, warnings);
             }
@@ -1050,6 +1050,22 @@ public final class SkyLayer {
                 yield true;
             }
         };
+    }
+
+    /**
+     * Plain-digits integer for the numeric blend factors and
+     * {@code daysLoop=}: {@code Integer.parseInt} would also accept a
+     * leading {@code +} ({@code +770}, {@code daysLoop=+8}) and signed
+     * zero ({@code -0} as a 0 factor), landing them as the plain form
+     * even though the grammar writes plain digits, mirroring the sky
+     * range ends. Garbled forms throw like {@code parseInt} did, so
+     * callers keep their existing invalid/rejected handling.
+     */
+    private static int parsePlainInt(String text) {
+        if (text.isEmpty() || !text.chars().allMatch(c -> c >= '0' && c <= '9')) {
+            throw new NumberFormatException("not plain digits: " + text);
+        }
+        return Integer.parseInt(text);
     }
 
     private static float parseFloat(String raw, float fallback, String key, List<String> warnings) {
