@@ -182,10 +182,30 @@ public final class McPatcherPackScanner {
                     refusals.put(path, budgetRefusal);
                     continue;
                 }
+                // A garbled or negative weights= token silently became 1
+                // or 0 in TileRange.weights, and a present-but-empty value
+                // read as all 1s, so random picks applied different shares
+                // than the pack asked for; refuse the rule whole, named,
+                // mirroring the Random Entities weights.N seat.
+                String weightsRefusal = CtmRule.weightsRefusal(props);
+                if (weightsRefusal != null) {
+                    skipped.add(path);
+                    refusals.put(path, weightsRefusal);
+                    continue;
+                }
                 String dir = path.substring(0, path.lastIndexOf('/'));
                 String assetsRoot = "assets/" + l.namespace();
                 List<TileRef> tiles = TileRef.expand(props.tokens("tiles"), dir, assetsRoot);
                 CtmRule parsed = CtmRule.parse(props, path);
+                // A blank heights= read as absent and widened the rule to
+                // the legacy pair / unbounded; refuse it whole, named,
+                // like a blank faces=/biomes=.
+                String heightsRefusal = CtmRule.heightsRefusal(props);
+                if (heightsRefusal != null) {
+                    skipped.add(path);
+                    refusals.put(path, heightsRefusal);
+                    continue;
+                }
                 // An unparseable heights= drops the rule: matching at every
                 // height would render a broken pack wrong instead of falling
                 // back to the face's normal texture.

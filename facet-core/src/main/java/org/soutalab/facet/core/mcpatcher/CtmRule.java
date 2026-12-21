@@ -184,6 +184,21 @@ public record CtmRule(
     }
 
     /**
+     * Why a present {@code heights=} value refuses the rule, or {@code null}
+     * when it is absent or carries a token. A blank value tokenises to the
+     * empty list that means "absent", so the rule installed widened to the
+     * legacy {@code minHeight}/{@code maxHeight} pair (or unbounded) that
+     * {@code heights=} replaces; a garbled token already drops the rule via
+     * the {@code null} list from {@link #parseHeights}.
+     */
+    public static String heightsRefusal(McPatcherProperties props) {
+        if (props.contains("heights") && props.tokens("heights").isEmpty()) {
+            return "heights= has no height range";
+        }
+        return null;
+    }
+
+    /**
      * Why a present {@code faces=} / {@code biomes=} value refuses the rule, or
      * {@code null} when both are absent or valid. An unrecognised face token
      * silently never matched, an empty value read as unrestricted, and an
@@ -224,6 +239,39 @@ public record CtmRule(
                 if (name.startsWith("!") || !isBiomeName(name)) {
                     return "biomes= has an unparseable biome name '" + token + "'";
                 }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Why a present {@code weights=} value refuses the rule, or {@code null}
+     * when it is absent or every token is a non-negative whole number.
+     * {@link TileRange#weights} reads a garbled token as 1 and clamps a
+     * negative one to 0, so {@code weights=banana 1} picked uniformly and
+     * {@code weights=-5 1} made the first tile unpickable, both silently;
+     * a present-but-empty value read as all 1s. The Random Entities
+     * {@code weights.N} seat already refuses its entry for exactly these
+     * spellings (an explicit 0 stays valid: that tile is never picked),
+     * so the CTM seat mirrors it instead of applying different shares
+     * than the pack asked for.
+     */
+    public static String weightsRefusal(McPatcherProperties props) {
+        if (!props.contains("weights")) {
+            return null;
+        }
+        List<String> weights = props.tokens("weights");
+        if (weights.isEmpty()) {
+            return "weights= has no weight";
+        }
+        for (String token : weights) {
+            try {
+                if (Integer.parseInt(token.trim()) < 0) {
+                    return "weights= has a negative weight '" + token + "'";
+                }
+            } catch (NumberFormatException e) {
+                return "weights= has a weight '" + token
+                        + "' that is not a non-negative whole number";
             }
         }
         return null;

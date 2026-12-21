@@ -448,11 +448,11 @@ public final class SkyLayer {
         if (biomes == null) {
             return ParseResult.rejected("biomes has no valid biome or is truncated", warnings);
         }
-        List<IntRange> heights = parseRangeList(props.tokens("heights"), "heights", warnings);
+        List<IntRange> heights = parseRangeList(props, "heights", warnings);
         if (heights == null) {
             return ParseResult.rejected("heights has no valid range or is truncated", warnings);
         }
-        List<IntRange> days = parseRangeList(props.tokens("days"), "days", warnings);
+        List<IntRange> days = parseRangeList(props, "days", warnings);
         if (days == null) {
             return ParseResult.rejected("days has no valid range or is truncated", warnings);
         }
@@ -851,10 +851,11 @@ public final class SkyLayer {
      * {@code heights=} end may be parenthesised as the grammar writes a negative height
      * ({@code (-3)-64}), mirroring CTM; {@code days=} keeps the plain form.
      */
-    private static List<IntRange> parseRangeList(List<String> tokens, String key, List<String> warnings) {
-        if (tokens.isEmpty()) {
+    private static List<IntRange> parseRangeList(McPatcherProperties props, String key, List<String> warnings) {
+        if (!props.contains(key)) {
             return List.of();
         }
+        List<String> tokens = props.tokens(key);
         boolean parenthesisedEnds = "heights".equals(key);
         List<IntRange> out = new ArrayList<>();
         for (String token : tokens) {

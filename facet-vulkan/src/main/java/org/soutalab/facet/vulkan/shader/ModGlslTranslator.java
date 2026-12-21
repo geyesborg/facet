@@ -118,9 +118,13 @@ public final class ModGlslTranslator {
      */
     private static final Pattern STRUCT_DEFINITION = Pattern.compile(
             "(?<![\\w.])struct\\s+(\\w+)\\s*\\{([^{}]*)\\}\\s*([^;]*);");
-    /** One struct member declaration: optional precision, type, name, optional sized array. */
+    /**
+     * One struct member declaration: optional precision, type, and the declarator list
+     * ({@code float a, b[2]} declares two members of the one type; each declarator is read
+     * with {@link #DECLARATOR} after {@link #splitDeclarators}).
+     */
     private static final Pattern STRUCT_MEMBER = Pattern.compile(
-            "^\\s*(?:(?:lowp|mediump|highp)\\s+)?(\\w+)\\s+(\\w+)\\s*(?:\\[([^\\]]+)\\])?\\s*$");
+            "^\\s*(?:(?:lowp|mediump|highp)\\s+)?(\\w+)\\s+(.+)$", Pattern.DOTALL);
 
     /** The most leaf uniforms one struct-typed uniform may expand into in the reported interface. */
     private static final int MAX_STRUCT_LEAF_UNIFORMS = 4096;
@@ -4104,8 +4108,24 @@ public final class ModGlslTranslator {
                 throw new IllegalArgumentException("struct " + name
                         + " has a member declaration that is not lowered: " + part.strip());
             }
-            int length = sizedArrayLength(mm.group(3), "struct " + name + " member " + mm.group(2), sizes);
-            members.add(new StructMember(mm.group(1), mm.group(2), length));
+            for (String declarator : splitDeclarators(mm.group(2))) {
+                Matcher d = DECLARATOR.matcher(declarator);
+                if (!d.matches()) {
+                    throw new IllegalArgumentException("struct " + name
+                            + " has a member declaration that is not lowered: " + part.strip());
+                }
+                if (d.group(3) != null) {
+                    throw new IllegalArgumentException("struct " + name + " member " + d.group(1)
+                            + " carries an initializer, which is not lowered");
+                }
+                if (members.stream().anyMatch(member -> member.name().equals(d.group(1)))) {
+                    throw new IllegalArgumentException("struct " + name + " declares member "
+                            + d.group(1) + " twice, which is not lowered");
+                }
+                int length = sizedArrayLength(d.group(2),
+                        "struct " + name + " member " + d.group(1), sizes);
+                members.add(new StructMember(mm.group(1), d.group(1), length));
+            }
         }
         if (members.isEmpty()) {
             throw new IllegalArgumentException("struct " + name + " declares no members, which is not lowered");
