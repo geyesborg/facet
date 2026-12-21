@@ -2093,6 +2093,28 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         } else {
             drawStage.recordTerrainPass(stream, kind, axisProgramFor(kindOrdinal), null);
         }
+        // q-facet-v040-2460 census print seat: beside FACET_PASS_GPU's 200-frame
+        // cadence, for the main cutout pass only. Resident quads are the store's
+        // layer ranges over active slots (offered geometry, not the visible set);
+        // the emitted/GPU counts ride in from the two draw seats.
+        if (kind == TerrainPassKind.MAIN_CUTOUT && frameId > 0L && frameId % 200L == 0L) {
+            TerrainSectionStore.SlotView view = store.slotView();
+            long residentAxis = 0L;
+            long residentGeneral = 0L;
+            for (int i = 0; i < view.activeCount; i++) {
+                TerrainSectionStore.LayerRange range =
+                        view.layers[view.activeSlots[i]][TerrainSectionStore.LAYER_CUTOUT];
+                if (range != null) {
+                    residentAxis += range.axisQuadCount();
+                    residentGeneral += range.generalQuadCount();
+                }
+            }
+            String variant = axisProgramFor(kindOrdinal) == axisNoLightPrograms[kindOrdinal]
+                    ? "NO_DYNLIGHT" : "lit";
+            System.out.println("[Facet] FACET_CUTOUT_STREAM_CENSUS frame=" + frameId + " "
+                    + org.soutalab.facet.vulkan.CutoutStreamCensus.formatWindowAndReset(
+                            variant, this.preparedLightCount, residentAxis, residentGeneral));
+        }
     }
 
     /**
@@ -4759,9 +4781,20 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                         0L, 0L, 0L, 0L, 1L,
                         org.soutalab.facet.vulkan.Discrim1494PresentProbe.K19_CLASS_LANE1, 0, 0,
                         org.soutalab.facet.vulkan.Discrim1494PresentProbe.K19_SEAT_GPUCULL, -1L, -1L);
-                VK12.vkCmdDrawIndexedIndirectCount(cmd, cmds.buffer(),
-                        (long) drawBase * MAX_SECTIONS * COMMAND_STRIDE, ctrs.buffer(),
-                        (long) drawRegion * Integer.BYTES, maxDraws, COMMAND_STRIDE);
+                // q-facet-v040-2460 census: the suppression arm drops this stream's
+                // MAIN_CUTOUT ring draws; the census counts both shapes so the leg
+                // carries its own positive control. Unset property = always issued.
+                boolean cutoutSuppressed = kind == TerrainPassKind.MAIN_CUTOUT
+                        && org.soutalab.facet.vulkan.CutoutStreamCensus.suppresses(streamIndex);
+                if (kind == TerrainPassKind.MAIN_CUTOUT) {
+                    org.soutalab.facet.vulkan.CutoutStreamCensus.noteGpuDraw(streamIndex,
+                            cutoutSuppressed);
+                }
+                if (!cutoutSuppressed) {
+                    VK12.vkCmdDrawIndexedIndirectCount(cmd, cmds.buffer(),
+                            (long) drawBase * MAX_SECTIONS * COMMAND_STRIDE, ctrs.buffer(),
+                            (long) drawRegion * Integer.BYTES, maxDraws, COMMAND_STRIDE);
+                }
             }
             Lane1SinkTrace.noteCountDraw(this.frameId, layer);
             ShadowVertexCensus.noteGpuCullDraw(kind.isShadow());
