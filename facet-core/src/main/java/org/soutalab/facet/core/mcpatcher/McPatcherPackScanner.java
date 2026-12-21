@@ -728,11 +728,36 @@ public final class McPatcherPackScanner {
                         ".properties".length());
     }
 
-    /** Whether {@code fileName} is exactly {@code stem} plus a .properties extension, any case. */
+    /**
+     * Whether {@code fileName} is {@code stem} plus a .properties
+     * extension, either in any case: a Windows-authored pack may ship
+     * {@code EMISSIVE.properties} or {@code COLOR.properties} at the
+     * root, and the exact-lowercase stem match left the fixed-name
+     * config silently dead (or, for {@code NATURAL.properties}, never
+     * even reported unsupported).
+     */
     private static boolean isStemProperties(String fileName, String stem) {
         return fileName.length() == stem.length() + ".properties".length()
-                && fileName.startsWith(stem + ".")
+                && fileName.regionMatches(true, 0, stem, 0, stem.length())
+                && fileName.charAt(stem.length()) == '.'
                 && hasPropertiesExtension(fileName);
+    }
+
+    /** The canonical fixed-name root stem for {@code fileName}, else null. */
+    private static String canonicalFixedStem(String fileName) {
+        if (isStemProperties(fileName, "color")) {
+            return "color";
+        }
+        if (isStemProperties(fileName, "cit")) {
+            return "cit";
+        }
+        if (isStemProperties(fileName, "emissive")) {
+            return "emissive";
+        }
+        if (isStemProperties(fileName, "natural")) {
+            return "natural";
+        }
+        return null;
     }
 
     /** {@code path} with its .properties extension in the canonical lowercase spelling. */
@@ -760,10 +785,10 @@ public final class McPatcherPackScanner {
     }
 
     /**
-     * {@code path} with its root folder and .properties extension in
-     * the canonical lowercase spelling, so two spellings of one file
-     * dedupe and shadow across cases; the scanned path itself keeps
-     * the pack's actual spelling.
+     * {@code path} with its root folder, fixed-name root stem and
+     * .properties extension in the canonical lowercase spelling, so
+     * two spellings of one file dedupe and shadow across cases; the
+     * scanned path itself keeps the pack's actual spelling.
      */
     private static String canonicalPackPath(String path) {
         String canonical = canonicalPropertiesPath(path);
@@ -772,6 +797,12 @@ public final class McPatcherPackScanner {
             String root = canonicalRoot(seg[2]);
             if (root != null) {
                 seg[2] = root;
+                if (seg.length == 4) {
+                    String stem = canonicalFixedStem(seg[3]);
+                    if (stem != null) {
+                        seg[3] = stem + ".properties";
+                    }
+                }
                 return String.join("/", seg);
             }
         }
@@ -780,17 +811,24 @@ public final class McPatcherPackScanner {
 
     /**
      * How canonical a spelling is, for both-ship precedence: an exact
-     * lowercase root outranks an exact lowercase extension, so
-     * {@code optifine/glass.PROPERTIES} beats
-     * {@code OPTIFINE/glass.properties} and the fully lowercase
+     * lowercase root outranks an exact lowercase fixed-name stem,
+     * which outranks an exact lowercase extension, so
+     * {@code optifine/COLOR.properties} beats
+     * {@code OPTIFINE/color.properties} and the fully lowercase
      * spelling beats both.
      */
     private static int spellingRank(String path) {
         String[] seg = path.split("/", -1);
         int rank = path.endsWith(".properties") ? 1 : 0;
+        if (seg.length == 4 && seg[0].equals("assets")) {
+            String stem = canonicalFixedStem(seg[3]);
+            if (stem != null && seg[3].startsWith(stem + ".")) {
+                rank += 2;
+            }
+        }
         if (seg.length >= 4 && seg[0].equals("assets")
                 && seg[2].equals(canonicalRoot(seg[2]))) {
-            rank += 2;
+            rank += 4;
         }
         return rank;
     }
