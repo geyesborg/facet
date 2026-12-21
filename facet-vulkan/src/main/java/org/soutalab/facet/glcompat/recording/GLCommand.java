@@ -124,6 +124,8 @@ public final class GLCommand {
     public static final int COPY_TEX_IMAGE_1D = 143;    // [cmd:4][target:4][level:4][internalFormat:4][x:4][y:4][width:4][border:4]
     public static final int COPY_TEX_SUB_IMAGE_1D = 144; // [cmd:4][target:4][level:4][xoffset:4][x:4][y:4][width:4]
     public static final int COPY_TEX_SUB_IMAGE_3D = 145; // [cmd:4][target:4][level:4][xoffset:4][yoffset:4][zoffset:4][x:4][y:4][width:4][height:4]
+    public static final int TEX_IMAGE_2D_OFFSET = 146;  // [cmd:4][target:4][level:4][internalformat:4][width:4][height:4][border:4][format:4][type:4][offsetHi:4][offsetLo:4] = 44 bytes
+    public static final int TEX_SUB_IMAGE_2D_OFFSET = 147; // [cmd:4][target:4][level:4][xoffset:4][yoffset:4][width:4][height:4][format:4][type:4][offsetHi:4][offsetLo:4] = 44 bytes
     public static final int BLEND_EQUATION_SEPARATE_I = 138; // [cmd:4][buf:4][modeRgb:4][modeAlpha:4]
     public static final int PIXEL_STORE_I = 139;        // [cmd:4][pname:4][param:4]
     public static final int BIND_MULTI_TEXTURE_EXT = 140; // [cmd:4][texunit:4][target:4][texture:4]
@@ -223,6 +225,8 @@ public final class GLCommand {
             case COPY_TEX_IMAGE_1D -> "COPY_TEX_IMAGE_1D";
             case COPY_TEX_SUB_IMAGE_1D -> "COPY_TEX_SUB_IMAGE_1D";
             case COPY_TEX_SUB_IMAGE_3D -> "COPY_TEX_SUB_IMAGE_3D";
+            case TEX_IMAGE_2D_OFFSET -> "TEX_IMAGE_2D_OFFSET";
+            case TEX_SUB_IMAGE_2D_OFFSET -> "TEX_SUB_IMAGE_2D_OFFSET";
             case BIND_VBO -> "BIND_VBO";
             default -> "UNKNOWN(" + opcode + ")";
         };
@@ -264,6 +268,8 @@ public final class GLCommand {
             case GLCommand.COPY_TEX_SUB_IMAGE_1D -> 28;
 
             case GLCommand.COPY_TEX_SUB_IMAGE_3D -> 40;
+
+            case GLCommand.TEX_IMAGE_2D_OFFSET, GLCommand.TEX_SUB_IMAGE_2D_OFFSET -> 44;
 
             case GLCommand.PATCH_PARAMETERFV -> {
                 final int count = memGetInt(ptr + 8);  // pname at +4, count at +8
