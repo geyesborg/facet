@@ -237,6 +237,15 @@ public final class HudCacheController {
     }
 
     public static void setLiveExclusionsOverride(java.util.List<String> exclusions) {
+        INSTANCE.applyLiveExclusionsOverride(exclusions);
+    }
+
+    /**
+     * Instance seat behind {@link #setLiveExclusionsOverride}: applying the set through the
+     * controller (rather than purely static state) lets the change reach the runtime bridge,
+     * and lets tests drive it with a recording bridge.
+     */
+    void applyLiveExclusionsOverride(java.util.List<String> exclusions) {
         exclusionsOverride = exclusions;
         LIVE_BY_NAME.clear();
         if (exclusions != null) {
