@@ -245,8 +245,9 @@ class CitRefusalContractTest {
 
     @Test
     void everyHonouredKeyStillInstalls() throws IOException {
+        // model= is not honoured yet: it refuses by name (#2770,
+        // CitModelRefusalContractTest) until the type=item seat lands.
         String text = ARMOR
-                + "model=diamond\n"
                 + "damage=10-20\ndamagePercentage=true\ndamageMask=0x0F\nstackSize=1-2\n"
                 + "enchantmentIDs=0 16\nenchantmentLevels=1-3\nweight=7\n"
                 + "nbt.display.Name=pattern:*Excal*\n";

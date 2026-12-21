@@ -214,7 +214,7 @@ public record CitRule(
      * (the same fail-closed shape as Random Entities' {@code SUPPORTED_PREFIXES}).
      */
     private static final Set<String> SUPPORTED_KEYS = Set.of(
-            "type", "items", "texture", "model",
+            "type", "items", "texture",
             "damage", "damagePercentage", "damageMask", "stackSize",
             "enchantments", "enchantmentIDs", "enchantmentLevels", "weight");
 
@@ -310,6 +310,14 @@ public record CitRule(
         }
         if (props.contains("hand")) {
             return "hand= is not supported (the hand condition cannot be matched yet)";
+        }
+        if (props.contains("model")) {
+            // #2770 ruling, option 1: model= refuses by name until the item
+            // seat exists. Installing the texture with the model silently
+            // dropped half-parses the rule; support lands with type=item
+            // (#2765) phase 2 and this refusal is lifted in that change.
+            return "model= is not supported (custom item models land with the "
+                    + "type=item seat)";
         }
         for (String token : props.tokens("enchantmentIDs")) {
             if (vanillaEnchantmentId(token) != null
