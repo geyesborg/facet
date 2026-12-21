@@ -1389,21 +1389,38 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * depth-remapped copy - sharing one field would hand a remapped array to a caller that already remapped and vice
      * versa.
      */
-    float[] lastReplayProjection;
+    static final int REPLAY_PROJECTION_SLOTS = 4;
+    final float[][] replayProjectionRing = new float[REPLAY_PROJECTION_SLOTS][];
+    int replayProjectionCursor;
 
 
     /**
-     * {@return a projection array a group may keep}: the previous one while every element matches, else a copy of
-     * {@code source}. The projection is constant through a pass, and the model replay cloned its scratch per draw.
+     * {@return a projection array a group may keep}: a cached copy when every element matches one of the
+     * last four replay projections, else a copy of {@code source}. Modded frames alternate between world,
+     * hand, sky, and GUI projections across model replays.
      */
     float[] facet$shareProjection(float[] source) {
-        float[] last = this.lastReplayProjection;
-        if (last != null && last.length == source.length && java.util.Arrays.equals(last, source)) {
-            return last;
+        int next = facet$findProjectionSlot(this.replayProjectionRing, this.replayProjectionCursor, source);
+        if (next >= 0) {
+            return this.replayProjectionRing[next];
         }
         float[] fresh = source.clone();
-        this.lastReplayProjection = fresh;
+        this.replayProjectionRing[this.replayProjectionCursor] = fresh;
+        this.replayProjectionCursor = (this.replayProjectionCursor + 1) & (REPLAY_PROJECTION_SLOTS - 1);
         return fresh;
+    }
+
+    static int facet$findProjectionSlot(float[][] ring, int cursor, float[] source) {
+        int mask = ring.length - 1;
+        for (int i = 0; i < ring.length; i++) {
+            int idx = (cursor - 1 - i) & mask;
+            float[] candidate = ring[idx];
+            if (candidate != null && candidate.length == source.length
+                    && java.util.Arrays.equals(candidate, source)) {
+                return idx;
+            }
+        }
+        return -1;
     }
 
     /**
@@ -29717,7 +29734,36 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
     }
 
+    static boolean facet$matchesFullAreaViewportTrackers(boolean flipped, int areaWidth, int areaHeight,
+            float near, float far,
+            int vpX, int vpY, int vpW, int vpH, float vpMinDepth, float vpMaxDepth,
+            int scX, int scY, int scW, int scH) {
+        if (areaWidth <= 0 || areaHeight <= 0) {
+            return false;
+        }
+        int expectedVpY = flipped ? PresentFlip.flipViewportY(areaHeight, 0) : 0;
+        int expectedVpH = flipped ? -areaHeight : areaHeight;
+        int expectedScY = flipped ? PresentFlip.flipY(areaHeight, 0, areaHeight) : 0;
+        return vpX == 0 && vpY == expectedVpY && vpW == areaWidth && vpH == expectedVpH
+                && scX == 0 && scY == expectedScY && scW == areaWidth && scH == areaHeight
+                && near == vpMinDepth && far == vpMaxDepth;
+    }
+
     void facet$setGroupViewport(MemoryStack stack, ImmediateGroup group, int areaWidth, int areaHeight) {
+        if (group.viewportValues == null && !group.scissorEnabled && !DRAW_STATE_CENSUS
+                && areaHeight == this.passAreaHeight
+                && this.immediateNarrowViewports >= 3 && this.immediateNarrowViewportLogs >= 8
+                && !(PeriodicLog.enabled() && (this.immediateNarrowViewports + 1) % 256 == 0)
+                && facet$matchesFullAreaViewportTrackers(facet$currentTargetFlipped(), areaWidth, areaHeight,
+                        group.depthRangeNear, group.depthRangeFar,
+                        this.passVpX, this.passVpY, this.passVpW, this.passVpH,
+                        this.passVpMinDepth, this.passVpMaxDepth,
+                        this.passScX, this.passScY, this.passScW, this.passScH)) {
+            this.immediateStatistics.noteStateSkipsViewport();
+            this.immediateStatistics.noteStateSkipsScissor();
+            this.immediateNarrowViewports++;
+            return;
+        }
         int[] viewport = facet$viewportOrArea(group.viewportValues, areaWidth, areaHeight,
                 this.fullAreaViewportScratch);
         // BH-13: the viewport is dynamic command state, so it is set for *every* group - and this is exactly where

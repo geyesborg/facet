@@ -345,25 +345,33 @@ public final class ImmediateGroup {
         this.target = target;
     }
 
-    /** The last state array handed to a constructed group; render thread only. */
-    private static int[] lastSharedState;
+    /** Recent immutable state arrays handed to constructed groups; render thread only. */
+    private static final int SHARED_STATE_SLOTS = 4;
+    private static final int[][] sharedStateRing = new int[SHARED_STATE_SLOTS][];
+    private static int sharedStateCursor;
 
     /**
-     * {@return the previous group's state array when {@code source} equals it, else a new copy}. Only without the
-     * pool: a pooled group writes into its own array on reuse, which a shared array cannot allow. Consecutive groups
-     * mostly differ in texture or matrix, not state, and the per-group copy was 3.5% of the client thread's allocation.
+     * {@return a cached state array matching {@code source}, else a new copy}. Only without the
+     * pool: a pooled group writes into its own array on reuse, which a shared array cannot allow. Modded
+     * frames alternate across a handful of blend/depth/alpha states, so a 4-slot ring avoids allocating
+     * a fresh copy on every state toggle.
      */
-    private static int[] sharedState(int[] source) {
+    static int[] sharedState(int[] source) {
         if (source == null) {
             return null;
         }
-        int[] last = lastSharedState;
-        if (last != null && java.util.Arrays.equals(last, source)) {
-            return last;
+        for (int i = 0; i < SHARED_STATE_SLOTS; i++) {
+            int idx = (sharedStateCursor - 1 - i) & (SHARED_STATE_SLOTS - 1);
+            int[] candidate = sharedStateRing[idx];
+            if (candidate != null && candidate.length == source.length
+                    && java.util.Arrays.equals(candidate, source)) {
+                return candidate;
+            }
         }
-        last = source.clone();
-        lastSharedState = last;
-        return last;
+        int[] fresh = source.clone();
+        sharedStateRing[sharedStateCursor] = fresh;
+        sharedStateCursor = (sharedStateCursor + 1) & (SHARED_STATE_SLOTS - 1);
+        return fresh;
     }
 
     static long poolRecycled;
