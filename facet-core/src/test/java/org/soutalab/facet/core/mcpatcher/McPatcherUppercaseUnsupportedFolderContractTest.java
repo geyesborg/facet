@@ -50,8 +50,14 @@ class McPatcherUppercaseUnsupportedFolderContractTest {
                 "assets/minecraft/optifine/ctm/glass.properties",
                 "assets/minecraft/optifine/CTM/glass.properties",
                 "assets/minecraft/optifine/guis/a.png",
-                "ASSETS/minecraft/optifine/GUI/a.png",
                 "assets/minecraft/optifine/GUI")).isEmpty(),
                 "supported kinds, wrong folders and a bare folder stay silent");
+        // Since #3198 the ASSETS segment folds too, so the same GUI file
+        // under an uppercase ASSETS root is a recognised pack path whose
+        // unsupported folder is reported, in its actual spelling.
+        assertEquals(List.of("custom GUI (ASSETS/minecraft/optifine/GUI/) x1"),
+                McPatcherPackScanner.unsupportedFeatures(List.of(
+                        "ASSETS/minecraft/optifine/GUI/a.png")),
+                "an uppercase ASSETS root is reported since #3198");
     }
 }

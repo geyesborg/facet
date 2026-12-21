@@ -418,30 +418,35 @@ public final class McPatcherPackScanner {
         sorted.sort(Comparator.naturalOrder());
         Map<CustomColors.Channel, String> out = new HashMap<>();
         for (String root : List.of("mcpatcher", "optifine")) {
-            // The root and colormap folders, channel stem and extension
-            // are recognised case-insensitively (a Windows-authored pack
-            // may ship OPTIFINE/COLORMAP/WATER.PNG), but the canonical
-            // lowercase spelling wins when both ship, so exact names are
-            // claimed before other cases (root rank, then folder rank,
-            // then stem, then extension).
-            for (boolean exactRoot : List.of(true, false)) {
-                for (boolean exactFolder : List.of(true, false)) {
-                    for (boolean exactStem : List.of(true, false)) {
-                        for (boolean exactPng : List.of(true, false)) {
-                            for (String path : sorted) {
-                                String[] seg = path.split("/");
-                                if (seg.length != 5 || !seg[0].equals("assets")
-                                        || !seg[2].equalsIgnoreCase(root)
-                                        || seg[2].equals(root) != exactRoot
-                                        || !seg[3].equalsIgnoreCase("colormap")
-                                        || seg[3].equals("colormap") != exactFolder
-                                        || seg[4].endsWith(".png") != exactPng) {
-                                    continue;
-                                }
-                                for (CustomColors.Channel channel : CustomColors.Channel.values()) {
-                                    if (isChannelColormap(seg[4], channel)
-                                            && seg[4].startsWith(channel.key + ".") == exactStem) {
-                                        out.putIfAbsent(channel, path);
+            // The assets, root and colormap folders, channel stem and
+            // extension are recognised case-insensitively (a
+            // Windows-authored pack may ship
+            // ASSETS/minecraft/OPTIFINE/COLORMAP/WATER.PNG), but the
+            // canonical lowercase spelling wins when both ship, so
+            // exact names are claimed before other cases (assets rank,
+            // then root rank, then folder rank, then stem, then
+            // extension).
+            for (boolean exactAssets : List.of(true, false)) {
+                for (boolean exactRoot : List.of(true, false)) {
+                    for (boolean exactFolder : List.of(true, false)) {
+                        for (boolean exactStem : List.of(true, false)) {
+                            for (boolean exactPng : List.of(true, false)) {
+                                for (String path : sorted) {
+                                    String[] seg = path.split("/");
+                                    if (seg.length != 5 || !seg[0].equalsIgnoreCase("assets")
+                                            || seg[0].equals("assets") != exactAssets
+                                            || !seg[2].equalsIgnoreCase(root)
+                                            || seg[2].equals(root) != exactRoot
+                                            || !seg[3].equalsIgnoreCase("colormap")
+                                            || seg[3].equals("colormap") != exactFolder
+                                            || seg[4].endsWith(".png") != exactPng) {
+                                        continue;
+                                    }
+                                    for (CustomColors.Channel channel : CustomColors.Channel.values()) {
+                                        if (isChannelColormap(seg[4], channel)
+                                                && seg[4].startsWith(channel.key + ".") == exactStem) {
+                                            out.putIfAbsent(channel, path);
+                                        }
                                     }
                                 }
                             }
@@ -486,13 +491,13 @@ public final class McPatcherPackScanner {
         Set<String> consumed = consumedColormaps(paths, colors, scanned);
         for (String path : paths) {
             String[] seg = path.split("/");
-            if (seg.length < 4 || !seg[0].equals("assets")) {
+            if (seg.length < 4 || !seg[0].equalsIgnoreCase("assets")) {
                 continue;
             }
             if (canonicalRoot(seg[2]) == null) {
                 continue;
             }
-            String root = "assets/" + seg[1] + "/" + seg[2];
+            String root = seg[0] + "/" + seg[1] + "/" + seg[2];
             if (seg.length >= 5 && seg[3].equalsIgnoreCase("colormap")
                     && hasPngExtension(seg[seg.length - 1])) {
                 if (!consumed.contains(path)) {
@@ -555,7 +560,7 @@ public final class McPatcherPackScanner {
         // by its mcpatcher twin; neither is a warnable orphan.
         for (String path : paths) {
             String[] seg = path.split("/");
-            if (seg.length == 5 && seg[0].equals("assets") && seg[3].equalsIgnoreCase("colormap")
+            if (seg.length == 5 && seg[0].equalsIgnoreCase("assets") && seg[3].equalsIgnoreCase("colormap")
                     && canonicalRoot(seg[2]) != null) {
                 for (CustomColors.Channel channel : CustomColors.Channel.values()) {
                     if (isChannelColormap(seg[4], channel)) {
@@ -646,7 +651,7 @@ public final class McPatcherPackScanner {
         List<String> found = new ArrayList<>();
         for (String path : allPaths) {
             String[] seg = path.split("/");
-            if (seg.length == 4 && seg[0].equals("assets") && isStemProperties(seg[3], "emissive")
+            if (seg.length == 4 && seg[0].equalsIgnoreCase("assets") && isStemProperties(seg[3], "emissive")
                     && canonicalRoot(seg[2]) != null) {
                 found.add(path);
             }
@@ -810,17 +815,19 @@ public final class McPatcherPackScanner {
     }
 
     /**
-     * {@code path} with its root folder, fixed-name root stem,
-     * kind folder and .properties extension in the canonical lowercase
+     * {@code path} with its assets folder, root folder, fixed-name
+     * root stem, kind folder and .properties extension in the
+     * canonical lowercase
      * spelling, so two spellings of one file dedupe and shadow across
      * cases; the scanned path itself keeps the pack's actual spelling.
      */
     private static String canonicalPackPath(String path) {
         String canonical = canonicalPropertiesPath(path);
         String[] seg = canonical.split("/", -1);
-        if (seg.length >= 4 && seg[0].equals("assets")) {
+        if (seg.length >= 4 && seg[0].equalsIgnoreCase("assets")) {
             String root = canonicalRoot(seg[2]);
             if (root != null) {
+                seg[0] = "assets";
                 seg[2] = root;
                 if (seg.length == 4) {
                     String stem = canonicalFixedStem(seg[3]);
@@ -842,28 +849,32 @@ public final class McPatcherPackScanner {
 
     /**
      * How canonical a spelling is, for both-ship precedence: an exact
-     * lowercase root outranks an exact lowercase fixed-name stem
-     * or kind folder, which outranks an exact lowercase extension,
-     * so {@code optifine/COLOR.properties} beats
-     * {@code OPTIFINE/color.properties} and the fully lowercase
-     * spelling beats both.
+     * lowercase assets folder outranks an exact lowercase root, which
+     * outranks an exact lowercase fixed-name stem or kind folder,
+     * which outranks an exact lowercase extension, so
+     * {@code assets/.../OPTIFINE/CTM/glass.PROPERTIES} beats
+     * {@code ASSETS/.../optifine/ctm/glass.properties} and the fully
+     * lowercase spelling beats both.
      */
     private static int spellingRank(String path) {
         String[] seg = path.split("/", -1);
         int rank = path.endsWith(".properties") ? 1 : 0;
-        if (seg.length == 4 && seg[0].equals("assets")) {
+        if (seg.length == 4 && seg[0].equalsIgnoreCase("assets")) {
             String stem = canonicalFixedStem(seg[3]);
             if (stem != null && seg[3].startsWith(stem + ".")) {
                 rank += 2;
             }
         }
-        if (seg.length >= 5 && seg[0].equals("assets")
+        if (seg.length >= 5 && seg[0].equalsIgnoreCase("assets")
                 && seg[3].equals(canonicalKind(seg[3]))) {
             rank += 2;
         }
-        if (seg.length >= 4 && seg[0].equals("assets")
+        if (seg.length >= 4 && seg[0].equalsIgnoreCase("assets")
                 && seg[2].equals(canonicalRoot(seg[2]))) {
             rank += 4;
+        }
+        if (seg.length >= 4 && seg[0].equals("assets")) {
+            rank += 8;
         }
         return rank;
     }
@@ -920,7 +931,7 @@ public final class McPatcherPackScanner {
             return null;
         }
         String[] seg = path.split("/");
-        if (seg.length < 4 || !seg[0].equals("assets")) {
+        if (seg.length < 4 || !seg[0].equalsIgnoreCase("assets")) {
             return null;
         }
         String root = canonicalRoot(seg[2]);
