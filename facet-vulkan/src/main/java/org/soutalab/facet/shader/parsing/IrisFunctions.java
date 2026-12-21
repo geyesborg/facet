@@ -89,6 +89,22 @@ public class IrisFunctions {
 				IrisFunctions.addUnaryOpJOML("negate", VectorType.VEC2, Vector2f::negate);
 				IrisFunctions.addUnaryOpJOML("negate", VectorType.VEC3, Vector3f::negate);
 				IrisFunctions.addUnaryOpJOML("negate", VectorType.VEC4, Vector4f::negate);
+
+				// GLSL unary plus is the identity on arithmetic
+				// operands; only the binary "+" was registered, so
+				// +x / a + +b failed to parse and dropped the whole
+				// custom uniform. Same operand kinds as negate
+				// above (bool/bvec stay unregistered and fail
+				// closed, as in GLSL); vector results are fresh
+				// copies via addUnaryOpJOML/addIntVecUnary, never
+				// the operand instance itself.
+				IrisFunctions.<I2IFunction>addVectorizable("plus", (a) -> a);
+				IrisFunctions.addIntVecUnary("plus", (a) -> a);
+				IrisFunctions.<F2FFunction>add("plus", (a) -> a);
+
+				IrisFunctions.addUnaryOpJOML("plus", VectorType.VEC2, (a, dest) -> dest.set(a));
+				IrisFunctions.addUnaryOpJOML("plus", VectorType.VEC3, (a, dest) -> dest.set(a));
+				IrisFunctions.addUnaryOpJOML("plus", VectorType.VEC4, (a, dest) -> dest.set(a));
 			}
 		}
 		{
