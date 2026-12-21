@@ -291,11 +291,11 @@ public final class CitMatcher {
             return null;
         }
         String want = expected.startsWith("!") ? expected.substring(1) : expected;
-        if (want.startsWith("raw:")) {
+        if (hasPrefix(want, "raw:")) {
             return rawRefusal(want.substring("raw:".length()));
         }
         for (String regexForm : new String[]{"regex:", "iregex:"}) {
-            if (want.startsWith(regexForm)) {
+            if (hasPrefix(want, regexForm)) {
                 try {
                     Pattern.compile(want.substring(regexForm.length()));
                 } catch (PatternSyntaxException e) {
@@ -303,7 +303,7 @@ public final class CitMatcher {
                 }
             }
         }
-        if (want.startsWith("range:") && parseRange(want.substring("range:".length())) == null) {
+        if (hasPrefix(want, "range:") && parseRange(want.substring("range:".length())) == null) {
             return "invalid range (" + want.substring("range:".length()) + ")";
         }
         if (hasExistsPrefix(want)) {
@@ -317,7 +317,18 @@ public final class CitMatcher {
 
     /** Whether {@code s} carries the {@code exists:} prefix in any case. */
     private static boolean hasExistsPrefix(String s) {
-        return s.regionMatches(true, 0, "exists:", 0, "exists:".length());
+        return hasPrefix(s, "exists:");
+    }
+
+    /**
+     * Whether {@code s} carries a value-form prefix in any case.
+     * The prefixes are reserved spellings like {@code exists:}
+     * (REGEX: means regex:, as CIT type/hand/boolean values
+     * already accept any case); the body after the prefix and
+     * plain values keep their exact case.
+     */
+    private static boolean hasPrefix(String s, String prefix) {
+        return s.regionMatches(true, 0, prefix, 0, prefix.length());
     }
 
     private static boolean valueMatches(Object value, String want) {
@@ -325,23 +336,23 @@ public final class CitMatcher {
             return false;
         }
         String actual = stringForm(value);
-        if (want.startsWith("regex:")) {
+        if (hasPrefix(want, "regex:")) {
             return Pattern.compile(want.substring("regex:".length())).matcher(actual).matches();
         }
-        if (want.startsWith("iregex:")) {
+        if (hasPrefix(want, "iregex:")) {
             return Pattern.compile(want.substring("iregex:".length()),
                     Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(actual).matches();
         }
-        if (want.startsWith("pattern:")) {
+        if (hasPrefix(want, "pattern:")) {
             return globMatches(want.substring("pattern:".length()), actual, false);
         }
-        if (want.startsWith("ipattern:")) {
+        if (hasPrefix(want, "ipattern:")) {
             return globMatches(want.substring("ipattern:".length()), actual, true);
         }
-        if (want.startsWith("range:")) {
+        if (hasPrefix(want, "range:")) {
             return rangeMatches(value, want.substring("range:".length()));
         }
-        if (want.startsWith("raw:")) {
+        if (hasPrefix(want, "raw:")) {
             return rawMatches(value, want.substring("raw:".length()));
         }
         return actual.equals(want);
@@ -362,7 +373,7 @@ public final class CitMatcher {
      */
     private static String rawRefusal(String body) {
         for (String prefix : new String[]{"pattern:", "ipattern:", "regex:", "iregex:"}) {
-            if (body.startsWith(prefix)) {
+            if (hasPrefix(body, prefix)) {
                 String inner = body.substring(prefix.length());
                 if (prefix.contains("regex")) {
                     try {
@@ -374,7 +385,7 @@ public final class CitMatcher {
                 return inner.isEmpty() ? "invalid raw (" + body + ")" : null;
             }
         }
-        if (body.startsWith("range:") || hasExistsPrefix(body)) {
+        if (hasPrefix(body, "range:") || hasExistsPrefix(body)) {
             return "raw:" + body.substring(0, body.indexOf(':') + 1)
                     + " values are not supported";
         }
@@ -386,16 +397,16 @@ public final class CitMatcher {
         if (raw == null) {
             return false;
         }
-        if (body.startsWith("pattern:")) {
+        if (hasPrefix(body, "pattern:")) {
             return globMatches(body.substring("pattern:".length()), raw, false);
         }
-        if (body.startsWith("ipattern:")) {
+        if (hasPrefix(body, "ipattern:")) {
             return globMatches(body.substring("ipattern:".length()), raw, true);
         }
-        if (body.startsWith("regex:")) {
+        if (hasPrefix(body, "regex:")) {
             return Pattern.compile(body.substring("regex:".length())).matcher(raw).matches();
         }
-        if (body.startsWith("iregex:")) {
+        if (hasPrefix(body, "iregex:")) {
             return Pattern.compile(body.substring("iregex:".length()),
                     Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(raw).matches();
         }
