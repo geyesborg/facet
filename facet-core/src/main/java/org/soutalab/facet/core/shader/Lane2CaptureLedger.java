@@ -243,15 +243,40 @@ public final class Lane2CaptureLedger {
             };
         }
 
-        /** Whether this input's kind casts into the shadow window. */
+        /**
+         * Whether this input's kind casts into the shadow window.
+         *
+         * <p>The caster set is deliberate (issue #2776 ruling): ENTITY,
+         * BLOCK_ENTITY, TESR, MODEL, WATER and ITEM cast. Every other kind
+         * is excluded as a decision, not an oversight, and adding a kind is
+         * a per-kind seat with its own cost shape and visual leg - never a
+         * switch flip here:
+         *
+         * <ul>
+         *   <li>PARTICLE: many small translucent quads; unbudgeted shadow
+         *       cost for a feature no pack leg has priced yet.</li>
+         *   <li>HAND: one near-camera draw whose shadow would mostly land
+         *       on whatever the player faces, and the seat interacts with
+         *       the hand program and its depth handling; last, and only
+         *       with that interaction designed.</li>
+         *   <li>CLOUD: large and slow-moving, so shadow-map reuse could
+         *       carry it, but that budget interaction is unmeasured.</li>
+         *   <li>WEATHER: screen-filling precipitation; the cost shape is
+         *       the whole weather volume every shadow rebuild.</li>
+         *   <li>The overlay kinds (ENTITY_GLOWING outline pass, ARMOR_GLINT,
+         *       SPIDER_EYES) replay geometry the entity's own capture
+         *       already casts, so casting them again would double the
+         *       silhouette under a state that is not the caster's.</li>
+         *   <li>SKY, DESTROY, WORLD_BORDER, BEACON_BEAM and OTHER name no
+         *       world geometry a shadow map should receive.</li>
+         * </ul>
+         */
         public boolean castsShadow() {
             return switch (kind) {
-                // The overlay kinds (glowing outline pass, armor/item glint,
-                // spider eyes) stay out: they replay geometry the entity's own
-                // capture already casts, so casting them again would double the
-                // silhouette under a state that is not the caster's.
                 case ENTITY, BLOCK_ENTITY, TESR, MODEL, WATER, ITEM -> true;
-                default -> false;
+                case SKY, PARTICLE, HAND, CLOUD, WEATHER, DESTROY, WORLD_BORDER,
+                        BEACON_BEAM, ARMOR_GLINT, SPIDER_EYES, ENTITY_GLOWING,
+                        OTHER -> false;
             };
         }
 
