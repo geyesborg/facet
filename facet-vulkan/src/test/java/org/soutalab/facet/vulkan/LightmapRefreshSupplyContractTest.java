@@ -9,6 +9,7 @@ import java.nio.file.Paths;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -109,6 +110,52 @@ class LightmapRefreshSupplyContractTest {
                 0, 0, 0, 0}, bytes,
                 "channels swap ARGB to RGBA and the game's alpha byte is kept");
         assertEquals(0, Lane2ImmediateRecorder.facet$argbToRgba(new int[0]).remaining());
+    }
+
+    /**
+     * #3127: the owner-pixel supply must not report success from stale full
+     * content when the current array could not be uploaded. Executes the
+     * production seat on a device-free mirror that already holds full
+     * content: a mismatched owner extent, a sub-minimum side, and an upload
+     * that throws (no device behind the test mirror) all answer false,
+     * while the neighbours that already answered false keep doing so. The
+     * exact-pixels success case needs a live device, so it is pinned by the
+     * return shape: {@code usable} (true on that path) gates the answer.
+     */
+    @Test
+    void unusableOwnerSupplyDoesNotReportStaleFullContentAsSuccess() throws Exception {
+        Lane2ImmediateRecorder recorder = new Lane2ImmediateRecorder(null, null, null);
+        VulkanGlTexture stale = fullMirror(16, 16);
+        assertFalse(recorder.facet$uploadLightmapOwnerPixels(stale, new int[64], 8),
+                "owner extent mismatching the mirror is not a successful re-supply");
+        assertFalse(recorder.facet$uploadLightmapOwnerPixels(stale, new int[1], 1),
+                "a sub-minimum side is not a successful re-supply");
+        assertFalse(recorder.facet$uploadLightmapOwnerPixels(stale, new int[256], 16),
+                "an upload that throws is not a successful re-supply");
+        assertFalse(recorder.facet$uploadLightmapOwnerPixels(null, new int[256], 16),
+                "no mirror stays a failure");
+        assertFalse(recorder.facet$uploadLightmapOwnerPixels(mirror(16, 16), new int[64], 8),
+                "a mirror without full content stays a failure");
+        String supply = window(read(RECORDER), "private boolean facet$uploadLightmapOwnerPixels(", 2600);
+        assertTrue(supply.contains("return usable && image.hasFullContent();"),
+                "usable gates the answer, so the exact-pixels uploadFromImage=false case still succeeds");
+    }
+
+    private static VulkanGlTexture mirror(int width, int height) throws Exception {
+        VulkanGlTexture image = VulkanGlTexture.uncreatedForTest();
+        java.lang.reflect.Field w = VulkanGlTexture.class.getDeclaredField("width");
+        java.lang.reflect.Field h = VulkanGlTexture.class.getDeclaredField("height");
+        w.setAccessible(true);
+        h.setAccessible(true);
+        w.setInt(image, width);
+        h.setInt(image, height);
+        return image;
+    }
+
+    private static VulkanGlTexture fullMirror(int width, int height) throws Exception {
+        VulkanGlTexture image = mirror(width, height);
+        image.markFullContentArrived();
+        return image;
     }
 
     private static Path findRepoFile(String repoRelative) {
