@@ -380,7 +380,10 @@ public final class CemModelParser {
                 // G5 reads sizeAdd only (never sizesAdd)
                 float sizeAdd = optionalFloat(bObj, "sizeAdd", 0.0f);
 
-                if (bObj.containsKey("textureOffset")) {
+                // An explicit null is absent, as in every optional* helper: it must not
+                // switch the box out of per-face UV mode into textureOffset mode.
+                CemJson textureOffset = bObj.get("textureOffset");
+                if (textureOffset != null && !(textureOffset instanceof CemJson.Null)) {
                     int[] uv = optionalIntPair(bObj, "textureOffset", 0, 0);
                     // G5 casts width/height/depth to int in textureOffset mode
                     out.add(new CemBox(
