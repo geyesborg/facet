@@ -287,12 +287,13 @@ public class Program {
             for (int stage : stages) backend.attachShader(linked, stage);
             backend.linkProgram(linked);
             if (backend.linkRefusalReason(linked) == DirectGlRefusalCensus.Reason.COMPILE_TIMEOUT) {
-                // The variant's compile is still running past the frame budget
-                // (#3117): defer instead of failing the link. The catch below
-                // releases the half-built program and stages; the abandoned
-                // compile's harvest makes the next attempt a cache hit.
-                throw new FfpCompileDeferredException(
-                        "FFP variant compile exceeded the frame budget (vk=0x%s, fk=%s); deferring to the harvested result"
+                // The variant's compile outlived the shaderc deadline: surface
+                // it as a typed timeout instead of the generic link failure
+                // (#3117). The catch below releases the half-built program and
+                // stages; the abandoned compile's harvest makes a later
+                // attempt at this variant a disk-cache hit.
+                throw new FfpCompileTimeoutException(
+                        "FFP variant compile exceeded the shaderc deadline (vk=0x%s, fk=%s); its late result will be cached"
                                 .formatted(Long.toHexString(vk.pack()), fk));
             }
             requireLinked(backend, linked, vk, fk);

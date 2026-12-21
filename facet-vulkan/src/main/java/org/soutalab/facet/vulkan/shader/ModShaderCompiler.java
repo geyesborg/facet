@@ -48,50 +48,6 @@ public final class ModShaderCompiler {
         return Long.getLong("facet.shaderc.timeoutMs", DEFAULT_COMPILE_TIMEOUT_MS).longValue();
     }
 
-    private static final ThreadLocal<Long> MAX_WAIT_OVERRIDE_MS = new ThreadLocal<>();
-
-    /**
-     * Bounds how long compiles on the calling thread may hold their caller, for the
-     * duration of the returned scope. The configured deadline
-     * ({@link #compileTimeoutMs()}) still applies; the effective wait is the smaller
-     * of the two. Intended for callers on a frame budget (the FFP variant path,
-     * #3117): a compile that outlives the budget is refused for this attempt and
-     * harvested when its worker finishes, exactly like a deadline timeout, so the
-     * next attempt is served from the cache instead of paying the join again. The
-     * budget must be positive. Closing the scope restores the previous override,
-     * so scopes nest.
-     */
-    public static AutoCloseable withMaxWaitMs(long maxWaitMs) {
-        if (maxWaitMs <= 0L) {
-            throw new IllegalArgumentException("maxWaitMs must be positive: " + maxWaitMs);
-        }
-        final Long previous = MAX_WAIT_OVERRIDE_MS.get();
-        MAX_WAIT_OVERRIDE_MS.set(maxWaitMs);
-        return () -> {
-            if (previous == null) {
-                MAX_WAIT_OVERRIDE_MS.remove();
-            } else {
-                MAX_WAIT_OVERRIDE_MS.set(previous);
-            }
-        };
-    }
-
-    /** The wait a compile on this thread is currently bounded by. */
-    private static long effectiveTimeoutMs() {
-        final long configured = compileTimeoutMs();
-        final Long override = MAX_WAIT_OVERRIDE_MS.get();
-        if (override == null) {
-            return configured;
-        }
-        return configured <= 0L ? override : Math.min(configured, override);
-    }
-
-    /** Test seam: the max-wait override in force on this thread, or 0 when none. */
-    static long currentMaxWaitOverrideMs() {
-        final Long override = MAX_WAIT_OVERRIDE_MS.get();
-        return override == null ? 0L : override;
-    }
-
     /**
      * A compile that did not finish within {@link #compileTimeoutMs()}. A distinct type so a caller can
      * tell "this stage is slow" (a later attempt may hit the harvested cache entry) from "this stage is
@@ -263,7 +219,7 @@ public final class ModShaderCompiler {
      * {@link ShadercTimeoutException}; the flight itself continues and its late result is cached.
      */
     private static byte[] joinFlight(java.util.concurrent.CompletableFuture<byte[]> existing) {
-        long timeoutMs = effectiveTimeoutMs();
+        long timeoutMs = compileTimeoutMs();
         try {
             if (timeoutMs > 0L) {
                 return existing.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
@@ -334,7 +290,7 @@ public final class ModShaderCompiler {
     private static byte[] compileWithShaderc(String source, int shaderKind, String sourceKey,
             java.util.function.Consumer<byte[]> lateResultHarvest, Runnable lateSettled) {
         boolean vertex = shaderKind == org.lwjgl.util.shaderc.Shaderc.shaderc_vertex_shader;
-        long timeoutMs = effectiveTimeoutMs();
+        long timeoutMs = compileTimeoutMs();
         if (!available()) {
             throw new IllegalStateException("shaderc unavailable: " + unavailableReason());
         }

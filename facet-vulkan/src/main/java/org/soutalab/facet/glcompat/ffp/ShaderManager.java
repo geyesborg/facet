@@ -338,17 +338,12 @@ public final class ShaderManager {
 
     private void commitVariant(long vkPacked, int fkLen) {
         // The candidate key travels in the scratch array; the committed key
-        // state below is only overwritten once a program actually exists. A
-        // deferred first-seen compile (#3117) returns null: the previous
-        // program stays bound for this frame and the key state stays
-        // uncommitted, so the next preDraw retries the same variant - by then
-        // the abandoned compile's harvest normally makes it a cache hit.
-        // Deferral requires a fallback: with no program bound yet, the variant
-        // compiles synchronously rather than dropping the frame's draws.
-        final Program program = cache.getOrCreate(vkPacked, currentFKScratch, fkLen, currentProgram != null);
-        if (program == null) {
-            return;
-        }
+        // state below is only overwritten once the program actually exists.
+        // The previous shape committed the key state before creating: a failed
+        // create left the manager reporting an unbuilt variant as current
+        // while the old program stayed bound, and the next preDraw never
+        // retried the variant.
+        final Program program = cache.getOrCreate(vkPacked, currentFKScratch, fkLen);
         currentVertexKeyPacked = vkPacked;
         System.arraycopy(currentFKScratch, 0, currentFKPacked, 0, fkLen);
         currentFKLen = fkLen;
