@@ -184,6 +184,21 @@ public record CtmRule(
     }
 
     /**
+     * Why a present {@code heights=} value refuses the rule, or {@code null}
+     * when it is absent or carries a token. A blank value tokenises to the
+     * empty list that means "absent", so the rule installed widened to the
+     * legacy {@code minHeight}/{@code maxHeight} pair (or unbounded) that
+     * {@code heights=} replaces; a garbled token already drops the rule via
+     * the {@code null} list from {@link #parseHeights}.
+     */
+    public static String heightsRefusal(McPatcherProperties props) {
+        if (props.contains("heights") && props.tokens("heights").isEmpty()) {
+            return "heights= has no height range";
+        }
+        return null;
+    }
+
+    /**
      * Why a present {@code faces=} / {@code biomes=} value refuses the rule, or
      * {@code null} when both are absent or valid. An unrecognised face token
      * silently never matched, an empty value read as unrestricted, and an
