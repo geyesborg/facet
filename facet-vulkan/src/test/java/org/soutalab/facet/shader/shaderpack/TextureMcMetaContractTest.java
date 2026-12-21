@@ -111,6 +111,30 @@ class TextureMcMetaContractTest {
     }
 
     @Test
+    void anUppercaseMcMetaSidecarAppliesAndLowercaseWins(@TempDir Path shaders) throws IOException {
+        ShaderPack pack = pack(shaders);
+        Files.write(shaders.resolve("tex.png"), new byte[] {1, 2, 3});
+        // Windows-authored spelling only: filtering must not be silently lost.
+        Files.writeString(shaders.resolve("tex.png.MCMETA"), "{\"texture\": {\"blur\": true, \"clamp\": true}}");
+        TextureFilteringData data = filtering(pack.readTexture(shaders, "tex.png"));
+        assertTrue(data.shouldBlur());
+        assertTrue(data.shouldClamp());
+        // Both spellings ship: canonical lowercase wins.
+        Files.writeString(shaders.resolve("tex.png.mcmeta"), "{\"texture\": {\"blur\": false, \"clamp\": true}}");
+        data = filtering(pack.readTexture(shaders, "tex.png"));
+        assertFalse(data.shouldBlur());
+        assertTrue(data.shouldClamp());
+        // Present but unreadable lowercase does not fall through to uppercase.
+        Files.writeString(shaders.resolve("tex.png.mcmeta"), "{ not json");
+        assertDefaults(filtering(pack.readTexture(shaders, "tex.png")));
+        // Raw-texture helper site shares the fallback.
+        Files.writeString(shaders.resolve("lut.MCMETA"), "{\"texture\": {\"blur\": false, \"clamp\": false}}");
+        data = ShaderPack.readMcMetaFiltering(shaders.resolve("lut.mcmeta"), "lut.mcmeta", true, true);
+        assertFalse(data.shouldBlur());
+        assertFalse(data.shouldClamp());
+    }
+
+    @Test
     void aValidMcMetaStillApplies(@TempDir Path shaders) throws IOException {
         ShaderPack pack = pack(shaders);
         Files.write(shaders.resolve("tex.png"), new byte[] {1, 2, 3});
