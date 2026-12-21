@@ -5118,6 +5118,11 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 recordClearToAttachment(command);
                 this.clearedTransparentBlack = (clearColor[0] == 0.0f && clearColor[1] == 0.0f && clearColor[2] == 0.0f && clearColor[3] == 0.0f);
                 this.clears++;
+                // #1494 K34: every recorded clear of this pair takes the next
+                // order tag, so a publish door can state whether the pair's
+                // last clear was recorded before or after its producing
+                // window. Audit interval only; a no-op in every other run.
+                Discrim1494PresentProbe.noteK34PairClear(this.colorImage);
             }
         }
 
@@ -5200,6 +5205,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                     && this.deferredClearColour[0] == 0.0f && this.deferredClearColour[1] == 0.0f
                     && this.deferredClearColour[2] == 0.0f && this.deferredClearColour[3] == 0.0f;
             this.clears++;
+            Discrim1494PresentProbe.noteK34PairClear(this.colorImage);
         }
 
         /**
@@ -5397,6 +5403,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                             (mask & 0x0100) != 0, channelMask, maskedDraw);
                     this.clearedTransparentBlack = false;
                     this.clears++;
+                    Discrim1494PresentProbe.noteK34PairClear(this.colorImage);
                     return;
                 }
                 VkImageSubresourceRange range = VkImageSubresourceRange.calloc(stack).levelCount(1).layerCount(1);
@@ -5432,6 +5439,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                     this.clearedTransparentBlack = (rgba[0] == 0.0f && rgba[1] == 0.0f && rgba[2] == 0.0f && rgba[3] == 0.0f);
                 }
                 this.clears++;
+                Discrim1494PresentProbe.noteK34PairClear(this.colorImage);
             }
         }
 
@@ -5618,6 +5626,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                     this.clearedTransparentBlack = (cc[0] == 0.0f && cc[1] == 0.0f && cc[2] == 0.0f && cc[3] == 0.0f);
                 }
                 this.clears++;
+                Discrim1494PresentProbe.noteK34PairClear(this.colorImage);
             }
         }
 

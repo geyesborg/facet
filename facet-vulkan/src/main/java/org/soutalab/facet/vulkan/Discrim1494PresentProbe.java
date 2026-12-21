@@ -1491,6 +1491,11 @@ public final class Discrim1494PresentProbe {
         k32ProvByHandle.clear();
         k32ProvClassByHandle.clear();
         k32ProvSnapshotDone = false;
+        k34LedgerHead = 0;
+        k34LedgerCount = 0;
+        k34NextWindowSeq = 0;
+        k34NextTag = 0L;
+        k34LastClearTagByImage.clear();
         return auditK21Text;
     }
 
@@ -2666,10 +2671,12 @@ public final class Discrim1494PresentProbe {
     // the evidence that separates the two.
     private static int k33DoorLines;
 
-    /** Pure: one K33 door-ordering line's text form. */
+    /** Pure: one K33 door-ordering line's text form (the K34 fields ride at the tail, PREREG-K34). */
     static String k33DoorText(int guest, long identity, long frame, int pairCreations, int pairClears,
             int queuedForIdentity, int recordedForIdentity, boolean currentGroupForIdentity,
-            long gameClearsQueued, long gameClearsInPass) {
+            long gameClearsQueued, long gameClearsInPass,
+            long k34DoorTag, int k34LastWindowSeq, long k34LastWindowTag, long k34LastWindowDraws,
+            long k34LastClearTag) {
         return "FACET_K33_DOOR guest=" + guest
                 + " identity=0x" + Long.toHexString(identity)
                 + " frame=" + frame
@@ -2679,18 +2686,135 @@ public final class Discrim1494PresentProbe {
                 + " recordedForIdentity=" + recordedForIdentity
                 + " currentGroupForIdentity=" + currentGroupForIdentity
                 + " gameClearsQueued=" + gameClearsQueued
-                + " gameClearsInPass=" + gameClearsInPass;
+                + " gameClearsInPass=" + gameClearsInPass
+                + " k34DoorTag=" + k34DoorTag
+                + " k34LastWindowSeq=" + k34LastWindowSeq
+                + " k34LastWindowTag=" + k34LastWindowTag
+                + " k34LastWindowDraws=" + k34LastWindowDraws
+                + " k34LastClearTag=" + k34LastClearTag;
     }
 
     /** M33 seat: one publish-door chain-pair observation, printed at door time while the K32 census is armed. */
     public static synchronized void noteK33Door(int guest, long identity, long frame, int pairCreations,
             int pairClears, int queuedForIdentity, int recordedForIdentity, boolean currentGroupForIdentity,
-            long gameClearsQueued, long gameClearsInPass) {
+            long gameClearsQueued, long gameClearsInPass, long pairImage) {
         if (!k32ShouldCensus() || k33DoorLines >= 64) return;
         k33DoorLines++;
+        long[] k34 = applyK34DoorJoin(pairImage, k32TotalDraws());
         System.out.println("[Facet] " + k33DoorText(guest, identity, frame, pairCreations, pairClears,
                 queuedForIdentity, recordedForIdentity, currentGroupForIdentity,
-                gameClearsQueued, gameClearsInPass));
+                gameClearsQueued, gameClearsInPass,
+                k34[0], (int) k34[1], k34[2], k34[3], k34[4]));
+    }
+
+    // #1494 K34 (PREREG-K34): the K33-C observation stood - at both publish
+    // doors of the audit frame the censused pair held only its clear - but
+    // the K33 door's group counters watch the Lane 2 immediate-group queue,
+    // which this pair's producer never enters: the chain is Category B
+    // (non-vanilla-program), so its GL is Lane 3's ordinary work and the
+    // producing draw reaches the pair through a Lane 3 pass window, not a
+    // Lane 2 group. What remains open is the recording order inside the
+    // Lane 3 replay among three events for the pair: the pair's own clear,
+    // the window that stores into the pair image, and the publish door.
+    // While the census is armed, each of the three takes the next value of
+    // one shared order counter (k34NextTag), so a door line states the
+    // relative order directly: k34DoorTag is this publication's own tag,
+    // k34LastWindow* the newest window recorded against the pair image at
+    // door time, and k34LastClearTag the tag of the clear the K33
+    // pairClears count last counted. A producing window whose tag exceeds
+    // a door's tag was recorded after that publish (band K34-A); one
+    // already present with draws at door time was recorded before it
+    // (K34-B's premise); no producing window on any door line of the frame
+    // is K34-C. The window ledger is fed by the same pair-pass begin seat
+    // as the K32 pair ledger (both dynamic-rendering funnels, Lane 3's
+    // sink included) and closes in lockstep with it.
+    private static final int K34_LEDGER_CAP = 64;
+    private static final long[] k34Images = new long[K34_LEDGER_CAP];
+    private static final int[] k34Seqs = new int[K34_LEDGER_CAP];
+    private static final long[] k34Tags = new long[K34_LEDGER_CAP];
+    private static final long[] k34DrawsStart = new long[K34_LEDGER_CAP];
+    private static final long[] k34DrawsEnd = new long[K34_LEDGER_CAP];
+    private static int k34LedgerHead;
+    private static int k34LedgerCount;
+    private static int k34NextWindowSeq;
+    private static long k34NextTag;
+    private static final java.util.HashMap<Long, Long> k34LastClearTagByImage =
+            new java.util.HashMap<>();
+
+    /** Pure: one K34 window's draw count, closed or still open at {@code now}. */
+    static long k34WindowDraws(long drawsStart, long drawsEnd, long now) {
+        long end = drawsEnd >= 0L ? drawsEnd : now;
+        return Math.max(0L, end - drawsStart);
+    }
+
+    /** K34 seat: one window recorded against a pair image, tagged in recording order. */
+    static synchronized void applyK34WindowBegin(long image, long drawsStart) {
+        if (image == 0L) return;
+        int slot = k34LedgerHead;
+        k34Images[slot] = image;
+        k34Seqs[slot] = k34NextWindowSeq++;
+        k34Tags[slot] = ++k34NextTag;
+        k34DrawsStart[slot] = drawsStart;
+        k34DrawsEnd[slot] = -1L;
+        k34LedgerHead = (slot + 1) % K34_LEDGER_CAP;
+        if (k34LedgerCount < K34_LEDGER_CAP) {
+            k34LedgerCount++;
+        }
+    }
+
+    /** K34 seat: closes the still-open ledger windows, in lockstep with the K32 pair ledger. */
+    static synchronized void applyK34CloseWindows(long drawsEnd) {
+        for (int n = 0; n < k34LedgerCount; n++) {
+            int slot = (k34LedgerHead - 1 - n + K34_LEDGER_CAP) % K34_LEDGER_CAP;
+            if (k34DrawsEnd[slot] >= 0L) break;
+            k34DrawsEnd[slot] = drawsEnd;
+        }
+    }
+
+    /** K34 seat: one clear recorded against a pair image, tagged in recording order. */
+    static synchronized void applyK34PairClear(long image) {
+        if (image == 0L) return;
+        k34LastClearTagByImage.put(image, ++k34NextTag);
+    }
+
+    /** K34 clear seat as the pair's own clear sites call it: audit interval only. */
+    public static synchronized void noteK34PairClear(long image) {
+        if (!k32ShouldCensus() || image == 0L) return;
+        applyK34PairClear(image);
+    }
+
+    /**
+     * K34 door join: this publication's own order tag, plus the pair
+     * image's newest window (seq / tag / draws) and newest clear tag at
+     * door time, as {doorTag, lastWindowSeq, lastWindowTag, lastWindowDraws,
+     * lastClearTag}. Seq, tags and draws are -1 when no window was recorded
+     * against the image in this interval; the clear tag is -1 likewise.
+     */
+    static synchronized long[] applyK34DoorJoin(long image, long now) {
+        long doorTag = ++k34NextTag;
+        int lastSeq = -1;
+        long lastTag = -1L;
+        long lastDraws = -1L;
+        for (int n = 0; n < k34LedgerCount; n++) {
+            int slot = (k34LedgerHead - 1 - n + K34_LEDGER_CAP) % K34_LEDGER_CAP;
+            if (k34Images[slot] != image) continue;
+            lastSeq = k34Seqs[slot];
+            lastTag = k34Tags[slot];
+            lastDraws = k34WindowDraws(k34DrawsStart[slot], k34DrawsEnd[slot], now);
+            break;
+        }
+        Long clearTag = k34LastClearTagByImage.get(image);
+        return new long[] { doorTag, lastSeq, lastTag, lastDraws,
+                clearTag == null ? -1L : clearTag.longValue() };
+    }
+
+    /** Package-private test helper so contract tests exercise the real K34 state without a device. */
+    static synchronized void resetK34ForTest() {
+        k34LedgerHead = 0;
+        k34LedgerCount = 0;
+        k34NextWindowSeq = 0;
+        k34NextTag = 0L;
+        k34LastClearTagByImage.clear();
     }
 
     /**
@@ -2807,6 +2931,10 @@ public final class Discrim1494PresentProbe {
         if (k32PairLedgerCount < K32_PAIR_LEDGER_CAP) {
             k32PairLedgerCount++;
         }
+        // #1494 K34: the same window, order-tagged, while the census is armed.
+        if (k32ShouldCensus()) {
+            applyK34WindowBegin(image, drawsStart);
+        }
     }
 
     static synchronized void closeOpenK32PairPass(long drawsEnd) {
@@ -2815,6 +2943,8 @@ public final class Discrim1494PresentProbe {
             if (k32PairDrawsEnd[slot] >= 0L) break;
             k32PairDrawsEnd[slot] = drawsEnd;
         }
+        // #1494 K34: the tagged ledger closes in lockstep with the pair ledger.
+        applyK34CloseWindows(drawsEnd);
     }
 
     /** #1494 K32 B2: returns {guest, image, width, height, trueLayout} for post-submit readback, or null. */

@@ -10776,7 +10776,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             offTarget.chainPairCreations(identity), offTarget.chainPairClears(identity),
                             queuedForIdentity, recordedForIdentity,
                             this.currentGroupUsed && this.currentGroupTarget == identity,
-                            this.gameClearsQueued, this.gameClearsInPassArm);
+                            this.gameClearsQueued, this.gameClearsInPassArm,
+                            // #1494 K34: the pair's colour image, so the door line can
+                            // join the order tags of its windows and its last clear.
+                            image);
                 }
             } else {
                 offTarget.ensureOffTarget(this.targetWidth, this.targetHeight);
