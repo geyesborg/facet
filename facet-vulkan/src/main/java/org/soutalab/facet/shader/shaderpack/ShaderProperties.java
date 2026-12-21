@@ -700,6 +700,20 @@ public class ShaderProperties {
 							+ "\" in shaders.properties: expected flip.<pass>.<buffer>");
 					return;
 				}
+				// A whitespace-bearing pass or buffer
+				// (flip.foo\ bar.colortex0, flip.composite.colortex0\ foo -
+				// an escaped space in the properties key, tab escape the
+				// same) is the same phantom explicit flip: no pass or
+				// buffer name contains whitespace. Refuse log-and-drop
+				// here only, so texture.<stage>.<sampler> in the shared
+				// two-arg handler stays untouched; plain,
+				// dimension-qualified and any-case forms unchanged.
+				if (pass.chars().anyMatch(Character::isWhitespace)
+						|| buffer.chars().anyMatch(Character::isWhitespace)) {
+					ShaderLogger.LOGGER.warn("Ignoring malformed flip directive \"" + key
+							+ "\" in shaders.properties: expected flip.<pass>.<buffer>");
+					return;
+				}
 				handleBooleanValue(key, value, shouldFlip -> {
 					explicitFlips.computeIfAbsent(pass, _pass -> new Object2BooleanOpenHashMap<>())
 							.put(buffer, shouldFlip);
