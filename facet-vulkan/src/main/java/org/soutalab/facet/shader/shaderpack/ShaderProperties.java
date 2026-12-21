@@ -790,9 +790,14 @@ public class ShaderProperties {
                 // above and a slash in the type refuses as an unknown
                 // type in addVariable, but the name was not judged. A
                 // GLSL identifier has no dimension-qualified form, so
-                // any slash is malformed. Refuse log-and-drop like
-                // the slash image/customTexture names.
-                if (parts[1].indexOf('/') >= 0) {
+                // any slash is malformed, and a whitespace-bearing
+                // name (variable.float.foo\ bar, an escaped space in
+                // the properties key) is the same phantom, since no
+                // GLSL identifier contains whitespace. Refuse
+                // log-and-drop like the slash image/customTexture
+                // names.
+                if (parts[1].indexOf('/') >= 0
+                        || parts[1].chars().anyMatch(Character::isWhitespace)) {
                     ShaderLogger.LOGGER.warn("Custom variables should take the form of `variable.<type>.<name> = <expression>. Ignoring " + key);
                     return;
                 }
@@ -806,11 +811,13 @@ public class ShaderProperties {
 					ShaderLogger.LOGGER.warn("Custom uniforms sould take the form of `uniform.<type>.<name> = <expression>. Ignoring " + key);
 					return;
 				}
-				// Slash-name sibling of the variable. handler above:
-				// uniform.float.foo/bar stores a phantom custom uniform
-				// no GLSL identifier lookup can match. Refuse
+				// Slash/whitespace-name sibling of the variable.
+				// handler above: uniform.float.foo/bar and
+				// uniform.float.foo\ bar store a phantom custom
+				// uniform no GLSL identifier lookup can match. Refuse
 				// log-and-drop; named and any-case forms unchanged.
-				if (parts[1].indexOf('/') >= 0) {
+				if (parts[1].indexOf('/') >= 0
+						|| parts[1].chars().anyMatch(Character::isWhitespace)) {
 					ShaderLogger.LOGGER.warn("Custom uniforms should take the form of `uniform.<type>.<name> = <expression>. Ignoring " + key);
 					return;
 				}
