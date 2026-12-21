@@ -132,7 +132,9 @@ class BvecCustomDeclarationContractTest {
         ShaderFrameState state = new ShaderFrameState();
         CustomUniforms.Builder builder = new CustomUniforms.Builder();
         builder.addVariable("bvec3", "wrongType", "vec3(1.0)", true);
-        builder.addVariable("bvec3", "shortArgs", "bvec3(is_sneaking)", true);
+        // Two scalars for a bvec3 is under-filled and still refuses;
+        // the single-scalar form is the GLSL splat (#2851) and resolves.
+        builder.addVariable("bvec3", "shortArgs", "bvec3(is_sneaking, is_on_ground)", true);
         builder.addVariable("uvec2", "stillUnknown", "uvec2(1, 2)", true);
         builder.addVariable("bvec2", "good", "bvec2(is_on_ground, is_sneaking)", true);
         assertEquals(3, builder.variableCount(),
