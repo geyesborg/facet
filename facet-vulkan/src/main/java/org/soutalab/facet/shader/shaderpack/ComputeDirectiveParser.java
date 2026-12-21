@@ -41,9 +41,9 @@ public class ComputeDirectiveParser {
 
 		try {
 			source.setWorkGroups(new Vector3i(
-				Integer.parseInt(parts[0]),
-				Integer.parseInt(parts[1]),
-				Integer.parseInt(parts[2])));
+				ConstDirectiveParser.parseGlslInt(parts[0]),
+				ConstDirectiveParser.parseGlslInt(parts[1]),
+				ConstDirectiveParser.parseGlslInt(parts[2])));
 		} catch (NumberFormatException e) {
 			ShaderLogger.LOGGER.error("Failed to process " + directive, e);
 		}
