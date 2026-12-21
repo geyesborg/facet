@@ -302,12 +302,30 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 				}
 
 				try {
-					consumer.accept(new Vector4f(
+					Vector4f parsed = new Vector4f(
 						Float.parseFloat(parts[0]),
 						Float.parseFloat(parts[1]),
 						Float.parseFloat(parts[2]),
 						Float.parseFloat(parts[3])
-					));
+					);
+
+					// The only vec4 consumers are the colortex/shadowcolor
+					// clear colours. A NaN/Infinity component (including an
+					// overflowing literal such as 1e999) would clear those
+					// buffers to a non-finite colour every frame and poison
+					// the deferred/composite derivations sampling them, so
+					// refuse it and keep the default/earlier clear colour,
+					// like the scalar directive validation. Finite
+					// components outside 0..1 stay accepted: HDR clears are
+					// legitimate.
+					if (!Float.isFinite(parsed.x) || !Float.isFinite(parsed.y)
+							|| !Float.isFinite(parsed.z) || !Float.isFinite(parsed.w)) {
+						ShaderLogger.LOGGER.error("Failed to process " + directive +
+							": vec4 components must be finite, keeping the current value");
+						return;
+					}
+
+					consumer.accept(parsed);
 				} catch (NumberFormatException e) {
 					ShaderLogger.LOGGER.error("Failed to process " + directive, e);
 				}
