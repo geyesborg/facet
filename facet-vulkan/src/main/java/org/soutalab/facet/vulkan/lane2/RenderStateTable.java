@@ -986,6 +986,12 @@ public final class RenderStateTable {
 
     /** A {@code glFog} parameter by pname, the fog mixin's own routing (0x0B65 mode, 0x0B62 density, 0x0B63 start, 0x0B64 end, 0x855A fog-distance mode). */
     public void setFogParameter(int pname, float value) {
+        // Refuse an unknown pname or an out-of-range mode/density/distance value before the fed
+        // flag moves: counting it as a feed defeated the black-fog guard (issue #3072). The rule
+        // is the fog owner's, shared so the two stores cannot drift.
+        if (!ImmediateFogState.validParameter(pname, value)) {
+            return;
+        }
         if (this.fogMirrorSyncDepth == 0) {
             this.fogParametersFed = true;
         }
