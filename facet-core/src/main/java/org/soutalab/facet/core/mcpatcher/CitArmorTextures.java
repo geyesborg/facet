@@ -136,7 +136,13 @@ public final class CitArmorTextures {
     /** {@code assets/<namespace>/<path>} → {@code <namespace>:<path>}. */
     private static String toResourceLocation(String resolved) {
         String[] seg = resolved.split("/", 3);
-        if (seg.length == 3 && "assets".equals(seg[0])) {
+        // resolveSource preserves the pack's ASSETS/ spelling (bare names
+        // beside an ASSETS/... properties file, the ~/ form and a raw
+        // ASSETS/... reference all carry it), so the segment is recognised
+        // in any case: an exact match would fall through to a dead
+        // minecraft:ASSETS/minecraft/... location. Namespace and path
+        // spelling are the author's and stay untouched.
+        if (seg.length == 3 && "assets".equalsIgnoreCase(seg[0])) {
             return seg[1] + ":" + seg[2];
         }
         return "minecraft:" + resolved;
