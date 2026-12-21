@@ -55,9 +55,15 @@ public class MutableOptionValues implements OptionValues {
 				return;
 			}
 
-			if (value.equals("false")) {
+			// A boolean value typed manually into the config .txt
+			// (BLOOM=TRUE) is unchecked before it reaches here, and
+			// profile booleans already canonicalise any case, so
+			// recognise the spelling stripped any-case instead of
+			// reading it as invalid and keeping the default.
+			String token = value.trim();
+			if (token.equalsIgnoreCase("false")) {
 				booleanValue = OptionalBoolean.FALSE;
-			} else if (value.equals("true")) {
+			} else if (token.equalsIgnoreCase("true")) {
 				booleanValue = OptionalBoolean.TRUE;
 			} else {
 				// Invalid value specified, ignore it
