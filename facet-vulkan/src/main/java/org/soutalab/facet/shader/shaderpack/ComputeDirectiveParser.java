@@ -20,7 +20,13 @@ public class ComputeDirectiveParser {
 
 		ivec3Args = ivec3Args.substring(1, ivec3Args.length() - 1);
 
-		String[] parts = ivec3Args.split(",");
+		// Limit -1 keeps the trailing empty segment: without it
+		// ivec3(2, 2, 2,) splits to three arguments and lands as
+		// the genuine dispatch (and ivec3(4,) as the splat),
+		// silently overwriting an earlier valid declaration - the
+		// trailing alias shape the variable./uniform. handlers
+		// refuse. The empty argument then fails arity below.
+		String[] parts = ivec3Args.split(",", -1);
 
 		for (int i = 0; i < parts.length; i++) {
 			parts[i] = parts[i].trim();
@@ -76,7 +82,10 @@ public class ComputeDirectiveParser {
 
 		vec2Args = vec2Args.substring(1, vec2Args.length() - 1);
 
-		String[] parts = vec2Args.split(",");
+		// Trailing-comma sibling of the ivec3 form above: split
+		// with limit -1 so vec2(0.5, 0.5,) and vec2(0.5,) refuse
+		// by arity instead of aliasing the genuine dispatch.
+		String[] parts = vec2Args.split(",", -1);
 
 		for (int i = 0; i < parts.length; i++) {
 			parts[i] = parts[i].trim();
