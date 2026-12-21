@@ -658,14 +658,8 @@ public final class SkyLayer {
         if (parts.length != 2) {
             return -1;
         }
-        int hh;
-        int mm;
-        try {
-            hh = Integer.parseInt(parts[0].trim());
-            mm = Integer.parseInt(parts[1].trim());
-        } catch (NumberFormatException e) {
-            return -1;
-        }
+        int hh = parseTimeField(parts[0]);
+        int mm = parseTimeField(parts[1]);
         if (hh < 0 || hh > 23 || mm < 0 || mm > 59) {
             return -1;
         }
@@ -692,22 +686,35 @@ public final class SkyLayer {
         if (parts.length < 2 || parts.length > 3) {
             return -1;
         }
-        int hh;
-        int mm;
-        int ss = 0;
-        try {
-            hh = Integer.parseInt(parts[0].trim());
-            mm = Integer.parseInt(parts[1].trim());
-            if (parts.length == 3) {
-                ss = Integer.parseInt(parts[2].trim());
-            }
-        } catch (NumberFormatException e) {
-            return -1;
-        }
+        int hh = parseTimeField(parts[0]);
+        int mm = parseTimeField(parts[1]);
+        int ss = parts.length == 3 ? parseTimeField(parts[2]) : 0;
         if (hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59) {
             return -1;
         }
         return hh * 3600 + mm * 60 + ss;
+    }
+
+    /**
+     * One {@code hh}/{@code mm}/{@code ss} field: plain digits only.
+     * {@link Integer#parseInt} would also accept a leading {@code +}
+     * ({@code +12:30}, {@code 12:+30}) and signed zero ({@code -0:30})
+     * as the plain form, even though the {@code hh:mm[:ss]} grammar
+     * writes neither and negative/garbled fields already return
+     * {@code -1} invalid, mirroring the sky range ends.
+     *
+     * @return the field value, or {@code -1} if not plain digits.
+     */
+    private static int parseTimeField(String raw) {
+        String t = raw.trim();
+        if (t.isEmpty() || !t.chars().allMatch(c -> c >= '0' && c <= '9')) {
+            return -1;
+        }
+        try {
+            return Integer.parseInt(t);
+        } catch (NumberFormatException e) {
+            return -1;
+        }
     }
 
     private static double secondsToAngleRadians(int seconds) {
