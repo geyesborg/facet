@@ -863,7 +863,14 @@ public class ShaderProperties {
 			});
 
             handlePassDirective("variable.", key, value, true, pass -> {
-                String[] parts = pass.split("\\.");
+                // Limit -1 keeps trailing empty segments: without it
+                // variable.float.foo. splits to [float, foo] and lands
+                // as the genuine foo entry, silently overwriting it
+                // depending on order via a distinct Properties key -
+                // the alias shape the bufferObject/indirect index
+                // handlers refuse. The empty-name check below then
+                // also refuses variable.float. itself.
+                String[] parts = pass.split("\\.", -1);
                 if (parts.length != 2) {
                     ShaderLogger.LOGGER.warn("Custom variables should take the form of `variable.<type>.<name> = <expression>. Ignoring " + key);
                     return;
@@ -880,7 +887,7 @@ public class ShaderProperties {
                 // GLSL identifier contains whitespace. Refuse
                 // log-and-drop like the slash image/customTexture
                 // names.
-                if (parts[1].indexOf('/') >= 0
+                if (parts[1].isEmpty() || parts[1].indexOf('/') >= 0
                         || parts[1].chars().anyMatch(Character::isWhitespace)) {
                     ShaderLogger.LOGGER.warn("Custom variables should take the form of `variable.<type>.<name> = <expression>. Ignoring " + key);
                     return;
@@ -890,7 +897,10 @@ public class ShaderProperties {
             });
 
 			handlePassDirective("uniform.", key, value, true, pass -> {
-				String[] parts = pass.split("\\.");
+				// Trailing-dot sibling of the variable. handler above:
+				// split with limit -1 so uniform.float.foo. refuses
+				// by arity instead of aliasing the genuine foo entry.
+				String[] parts = pass.split("\\.", -1);
 				if (parts.length != 2) {
 					ShaderLogger.LOGGER.warn("Custom uniforms sould take the form of `uniform.<type>.<name> = <expression>. Ignoring " + key);
 					return;
@@ -900,7 +910,7 @@ public class ShaderProperties {
 				// uniform.float.foo\ bar store a phantom custom
 				// uniform no GLSL identifier lookup can match. Refuse
 				// log-and-drop; named and any-case forms unchanged.
-				if (parts[1].indexOf('/') >= 0
+				if (parts[1].isEmpty() || parts[1].indexOf('/') >= 0
 						|| parts[1].chars().anyMatch(Character::isWhitespace)) {
 					ShaderLogger.LOGGER.warn("Custom uniforms should take the form of `uniform.<type>.<name> = <expression>. Ignoring " + key);
 					return;
