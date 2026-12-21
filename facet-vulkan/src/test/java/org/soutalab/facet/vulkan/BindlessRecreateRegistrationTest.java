@@ -67,17 +67,17 @@ class BindlessRecreateRegistrationTest {
 
     /**
      * Every seat that replaces the view or sampler fires the hook: the image recreation
-     * (resize, re-upload at a new extent, materialize) and the three sampler rebuilds
-     * (record confirmation, reach raise, reach lowering). These are exactly the seats
-     * that bump the generation, so the counts move together.
+     * (resize, re-upload at a new extent, materialize) and the four sampler rebuilds
+     * (record confirmation, reach raise, reach lowering, guest base level). These are
+     * exactly the seats that bump the generation, so the counts move together.
      */
     @Test
     void everyHandleReplacementSeatFiresTheHook() throws IOException {
         String texture = read(TEXTURE);
-        assertEquals(4, occurrences(texture, "facet$noteHandlesChanged();"),
-                "image recreation plus the three sampler rebuilds fire the hook");
-        assertEquals(4, occurrences(texture, "this.generation++;"),
-                "the generation bumps at the same four handle-replacement seats");
+        assertEquals(5, occurrences(texture, "facet$noteHandlesChanged();"),
+                "image recreation plus the four sampler rebuilds fire the hook");
+        assertEquals(5, occurrences(texture, "this.generation++;"),
+                "the generation bumps at the same five handle-replacement seats");
         int create = texture.indexOf("private void createImageResources(");
         int createSampler = texture.indexOf("private void createSampler()", create);
         assertTrue(create >= 0 && createSampler > create
