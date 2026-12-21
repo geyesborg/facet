@@ -1543,6 +1543,19 @@ public final class DirectGlStateTracker {
     // -- sync objects ---------------------------------------------------------------------
 
     public long fenceSync(int condition, int flags) {
+        // GL accepts exactly one condition, GL_SYNC_GPU_COMMANDS_COMPLETE, and no
+        // flags: anything else generates GL_INVALID_ENUM (condition) or
+        // GL_INVALID_VALUE (flags) and returns NULL, minting no sync object.
+        // This seat minted a live sync for any garbage, which glIsSync then
+        // answered true for and waits reported signaled.
+        if (condition != GL_SYNC_GPU_COMMANDS_COMPLETE) {
+            recordError(0x0500); // GL_INVALID_ENUM
+            return 0L;
+        }
+        if (flags != 0) {
+            recordError(0x0501); // GL_INVALID_VALUE
+            return 0L;
+        }
         // Sync ids come from the one shared window (GlsmNameLedger): this tracker used to
         // run a private counter from 1, so its fences shared numbers with the capture
         // entry's syncs while the existence answers (glIsSync, SEM_IS_OBJECT) consulted
