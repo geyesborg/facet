@@ -310,6 +310,9 @@ public class ShaderProperties {
 			// TODO: Custom uniforms
 
 			handlePassDirective("scale.", key, value, true, pass -> {
+				if (refuseEmptyPassName(key, pass)) {
+					return;
+				}
 				float scale, offsetX = 0.0f, offsetY = 0.0f;
 				String[] parts = value.strip().split("\\s+");
 
@@ -344,6 +347,9 @@ public class ShaderProperties {
 			});
 
 			handlePassDirective("size.buffer.", key, value, true, pass -> {
+				if (refuseEmptyPassName(key, pass)) {
+					return;
+				}
                 final String[] parts = value.strip().split("\\s+");
 
 				if (parts.length != 2) {
@@ -359,6 +365,9 @@ public class ShaderProperties {
 			});
 
 			handlePassDirective("alphaTest.", key, value, true, pass -> {
+				if (refuseEmptyPassName(key, pass)) {
+					return;
+				}
 				String token = singleToken(value);
 				if ("off".equals(token) || "false".equals(token)) {
 					alphaTestOverrides.put(pass, AlphaTestOverride.OFF);
@@ -407,6 +416,9 @@ public class ShaderProperties {
 			});
 
 			handlePassDirective("blend.", key, value, true, pass -> {
+				if (refuseEmptyPassName(key, pass)) {
+					return;
+				}
 				if (BufferBlendDirective.isPerBufferKey(key)) {
 
 					if (!bufferBlendingSupport.isSupported()) {
@@ -458,6 +470,9 @@ public class ShaderProperties {
 			});
 
 			handlePassDirective("indirect.", key, value, true, pass -> {
+				if (refuseEmptyPassName(key, pass)) {
+					return;
+				}
 				// The pointer reaches vkCmdDispatchIndirect unchecked downstream
 				// (PackSsboArena.fill passes the offset through and even creates a
 				// scratch slot for an undeclared buffer index), so validate here:
@@ -895,6 +910,20 @@ public class ShaderProperties {
 		}
 
 		return false;
+	}
+
+	// scale. / size.buffer. / alphaTest. / blend. / indirect. name no
+	// pass, but each handler keyed its override map by the empty
+	// string - a phantom entry no program lookup can ever match.
+	// Refuse log-and-drop, like the empty profile/screen/image
+	// names; one warn line per malformed directive.
+	private boolean refuseEmptyPassName(String key, String pass) {
+		if (!pass.isEmpty()) {
+			return false;
+		}
+		ShaderLogger.LOGGER.warn("Ignoring directive \"" + key
+				+ "\" in shaders.properties: empty pass name");
+		return true;
 	}
 
 	private void handlePassDirective(String prefix, String key, String value, Consumer<String> handler) {
