@@ -3,10 +3,14 @@ package org.soutalab.facet.shader;
 import org.joml.Matrix2f;
 import org.joml.Matrix3f;
 import org.joml.Matrix4f;
+import org.joml.Vector2f;
+import org.joml.Vector3f;
+import org.joml.Vector4f;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.shader.parsing.IrisFunctions;
 import org.soutalab.facet.shader.parsing.IrisOptions;
 import org.soutalab.facet.shader.parsing.MatrixType;
+import org.soutalab.facet.shader.parsing.VectorType;
 import org.soutalab.facet.shader.stareval.element.ExpressionElement;
 import org.soutalab.facet.shader.stareval.expression.ConstantExpression;
 import org.soutalab.facet.shader.stareval.expression.Expression;
@@ -29,9 +33,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * failed to resolve and the whole uniform was dropped. These pins resolve
  * and evaluate every single-argument matrix form through the real parser +
  * resolver: the shared upper-left block is copied and any remainder is
- * filled with identity. Neighbour pins cover the diagonal forms, the bare
- * variable path, nested calls, and the multi-argument matrix shapes that
- * stay unregistered.
+ * filled with identity. The scalar and column-vector forms
+ * (mat2(1.0, 2.0, 3.0, 4.0), mat3(col0, col1, col2), mat4 with
+ * sixteen scalars) were likewise unregistered and dropped; they
+ * resolve in GLSL column-major order. Neighbour pins cover the
+ * diagonal forms, the bare variable path, nested calls, and the
+ * mixed scalar/vector shapes that stay unregistered.
  */
 class IrisFunctionsMatrixConstructorContractTest {
 
@@ -174,15 +181,35 @@ class IrisFunctionsMatrixConstructorContractTest {
     }
 
     @Test
-    void multiArgumentMatrixConstructorsStillDrop() throws Exception {
-        // matN(scalar, ...) and matN(vecM, ...) shapes are a different
-        // kind of constructor and stay unregistered.
+    void scalarConstructorsAreColumnMajor() throws Exception {
+        assertColumns(M2, evaluate(MatrixType.MAT2, "mat2(1.0, 2.0, 3.0, 4.0)").objectReturn);
+        assertColumns(M3, evaluate(MatrixType.MAT3,
+                "mat3(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0)").objectReturn);
+        assertColumns(M4, evaluate(MatrixType.MAT4,
+                "mat4(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0,"
+                        + " 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0)").objectReturn);
+    }
+
+    @Test
+    void columnVectorConstructors() throws Exception {
+        Map<String, ConstantExpression> variables = Map.of(
+                "v2", constant(VectorType.VEC2, new Vector2f(1, 2)),
+                "v3", constant(VectorType.VEC3, new Vector3f(1, 2, 3)),
+                "v4", constant(VectorType.VEC4, new Vector4f(1, 2, 3, 4)));
+        assertColumns(M2, evaluate(MatrixType.MAT2, "mat2(v2, vec2(3.0, 4.0))", variables).objectReturn);
+        assertColumns(new float[][]{{1, 2, 3}, {1, 2, 3}, {7, 8, 9}},
+                evaluate(MatrixType.MAT3, "mat3(v3, v3, vec3(7.0, 8.0, 9.0))", variables).objectReturn);
+        assertColumns(new float[][]{{1, 2, 3, 4}, {1, 2, 3, 4}, {1, 2, 3, 4}, {13, 14, 15, 16}},
+                evaluate(MatrixType.MAT4,
+                        "mat4(v4, v4, v4, vec4(13.0, 14.0, 15.0, 16.0))", variables).objectReturn);
+    }
+
+    @Test
+    void mixedMatrixConstructorsStillDrop() throws Exception {
+        // Mixed scalar/vector shapes and the empty form stay
+        // unregistered and fail closed.
         assertThrows(RuntimeException.class,
-                () -> evaluate(MatrixType.MAT4,
-                        "mat4(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)"));
-        assertThrows(RuntimeException.class,
-                () -> evaluate(MatrixType.MAT4,
-                        "mat4(vec4(1, 0, 0, 0), vec4(0, 1, 0, 0), vec4(0, 0, 1, 0), vec4(0, 0, 0, 1))"));
+                () -> evaluate(MatrixType.MAT2, "mat2(vec2(1.0, 2.0), 3.0, 4.0)"));
         assertThrows(RuntimeException.class,
                 () -> evaluate(MatrixType.MAT2, "mat2()"));
     }

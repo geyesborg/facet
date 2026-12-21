@@ -1378,6 +1378,24 @@ public class IrisFunctions {
 			add("mat4", new MatrixConversionConstructor(MatrixType.MAT4, MatrixType.MAT4, m -> new Matrix4f((Matrix4f) m)));
 		}
 
+		// GLSL matrix constructors from scalars and from column
+		// vectors: mat2(1.0, 2.0, 3.0, 4.0), mat3(col0, col1, col2),
+		// mat4 with sixteen scalars, in column-major order. Only
+		// the diagonal and matN(matM) forms above existed, so these
+		// calls dropped the whole custom uniform. Mixed
+		// scalar/vector shapes stay unregistered and fail closed.
+		{
+			MatrixType<?>[] matrixTypes = {null, null, MatrixType.MAT2, MatrixType.MAT3, MatrixType.MAT4};
+			for (int size = 2; size <= 4; size++) {
+				Type[] scalars = new Type[size * size];
+				Arrays.fill(scalars, Type.Float);
+				add("mat" + size, new MatrixColumnConstructor(matrixTypes[size], size, scalars));
+				Type[] columns = new Type[size];
+				Arrays.fill(columns, floatVecType(size));
+				add("mat" + size, new MatrixColumnConstructor(matrixTypes[size], size, columns));
+			}
+		}
+
 		// accessors
 		{
 			// is this the best way to do these?
