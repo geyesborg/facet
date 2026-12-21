@@ -194,7 +194,11 @@ class GlCapabilitiesWhitelistContractTest {
                 "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/capture/DirectGlCaptureEntry.java"));
         assertFalse(source.contains("startsWith(\"GL_\")"),
                 "the reflective all-true fill over the capabilities fields must not return");
-        assertTrue(source.contains("SUPPORTED_EXTENSIONS"),
+        // The whitelist itself moved to DirectGlCaptureCensus with the rest of
+        // the census split (issue #449); the entry only delegates to it.
+        String censusSource = Files.readString(locate(
+                "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/capture/DirectGlCaptureCensus.java"));
+        assertTrue(censusSource.contains("SUPPORTED_EXTENSIONS"),
                 "the advertised set must come from the explicit whitelist");
     }
 
