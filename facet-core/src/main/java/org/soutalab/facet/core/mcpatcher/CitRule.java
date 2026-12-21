@@ -89,10 +89,10 @@ public record CitRule(
         Map<String, String> nbt = new LinkedHashMap<>();
         Map<String, String> layerTextures = new LinkedHashMap<>();
         for (Map.Entry<String, List<String>> e : props.asMap().entrySet()) {
-            if (e.getKey().startsWith("nbt.") && !e.getValue().isEmpty()) {
+            if (hasPrefix(e.getKey(), "nbt.") && !e.getValue().isEmpty()) {
                 nbt.put(e.getKey().substring("nbt.".length()), e.getValue().get(e.getValue().size() - 1));
             }
-            if (e.getKey().startsWith("texture.") && !e.getValue().isEmpty()
+            if (hasPrefix(e.getKey(), "texture.") && !e.getValue().isEmpty()
                     && layerKey(e.getKey().substring("texture.".length())) != null) {
                 String value = e.getValue().get(e.getValue().size() - 1).trim();
                 if (!value.isBlank()) {
@@ -101,7 +101,7 @@ public record CitRule(
                 }
             }
         }
-        String damageText = props.get("damage");
+        String damageText = value(props, "damage");
         boolean damagePercent = damageText != null && damageText.trim().endsWith("%");
         // damage=/stackSize= are lists in the era grammar (OptiFine template:
         // "List of damage values" / "List of stack sizes"), each token a value,
@@ -109,31 +109,116 @@ public record CitRule(
         // damageMin/damageMax keep the hull for existing readers.
         List<IntRange> damageRanges = rangesOf(
                 damagePercent ? stripPercent(damageText) : damageText, 0);
-        List<IntRange> stackRanges = rangesOf(props.get("stackSize"), 0);
+        List<IntRange> stackRanges = rangesOf(value(props, "stackSize"), 0);
         int[] damage = hull(damageRanges);
         int[] stack = hull(stackRanges);
         return new CitRule(
-                Type.parse(props.get("type")),
-                props.tokens("items"),
-                props.get("texture"),
+                Type.parse(value(props, "type")),
+                tokens(props, "items"),
+                value(props, "texture"),
                 Map.copyOf(layerTextures),
-                props.get("model"),
+                value(props, "model"),
                 damage[0], damage[1],
-                damagePercent || props.getBoolean("damagePercentage", false),
-                parseMask(props.get("damageMask")),
+                damagePercent || booleanValue(props, "damagePercentage", false),
+                parseMask(value(props, "damageMask")),
                 stack[0], stack[1],
                 damageRanges,
                 stackRanges,
                 enchantmentIds(props),
-                levels(props.tokens("enchantmentLevels")),
-                ranges(props.tokens("enchantmentIDs")),
-                ranges(props.tokens("enchantmentLevels")),
+                levels(tokens(props, "enchantmentLevels")),
+                ranges(tokens(props, "enchantmentIDs")),
+                ranges(tokens(props, "enchantmentLevels")),
                 Map.copyOf(nbt),
-                props.getInt("weight", 0),
+                intValue(props, "weight", 0),
                 sourceName,
                 enchantmentNameLevels(props));
     }
 
+
+
+    /**
+     * Known CIT keys are recognised in any case: a pack writing
+     * {@code TYPE=armor}, {@code ITEMS=} or {@code TEXTURE=} names the
+     * same keys the canonical spellings do (the {@code type} and
+     * {@code hand} values and the layer-sheet names already fold
+     * case), instead of refusing as {@code type=item} or an unknown
+     * key. The exact canonical spelling wins when both ship, so
+     * adding the variant never changes a pack that already worked.
+     * Only the key folds: an {@code nbt.} path keeps its case, since
+     * tag names are case-sensitive. The {@code author}/{@code comment}
+     * metadata exemption stays exact-case (#2755 pin).
+     */
+    private static String value(McPatcherProperties props, String key) {
+        if (props.contains(key)) {
+            return props.get(key);
+        }
+        String found = null;
+        for (Map.Entry<String, List<String>> e : props.asMap().entrySet()) {
+            if (e.getKey().equalsIgnoreCase(key) && !e.getValue().isEmpty()) {
+                found = e.getValue().get(e.getValue().size() - 1);
+            }
+        }
+        return found;
+    }
+
+    private static boolean contains(McPatcherProperties props, String key) {
+        for (String k : props.asMap().keySet()) {
+            if (k.equalsIgnoreCase(key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<String> tokens(McPatcherProperties props, String key) {
+        String v = value(props, key);
+        if (v == null || v.isBlank()) {
+            return List.of();
+        }
+        return List.of(v.trim().split("\\s+"));
+    }
+
+    /** The {@code items=} tokens, for the scanner's numeric-id resolution. */
+    public static List<String> itemsTokens(McPatcherProperties props) {
+        return tokens(props, "items");
+    }
+
+    private static int intValue(McPatcherProperties props, String key, int fallback) {
+        String v = value(props, key);
+        if (v == null) {
+            return fallback;
+        }
+        try {
+            return Integer.parseInt(v.trim());
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private static boolean booleanValue(McPatcherProperties props, String key, boolean fallback) {
+        String v = value(props, key);
+        if (v == null) {
+            return fallback;
+        }
+        return switch (v.trim().toLowerCase(Locale.ROOT)) {
+            case "true", "on", "yes" -> true;
+            case "false", "off", "no" -> false;
+            default -> fallback;
+        };
+    }
+
+    private static boolean hasPrefix(String key, String prefix) {
+        return key.regionMatches(true, 0, prefix, 0, prefix.length());
+    }
+
+    private static boolean knownKey(Set<String> keys, String key) {
+        for (String k : keys) {
+            if (k.equalsIgnoreCase(key)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /**
      * The layer seat a {@code texture.<name>} key names — {@code layer_1},
@@ -158,7 +243,7 @@ public record CitRule(
     private static Map<String, String> layerTextures(McPatcherProperties props) {
         Map<String, String> sheets = new LinkedHashMap<>();
         for (Map.Entry<String, List<String>> e : props.asMap().entrySet()) {
-            if (e.getKey().startsWith("texture.") && !e.getValue().isEmpty()
+            if (hasPrefix(e.getKey(), "texture.") && !e.getValue().isEmpty()
                     && layerKey(e.getKey().substring("texture.".length())) != null) {
                 String value = e.getValue().get(e.getValue().size() - 1).trim();
                 if (!value.isBlank()) {
@@ -180,7 +265,7 @@ public record CitRule(
         Map<String, String> seatOwner = new LinkedHashMap<>();
         for (Map.Entry<String, List<String>> e : props.asMap().entrySet()) {
             String key = e.getKey();
-            if (!key.startsWith("texture.")) {
+            if (!hasPrefix(key, "texture.")) {
                 continue;
             }
             String name = key.substring("texture.".length());
@@ -233,15 +318,15 @@ public record CitRule(
      * never be dropped. The scanner skips a refused rule and reports the reason.
      */
     public static String refusal(McPatcherProperties props) {
-        Type type = Type.parse(props.get("type"));
+        Type type = Type.parse(value(props, "type"));
         if (type != Type.ARMOR) {
-            String declared = props.get("type") == null ? "item" : props.get("type").trim();
+            String declared = value(props, "type") == null ? "item" : value(props, "type").trim();
             return "type=" + declared + " is not supported (only type=armor is)";
         }
-        if (props.tokens("items").isEmpty()) {
+        if (tokens(props, "items").isEmpty()) {
             return "items= is missing, so the rule would match every item";
         }
-        for (String token : props.tokens("items")) {
+        for (String token : tokens(props, "items")) {
             if (!validItemToken(token)) {
                 // A garbled token used to install and then never match any
                 // registry name, so the rule was dead with no diagnostic.
@@ -253,11 +338,11 @@ public record CitRule(
         if (layerRefusal != null) {
             return layerRefusal;
         }
-        if ((props.get("texture") == null || props.get("texture").isBlank())
+        if ((value(props, "texture") == null || value(props, "texture").isBlank())
                 && layerTextures(props).isEmpty()) {
             return "texture= is missing (and no texture.<material>_layer_1/2 sheet is named)";
         }
-        String damage = props.get("damage");
+        String damage = value(props, "damage");
         if (damage != null) {
             String d = damage.trim();
             boolean percentSuffix = d.endsWith("%");
@@ -275,13 +360,13 @@ public record CitRule(
                 if (outside(token, 0, Integer.MAX_VALUE)) {
                     return "damage=" + d + " is below 0, which no item has";
                 }
-                if ((percentSuffix || props.getBoolean("damagePercentage", false))
+                if ((percentSuffix || booleanValue(props, "damagePercentage", false))
                         && outside(token, 0, 100)) {
                     return "damage=" + d + " is a percentage outside 0-100";
                 }
             }
         }
-        String stack = props.get("stackSize");
+        String stack = value(props, "stackSize");
         if (stack != null) {
             List<String> tokens = listTokens(stack);
             if (tokens.isEmpty()
@@ -294,7 +379,7 @@ public record CitRule(
                 }
             }
         }
-        String mask = props.get("damageMask");
+        String mask = value(props, "damageMask");
         if (mask != null && mask.isBlank()) {
             // Present but empty parsed to a null mask (no masking), widening
             // the rule to every damage value instead of refusing whole.
@@ -303,21 +388,21 @@ public record CitRule(
         if (mask != null && !validMask(mask)) {
             return "damageMask=" + mask.trim() + " is not a decimal or 0x hex number";
         }
-        String weight = props.get("weight");
+        String weight = value(props, "weight");
         if (weight != null && !validInt(weight)) {
             return "weight=" + weight.trim() + " is not a whole number";
         }
-        String percentage = props.get("damagePercentage");
+        String percentage = value(props, "damagePercentage");
         if (percentage != null && !validBoolean(percentage)) {
             return "damagePercentage=" + percentage.trim() + " is not true or false";
         }
-        if (props.contains("enchantments") && props.contains("enchantmentIDs")) {
+        if (contains(props, "enchantments") && contains(props, "enchantmentIDs")) {
             // enchantmentIDs is the legacy alias of enchantments=, not a second
             // condition; which list would win is undefined, so refuse whole.
             return "enchantments= and enchantmentIDs= are aliases; name the list once";
         }
-        if (props.contains("enchantments")) {
-            List<String> names = props.tokens("enchantments");
+        if (contains(props, "enchantments")) {
+            List<String> names = tokens(props, "enchantments");
             if (names.isEmpty()) {
                 return "enchantments= has no names, so the rule would match unenchanted items";
             }
@@ -329,18 +414,18 @@ public record CitRule(
                 }
             }
         }
-        if (props.contains("hand")) {
+        if (contains(props, "hand")) {
             // #2756 ruling, option 2: hand=any is the no-restriction it
             // grammatically is, accepted at the armor seat. main/off have no
             // honest reading for worn armor and keep refusing whole, naming
             // the value, until the item seat gives them meaning.
-            String hand = props.get("hand") == null ? "" : props.get("hand").trim();
+            String hand = value(props, "hand") == null ? "" : value(props, "hand").trim();
             if (!hand.equalsIgnoreCase("any")) {
                 return "hand=" + hand + " is not supported (only hand=any is, "
                         + "until the item seat exists)";
             }
         }
-        if (props.contains("model")) {
+        if (contains(props, "model")) {
             // #2770 ruling, option 1: model= refuses by name until the item
             // seat exists. Installing the texture with the model silently
             // dropped half-parses the rule; support lands with type=item
@@ -348,15 +433,15 @@ public record CitRule(
             return "model= is not supported (custom item models land with the "
                     + "type=item seat)";
         }
-        if (props.contains("enchantmentIDs") && props.tokens("enchantmentIDs").isEmpty()) {
+        if (contains(props, "enchantmentIDs") && tokens(props, "enchantmentIDs").isEmpty()) {
             // Present but empty left no id condition, so the rule matched
             // unenchanted items; the enchantments= alias already refused this.
             return "enchantmentIDs= has no ids, so the rule would match unenchanted items";
         }
-        if (props.contains("enchantmentLevels") && props.tokens("enchantmentLevels").isEmpty()) {
+        if (contains(props, "enchantmentLevels") && tokens(props, "enchantmentLevels").isEmpty()) {
             return "enchantmentLevels= has no levels, so the rule would match any level";
         }
-        for (String token : props.tokens("enchantmentIDs")) {
+        for (String token : tokens(props, "enchantmentIDs")) {
             if (vanillaEnchantmentId(token) != null
                     || moddedEnchantmentName(token) != null) {
                 // The era template allows names here too:
@@ -371,7 +456,7 @@ public record CitRule(
                 return "enchantmentIDs token " + token + " is below 0, and no enchantment has a negative id";
             }
         }
-        for (String token : props.tokens("enchantmentLevels")) {
+        for (String token : tokens(props, "enchantmentLevels")) {
             if (strictRange(token) == null) {
                 return "enchantmentLevels token " + token + " is not a number or range";
             }
@@ -381,10 +466,10 @@ public record CitRule(
         }
         for (Map.Entry<String, List<String>> e : props.asMap().entrySet()) {
             String key = e.getKey();
-            if (key.startsWith("components.")) {
+            if (hasPrefix(key, "components.")) {
                 return key + " is not supported";
             }
-            if (key.startsWith("nbt.")) {
+            if (hasPrefix(key, "nbt.")) {
                 // A blank path or value used to be dropped or stored as "", which
                 // installs the rule for every item (or negates to match everything).
                 // Matching a true empty string is a separate feature, so refuse it.
@@ -398,12 +483,12 @@ public record CitRule(
                 if (reason != null) {
                     return key + ": " + reason;
                 }
-            } else if (key.startsWith("texture.")
+            } else if (hasPrefix(key, "texture.")
                     && layerKey(key.substring("texture.".length())) != null) {
                 // Named armor layer sheet, validated by layerTextureRefusal above.
             } else if (METADATA_KEYS.contains(key)) {
                 // Pack-author metadata (#2755): no matching condition, ignored.
-            } else if (!SUPPORTED_KEYS.contains(key)) {
+            } else if (!knownKey(SUPPORTED_KEYS, key)) {
                 // An unknown key (a typo like enchantmentID=, or a condition Facet has
                 // not implemented) used to be dropped, widening the rule to every item
                 // the remaining keys match. Refuse whole and name the key instead.
@@ -664,9 +749,9 @@ public record CitRule(
      * keeps the highest threshold.
      */
     private static Map<String, Integer> enchantmentNameLevels(McPatcherProperties props) {
-        List<String> tokens = props.contains("enchantments")
-                ? props.tokens("enchantments") : props.tokens("enchantmentIDs");
-        List<String> levelTokens = props.tokens("enchantmentLevels");
+        List<String> tokens = contains(props, "enchantments")
+                ? tokens(props, "enchantments") : tokens(props, "enchantmentIDs");
+        List<String> levelTokens = tokens(props, "enchantmentLevels");
         Map<String, Integer> out = new LinkedHashMap<>();
         for (int i = 0; i < tokens.size(); i++) {
             String name = moddedEnchantmentName(tokens.get(i));
@@ -692,8 +777,8 @@ public record CitRule(
      */
     private static List<Integer> enchantmentIds(McPatcherProperties props) {
         java.util.ArrayList<Integer> out = new java.util.ArrayList<>();
-        List<String> tokens = props.contains("enchantments")
-                ? props.tokens("enchantments") : props.tokens("enchantmentIDs");
+        List<String> tokens = contains(props, "enchantments")
+                ? tokens(props, "enchantments") : tokens(props, "enchantmentIDs");
         for (String token : tokens) {
             Integer named = vanillaEnchantmentId(token);
             if (named != null) {
