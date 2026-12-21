@@ -694,7 +694,10 @@ public final class SkyLayer {
 
         String resolved;
         if (rawSource == null || rawSource.isBlank()) {
-            if (normalizedProps.endsWith(".properties")) {
+            if (normalizedProps.length() >= ".properties".length()
+                    && normalizedProps.regionMatches(true,
+                            normalizedProps.length() - ".properties".length(),
+                            ".properties", 0, ".properties".length())) {
                 resolved = normalizedProps.substring(0, normalizedProps.length() - ".properties".length()) + ".png";
             } else {
                 return null;
