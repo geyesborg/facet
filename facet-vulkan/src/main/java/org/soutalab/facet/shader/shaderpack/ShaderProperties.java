@@ -1109,6 +1109,19 @@ public class ShaderProperties {
 				return;
 			}
 
+			// profile.foo.bar / profile2.foo.bar / screen.foo.bar name
+			// nothing either: storing them lands a phantom dotted-name
+			// profile or sub-screen no menu entry can select, the
+			// dotted-name shape the program./scale./flip. handlers
+			// refuse. Refuse log-and-drop; named entries unchanged.
+			// (screen.<name>.columns never reaches here - the affixed
+			// column-count handler claims it first.)
+			if (prefixStrippedKey.indexOf('.') >= 0) {
+				ShaderLogger.LOGGER.warn("Ignoring malformed directive \"" + key
+						+ "\" in shaders.properties: expected " + prefix + "<name>");
+				return;
+			}
+
 			handler.accept(prefixStrippedKey, splitWhitespacedList(value));
 		}
 	}
