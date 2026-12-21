@@ -376,9 +376,32 @@ public final class HudCacheController {
                 return;
             }
             if (animated == this.hotbarLiveAnimated) {
-                // The content flipped back before the transition completed. The front
-                // face still matches the applied classification, so no transition is owed.
+                if (this.hotbarTransitionStarted
+                        && (this.pendingHotbarLive.booleanValue()
+                                || (this.bridge.rebuilding() && finalPass()))) {
+                    // The content flipped back, but the started cycle still flips
+                    // to a face built for the pending classification: toggle-on
+                    // cycles exclude HOTBAR on every pass, and a toggle-off cycle
+                    // has just captured it on the final pass. Clearing pending
+                    // here would leave the applied classification opposite the
+                    // flipped face (missing or double-drawn HOTBAR). Keep the
+                    // transition; it applies on completion and the next
+                    // observation schedules the reverse.
+                    publishHotbarLiveState();
+                    return;
+                }
+                // The content flipped back before the cycle captured or excluded
+                // HOTBAR. The front face still matches the applied
+                // classification, so no transition is owed.
                 clearPendingHotbarTransition();
+                return;
+            }
+            if (this.hotbarTransitionStarted && this.bridge.rebuilding() && finalPass()) {
+                // User-exclusion removal's capture transition just captured
+                // HOTBAR on the final pass; the flipped face will contain it, so
+                // going live at once would double-draw. Keep the pending cached
+                // transition; the next capture observation schedules toggle-on.
+                publishHotbarLiveState();
                 return;
             }
             // User-exclusion removal had scheduled a capture transition while the
