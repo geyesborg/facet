@@ -1,7 +1,17 @@
 package org.soutalab.facet.shader.shaderpack.materialmap;
 
+import java.util.Locale;
 import java.util.Objects;
 
+/**
+ * A pack-declared identifier, normalised the way the registry names it:
+ * registry ids are lowercase and an empty namespace means {@code minecraft}
+ * (the {@code ResourceLocation} spelling), so {@code Minecraft:Stone},
+ * {@code STONE} and {@code :stone} are all the one id {@code minecraft:stone}.
+ * Storing the pack spelling verbatim made those entries dead keys in the
+ * block/item/entity/render-type maps, and {@code Minecraft:zombie} also
+ * missed the entity-flattening augmentation's exact namespace check.
+ */
 public class NamespacedId {
 	private final String namespace;
 	private final String name;
@@ -11,16 +21,25 @@ public class NamespacedId {
 
 		if (colonIdx == -1) {
 			namespace = "minecraft";
-			name = combined;
+			name = normalise(combined);
 		} else {
-			namespace = combined.substring(0, colonIdx);
-			name = combined.substring(colonIdx + 1);
+			namespace = normaliseNamespace(combined.substring(0, colonIdx));
+			name = normalise(combined.substring(colonIdx + 1));
 		}
 	}
 
 	public NamespacedId(String namespace, String name) {
-		this.namespace = Objects.requireNonNull(namespace);
-		this.name = Objects.requireNonNull(name);
+		this.namespace = normaliseNamespace(Objects.requireNonNull(namespace));
+		this.name = normalise(Objects.requireNonNull(name));
+	}
+
+	private static String normaliseNamespace(String namespace) {
+		String normalised = normalise(namespace);
+		return normalised.isEmpty() ? "minecraft" : normalised;
+	}
+
+	private static String normalise(String part) {
+		return part.toLowerCase(Locale.ROOT);
 	}
 
 	public String getNamespace() {
