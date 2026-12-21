@@ -95,11 +95,15 @@ public class PackRenderTargetDirectives {
 			// Handle legacy GAUX4FORMAT directives
 
 			directives.acceptCommentStringDirective("GAUX4FORMAT", format -> {
-				if ("RGBA32F".equals(format)) {
+				// The format token is a fixed known name, recognised in
+				// any case like the format tokens shaders.properties
+				// upper-cases before InternalTextureFormat.fromString:
+				// rgba32f names the same format, not an unknown one.
+				if ("RGBA32F".equalsIgnoreCase(format)) {
 					colortex7.requestedFormat = InternalTextureFormat.RGBA32F;
-				} else if ("RGB32F".equals(format)) {
+				} else if ("RGB32F".equalsIgnoreCase(format)) {
 					colortex7.requestedFormat = InternalTextureFormat.RGB32F;
-				} else if ("RGB16".equals(format)) {
+				} else if ("RGB16".equalsIgnoreCase(format)) {
 					colortex7.requestedFormat = InternalTextureFormat.RGB16;
 				} else {
 					ShaderLogger.LOGGER.warn("Ignoring GAUX4FORMAT directive /* GAUX4FORMAT:" + format + "*/ because " + format
