@@ -110,7 +110,7 @@ class SamplerRecreateFailureTest {
         assertTrue(confirm >= 0, "confirmSamplerStateFromRecord is declared");
         // Window must cover the whole confirm body under CRLF checkouts too:
         // at 12000 the restore's throw fell past the end on Windows.
-        String body = source.substring(confirm, confirm + 16000);
+        String body = source.substring(confirm, confirm + 20000);
 
         assertTrue(body.contains("catch (RuntimeException failure)"),
                 "the parameter rebuild catches the create failure");
