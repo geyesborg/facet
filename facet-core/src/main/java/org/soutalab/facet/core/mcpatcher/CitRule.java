@@ -598,18 +598,47 @@ public record CitRule(
         String t = s.trim();
         try {
             if (t.endsWith("-")) {
-                return new int[]{Integer.parseInt(t.substring(0, t.length() - 1).trim()), Integer.MIN_VALUE};
+                return new int[]{parseStrictEnd(t.substring(0, t.length() - 1)), Integer.MIN_VALUE};
             }
             int dash = t.indexOf('-', 1);
             if (dash > 0) {
-                return new int[]{Integer.parseInt(t.substring(0, dash).trim()),
-                        Integer.parseInt(t.substring(dash + 1).trim())};
+                return new int[]{parseStrictEnd(t.substring(0, dash)),
+                        parseStrictEnd(t.substring(dash + 1))};
             }
-            int v = Integer.parseInt(t);
+            int v = parseStrictEnd(t);
             return new int[]{v, v};
         } catch (NumberFormatException e) {
             return null;
         }
+    }
+
+    /**
+     * One {@code a}/{@code a-b}/{@code a-} end: plain digits, with a
+     * leading {@code -} only before a non-zero value. Digits only, like
+     * {@code CustomColors.parseHex}: {@link Integer#parseInt} would
+     * otherwise accept a leading {@code +} ({@code damage=+5},
+     * {@code stackSize=+1-+3}) and signed zero ({@code damage=-0}) as
+     * the plain form, even though the grammar writes neither and other
+     * garbled tokens already refuse the rule whole.
+     */
+    private static int parseStrictEnd(String s) {
+        String t = s.trim();
+        int start = t.startsWith("-") ? 1 : 0;
+        if (start == t.length()) {
+            throw new NumberFormatException(s);
+        }
+        boolean nonZero = false;
+        for (int i = start; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (c < '0' || c > '9') {
+                throw new NumberFormatException(s);
+            }
+            nonZero |= c != '0';
+        }
+        if (start == 1 && !nonZero) {
+            throw new NumberFormatException(s);
+        }
+        return Integer.parseInt(t);
     }
 
     /**
