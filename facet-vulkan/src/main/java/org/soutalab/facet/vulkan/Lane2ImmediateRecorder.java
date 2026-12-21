@@ -9357,11 +9357,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     // The HUD cache runtime's recorder seat (ruling §2.2.1, item 0054): unlike the P0 census above
     // this feed is not opt-in - it is the drive that makes the cache's scheduler run on the real
-    // drawing path. Every group closed inside the gui bracket is classified by the cache's own
-    // gate (HudGroupClass, the same rules the census counts) and the finished frame's group count
-    // becomes the next frame's scheduler hint, because a frame's group sequence is only known
-    // once it has been drawn. The runtime line prints at most once per 60 frames, and only while
-    // the cache is enabled, so an OFF session pays two field reads per closed gui group.
+    // drawing path. The finished frame's group count always becomes the next frame's scheduler
+    // hint, because a frame's group sequence is only known once it has been drawn and the hint
+    // must be current when the cache is enabled. Classification by the cache's own gate
+    // (HudGroupClass, the same rules the census counts) runs only while the cache is enabled,
+    // so the census population is the enabled population and an OFF session pays only the
+    // gui-bracket check, the frame rollover and one volatile enabled read per closed gui group.
+    // The runtime line prints at most once per 60 frames, and only while the cache is enabled.
     long hudCacheFrameId = -1L;
     int hudCacheFrameGroups;
     long hudCacheLineFrames;
@@ -10188,7 +10190,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 org.soutalab.facet.vulkan.hud.HudCacheRuntime.noteGuiFrameGroups(this.hudCacheFrameGroups);
                 this.hudCacheLineFrames++;
                 if (this.hudCacheLineFrames % 60L == 0L && PeriodicLog.enabled()
-                        && org.soutalab.facet.vulkan.hud.HudCacheRuntime.snapshot().enabled()) {
+                        && org.soutalab.facet.vulkan.hud.HudCacheRuntime.enabled()) {
                     System.out.println("[Facet] "
                             + org.soutalab.facet.vulkan.hud.HudCacheRuntime.hudCacheLine());
                 }
@@ -10197,11 +10199,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.hudCacheFrameGroups = 0;
         }
         this.hudCacheFrameGroups++;
+        if (!org.soutalab.facet.vulkan.hud.HudCacheRuntime.enabled()) {
+            return;
+        }
         long identity = this.currentGroupTarget;
         boolean isMain = this.targetRegistry.currentIsMain()
                 || identity == this.gameFramebufferIdentity
                 || identity == this.targetRegistry.mainIdentity();
+        // Same short-circuit as the P0 census: needsPublishedTargetCheck matches classify's
+        // sensitivity exactly (pinned by Lane2ZeroOverheadContractTest), so skipping the
+        // published-texture lookup for NO_STATE/DEPTH/MASK/off-main groups changes no category.
         boolean samplesTarget = this.currentGroupTexture != 0
+                && org.soutalab.facet.vulkan.hud.HudGroupClass.needsPublishedTargetCheck(this.currentGroupState, isMain)
                 && this.publishedTextures.identityForColorTexture(this.currentGroupTexture) != Long.MIN_VALUE;
         org.soutalab.facet.vulkan.hud.HudCacheRuntime.noteGuiGroupClass(
                 org.soutalab.facet.vulkan.hud.HudGroupClass.classify(
