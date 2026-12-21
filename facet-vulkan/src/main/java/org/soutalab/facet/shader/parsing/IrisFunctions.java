@@ -979,6 +979,12 @@ public class IrisFunctions {
 						IrisFunctions::bitfieldInsertComponent);
 				IrisFunctions.addIntVecVecScalarScalar("bitfieldInsert",
 						IrisFunctions::bitfieldInsertComponent);
+				// Scalar-broadcast mirrors, as min/max already have:
+				// step(edgeVec, 0.5), step(cellVec, 240) and
+				// step(0, cellVec) were unregistered and dropped.
+				IrisFunctions.addVecScalarBinary("step", (edge, x) -> (x < edge) ? 0.0f : 1.0f);
+				IrisFunctions.addIntVecScalarBinary("step", (edge, x) -> (x < edge) ? 0 : 1);
+				IrisFunctions.addScalarIntVecBinary("step", (edge, x) -> (x < edge) ? 0 : 1);
 			}
 
 			{
