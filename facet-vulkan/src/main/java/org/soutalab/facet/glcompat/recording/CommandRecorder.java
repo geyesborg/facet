@@ -261,6 +261,14 @@ public final class CommandRecorder {
         track(() -> buffer.writeCopyTexSubImage3D(target, level, xoffset, yoffset, zoffset, x, y, width, height));
     }
 
+    public void recordTexImage2DOffset(int target, int level, int internalformat, int width, int height, int border, int format, int type, long offset) {
+        track(() -> buffer.writeTexImage2DOffset(target, level, internalformat, width, height, border, format, type, offset));
+    }
+
+    public void recordTexSubImage2DOffset(int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, long offset) {
+        track(() -> buffer.writeTexSubImage2DOffset(target, level, xoffset, yoffset, width, height, format, type, offset));
+    }
+
     public void recordPolygonMode(int face, int mode) {
         track(() -> buffer.writePolygonMode(face, mode));
     }

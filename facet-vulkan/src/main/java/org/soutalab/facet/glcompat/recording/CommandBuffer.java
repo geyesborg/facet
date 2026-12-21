@@ -466,6 +466,36 @@ public final class CommandBuffer {
         writeInt(height);
     }
 
+    public void writeTexImage2DOffset(int target, int level, int internalformat, int width, int height, int border, int format, int type, long offset) {
+        ensureCapacity(44);
+        writeInt(GLCommand.TEX_IMAGE_2D_OFFSET);
+        writeInt(target);
+        writeInt(level);
+        writeInt(internalformat);
+        writeInt(width);
+        writeInt(height);
+        writeInt(border);
+        writeInt(format);
+        writeInt(type);
+        writeInt((int) (offset >>> 32));
+        writeInt((int) offset);
+    }
+
+    public void writeTexSubImage2DOffset(int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, long offset) {
+        ensureCapacity(44);
+        writeInt(GLCommand.TEX_SUB_IMAGE_2D_OFFSET);
+        writeInt(target);
+        writeInt(level);
+        writeInt(xoffset);
+        writeInt(yoffset);
+        writeInt(width);
+        writeInt(height);
+        writeInt(format);
+        writeInt(type);
+        writeInt((int) (offset >>> 32));
+        writeInt((int) offset);
+    }
+
     public void writeColor(float r, float g, float b, float a) {
         ensureCapacity(20);
         writeInt(GLCommand.COLOR);

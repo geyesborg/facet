@@ -478,9 +478,12 @@ public final class GLSMTextures {
 
     public static void glTexImage2D(int target, int level, int internalformat, int width, int height, int border, int format, int type, long pixels_buffer_offset) {
         rejectExitCapture();
+        // Record the RAW caller arguments before the format/type remap below:
+        // playback re-enters this entry point and must remap exactly once.
+        final RecordMode recordMode = recordUnlessNone(() -> DisplayListManager.recordTexImage2DOffset(target, level, internalformat, width, height, border, format, type, pixels_buffer_offset));
+        if (recordMode == RecordMode.COMPILE) return;
         final int internalFormat = changeFormatIfDeprecated(internalformat);
         final int pixelType = remapUploadType(internalFormat, format, type);
-        requireNotRecording("glTexImage2D with buffer offset in display lists not yet supported");
         TextureInfoCache.INSTANCE.onTexImage2D(target, level, internalFormat, width, height, border, format, pixelType, pixels_buffer_offset);
         runGpuBracket(GpuCommandType.TEX_IMAGE_2D, () -> getBoundTextureForGpuDiagnostics(), () -> packDimensions(width, height), false, () -> {
             EXECUTOR.texImage2D(target, level, internalFormat, width, height, border, format, pixelType, pixels_buffer_offset);
@@ -726,11 +729,14 @@ public final class GLSMTextures {
 
     public static void glTexSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, long pixels_buffer_offset) {
         rejectExitCapture();
+        // Record the RAW caller arguments before the census and the pixel-type
+        // remap below: playback re-enters this entry point and runs both once.
+        final RecordMode recordMode = recordUnlessNone(() -> DisplayListManager.recordTexSubImage2DOffset(target, level, xoffset, yoffset, width, height, format, type, pixels_buffer_offset));
+        if (recordMode == RecordMode.COMPILE) return;
         // Dispatch census (#1608, q-1651): the GlStateManager route never passes the Hint dispatch.
         org.soutalab.facet.vulkan.CaptureUploadContext.facet$dispatchCensusBound("glsm", "glTexSubImage2D",
                 target, level, xoffset, yoffset, width, height, getBoundTextureForServerState());
         final int pixelType = remapPixelTypeForGLES(format, type);
-        requireNotRecording("glTexSubImage2D with buffer offset in display lists not yet supported");
         runGpuBracket(GpuCommandType.TEX_SUB_IMAGE_2D, () -> getBoundTextureForGpuDiagnostics(), () -> packDimensions(width, height), false, () -> {
             EXECUTOR.texSubImage2D(target, level, xoffset, yoffset, width, height, format, pixelType, pixels_buffer_offset);
         });

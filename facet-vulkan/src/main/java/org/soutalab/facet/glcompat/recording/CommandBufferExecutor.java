@@ -405,6 +405,32 @@ public final class CommandBufferExecutor {
                     ptr += 24;
                     GLSMTextures.glCopyTexSubImage1D(target, level, xoffset, x, y, width);
                 }
+                case GLCommand.TEX_IMAGE_2D_OFFSET -> {
+                    final int target = memGetInt(ptr);
+                    final int level = memGetInt(ptr + 4);
+                    final int internalformat = memGetInt(ptr + 8);
+                    final int width = memGetInt(ptr + 12);
+                    final int height = memGetInt(ptr + 16);
+                    final int border = memGetInt(ptr + 20);
+                    final int format = memGetInt(ptr + 24);
+                    final int type = memGetInt(ptr + 28);
+                    final long offset = ((long) memGetInt(ptr + 32) << 32) | (memGetInt(ptr + 36) & 0xFFFFFFFFL);
+                    ptr += 40;
+                    GLSMTextures.glTexImage2D(target, level, internalformat, width, height, border, format, type, offset);
+                }
+                case GLCommand.TEX_SUB_IMAGE_2D_OFFSET -> {
+                    final int target = memGetInt(ptr);
+                    final int level = memGetInt(ptr + 4);
+                    final int xoffset = memGetInt(ptr + 8);
+                    final int yoffset = memGetInt(ptr + 12);
+                    final int width = memGetInt(ptr + 16);
+                    final int height = memGetInt(ptr + 20);
+                    final int format = memGetInt(ptr + 24);
+                    final int type = memGetInt(ptr + 28);
+                    final long offset = ((long) memGetInt(ptr + 32) << 32) | (memGetInt(ptr + 36) & 0xFFFFFFFFL);
+                    ptr += 40;
+                    GLSMTextures.glTexSubImage2D(target, level, xoffset, yoffset, width, height, format, type, offset);
+                }
                 case GLCommand.COPY_TEX_SUB_IMAGE_3D -> {
                     final int target = memGetInt(ptr);
                     final int level = memGetInt(ptr + 4);
