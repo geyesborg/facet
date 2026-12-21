@@ -73,6 +73,28 @@ class EmissiveTexturesContractTest {
     }
 
     @Test
+    void uppercasePngExtensionPairsWithAuthorSpellingKept() {
+        // A Windows-authored pack may ship .PNG; both paths reach pairs()
+        // in the scanner listing, so the extension is recognised
+        // case-insensitively and derived paths keep the author's spelling.
+        assertTrue(EmissiveTextures.isEmissivePath("a/b/ore_e.PNG"));
+        assertEquals("a/b/ore_e.PNG", EmissiveTextures.emissivePathFor("a/b/ore.PNG"));
+        assertEquals("a/b/ore.PNG", EmissiveTextures.basePathFor("a/b/ore_e.PNG"));
+        assertNull(EmissiveTextures.emissivePathFor("a/b/ore_e.PNG"));
+        assertEquals(Map.of("a/b/ore.PNG", "a/b/ore_e.PNG"),
+                EmissiveTextures.pairs(Set.of("a/b/ore.PNG", "a/b/ore_e.PNG")));
+        // Mixed extension spellings do not pair: the derived base name
+        // must name a file the pack actually ships.
+        assertEquals(Map.of(),
+                EmissiveTextures.pairs(Set.of("a/b/ore.png", "a/b/ore_e.PNG")));
+        // Custom suffix under an uppercase extension, and orphan refusal.
+        assertEquals(Map.of("a/b/ore.PNG", "a/b/ore_glow.PNG"),
+                EmissiveTextures.pairs(Set.of("a/b/ore.PNG", "a/b/ore_glow.PNG"), "_glow"));
+        assertEquals(Map.of(),
+                EmissiveTextures.pairs(Set.of("a/b/orphan_e.PNG")));
+    }
+
+    @Test
     void scannerCarriesPairsOnTheIndex() throws IOException {
         Map<String, byte[]> pack = Map.of(
                 "assets/minecraft/textures/blocks/redstone_ore.png", new byte[0],
