@@ -54,8 +54,12 @@ public final class HudCacheController {
     interface RuntimeBridge {
         boolean canSkipCachedElements();
         boolean rebuilding();
+        /** Whether a rebuild cycle is active, including between its pass frames. */
+        boolean cycleActive();
         void setRedirectToBackFace(boolean active);
         void onFrameEnd(long guiNanos);
+        /** Abandons this frame's pass without completing it (Pre(ALL) was cancelled). */
+        void abandonPass();
         void compositeFrontIfReady();
         /** The pass range the scheduler handed out at this frame's head, or null on a HIT frame. */
         HudPassPartition.Range currentPassRange();
@@ -88,6 +92,11 @@ public final class HudCacheController {
         }
 
         @Override
+        public boolean cycleActive() {
+            return HudCacheRuntime.cycleActive();
+        }
+
+        @Override
         public void setRedirectToBackFace(boolean active) {
             HudCacheRuntime.setRedirectToBackFace(active);
         }
@@ -95,6 +104,11 @@ public final class HudCacheController {
         @Override
         public void onFrameEnd(long guiNanos) {
             HudCacheRuntime.onFrameEnd(guiNanos);
+        }
+
+        @Override
+        public void abandonPass() {
+            HudCacheRuntime.abandonFramePass();
         }
 
         @Override
@@ -237,15 +251,64 @@ public final class HudCacheController {
     }
 
     public static void setLiveExclusionsOverride(java.util.List<String> exclusions) {
+        INSTANCE.applyLiveExclusionsOverride(exclusions);
+    }
+
+    /**
+     * Instance seat behind {@link #setLiveExclusionsOverride}: applying the set through the
+     * controller (rather than purely static state) lets the change reach the runtime bridge,
+     * and lets tests drive it with a recording bridge.
+     */
+    void applyLiveExclusionsOverride(java.util.List<String> exclusions) {
         exclusionsOverride = exclusions;
-        LIVE_BY_NAME.clear();
+        Set<String> next = new HashSet<>();
         if (exclusions != null) {
             for (String name : exclusions) {
                 if (name != null && !name.isBlank()) {
-                    LIVE_BY_NAME.add(name.trim().toUpperCase(java.util.Locale.ROOT));
+                    next.add(name.trim().toUpperCase(java.util.Locale.ROOT));
                 }
             }
         }
+        boolean classificationChanged = !canonicalExclusions(LIVE_BY_NAME)
+                .equals(canonicalExclusions(next));
+        LIVE_BY_NAME.clear();
+        LIVE_BY_NAME.addAll(next);
+        // #3377: HOTBAR reclassifies through its transition seat, but every
+        // other element and Post(ALL) flip instantly while the completed
+        // front face was built under the old set - adding an exclusion would
+        // double-draw over the captured copy, removing one would hole the
+        // element behind a face that excludes it, until a bounded-refresh
+        // cycle happened to rebuild (and an in-flight cycle captured some
+        // slots under the old classification, so its mixed face could flip
+        // first). Spend one structural invalidation, which abandons any
+        // mixed cycle and rebuilds under the new set at once. The cycle test
+        // is cycleActive(), not rebuilding(): between pass frames no pass is
+        // in flight, yet earlier passes already captured under the old set
+        // (and on a first/resize/seat cycle nothing is presentable yet), so
+        // rebuilding() alone would let the mixed face flip. With no front
+        // face presentable and no cycle active (the startup push, cache
+        // disabled, faces released, a merely pending cycle) the next cycle
+        // already builds under the new set, so invalidating would be
+        // spurious; an unchanged re-push (settings Apply) never invalidates
+        // either.
+        if (classificationChanged && (this.bridge.presentable() || this.bridge.cycleActive())) {
+            this.bridge.invalidateStructural();
+        }
+    }
+
+    /**
+     * The exclusion set reduced to what reclassifies instantly: HOTBAR is
+     * dropped (its transition seat owns that change) and the {@code ALL} /
+     * {@code POST_ALL} spellings of the Post(ALL) seat are folded together,
+     * so swapping spellings does not read as a classification change.
+     */
+    private static Set<String> canonicalExclusions(Set<String> exclusions) {
+        Set<String> canonical = new HashSet<>(exclusions);
+        canonical.remove(RenderGameOverlayEvent.ElementType.HOTBAR.name());
+        if (canonical.remove("ALL")) {
+            canonical.add("POST_ALL");
+        }
+        return canonical;
     }
 
     private static void pushConfig() {
@@ -259,6 +322,8 @@ public final class HudCacheController {
     private final VanillaHudFingerprint.Fields fields = new VanillaHudFingerprint.Fields();
 
     private boolean active;
+    /** A later listener cancelled Pre(ALL): Forge skipped the whole overlay this frame. */
+    private boolean frameAborted;
     private int lastWidth = -1;
     private int lastHeight = -1;
     private int lastScale = -1;
@@ -510,10 +575,20 @@ public final class HudCacheController {
     /**
      * RenderItem GUI-draw feed. Only item draws inside an actual HOTBAR element count;
      * inventory/screen item draws cannot change the classification. Detection is
-     * piggybacked on draws that already happen: glint is {@code stack.hasEffect()} and
-     * animated sprites use GuiItemBakeController's identity-memoized detector, so there
-     * is no per-frame model scan. Once one animated/glinting stack is seen, the rest of
-     * this hotbar draw pays no detection cost.
+     * piggybacked on draws that already happen and uses GuiItemBakeController's
+     * identity-memoized detector, so there is no per-frame model scan. Once one
+     * animated/glinting stack is seen, the rest of this hotbar draw pays no
+     * detection cost.
+     * <p>
+     * The predicate mirrors what vanilla {@code RenderItem.renderItem} actually
+     * draws: a built-in-renderer model goes to its TEISR and neither its quads nor
+     * the enchantment foil are ever rendered (the foil call sits in the
+     * non-built-in branch), and {@code renderEffect} draws the foil by re-rendering
+     * the model's quads, so a quad-less model glints nothing. An enchanted
+     * shield/chest or an animated-quad TEISR model therefore does not live-exclude
+     * the hotbar. TEISR animation itself remains undetected (separate proposal).
+     * Each half is contained separately so a throwing {@code hasEffect} cannot
+     * suppress the animated check, or vice versa.
      */
     public void noteGuiItemDraw(ItemStack stack,
                                 net.minecraft.client.renderer.block.model.IBakedModel model) {
@@ -521,13 +596,32 @@ public final class HudCacheController {
                 || stack == null || stack.isEmpty()) {
             return;
         }
-        try {
-            if (stack.hasEffect() || GuiItemBakeController.INSTANCE.hasAnimatedSprite(model)) {
-                this.hotbarDrawAnimated = true;
+        boolean builtIn = false;
+        if (model != null) {
+            try {
+                builtIn = model.isBuiltInRenderer();
+            } catch (RuntimeException error) {
+                // Unknown: fall through to the quad/glint checks below.
             }
+        }
+        if (builtIn) {
+            return;
+        }
+        boolean animated = false;
+        try {
+            animated = GuiItemBakeController.INSTANCE.hasAnimatedSprite(model);
         } catch (RuntimeException error) {
-            // Detection must never break the draw it observes; a throwing mod stack or
-            // model simply does not live-exclude the hotbar on this draw.
+            // Detection must never break the draw it observes.
+        }
+        boolean glint = false;
+        try {
+            glint = stack.hasEffect()
+                    && (model == null || GuiItemBakeController.INSTANCE.hasAnyQuad(model));
+        } catch (RuntimeException error) {
+            // A throwing hasEffect must not suppress the animated half above.
+        }
+        if (animated || glint) {
+            this.hotbarDrawAnimated = true;
         }
     }
 
@@ -557,6 +651,9 @@ public final class HudCacheController {
     }
 
     public boolean shouldSkipPostAll() {
+        // Post(ALL) was reached, so the overlay proceeded past Pre(ALL) after all
+        // (a still-later listener un-cancelled it): no abort to honour at frame end.
+        this.frameAborted = false;
         boolean skip = this.active && isPostAllCached()
                 && (this.bridge.canSkipCachedElements() || slotGatedOut(POST_ALL_SLOT));
         if (skip) {
@@ -575,6 +672,7 @@ public final class HudCacheController {
         if (!this.active) {
             return;
         }
+        this.frameAborted = false;
         boolean capture = isPostAllCached() && this.bridge.rebuilding() && !slotGatedOut(POST_ALL_SLOT);
         if (capture) {
             this.bridge.notePostAllCaptured();
@@ -589,9 +687,10 @@ public final class HudCacheController {
      * skipped outright; on a MISS frame, cached elements are redirected into the cache's back face
      * while Live elements always draw to main. Consecutive cached elements stay redirected across
      * element boundaries without toggling back to main on every {@code Post} event, avoiding
-     * redundant immediate-pass window splits during HUD cache rebuilds. Every active non-ALL
-     * element decision is counted exactly once as live, captured, HIT-skipped, pass-gated, or
-     * HOTBAR-transition-skipped for Souta's before/after measurement (#2844).
+     * redundant immediate-pass window splits during HUD cache rebuilds. Every active element
+     * decision (the ALL bracket and the nested BOSSINFO adjunct excluded) is counted exactly
+     * once as live, captured, HIT-skipped, pass-gated, or HOTBAR-transition-skipped for
+     * Souta's before/after measurement (#2844).
      */
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void onOverlayPre(RenderGameOverlayEvent.Pre event) {
@@ -602,9 +701,24 @@ public final class HudCacheController {
             // Bracket marker, not an element: never cancels (Forge's pre(ALL)
             // gate would skip the whole overlay, Live elements included) and
             // never forces the redirect to main. The Post(ALL) contract below
-            // (shouldSkipPostAll / beforePostAll) owns the ALL decision.
+            // (shouldSkipPostAll / beforePostAll) owns the ALL decision. Another
+            // mod cancelling Pre(ALL) is the whole-HUD-hide seat; that is observed
+            // by onOverlayPreAllCancelled below, after every ordinary listener ran.
             return;
         }
+        if (event.getType() == RenderGameOverlayEvent.ElementType.BOSSINFO) {
+            // Nested adjunct, not an element (#3365): GuiBossOverlay posts one
+            // BOSSINFO Pre per bar inside BOSSHEALTH, which already made the
+            // decision (capture, HIT-skip, or user-excluded Live). Re-deciding
+            // here inflated the capture counter per bar and defeated a
+            // BOSSHEALTH exclusion (redirect back on rebuild, cancel on HIT);
+            // classifying BOSSINFO Live instead would force main mid-capture.
+            // Inherit the outer decision: no cancel, redirect, or count change.
+            return;
+        }
+        // An element event proves the overlay proceeded past Pre(ALL), so any abort
+        // mark from a cancellation a still-later listener undid no longer applies.
+        this.frameAborted = false;
         boolean hotbar = event.getType() == RenderGameOverlayEvent.ElementType.HOTBAR;
         boolean classifiedLive = isLiveElement(event.getType(), LIVE_BY_NAME);
         if (hotbar && !classifiedLive && this.pendingHotbarLive != null) {
@@ -684,6 +798,26 @@ public final class HudCacheController {
     }
 
     /**
+     * The whole-HUD-hide seat: if a later listener cancelled {@code Pre(ALL)}, Forge
+     * returns from {@code renderGameOverlay} before any element or {@code Post(ALL)}
+     * runs, but {@code frameHead} already started this frame's pass and the RETURN
+     * seat still fires {@link #frameEnd(long)}. Mark the frame aborted so frame end
+     * neither composites the cached HUD over the hidden frame nor completes the pass
+     * as if captured (completing a final pass would flip to a back face missing that
+     * pass's elements). LOWEST + {@code receiveCanceled} is load-bearing: default
+     * handlers never run on a cancelled event, and the mark must observe the final
+     * cancellation state. An element or Post(ALL) event afterwards proves a
+     * still-later listener un-cancelled it and clears the mark again.
+     */
+    @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
+    public void onOverlayPreAllCancelled(RenderGameOverlayEvent.Pre event) {
+        if (this.active && event.getType() == RenderGameOverlayEvent.ElementType.ALL
+                && event.isCanceled()) {
+            this.frameAborted = true;
+        }
+    }
+
+    /**
      * Per-element Post boundary: deliberately does not restore the main target. Consecutive
      * cached elements batch into a single back-face window, and since the 2026-12-07 ruling
      * {@code Post(ALL)} is itself a cached element - its redirect state is decided by
@@ -706,6 +840,16 @@ public final class HudCacheController {
     /** Frame head, called from GuiIngameMixin at the head of func_175180_a. */
     public void frameHead() {
         this.active = false;
+        this.frameAborted = false;
+        // Exception hardening (#3386): if the previous frame's overlay draw threw,
+        // its RETURN seat never ran frameEnd, so the hotbar draw depth/animated
+        // flag and the back-face redirect can still be set. Clear them before any
+        // bypass early return (disabled / riding / screen) so a bypass frame
+        // cannot perpetuate the leak into later draws. On a clean frame all three
+        // are already clear and setRedirectToBackFace(false) no-ops in the runtime.
+        this.hotbarDrawDepth = 0;
+        this.hotbarDrawAnimated = false;
+        this.bridge.setRedirectToBackFace(false);
         if (!Boolean.TRUE.equals(enabledOverride)) {
             // A disable defers the face-image release to the next frame head; this
             // seat is that head, and it must still run while disabled or the
@@ -809,17 +953,34 @@ public final class HudCacheController {
 
     /** Frame tail, called from GuiIngameMixin at the return of func_175180_a. */
     public void frameEnd(long guiNanos) {
-        if (this.active) {
+        try {
+            // Redirect restore is unconditional (#3386): on an inactive bypass
+            // frame a leaked back-face redirect must still return to main, while
+            // the runtime frame end and composite stay gated on active so bypass
+            // frames never composite. setRedirectToBackFace(false) no-ops when
+            // the redirect is already clear.
             this.bridge.setRedirectToBackFace(false);
-            this.bridge.onFrameEnd(guiNanos);
-            this.bridge.compositeFrontIfReady();
-            maybeApplyPendingHotbarTransition();
+            if (this.active) {
+                if (this.frameAborted) {
+                    // Pre(ALL) was cancelled by another mod: nothing drew, so present
+                    // nothing cached and abandon the pass instead of completing it.
+                    this.bridge.abandonPass();
+                } else {
+                    this.bridge.onFrameEnd(guiNanos);
+                    this.bridge.compositeFrontIfReady();
+                    maybeApplyPendingHotbarTransition();
+                }
+            }
+        } finally {
+            // A HOTBAR Pre cancelled by a later listener may never pair with a
+            // Post, and a throwing composite must not skip the reset: never let
+            // draw depth, the animated flag, the abort mark, or active leak
+            // into the next frame.
+            this.frameAborted = false;
+            this.hotbarDrawDepth = 0;
+            this.hotbarDrawAnimated = false;
+            this.active = false;
         }
-        // A HOTBAR Pre cancelled by a later listener may never pair with a Post;
-        // never let its draw depth leak into the next frame's item draws.
-        this.hotbarDrawDepth = 0;
-        this.hotbarDrawAnimated = false;
-        this.active = false;
     }
 
     private void fillFields(Minecraft mc) {

@@ -2181,26 +2181,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
 
     /** {@code glGetTextureLevelParameteriv/i64v}: the DSA spelling of the recorded level extent. */
     public static void getTexLevelParameterNamed(int texture, int level, int pname, long out, boolean wide) {
-        if (out == 0L) {
-            return;
-        }
-        long value = 0L;
-        int[] extent = texture > 0 ? VulkanTextureRegistry.captureStore().texLevels()
-                .get(CaptureUploadContext.texLevelKey(texture, level)) : null;
-        if (extent != null) {
-            if (pname == 0x1000) {
-                value = extent[0]; // GL_TEXTURE_WIDTH
-            } else if (pname == 0x1001) {
-                value = extent[1]; // GL_TEXTURE_HEIGHT
-            } else if (pname == 0x1003) {
-                value = extent[2]; // GL_TEXTURE_INTERNAL_FORMAT
-            }
-        }
-        if (wide) {
-            MemoryUtil.memPutLong(out, value);
-        } else {
-            MemoryUtil.memPutInt(out, (int) value);
-        }
+        DirectGlCaptureTexLevelQuery.getTexLevelParameterNamed(texture, level, pname, out, wide);
     }
 
     /**
@@ -2210,27 +2191,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * link, per program, so no per-shader result exists when a caller asks.
      */
     public static int shaderProgramQueryAnswer(int object, int pname) {
-        if (GLSMPrograms.glIsProgram(object)) {
-            return GLSMPrograms.glGetProgrami(object, pname);
-        }
-        if (GLSMPrograms.glIsShader(object)) {
-            return GLSMPrograms.glGetShaderi(object, pname);
-        }
-        if (pname == 0x8B82 || pname == 0x8B83) { // GL_LINK_STATUS / GL_VALIDATE_STATUS
-            return 1;
-        }
-        if (pname == 0x8B84) { // GL_INFO_LOG_LENGTH
-            return 0;
-        }
-        return pname == 0x8B81 ? 1 : 0; // GL_COMPILE_STATUS
+        return DirectGlCaptureShaderProgramQuery.shaderProgramQueryAnswer(object, pname);
     }
 
     /** {@code glShaderObjectParameter*} from the transformer's route. */
     public static void shaderObjectParameter(int object, int pname, long out) {
-        if (out == 0L) {
-            return;
-        }
-        MemoryUtil.memPutInt(out, shaderProgramQueryAnswer(object, pname));
+        DirectGlCaptureShaderProgramQuery.shaderObjectParameter(object, pname, out);
     }
 
     /**
@@ -2239,30 +2205,14 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      */
     public static void framebufferAttachmentParameter(boolean named, int framebufferOrTarget, int attachment,
             int pname, long out) {
-        if (out == 0L) {
-            return;
-        }
-        MemoryUtil.memPutInt(out, framebufferAttachmentAnswer(named, framebufferOrTarget, attachment, pname));
+        DirectGlCaptureFramebufferAttachmentQuery.framebufferAttachmentParameter(
+                named, framebufferOrTarget, attachment, pname, out);
     }
 
     private static int framebufferAttachmentAnswer(boolean named, int framebufferOrTarget, int attachment,
             int pname) {
-        int framebuffer = named ? framebufferOrTarget
-                : (framebufferOrTarget == 0x8CA8 ? FramebufferBindings.current().readFramebuffer()
-                        : FramebufferBindings.current().drawFramebuffer());
-        int slot = colorAttachmentSlot(attachment);
-        int colorTexture = 0;
-        if (framebuffer != 0 && slot >= 0) {
-            colorTexture = FramebufferAttachmentTable.current().colorSlot(framebuffer, slot);
-        }
-        boolean colorAttached = colorTexture != 0;
-        if (pname == 0x8CD0) { // GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE
-            return colorAttached ? 0x1702 : 0; // GL_TEXTURE / GL_NONE
-        }
-        if (pname == 0x8CD1) { // GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME
-            return colorAttached ? colorTexture : 0;
-        }
-        return 0;
+        return DirectGlCaptureFramebufferAttachmentQuery.framebufferAttachmentAnswer(
+                named, framebufferOrTarget, attachment, pname);
     }
 
     /**
@@ -2274,17 +2224,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * 0 (the caller's fallback seat), and level 0 keeps the recorded-extent route it always used.
      */
     public static int texLevelSize(int target, int level, int pname) {
-        if (target != 0x0DE1 || level < 0) { // GL_TEXTURE_2D
-            return 0;
-        }
-        int name = NativeTextureBindings.current().texture2d();
-        int recorded = texLevelSizeNamed(name, level, pname);
-        if (recorded > 0 || level != 0) {
-            return recorded;
-        }
-        int[] extent = VulkanTextureRegistry.captureStore().textureExtent(name);
-        return extent == null ? 0
-                : org.soutalab.facet.vulkan.TextureLevelAnswer.answer(extent[0], extent[1], pname);
+        return DirectGlCaptureTexLevelQuery.texLevelSize(target, level, pname);
     }
 
     /**
@@ -2293,13 +2233,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * record and invents no fallback.
      */
     public static int texLevelSizeNamed(int texture, int level, int pname) {
-        if (texture <= 0 || level < 0) {
-            return 0;
-        }
-        int[] extent = VulkanTextureRegistry.captureStore().texLevels()
-                .get(CaptureUploadContext.texLevelKey(texture, level));
-        return extent == null ? 0
-                : org.soutalab.facet.vulkan.TextureLevelAnswer.answer(extent[0], extent[1], pname);
+        return DirectGlCaptureTexLevelQuery.texLevelSizeNamed(texture, level, pname);
     }
 
     /** One recorded attribute answer, from the bound VAO's per-attribute record. */

@@ -35,9 +35,10 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * refusal path stay byte-identical to the uncached path; only the quad-emitting loop is skipped.
  * <p>
  * Not cached, the inputs that genuinely vary per call: a stack-tinted render ({@code color == -1 &&
- * !stack.isEmpty()}) on a model with tinted quads (the bytes are then per-stack), and a model whose
- * quads carry lighting data outside the ITEM format - Forge's light-gatherer path handles those and
- * keeps handling them here.
+ * !stack.isEmpty()}) on a model with tinted quads (the bytes are then per-stack), an empty/null-stack
+ * render at {@code color == -1} (its tint resolution is not a real stack's, so caching it would poison
+ * the model for every later real stack), and a model whose quads carry lighting data outside the ITEM
+ * format - Forge's light-gatherer path handles those and keeps handling them here.
  * <p>
  * Audit fixes:
  * <ul>
@@ -208,6 +209,14 @@ public abstract class RenderItemMixin {
     @Inject(method = "func_191967_a", at = @At("HEAD"), cancellable = true, require = 0)
     private void facet$cachedItemModel(IBakedModel model, int color, ItemStack stack, CallbackInfo info) {
         if (!ITEM_MESH_CACHE || model == null) {
+            return;
+        }
+        if (color == -1 && (stack == null || stack.isEmpty())) {
+            // Direct-caller empty/null draw: plans key on (model, colour) only and the tint refusal
+            // below is gated on a non-empty stack, so building here would cache the empty stack's
+            // tint resolution and replay it for every later real stack (and a null stack NPEd in
+            // facet$buildPlan). Take the vanilla path before touching any cache state, so nothing
+            // is built, replayed or demoted and a following real stack keeps its tint refusal.
             return;
         }
         Object manager = Minecraft.getMinecraft().getResourceManager();

@@ -338,6 +338,9 @@ public class ShaderProperties {
 				if (refuseSlashEdgedPassName(key, pass)) {
 					return;
 				}
+				if (refuseWhitespacePassName(key, pass)) {
+					return;
+				}
 				float scale, offsetX = 0.0f, offsetY = 0.0f;
 				String[] parts = value.strip().split("\\s+");
 
@@ -381,6 +384,9 @@ public class ShaderProperties {
 				if (refuseSlashEdgedPassName(key, pass)) {
 					return;
 				}
+				if (refuseWhitespacePassName(key, pass)) {
+					return;
+				}
                 final String[] parts = value.strip().split("\\s+");
 
 				if (parts.length != 2) {
@@ -403,6 +409,9 @@ public class ShaderProperties {
 					return;
 				}
 				if (refuseSlashEdgedPassName(key, pass)) {
+					return;
+				}
+				if (refuseWhitespacePassName(key, pass)) {
 					return;
 				}
 				String token = singleToken(value);
@@ -454,6 +463,21 @@ public class ShaderProperties {
 
 			handlePassDirective("blend.", key, value, true, pass -> {
 				if (refuseEmptyPassName(key, pass)) {
+					return;
+				}
+				// A whitespace-bearing blend name (blend.foo\ bar,
+				// blend.foo\ bar.colortex0, blend.composite.colortex0\ foo -
+				// an escaped space in the properties key) keys a phantom
+				// blend override no program or buffer lookup can match,
+				// the whitespace shape the image/customTexture names
+				// already refuse. Judge the whole name before per-buffer
+				// routing so both forms refuse; plain,
+				// dimension-qualified (world0/composite), per-buffer and
+				// any-case prefix forms carry no whitespace and are
+				// unchanged.
+				if (pass.chars().anyMatch(Character::isWhitespace)) {
+					ShaderLogger.LOGGER.warn("Ignoring directive \"" + key
+							+ "\" in shaders.properties: whitespace blend name \"" + pass + "\"");
 					return;
 				}
 				// A slash-edged pass (blend./composite,
@@ -536,6 +560,9 @@ public class ShaderProperties {
 				if (refuseSlashEdgedPassName(key, pass)) {
 					return;
 				}
+				if (refuseWhitespacePassName(key, pass)) {
+					return;
+				}
 				// The pointer reaches vkCmdDispatchIndirect unchecked downstream
 				// (PackSsboArena.fill passes the offset through and even creates a
 				// scratch slot for an undeclared buffer index), so validate here:
@@ -591,10 +618,14 @@ public class ShaderProperties {
 				// cap slot. A sampler identifier has no
 				// dimension-qualified form, so any slash is
 				// malformed; a slash after a dot is already truncated
-				// away above. Refuse log-and-drop here only, so the
-				// flip. two-arg sibling stays untouched, before any
-				// slot is spent.
-				if (samplerName.indexOf('/') >= 0) {
+				// away above. A whitespace-bearing name
+				// (texture.composite.foo\ bar, an escaped space in
+				// the properties key) is the same phantom, since no
+				// GLSL identifier contains whitespace. Refuse
+				// log-and-drop here only, so the flip. two-arg
+				// sibling stays untouched, before any slot is spent.
+				if (samplerName.indexOf('/') >= 0
+						|| samplerName.chars().anyMatch(Character::isWhitespace)) {
 					ShaderLogger.LOGGER.warn("Ignoring malformed texture directive \"" + key
 							+ "\" in shaders.properties: expected texture.<stage>.<sampler>");
 					return;
@@ -619,10 +650,13 @@ public class ShaderProperties {
 							+ "\" in shaders.properties: expected a texture path");
 					return;
 				}
-				if (!acceptCustomTexture(key)) {
-					return;
-				}
-
+				// The cap slot is spent only on a definition that
+				// actually stores: an invalid raw form below (unknown
+				// type/format, non-positive size, wrong arity) logs
+				// and drops storing nothing, so accepting here first
+				// let malformed lines spend capped slots and drop
+				// later valid textures - the cap-slot sibling of the
+				// malformed-name/empty-value refusals above.
 				if (parts.length > 1) {
 					// Raw texture: parsed with the same tolerant form as the
 					// customTexture. path (parseTextureDefinition) - every token is
@@ -634,6 +668,9 @@ public class ShaderProperties {
 					// killed the whole pack load (bug hunt 9, BH9-2 seat 1).
 					TextureDefinition definition = parseTextureDefinition(key, value);
 					if (!(definition instanceof TextureDefinition.RawDefinition rawDefinition)) {
+						return;
+					}
+					if (!acceptCustomTexture(key)) {
 						return;
 					}
 
@@ -660,6 +697,9 @@ public class ShaderProperties {
 				// the very target it replaces (BSL texture.composite.colortex7,
 				// diagnosis T0-5e). Under the generated name the renamed sampler can
 				// only resolve to this texture.
+				if (!acceptCustomTexture(key)) {
+					return;
+				}
 				String newSamplerName = "customtex" + customTexAmount;
 				customTexAmount++;
 				customTexturePatching.put(new Tri<>(samplerName, TextureType.TEXTURE_2D, stage), newSamplerName);
@@ -692,6 +732,20 @@ public class ShaderProperties {
 				// Refuse log-and-drop here only; plain,
 				// dimension-qualified and any-case forms unchanged.
 				if (pass.startsWith("/") || pass.endsWith("/") || pass.contains("//") || buffer.indexOf('/') >= 0) {
+					ShaderLogger.LOGGER.warn("Ignoring malformed flip directive \"" + key
+							+ "\" in shaders.properties: expected flip.<pass>.<buffer>");
+					return;
+				}
+				// A whitespace-bearing pass or buffer
+				// (flip.foo\ bar.colortex0, flip.composite.colortex0\ foo -
+				// an escaped space in the properties key, tab escape the
+				// same) is the same phantom explicit flip: no pass or
+				// buffer name contains whitespace. Refuse log-and-drop
+				// here only, so texture.<stage>.<sampler> in the shared
+				// two-arg handler stays untouched; plain,
+				// dimension-qualified and any-case forms unchanged.
+				if (pass.chars().anyMatch(Character::isWhitespace)
+						|| buffer.chars().anyMatch(Character::isWhitespace)) {
 					ShaderLogger.LOGGER.warn("Ignoring malformed flip directive \"" + key
 							+ "\" in shaders.properties: expected flip.<pass>.<buffer>");
 					return;
@@ -768,11 +822,13 @@ public class ShaderProperties {
 							+ "\" in shaders.properties: expected a texture path");
 					return;
 				}
-				if (!acceptCustomTexture(key)) {
-					return;
-				}
+				// Parse before spending the cap slot, like the
+				// texture. handler: an invalid raw definition
+				// stores nothing, so accepting first let malformed
+				// lines spend capped slots and drop later valid
+				// textures.
 				final TextureDefinition definition = parseTextureDefinition("customTexture." + samplerName, value);
-				if (definition != null) {
+				if (definition != null && acceptCustomTexture(key)) {
 					irisCustomTextures.put(samplerName, definition);
 					ShaderLogger.LOGGER.debug("[CustomTextures] Parsed customTexture.{} = {}", samplerName, value);
 				}
@@ -1084,10 +1140,15 @@ public class ShaderProperties {
 			// handler can judge it). A slash in the name
 			// (screen.foo/bar.columns) is the same phantom: a
 			// sub-screen name has no dimension-qualified form,
-			// so any slash is malformed. Refuse log-and-drop
-			// here; named and any-case forms are unchanged.
+			// so any slash is malformed. A whitespace-bearing
+			// name (screen.foo\ bar.columns, an escaped space
+			// in the properties key) is the same phantom: no
+			// sub-screen name contains whitespace. Refuse
+			// log-and-drop here; named and any-case forms are
+			// unchanged.
 			if (affixStrippedKey.indexOf('.') >= 0
-					|| affixStrippedKey.indexOf('/') >= 0) {
+					|| affixStrippedKey.indexOf('/') >= 0
+					|| affixStrippedKey.chars().anyMatch(Character::isWhitespace)) {
 				ShaderLogger.LOGGER.warn("Ignoring malformed screen columns directive \"" + key
 						+ "\" in shaders.properties: expected screen.<name>.columns");
 				return true;
@@ -1157,6 +1218,23 @@ public class ShaderProperties {
 		return true;
 	}
 
+	// A whitespace-bearing scale. / size.buffer. / alphaTest. /
+	// indirect. name (scale.foo\ bar, an escaped space in the
+	// properties key) keys the override map by a name no program
+	// or buffer lookup can ever match - the phantom-entry shape
+	// above. These handlers refuse empty, dotted and slash-edged
+	// names but not this one. Dimension-qualified names
+	// (world0/composite) carry no whitespace and are unchanged,
+	// as are plain names.
+	private boolean refuseWhitespacePassName(String key, String pass) {
+		if (pass.chars().noneMatch(Character::isWhitespace)) {
+			return false;
+		}
+		ShaderLogger.LOGGER.warn("Ignoring directive \"" + key
+				+ "\" in shaders.properties: whitespace pass name \"" + pass + "\"");
+		return true;
+	}
+
 	private void handlePassDirective(String prefix, String key, String value, Consumer<String> handler) {
 		handlePassDirective(prefix, key, value, false, handler);
 	}
@@ -1201,11 +1279,35 @@ public class ShaderProperties {
 			return;
 		}
 		final String program = key.substring(prefix.length(), key.length() - suffix.length());
+		// A whitespace-bearing name (program.foo\ bar.enabled, an
+		// escaped space in the properties key) is the same phantom
+		// as the empty/dotted/slash-edged names below: no program
+		// name contains whitespace, so the gate could never match
+		// a program lookup. Refuse log-and-drop here; plain,
+		// dimension-qualified and any-case forms are unchanged.
 		if (program.isEmpty() || program.indexOf('.') >= 0
 				|| program.startsWith("/") || program.endsWith("/")
-				|| program.contains("//")) {
+				|| program.contains("//")
+				|| program.chars().anyMatch(Character::isWhitespace)) {
 			ShaderLogger.LOGGER.warn("Ignoring malformed program directive \"" + key
 					+ "\" in shaders.properties: bad program name \"" + program + "\"");
+			return;
+		}
+		// An empty/blank gate expression names no condition:
+		// stored verbatim it evaluates as true downstream
+		// (ProgramEnablement reads a blank expression as an
+		// open gate), so an any-case duplicate key
+		// (PROGRAM.composite.enabled= after
+		// program.composite.enabled=false, a distinct
+		// Properties key) silently overwrote the genuine
+		// gate and ran the program unconditionally. Refuse
+		// log-and-drop like the empty texture.noise and
+		// texture./customTexture. values; a named,
+		// dimension-qualified or compound expression is
+		// stored verbatim, unchanged.
+		if (value.isBlank()) {
+			ShaderLogger.LOGGER.warn("Ignoring malformed program directive \"" + key
+					+ "\" in shaders.properties: expected program.<program>.enabled=<expression>");
 			return;
 		}
 		handler.accept(program);
@@ -1546,6 +1648,20 @@ public class ShaderProperties {
 		try {
 			final int index = Integer.parseInt(indexStr);
 
+			// Only the canonical spelling names a buffer:
+			// bufferObject.01 / bufferObject.+1 / bufferObject.-0
+			// parse to 1/1/0 and silently overwrite the canonical
+			// bufferObject.1/0 entry depending on file order, the
+			// alias shape the per-buffer blend target already
+			// refuses for colortex01/colortex+1. Refuse
+			// log-and-drop; canonical 0-8 and the reserved-range
+			// refusal below are unchanged.
+			if (!indexStr.equals(Integer.toString(index))) {
+				ShaderLogger.LOGGER.error("Invalid buffer object index \"" + indexStr
+						+ "\": expected bufferObject.<0-8>");
+				return;
+			}
+
 			if (index < 0 || index > 8) {
 				ShaderLogger.LOGGER.error("SSBO index " + index + " is outside 0-8, buffers 9+ are reserved");
 				return;
@@ -1563,8 +1679,14 @@ public class ShaderProperties {
 
 			final int size = Integer.parseInt(parts[0]);
 
-			// Size < 1 means the shader dev intended to disable the buffer
+			// Size < 1 means the shader dev intended to disable the buffer.
+			// Remove any earlier entry for this index instead of only
+			// returning: an any-case duplicate key
+			// (BUFFEROBJECT.0=0 after bufferObject.0=1024, a distinct
+			// Properties key) is a genuine later directive, and
+			// dropping it silently kept the buffer allocated.
 			if (size < 1) {
+				bufferObjects.remove(index);
 				return;
 			}
 

@@ -99,7 +99,9 @@ public final class HudCacheRuntime {
      */
     private static final int MAX_PASSES = 4;
 
-    private static boolean enabled;
+    // Volatile so the recorder's per-group census gate can read it without the runtime lock;
+    // every write still happens under that lock (configure/resetForTest).
+    private static volatile boolean enabled;
     private static int refreshHz = 20;
     private static VulkanContext context;
     private static HudCacheTarget target;
@@ -131,6 +133,15 @@ public final class HudCacheRuntime {
      * poked while disabled (its frame head otherwise returns before reaching here).
      */
     private static volatile boolean releasePending;
+     * Clear owed to the back face by the in-progress cycle: armed when a cycle's first
+     * pass is handed out, consumed by the cycle's first capture window whenever it
+     * opens, and dropped when the cycle flips or is abandoned. It is per-cycle, not
+     * per-frame: a pass-0 frame whose slots all draw live or not at all (creative mode
+     * with a glinting hotbar, user live-exclusions over the early slots) opens no
+     * capture window, and dropping the clear at that frame's end would let later
+     * passes capture over the face's two-cycles-ago contents, flipping ghosts of the
+     * elements this cycle never redrew into the front face.
+     */
     private static boolean backFaceNeedsClear;
     private static int lastGuiGroupCount;
     private static long passesCompleted;
@@ -186,6 +197,11 @@ public final class HudCacheRuntime {
                 scheduler.invalidate();
             }
         }
+    }
+
+    /** {@return whether the cache is enabled; a lock-free read for per-group recorder gates}. */
+    public static boolean enabled() {
+        return enabled;
     }
 
     private static long budgetNanos() {
@@ -400,8 +416,16 @@ public final class HudCacheRuntime {
      * {@code groupsClassified=9298 groupsCacheable=0} with no way to tell which exclusion rule
      * took the population, so the seat question had to be re-argued from the census design
      * instead of read off the line.
+     * <p>
+     * Counted only while the cache is enabled: the census population is the groups the cache
+     * was actually running for, so an OFF period (including before a mid-session enable) does
+     * not dilute the cacheable share. The frame-group hint ({@link #noteGuiFrameGroups}) is
+     * deliberately not gated, so the scheduler still has a current hint at enable.
      */
     public static synchronized void noteGuiGroupClass(HudGroupClass.Category category) {
+        if (!enabled) {
+            return;
+        }
         groupsClassified++;
         if (category != null) {
             GROUP_CLASSES[category.ordinal()]++;
@@ -453,9 +477,15 @@ public final class HudCacheRuntime {
         HudPassPartition.Range range = scheduler.beginFrame(Math.max(1, groupCountHint), null);
         passInFlight = range != null;
         currentRange = range;
-        // Only the cycle's first pass clears the back face: later passes load what the earlier
-        // passes of this same cycle already drew into it.
-        backFaceNeedsClear = passInFlight && range.startInclusive() == 0;
+        // Only the cycle's first capture window clears the back face: later windows load
+        // what earlier passes of this same cycle already drew into it. Arm the clear at
+        // pass 0 and carry it across pass frames until a window consumes it; a HIT frame
+        // (no cycle in flight) owes no clear.
+        if (!passInFlight) {
+            backFaceNeedsClear = false;
+        } else if (range.startInclusive() == 0) {
+            backFaceNeedsClear = true;
+        }
         return range;
     }
 
@@ -473,10 +503,12 @@ public final class HudCacheRuntime {
             return;
         }
         passInFlight = false;
-        backFaceNeedsClear = false;
         long cyclesBefore = scheduler.cyclesCompleted();
         scheduler.completePass(guiNanos);
         if (scheduler.cyclesCompleted() != cyclesBefore) {
+            // The cycle ended: an unconsumed clear (no pass opened a capture window)
+            // must not outlive the flip and clear the next cycle's back face early.
+            backFaceNeedsClear = false;
             // The faces just flipped: the new front face belongs to the target's current
             // allocation generation. A later realloc replaces it with undefined images and
             // moves the generation on, which is what closes presentable() again.
@@ -486,9 +518,47 @@ public final class HudCacheRuntime {
         passesCompleted++;
     }
 
+    /**
+     * Frame tail for a frame another mod hid by cancelling {@code Pre(ALL)}: no element
+     * drew, so the in-flight pass is abandoned rather than completed - completing it
+     * could flip to a back face missing that pass's elements, and dropping the
+     * back-face clear flag without a capture window consuming it would leave stale
+     * content in the next cycle. The scheduler invalidation queues a fresh cycle for
+     * the next frame head (whose first pass re-arms the clear); the front face keeps
+     * presenting the last complete image. On a HIT frame no pass is in flight and
+     * nothing was consumed that needs redoing, so this is a no-op beyond the redirect.
+     */
+    public static synchronized void abandonFramePass() {
+        if (redirectActive) {
+            setRedirectToBackFace(false);
+        }
+        if (!passInFlight) {
+            return;
+        }
+        passInFlight = false;
+        backFaceNeedsClear = false;
+        currentRange = null;
+        if (scheduler != null) {
+            scheduler.invalidate();
+        }
+    }
+
     /** {@return whether the current frame is rebuilding the back face (MISS frame)}. */
     public static synchronized boolean rebuilding() {
         return enabled && passInFlight;
+    }
+
+    /**
+     * {@return whether a multi-pass rebuild cycle is active, including between
+     * its pass frames}. Unlike {@link #rebuilding()} (true only while a pass
+     * frame is in flight), this stays true after a pass completes and before
+     * the next pass frame begins, while the back face already holds the
+     * earlier passes' captures. A merely pending cycle (no pass captured yet)
+     * reads false: it will build entirely under whatever state holds when it
+     * starts.
+     */
+    public static synchronized boolean cycleActive() {
+        return scheduler != null && scheduler.cycleActive();
     }
 
     /**
@@ -546,9 +616,9 @@ public final class HudCacheRuntime {
     }
 
     /**
-     * Consumes the one-shot clear flag for the current rebuild frame's first back-face pass.
-     * Returns {@code true} once per rebuild frame so the first attach clears to transparent black
-     * and depth 1.0 while later passes in the same frame load what earlier elements drew.
+     * Consumes the one-shot clear flag for the current cycle's first back-face pass.
+     * Returns {@code true} once per cycle so the first attach clears to transparent black
+     * and depth 1.0 while later passes in the same cycle load what earlier elements drew.
      */
     public static synchronized boolean consumeBackFaceClear() {
         if (!backFaceNeedsClear) {
@@ -711,8 +781,12 @@ public final class HudCacheRuntime {
         count(kind);
         if (scheduler != null) {
             if (kind == Invalidation.VANILLA) {
+                // Coalesced behind the in-flight cycle, which keeps its owed clear.
                 scheduler.invalidateCoalesced();
             } else {
+                // The cycle is abandoned; its owed clear dies with it and the fresh
+                // cycle re-arms at its own pass 0.
+                backFaceNeedsClear = false;
                 scheduler.invalidate();
             }
         }
@@ -775,6 +849,7 @@ public final class HudCacheRuntime {
             // first-ever allocation skips this: no cycle has run against any faces yet, and
             // the scheduler's pending first cycle is already the fresh capture.
             presentableGeneration = -1L;
+            backFaceNeedsClear = false;
             count(Invalidation.STRUCTURAL);
             scheduler.invalidate();
         }

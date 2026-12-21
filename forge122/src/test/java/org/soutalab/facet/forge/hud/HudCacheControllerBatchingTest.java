@@ -4,7 +4,15 @@ import net.minecraftforge.client.event.RenderGameOverlayEvent;
 import net.minecraftforge.client.event.RenderGameOverlayEvent.ElementType;
 import net.minecraftforge.fml.common.eventhandler.EventPriority;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+import net.minecraft.block.state.IBlockState;
+import net.minecraft.client.renderer.block.model.BakedQuad;
+import net.minecraft.client.renderer.block.model.IBakedModel;
+import net.minecraft.client.renderer.block.model.ItemCameraTransforms;
+import net.minecraft.client.renderer.block.model.ItemOverrideList;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.renderer.vertex.DefaultVertexFormats;
 import net.minecraft.init.Bootstrap;
+import net.minecraft.util.EnumFacing;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import org.junit.jupiter.api.AfterEach;
@@ -13,10 +21,12 @@ import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -34,13 +44,16 @@ class HudCacheControllerBatchingTest {
     private static final class RecordingBridge implements HudCacheController.RuntimeBridge {
         boolean canSkip;
         boolean rebuilding;
+        boolean cycleActive;
         boolean presentable;
         boolean compositeWired = true;
         org.soutalab.facet.vulkan.hud.HudPassPartition.Range range;
         boolean redirectActive;
         final List<Boolean> transitions = new ArrayList<>();
         int frameEnds;
+        int abandons;
         int composites;
+        boolean throwOnComposite;
         long cycles;
         int structuralInvalidations;
         int liveDraws;
@@ -80,6 +93,11 @@ class HudCacheControllerBatchingTest {
         }
 
         @Override
+        public boolean cycleActive() {
+            return this.cycleActive;
+        }
+
+        @Override
         public void setRedirectToBackFace(boolean active) {
             if (this.redirectActive != active) {
                 this.redirectActive = active;
@@ -93,8 +111,16 @@ class HudCacheControllerBatchingTest {
         }
 
         @Override
+        public void abandonPass() {
+            this.abandons++;
+        }
+
+        @Override
         public void compositeFrontIfReady() {
             this.composites++;
+            if (this.throwOnComposite) {
+                throw new IllegalStateException("composite failed");
+            }
         }
 
         @Override public long cyclesCompleted() { return this.cycles; }
@@ -126,6 +152,61 @@ class HudCacheControllerBatchingTest {
             }
         };
         return new ItemStack(item, 1);
+    }
+
+    private static ItemStack stackWithEffect(Boolean effect) {
+        Item item = new Item() {
+            @Override
+            public boolean hasEffect(ItemStack stack) {
+                if (effect == null) {
+                    throw new IllegalStateException("stub hasEffect failure");
+                }
+                return effect.booleanValue();
+            }
+        };
+        return new ItemStack(item, 1);
+    }
+
+    private static IBakedModel stubModel(boolean builtIn, boolean animated, boolean hasQuad) {
+        TextureAtlasSprite sprite = new TextureAtlasSprite("facet:test") {
+            @Override
+            public boolean hasAnimationMetadata() {
+                return animated;
+            }
+        };
+        List<BakedQuad> quads = hasQuad
+                ? List.of(new BakedQuad(new int[28], -1, EnumFacing.UP, sprite, true,
+                        DefaultVertexFormats.ITEM))
+                : Collections.emptyList();
+        return new IBakedModel() {
+            @Override
+            public List<BakedQuad> getQuads(IBlockState state, EnumFacing side, long rand) {
+                return side == null ? quads : Collections.emptyList();
+            }
+
+            @Override public boolean isAmbientOcclusion() { return true; }
+            @Override public boolean isGui3d() { return false; }
+            @Override public boolean isBuiltInRenderer() { return builtIn; }
+            @Override public TextureAtlasSprite getParticleTexture() { return sprite; }
+            @Override public ItemCameraTransforms getItemCameraTransforms() {
+                return ItemCameraTransforms.DEFAULT;
+            }
+            @Override public ItemOverrideList getOverrides() { return ItemOverrideList.NONE; }
+        };
+    }
+
+    /** Pending live state after one capture HOTBAR draw noting {@code stack}/{@code model}. */
+    private static Boolean observeHotbarDraw(ItemStack stack, IBakedModel model) {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.rebuilding = true;
+        bridge.presentable = true;
+        bridge.range = new org.soutalab.facet.vulkan.hud.HudPassPartition.Range(0, 15);
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+        controller.onOverlayPre(pre(ElementType.HOTBAR));
+        controller.noteGuiItemDraw(stack, model);
+        controller.onOverlayPost(post(ElementType.HOTBAR));
+        return controller.pendingHotbarLive();
     }
 
     private static HudCacheController animatedHotbarController(RecordingBridge bridge) {
@@ -213,6 +294,82 @@ class HudCacheControllerBatchingTest {
         controller.onOverlayPre(all);
         assertFalse(all.isCanceled(), "Pre(ALL) must never be cancelled by the element gate");
         assertTrue(bridge.transitions.isEmpty(), "Pre(ALL) must not touch the redirect");
+    }
+
+    @Test
+    void bossInfoPreInheritsOuterBossHealthDecision() {
+        // #3365 (R2-3): GuiBossOverlay posts a nested BOSSINFO Pre per bar inside
+        // BOSSHEALTH. BOSSINFO holds no capture slot and is not always-Live, so
+        // re-deciding it inflated the capture counter per bar and defeated a
+        // BOSSHEALTH user exclusion (redirect back on rebuild, cancel on HIT).
+        // Like ALL, its Pre must be neutral in every outer shape.
+        // Capture shape: outer captures once; inner bars change nothing.
+        RecordingBridge capture = new RecordingBridge();
+        capture.rebuilding = true;
+        HudCacheController captureController = new HudCacheController(capture);
+        captureController.setActiveForTest(true);
+        captureController.onOverlayPre(pre(ElementType.BOSSHEALTH));
+        assertTrue(capture.redirectActive);
+        assertEquals(1, capture.captures);
+        for (int bar = 0; bar < 2; bar++) {
+            RenderGameOverlayEvent.Pre bossInfo = pre(ElementType.BOSSINFO);
+            captureController.onOverlayPre(bossInfo);
+            assertFalse(bossInfo.isCanceled(), "BOSSINFO must not be cancelled during capture");
+        }
+        assertEquals(List.of(true), capture.transitions, "BOSSINFO must not touch the redirect");
+        assertEquals(1, capture.captures, "BOSSINFO must not inflate the capture counter");
+        assertEquals(0, capture.liveDraws + capture.cachedSkips + capture.gatedSkips);
+
+        // HIT shape: BOSSINFO Pre is never cancelled or counted.
+        RecordingBridge hit = new RecordingBridge();
+        hit.canSkip = true;
+        HudCacheController hitController = new HudCacheController(hit);
+        hitController.setActiveForTest(true);
+        RenderGameOverlayEvent.Pre hitBossInfo = pre(ElementType.BOSSINFO);
+        hitController.onOverlayPre(hitBossInfo);
+        assertFalse(hitBossInfo.isCanceled(), "BOSSINFO must not be cancelled on a HIT frame");
+        assertTrue(hit.transitions.isEmpty(), "BOSSINFO must not touch the redirect on HIT");
+        assertEquals(0, hit.captures + hit.liveDraws + hit.cachedSkips + hit.gatedSkips);
+
+        // User-excluded outer shape: BOSSHEALTH excluded (Live) on both a
+        // rebuilding frame and a HIT frame; inner bars stay live on main.
+        HudCacheController.setLiveExclusionsOverride(List.of("BOSSHEALTH"));
+        for (boolean canSkip : new boolean[] {false, true}) {
+            RecordingBridge excluded = new RecordingBridge();
+            excluded.rebuilding = true;
+            excluded.canSkip = canSkip;
+            HudCacheController excludedController = new HudCacheController(excluded);
+            excludedController.setActiveForTest(true);
+            RenderGameOverlayEvent.Pre outer = pre(ElementType.BOSSHEALTH);
+            excludedController.onOverlayPre(outer);
+            assertFalse(outer.isCanceled(), "excluded BOSSHEALTH draws live");
+            assertFalse(excluded.redirectActive);
+            assertEquals(1, excluded.liveDraws);
+            RenderGameOverlayEvent.Pre bossInfo = pre(ElementType.BOSSINFO);
+            excludedController.onOverlayPre(bossInfo);
+            assertFalse(bossInfo.isCanceled(),
+                    "BOSSINFO must not defeat the BOSSHEALTH exclusion (canSkip=" + canSkip + ")");
+            assertFalse(excluded.redirectActive,
+                    "BOSSINFO must not redirect an excluded boss bar into the back face");
+            assertEquals(1, excluded.liveDraws, "BOSSINFO must not be counted");
+            assertEquals(0, excluded.captures + excluded.cachedSkips + excluded.gatedSkips);
+        }
+
+        // BOSSINFO-only exclusion must not pull bars out of an outer capture.
+        HudCacheController.setLiveExclusionsOverride(List.of("BOSSINFO"));
+        RecordingBridge innerExcluded = new RecordingBridge();
+        innerExcluded.rebuilding = true;
+        HudCacheController innerController = new HudCacheController(innerExcluded);
+        innerController.setActiveForTest(true);
+        innerController.onOverlayPre(pre(ElementType.BOSSHEALTH));
+        RenderGameOverlayEvent.Pre innerBossInfo = pre(ElementType.BOSSINFO);
+        innerController.onOverlayPre(innerBossInfo);
+        assertFalse(innerBossInfo.isCanceled());
+        assertTrue(innerExcluded.redirectActive,
+                "BOSSINFO exclusion must not restore main mid-capture");
+        assertEquals(List.of(true), innerExcluded.transitions);
+        assertEquals(1, innerExcluded.captures);
+        assertEquals(0, innerExcluded.liveDraws);
     }
 
     @Test
@@ -805,11 +962,291 @@ class HudCacheControllerBatchingTest {
         assertEquals(1, bridge.postAllLiveDraws);
     }
 
+    /**
+     * Drives the LOWEST abort seat the way the bus would after a later listener
+     * cancelled Pre(ALL). Reflective so this contract fails by assertion, not by
+     * compilation, on a controller without the seat; the seat's priority and
+     * receiveCanceled shape are pinned by the annotation test below. (Posting to a
+     * real EventBus cannot drive this in the unit environment: registration
+     * silently no-ops without an active mod container, verified by empty
+     * listener lists on MinecraftForge.EVENT_BUS.)
+     */
+    private static void deliverPreAllToAbortSeat(
+            HudCacheController controller, RenderGameOverlayEvent.Pre event) throws Exception {
+        try {
+            Method seat = HudCacheController.class.getMethod(
+                    "onOverlayPreAllCancelled", RenderGameOverlayEvent.Pre.class);
+            seat.invoke(controller, event);
+        } catch (NoSuchMethodException missingSeat) {
+            // No abort seat: the frame-end assertions below are the failure.
+        }
+    }
+
+    @Test
+    void laterListenerCancellingPreAllAbortsFrameWithoutCompositeOrPassCompletion()
+            throws Exception {
+        // Forge's pre(ALL) gate returns from renderGameOverlay when a later listener
+        // cancels it: no element and no Post(ALL) runs, but frameHead already started
+        // a pass and the RETURN seat still fires frameEnd. The frame must present
+        // nothing cached over the hidden HUD and must abandon, not complete, the pass
+        // (completing a final pass would flip to a face missing that pass's elements).
+        // Calls below run in bus priority order: Facet's HIGHEST gate, a NORMAL
+        // whole-HUD-hide listener, then Facet's LOWEST abort seat.
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.rebuilding = true;
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+
+        RenderGameOverlayEvent.Pre all = pre(ElementType.ALL);
+        controller.onOverlayPre(all);
+        assertFalse(all.isCanceled(), "Facet's gate never cancels Pre(ALL) itself");
+        all.setCanceled(true);
+        deliverPreAllToAbortSeat(controller, all);
+        controller.frameEnd(1L);
+        assertEquals(0, bridge.composites,
+                "cached HUD must not composite over a frame another mod hid");
+        assertEquals(0, bridge.frameEnds, "the pass must not complete as if captured");
+        assertEquals(1, bridge.abandons, "the pass must be abandoned exactly once");
+        assertFalse(bridge.redirectActive);
+
+        // Neighbour: the next normal frame is unaffected.
+        controller.setActiveForTest(true);
+        controller.onOverlayPre(pre(ElementType.ALL));
+        controller.onOverlayPre(pre(ElementType.HEALTH));
+        controller.frameEnd(1L);
+        assertEquals(1, bridge.composites, "normal frame still composites");
+        assertEquals(1, bridge.frameEnds, "normal frame still completes its pass");
+        assertEquals(1, bridge.abandons);
+
+        // Neighbour: if a still-later listener un-cancels Pre(ALL) and elements run,
+        // the overlay proceeded, so the abort mark must not suppress that frame.
+        controller.setActiveForTest(true);
+        RenderGameOverlayEvent.Pre uncancelled = pre(ElementType.ALL);
+        controller.onOverlayPre(uncancelled);
+        uncancelled.setCanceled(true);
+        deliverPreAllToAbortSeat(controller, uncancelled);
+        controller.onOverlayPre(pre(ElementType.HEALTH));
+        controller.frameEnd(1L);
+        assertEquals(2, bridge.composites,
+                "an overlay that proceeded after Pre(ALL) must present normally");
+        assertEquals(2, bridge.frameEnds);
+        assertEquals(1, bridge.abandons);
+    }
+
+    @Test
+    void preAllCancelSeatRunsAtLowestPriorityReceivingCancelledEvents() throws Exception {
+        // Default handlers never run on a cancelled event, so the abort seat only
+        // works as LOWEST + receiveCanceled: it must observe the final cancellation
+        // state after every ordinary listener has had its say.
+        Method seat = HudCacheController.class.getMethod(
+                "onOverlayPreAllCancelled", RenderGameOverlayEvent.Pre.class);
+        SubscribeEvent annotation = seat.getAnnotation(SubscribeEvent.class);
+        assertEquals(EventPriority.LOWEST, annotation.priority());
+        assertTrue(annotation.receiveCanceled(),
+                "the Pre(ALL) abort seat must receive cancelled events");
+    }
+
+    @Test
+    void liveExclusionChangesInvalidateFrontFaceExceptHotbarOnlyAndNoChange() {
+        // #3377: HOTBAR has a transition seat, but every other element and
+        // Post(ALL) reclassify instantly while the completed front face was
+        // built under the old set - adding an exclusion double-draws over the
+        // captured copy, removing one holes the element behind a face that
+        // excludes it. A non-HOTBAR change must therefore spend one structural
+        // invalidation; HOTBAR-only changes keep the existing seat, an
+        // unchanged re-push (settings Apply) must not invalidate, and the
+        // startup push (no front face, no cycle in flight) must not either -
+        // the first cycle builds under the new set anyway.
+        RecordingBridge bridge = new RecordingBridge();
+        HudCacheController controller = new HudCacheController(bridge);
+
+        // Startup shape: nothing presentable, nothing rebuilding.
+        controller.applyLiveExclusionsOverride(List.of("HEALTH", "POST_ALL"));
+        assertEquals(0, bridge.structuralInvalidations,
+                "first push before any front face exists must not invalidate");
+        assertFalse(controller.isPostAllCached());
+
+        // Behind a completed front face, removing exclusions invalidates once.
+        bridge.presentable = true;
+        controller.applyLiveExclusionsOverride(null);
+        assertEquals(1, bridge.structuralInvalidations,
+                "removing HEALTH/POST_ALL exclusions must rebuild the excluding face");
+        assertTrue(controller.isPostAllCached());
+
+        // Adding an exclusion invalidates once; re-pushing the same set in
+        // another case/spelling does not.
+        controller.applyLiveExclusionsOverride(List.of("HEALTH"));
+        assertEquals(2, bridge.structuralInvalidations,
+                "adding a HEALTH exclusion must rebuild the capturing face");
+        controller.applyLiveExclusionsOverride(List.of(" health "));
+        assertEquals(2, bridge.structuralInvalidations,
+                "unchanged re-push must not invalidate");
+
+        // Post(ALL) add invalidates; swapping its POST_ALL/ALL spellings is
+        // the same classification and must not.
+        controller.applyLiveExclusionsOverride(List.of("HEALTH", "POST_ALL"));
+        assertEquals(3, bridge.structuralInvalidations,
+                "adding a POST_ALL exclusion must invalidate");
+        controller.applyLiveExclusionsOverride(List.of("HEALTH", "ALL"));
+        assertEquals(3, bridge.structuralInvalidations,
+                "POST_ALL -> ALL is the same Post(ALL) classification");
+
+        // HOTBAR-only changes keep the transition seat: no invalidation here
+        // (beginHotbarTransitionFrame spends its own, covered above).
+        controller.applyLiveExclusionsOverride(List.of("HEALTH", "ALL", "HOTBAR"));
+        assertEquals(3, bridge.structuralInvalidations,
+                "HOTBAR-only add must not invalidate in the setter");
+        controller.applyLiveExclusionsOverride(List.of("HEALTH", "ALL"));
+        assertEquals(3, bridge.structuralInvalidations,
+                "HOTBAR-only remove must not invalidate in the setter");
+
+        // Mid-cycle with no presentable face yet (first cycle): the in-flight
+        // cycle captured slots under the old classification, so the change
+        // still invalidates and abandons the mixed cycle.
+        bridge.presentable = false;
+        bridge.rebuilding = true;
+        bridge.cycleActive = true;
+        controller.applyLiveExclusionsOverride(null);
+        assertEquals(4, bridge.structuralInvalidations,
+                "change during a rebuild must abandon the mixed-classification cycle");
+
+        // Between pass frames of that first cycle: no pass is in flight
+        // (rebuilding false) and no face is presentable yet, but the cycle
+        // is still active and its earlier passes already captured under the
+        // old set. Adding an exclusion here must still invalidate, or the
+        // flipped face presents the captured element under its live draw.
+        bridge.rebuilding = false;
+        controller.applyLiveExclusionsOverride(List.of("HEALTH"));
+        assertEquals(5, bridge.structuralInvalidations,
+                "change between pass frames of an active cycle must abandon it");
+
+        // No face and no active cycle (a merely pending cycle builds under
+        // the new set): still no invalidation.
+        bridge.cycleActive = false;
+        controller.applyLiveExclusionsOverride(null);
+        assertEquals(5, bridge.structuralInvalidations,
+                "change with no face and no active cycle must not invalidate");
+    }
+
+    @Test
+    void builtInOrQuadLessGlintDoesNotLiveExcludeHotbar() {
+        // Vanilla RenderItem.renderItem draws the foil only in the non-built-in
+        // branch, and renderEffect re-renders the model's quads: an enchanted
+        // built-in-renderer item (shield/chest/shulker) or a quad-less model
+        // draws no glint pixels, so it must not live-exclude the whole hotbar.
+        assertEquals(null, observeHotbarDraw(stackWithEffect(true), stubModel(true, false, false)),
+                "enchanted built-in quad-less model draws no foil");
+        assertEquals(null, observeHotbarDraw(stackWithEffect(true), stubModel(true, false, true)),
+                "enchanted built-in model draws no foil even with quads");
+        assertEquals(null, observeHotbarDraw(stackWithEffect(true), stubModel(false, false, false)),
+                "enchanted quad-less model draws no foil");
+        assertEquals(Boolean.TRUE, observeHotbarDraw(stackWithEffect(true), stubModel(false, false, true)),
+                "enchanted model with quads still live-excludes for the foil");
+    }
+
+    @Test
+    void builtInAnimatedQuadsDoNotLiveExcludeHotbar() {
+        // A built-in-renderer model is drawn by its TEISR; its quads are never
+        // rendered, so an animated sprite on them animates no presented pixel.
+        // (TEISR animation itself is the separate proposal awaiting Souta.)
+        assertEquals(null, observeHotbarDraw(stackWithEffect(false), stubModel(true, true, true)),
+                "built-in model's animated quads are never drawn");
+        assertEquals(Boolean.TRUE, observeHotbarDraw(stackWithEffect(false), stubModel(false, true, true)),
+                "non-built-in animated model still live-excludes");
+    }
+
+    @Test
+    void throwingHasEffectDoesNotSuppressAnimatedCheck() {
+        assertEquals(Boolean.TRUE, observeHotbarDraw(stackWithEffect(null), stubModel(false, true, true)),
+                "animated model behind a throwing hasEffect still live-excludes");
+        assertEquals(null, observeHotbarDraw(stackWithEffect(null), stubModel(false, false, true)),
+                "throwing hasEffect with a static model neither throws nor live-excludes");
+    }
+
     @Test
     void onOverlayPostRunsAtHighestPriorityBeforeModAllPostListeners() throws Exception {
         Method postMethod = HudCacheController.class.getMethod("onOverlayPost", RenderGameOverlayEvent.Post.class);
         SubscribeEvent annotation = postMethod.getAnnotation(SubscribeEvent.class);
         assertEquals(EventPriority.HIGHEST, annotation.priority(),
                 "per-element Post handlers keep HIGHEST priority so no Post event can observe a stale redirect state");
+    }
+
+    /**
+     * A HOTBAR capture draw that never pairs with its Post or frame end, as left
+     * behind when an exception escapes the overlay draw: depth 1, an animated
+     * observation gathered, and the redirect still on the back face.
+     */
+    private static HudCacheController leakedHotbarDraw(RecordingBridge bridge) {
+        bridge.rebuilding = true;
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+        controller.onOverlayPre(pre(ElementType.HOTBAR));
+        controller.noteGuiItemDraw(glintingStack(), null);
+        assertTrue(bridge.redirectActive, "setup: HOTBAR capture must redirect to the back face");
+        return controller;
+    }
+
+    @Test
+    void frameHeadClearsLeakedHotbarDepthAndRedirectBeforeBypassReturn() {
+        RecordingBridge bridge = new RecordingBridge();
+        HudCacheController controller = leakedHotbarDraw(bridge);
+
+        // Next frame's head; the cache-enabled override is unset in tests, so this
+        // takes frameHead's first bypass early return. The leaked state must still
+        // be cleared there, not perpetuated by the bypass frame.
+        controller.frameHead();
+        assertFalse(bridge.redirectActive,
+                "frameHead must restore main-target recording even on a bypass frame");
+
+        // Depth is back to 0: a HOTBAR Post with no matching Pre commits nothing,
+        // so the leaked animated observation cannot schedule a live transition.
+        controller.setActiveForTest(true);
+        controller.onOverlayPost(post(ElementType.HOTBAR));
+        assertEquals(null, controller.pendingHotbarLive(),
+                "leaked hotbar depth must not commit its stale observation next frame");
+        assertFalse(controller.hotbarLiveAnimated());
+    }
+
+    @Test
+    void frameEndOnInactiveFrameRestoresRedirectWithoutCompositing() {
+        RecordingBridge bridge = new RecordingBridge();
+        HudCacheController controller = leakedHotbarDraw(bridge);
+        controller.setActiveForTest(false);
+
+        controller.frameEnd(1L);
+        assertFalse(bridge.redirectActive,
+                "frameEnd must restore main-target recording even when inactive");
+        assertEquals(0, bridge.frameEnds,
+                "inactive frameEnd must not run the runtime frame end (bypass seat)");
+        assertEquals(0, bridge.composites,
+                "inactive frameEnd must not composite (bypass seat)");
+
+        controller.setActiveForTest(true);
+        controller.onOverlayPost(post(ElementType.HOTBAR));
+        assertEquals(null, controller.pendingHotbarLive(),
+                "inactive frameEnd must clear the leaked hotbar depth");
+    }
+
+    @Test
+    void frameEndClearsDepthAndActiveWhenCompositeThrows() {
+        RecordingBridge bridge = new RecordingBridge();
+        HudCacheController controller = leakedHotbarDraw(bridge);
+        bridge.throwOnComposite = true;
+
+        assertThrows(IllegalStateException.class, () -> controller.frameEnd(1L));
+        assertFalse(bridge.redirectActive,
+                "redirect restore must happen before the throwing composite");
+
+        // Active and depth were reset despite the throw: a second frameEnd takes
+        // the inactive path (no second composite) and a stray HOTBAR Post commits
+        // no stale observation.
+        bridge.throwOnComposite = false;
+        controller.frameEnd(1L);
+        assertEquals(1, bridge.composites,
+                "active must be cleared even when composite throws");
+        controller.setActiveForTest(true);
+        controller.onOverlayPost(post(ElementType.HOTBAR));
+        assertEquals(null, controller.pendingHotbarLive(),
+                "depth must be cleared even when composite throws");
     }
 }
