@@ -107,6 +107,11 @@ public class MaterialState implements ISettableState<MaterialState> {
     }
 
     public void setShininess(float val) {
+        // GL_SHININESS is defined in [0, 128]; outside it is
+        // GL_INVALID_VALUE and state is unchanged (NaN included).
+        if (!(val >= 0.0f && val <= 128.0f)) {
+            return;
+        }
         if (GLStateManager.shouldBypassCache() || Float.compare(this.shininess, val) != 0) {
             this.shininess = val;
         }
