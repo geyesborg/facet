@@ -82,7 +82,10 @@ public final class TileRange {
         List<Integer> out = new ArrayList<>();
         for (String token : tokens) {
             String t = token.trim();
-            if (t.equals("<skip>") || t.equals("<null>") || t.equals("skip") || t.equals("null")) {
+            // Any case, matching TileRef: <SKIP> is the slot marker, not
+            // an unparseable token that merely happens to degrade to SKIP.
+            if (t.equalsIgnoreCase("<skip>") || t.equalsIgnoreCase("<null>")
+                    || t.equalsIgnoreCase("skip") || t.equalsIgnoreCase("null")) {
                 out.add(SKIP);
                 continue;
             }
