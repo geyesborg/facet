@@ -1871,28 +1871,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
 
     /** The transformer's named buffer-parameter query: GL_BUFFER_SIZE from the record, else 0. */
     public static void getNamedBufferParameter(int name, int pname, long out, boolean wide) {
-        if (out == 0L) {
-            return;
-        }
-        long size = 0L;
-        try {
-            NativeGeometryBuffer nativeBuffer = NativeGeometryBuffer.find(name);
-            if (nativeBuffer != null) {
-                size = nativeBuffer.byteSize();
-            } else {
-                ByteBuffer storage = GlsmBufferState.current().storage(name);
-                size = storage == null ? 0L
-                        : BufferStorageRecord.current().logicalSizeOf(name, storage.capacity());
-            }
-        } catch (RuntimeException error) {
-            size = 0L;
-        }
-        long value = pname == 0x8764 ? size : 0L; // GL_BUFFER_SIZE
-        if (wide) {
-            MemoryUtil.memPutLong(out, value);
-        } else {
-            MemoryUtil.memPutInt(out, (int) value);
-        }
+        DirectGlCaptureBufferQuery.getNamedBufferParameter(name, pname, out, wide);
     }
 
     /** The recorded level parameter of the texture a target resolves to (the stub's glGetTexLevelParameter answer). */
