@@ -198,6 +198,40 @@ class RandomEntitiesContractTest {
     }
 
     @Test
+    void repeatedSkinRangesFailClosedAtTheTotalExpansionBudget() {
+        // #2773 budget, Random seat: each token is individually legal, so
+        // only a count-first total bound stops the repeated expansion.
+        String atBudget = "1-65537 ".repeat(15) + "1-65521";
+        MobRuleList exact = MobRuleList.parse(McPatcherProperties.parse("skins.1=" + atBudget + "\n"));
+        assertFalse(exact.entries().get(0).neverMatches(), exact.diagnostics().toString());
+        assertEquals(TileRange.MAX_EXPANDED_SLOTS, exact.entries().get(0).skins().size());
+
+        MobRuleList over = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=" + atBudget + " 1\nskins.2=2\n"));
+        assertTrue(over.entries().get(0).neverMatches());
+        assertTrue(over.entries().get(0).skins().isEmpty(),
+                "over-budget entry must not retain the expansion");
+        assertFalse(over.entries().get(1).neverMatches(), "later entries still apply");
+        assertTrue(over.diagnostics().stream().anyMatch(d -> d.contains("skins.1=")
+                        && d.contains("1048577") && d.contains("1048576")),
+                over.diagnostics().toString());
+
+        // The textures.N spelling is the same seat, named as written.
+        MobRuleList textures = MobRuleList.parse(McPatcherProperties.parse(
+                "textures.1=" + "1-65537 ".repeat(16) + "\n"));
+        assertTrue(textures.entries().get(0).neverMatches());
+        assertTrue(textures.diagnostics().stream().anyMatch(d -> d.contains("textures.1=")),
+                textures.diagnostics().toString());
+
+        // A range past the per-token cap still collapses to one SKIP slot,
+        // so repeating it does not trip the total budget.
+        MobRuleList skips = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=" + "1-200000 ".repeat(16) + "\n"));
+        assertFalse(skips.entries().get(0).neverMatches(), skips.diagnostics().toString());
+        assertEquals(16, skips.entries().get(0).skins().size());
+    }
+
+    @Test
     void biomeAndHeightMismatchFallsBackToBaseTexture() {
         MobRuleList rules = MobRuleList.parse(McPatcherProperties.parse(
                 "skins.1=2\nbiomes.1=ExtremeHills Desert\nheights.1=10 60-70\n"));
