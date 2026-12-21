@@ -3186,6 +3186,9 @@ public final class GllessFrameTarget implements FrameImageTarget {
             if (pair.colorImage != 0L) {
                 this.chainPairOwners.put(pair.colorImage, identity);
             }
+            if (pair.colorImage != oldColor) {
+                Discrim1494PresentProbe.noteK37PairCreate(identity, oldColor, pair.colorImage, "ensure-shared-depth");
+            }
             long[] newExtras = pair.extraColorImageSnapshot();
             if (newExtras != null) {
                 for (long extra : newExtras) {
@@ -3207,12 +3210,16 @@ public final class GllessFrameTarget implements FrameImageTarget {
     public void ensureChainPair(long identity, int width, int height) {
         Pair pair = chainPairFor(identity);
         if (pair.matches(width, height)) return;
-        if (pair.colorImage != 0L) this.chainPairOwners.remove(pair.colorImage);
+        long oldColor = pair.colorImage;
+        if (oldColor != 0L) this.chainPairOwners.remove(oldColor);
         try {
             pair.ensure(width, height);
         } finally {
             // Invalid dimensions can leave the old pair alive; allocation failure can leave no image.
             if (pair.colorImage != 0L) this.chainPairOwners.put(pair.colorImage, identity);
+            if (pair.colorImage != oldColor) {
+                Discrim1494PresentProbe.noteK37PairCreate(identity, oldColor, pair.colorImage, "ensure");
+            }
         }
     }
 
@@ -3228,11 +3235,15 @@ public final class GllessFrameTarget implements FrameImageTarget {
     public void ensureChainPair(long identity, int width, int height, TargetFormatClass formatClass) {
         Pair pair = chainPairFor(identity);
         if (pair.matches(width, height) && pair.matchesFormat(formatClass)) return;
-        if (pair.colorImage != 0L) this.chainPairOwners.remove(pair.colorImage);
+        long oldColor = pair.colorImage;
+        if (oldColor != 0L) this.chainPairOwners.remove(oldColor);
         try {
             pair.ensure(width, height, 0L, null, formatClass);
         } finally {
             if (pair.colorImage != 0L) this.chainPairOwners.put(pair.colorImage, identity);
+            if (pair.colorImage != oldColor) {
+                Discrim1494PresentProbe.noteK37PairCreate(identity, oldColor, pair.colorImage, "ensure-fmt");
+            }
         }
     }
 
