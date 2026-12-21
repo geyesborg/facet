@@ -26,6 +26,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -43,6 +44,7 @@ class HudCacheControllerBatchingTest {
     private static final class RecordingBridge implements HudCacheController.RuntimeBridge {
         boolean canSkip;
         boolean rebuilding;
+        boolean cycleActive;
         boolean presentable;
         boolean compositeWired = true;
         org.soutalab.facet.vulkan.hud.HudPassPartition.Range range;
@@ -51,6 +53,7 @@ class HudCacheControllerBatchingTest {
         int frameEnds;
         int abandons;
         int composites;
+        boolean throwOnComposite;
         long cycles;
         int structuralInvalidations;
         int liveDraws;
@@ -90,6 +93,11 @@ class HudCacheControllerBatchingTest {
         }
 
         @Override
+        public boolean cycleActive() {
+            return this.cycleActive;
+        }
+
+        @Override
         public void setRedirectToBackFace(boolean active) {
             if (this.redirectActive != active) {
                 this.redirectActive = active;
@@ -110,6 +118,9 @@ class HudCacheControllerBatchingTest {
         @Override
         public void compositeFrontIfReady() {
             this.composites++;
+            if (this.throwOnComposite) {
+                throw new IllegalStateException("composite failed");
+            }
         }
 
         @Override public long cyclesCompleted() { return this.cycles; }
@@ -1036,6 +1047,88 @@ class HudCacheControllerBatchingTest {
     }
 
     @Test
+    void liveExclusionChangesInvalidateFrontFaceExceptHotbarOnlyAndNoChange() {
+        // #3377: HOTBAR has a transition seat, but every other element and
+        // Post(ALL) reclassify instantly while the completed front face was
+        // built under the old set - adding an exclusion double-draws over the
+        // captured copy, removing one holes the element behind a face that
+        // excludes it. A non-HOTBAR change must therefore spend one structural
+        // invalidation; HOTBAR-only changes keep the existing seat, an
+        // unchanged re-push (settings Apply) must not invalidate, and the
+        // startup push (no front face, no cycle in flight) must not either -
+        // the first cycle builds under the new set anyway.
+        RecordingBridge bridge = new RecordingBridge();
+        HudCacheController controller = new HudCacheController(bridge);
+
+        // Startup shape: nothing presentable, nothing rebuilding.
+        controller.applyLiveExclusionsOverride(List.of("HEALTH", "POST_ALL"));
+        assertEquals(0, bridge.structuralInvalidations,
+                "first push before any front face exists must not invalidate");
+        assertFalse(controller.isPostAllCached());
+
+        // Behind a completed front face, removing exclusions invalidates once.
+        bridge.presentable = true;
+        controller.applyLiveExclusionsOverride(null);
+        assertEquals(1, bridge.structuralInvalidations,
+                "removing HEALTH/POST_ALL exclusions must rebuild the excluding face");
+        assertTrue(controller.isPostAllCached());
+
+        // Adding an exclusion invalidates once; re-pushing the same set in
+        // another case/spelling does not.
+        controller.applyLiveExclusionsOverride(List.of("HEALTH"));
+        assertEquals(2, bridge.structuralInvalidations,
+                "adding a HEALTH exclusion must rebuild the capturing face");
+        controller.applyLiveExclusionsOverride(List.of(" health "));
+        assertEquals(2, bridge.structuralInvalidations,
+                "unchanged re-push must not invalidate");
+
+        // Post(ALL) add invalidates; swapping its POST_ALL/ALL spellings is
+        // the same classification and must not.
+        controller.applyLiveExclusionsOverride(List.of("HEALTH", "POST_ALL"));
+        assertEquals(3, bridge.structuralInvalidations,
+                "adding a POST_ALL exclusion must invalidate");
+        controller.applyLiveExclusionsOverride(List.of("HEALTH", "ALL"));
+        assertEquals(3, bridge.structuralInvalidations,
+                "POST_ALL -> ALL is the same Post(ALL) classification");
+
+        // HOTBAR-only changes keep the transition seat: no invalidation here
+        // (beginHotbarTransitionFrame spends its own, covered above).
+        controller.applyLiveExclusionsOverride(List.of("HEALTH", "ALL", "HOTBAR"));
+        assertEquals(3, bridge.structuralInvalidations,
+                "HOTBAR-only add must not invalidate in the setter");
+        controller.applyLiveExclusionsOverride(List.of("HEALTH", "ALL"));
+        assertEquals(3, bridge.structuralInvalidations,
+                "HOTBAR-only remove must not invalidate in the setter");
+
+        // Mid-cycle with no presentable face yet (first cycle): the in-flight
+        // cycle captured slots under the old classification, so the change
+        // still invalidates and abandons the mixed cycle.
+        bridge.presentable = false;
+        bridge.rebuilding = true;
+        bridge.cycleActive = true;
+        controller.applyLiveExclusionsOverride(null);
+        assertEquals(4, bridge.structuralInvalidations,
+                "change during a rebuild must abandon the mixed-classification cycle");
+
+        // Between pass frames of that first cycle: no pass is in flight
+        // (rebuilding false) and no face is presentable yet, but the cycle
+        // is still active and its earlier passes already captured under the
+        // old set. Adding an exclusion here must still invalidate, or the
+        // flipped face presents the captured element under its live draw.
+        bridge.rebuilding = false;
+        controller.applyLiveExclusionsOverride(List.of("HEALTH"));
+        assertEquals(5, bridge.structuralInvalidations,
+                "change between pass frames of an active cycle must abandon it");
+
+        // No face and no active cycle (a merely pending cycle builds under
+        // the new set): still no invalidation.
+        bridge.cycleActive = false;
+        controller.applyLiveExclusionsOverride(null);
+        assertEquals(5, bridge.structuralInvalidations,
+                "change with no face and no active cycle must not invalidate");
+    }
+
+    @Test
     void builtInOrQuadLessGlintDoesNotLiveExcludeHotbar() {
         // Vanilla RenderItem.renderItem draws the foil only in the non-built-in
         // branch, and renderEffect re-renders the model's quads: an enchanted
@@ -1076,5 +1169,84 @@ class HudCacheControllerBatchingTest {
         SubscribeEvent annotation = postMethod.getAnnotation(SubscribeEvent.class);
         assertEquals(EventPriority.HIGHEST, annotation.priority(),
                 "per-element Post handlers keep HIGHEST priority so no Post event can observe a stale redirect state");
+    }
+
+    /**
+     * A HOTBAR capture draw that never pairs with its Post or frame end, as left
+     * behind when an exception escapes the overlay draw: depth 1, an animated
+     * observation gathered, and the redirect still on the back face.
+     */
+    private static HudCacheController leakedHotbarDraw(RecordingBridge bridge) {
+        bridge.rebuilding = true;
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+        controller.onOverlayPre(pre(ElementType.HOTBAR));
+        controller.noteGuiItemDraw(glintingStack(), null);
+        assertTrue(bridge.redirectActive, "setup: HOTBAR capture must redirect to the back face");
+        return controller;
+    }
+
+    @Test
+    void frameHeadClearsLeakedHotbarDepthAndRedirectBeforeBypassReturn() {
+        RecordingBridge bridge = new RecordingBridge();
+        HudCacheController controller = leakedHotbarDraw(bridge);
+
+        // Next frame's head; the cache-enabled override is unset in tests, so this
+        // takes frameHead's first bypass early return. The leaked state must still
+        // be cleared there, not perpetuated by the bypass frame.
+        controller.frameHead();
+        assertFalse(bridge.redirectActive,
+                "frameHead must restore main-target recording even on a bypass frame");
+
+        // Depth is back to 0: a HOTBAR Post with no matching Pre commits nothing,
+        // so the leaked animated observation cannot schedule a live transition.
+        controller.setActiveForTest(true);
+        controller.onOverlayPost(post(ElementType.HOTBAR));
+        assertEquals(null, controller.pendingHotbarLive(),
+                "leaked hotbar depth must not commit its stale observation next frame");
+        assertFalse(controller.hotbarLiveAnimated());
+    }
+
+    @Test
+    void frameEndOnInactiveFrameRestoresRedirectWithoutCompositing() {
+        RecordingBridge bridge = new RecordingBridge();
+        HudCacheController controller = leakedHotbarDraw(bridge);
+        controller.setActiveForTest(false);
+
+        controller.frameEnd(1L);
+        assertFalse(bridge.redirectActive,
+                "frameEnd must restore main-target recording even when inactive");
+        assertEquals(0, bridge.frameEnds,
+                "inactive frameEnd must not run the runtime frame end (bypass seat)");
+        assertEquals(0, bridge.composites,
+                "inactive frameEnd must not composite (bypass seat)");
+
+        controller.setActiveForTest(true);
+        controller.onOverlayPost(post(ElementType.HOTBAR));
+        assertEquals(null, controller.pendingHotbarLive(),
+                "inactive frameEnd must clear the leaked hotbar depth");
+    }
+
+    @Test
+    void frameEndClearsDepthAndActiveWhenCompositeThrows() {
+        RecordingBridge bridge = new RecordingBridge();
+        HudCacheController controller = leakedHotbarDraw(bridge);
+        bridge.throwOnComposite = true;
+
+        assertThrows(IllegalStateException.class, () -> controller.frameEnd(1L));
+        assertFalse(bridge.redirectActive,
+                "redirect restore must happen before the throwing composite");
+
+        // Active and depth were reset despite the throw: a second frameEnd takes
+        // the inactive path (no second composite) and a stray HOTBAR Post commits
+        // no stale observation.
+        bridge.throwOnComposite = false;
+        controller.frameEnd(1L);
+        assertEquals(1, bridge.composites,
+                "active must be cleared even when composite throws");
+        controller.setActiveForTest(true);
+        controller.onOverlayPost(post(ElementType.HOTBAR));
+        assertEquals(null, controller.pendingHotbarLive(),
+                "depth must be cleared even when composite throws");
     }
 }

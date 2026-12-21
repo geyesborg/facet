@@ -2210,27 +2210,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * link, per program, so no per-shader result exists when a caller asks.
      */
     public static int shaderProgramQueryAnswer(int object, int pname) {
-        if (GLSMPrograms.glIsProgram(object)) {
-            return GLSMPrograms.glGetProgrami(object, pname);
-        }
-        if (GLSMPrograms.glIsShader(object)) {
-            return GLSMPrograms.glGetShaderi(object, pname);
-        }
-        if (pname == 0x8B82 || pname == 0x8B83) { // GL_LINK_STATUS / GL_VALIDATE_STATUS
-            return 1;
-        }
-        if (pname == 0x8B84) { // GL_INFO_LOG_LENGTH
-            return 0;
-        }
-        return pname == 0x8B81 ? 1 : 0; // GL_COMPILE_STATUS
+        return DirectGlCaptureShaderProgramQuery.shaderProgramQueryAnswer(object, pname);
     }
 
     /** {@code glShaderObjectParameter*} from the transformer's route. */
     public static void shaderObjectParameter(int object, int pname, long out) {
-        if (out == 0L) {
-            return;
-        }
-        MemoryUtil.memPutInt(out, shaderProgramQueryAnswer(object, pname));
+        DirectGlCaptureShaderProgramQuery.shaderObjectParameter(object, pname, out);
     }
 
     /**

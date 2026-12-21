@@ -54,6 +54,8 @@ public final class HudCacheController {
     interface RuntimeBridge {
         boolean canSkipCachedElements();
         boolean rebuilding();
+        /** Whether a rebuild cycle is active, including between its pass frames. */
+        boolean cycleActive();
         void setRedirectToBackFace(boolean active);
         void onFrameEnd(long guiNanos);
         /** Abandons this frame's pass without completing it (Pre(ALL) was cancelled). */
@@ -87,6 +89,11 @@ public final class HudCacheController {
         @Override
         public boolean rebuilding() {
             return HudCacheRuntime.rebuilding();
+        }
+
+        @Override
+        public boolean cycleActive() {
+            return HudCacheRuntime.cycleActive();
         }
 
         @Override
@@ -244,15 +251,64 @@ public final class HudCacheController {
     }
 
     public static void setLiveExclusionsOverride(java.util.List<String> exclusions) {
+        INSTANCE.applyLiveExclusionsOverride(exclusions);
+    }
+
+    /**
+     * Instance seat behind {@link #setLiveExclusionsOverride}: applying the set through the
+     * controller (rather than purely static state) lets the change reach the runtime bridge,
+     * and lets tests drive it with a recording bridge.
+     */
+    void applyLiveExclusionsOverride(java.util.List<String> exclusions) {
         exclusionsOverride = exclusions;
-        LIVE_BY_NAME.clear();
+        Set<String> next = new HashSet<>();
         if (exclusions != null) {
             for (String name : exclusions) {
                 if (name != null && !name.isBlank()) {
-                    LIVE_BY_NAME.add(name.trim().toUpperCase(java.util.Locale.ROOT));
+                    next.add(name.trim().toUpperCase(java.util.Locale.ROOT));
                 }
             }
         }
+        boolean classificationChanged = !canonicalExclusions(LIVE_BY_NAME)
+                .equals(canonicalExclusions(next));
+        LIVE_BY_NAME.clear();
+        LIVE_BY_NAME.addAll(next);
+        // #3377: HOTBAR reclassifies through its transition seat, but every
+        // other element and Post(ALL) flip instantly while the completed
+        // front face was built under the old set - adding an exclusion would
+        // double-draw over the captured copy, removing one would hole the
+        // element behind a face that excludes it, until a bounded-refresh
+        // cycle happened to rebuild (and an in-flight cycle captured some
+        // slots under the old classification, so its mixed face could flip
+        // first). Spend one structural invalidation, which abandons any
+        // mixed cycle and rebuilds under the new set at once. The cycle test
+        // is cycleActive(), not rebuilding(): between pass frames no pass is
+        // in flight, yet earlier passes already captured under the old set
+        // (and on a first/resize/seat cycle nothing is presentable yet), so
+        // rebuilding() alone would let the mixed face flip. With no front
+        // face presentable and no cycle active (the startup push, cache
+        // disabled, faces released, a merely pending cycle) the next cycle
+        // already builds under the new set, so invalidating would be
+        // spurious; an unchanged re-push (settings Apply) never invalidates
+        // either.
+        if (classificationChanged && (this.bridge.presentable() || this.bridge.cycleActive())) {
+            this.bridge.invalidateStructural();
+        }
+    }
+
+    /**
+     * The exclusion set reduced to what reclassifies instantly: HOTBAR is
+     * dropped (its transition seat owns that change) and the {@code ALL} /
+     * {@code POST_ALL} spellings of the Post(ALL) seat are folded together,
+     * so swapping spellings does not read as a classification change.
+     */
+    private static Set<String> canonicalExclusions(Set<String> exclusions) {
+        Set<String> canonical = new HashSet<>(exclusions);
+        canonical.remove(RenderGameOverlayEvent.ElementType.HOTBAR.name());
+        if (canonical.remove("ALL")) {
+            canonical.add("POST_ALL");
+        }
+        return canonical;
     }
 
     private static void pushConfig() {
@@ -785,6 +841,15 @@ public final class HudCacheController {
     public void frameHead() {
         this.active = false;
         this.frameAborted = false;
+        // Exception hardening (#3386): if the previous frame's overlay draw threw,
+        // its RETURN seat never ran frameEnd, so the hotbar draw depth/animated
+        // flag and the back-face redirect can still be set. Clear them before any
+        // bypass early return (disabled / riding / screen) so a bypass frame
+        // cannot perpetuate the leak into later draws. On a clean frame all three
+        // are already clear and setRedirectToBackFace(false) no-ops in the runtime.
+        this.hotbarDrawDepth = 0;
+        this.hotbarDrawAnimated = false;
+        this.bridge.setRedirectToBackFace(false);
         if (!Boolean.TRUE.equals(enabledOverride)) {
             return;
         }
@@ -881,24 +946,34 @@ public final class HudCacheController {
 
     /** Frame tail, called from GuiIngameMixin at the return of func_175180_a. */
     public void frameEnd(long guiNanos) {
-        if (this.active) {
+        try {
+            // Redirect restore is unconditional (#3386): on an inactive bypass
+            // frame a leaked back-face redirect must still return to main, while
+            // the runtime frame end and composite stay gated on active so bypass
+            // frames never composite. setRedirectToBackFace(false) no-ops when
+            // the redirect is already clear.
             this.bridge.setRedirectToBackFace(false);
-            if (this.frameAborted) {
-                // Pre(ALL) was cancelled by another mod: nothing drew, so present
-                // nothing cached and abandon the pass instead of completing it.
-                this.bridge.abandonPass();
-            } else {
-                this.bridge.onFrameEnd(guiNanos);
-                this.bridge.compositeFrontIfReady();
-                maybeApplyPendingHotbarTransition();
+            if (this.active) {
+                if (this.frameAborted) {
+                    // Pre(ALL) was cancelled by another mod: nothing drew, so present
+                    // nothing cached and abandon the pass instead of completing it.
+                    this.bridge.abandonPass();
+                } else {
+                    this.bridge.onFrameEnd(guiNanos);
+                    this.bridge.compositeFrontIfReady();
+                    maybeApplyPendingHotbarTransition();
+                }
             }
+        } finally {
+            // A HOTBAR Pre cancelled by a later listener may never pair with a
+            // Post, and a throwing composite must not skip the reset: never let
+            // draw depth, the animated flag, the abort mark, or active leak
+            // into the next frame.
+            this.frameAborted = false;
+            this.hotbarDrawDepth = 0;
+            this.hotbarDrawAnimated = false;
+            this.active = false;
         }
-        this.frameAborted = false;
-        // A HOTBAR Pre cancelled by a later listener may never pair with a Post;
-        // never let its draw depth leak into the next frame's item draws.
-        this.hotbarDrawDepth = 0;
-        this.hotbarDrawAnimated = false;
-        this.active = false;
     }
 
     private void fillFields(Minecraft mc) {

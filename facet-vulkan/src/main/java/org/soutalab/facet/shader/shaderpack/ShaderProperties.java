@@ -338,6 +338,9 @@ public class ShaderProperties {
 				if (refuseSlashEdgedPassName(key, pass)) {
 					return;
 				}
+				if (refuseWhitespacePassName(key, pass)) {
+					return;
+				}
 				float scale, offsetX = 0.0f, offsetY = 0.0f;
 				String[] parts = value.strip().split("\\s+");
 
@@ -381,6 +384,9 @@ public class ShaderProperties {
 				if (refuseSlashEdgedPassName(key, pass)) {
 					return;
 				}
+				if (refuseWhitespacePassName(key, pass)) {
+					return;
+				}
                 final String[] parts = value.strip().split("\\s+");
 
 				if (parts.length != 2) {
@@ -403,6 +409,9 @@ public class ShaderProperties {
 					return;
 				}
 				if (refuseSlashEdgedPassName(key, pass)) {
+					return;
+				}
+				if (refuseWhitespacePassName(key, pass)) {
 					return;
 				}
 				String token = singleToken(value);
@@ -454,6 +463,21 @@ public class ShaderProperties {
 
 			handlePassDirective("blend.", key, value, true, pass -> {
 				if (refuseEmptyPassName(key, pass)) {
+					return;
+				}
+				// A whitespace-bearing blend name (blend.foo\ bar,
+				// blend.foo\ bar.colortex0, blend.composite.colortex0\ foo -
+				// an escaped space in the properties key) keys a phantom
+				// blend override no program or buffer lookup can match,
+				// the whitespace shape the image/customTexture names
+				// already refuse. Judge the whole name before per-buffer
+				// routing so both forms refuse; plain,
+				// dimension-qualified (world0/composite), per-buffer and
+				// any-case prefix forms carry no whitespace and are
+				// unchanged.
+				if (pass.chars().anyMatch(Character::isWhitespace)) {
+					ShaderLogger.LOGGER.warn("Ignoring directive \"" + key
+							+ "\" in shaders.properties: whitespace blend name \"" + pass + "\"");
 					return;
 				}
 				// A slash-edged pass (blend./composite,
@@ -534,6 +558,9 @@ public class ShaderProperties {
 					return;
 				}
 				if (refuseSlashEdgedPassName(key, pass)) {
+					return;
+				}
+				if (refuseWhitespacePassName(key, pass)) {
 					return;
 				}
 				// The pointer reaches vkCmdDispatchIndirect unchecked downstream
@@ -1163,6 +1190,23 @@ public class ShaderProperties {
 		}
 		ShaderLogger.LOGGER.warn("Ignoring directive \"" + key
 				+ "\" in shaders.properties: slash-edged pass name \"" + pass + "\"");
+		return true;
+	}
+
+	// A whitespace-bearing scale. / size.buffer. / alphaTest. /
+	// indirect. name (scale.foo\ bar, an escaped space in the
+	// properties key) keys the override map by a name no program
+	// or buffer lookup can ever match - the phantom-entry shape
+	// above. These handlers refuse empty, dotted and slash-edged
+	// names but not this one. Dimension-qualified names
+	// (world0/composite) carry no whitespace and are unchanged,
+	// as are plain names.
+	private boolean refuseWhitespacePassName(String key, String pass) {
+		if (pass.chars().noneMatch(Character::isWhitespace)) {
+			return false;
+		}
+		ShaderLogger.LOGGER.warn("Ignoring directive \"" + key
+				+ "\" in shaders.properties: whitespace pass name \"" + pass + "\"");
 		return true;
 	}
 
