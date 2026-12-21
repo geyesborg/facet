@@ -247,14 +247,49 @@ public final class HudCacheController {
      */
     void applyLiveExclusionsOverride(java.util.List<String> exclusions) {
         exclusionsOverride = exclusions;
-        LIVE_BY_NAME.clear();
+        Set<String> next = new HashSet<>();
         if (exclusions != null) {
             for (String name : exclusions) {
                 if (name != null && !name.isBlank()) {
-                    LIVE_BY_NAME.add(name.trim().toUpperCase(java.util.Locale.ROOT));
+                    next.add(name.trim().toUpperCase(java.util.Locale.ROOT));
                 }
             }
         }
+        boolean classificationChanged = !canonicalExclusions(LIVE_BY_NAME)
+                .equals(canonicalExclusions(next));
+        LIVE_BY_NAME.clear();
+        LIVE_BY_NAME.addAll(next);
+        // #3377: HOTBAR reclassifies through its transition seat, but every
+        // other element and Post(ALL) flip instantly while the completed
+        // front face was built under the old set - adding an exclusion would
+        // double-draw over the captured copy, removing one would hole the
+        // element behind a face that excludes it, until a bounded-refresh
+        // cycle happened to rebuild (and an in-flight cycle captured some
+        // slots under the old classification, so its mixed face could flip
+        // first). Spend one structural invalidation, which abandons any
+        // mixed cycle and rebuilds under the new set at once. With no front
+        // face presentable and no cycle in flight (the startup push, cache
+        // disabled, faces released) the next cycle already builds under the
+        // new set, so invalidating would be spurious; an unchanged re-push
+        // (settings Apply) never invalidates either.
+        if (classificationChanged && (this.bridge.presentable() || this.bridge.rebuilding())) {
+            this.bridge.invalidateStructural();
+        }
+    }
+
+    /**
+     * The exclusion set reduced to what reclassifies instantly: HOTBAR is
+     * dropped (its transition seat owns that change) and the {@code ALL} /
+     * {@code POST_ALL} spellings of the Post(ALL) seat are folded together,
+     * so swapping spellings does not read as a classification change.
+     */
+    private static Set<String> canonicalExclusions(Set<String> exclusions) {
+        Set<String> canonical = new HashSet<>(exclusions);
+        canonical.remove(RenderGameOverlayEvent.ElementType.HOTBAR.name());
+        if (canonical.remove("ALL")) {
+            canonical.add("POST_ALL");
+        }
+        return canonical;
     }
 
     private static void pushConfig() {
