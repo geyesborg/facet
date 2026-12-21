@@ -30,7 +30,14 @@ public enum BlockRenderType {
 	TRANSLUCENT;
 
 	public static Optional<BlockRenderType> fromString(String name) {
-		switch (name) {
+		if (name == null) {
+			return Optional.empty();
+		}
+		// The layer name is a single token from pack text
+		// (layer.SOLID in block.properties); the block ids beside it
+		// are case-normalised, so recognise it stripped any-case
+		// instead of warning invalid and dropping the override.
+		switch (name.trim().toLowerCase(java.util.Locale.ROOT)) {
 			case "solid":
 				return Optional.of(SOLID);
 			case "cutout":
