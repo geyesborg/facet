@@ -3455,6 +3455,8 @@ public class IrisFunctions {
 				functionReturn.objectReturn = buildFloatVec(out);
 			}
 		});
+	}
+
 	// Component-wise if(bvecN, xvecN, xvecN) for vec/ivec/bvec
 	// values, beside the scalar-bool if() forms: the mask picks
 	// the first value's component where true and the second's
