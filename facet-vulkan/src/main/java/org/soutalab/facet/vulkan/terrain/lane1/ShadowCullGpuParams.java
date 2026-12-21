@@ -253,15 +253,6 @@ final class ShadowCullGpuParams {
         float mxY = mnY + 16.0f;
         float mxZ = mnZ + 16.0f;
 
-        // The unified predicate: gate AND (safeZone OR (shadowPlanes AND sweptMainPlanes)).
-        if (gateDistSq >= 0.0f) {
-            float cx = mnX + 8.0f;
-            float cy = mnY + 8.0f;
-            float cz = mnZ + 8.0f;
-            if (cx * cx + cy * cy + cz * cz > gateDistSq) {
-                return false;
-            }
-        }
         int mCamX = ubo.get(ValueLayout.JAVA_INT, OFFSET_MAIN_CAM_SECTION);
         int mCamY = ubo.get(ValueLayout.JAVA_INT, OFFSET_MAIN_CAM_SECTION + 4L);
         int mCamZ = ubo.get(ValueLayout.JAVA_INT, OFFSET_MAIN_CAM_SECTION + 8L);
@@ -273,6 +264,20 @@ final class ShadowCullGpuParams {
         float mMinX = (desc.sectionX() - mCamX) * 16.0f - mFracX;
         float mMinY = (desc.sectionY() - mCamY) * 16.0f - mFracY;
         float mMinZ = (desc.sectionZ() - mCamZ) * 16.0f - mFracZ;
+
+        // The unified predicate: gate AND (safeZone OR (shadowPlanes AND
+        // sweptMainPlanes)). The gate (shadowDistanceRenderMul) measures
+        // from the main camera, not the retreated shadow camera; with no
+        // main view pack() stored the shadow origin in the main fields, so
+        // this degrades to the shadow origin exactly as the shader does.
+        if (gateDistSq >= 0.0f) {
+            float cx = mMinX + 8.0f;
+            float cy = mMinY + 8.0f;
+            float cz = mMinZ + 8.0f;
+            if (cx * cx + cy * cy + cz * cz > gateDistSq) {
+                return false;
+            }
+        }
 
         if (safeZoneSq > 0.0f) {
             float dvX = Math.max(0.0f, Math.max(mMinX, -(mMinX + 16.0f)));
