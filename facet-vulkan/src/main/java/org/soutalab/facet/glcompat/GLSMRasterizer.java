@@ -354,8 +354,12 @@ public final class GLSMRasterizer {
                 glPolygonOffset(factor, units);
                 return;
             }
-            if (DisplayListManager.isRecording()) {
-                throw new UnsupportedOperationException("glPolygonOffsetClamp in display lists not yet implemented - if you see this, please report!");
+            final RecordMode mode = DisplayListManager.getRecordMode();
+            if (mode != RecordMode.NONE) {
+                DisplayListManager.recordPolygonOffsetClamp(factor, units, clamp);
+                if (mode == RecordMode.COMPILE) {
+                    return;
+                }
             }
             ctx().exitCapture.write(ExitStateCapture.OFFSET_VALUES);
             final boolean caching = isCachingEnabled();
@@ -382,8 +386,12 @@ public final class GLSMRasterizer {
     }
 
     public static void glSampleCoverage(float value, boolean invert) {
-            if (DisplayListManager.isRecording()) {
-                throw new UnsupportedOperationException("glSampleCoverage in display lists not yet implemented - if you see this, please report!");
+            final RecordMode mode = DisplayListManager.getRecordMode();
+            if (mode != RecordMode.NONE) {
+                DisplayListManager.recordSampleCoverage(value, invert);
+                if (mode == RecordMode.COMPILE) {
+                    return;
+                }
             }
             beforeUncapturedStateChange();
             final GLContextState glCtx = ctx();
@@ -398,8 +406,12 @@ public final class GLSMRasterizer {
     // here (not a guard: the calls are legal state setters); tessellation
     // pipeline consumption is the successor seat.
     public static void glPatchParameteri(int pname, int value) {
-            if (DisplayListManager.isRecording()) {
-                throw new UnsupportedOperationException("glPatchParameteri in display lists not yet implemented - if you see this, please report!");
+            final RecordMode mode = DisplayListManager.getRecordMode();
+            if (mode != RecordMode.NONE) {
+                DisplayListManager.recordPatchParameteri(pname, value);
+                if (mode == RecordMode.COMPILE) {
+                    return;
+                }
             }
             beforeUncapturedStateChange();
             // GL_PATCH_VERTICES is the only integer patch pname; anything else
@@ -417,8 +429,12 @@ public final class GLSMRasterizer {
         }
 
     public static void glPatchParameterfv(int pname, float[] values) {
-            if (DisplayListManager.isRecording()) {
-                throw new UnsupportedOperationException("glPatchParameterfv in display lists not yet implemented - if you see this, please report!");
+            final RecordMode mode = DisplayListManager.getRecordMode();
+            if (mode != RecordMode.NONE) {
+                DisplayListManager.recordPatchParameterfv(pname, java.nio.FloatBuffer.wrap(values));
+                if (mode == RecordMode.COMPILE) {
+                    return;
+                }
             }
             beforeUncapturedStateChange();
             final GLContextState glCtx = ctx();
@@ -432,8 +448,12 @@ public final class GLSMRasterizer {
         }
 
     public static void glMinSampleShading(float value) {
-            if (DisplayListManager.isRecording()) {
-                throw new UnsupportedOperationException("glMinSampleShading in display lists not yet implemented - if you see this, please report!");
+            final RecordMode mode = DisplayListManager.getRecordMode();
+            if (mode != RecordMode.NONE) {
+                DisplayListManager.recordMinSampleShading(value);
+                if (mode == RecordMode.COMPILE) {
+                    return;
+                }
             }
             beforeUncapturedStateChange();
             // GL clamps the rate into [0,1] rather than erroring.
@@ -442,8 +462,12 @@ public final class GLSMRasterizer {
 
     public static void glPrimitiveBoundingBox(float minX, float minY, float minZ, float minW,
             float maxX, float maxY, float maxZ, float maxW) {
-            if (DisplayListManager.isRecording()) {
-                throw new UnsupportedOperationException("glPrimitiveBoundingBox in display lists not yet implemented - if you see this, please report!");
+            final RecordMode mode = DisplayListManager.getRecordMode();
+            if (mode != RecordMode.NONE) {
+                DisplayListManager.recordPrimitiveBoundingBox(minX, minY, minZ, minW, maxX, maxY, maxZ, maxW);
+                if (mode == RecordMode.COMPILE) {
+                    return;
+                }
             }
             beforeUncapturedStateChange();
             final float[] box = ctx().primitiveBoundingBox;
@@ -452,8 +476,12 @@ public final class GLSMRasterizer {
         }
 
     public static void glProvokingVertex(int mode) {
-            if (DisplayListManager.isRecording()) {
-                throw new UnsupportedOperationException("glProvokingVertex in display lists not yet implemented - if you see this, please report!");
+            final RecordMode recordMode = DisplayListManager.getRecordMode();
+            if (recordMode != RecordMode.NONE) {
+                DisplayListManager.recordProvokingVertex(mode);
+                if (recordMode == RecordMode.COMPILE) {
+                    return;
+                }
             }
             beforeUncapturedStateChange();
             // Only the two convention tokens are state; anything else is GL_INVALID_ENUM
@@ -467,8 +495,12 @@ public final class GLSMRasterizer {
         }
 
     public static void glClampColor(int target, int mode) {
-            if (DisplayListManager.isRecording()) {
-                throw new UnsupportedOperationException("glClampColor in display lists not yet implemented - if you see this, please report!");
+            final RecordMode recordMode = DisplayListManager.getRecordMode();
+            if (recordMode != RecordMode.NONE) {
+                DisplayListManager.recordClampColor(target, mode);
+                if (recordMode == RecordMode.COMPILE) {
+                    return;
+                }
             }
             beforeUncapturedStateChange();
             final GLContextState glCtx = ctx();
