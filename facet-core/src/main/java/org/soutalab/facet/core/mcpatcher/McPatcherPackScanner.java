@@ -380,7 +380,7 @@ public final class McPatcherPackScanner {
                     continue;
                 }
                 var items = LegacyNumericIdResolver.resolve(
-                        props.tokens("items"), true, numericIds);
+                        CitRule.itemsTokens(props), true, numericIds);
                 if (items.refusedToken() != null) {
                     skipped.add(path);
                     refusals.put(path, "items=" + items.refusedToken()
