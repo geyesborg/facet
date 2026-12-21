@@ -11,6 +11,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -498,7 +499,11 @@ public final class McPatcherPackScanner {
                 counts.merge("emissive texture config (" + root + "/emissive.properties)",
                         1, Integer::sum);
             } else if (seg.length >= 5) {
-                String label = switch (seg[3]) {
+                // The unsupported folder is recognised in any case (a
+                // Windows-authored pack may ship OPTIFINE/GUI/), so the
+                // warn-once entry fires instead of the feature being
+                // silently ignored; the label keeps the actual spelling.
+                String label = switch (seg[3].toLowerCase(Locale.ROOT)) {
                     case "gui" -> "custom GUI";
                     case "anim" -> "custom animations";
                     case "lightmap" -> "custom lightmap";
