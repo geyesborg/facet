@@ -31,7 +31,42 @@ public class ConstDirectiveParser {
 				end++;
 			}
 
-			findDirectiveInLine(source.substring(start, end)).ifPresent(directives::add);
+			// A line may carry several directives back to back
+			// ("const int a = 1; const int b = 2;"): parse each const statement at the
+			// head of the remaining line, then continue after its semicolon. The first
+			// statement that is not a const statement ends the line, so a directive
+			// spelled inside a trailing comment or after other code stays hidden,
+			// exactly as it was when only the first directive per line was read.
+			String line = source.substring(start, end);
+			int pos = 0;
+
+			while (true) {
+				while (pos < line.length() && Character.isWhitespace(line.charAt(pos))) {
+					pos++;
+				}
+
+				String rest = line.substring(pos);
+
+				if (rest.startsWith(";")) {
+					pos++;
+					continue;
+				}
+
+				if (!rest.startsWith("const") || rest.length() == "const".length()
+						|| !Character.isWhitespace(rest.charAt("const".length()))) {
+					break;
+				}
+
+				int semicolon = rest.indexOf(';');
+
+				if (semicolon < 0) {
+					break;
+				}
+
+				findDirectiveInLine(rest).ifPresent(directives::add);
+				pos += semicolon + 1;
+			}
+
 			from = end;
 		}
 
