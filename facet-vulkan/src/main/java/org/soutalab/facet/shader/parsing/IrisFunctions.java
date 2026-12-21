@@ -550,6 +550,13 @@ public class IrisFunctions {
 				// min(eyeBrightness, 240) over a declared ivec2 dropped.
 				IrisFunctions.addIntVecScalarBinary("min", Math::min);
 				IrisFunctions.addIntVecScalarBinary("max", Math::max);
+				// Scalar-first mirrors: min(0.0, sunVec),
+				// max(240, cell) failed to resolve and dropped,
+				// unlike step(float, vecN) above.
+				IrisFunctions.addScalarVecBinary("min", Math::min);
+				IrisFunctions.addScalarVecBinary("max", Math::max);
+				IrisFunctions.addScalarIntVecBinary("min", Math::min);
+				IrisFunctions.addScalarIntVecBinary("max", Math::max);
 
 				{
 					// Fake vararg
