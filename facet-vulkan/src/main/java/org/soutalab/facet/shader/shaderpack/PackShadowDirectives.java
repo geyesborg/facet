@@ -244,9 +244,11 @@ public class PackShadowDirectives {
 		directives.acceptConstFloatDirective("shadowDistance",
 				distance -> acceptPositiveFinite("shadowDistance", distance, value -> this.distance = value));
 		directives.acceptConstFloatDirective("shadowNearPlane",
-				nearPlane -> acceptPositiveFinite("shadowNearPlane", nearPlane, value -> this.nearPlane = value));
+				nearPlane -> acceptPositiveFinite("shadowNearPlane", nearPlane,
+						value -> acceptShadowPlane("shadowNearPlane", value, true)));
 		directives.acceptConstFloatDirective("shadowFarPlane",
-				farPlane -> acceptPositiveFinite("shadowFarPlane", farPlane, value -> this.farPlane = value));
+				farPlane -> acceptPositiveFinite("shadowFarPlane", farPlane,
+						value -> acceptShadowPlane("shadowFarPlane", value, false)));
 		// Zero is cull-all and a value above 1 widens, but a negative entity
 		// multiplier has no meaning: its off state is the neutral 1.0, unlike
 		// shadowDistanceRenderMul below, whose negative value is gate-off.
@@ -319,6 +321,36 @@ public class PackShadowDirectives {
 			return;
 		}
 		setter.accept(value);
+	}
+
+	/**
+	 * The planes are a pair, not two independent scalars: each can be
+	 * positive and finite while together they invert the shadow depth
+	 * range (far <= near, the equal case included), which the feeder
+	 * would build the shadow ortho/perspective projection and its
+	 * inverse from. A declaration that would invert the current pair is
+	 * dropped, keeping the current pair and warning once per directive
+	 * name like the other rejections; the default pair (0.05 / 256) is
+	 * valid, so the invariant holds by induction in either declaration
+	 * order, and a later valid declaration still applies.
+	 */
+	private void acceptShadowPlane(String name, float value, boolean near) {
+		float candidateNear = near ? value : this.nearPlane;
+		float candidateFar = near ? this.farPlane : value;
+		if (candidateFar <= candidateNear) {
+			if (rejectionWarnOnce(name)) {
+				ShaderLogger.LOGGER.warn(
+						"Dropping shadow directive '{}': {} would make shadowFarPlane ({})"
+								+ " <= shadowNearPlane ({}), keeping the current pair ({}, {})",
+						name, value, candidateFar, candidateNear, this.nearPlane, this.farPlane);
+			}
+			return;
+		}
+		if (near) {
+			this.nearPlane = value;
+		} else {
+			this.farPlane = value;
+		}
 	}
 
 	private void acceptNonNegativeFinite(String name, float value, FloatConsumer setter) {
