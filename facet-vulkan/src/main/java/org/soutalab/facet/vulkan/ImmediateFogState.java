@@ -498,24 +498,27 @@ public final class ImmediateFogState {
     /**
      * The state the world frames draw with, every five seconds and at most 24 lines a run: the bounded record above
      * only sees the first frames (loading screens), and a world whose distant terrain fades to black instead of to the
-     * sky needs the later state.
+     * sky needs the later state. A periodic repeat, so the print sits behind {@link PeriodicLog} (default off) like
+     * the other periodic lines; the cadence and line counters advance either way, and the bounded lines stay.
      */
     void tracePeriodically(long frameId) {
         long now = System.nanoTime();
         if (frameId > 0 && now - this.periodicNanos > 5_000_000_000L && this.periodicLines < 24) {
             this.periodicNanos = now;
             this.periodicLines++;
-            System.out.println("[Facet] FACET_FOG_STATE frame=" + frameId + " enabled=" + this.enabled
-                    + " glMode=" + this.glMode + " start=" + this.start + " end=" + this.end
-                    + " density=" + this.density + " colour=" + this.red + "," + this.green + "," + this.blue
-                    + " feedEnable=" + this.feedEnable + " feedDisable=" + this.feedDisable
-                    + " latchEnabled=" + this.latchEnabled + " latchDisabled=" + this.latchDisabled
-                    + " parametersFed=" + this.parametersFed
-                    + " paramArrivals=" + this.paramArrivals + " colorArrivals=" + this.colorArrivals
-                    + " mirrorParam=" + this.mirrorParamArrivals + " mirrorColor=" + this.mirrorColorArrivals
-                    + " firstParamCaller=" + this.firstParamCaller
-                    + " firstColorCaller=" + this.firstColorCaller
-                    + " stateId=" + Integer.toHexString(stateId()));
+            if (PeriodicLog.enabled()) {
+                System.out.println("[Facet] FACET_FOG_STATE frame=" + frameId + " enabled=" + this.enabled
+                        + " glMode=" + this.glMode + " start=" + this.start + " end=" + this.end
+                        + " density=" + this.density + " colour=" + this.red + "," + this.green + "," + this.blue
+                        + " feedEnable=" + this.feedEnable + " feedDisable=" + this.feedDisable
+                        + " latchEnabled=" + this.latchEnabled + " latchDisabled=" + this.latchDisabled
+                        + " parametersFed=" + this.parametersFed
+                        + " paramArrivals=" + this.paramArrivals + " colorArrivals=" + this.colorArrivals
+                        + " mirrorParam=" + this.mirrorParamArrivals + " mirrorColor=" + this.mirrorColorArrivals
+                        + " firstParamCaller=" + this.firstParamCaller
+                        + " firstColorCaller=" + this.firstColorCaller
+                        + " stateId=" + Integer.toHexString(stateId()));
+            }
         }
     }
 }
