@@ -332,6 +332,9 @@ public class ShaderProperties {
 				if (refuseEmptyPassName(key, pass)) {
 					return;
 				}
+				if (refuseDottedPassName(key, pass)) {
+					return;
+				}
 				float scale, offsetX = 0.0f, offsetY = 0.0f;
 				String[] parts = value.strip().split("\\s+");
 
@@ -369,6 +372,9 @@ public class ShaderProperties {
 				if (refuseEmptyPassName(key, pass)) {
 					return;
 				}
+				if (refuseDottedPassName(key, pass)) {
+					return;
+				}
                 final String[] parts = value.strip().split("\\s+");
 
 				if (parts.length != 2) {
@@ -385,6 +391,9 @@ public class ShaderProperties {
 
 			handlePassDirective("alphaTest.", key, value, true, pass -> {
 				if (refuseEmptyPassName(key, pass)) {
+					return;
+				}
+				if (refuseDottedPassName(key, pass)) {
 					return;
 				}
 				String token = singleToken(value);
@@ -490,6 +499,9 @@ public class ShaderProperties {
 
 			handlePassDirective("indirect.", key, value, true, pass -> {
 				if (refuseEmptyPassName(key, pass)) {
+					return;
+				}
+				if (refuseDottedPassName(key, pass)) {
 					return;
 				}
 				// The pointer reaches vkCmdDispatchIndirect unchecked downstream
@@ -962,6 +974,23 @@ public class ShaderProperties {
 		}
 		ShaderLogger.LOGGER.warn("Ignoring directive \"" + key
 				+ "\" in shaders.properties: empty pass name");
+		return true;
+	}
+
+	// A dot in a scale. / size.buffer. / alphaTest. / indirect. name
+	// (scale.composite.foo) keys the override map by a dotted name no
+	// program or buffer lookup can ever match - the phantom-entry
+	// shape above, one segment later. program.<name>.enabled already
+	// refuses a dot in the program name, and blend. routes dotted
+	// keys to its per-buffer form, so only these four handlers check
+	// here. Dimension-qualified names (world0/composite) carry no dot
+	// and are unchanged.
+	private boolean refuseDottedPassName(String key, String pass) {
+		if (pass.indexOf('.') < 0) {
+			return false;
+		}
+		ShaderLogger.LOGGER.warn("Ignoring directive \"" + key
+				+ "\" in shaders.properties: dotted pass name \"" + pass + "\"");
 		return true;
 	}
 
