@@ -175,6 +175,16 @@ public final class HudCacheRuntime {
             presentableGeneration = -1L;
             releasePending = target != null && target.allocated();
             passInFlight = false;
+            currentRange = null;
+            // Abandon any cycle in flight: its earlier passes captured before the
+            // disable, and the owed back-face clear is dropped above. Re-enabling
+            // before the release head cancels the release into the retained
+            // allocation, so no realloc invalidates the scheduler either - without
+            // this, that path resumes mid-cycle and presents the stale back face
+            // for the passes captured (or skipped) before the disable.
+            if (scheduler != null) {
+                scheduler.invalidate();
+            }
         }
     }
 
