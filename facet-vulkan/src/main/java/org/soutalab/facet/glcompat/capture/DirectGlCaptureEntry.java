@@ -2224,30 +2224,14 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      */
     public static void framebufferAttachmentParameter(boolean named, int framebufferOrTarget, int attachment,
             int pname, long out) {
-        if (out == 0L) {
-            return;
-        }
-        MemoryUtil.memPutInt(out, framebufferAttachmentAnswer(named, framebufferOrTarget, attachment, pname));
+        DirectGlCaptureFramebufferAttachmentQuery.framebufferAttachmentParameter(
+                named, framebufferOrTarget, attachment, pname, out);
     }
 
     private static int framebufferAttachmentAnswer(boolean named, int framebufferOrTarget, int attachment,
             int pname) {
-        int framebuffer = named ? framebufferOrTarget
-                : (framebufferOrTarget == 0x8CA8 ? FramebufferBindings.current().readFramebuffer()
-                        : FramebufferBindings.current().drawFramebuffer());
-        int slot = colorAttachmentSlot(attachment);
-        int colorTexture = 0;
-        if (framebuffer != 0 && slot >= 0) {
-            colorTexture = FramebufferAttachmentTable.current().colorSlot(framebuffer, slot);
-        }
-        boolean colorAttached = colorTexture != 0;
-        if (pname == 0x8CD0) { // GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE
-            return colorAttached ? 0x1702 : 0; // GL_TEXTURE / GL_NONE
-        }
-        if (pname == 0x8CD1) { // GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME
-            return colorAttached ? colorTexture : 0;
-        }
-        return 0;
+        return DirectGlCaptureFramebufferAttachmentQuery.framebufferAttachmentAnswer(
+                named, framebufferOrTarget, attachment, pname);
     }
 
     /**
