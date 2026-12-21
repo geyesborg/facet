@@ -20,8 +20,9 @@ import java.util.Set;
  * {@code assets/<ns>/optifine/mob/...} and
  * {@code assets/<ns>/mcpatcher/mob/...}).
  *
- * <p>The root and kind folders are recognised case-insensitively (a
- * Windows-authored pack may ship {@code OPTIFINE/RANDOM/ENTITY/...} or
+ * <p>The {@code assets}, root and kind folders are recognised
+ * case-insensitively (a Windows-authored pack may ship
+ * {@code ASSETS/<ns>/OPTIFINE/RANDOM/ENTITY/...} or
  * {@code MCPATCHER/MOB/...}); the canonical lowercase folders win when
  * both spellings ship, and lookup reports the pack's actual spelling.
  * The namespace and the entity path below the kind folder stay exact.</p>
@@ -283,19 +284,21 @@ public final class MobPackScanner {
     }
 
     private static boolean isMobAssetPath(String path) {
-        if (path == null || !path.startsWith(ASSETS_PREFIX)) {
+        if (path == null) {
             return false;
         }
         String[] seg = path.split("/");
-        if (seg.length < 5 || !seg[0].equals("assets") || seg[1].isEmpty()) {
+        if (seg.length < 5 || !"assets".equalsIgnoreCase(seg[0]) || seg[1].isEmpty()) {
             return false;
         }
-        // Root and kind folders are recognised case-insensitively: a
-        // Windows-authored pack may ship OPTIFINE/RANDOM/ENTITY/... or
-        // MCPATCHER/MOB/... in a zip or on a case-sensitive filesystem,
-        // and the exact-lowercase match left every variant and rule
-        // under it silently dead. The namespace and the entity path
-        // below the kind folder stay exact.
+        // The assets, root and kind folders are recognised
+        // case-insensitively: a Windows-authored pack may ship
+        // ASSETS/<ns>/OPTIFINE/RANDOM/ENTITY/... or MCPATCHER/MOB/...
+        // in a zip or on a case-sensitive filesystem, and the
+        // exact-lowercase match left every variant and rule under it
+        // silently dead (SkyPackScanner already accepts ASSETS/).
+        // The namespace and the entity path below the kind folder
+        // stay exact, as does the constructed vanilla texture path.
         boolean mobRoot = (seg[2].equalsIgnoreCase("mcpatcher")
                 || seg[2].equalsIgnoreCase("optifine"))
                 && seg[3].equalsIgnoreCase("mob");
@@ -306,7 +309,7 @@ public final class MobPackScanner {
     }
 
     /**
-     * {@code path} with its root/kind folders and extension in the
+     * {@code path} with its assets/root/kind folders and extension in the
      * canonical lowercase spelling, so two spellings of one sheet or rule
      * file dedupe and resolve across cases; the indexed path itself keeps
      * the pack's actual spelling. Non-mob paths only get their
@@ -317,6 +320,7 @@ public final class MobPackScanner {
             return RandomEntityVariants.canonicalPropertiesPath(path);
         }
         String[] seg = path.split("/", -1);
+        seg[0] = "assets";
         seg[2] = seg[2].toLowerCase(Locale.ROOT);
         seg[3] = seg[3].toLowerCase(Locale.ROOT);
         if (seg[3].equals("random")) {
@@ -342,6 +346,9 @@ public final class MobPackScanner {
         String[] seg = path.split("/", -1);
         int rank = (path.endsWith(".png") || path.endsWith(".properties")) ? 1 : 0;
         if (isMobAssetPath(path)) {
+            if (seg[0].equals("assets")) {
+                rank += 2;
+            }
             if (seg[2].equals(seg[2].toLowerCase(Locale.ROOT))) {
                 rank += 2;
             }
