@@ -56,24 +56,50 @@ public final class PackFont {
     public static Page load(String vanillaPath, Resources resources) {
         if (!vanillaPath.startsWith("textures/font/") || !vanillaPath.endsWith(".png")) return null;
         String relative = vanillaPath.substring("textures/".length());
-        for (String candidate : List.of("mcpatcher/" + relative, "optifine/" + relative, vanillaPath)) {
-            // A Windows-authored pack may ship ascii.PNG: probe the uppercase
-            // extension as a fallback within each root, so the canonical
-            // lowercase spelling wins when both ship and root precedence
-            // (mcpatcher, then optifine, then vanilla) is unchanged.
-            for (String path : List.of(candidate,
-                    candidate.substring(0, candidate.length() - 4) + ".PNG")) {
-                BufferedImage image = image(resources, path);
-                if (image == null) continue;
-                boolean alternate = !candidate.equals(vanillaPath);
-                String stem = path.substring(0, path.length() - 4);
-                Properties properties = properties(resources, stem + ".properties");
-                if (properties == null) properties = properties(resources, stem + ".PROPERTIES");
-                Metrics metrics = metrics(image, properties == null ? new Properties() : properties, alternate);
-                return new Page(path, image, metrics);
+        // A Windows-authored pack may ship MCPATCHER/FONT/ascii.png in a zip
+        // or on a case-sensitive filesystem: probe the root and folder
+        // segments in any case within each root, exact spelling first, so
+        // root precedence (mcpatcher, then optifine, then vanilla) and the
+        // exact stem are unchanged. The vanilla root's first segment is
+        // "textures" where the alternate roots drop it.
+        List<List<String>> roots = List.of(
+                folderVariants("mcpatcher", relative),
+                folderVariants("optifine", relative),
+                folderVariants("textures", relative));
+        for (int root = 0; root < roots.size(); root++) {
+            for (String candidate : roots.get(root)) {
+                // A Windows-authored pack may ship ascii.PNG: probe the uppercase
+                // extension as a fallback within each folder spelling, so the
+                // canonical lowercase spelling wins when both ship.
+                for (String path : List.of(candidate,
+                        candidate.substring(0, candidate.length() - 4) + ".PNG")) {
+                    BufferedImage image = image(resources, path);
+                    if (image == null) continue;
+                    boolean alternate = root < 2;
+                    String stem = path.substring(0, path.length() - 4);
+                    Properties properties = properties(resources, stem + ".properties");
+                    if (properties == null) properties = properties(resources, stem + ".PROPERTIES");
+                    Metrics metrics = metrics(image, properties == null ? new Properties() : properties, alternate);
+                    return new Page(path, image, metrics);
+                }
             }
         }
         return null;
+    }
+
+    /**
+     * Folder-spelling variants for one root, exact first: the root segment
+     * and the {@code font} folder each in lowercase or uppercase. The file
+     * stem in {@code relative} stays exact.
+     */
+    private static List<String> folderVariants(String root, String relative) {
+        String upperRoot = root.toUpperCase(java.util.Locale.ROOT);
+        String upperFont = "FONT" + relative.substring("font".length());
+        return List.of(
+                root + "/" + relative,
+                upperRoot + "/" + relative,
+                root + "/" + upperFont,
+                upperRoot + "/" + upperFont);
     }
 
     static Metrics metrics(BufferedImage image, Properties properties, boolean alternate) {
