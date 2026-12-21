@@ -114,7 +114,10 @@ public final class TerrainCullStage {
 
     /**
      * The shadow distance gate (issue #442): whether the section's centre lies within
-     * {@code maxDistance} of the view origin, in double precision like the frustum
+     * {@code maxDistance} of {@code pose} - the main camera pose, because
+     * {@code shadowDistanceRenderMul} culls geometry outside
+     * {@code shadowDistance * mul} blocks from the camera, not from the
+     * retreated shadow camera - in double precision like the frustum
      * test. The boundary is inclusive - a section centred exactly at the gate
      * distance is kept. Callers gate only when {@code maxDistance >= 0}; a negative
      * gate is the disabled state and is never consulted.
