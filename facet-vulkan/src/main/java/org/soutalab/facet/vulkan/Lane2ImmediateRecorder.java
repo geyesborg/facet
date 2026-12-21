@@ -21410,7 +21410,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             Discrim1494PresentProbe.noteK32PairPassBegin(
                     this.passAttachedColorImage,
                     begin.pColorAttachments().get(0).loadOp(),
-                    k32DrawsStart);
+                    k32DrawsStart,
+                    Discrim1494PresentProbe.K35_SEAT_LANE2);
+            // #1494 K35: the sink's own FBO begin at this same seat, tagged
+            // independently of the pair ledger it also feeds.
+            Discrim1494PresentProbe.noteK35SinkBegin(this.passAttachedColorImage);
             if (this.passAttachedColorImages != null) {
                 int k32Count = Math.min(this.passAttachedColorImages.length,
                         begin.pColorAttachments().remaining());
@@ -21420,7 +21424,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         Discrim1494PresentProbe.noteK32PairPassBegin(
                                 extraImg,
                                 begin.pColorAttachments().get(k32i).loadOp(),
-                                k32DrawsStart);
+                                k32DrawsStart,
+                                Discrim1494PresentProbe.K35_SEAT_LANE2);
+                        Discrim1494PresentProbe.noteK35SinkBegin(extraImg);
                     }
                 }
             }

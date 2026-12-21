@@ -1496,6 +1496,7 @@ public final class Discrim1494PresentProbe {
         k34NextWindowSeq = 0;
         k34NextTag = 0L;
         k34LastClearTagByImage.clear();
+        resetK35State();
         return auditK21Text;
     }
 
@@ -2676,7 +2677,9 @@ public final class Discrim1494PresentProbe {
             int queuedForIdentity, int recordedForIdentity, boolean currentGroupForIdentity,
             long gameClearsQueued, long gameClearsInPass,
             long k34DoorTag, int k34LastWindowSeq, long k34LastWindowTag, long k34LastWindowDraws,
-            long k34LastClearTag) {
+            long k34LastClearTag,
+            long k35WinLane2, long k35WinFunnel, long k35SinkBegins, long k35LastSinkTag,
+            long k35ChainExec, long k35ChainRefU, long k35ChainRefC, String k35ChainReason) {
         return "FACET_K33_DOOR guest=" + guest
                 + " identity=0x" + Long.toHexString(identity)
                 + " frame=" + frame
@@ -2691,7 +2694,15 @@ public final class Discrim1494PresentProbe {
                 + " k34LastWindowSeq=" + k34LastWindowSeq
                 + " k34LastWindowTag=" + k34LastWindowTag
                 + " k34LastWindowDraws=" + k34LastWindowDraws
-                + " k34LastClearTag=" + k34LastClearTag;
+                + " k34LastClearTag=" + k34LastClearTag
+                + " k35WinLane2=" + k35WinLane2
+                + " k35WinFunnel=" + k35WinFunnel
+                + " k35SinkBegins=" + k35SinkBegins
+                + " k35LastSinkTag=" + k35LastSinkTag
+                + " k35ChainExec=" + k35ChainExec
+                + " k35ChainRefU=" + k35ChainRefU
+                + " k35ChainRefC=" + k35ChainRefC
+                + " k35ChainReason=" + (k35ChainReason == null ? "none" : k35ChainReason);
     }
 
     /** M33 seat: one publish-door chain-pair observation, printed at door time while the K32 census is armed. */
@@ -2701,10 +2712,114 @@ public final class Discrim1494PresentProbe {
         if (!k32ShouldCensus() || k33DoorLines >= 64) return;
         k33DoorLines++;
         long[] k34 = applyK34DoorJoin(pairImage, k32TotalDraws());
+        long[] k35 = applyK35DoorJoin(pairImage);
         System.out.println("[Facet] " + k33DoorText(guest, identity, frame, pairCreations, pairClears,
                 queuedForIdentity, recordedForIdentity, currentGroupForIdentity,
                 gameClearsQueued, gameClearsInPass,
-                k34[0], (int) k34[1], k34[2], k34[3], k34[4]));
+                k34[0], (int) k34[1], k34[2], k34[3], k34[4],
+                k35[0], k35[1], k35[2], k35[3], k35[4], k35[5], k35[6], k35ChainReasonText()));
+    }
+
+    // #1494 K35 (PREREG-K35): K34-C left two things unseparated. (a) The
+    // K34 window ledger is fed by two seats - the Lane 2 recorder's own
+    // non-borrow pass begin and the dynamic-rendering funnel's pair begin -
+    // and no door line said whether either seat fired at all in the
+    // interval, so a blind seat and a truly absent producing window read
+    // the same. K35 counts window begins per seat (k35WinLane2 /
+    // k35WinFunnel) and tags the sink's own FBO begin at the recorder seat
+    // (k35SinkBegins / k35LastSinkTag, on the shared K34 order counter):
+    // a sink begin for the pair image with no ledger window is the blind-
+    // seat reading (K35-A); sink begins for other images with none for
+    // the pair are the positive control that the seat itself works.
+    // (b) The chain firing trigger: every VanillaPost chain outcome in
+    // the interval is counted by kind (k35ChainExec / k35ChainRefU /
+    // k35ChainRefC) with the newest refusal reason (k35ChainReason), so a
+    // door line states whether the executor ran at all around the audit
+    // frame and, when it refused, at which gate. Bands: chain executed
+    // with sink begins for the pair but no window = K35-A; chain executed,
+    // no sink begin for the pair = K35-B (the pair is not the chain's
+    // target on this frame); chain never executed / refused with a named
+    // gate = K35-C (the firing trigger seat is that gate); a recorded
+    // producing window for the pair = K35-D (K34-C overturned).
+    public static final int K35_SEAT_LANE2 = 1;
+    public static final int K35_SEAT_FUNNEL = 2;
+    private static long k35WinLane2;
+    private static long k35WinFunnel;
+    private static final java.util.HashMap<Long, long[]> k35SinkByImage =
+            new java.util.HashMap<>();
+    private static long k35ChainExec;
+    private static long k35ChainRefU;
+    private static long k35ChainRefC;
+    private static String k35ChainReason;
+
+    static synchronized void resetK35State() {
+        k35WinLane2 = 0L;
+        k35WinFunnel = 0L;
+        k35SinkByImage.clear();
+        k35ChainExec = 0L;
+        k35ChainRefU = 0L;
+        k35ChainRefC = 0L;
+        k35ChainReason = null;
+    }
+
+    /** Package-private test helper so contract tests exercise the real K35 state without a device. */
+    static synchronized void resetK35ForTest() {
+        resetK35State();
+    }
+
+    /** K35 seat: one pair-ledger window begin, counted by the seat that fed it. */
+    static synchronized void applyK35WindowSeat(int seat) {
+        if (seat == K35_SEAT_LANE2) k35WinLane2++;
+        else if (seat == K35_SEAT_FUNNEL) k35WinFunnel++;
+    }
+
+    /** K35 sink seat as the recorder's pass begin calls it: census interval only. */
+    public static synchronized void noteK35SinkBegin(long image) {
+        if (!k32ShouldCensus() || image == 0L) return;
+        applyK35SinkBegin(image);
+    }
+
+    /** K35 seat: one sink FBO begin against an image, tagged on the shared K34 counter. */
+    static synchronized void applyK35SinkBegin(long image) {
+        if (image == 0L) return;
+        long[] entry = k35SinkByImage.get(image);
+        if (entry == null) {
+            entry = new long[] { 0L, -1L };
+            k35SinkByImage.put(image, entry);
+        }
+        entry[0]++;
+        entry[1] = ++k34NextTag;
+    }
+
+    /** K35 chain seat: one VanillaPost chain outcome, counted by kind. */
+    public static synchronized void noteK35ChainOutcome(int kind, String reason) {
+        if (!k32ShouldCensus()) return;
+        applyK35ChainOutcome(kind, reason);
+    }
+
+    /** K35 chain outcome kinds: 0 executed, 1 refused-unsupported, 2 refused-creation. */
+    static synchronized void applyK35ChainOutcome(int kind, String reason) {
+        if (kind == 0) k35ChainExec++;
+        else if (kind == 1) k35ChainRefU++;
+        else if (kind == 2) k35ChainRefC++;
+        if (kind != 0) k35ChainReason = reason == null ? "unknown" : reason;
+    }
+
+    static synchronized String k35ChainReasonText() {
+        return k35ChainReason;
+    }
+
+    /**
+     * K35 door join for one pair image, as {winLane2, winFunnel,
+     * sinkBegins, lastSinkTag, chainExec, chainRefU, chainRefC}.
+     * Sink fields are -1 when the sink never began a pass on the image
+     * in this interval.
+     */
+    static synchronized long[] applyK35DoorJoin(long image) {
+        long[] sink = k35SinkByImage.get(image);
+        return new long[] { k35WinLane2, k35WinFunnel,
+                sink == null ? -1L : sink[0], sink == null ? -1L : sink[1],
+                k35ChainExec, k35ChainRefU, k35ChainRefC };
     }
 
     // #1494 K34 (PREREG-K34): the K33-C observation stood - at both publish
@@ -2916,8 +3031,14 @@ public final class Discrim1494PresentProbe {
 
     /** #1494 K32 B1: records a non-borrow Pair color-attachment pass begin into the Pair ledger. */
     public static synchronized void noteK32PairPassBegin(long image, int loadOp, long drawsStart) {
+        noteK32PairPassBegin(image, loadOp, drawsStart, 0);
+    }
+
+    /** #1494 K35: the same begin, naming the seat that fed it (K35_SEAT_*). */
+    public static synchronized void noteK32PairPassBegin(long image, int loadOp, long drawsStart, int k35Seat) {
         if (!enabled() || image == 0L) return;
         applyK32PairPassBegin(image, loadOp, drawsStart);
+        if (k32ShouldCensus()) applyK35WindowSeat(k35Seat);
     }
 
     static synchronized void applyK32PairPassBegin(long image, int loadOp, long drawsStart) {
