@@ -131,7 +131,6 @@ public final class GlFunctionTable {
         DirectGlCaptureEntry.fn("glGetBufferParameteriv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetSynciv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_LONG, A_INT, A_INT, A_PTR, A_PTR);
         DirectGlCaptureEntry.fn("glGetFramebufferParameteriv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
-        DirectGlCaptureEntry.fn("glGetFramebufferAttachmentParameteriv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetRenderbufferParameteriv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetVertexAttribiv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetVertexAttribPointerv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);

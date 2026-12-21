@@ -2,8 +2,6 @@ package org.soutalab.facet.glcompat.capture;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.lwjgl.opengl.GL;
@@ -206,38 +204,29 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     public static final int SEM_POINT_SIZE = 99;     // (size) float bits -> the point-size seat (e86)
     public static final int SEM_SAMPLE_COVERAGE = 100; // (value,invert) -> the sample-coverage seat (e86)
 
-    /** Shared by every unresolved name: the dispatch path must not allocate an empty array per unknown symbol. */
-    private static final byte[] EMPTY_ARGS = new byte[0];
-    private static final List<GlFn> TABLE = new ArrayList<>();
-    private static final Map<String, Integer> IDS = new HashMap<>();
-
     /** Registers one function-table row; called only by {@link GlFunctionTable}. */
     public static GlFn fn(String name, byte ret, int semantics, byte... args) {
-        GlFn fn = new GlFn(name, ret, args, semantics);
-        TABLE.add(fn);
-        return fn;
+        return DirectGlCaptureFunctionTable.register(name, ret, semantics, args);
     }
 
     static {
         GlFunctionTable.registerAll();
-        for (int i = 0; i < TABLE.size(); i++) {
-            IDS.put(TABLE.get(i).name, Integer.valueOf(i));
-        }
+        DirectGlCaptureFunctionTable.finishRegistration();
     }
 
     /** {@return the function table, in registration order} (the old frontend reads the same rows until E4-c). */
     public static List<GlFn> table() {
-        return TABLE;
+        return DirectGlCaptureFunctionTable.table();
     }
 
     /** {@return the name-to-id index over {@link #table()}}. */
     public static Map<String, Integer> ids() {
-        return IDS;
+        return DirectGlCaptureFunctionTable.ids();
     }
 
     /** {@return the row for a function id, or {@code null} when the id is outside the table}. */
     public static GlFn row(int functionId) {
-        return functionId >= 0 && functionId < TABLE.size() ? TABLE.get(functionId) : null;
+        return DirectGlCaptureFunctionTable.row(functionId);
     }
 
     // ---- duty 1: the LWJGL3 ICD surface ------------------------------------------------
@@ -424,12 +413,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         // Every name gets a trampoline - the names the table knows get their semantics, the rest
         // get a generic no-op. Returning 0 would tell LWJGL capability detection the whole
         // version or extension block is absent, leaving the corresponding pointers empty.
-        Integer idValue = IDS.get(name);
+        Integer idValue = DirectGlCaptureFunctionTable.ids().get(name);
         int id = idValue == null ? -1 : idValue.intValue();
         if (id < 0) {
             facet$noteUnknownSymbol(name);
         }
-        byte[] args = id >= 0 ? TABLE.get(id).args : EMPTY_ARGS;
+        byte[] args = id >= 0 ? DirectGlCaptureFunctionTable.table().get(id).args : DirectGlCaptureFunctionTable.emptyArgs();
         return this.glTrampolines.addressFor(name, id, args);
     }
 
@@ -447,7 +436,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     private static final boolean FN_CENSUS = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.debug.fnCensus");
 
     private static String fnCensusSummary() {
-        return DirectGlCaptureCensus.fnCensusSummary(TABLE);
+        return DirectGlCaptureCensus.fnCensusSummary(DirectGlCaptureFunctionTable.table());
     }
 
     // ---- duty 4: the font-window gate ------------------------------------------------------
@@ -538,7 +527,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             if (functionId < 0) {
                 return 0L;
             }
-            GlFn fn = TABLE.get(functionId);
+            GlFn fn = DirectGlCaptureFunctionTable.table().get(functionId);
             if (FN_CENSUS) {
                 fn.calls++;
             }
@@ -572,7 +561,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         if (functionId < 0) {
             return 0L;
         }
-        GlFn fn = TABLE.get(functionId);
+        GlFn fn = DirectGlCaptureFunctionTable.table().get(functionId);
         if (FN_CENSUS) {
             fn.calls++;
         }
@@ -3963,11 +3952,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * fire.
      */
     public static boolean isImplemented(String name) {
-        Integer id = IDS.get(name);
+        Integer id = DirectGlCaptureFunctionTable.ids().get(name);
         if (id == null) {
             return false;
         }
-        GlFn row = TABLE.get(id.intValue());
+        GlFn row = DirectGlCaptureFunctionTable.table().get(id.intValue());
         return row.semantics != SEM_NOOP || DirectGlCaptureNoopRouter.hasDirectRoute(name);
     }
 
