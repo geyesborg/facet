@@ -52,9 +52,25 @@ public class LightModelState implements ISettableState<LightModelState> {
     }
 
     public void setColorControl(int val) {
+        // GL_INVALID_ENUM for anything but the two colour controls: the
+        // state stays unchanged instead of installing a value that is
+        // neither single nor separate-specular colour.
+        if (val != GL12.GL_SINGLE_COLOR && val != GL12.GL_SEPARATE_SPECULAR_COLOR) {
+            return;
+        }
         if (GLStateManager.shouldBypassCache() || this.colorControl != val) {
             this.colorControl = val;
         }
+    }
+
+    public void setColorControl(float val) {
+        // Round to nearest, the float-to-int conversion the query side
+        // uses; NaN/huge values round outside the enum and are refused.
+        setColorControl(Math.round(val));
+    }
+
+    public void setColorControl(FloatBuffer newBuffer) {
+        setColorControl(newBuffer.get());
     }
 
     public void setColorControl(IntBuffer newBuffer) {

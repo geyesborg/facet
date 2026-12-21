@@ -401,15 +401,22 @@ public final class McPatcherPackScanner {
         sorted.sort(Comparator.naturalOrder());
         Map<CustomColors.Channel, String> out = new HashMap<>();
         for (String root : List.of("mcpatcher", "optifine")) {
-            for (String path : sorted) {
-                String[] seg = path.split("/");
-                if (seg.length != 5 || !seg[0].equals("assets") || !seg[2].equals(root)
-                        || !seg[3].equals("colormap")) {
-                    continue;
-                }
-                for (CustomColors.Channel channel : CustomColors.Channel.values()) {
-                    if (seg[4].equals(channel.key + ".png")) {
-                        out.putIfAbsent(channel, path);
+            // The extension is recognised case-insensitively (a
+            // Windows-authored pack may ship water.PNG), but the
+            // canonical lowercase spelling wins when both ship, so
+            // exact .png names are claimed before other cases.
+            for (boolean exactPng : List.of(true, false)) {
+                for (String path : sorted) {
+                    String[] seg = path.split("/");
+                    if (seg.length != 5 || !seg[0].equals("assets") || !seg[2].equals(root)
+                            || !seg[3].equals("colormap")
+                            || seg[4].endsWith(".png") != exactPng) {
+                        continue;
+                    }
+                    for (CustomColors.Channel channel : CustomColors.Channel.values()) {
+                        if (isChannelColormap(seg[4], channel)) {
+                            out.putIfAbsent(channel, path);
+                        }
                     }
                 }
             }
@@ -458,7 +465,7 @@ public final class McPatcherPackScanner {
             }
             String root = "assets/" + seg[1] + "/" + seg[2];
             if (seg.length >= 5 && seg[3].equals("colormap")
-                    && seg[seg.length - 1].endsWith(".png")) {
+                    && hasPngExtension(seg[seg.length - 1])) {
                 if (!consumed.contains(path)) {
                     counts.merge("unreferenced colormap PNGs (" + root + "/colormap/)",
                             1, Integer::sum);
@@ -488,6 +495,23 @@ public final class McPatcherPackScanner {
         return List.copyOf(out);
     }
 
+    /** Whether {@code fileName} ends in a {@code .png} extension, any case. */
+    private static boolean hasPngExtension(String fileName) {
+        return fileName.length() >= 4
+                && fileName.regionMatches(true, fileName.length() - 4, ".png", 0, 4);
+    }
+
+    /**
+     * Whether {@code fileName} is the channel's fixed-name colormap:
+     * the channel name exactly, with a {@code .png} extension in any
+     * case ({@code water.png} or {@code water.PNG}).
+     */
+    private static boolean isChannelColormap(String fileName, CustomColors.Channel channel) {
+        return fileName.length() == channel.key.length() + 4
+                && fileName.startsWith(channel.key + ".")
+                && hasPngExtension(fileName);
+    }
+
     /** Colormap PNG paths the palette loader will actually read. */
     private static Set<String> consumedColormaps(List<String> paths, CustomColors colors,
                                                   List<String> scanned) {
@@ -499,7 +523,7 @@ public final class McPatcherPackScanner {
             if (seg.length == 5 && seg[0].equals("assets") && seg[3].equals("colormap")
                     && (seg[2].equals("mcpatcher") || seg[2].equals("optifine"))) {
                 for (CustomColors.Channel channel : CustomColors.Channel.values()) {
-                    if (seg[4].equals(channel.key + ".png")) {
+                    if (isChannelColormap(seg[4], channel)) {
                         out.add(path);
                     }
                 }
@@ -554,8 +578,14 @@ public final class McPatcherPackScanner {
     private record EmissiveConfig(String suffix, Set<String> honoured) {
     }
 
-    /** One parsed {@code emissive.properties}: declared suffix (null when absent/invalid). */
-    private record DeclaredSuffix(String suffix, boolean cleanKeys) {
+    /**
+     * One parsed {@code emissive.properties}: declared suffix (null when
+     * absent/invalid), whether it carries no keys beyond
+     * {@code suffix.emissive}, and whether that key was present at all —
+     * the last distinguishes a file that declares nothing (honoured)
+     * from a declared-but-invalid suffix (still reported).
+     */
+    private record DeclaredSuffix(String suffix, boolean cleanKeys, boolean suffixKeyPresent) {
     }
 
     /**
@@ -565,10 +595,12 @@ public final class McPatcherPackScanner {
      * shadowed copy is neither applied nor reported. A valid declared
      * suffix replaces the default {@code _e}; an absent, unreadable, or
      * invalid declaration keeps the default. A config counts as honoured
-     * (and leaves the unsupported list) only when the suffix it declares
-     * is the one applied and it carries no keys beyond
-     * {@code suffix.emissive} — unknown keys are config Facet does not
-     * implement and stay reported even when the suffix applies.
+     * (and leaves the unsupported list) only when it carries no keys
+     * beyond {@code suffix.emissive} and either the suffix it declares
+     * is the one applied or it declares no suffix at all — an empty or
+     * comment-only file asks for nothing (#3124), while unknown keys are
+     * config Facet does not implement and stay reported even when the
+     * suffix applies.
      */
     private static EmissiveConfig emissiveConfig(PackResourceSource source, List<String> allPaths) {
         List<String> configs = new ArrayList<>();
@@ -604,7 +636,8 @@ public final class McPatcherPackScanner {
             applied = first.suffix();
         }
         for (Map.Entry<String, DeclaredSuffix> e : declared.entrySet()) {
-            if (applied.equals(e.getValue().suffix()) && e.getValue().cleanKeys()) {
+            DeclaredSuffix d = e.getValue();
+            if (d.cleanKeys() && (applied.equals(d.suffix()) || !d.suffixKeyPresent())) {
                 honoured.add(e.getKey());
             }
         }
@@ -615,7 +648,7 @@ public final class McPatcherPackScanner {
         try {
             byte[] bytes = source.read(path);
             if (bytes == null) {
-                return new DeclaredSuffix(null, false);
+                return new DeclaredSuffix(null, false, true);
             }
             McPatcherProperties props = McPatcherProperties.parse(new InputStreamReader(
                     new ByteArrayInputStream(bytes), StandardCharsets.UTF_8));
@@ -624,10 +657,10 @@ public final class McPatcherPackScanner {
                     ? value.trim() : null;
             boolean clean = props.asMap().keySet().stream()
                     .allMatch(key -> key.equals("suffix.emissive"));
-            return new DeclaredSuffix(suffix, clean);
+            return new DeclaredSuffix(suffix, clean, value != null);
         } catch (IOException | RuntimeException e) {
             // Unreadable config: default pairing, still reported unsupported.
-            return new DeclaredSuffix(null, false);
+            return new DeclaredSuffix(null, false, true);
         }
     }
 

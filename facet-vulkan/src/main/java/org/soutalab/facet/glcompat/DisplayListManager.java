@@ -356,6 +356,18 @@ public final class DisplayListManager {
         currentRecorder.recordBlendEquation(modeRgb, modeAlpha);
     }
 
+    public static void recordPixelStorei(int pname, int param) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordPixelStorei(pname, param);
+    }
+
+    public static void recordBindMultiTextureEXT(int texunit, int target, int texture) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordBindMultiTextureEXT(texunit, target, texture);
+    }
+
     public static void recordBlendEquationSeparatei(int buf, int modeRgb, int modeAlpha) {
         if (currentRecorder == null) return;
         drawBarrier();

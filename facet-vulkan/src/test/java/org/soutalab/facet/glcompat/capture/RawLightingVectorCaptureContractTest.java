@@ -28,6 +28,9 @@ final class RawLightingVectorCaptureContractTest {
     private static final int GL_DIFFUSE = 0x1201;
     private static final int GL_LIGHT_MODEL_AMBIENT = 0x0B53;
     private static final int GL_LIGHT_MODEL_TWO_SIDE = 0x0B52;
+    private static final int GL_LIGHT_MODEL_COLOR_CONTROL = 0x81F8;
+    private static final int GL_SINGLE_COLOR = 0x81F9;
+    private static final int GL_SEPARATE_SPECULAR_COLOR = 0x81FA;
 
     @Test
     void captureRouteRecordsLightingVectors() throws Exception {
@@ -69,6 +72,52 @@ final class RawLightingVectorCaptureContractTest {
             MemoryUtil.memFree(floats);
             MemoryUtil.memFree(ints);
         }
+    }
+
+    @Test
+    void colorControlFloatFormsLandAndInvalidValuesAreRefused() throws Exception {
+        var ctx = GLStateManager.ctx();
+        int colorControlBefore = ctx.lightModel.colorControl;
+        FloatBuffer floats = MemoryUtil.memAllocFloat(1);
+        IntBuffer ints = MemoryUtil.memAllocInt(1);
+        Object previousEntry = installEntry();
+        try {
+            ctx.lightModel.colorControl = GL_SINGLE_COLOR;
+            // The float vector spelling must engage separate-specular, not
+            // fall into the switch default and leave SINGLE_COLOR behind.
+            floats.put(0, (float) GL_SEPARATE_SPECULAR_COLOR);
+            call("glLightModelfv", GL_LIGHT_MODEL_COLOR_CONTROL,
+                    MemoryUtil.memAddress(floats));
+            assertEquals(GL_SEPARATE_SPECULAR_COLOR, ctx.lightModel.colorControl);
+            // The scalar float spelling likewise, back to single colour.
+            call("glLightModelf", GL_LIGHT_MODEL_COLOR_CONTROL,
+                    bits((float) GL_SINGLE_COLOR));
+            assertEquals(GL_SINGLE_COLOR, ctx.lightModel.colorControl);
+            // Invalid values (GL_INVALID_ENUM) leave the state unchanged in
+            // every spelling; the int forms used to store any int unchecked.
+            floats.put(0, 12345.0f);
+            call("glLightModelfv", GL_LIGHT_MODEL_COLOR_CONTROL,
+                    MemoryUtil.memAddress(floats));
+            call("glLightModelf", GL_LIGHT_MODEL_COLOR_CONTROL, bits(Float.NaN));
+            ints.put(0, 12345);
+            call("glLightModeliv", GL_LIGHT_MODEL_COLOR_CONTROL,
+                    MemoryUtil.memAddress(ints));
+            call("glLightModeli", GL_LIGHT_MODEL_COLOR_CONTROL, 12345);
+            assertEquals(GL_SINGLE_COLOR, ctx.lightModel.colorControl);
+            // Valid int neighbours still apply.
+            call("glLightModeli", GL_LIGHT_MODEL_COLOR_CONTROL,
+                    GL_SEPARATE_SPECULAR_COLOR);
+            assertEquals(GL_SEPARATE_SPECULAR_COLOR, ctx.lightModel.colorControl);
+        } finally {
+            ctx.lightModel.colorControl = colorControlBefore;
+            uninstallEntry(previousEntry);
+            MemoryUtil.memFree(floats);
+            MemoryUtil.memFree(ints);
+        }
+    }
+
+    private static long bits(float value) {
+        return Float.floatToRawIntBits(value) & 0xFFFF_FFFFL;
     }
 
     private static Object installEntry() throws Exception {

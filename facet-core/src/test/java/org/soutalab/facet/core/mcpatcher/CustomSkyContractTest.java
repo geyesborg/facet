@@ -677,4 +677,45 @@ class CustomSkyContractTest {
                 r.path().equals("assets/minecraft/mcpatcher/sky/world0/sun.properties")
                         && r.reason().contains("missing_sun.png")));
     }
+
+    @Test
+    void scannerRecognisesUppercasePropertiesExtension() throws IOException {
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        String validG5 = "startFadeIn=6:00\nendFadeIn=7:00\nendFadeOut=18:00\n";
+        byte[] png = new byte[] {1, 2, 3};
+        // G5: sky1.PROPERTIES then sky2.properties - the uppercase file
+        // must load (default texture sky1.png) and not break the sequence;
+        // sky3 ships in both spellings, the lowercase one wins.
+        files.put("assets/minecraft/optifine/sky/world0/sky1.PROPERTIES", validG5.getBytes(StandardCharsets.UTF_8));
+        files.put("assets/minecraft/optifine/sky/world0/sky2.properties", validG5.getBytes(StandardCharsets.UTF_8));
+        files.put("assets/minecraft/optifine/sky/world0/sky3.PROPERTIES",
+                "blend=bogus\n".getBytes(StandardCharsets.UTF_8));
+        files.put("assets/minecraft/optifine/sky/world0/sky3.properties", validG5.getBytes(StandardCharsets.UTF_8));
+        files.put("assets/minecraft/optifine/sky/world0/sky1.png", png);
+        files.put("assets/minecraft/optifine/sky/world0/sky2.png", png);
+        files.put("assets/minecraft/optifine/sky/world0/sky3.png", png);
+        // MCPatcher: sun.PROPERTIES celestial override; SKY1 stem stays exact.
+        files.put("assets/minecraft/mcpatcher/sky/world0/sky1.properties",
+                "fade=false\n".getBytes(StandardCharsets.UTF_8));
+        files.put("assets/minecraft/mcpatcher/sky/world0/sky1.png", png);
+        files.put("assets/minecraft/mcpatcher/sky/world0/sun.PROPERTIES",
+                "source=./custom_sun.png\n".getBytes(StandardCharsets.UTF_8));
+        files.put("assets/minecraft/mcpatcher/sky/world0/custom_sun.png", png);
+        files.put("assets/minecraft/mcpatcher/sky/world0/SKY2.properties",
+                "fade=false\n".getBytes(StandardCharsets.UTF_8));
+        files.put("assets/minecraft/mcpatcher/sky/world0/SKY2.png", png);
+
+        SkyPackScanner.Result result = SkyPackScanner.scan(PackResourceSource.ofMap(files));
+
+        List<SkyLayer> dim0 = result.layersFor(0);
+        assertEquals(4, dim0.size());
+        assertEquals("assets/minecraft/mcpatcher/sky/world0/sky1.properties", dim0.get(0).propertiesPath());
+        assertEquals("assets/minecraft/optifine/sky/world0/sky1.PROPERTIES", dim0.get(1).propertiesPath());
+        assertEquals("assets/minecraft/optifine/sky/world0/sky1.png", dim0.get(1).source());
+        assertEquals("assets/minecraft/optifine/sky/world0/sky2.properties", dim0.get(2).propertiesPath());
+        assertEquals("assets/minecraft/optifine/sky/world0/sky3.properties", dim0.get(3).propertiesPath());
+        assertNotNull(result.sunByDimension().get(0));
+        assertEquals("assets/minecraft/mcpatcher/sky/world0/sun.PROPERTIES",
+                result.sunByDimension().get(0).propertiesPath());
+    }
 }

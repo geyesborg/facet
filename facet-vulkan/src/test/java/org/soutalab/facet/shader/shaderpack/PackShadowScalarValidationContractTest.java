@@ -41,6 +41,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>A rejection also warns only once per directive name, as documented:
  * every program source in a pack feeds the same holder, so a shared include
  * repeating one invalid declaration must not repeat the warning per program.
+ *
+ * <p>The near/far planes are also a pair: a declaration that would make
+ * far <= near against the current pair is refused the same way, so the
+ * shadow projection never gets an inverted or degenerate depth range.
  */
 class PackShadowScalarValidationContractTest {
 
@@ -282,5 +286,90 @@ class PackShadowScalarValidationContractTest {
         assertEquals(0, occurrences(warnings, "Dropping shadow directive"));
         assertEquals(0, occurrences(warnings, "Unrecognized internal texture format"));
         assertEquals(128.0f, shadow.getDistance());
+    }
+
+    @Test
+    void invertedPlanePairKeepsCurrentPairInEitherOrder(@TempDir Path tempDir) {
+        // Issue #3115: each plane is positive and finite on its own, but
+        // together they invert the shadow depth range. The declaration
+        // that would invert the current pair is dropped, whichever side
+        // of the pair it names and whichever order the pack declares in.
+        PackShadowDirectives nearFirst = feed(tempDir,
+                "const float shadowNearPlane = 100.0;\n",
+                "const float shadowFarPlane = 10.0;\n");
+        assertEquals(100.0f, nearFirst.getNearPlane());
+        assertEquals(256.0f, nearFirst.getFarPlane(),
+                "far below the current near keeps the current far");
+
+        PackShadowDirectives farFirst = feed(tempDir,
+                "const float shadowFarPlane = 10.0;\n",
+                "const float shadowNearPlane = 100.0;\n");
+        assertEquals(0.05f, farFirst.getNearPlane(),
+                "near above the current far keeps the current near");
+        assertEquals(10.0f, farFirst.getFarPlane());
+
+        PackShadowDirectives nearPastDefaultFar = feed(tempDir,
+                "const float shadowNearPlane = 300.0;\n");
+        assertEquals(0.05f, nearPastDefaultFar.getNearPlane());
+        assertEquals(256.0f, nearPastDefaultFar.getFarPlane());
+    }
+
+    @Test
+    void equalPlanesAreRefusedAsDegenerate(@TempDir Path tempDir) {
+        PackShadowDirectives nearEqualsFar = feed(tempDir,
+                "const float shadowNearPlane = 256.0;\n");
+        assertEquals(0.05f, nearEqualsFar.getNearPlane());
+        assertEquals(256.0f, nearEqualsFar.getFarPlane());
+
+        PackShadowDirectives farEqualsNear = feed(tempDir,
+                "const float shadowNearPlane = 10.0;\n",
+                "const float shadowFarPlane = 10.0;\n");
+        assertEquals(10.0f, farEqualsNear.getNearPlane());
+        assertEquals(256.0f, farEqualsNear.getFarPlane());
+    }
+
+    @Test
+    void validPlanePairAndLaterRecoveryApply(@TempDir Path tempDir) {
+        // Raising both planes past the default far applies when the far
+        // plane is declared first; a refused declaration does not poison
+        // the pair, so a later valid declaration still installs.
+        PackShadowDirectives raised = feed(tempDir,
+                "const float shadowFarPlane = 512.0;\n",
+                "const float shadowNearPlane = 300.0;\n");
+        assertEquals(300.0f, raised.getNearPlane());
+        assertEquals(512.0f, raised.getFarPlane());
+
+        PackShadowDirectives recovered = feed(tempDir,
+                "const float shadowNearPlane = 100.0;\n",
+                "const float shadowFarPlane = 10.0;\n",
+                "const float shadowFarPlane = 512.0;\n");
+        assertEquals(100.0f, recovered.getNearPlane());
+        assertEquals(512.0f, recovered.getFarPlane());
+
+        PackShadowDirectives copy = new PackShadowDirectives(recovered);
+        assertEquals(100.0f, copy.getNearPlane());
+        assertEquals(512.0f, copy.getFarPlane());
+    }
+
+    @Test
+    void invertedPairRejectionWarnsOncePerName(@TempDir Path tempDir) {
+        PackShadowDirectives shadow = feed(tempDir,
+                "const float shadowNearPlane = 100.0;\n");
+
+        String warnings = captureWarnings(() -> {
+            // The same inverting declaration repeated by every program.
+            feedInto(shadow,
+                    "const float shadowFarPlane = 10.0;\n",
+                    "const float shadowFarPlane = 10.0;\n",
+                    "const float shadowFarPlane = 10.0;\n");
+            // A copy carries the spent warning instead of re-warning.
+            feedInto(new PackShadowDirectives(shadow),
+                    "const float shadowFarPlane = 10.0;\n");
+        });
+
+        assertEquals(1, occurrences(warnings, "Dropping shadow directive 'shadowFarPlane'"),
+                "one warning per directive name, not per program");
+        assertEquals(100.0f, shadow.getNearPlane());
+        assertEquals(256.0f, shadow.getFarPlane());
     }
 }

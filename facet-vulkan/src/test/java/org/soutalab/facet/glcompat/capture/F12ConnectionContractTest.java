@@ -174,9 +174,12 @@ class F12ConnectionContractTest {
 
     @Test
     void texSubImageRoutesReachTheirDoors() throws Exception {
-        // Both doors refuse inside a display list, before touching any pixel memory:
-        // under recording, a dispatch that reaches the door is noted as a dispatch
-        // failure by name, while one that fell through to the counted default is not.
+        // Both doors record inside a display list (q-facet-v040-2449): under
+        // recording, a dispatch that reaches the door is recorded as a complex
+        // command, so no dispatch failure is noted - unlike a route that fell
+        // through to the counted default, and unlike the pre-recording behavior
+        // where the doors refused with an exception. Replay reaches the same
+        // doors again and also runs clean.
         long before1D = dispatchFailuresFor("glTexSubImage1D");
         long before3D = dispatchFailuresFor("glTexSubImage3D");
         DisplayListManager.glNewList(9901, GL_COMPILE);
@@ -187,10 +190,15 @@ class F12ConnectionContractTest {
         } finally {
             DisplayListManager.glEndList();
         }
-        assertEquals(before1D + 1, dispatchFailuresFor("glTexSubImage1D"),
-                "the 1D route reaches the door, which refuses inside a display list");
-        assertEquals(before3D + 1, dispatchFailuresFor("glTexSubImage3D"),
-                "the 3D route reaches the door, which refuses inside a display list");
+        assertEquals(before1D, dispatchFailuresFor("glTexSubImage1D"),
+                "the 1D route reaches the door, which records inside a display list");
+        assertEquals(before3D, dispatchFailuresFor("glTexSubImage3D"),
+                "the 3D route reaches the door, which records inside a display list");
+        DisplayListManager.glCallList(9901);
+        assertEquals(before1D, dispatchFailuresFor("glTexSubImage1D"),
+                "replaying the recorded 1D route runs clean");
+        assertEquals(before3D, dispatchFailuresFor("glTexSubImage3D"),
+                "replaying the recorded 3D route runs clean");
     }
 
     @Test

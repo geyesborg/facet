@@ -712,7 +712,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
     @Override
     public long colorImage() {
         checkAlive();
-        return hasLivePresentBorrow() ? this.presentBorrow.image() : this.colorImage;
+        PresentEngine.BorrowedImage borrow = livePresentBorrow();
+        return borrow != null ? borrow.image() : this.colorImage;
     }
 
     /**
@@ -762,7 +763,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
 
     /** {@return the borrowed swapchain image while a present borrow is live, or 0 when none is}. */
     public long facet$borrowedColorImage() {
-        return hasLivePresentBorrow() ? this.presentBorrow.image() : 0L;
+        PresentEngine.BorrowedImage borrow = livePresentBorrow();
+        return borrow != null ? borrow.image() : 0L;
     }
 
     /** The image the last successful present put on screen, with the layout it rests in. */
@@ -813,7 +815,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
         if (image == 0L) {
             return null;
         }
-        if (hasLivePresentBorrow() && image == this.presentBorrow.image()) {
+        PresentEngine.BorrowedImage borrow = livePresentBorrow();
+        if (borrow != null && image == borrow.image()) {
             return this.frameFormatClass;
         }
         if (this.lastPresentedWasBorrowed && image == this.lastPresentedColorImage) {
@@ -846,7 +849,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
     @Override
     public long colorView() {
         checkAlive();
-        return hasLivePresentBorrow() ? this.presentBorrow.view() : this.colorView;
+        PresentEngine.BorrowedImage borrow = livePresentBorrow();
+        return borrow != null ? borrow.view() : this.colorView;
     }
 
     @Override
@@ -1132,9 +1136,21 @@ public final class GllessFrameTarget implements FrameImageTarget {
         return verdict;
     }
 
+    /**
+     * {@return the live present borrow, read once, or {@code null} when none is live}: the
+     * borrow field is released by the present/client thread while other threads (the pack
+     * async worker among them) read it, so a check-then-act pair on the field can dereference
+     * {@code null} after a concurrent release (#3080). Readers that need the borrow's image
+     * or view go through this snapshot instead.
+     */
+    private PresentEngine.BorrowedImage livePresentBorrow() {
+        PresentEngine.BorrowedImage borrow = this.presentBorrow;
+        return borrow != null && borrow.isValid() ? borrow : null;
+    }
+
     /** {@return whether a swapchain borrow is live and still valid}. */
     public boolean hasLivePresentBorrow() {
-        return this.presentBorrow != null && this.presentBorrow.isValid();
+        return livePresentBorrow() != null;
     }
 
     @Override
@@ -3971,8 +3987,9 @@ public final class GllessFrameTarget implements FrameImageTarget {
         }
         PresentEngine engine = this.context == null ? null : this.context.presentEngine();
         int usage = engine == null ? 0 : engine.swapchainUsage();
-        long borrowed = hasLivePresentBorrow() ? this.presentBorrow.image() : VK_NULL_HANDLE;
-        return facet$canMaterializeBorrowToOwned(hasLivePresentBorrow(), usage, borrowed,
+        PresentEngine.BorrowedImage borrow = livePresentBorrow();
+        long borrowed = borrow != null ? borrow.image() : VK_NULL_HANDLE;
+        return facet$canMaterializeBorrowToOwned(borrow != null, usage, borrowed,
                 this.colorImage, this.colorView, commandRecording, inRenderPass, this.width, this.height);
     }
 
