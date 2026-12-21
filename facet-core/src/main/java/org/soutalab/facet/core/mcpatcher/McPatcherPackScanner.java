@@ -98,6 +98,20 @@ public final class McPatcherPackScanner {
             }
         }
         candidates.sort(Comparator.naturalOrder());
+        // The .properties extension is recognised case-insensitively
+        // (a Windows-authored pack may ship glass.PROPERTIES), but the
+        // canonical lowercase spelling wins when both ship, and two
+        // non-canonical spellings of one file scan once, in path order.
+        Map<String, String> byCanonical = new LinkedHashMap<>();
+        for (String path : candidates) {
+            String canonical = canonicalPropertiesPath(path);
+            String kept = byCanonical.get(canonical);
+            if (kept == null || (path.endsWith(".properties") && !kept.endsWith(".properties"))) {
+                byCanonical.put(canonical, path);
+            }
+        }
+        candidates = new ArrayList<>(byCanonical.values());
+        candidates.sort(Comparator.naturalOrder());
 
         List<ScannedCtmRule> ctm = new ArrayList<>();
         List<CitRule> cit = new ArrayList<>();
@@ -532,8 +546,9 @@ public final class McPatcherPackScanner {
         if (colors != null) {
             String colorDir = null;
             for (String path : scanned) {
-                if (path.endsWith("/color.properties")) {
-                    colorDir = path.substring(0, path.length() - "color.properties".length());
+                String file = path.substring(path.lastIndexOf('/') + 1);
+                if (isStemProperties(file, "color")) {
+                    colorDir = path.substring(0, path.length() - file.length());
                     break;
                 }
             }
@@ -666,13 +681,40 @@ public final class McPatcherPackScanner {
 
     private static boolean hasMcpatcherTwin(List<String> candidates, Layout optifineLayout) {
         String twin = "assets/" + optifineLayout.namespace() + "/mcpatcher/" + optifineLayout.subpath();
-        return candidates.contains(twin);
+        for (String candidate : candidates) {
+            if (canonicalPropertiesPath(candidate).equals(twin)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether {@code fileName} ends in a {@code .properties} extension, any case. */
+    private static boolean hasPropertiesExtension(String fileName) {
+        return fileName.length() >= ".properties".length()
+                && fileName.regionMatches(true,
+                        fileName.length() - ".properties".length(), ".properties", 0,
+                        ".properties".length());
+    }
+
+    /** Whether {@code fileName} is exactly {@code stem} plus a .properties extension, any case. */
+    private static boolean isStemProperties(String fileName, String stem) {
+        return fileName.length() == stem.length() + ".properties".length()
+                && fileName.startsWith(stem + ".")
+                && hasPropertiesExtension(fileName);
+    }
+
+    /** {@code path} with its .properties extension in the canonical lowercase spelling. */
+    private static String canonicalPropertiesPath(String path) {
+        return hasPropertiesExtension(path)
+                ? path.substring(0, path.length() - ".properties".length()) + ".properties"
+                : path;
     }
 
     /** {@code block_<name>.properties} ⇒ matchBlocks {@code <name>}; anything else infers nothing. */
     static List<String> inferMatchBlocks(String propertiesPath) {
         String file = propertiesPath.substring(propertiesPath.lastIndexOf('/') + 1);
-        if (file.startsWith("block_") && file.endsWith(".properties")) {
+        if (file.startsWith("block_") && hasPropertiesExtension(file)) {
             String name = file.substring("block_".length(),
                     file.length() - ".properties".length());
             if (!name.isEmpty()) {
@@ -685,7 +727,7 @@ public final class McPatcherPackScanner {
     /** The numeric id a {@code block<N>.properties} filename names, else null. */
     static Integer filenameNumericId(String propertiesPath) {
         String file = propertiesPath.substring(propertiesPath.lastIndexOf('/') + 1);
-        if (file.startsWith("block") && file.endsWith(".properties")) {
+        if (file.startsWith("block") && hasPropertiesExtension(file)) {
             String digits = file.substring("block".length(),
                     file.length() - ".properties".length());
             if (!digits.isEmpty() && digits.chars().allMatch(Character::isDigit)) {
@@ -704,7 +746,7 @@ public final class McPatcherPackScanner {
 
     /** Parses {@code assets/<ns>/<root>/<kind>/<rest>.properties}; null when not a rule file. */
     private static Layout parseLayout(String path) {
-        if (!path.endsWith(".properties")) {
+        if (!hasPropertiesExtension(path)) {
             return null;
         }
         String[] seg = path.split("/");
@@ -715,13 +757,13 @@ public final class McPatcherPackScanner {
             return null;
         }
         // MP-5: color.properties sits directly under the root, not in a kind directory.
-        if (seg.length == 4 && seg[3].equals("color.properties")) {
+        if (seg.length == 4 && isStemProperties(seg[3], "color")) {
             return new Layout(seg[1], seg[2], "color", "color.properties");
         }
         // The global CIT config also sits directly under the root in the
         // OptiDocs spelling; the cit/cit.properties form is a cit-kind
         // path the scan loop recognises by subpath.
-        if (seg.length == 4 && seg[3].equals("cit.properties")) {
+        if (seg.length == 4 && isStemProperties(seg[3], "cit")) {
             return new Layout(seg[1], seg[2], "citglobal", "cit.properties");
         }
         if (seg.length < 5) {
@@ -737,6 +779,9 @@ public final class McPatcherPackScanner {
             }
             sub.append(seg[i]);
         }
-        return new Layout(seg[1], seg[2], seg[3], sub.toString());
+        // Canonical extension spelling, so cit/cit.PROPERTIES is the
+        // global config and root twins shadow across spellings; the
+        // scanned path itself keeps the pack's actual spelling.
+        return new Layout(seg[1], seg[2], seg[3], canonicalPropertiesPath(sub.toString()));
     }
 }
