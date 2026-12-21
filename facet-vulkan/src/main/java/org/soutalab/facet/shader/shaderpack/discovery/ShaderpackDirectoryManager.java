@@ -82,7 +82,7 @@ public class ShaderpackDirectoryManager {
 
 	/**
 	 * Whether {@code pack} looks like a shader pack: a folder containing a {@code shaders}
-	 * directory, or a zip containing one. Ported from the Iris facade predicate, with the
+	 * directory (any case), or a zip containing one. Ported from the Iris facade predicate, with the
 	 * shaderpacks-directory self-check resolved against this manager's own root.
 	 */
 	public boolean isValidShaderpack(Path pack) {
@@ -98,7 +98,8 @@ public class ShaderpackDirectoryManager {
 				return stream.filter(Files::isDirectory)
 					// Prevent a pack simply named "shaders" from being
 					// identified as a valid pack
-					.filter(path -> !path.equals(pack)).anyMatch(path -> path.endsWith("shaders"));
+					.filter(path -> !path.equals(pack))
+					.anyMatch(ShaderpackDirectoryManager::isShadersDirectory);
 			} catch (IOException e) {
 				// Not a valid pack, but never fail silently: this is what makes a
 				// configured pack vanish from the selection list.
@@ -112,7 +113,8 @@ public class ShaderpackDirectoryManager {
 			try (FileSystem zipSystem = FileSystems.newFileSystem(pack, ShaderpackDirectoryManager.class.getClassLoader())) {
 				final Path zipRoot = zipSystem.getRootDirectories().iterator().next();
 				try (Stream<Path> stream = Files.walk(zipRoot)) {
-					return stream.filter(Files::isDirectory).anyMatch(path -> path.endsWith("shaders"));
+					return stream.filter(Files::isDirectory)
+							.anyMatch(ShaderpackDirectoryManager::isShadersDirectory);
 				}
 			} catch (ZipError zipError) {
 				// Java 8 seems to throw a ZipError instead of a subclass of IOException
@@ -125,6 +127,17 @@ public class ShaderpackDirectoryManager {
 		}
 
 		return false;
+	}
+
+	/**
+	 * Whether {@code path} is a {@code shaders} directory in any case: a
+	 * Windows-authored pack shipping {@code SHADERS/} in a zip or on a
+	 * case-sensitive filesystem was hidden from the pack list entirely,
+	 * while the {@code .ZIP} extension beside it is already any-case.
+	 */
+	private static boolean isShadersDirectory(Path path) {
+		Path fileName = path.getFileName();
+		return fileName != null && fileName.toString().equalsIgnoreCase("shaders");
 	}
 
 	/**
