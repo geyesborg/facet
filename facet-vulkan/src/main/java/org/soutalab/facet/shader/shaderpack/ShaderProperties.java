@@ -1210,9 +1210,16 @@ public class ShaderProperties {
 			return;
 		}
 		final String program = key.substring(prefix.length(), key.length() - suffix.length());
+		// A whitespace-bearing name (program.foo\ bar.enabled, an
+		// escaped space in the properties key) is the same phantom
+		// as the empty/dotted/slash-edged names below: no program
+		// name contains whitespace, so the gate could never match
+		// a program lookup. Refuse log-and-drop here; plain,
+		// dimension-qualified and any-case forms are unchanged.
 		if (program.isEmpty() || program.indexOf('.') >= 0
 				|| program.startsWith("/") || program.endsWith("/")
-				|| program.contains("//")) {
+				|| program.contains("//")
+				|| program.chars().anyMatch(Character::isWhitespace)) {
 			ShaderLogger.LOGGER.warn("Ignoring malformed program directive \"" + key
 					+ "\" in shaders.properties: bad program name \"" + program + "\"");
 			return;
