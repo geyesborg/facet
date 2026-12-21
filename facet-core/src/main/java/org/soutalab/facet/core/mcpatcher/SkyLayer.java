@@ -651,7 +651,10 @@ public final class SkyLayer {
         if (raw == null || raw.isBlank()) {
             return -1;
         }
-        String[] parts = raw.trim().split(":");
+        // Limit -1 keeps the trailing empty field: without it "12:30:"
+        // splits to the genuine hh:mm time, even though neighbouring
+        // malformed forms ("12:", "12::30") are invalid.
+        String[] parts = raw.trim().split(":", -1);
         if (parts.length != 2) {
             return -1;
         }
@@ -682,7 +685,10 @@ public final class SkyLayer {
         if (raw == null || raw.isBlank()) {
             return -1;
         }
-        String[] parts = raw.trim().split(":");
+        // Limit -1 keeps the trailing empty field: without it "12:30:" and
+        // "12:30:45:" split to genuine times, even though neighbouring
+        // malformed forms ("12:", "12::30", "12:30:45:00") are invalid.
+        String[] parts = raw.trim().split(":", -1);
         if (parts.length < 2 || parts.length > 3) {
             return -1;
         }
