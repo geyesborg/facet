@@ -101,8 +101,17 @@ public enum InternalTextureFormat {
     }
 
     public static Optional<InternalTextureFormat> fromString(String name) {
+        if (name == null) {
+            return Optional.empty();
+        }
+
         try {
-            return Optional.of(InternalTextureFormat.valueOf(name));
+            // Format tokens are fixed known names, recognised in any case:
+            // GAUX4FORMAT and the shaders.properties texture entries already
+            // upper-case before lookup, so a const directive written
+            // colortex0Format = rgba16f names the same format, not an
+            // unknown one to warn about and ignore.
+            return Optional.of(InternalTextureFormat.valueOf(name.toUpperCase(java.util.Locale.ROOT)));
         } catch (IllegalArgumentException e) {
             return Optional.empty();
         }
