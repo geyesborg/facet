@@ -1041,6 +1041,11 @@ public final class RenderStateTable {
     }
 
     public void setFogColor(float r, float g, float b, float a) {
+        // Refuse a non-finite colour before the fed flag moves, the fog
+        // owner's shared rule (see ImmediateFogState.validColor).
+        if (!ImmediateFogState.validColor(r, g, b, a)) {
+            return;
+        }
         if (this.fogMirrorSyncDepth == 0) {
             this.fogParametersFed = true;
         }
