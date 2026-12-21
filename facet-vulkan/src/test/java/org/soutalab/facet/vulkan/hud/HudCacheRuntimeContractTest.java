@@ -566,6 +566,118 @@ class HudCacheRuntimeContractTest {
         assertFalse(pass.needsClear, "subsequent back-face pass in same frame must load, not clear");
     }
 
+    /** Binds a fake target and enables the runtime; 2000 groups at 1us against the 1.5ms
+     *  budget partition into two passes, so pass 0 is [0,1500) and pass 1 is [1500,2000). */
+    private static HudCacheTarget bindMultiPassRuntime() {
+        HudCacheRuntime.resetForTest();
+        HudCacheTarget target = allocatedFakeTarget(854, 480);
+        HudCacheRuntime.bindForTest(new HudScheduler(1_000L, 10_000_000L, 4), target);
+        HudCacheRuntime.configure(true, 20);
+        return target;
+    }
+
+    private static HudPassPartition.Range headPass(long expectedStart) {
+        HudPassPartition.Range range = HudCacheRuntime.onFrameHead(854, 480, 2000);
+        assertNotNull(range);
+        assertEquals(expectedStart, range.startInclusive());
+        return range;
+    }
+
+    private static void endPass(HudPassPartition.Range range) {
+        // File exactly the fallback cost per group so the partition stays two-pass.
+        HudCacheRuntime.onFrameEnd(range.size() * 1_000L);
+    }
+
+    @Test
+    void backFaceClearCarriesPastPassZeroFrameWithNoCaptureWindow() {
+        bindMultiPassRuntime();
+        HudCacheRuntime.BackFacePass pass = new HudCacheRuntime.BackFacePass();
+
+        // Pass-0 frame opens no capture window at all (every early slot live-excluded
+        // or absent, e.g. creative mode with a glinting hotbar): nothing acquires.
+        endPass(headPass(0L));
+
+        // The cycle's first capture window opens on pass 1: it must still clear the
+        // back face, or the flip presents two-cycles-ago ghosts of the elements this
+        // cycle never redrew.
+        HudPassPartition.Range second = headPass(1500L);
+        assertTrue(HudCacheRuntime.acquireBackFacePass(854, 480, 44, 130, pass));
+        assertTrue(pass.needsClear,
+                "clear owed by pass 0 must carry to the cycle's first capture window");
+        assertTrue(HudCacheRuntime.acquireBackFacePass(854, 480, 44, 130, pass));
+        assertFalse(pass.needsClear, "the carried clear is still consumed exactly once");
+        endPass(second);
+    }
+
+    @Test
+    void backFaceClearEndsWithTheCycleWhenNoPassCaptures() {
+        bindMultiPassRuntime();
+        HudCacheRuntime.BackFacePass pass = new HudCacheRuntime.BackFacePass();
+
+        // No capture window in the whole cycle: the flip ends the clear's life, so a
+        // stray acquire after the flip must not clear the (new) back face.
+        endPass(headPass(0L));
+        endPass(headPass(1500L));
+        assertEquals(1L, HudCacheRuntime.snapshot().cyclesCompleted());
+        assertTrue(HudCacheRuntime.acquireBackFacePass(854, 480, 44, 130, pass));
+        assertFalse(pass.needsClear, "an unconsumed clear must not outlive its cycle");
+
+        // The next cycle re-arms it at its own pass 0.
+        HudCacheRuntime.invalidate(HudCacheRuntime.Invalidation.STRUCTURAL);
+        HudPassPartition.Range range = headPass(0L);
+        assertTrue(HudCacheRuntime.acquireBackFacePass(854, 480, 44, 130, pass));
+        assertTrue(pass.needsClear);
+        endPass(range);
+    }
+
+    @Test
+    void backFaceClearDroppedOnStructuralAbandonAndRearmedNextCycle() {
+        bindMultiPassRuntime();
+        HudCacheRuntime.BackFacePass pass = new HudCacheRuntime.BackFacePass();
+
+        endPass(headPass(0L));
+        HudCacheRuntime.invalidate(HudCacheRuntime.Invalidation.STRUCTURAL);
+        assertTrue(HudCacheRuntime.acquireBackFacePass(854, 480, 44, 130, pass));
+        assertFalse(pass.needsClear, "abandoning the cycle drops its owed clear");
+
+        HudPassPartition.Range range = headPass(0L);
+        assertTrue(HudCacheRuntime.acquireBackFacePass(854, 480, 44, 130, pass));
+        assertTrue(pass.needsClear, "the fresh cycle re-arms the clear at pass 0");
+        endPass(range);
+    }
+
+    @Test
+    void backFaceClearRearmedAfterScreenBypassAndDisable() {
+        HudCacheTarget target = bindMultiPassRuntime();
+        HudCacheRuntime.BackFacePass pass = new HudCacheRuntime.BackFacePass();
+
+        // Screen opens after a captureless pass 0; the controller structurally
+        // invalidates around the bypass, so the resumed cycle starts at pass 0.
+        endPass(headPass(0L));
+        HudCacheRuntime.onScreenBypass();
+        assertFalse(HudCacheRuntime.acquireBackFacePass(854, 480, 44, 130, pass));
+        HudCacheRuntime.noteScreenClosed();
+        HudCacheRuntime.invalidate(HudCacheRuntime.Invalidation.STRUCTURAL);
+        HudPassPartition.Range afterScreen = headPass(0L);
+        assertTrue(HudCacheRuntime.acquireBackFacePass(854, 480, 44, 130, pass));
+        assertTrue(pass.needsClear, "first capture after a screen bypass must clear");
+        endPass(afterScreen);
+
+        // Disable releases the faces and drops the owed clear; re-enabling starts a
+        // cycle whose first capture clears the freshly allocated back face.
+        HudCacheRuntime.invalidate(HudCacheRuntime.Invalidation.STRUCTURAL);
+        endPass(headPass(0L));
+        HudCacheRuntime.configure(false, 20);
+        assertFalse(HudCacheRuntime.acquireBackFacePass(854, 480, 44, 130, pass));
+        HudCacheRuntime.configure(true, 20);
+        target.allocate(854, 480, 44, 130);
+        HudCacheRuntime.invalidate(HudCacheRuntime.Invalidation.STRUCTURAL);
+        HudPassPartition.Range afterEnable = headPass(0L);
+        assertTrue(HudCacheRuntime.acquireBackFacePass(854, 480, 44, 130, pass));
+        assertTrue(pass.needsClear, "first capture after re-enable must clear");
+        endPass(afterEnable);
+    }
+
     @Test
     void screenBypassStopsCaptureCompositeAndSkipUntilClosed() {
         HudCacheTarget target = allocatedFakeTarget(854, 480);
