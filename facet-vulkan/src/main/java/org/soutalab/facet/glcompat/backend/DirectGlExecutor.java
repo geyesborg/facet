@@ -731,6 +731,11 @@ public final class DirectGlExecutor {
         this.runtime.programStore.compileShader(shader);
     }
 
+    /** The refusal kind of a program's last link attempt; see DirectGlProgramStore#linkRefusalReason. */
+    public DirectGlRefusalCensus.Reason linkRefusalReason(int program) {
+        return this.runtime.programStore.linkRefusalReason(program);
+    }
+
     public int createProgram() {
         return this.runtime.programStore.createProgram();
     }

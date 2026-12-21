@@ -13,6 +13,7 @@ import org.soutalab.facet.glcompat.GLDebug;
 import org.soutalab.facet.glcompat.DepthPeel;
 import org.soutalab.facet.glcompat.GLStateManager;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
+import org.soutalab.facet.glcompat.backend.DirectGlRefusalCensus;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL32;
@@ -285,6 +286,16 @@ public class Program {
             linked = backend.createProgram();
             for (int stage : stages) backend.attachShader(linked, stage);
             backend.linkProgram(linked);
+            if (backend.linkRefusalReason(linked) == DirectGlRefusalCensus.Reason.COMPILE_TIMEOUT) {
+                // The variant's compile outlived the shaderc deadline: surface
+                // it as a typed timeout instead of the generic link failure
+                // (#3117). The catch below releases the half-built program and
+                // stages; the abandoned compile's harvest makes a later
+                // attempt at this variant a disk-cache hit.
+                throw new FfpCompileTimeoutException(
+                        "FFP variant compile exceeded the shaderc deadline (vk=0x%s, fk=%s); its late result will be cached"
+                                .formatted(Long.toHexString(vk.pack()), fk));
+            }
             requireLinked(backend, linked, vk, fk);
 
             GLDebug.nameObject(KHRDebug.GL_PROGRAM, linked, programLabel(vk, serial));
