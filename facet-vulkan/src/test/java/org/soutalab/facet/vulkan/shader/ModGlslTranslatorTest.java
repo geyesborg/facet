@@ -3317,4 +3317,177 @@ class ModGlslTranslatorTest {
         assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
         assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
     }
+
+    /**
+     * An array size spelled with a {@code #define} is ordinary GLSL; the digits-only declarator
+     * pattern refused the whole declaration as unparsed. The length the interface reports is the
+     * macro's value at the declaration, and a macro body that is itself an expression over an
+     * earlier macro evaluates the same way.
+     */
+    @Test
+    void lowersAnArraySizedByADefine() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translate(QUAD_VERTEX, """
+                #version 120
+                #define KERNEL 5
+                #define TAPS (KERNEL * 2)
+                uniform float weights[KERNEL];
+                uniform float taps[TAPS];
+                void main() { gl_FragColor = vec4(weights[4] + taps[9]); }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        // std140: each float array element strides 16 bytes.
+        assertEquals(List.of(new ModGlslTranslator.UniformMember("weights", "float", 5, 0, 80),
+                new ModGlslTranslator.UniformMember("taps", "float", 10, 80, 160)), result.uniforms());
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    /** A global {@code const int} sizes an array the same way, including one defined from another. */
+    @Test
+    void lowersAnArraySizedByAConstInt() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translate(QUAD_VERTEX, """
+                #version 120
+                const int COUNT = 3;
+                const int DOUBLED = COUNT * 2;
+                uniform vec2 points[DOUBLED];
+                void main() { gl_FragColor = vec4(points[5], 0.0, 1.0); }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertEquals(List.of(new ModGlslTranslator.UniformMember("points", "vec2", 6, 0, 96)),
+                result.uniforms());
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    /** A size that is plain arithmetic - parentheses, division and remainder included - evaluates. */
+    @Test
+    void lowersAnArraySizedByAnExpression() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translate("""
+                #version 120
+                attribute vec2 position;
+                varying float shade[2 + 2];
+                void main() {
+                    shade[3] = position.x;
+                    gl_Position = vec4(position, 0.0, 1.0);
+                }
+                """, """
+                #version 120
+                varying float shade[4];
+                uniform float weights[(2 + 3) * 2 - 4 / 2 + 7 % 4];
+                void main() { gl_FragColor = vec4(shade[3] * weights[10]); }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertEquals(List.of(new ModGlslTranslator.UniformMember("weights", "float", 11, 0, 176)),
+                result.uniforms());
+        assertTrue(result.vertex().contains("out float shade[4];"), result.vertex());
+        assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    /** The modern {@code in}/{@code out} spelling admits a parenthesized size expression too. */
+    @Test
+    void lowersAModernIoArraySizedByAnExpression() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translate("""
+                #version 330 core
+                layout(location = 0) in vec3 position;
+                out float shade[(1 + 1) * 2];
+                void main() { shade[3] = position.x; gl_Position = vec4(position, 1.0); }
+                """, """
+                #version 330 core
+                in float shade[4];
+                out vec4 fragColor;
+                void main() { fragColor = vec4(shade[3]); }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertTrue(result.vertex().contains("out float shade[4];"), result.vertex());
+        assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    /** An interface block member - and an arrayed instance - may spell the size symbolically. */
+    @Test
+    void lowersInterfaceBlockArraysSizedSymbolically() {
+        ModGlslTranslator.Result member = ModGlslTranslator.translate("""
+                #version 330 core
+                #define LANES 2
+                out VS_OUT { float shade[LANES + 1]; } vs_out;
+                void main() { gl_Position = vec4(0.0); vs_out.shade[2] = 1.0; }
+                """, """
+                #version 330 core
+                in VS_OUT { float shade[3]; } fs_in;
+                out vec4 fragColor;
+                void main() { fragColor = vec4(fs_in.shade[2]); }
+                """);
+        assertNull(member.failure(), () -> "unexpected failure: " + member.failure());
+        assertTrue(member.vertex().contains("out float VS_OUT_shade[3];"), member.vertex());
+        assertCompiles(member.vertex(), Shaderc.shaderc_vertex_shader);
+        assertCompiles(member.fragment(), Shaderc.shaderc_fragment_shader);
+
+        ModGlslTranslator.Result instance = ModGlslTranslator.translate("""
+                #version 330 core
+                const int LANES = 2;
+                out VS_OUT { vec3 pos; } vs_out[LANES];
+                void main() { gl_Position = vec4(0.0); vs_out[1].pos = vec3(1.0); }
+                """, """
+                #version 330 core
+                in VS_OUT { vec3 pos; } fs_in[2];
+                out vec4 fragColor;
+                void main() { fragColor = vec4(fs_in[1].pos, 1.0); }
+                """);
+        assertNull(instance.failure(), () -> "unexpected failure: " + instance.failure());
+        assertTrue(instance.vertex().contains("out vec3 VS_OUT_pos[2];"), instance.vertex());
+        assertCompiles(instance.vertex(), Shaderc.shaderc_vertex_shader);
+        assertCompiles(instance.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    /** A struct member's array size evaluates through the same machinery. */
+    @Test
+    void lowersAStructMemberArraySizedByAnExpression() {
+        // The direct route is the one that extracts struct definitions into the common header.
+        ModGlslTranslator.Result result = ModGlslTranslator.translateDirect(QUAD_VERTEX, """
+                #version 120
+                struct Light { float weights[2 + 1]; vec4 color; };
+                uniform Light light;
+                void main() { gl_FragColor = light.color * light.weights[2]; }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertTrue(result.fragment().contains("float weights[3];"), result.fragment());
+        assertTrue(result.uniforms().contains(
+                new ModGlslTranslator.UniformMember("light.weights", "float", 3, 0, 48)),
+                () -> "the leaf reports the evaluated length: " + result.uniforms());
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    /**
+     * A size this lowering cannot settle refuses naming the declaration - it never reads an unknown
+     * name as 0 the way a {@code #if} condition does. That covers a name defined only after the
+     * declaration, one defined inside a conditional the source cannot decide, {@code defined()}, a
+     * non-positive result and an overflowing one; the unsized form keeps its existing refusal.
+     */
+    @Test
+    void refusesAnArraySizeItCannotEvaluate() {
+        String[] fragments = {
+                "uniform float weights[MISSING];",
+                "uniform float weights[LATE];\n#define LATE 4",
+                "#ifdef GL_FACET_UNDECIDABLE\n#define POISONED 4\n#endif\nuniform float weights[POISONED];",
+                "uniform float weights[defined(FOO)];",
+                "uniform float weights[2 - 2];",
+                "uniform float weights[0];",
+                "uniform float weights[2147483647 + 1];",
+                "uniform float weights[1000000000 * 1000000000 * 10];",
+                "uniform float weights[];",
+        };
+        for (String declaration : fragments) {
+            ModGlslTranslator.Result result = ModGlslTranslator.translate(QUAD_VERTEX,
+                    "#version 120\n" + declaration + "\nvoid main() { gl_FragColor = vec4(weights[0]); }\n");
+            assertNotNull(result.failure(), () -> "expected a refusal for: " + declaration);
+            assertTrue(result.failure().contains("weights"),
+                    () -> "the refusal names the declaration for " + declaration + ": " + result.failure());
+        }
+        ModGlslTranslator.Result unknown = ModGlslTranslator.translate(QUAD_VERTEX, """
+                #version 120
+                uniform float weights[MISSING];
+                void main() { gl_FragColor = vec4(weights[0]); }
+                """);
+        assertTrue(unknown.failure().contains("MISSING"),
+                () -> "the refusal names the unknown symbol: " + unknown.failure());
+    }
 }
