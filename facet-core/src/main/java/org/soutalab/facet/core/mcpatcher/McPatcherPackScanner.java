@@ -11,6 +11,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -23,7 +24,7 @@ import java.util.TreeMap;
  * {@code root} is {@code mcpatcher} (Facet's primary spelling) or
  * {@code optifine} (the compatibility spelling), either in any case,
  * and {@code kind} is
- * {@code ctm} or {@code cit}. When the same relative rule file exists
+ * {@code ctm} or {@code cit}, also in any case. When the same relative rule file exists
  * under both roots of one namespace, the {@code mcpatcher} copy wins
  * and the {@code optifine} copy is not scanned twice. Files are
  * processed in alphabetical path order, which is the order the grammar
@@ -99,11 +100,11 @@ public final class McPatcherPackScanner {
             }
         }
         candidates.sort(Comparator.naturalOrder());
-        // The root folder and the .properties extension are recognised
-        // case-insensitively (a Windows-authored pack may ship
-        // OPTIFINE/ctm/glass.PROPERTIES), but the canonical lowercase
-        // spelling wins when both ship, and two non-canonical spellings
-        // of one file scan once, in path order.
+        // The root and kind folders and the .properties extension are
+        // recognised case-insensitively (a Windows-authored pack may
+        // ship OPTIFINE/CTM/glass.PROPERTIES), but the canonical
+        // lowercase spelling wins when both ship, and two
+        // non-canonical spellings of one file scan once, in path order.
         Map<String, String> byCanonical = new LinkedHashMap<>();
         for (String path : candidates) {
             String canonical = canonicalPackPath(path);
@@ -417,25 +418,29 @@ public final class McPatcherPackScanner {
         sorted.sort(Comparator.naturalOrder());
         Map<CustomColors.Channel, String> out = new HashMap<>();
         for (String root : List.of("mcpatcher", "optifine")) {
-            // The root folder and the extension are recognised
-            // case-insensitively (a Windows-authored pack may ship
-            // OPTIFINE/colormap/water.PNG), but the canonical lowercase
-            // spelling wins when both ship, so exact root/.png names
-            // are claimed before other cases.
+            // The root and colormap folders and the extension are
+            // recognised case-insensitively (a Windows-authored pack
+            // may ship OPTIFINE/COLORMAP/water.PNG), but the canonical
+            // lowercase spelling wins when both ship, so exact names
+            // are claimed before other cases (root rank, then folder
+            // rank, then extension).
             for (boolean exactRoot : List.of(true, false)) {
-                for (boolean exactPng : List.of(true, false)) {
-                    for (String path : sorted) {
-                        String[] seg = path.split("/");
-                        if (seg.length != 5 || !seg[0].equals("assets")
-                                || !seg[2].equalsIgnoreCase(root)
-                                || seg[2].equals(root) != exactRoot
-                                || !seg[3].equals("colormap")
-                                || seg[4].endsWith(".png") != exactPng) {
-                            continue;
-                        }
-                        for (CustomColors.Channel channel : CustomColors.Channel.values()) {
-                            if (isChannelColormap(seg[4], channel)) {
-                                out.putIfAbsent(channel, path);
+                for (boolean exactFolder : List.of(true, false)) {
+                    for (boolean exactPng : List.of(true, false)) {
+                        for (String path : sorted) {
+                            String[] seg = path.split("/");
+                            if (seg.length != 5 || !seg[0].equals("assets")
+                                    || !seg[2].equalsIgnoreCase(root)
+                                    || seg[2].equals(root) != exactRoot
+                                    || !seg[3].equalsIgnoreCase("colormap")
+                                    || seg[3].equals("colormap") != exactFolder
+                                    || seg[4].endsWith(".png") != exactPng) {
+                                continue;
+                            }
+                            for (CustomColors.Channel channel : CustomColors.Channel.values()) {
+                                if (isChannelColormap(seg[4], channel)) {
+                                    out.putIfAbsent(channel, path);
+                                }
                             }
                         }
                     }
@@ -485,10 +490,10 @@ public final class McPatcherPackScanner {
                 continue;
             }
             String root = "assets/" + seg[1] + "/" + seg[2];
-            if (seg.length >= 5 && seg[3].equals("colormap")
+            if (seg.length >= 5 && seg[3].equalsIgnoreCase("colormap")
                     && hasPngExtension(seg[seg.length - 1])) {
                 if (!consumed.contains(path)) {
-                    counts.merge("unreferenced colormap PNGs (" + root + "/colormap/)",
+                    counts.merge("unreferenced colormap PNGs (" + root + "/" + seg[3] + "/)",
                             1, Integer::sum);
                 }
             } else if (seg.length == 4 && isStemProperties(seg[3], "natural")) {
@@ -498,7 +503,11 @@ public final class McPatcherPackScanner {
                 counts.merge("emissive texture config (" + root + "/emissive.properties)",
                         1, Integer::sum);
             } else if (seg.length >= 5) {
-                String label = switch (seg[3]) {
+                // The unsupported folder is recognised in any case (a
+                // Windows-authored pack may ship OPTIFINE/GUI/), so the
+                // warn-once entry fires instead of the feature being
+                // silently ignored; the label keeps the actual spelling.
+                String label = switch (seg[3].toLowerCase(Locale.ROOT)) {
                     case "gui" -> "custom GUI";
                     case "anim" -> "custom animations";
                     case "lightmap" -> "custom lightmap";
@@ -541,7 +550,7 @@ public final class McPatcherPackScanner {
         // by its mcpatcher twin; neither is a warnable orphan.
         for (String path : paths) {
             String[] seg = path.split("/");
-            if (seg.length == 5 && seg[0].equals("assets") && seg[3].equals("colormap")
+            if (seg.length == 5 && seg[0].equals("assets") && seg[3].equalsIgnoreCase("colormap")
                     && canonicalRoot(seg[2]) != null) {
                 for (CustomColors.Channel channel : CustomColors.Channel.values()) {
                     if (isChannelColormap(seg[4], channel)) {
@@ -784,11 +793,22 @@ public final class McPatcherPackScanner {
         return null;
     }
 
+    /** The canonical spelling of a kind folder, or null when neither. */
+    private static String canonicalKind(String segment) {
+        if (segment.equalsIgnoreCase("ctm")) {
+            return "ctm";
+        }
+        if (segment.equalsIgnoreCase("cit")) {
+            return "cit";
+        }
+        return null;
+    }
+
     /**
-     * {@code path} with its root folder, fixed-name root stem and
-     * .properties extension in the canonical lowercase spelling, so
-     * two spellings of one file dedupe and shadow across cases; the
-     * scanned path itself keeps the pack's actual spelling.
+     * {@code path} with its root folder, fixed-name root stem,
+     * kind folder and .properties extension in the canonical lowercase
+     * spelling, so two spellings of one file dedupe and shadow across
+     * cases; the scanned path itself keeps the pack's actual spelling.
      */
     private static String canonicalPackPath(String path) {
         String canonical = canonicalPropertiesPath(path);
@@ -803,6 +823,12 @@ public final class McPatcherPackScanner {
                         seg[3] = stem + ".properties";
                     }
                 }
+                if (seg.length >= 5) {
+                    String kind = canonicalKind(seg[3]);
+                    if (kind != null) {
+                        seg[3] = kind;
+                    }
+                }
                 return String.join("/", seg);
             }
         }
@@ -811,9 +837,9 @@ public final class McPatcherPackScanner {
 
     /**
      * How canonical a spelling is, for both-ship precedence: an exact
-     * lowercase root outranks an exact lowercase fixed-name stem,
-     * which outranks an exact lowercase extension, so
-     * {@code optifine/COLOR.properties} beats
+     * lowercase root outranks an exact lowercase fixed-name stem
+     * or kind folder, which outranks an exact lowercase extension,
+     * so {@code optifine/COLOR.properties} beats
      * {@code OPTIFINE/color.properties} and the fully lowercase
      * spelling beats both.
      */
@@ -825,6 +851,10 @@ public final class McPatcherPackScanner {
             if (stem != null && seg[3].startsWith(stem + ".")) {
                 rank += 2;
             }
+        }
+        if (seg.length >= 5 && seg[0].equals("assets")
+                && seg[3].equals(canonicalKind(seg[3]))) {
+            rank += 2;
         }
         if (seg.length >= 4 && seg[0].equals("assets")
                 && seg[2].equals(canonicalRoot(seg[2]))) {
@@ -892,19 +922,17 @@ public final class McPatcherPackScanner {
         if (seg.length < 5) {
             return null;
         }
-        if (!seg[3].equals("ctm") && !seg[3].equals("cit")) {
+        String kind = canonicalKind(seg[3]);
+        if (kind == null) {
             return null;
         }
-        StringBuilder sub = new StringBuilder();
-        for (int i = 3; i < seg.length; i++) {
-            if (i > 3) {
-                sub.append('/');
-            }
-            sub.append(seg[i]);
+        StringBuilder sub = new StringBuilder(kind);
+        for (int i = 4; i < seg.length; i++) {
+            sub.append('/').append(seg[i]);
         }
-        // Canonical extension spelling, so cit/cit.PROPERTIES is the
-        // global config and root twins shadow across spellings; the
-        // scanned path itself keeps the pack's actual spelling.
-        return new Layout(seg[1], root, seg[3], canonicalPropertiesPath(sub.toString()));
+        // Canonical kind and extension spelling, so CIT/cit.PROPERTIES
+        // is the global config and root twins shadow across spellings;
+        // the scanned path itself keeps the pack's actual spelling.
+        return new Layout(seg[1], root, kind, canonicalPropertiesPath(sub.toString()));
     }
 }
