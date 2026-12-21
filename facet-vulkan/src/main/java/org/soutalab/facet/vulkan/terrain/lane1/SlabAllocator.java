@@ -33,6 +33,15 @@ public interface SlabAllocator {
     /** Defers the return of a range until the completion currency passes {@code timelineValue}. */
     void releaseDeferred(long offset, long sizeBytes, long timelineValue);
 
+    /**
+     * Returns a range to the free runs at once. Only for a range that was
+     * allocated but never published - no descriptor, copy or draw ever named
+     * it, so no submission can read it and the deferred rule has nothing to
+     * protect (a refused upload's partial allocations). A range a resident
+     * section ever exposed must go through {@link #releaseDeferred}.
+     */
+    void releaseImmediate(long offset, long sizeBytes);
+
     /** Makes every deferred release whose timeline value has completed reusable. */
     void collectCompleted(long completedTimelineValue);
 

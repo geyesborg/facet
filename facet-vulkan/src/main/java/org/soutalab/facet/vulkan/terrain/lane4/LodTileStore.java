@@ -78,8 +78,9 @@ public final class LodTileStore {
             trOffset = slabRegion.allocate(trBytes, QUAD_ALIGNMENT);
             if (trOffset < 0L) {
                 if (opBytes > 0L) {
-                    slabRegion.releaseDeferred(opOffset, opBytes, 0L);
-                    slabRegion.collectCompleted(0L);
+                    // Never published (the tile was refused before any write
+                    // or descriptor named the range): free at once.
+                    slabRegion.releaseImmediate(opOffset, opBytes);
                 }
                 refusalCount++;
                 return false;

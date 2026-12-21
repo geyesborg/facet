@@ -139,6 +139,21 @@ public final class SlabRegion implements SlabAllocator {
         pendingCount++;
     }
 
+    /**
+     * Returns a never-published range to the free runs at once (see
+     * {@link SlabAllocator#releaseImmediate}): usedBytes drops now instead of
+     * at collection, so a refused upload's partial allocations cannot park
+     * and amplify the slab fill that refused them.
+     */
+    public void releaseImmediate(long offset, long sizeBytes) {
+        if (offset < 0L || sizeBytes <= 0L || offset + sizeBytes > capacity) {
+            throw new IllegalArgumentException("release range [" + offset + ", +" + sizeBytes
+                    + ") is outside the region of " + capacity + " bytes");
+        }
+        usedBytes -= sizeBytes;
+        insertRun(offset, sizeBytes);
+    }
+
     /** Makes every deferred release whose timeline value has completed reusable, coalescing neighbours. */
     public void collectCompleted(long completedTimelineValue) {
         // The pending set is a bag (its order carries no meaning - each release is

@@ -1111,23 +1111,31 @@ public final class TerrainSectionStore {
             if (midBlockBytes > 0L && midBlockOffset < 0L) {
                 refusedAux++;
             }
+            // The ranges that did allocate were never written or published -
+            // the refusal is decided before any slab write, descriptor or
+            // copy names them - so they return at once instead of parking
+            // timeline-deferred. Parking them let every refused retry park
+            // another copy until collection passed, consuming the free space
+            // whose absence refused the upload (the amplification half of
+            // the 2026-12-21 pack-mode resident collapse; LodTileStore
+            // already freed its partial allocation immediately).
             if (axisBytes > 0L && axisOffset >= 0L) {
-                axisRegion.releaseDeferred(axisOffset, axisBytes, timelineValue);
+                axisRegion.releaseImmediate(axisOffset, axisBytes);
             }
             if (generalBytes > 0L && generalOffset >= 0L) {
-                generalRegion.releaseDeferred(generalOffset, generalBytes, timelineValue);
+                generalRegion.releaseImmediate(generalOffset, generalBytes);
             }
             if (auxBytes > 0L && auxOffset >= 0L) {
-                auxRegion.releaseDeferred(auxOffset, auxAllocBytes, timelineValue);
+                auxRegion.releaseImmediate(auxOffset, auxAllocBytes);
             }
             if (lightBytes > 0L && lightOffset >= 0L) {
-                auxRegion.releaseDeferred(lightOffset, lightBytes, timelineValue);
+                auxRegion.releaseImmediate(lightOffset, lightBytes);
             }
             if (midBytes > 0L && midOffset >= 0L) {
-                auxRegion.releaseDeferred(midOffset, midBytes, timelineValue);
+                auxRegion.releaseImmediate(midOffset, midBytes);
             }
             if (midBlockBytes > 0L && midBlockOffset >= 0L) {
-                auxRegion.releaseDeferred(midBlockOffset, midBlockBytes, timelineValue);
+                auxRegion.releaseImmediate(midBlockOffset, midBlockBytes);
             }
             throw new IllegalStateException("terrain slab cannot fit section (" + sectionX + ", "
                     + sectionY + ", " + sectionZ + "): axis " + axisBytes + " B, general "

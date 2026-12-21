@@ -197,25 +197,45 @@ public final class RegionArena implements SlabAllocator {
             pendingOffsets[i] = pendingOffsets[last];
             pendingSizes[i] = pendingSizes[last];
             pendingTimelines[i] = pendingTimelines[last];
-            usedBytes -= size;
-            int[] large = largeTakes.remove(offset);
-            if (large != null) {
-                insertFreePageRun(large[0], large[1]);
-                continue;
-            }
-            int pageIndex = (int) (offset / PAGE_BYTES);
-            Page page = pages[pageIndex];
-            insertPageRun(page, (int) (offset - (long) pageIndex * PAGE_BYTES), (int) size);
-            page.liveCount--;
-            if (page.liveCount == 0) {
-                // Eviction: the page is whole again, so it leaves the class stacks
-                // (stale entries are validated away on pop) and returns to the
-                // free-page pool, to be re-let to any size class or page run.
-                page.reset();
-                insertFreePageRun(pageIndex, 1);
-            } else {
-                pushPage(pageIndex, page);
-            }
+            reclaim(offset, size);
+        }
+    }
+
+    /**
+     * Returns a never-published range at once (see
+     * {@link SlabAllocator#releaseImmediate}), through the same reclaim the
+     * collection path runs, so page eviction and usedBytes behave exactly
+     * as if its timeline had already passed.
+     */
+    @Override
+    public void releaseImmediate(long offset, long sizeBytes) {
+        if (offset < 0L || sizeBytes <= 0L || offset + sizeBytes > capacity) {
+            throw new IllegalArgumentException("release range [" + offset + ", +" + sizeBytes
+                    + ") is outside the region of " + capacity + " bytes");
+        }
+        reclaim(offset, sizeBytes);
+    }
+
+    /** Makes one released range reusable: the shared tail of collection and immediate release. */
+    private void reclaim(long offset, long size) {
+        usedBytes -= size;
+        int[] large = largeTakes.remove(offset);
+        if (large != null) {
+            insertFreePageRun(large[0], large[1]);
+            return;
+        }
+        int pageIndex = (int) (offset / PAGE_BYTES);
+        Page page = pages[pageIndex];
+        insertPageRun(page, (int) (offset - (long) pageIndex * PAGE_BYTES), (int) size);
+        page.liveCount--;
+        if (page.liveCount == 0) {
+            // Eviction: the page is whole again, so it leaves the class stacks
+            // (stale entries are validated away on pop) and returns to the
+            // free-page pool, to be re-let to any size class or page run.
+            page.reset();
+            insertFreePageRun(pageIndex, 1);
+        } else {
+            pushPage(pageIndex, page);
         }
     }
 
