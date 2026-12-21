@@ -994,11 +994,16 @@ public final class SkyLayer {
 
     private static Integer parseRangeEnd(String text, boolean parenthesised) {
         String t = text.trim();
-        if (parenthesised && t.startsWith("(") && t.endsWith(")") && t.length() > 2) {
+        boolean wrapped = parenthesised && t.startsWith("(") && t.endsWith(")") && t.length() > 2;
+        if (wrapped) {
             t = t.substring(1, t.length() - 1);
         }
         try {
-            return Integer.parseInt(t);
+            int value = Integer.parseInt(t);
+            // Parentheses are only the negative-end spelling ((-3)-64);
+            // a parenthesised non-negative end ((64), (-0), (+64)) is
+            // garbled, not the plain form, mirroring CTM heights=.
+            return wrapped && value >= 0 ? null : value;
         } catch (NumberFormatException e) {
             return null;
         }
