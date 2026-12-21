@@ -6539,6 +6539,15 @@ public final class VulkanContext {
      * vkCreateDevice outright.
      */
     private boolean samplerAnisotropySupported;
+    /**
+     * Whether {@code VkPhysicalDeviceVulkan12Features.samplerMirrorClampToEdge} was reported and
+     * therefore enabled at creation (#2747). A sampler may use
+     * {@code VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE} only where this is true; where it is
+     * false (unreported, or a pre-1.2 device) {@code GL_MIRROR_CLAMP_TO_EDGE} keeps the disclosed
+     * clamp-to-edge fallback in {@link SamplerWrapMode}, exactly today's behaviour on such a
+     * device. The feature is never required: hardware is not excluded over a wrap mode.
+     */
+    private boolean samplerMirrorClampToEdgeSupported;
     /** VkPhysicalDeviceLimits.maxSamplerAnisotropy, a limit rather than a feature (0 when unreported). */
     private float maxSamplerAnisotropy;
     /**
@@ -6723,6 +6732,11 @@ public final class VulkanContext {
     /** {@return whether the device was created with custom border colour enabled (#2760)}. */
     public boolean customBorderColorEnabled() {
         return this.customBorderColorSupported;
+    }
+
+    /** {@return whether the device was created with {@code samplerMirrorClampToEdge} enabled (#2747)}. */
+    public boolean samplerMirrorClampToEdgeEnabled() {
+        return this.samplerMirrorClampToEdgeSupported;
     }
 
     /** {@return the device's {@code maxSamplerAnisotropy}}; 0 means the limit was never read (BH-32). */
@@ -7619,13 +7633,19 @@ public final class VulkanContext {
                 this.timelineSemaphoreSupported = supported12.timelineSemaphore();
                 this.shaderFloat16Supported = supported12.shaderFloat16();
                 org.soutalab.facet.shader.features.Fp16DeviceCap.publish(this.shaderFloat16Supported);
+                // #2747: samplerMirrorClampToEdge rides the same struct, set to exactly what the
+                // device reported. Where it is not reported the wrap mapping keeps its disclosed
+                // clamp-to-edge fallback; the feature is never required.
+                this.samplerMirrorClampToEdgeSupported = supported12.samplerMirrorClampToEdge();
                 if (this.drawIndirectCountSupported || this.timelineSemaphoreSupported
-                        || this.shaderFloat16Supported || this.textureArraySupported) {
+                        || this.shaderFloat16Supported || this.textureArraySupported
+                        || this.samplerMirrorClampToEdgeSupported) {
                     indirectCountFeatures = org.lwjgl.vulkan.VkPhysicalDeviceVulkan12Features.calloc(stack)
                             .sType$Default()
                             .drawIndirectCount(this.drawIndirectCountSupported)
                             .timelineSemaphore(this.timelineSemaphoreSupported)
                             .shaderFloat16(this.shaderFloat16Supported)
+                            .samplerMirrorClampToEdge(this.samplerMirrorClampToEdgeSupported)
                             // Promoted descriptor-indexing fields (R-44, VUID-02830): on a 1.2+
                             // device these live on this struct, never on a second standalone
                             // indexing struct in the same chain. Each is set to exactly the
@@ -7726,6 +7746,7 @@ public final class VulkanContext {
                                 + this.storageImageWriteWithoutFormatSupported
                                 + " pipelineStatisticsQuery=" + this.pipelineStatisticsQuerySupported
                                 + " drawIndirectCount=" + this.drawIndirectCountSupported
+                                + " samplerMirrorClampToEdge=" + this.samplerMirrorClampToEdgeSupported
                                 + " timelineSemaphore=" + this.timelineSemaphoreSupported
                                 + " shaderDrawParameters=" + this.shaderDrawParametersSupported
                                 + " dynamicRendering=" + this.dynamicRenderingSupported

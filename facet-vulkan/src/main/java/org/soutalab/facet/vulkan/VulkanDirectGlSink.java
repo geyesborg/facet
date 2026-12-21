@@ -1216,9 +1216,12 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                             ? (params.mipmapLinear() ? VK10.VK_SAMPLER_MIPMAP_MODE_LINEAR
                                     : VK10.VK_SAMPLER_MIPMAP_MODE_NEAREST)
                             : VK10.VK_SAMPLER_MIPMAP_MODE_NEAREST)
-                    .addressModeU(facet$addressModeOf(params.wrapS()))
-                    .addressModeV(facet$addressModeOf(params.wrapT()))
-                    .addressModeW(facet$addressModeOf(params.wrapR()))
+                    .addressModeU(facet$addressModeOf(params.wrapS(),
+                            this.context.samplerMirrorClampToEdgeEnabled()))
+                    .addressModeV(facet$addressModeOf(params.wrapT(),
+                            this.context.samplerMirrorClampToEdgeEnabled()))
+                    .addressModeW(facet$addressModeOf(params.wrapR(),
+                            this.context.samplerMirrorClampToEdgeEnabled()))
                     .minLod(0.0f)
                     .maxLod(params.mipmapEnabled() ? (float) key.maxLodLevel() : 0.0f)
                     .borderColor(border.borderColor())
@@ -1245,13 +1248,15 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
     /**
      * A GL wrap enum's {@code VkSamplerAddressMode}: the one mapping, shared with the
-     * mirror route ({@link SamplerWrapMode#addressModeOf}) so a recorded wrap samples
-     * the same way on both seats. The legacy {@code GL_CLAMP} and the mirror-clamp
-     * family - unserved without the {@code samplerMirrorClampToEdge} device feature -
-     * clamp to the edge here exactly as they do there, instead of repeating.
+     * mirror route ({@link SamplerWrapMode#addressModeOf(int, boolean)}) so a recorded wrap
+     * samples the same way on both seats. {@code GL_MIRROR_CLAMP_TO_EDGE} answers the
+     * mirror-clamp mode only where the device carries the {@code samplerMirrorClampToEdge}
+     * feature and clamps to the edge where it does not (the disclosed fallback, #2747); the
+     * legacy {@code GL_CLAMP} and the rest of the mirror-clamp family clamp on both routes,
+     * instead of repeating.
      */
-    static int facet$addressModeOf(int glWrap) {
-        return SamplerWrapMode.addressModeOf(glWrap);
+    static int facet$addressModeOf(int glWrap, boolean samplerMirrorClampToEdgeEnabled) {
+        return SamplerWrapMode.addressModeOf(glWrap, samplerMirrorClampToEdgeEnabled);
     }
 
     /**

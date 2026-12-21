@@ -1191,9 +1191,11 @@ public final class VulkanTextureRegistry {
         try {
             boolean nearest = nearestFilterOf(glTextureId);
             int modeU = SamplerWrapMode.addressModeOf(
-                    textureParameter(glTextureId, org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_S));
+                    textureParameter(glTextureId, org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_S),
+                    this.context.samplerMirrorClampToEdgeEnabled());
             int modeV = SamplerWrapMode.addressModeOf(
-                    textureParameter(glTextureId, org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_T));
+                    textureParameter(glTextureId, org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_T),
+                    this.context.samplerMirrorClampToEdgeEnabled());
             shared = directGlAspects == 0
                     ? VulkanGlTexture.shareExternalDepth(this.context, image, view, width, height, declaredLayout,
                             nearest, nearestMin, modeU, modeV, compareEnable, compareOp)
@@ -3810,13 +3812,14 @@ public final class VulkanTextureRegistry {
 
     /**
      * {@return the {@code VkSamplerAddressMode} the named GL texture wraps with on this axis}, mapped through
-     * {@link SamplerWrapMode#addressModeOf}.
+     * {@link SamplerWrapMode#addressModeOf(int, boolean)} against this registry's device, so
+     * {@code GL_MIRROR_CLAMP_TO_EDGE} is served only where the feature is enabled (#2747).
      * <p>
      * Read from the texture object itself rather than the currently bound unit: an announcement names its texture, so
      * a bind-side query would read whatever happened to be bound. On any failure the safe answer is clamp-to-edge,
      * which is what the mirror used before wrap modes were carried over at all.
      */
-    private static int wrapAddressMode(int glTextureId, int pname) {
+    private int wrapAddressMode(int glTextureId, int pname) {
         try {
             if (!captureStore().textureParameterRecorded(glTextureId, pname)) {
                 // Nothing was recorded for this pname, so the answer is GL's context default - which for WRAP_S/T is
@@ -3824,7 +3827,8 @@ public final class VulkanTextureRegistry {
                 // Counted so a texture that relied on the default is distinguishable from one set to REPEAT.
                 wrapDefaultsUsed++;
             }
-            return SamplerWrapMode.addressModeOf(textureParameter(glTextureId, pname));
+            return SamplerWrapMode.addressModeOf(textureParameter(glTextureId, pname),
+                    this.context.samplerMirrorClampToEdgeEnabled());
         } catch (RuntimeException | LinkageError error) {
             return SamplerWrapMode.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         }
