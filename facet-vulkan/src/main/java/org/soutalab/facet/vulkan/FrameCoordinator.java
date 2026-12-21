@@ -184,6 +184,27 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         return true;
     }
 
+    /**
+     * #1494 PREREG-K36 instrument: the program-set signature of a chain, one
+     * {@code <program>:<bundled|foreign>} entry per pass in pass order, joined by {@code ", "}.
+     * This is the dedup key and the printed body of the {@code FACET_CHAIN_PROGRAMS} line the
+     * mixin emits once per distinct signature at the non-vanilla-program skip gate, so the
+     * foreign program that poisons a group is named in the log instead of only its effect.
+     * A null spec or a null program reads as an empty foreign entry, never as bundled.
+     */
+    public static String chainProgramsSignature(java.util.List<VanillaPostPassSpec> specs) {
+        if (specs == null) return "";
+        StringBuilder signature = new StringBuilder();
+        for (int i = 0; i < specs.size(); i++) {
+            if (i > 0) signature.append(", ");
+            VanillaPostPassSpec spec = specs.get(i);
+            String program = spec == null ? null : spec.program();
+            signature.append(program == null ? "" : program).append(':')
+                    .append(VanillaPostExecutor.isBundled(program) ? "bundled" : "foreign");
+        }
+        return signature.toString();
+    }
+
 
     /**
      * A category-A refusal raised at the mixin boundary itself (ruling section 5.3): the chain is a

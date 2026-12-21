@@ -144,6 +144,7 @@ public abstract class ShaderGroupMixin {
         if (!FrameCoordinator.isBundledVanillaPostChain(passes)) {
             // Category B: a program outside the bundled set. Not intercepted, not counted - the
             // original runs and its GL is Lane 3's ordinary work.
+            facet$noteChainPrograms(passes, mainIsGame);
             facet$skip("non-vanilla-program");
             return;
         }
@@ -194,6 +195,24 @@ public abstract class ShaderGroupMixin {
      */
     private static void facet$skip(String reason) {
         System.out.println("[Facet] FACET_CHAIN_SKIP reason=" + reason);
+    }
+
+    /** Program-set signatures already printed by the K36 instrument, deduped process-wide. */
+    private static final java.util.Set<String> FACET$CHAIN_PROGRAMS_SEEN =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+
+    /**
+     * #1494 PREREG-K36 instrument: at the non-vanilla-program gate only, print the group's
+     * program set once per distinct signature (not per frame), naming each pass's program and
+     * whether it is in the bundled set. No behaviour change: the group still runs its GL
+     * original exactly as before.
+     */
+    private void facet$noteChainPrograms(List<VanillaPostPassSpec> passes, boolean mainIsGame) {
+        String signature = FrameCoordinator.chainProgramsSignature(passes);
+        if (FACET$CHAIN_PROGRAMS_SEEN.add(signature)) {
+            System.out.println("[Facet] FACET_CHAIN_PROGRAMS group=" + System.identityHashCode(this)
+                    + " mainIsGame=" + mainIsGame + " passes=[" + signature + "]");
+        }
     }
 
     /** {@return the framebuffer the chain's first pass reads}, or null when the group has no pass at all. */
