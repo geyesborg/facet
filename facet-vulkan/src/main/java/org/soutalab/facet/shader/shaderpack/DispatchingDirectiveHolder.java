@@ -117,7 +117,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 
 			if (intConsumer != null) {
 				try {
-					intConsumer.accept(Integer.parseInt(value));
+					intConsumer.accept(ConstDirectiveParser.parseGlslInt(value));
 				} catch (NumberFormatException e) {
 					ShaderLogger.LOGGER.error("Failed to process " + directive, e);
 				}
@@ -247,9 +247,9 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 
 				try {
 					consumer.accept(new Vector3i(
-						Integer.parseInt(parts[0]),
-						Integer.parseInt(parts[1]),
-						Integer.parseInt(parts[2])
+						ConstDirectiveParser.parseGlslInt(parts[0]),
+						ConstDirectiveParser.parseGlslInt(parts[1]),
+						ConstDirectiveParser.parseGlslInt(parts[2])
 					));
 				} catch (NumberFormatException e) {
 					ShaderLogger.LOGGER.error("Failed to process " + directive, e);
