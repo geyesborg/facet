@@ -171,6 +171,11 @@ public class LightState implements ISettableState<LightState> {
     }
 
     public void setSpotExponent(float f) {
+        // GL_SPOT_EXPONENT is defined in [0, 128]; outside it is
+        // GL_INVALID_VALUE and state is unchanged (NaN included).
+        if (!(f >= 0.0f && f <= 128.0f)) {
+            return;
+        }
         if (GLStateManager.shouldBypassCache() || Float.compare(f, this.spotExponent) != 0) {
             this.spotExponent = f;
         }
@@ -189,6 +194,11 @@ public class LightState implements ISettableState<LightState> {
     }
 
     public void setSpotCutoff(float f) {
+        // GL_SPOT_CUTOFF is defined in [0, 90] or exactly 180 (no spot);
+        // anything else is GL_INVALID_VALUE and state is unchanged.
+        if (!((f >= 0.0f && f <= 90.0f) || f == 180.0f)) {
+            return;
+        }
         if (GLStateManager.shouldBypassCache() || Float.compare(f, this.spotCutoff) != 0) {
             this.spotCutoff = f;
             this.spotCosCutoff = (float) Math.cos(Math.toRadians(f));
@@ -208,6 +218,11 @@ public class LightState implements ISettableState<LightState> {
     }
 
     public void setConstantAttenuation(float f) {
+        // Attenuation factors are non-negative; negative or non-finite is
+        // GL_INVALID_VALUE and state is unchanged.
+        if (!(f >= 0.0f) || !Float.isFinite(f)) {
+            return;
+        }
         if (GLStateManager.shouldBypassCache() || Float.compare(f, this.constantAttenuation) != 0) {
             this.constantAttenuation = f;
         }
@@ -226,6 +241,11 @@ public class LightState implements ISettableState<LightState> {
     }
 
     public void setLinearAttenuation(float f) {
+        // Attenuation factors are non-negative; negative or non-finite is
+        // GL_INVALID_VALUE and state is unchanged.
+        if (!(f >= 0.0f) || !Float.isFinite(f)) {
+            return;
+        }
         if (GLStateManager.shouldBypassCache() || Float.compare(f, this.linearAttenuation) != 0) {
             this.linearAttenuation = f;
         }
@@ -244,6 +264,11 @@ public class LightState implements ISettableState<LightState> {
     }
 
     public void setQuadraticAttenuation(float f) {
+        // Attenuation factors are non-negative; negative or non-finite is
+        // GL_INVALID_VALUE and state is unchanged.
+        if (!(f >= 0.0f) || !Float.isFinite(f)) {
+            return;
+        }
         if (GLStateManager.shouldBypassCache() || Float.compare(f, this.quadraticAttenuation) != 0) {
             this.quadraticAttenuation = f;
         }
