@@ -776,6 +776,14 @@ public class IrisFunctions {
 						(a, b, c) -> (float) Math.fma(a, b, c));
 				IrisFunctions.addVecVecVecTernary("fma",
 						(a, b, c) -> (float) Math.fma(a, b, c));
+				// Scalar-broadcast mirrors, as mix(vec, vec, float)
+				// and clamp(vec, float, float) already broadcast:
+				// fma(sunVec, scaleVec, bias) and fma(sunVec, gain,
+				// bias) dropped the custom uniform.
+				IrisFunctions.addVecVecScalarTernary("fma",
+						(a, b, c) -> (float) Math.fma(a, b, c));
+				IrisFunctions.addVecScalarScalarTernary("fma",
+						(a, b, c) -> (float) Math.fma(a, b, c));
 
 				IrisFunctions.<II2IFunction>addVectorizable("step", (edge, x) -> (x < edge) ? 0 : 1);
 				IrisFunctions.addIntVecBinary("step", (edge, x) -> (x < edge) ? 0 : 1);
