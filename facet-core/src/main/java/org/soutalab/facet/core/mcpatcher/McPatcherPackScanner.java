@@ -182,6 +182,17 @@ public final class McPatcherPackScanner {
                     refusals.put(path, budgetRefusal);
                     continue;
                 }
+                // A garbled or negative weights= token silently became 1
+                // or 0 in TileRange.weights, and a present-but-empty value
+                // read as all 1s, so random picks applied different shares
+                // than the pack asked for; refuse the rule whole, named,
+                // mirroring the Random Entities weights.N seat.
+                String weightsRefusal = CtmRule.weightsRefusal(props);
+                if (weightsRefusal != null) {
+                    skipped.add(path);
+                    refusals.put(path, weightsRefusal);
+                    continue;
+                }
                 String dir = path.substring(0, path.lastIndexOf('/'));
                 String assetsRoot = "assets/" + l.namespace();
                 List<TileRef> tiles = TileRef.expand(props.tokens("tiles"), dir, assetsRoot);

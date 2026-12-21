@@ -229,6 +229,39 @@ public record CtmRule(
         return null;
     }
 
+    /**
+     * Why a present {@code weights=} value refuses the rule, or {@code null}
+     * when it is absent or every token is a non-negative whole number.
+     * {@link TileRange#weights} reads a garbled token as 1 and clamps a
+     * negative one to 0, so {@code weights=banana 1} picked uniformly and
+     * {@code weights=-5 1} made the first tile unpickable, both silently;
+     * a present-but-empty value read as all 1s. The Random Entities
+     * {@code weights.N} seat already refuses its entry for exactly these
+     * spellings (an explicit 0 stays valid: that tile is never picked),
+     * so the CTM seat mirrors it instead of applying different shares
+     * than the pack asked for.
+     */
+    public static String weightsRefusal(McPatcherProperties props) {
+        if (!props.contains("weights")) {
+            return null;
+        }
+        List<String> weights = props.tokens("weights");
+        if (weights.isEmpty()) {
+            return "weights= has no weight";
+        }
+        for (String token : weights) {
+            try {
+                if (Integer.parseInt(token.trim()) < 0) {
+                    return "weights= has a negative weight '" + token + "'";
+                }
+            } catch (NumberFormatException e) {
+                return "weights= has a weight '" + token
+                        + "' that is not a non-negative whole number";
+            }
+        }
+        return null;
+    }
+
     /** A registry-style biome name: optional {@code namespace:} plus {@code [A-Za-z0-9_.-]}. */
     private static boolean isBiomeName(String name) {
         int colon = name.indexOf(':');
