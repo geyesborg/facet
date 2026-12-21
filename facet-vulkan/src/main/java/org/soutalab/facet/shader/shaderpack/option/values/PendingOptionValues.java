@@ -40,9 +40,13 @@ public final class PendingOptionValues implements OptionValues {
 		String value = pending.get(name);
 		if (option != null && value != null) {
 			boolean actualValue;
-			if (value.equals("true")) {
+			// Match addAll: a boolean spelling in any case (TRUE/False,
+			// padded) is that boolean, so the pending view cannot read
+			// as the default what materialize() applies as the value.
+			String token = value.trim();
+			if (token.equalsIgnoreCase("true")) {
 				actualValue = true;
-			} else if (value.equals("false")) {
+			} else if (token.equalsIgnoreCase("false")) {
 				actualValue = false;
 			} else {
 				// An unreadable pending value resets the option, like addAll.
