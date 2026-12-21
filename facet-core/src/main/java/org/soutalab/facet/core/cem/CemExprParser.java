@@ -2,6 +2,7 @@ package org.soutalab.facet.core.cem;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.List;
 import java.util.Set;
 
@@ -203,18 +204,25 @@ public final class CemExprParser {
     }
 
     private CemExpr resolveIdentifier(String name, int position) {
-        switch (name) {
+        // Builtin names are recognised in any case, like the animation
+        // variable seat (this.TX) and the axis-letter fields: SIN(1),
+        // TRUE, PI or LIMB_SWING mean the builtin, not an unknown
+        // variable that rejects the whole model. The model-variable
+        // resolver below still receives the original spelling, so part
+        // ids keep their exact case.
+        String builtin = name.toLowerCase(Locale.ROOT);
+        switch (builtin) {
             case "pi" -> { return countNode(new CemExpr.FloatConst((float) Math.PI)); }
             case "true" -> { return countNode(new CemExpr.BoolConst(true)); }
             case "false" -> { return countNode(new CemExpr.BoolConst(false)); }
             case "time" -> { return countNode(CemExpr.Time.INSTANCE); }
             default -> {}
         }
-        CemRenderContext.FloatParam fp = CemRenderContext.FloatParam.parse(name);
+        CemRenderContext.FloatParam fp = CemRenderContext.FloatParam.parse(builtin);
         if (fp != null) {
             return countNode(new CemExpr.RenderFloat(fp));
         }
-        CemRenderContext.BoolParam bp = CemRenderContext.BoolParam.parse(name);
+        CemRenderContext.BoolParam bp = CemRenderContext.BoolParam.parse(builtin);
         if (bp != null) {
             return countNode(new CemExpr.RenderBool(bp));
         }
@@ -228,7 +236,9 @@ public final class CemExprParser {
     }
 
     private CemExpr buildFunction(String name, List<CemExpr> args) {
-        return switch (name) {
+        // Function names in any case, as in resolveIdentifier above;
+        // error messages keep the spelling the pack wrote.
+        return switch (name.toLowerCase(Locale.ROOT)) {
             case "random" -> {
                 requireArity(name, args, 0, 1);
                 if (args.isEmpty()) {
