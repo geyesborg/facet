@@ -36,6 +36,25 @@ public final class GLSMLighting {
 
     private GLSMLighting() {}
 
+    /**
+     * Whether {@code light} names one of the 8 light seats
+     * (GL_LIGHT0..GL_LIGHT7, the {@code lightDataStates} array size). An
+     * invalid light is GL_INVALID_ENUM with state unchanged; the seats below
+     * drop it before recording, so a direct GLSM/GLStateManager caller - or
+     * display-list replay of a recorded bad light - cannot index the array
+     * out of bounds. The raw-GL router already guards 0x4000..0x4007 the
+     * same way; this is the seat-side half of that guard.
+     */
+    public static boolean validLight(int light) {
+        int index = light - GL11.GL_LIGHT0;
+        return index >= 0 && index < 8;
+    }
+
+    /** Whether {@code light} is a valid 0-based light index (enableLight/disableLight take an index, not a GL enum). */
+    public static boolean validLightIndex(int light) {
+        return light >= 0 && light < 8;
+    }
+
     /** Components a glLightfv/glLightiv pname carries; 0 for a pname GL does not define. */
     public static int lightParamComponents(int pname) {
         return switch (pname) {
@@ -100,6 +119,9 @@ public final class GLSMLighting {
 
     public static void glGetLight(int light, int pname, FloatBuffer params) {
         rejectExitCapture();
+        if (!validLight(light)) {
+            return;
+        }
         final LightStateStack state = ctx().lightDataStates[light - GL11.GL_LIGHT0];
         switch (pname) {
             case GL11.GL_AMBIENT -> state.ambient.get(params.position(), params);
@@ -118,6 +140,9 @@ public final class GLSMLighting {
     }
 
     public static void glGetLight(int light, int pname, IntBuffer params) {
+        if (!validLight(light)) {
+            return;
+        }
         final FloatBuffer scratch = ctx().queryScratch;
         scratch.clear();
         glGetLight(light, pname, scratch);
@@ -227,6 +252,9 @@ public final class GLSMLighting {
 
     public static void glLight(int light, int pname, FloatBuffer params) {
         rejectExitCapture();
+        if (!validLight(light)) {
+            return;
+        }
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.recordLight(light, pname, params);
@@ -254,6 +282,9 @@ public final class GLSMLighting {
 
     public static void glLight(int light, int pname, IntBuffer params) {
         rejectExitCapture();
+        if (!validLight(light)) {
+            return;
+        }
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             final float[] floatParams = new float[params.remaining()];
@@ -287,6 +318,9 @@ public final class GLSMLighting {
 
     public static void glLightf(int light, int pname, float param) {
         rejectExitCapture();
+        if (!validLight(light)) {
+            return;
+        }
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.recordLightf(light, pname, param);
@@ -309,6 +343,9 @@ public final class GLSMLighting {
 
     public static void glLighti(int light, int pname, int param) {
         rejectExitCapture();
+        if (!validLight(light)) {
+            return;
+        }
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.recordLighti(light, pname, param);
@@ -457,6 +494,9 @@ public final class GLSMLighting {
         }
 
     public static void enableLight(int light) {
+            if (!validLightIndex(light)) {
+                return;
+            }
             final RecordMode mode = DisplayListManager.getRecordMode();
             if (mode != RecordMode.NONE) {
                 DisplayListManager.recordEnable(GL11.GL_LIGHT0 + light);
@@ -532,6 +572,9 @@ public final class GLSMLighting {
         }
 
     public static void disableLight(int light) {
+            if (!validLightIndex(light)) {
+                return;
+            }
             final RecordMode mode = DisplayListManager.getRecordMode();
             if (mode != RecordMode.NONE) {
                 DisplayListManager.recordDisable(GL11.GL_LIGHT0 + light);
