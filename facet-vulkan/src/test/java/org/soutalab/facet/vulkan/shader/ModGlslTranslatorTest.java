@@ -2825,4 +2825,320 @@ class ModGlslTranslatorTest {
         assertEquals(List.of(new ModGlslTranslator.Attribute("big", "dvec3", 0),
                 new ModGlslTranslator.Attribute("after", "float", 2)), result.attributes());
     }
+
+    /**
+     * The qualifier run ahead of the storage word is captured whole: {@code invariant}, {@code precise} and
+     * {@code sample} used to match no declaration pattern, so the parse started at the {@code in}/{@code out}
+     * inside the declaration, extracted its tail, and left the qualifier behind as a bare token in the body -
+     * a successful lowering whose output shaderc then refused. Each qualifier is re-emitted on the declaration
+     * it qualified, in both stages - except {@code invariant}, which Vulkan GLSL allows on an output only,
+     * so the fragment input drops that one token and the vertex output carries it.
+     */
+    @Test
+    void invariantPreciseAndSampleQualifiersAreCarriedThrough() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translate("""
+                #version 450
+                layout(location = 0) in vec3 position;
+                invariant out vec3 vInvariant;
+                precise out vec3 vPrecise;
+                sample out vec3 vSample;
+                void main() {
+                    gl_Position = vec4(position, 1.0);
+                    vInvariant = position;
+                    vPrecise = position;
+                    vSample = position;
+                }
+                """, """
+                #version 450
+                invariant in vec3 vInvariant;
+                precise in vec3 vPrecise;
+                sample in vec3 vSample;
+                layout(location = 0) out vec4 colour;
+                void main() { colour = vec4(vInvariant + vPrecise + vSample, 1.0); }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertTrue(result.vertex().contains("layout(location = 0) invariant out vec3 vInvariant;"), result.vertex());
+        assertTrue(result.vertex().contains("layout(location = 1) precise out vec3 vPrecise;"), result.vertex());
+        assertTrue(result.vertex().contains("layout(location = 2) sample out vec3 vSample;"), result.vertex());
+        assertTrue(result.fragment().contains("layout(location = 0) in vec3 vInvariant;"), result.fragment());
+        assertTrue(result.fragment().contains("layout(location = 1) precise in vec3 vPrecise;"), result.fragment());
+        assertTrue(result.fragment().contains("layout(location = 2) sample in vec3 vSample;"), result.fragment());
+        assertFalse(result.vertex().contains("facet_r_precise"), result.vertex());
+        assertFalse(result.fragment().contains("facet_r_sample"), result.fragment());
+        assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    /** The legacy spelling of the same seat: an {@code invariant varying} pair. */
+    @Test
+    void invariantLegacyVaryingIsCarriedThrough() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translate("""
+                #version 120
+                attribute vec3 position;
+                invariant varying vec3 vColour;
+                void main() { gl_Position = vec4(position, 1.0); vColour = position; }
+                """, """
+                #version 120
+                invariant varying vec3 vColour;
+                void main() { gl_FragColor = vec4(vColour, 1.0); }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertTrue(result.vertex().contains("layout(location = 0) invariant out vec3 vColour;"), result.vertex());
+        assertTrue(result.fragment().contains("layout(location = 0) in vec3 vColour;"), result.fragment());
+        assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    /**
+     * Qualifiers combine in one run - {@code invariant flat}, {@code noperspective sample}, a layout ahead of
+     * the run - and the same set written in a different order in the other stage is the same interface, not a
+     * mismatch. An explicit {@code smooth} is the default an unqualified declaration already carries.
+     */
+    @Test
+    void qualifierRunsCombineAndMatchAcrossStages() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translate("""
+                #version 450
+                layout(location = 0) in vec3 position;
+                flat invariant out vec3 vFlat;
+                noperspective sample out vec3 vSample;
+                layout(location = 5) invariant out vec3 vLaidOut;
+                invariant smooth out vec3 vSmooth;
+                void main() {
+                    gl_Position = vec4(position, 1.0);
+                    vFlat = position;
+                    vSample = position;
+                    vLaidOut = position;
+                    vSmooth = position;
+                }
+                """, """
+                #version 450
+                invariant flat in vec3 vFlat;
+                sample noperspective in vec3 vSample;
+                layout(location = 5) invariant in vec3 vLaidOut;
+                invariant in vec3 vSmooth;
+                layout(location = 0) out vec4 colour;
+                void main() { colour = vec4(vFlat + vSample + vLaidOut + vSmooth, 1.0); }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertTrue(result.vertex().contains("invariant flat out vec3 vFlat;"), result.vertex());
+        assertTrue(result.fragment().contains("flat in vec3 vFlat;"), result.fragment());
+        assertTrue(result.vertex().contains("noperspective sample out vec3 vSample;"), result.vertex());
+        assertTrue(result.fragment().contains("noperspective sample in vec3 vSample;"), result.fragment());
+        assertTrue(result.vertex().contains("layout(location = 5) invariant out vec3 vLaidOut;"), result.vertex());
+        assertTrue(result.fragment().contains("layout(location = 5) in vec3 vLaidOut;"), result.fragment());
+        assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    /**
+     * The interface-block seats of the same run: a qualifier on the block head applies to every flattened
+     * member, and a member's own qualifier merges with it instead of replacing it.
+     */
+    @Test
+    void interfaceBlockQualifierRunsAreCarriedThrough() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translate("""
+                #version 450
+                layout(location = 0) in vec3 position;
+                invariant out VS_OUT { precise vec3 colour; flat int state; } vs_out;
+                void main() {
+                    gl_Position = vec4(position, 1.0);
+                    vs_out.colour = position;
+                    vs_out.state = 1;
+                }
+                """, """
+                #version 450
+                invariant in VS_OUT { precise vec3 colour; flat int state; } fs_in;
+                layout(location = 0) out vec4 colour;
+                void main() { colour = vec4(fs_in.colour + float(fs_in.state), 1.0); }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertTrue(result.vertex().contains("invariant precise out vec3 VS_OUT_colour;"), result.vertex());
+        assertTrue(result.fragment().contains("precise in vec3 VS_OUT_colour;"), result.fragment());
+        assertTrue(result.vertex().contains("invariant flat out int VS_OUT_state;"), result.vertex());
+        assertTrue(result.fragment().contains("flat in int VS_OUT_state;"), result.fragment());
+        assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    /** A {@code precise} fragment output keeps its qualifier on the re-emitted declaration. */
+    @Test
+    void preciseFragmentOutputIsCarriedThrough() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translate("""
+                #version 450
+                layout(location = 0) in vec3 position;
+                out vec3 vColour;
+                void main() { gl_Position = vec4(position, 1.0); vColour = position; }
+                """, """
+                #version 450
+                in vec3 vColour;
+                precise out vec4 colour;
+                void main() { colour = vec4(vColour, 1.0); }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertTrue(result.fragment().contains("layout(location = 0) precise out vec4 colour;"), result.fragment());
+        assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    /**
+     * A qualifier only one stage declares is the same cross-stage disagreement an interpolation mismatch
+     * already is: refused by name, not lowered into a pair of stages that disagree at the shared location.
+     */
+    @Test
+    void aQualifierOnlyOneStageDeclaresIsRefused() {
+        ModGlslTranslator.Result sample = ModGlslTranslator.translate("""
+                #version 450
+                layout(location = 0) in vec3 position;
+                out vec3 vColour;
+                void main() { gl_Position = vec4(position, 1.0); vColour = position; }
+                """, """
+                #version 450
+                sample in vec3 vColour;
+                layout(location = 0) out vec4 colour;
+                void main() { colour = vec4(vColour, 1.0); }
+                """);
+        assertNotNull(sample.failure(), "a sample input no vertex output matches must refuse the lowering");
+        assertTrue(sample.failure().contains("vColour"), () -> "the refusal names the varying: " + sample.failure());
+
+        ModGlslTranslator.Result invariant = ModGlslTranslator.translate("""
+                #version 450
+                layout(location = 0) in vec3 position;
+                invariant out vec3 vColour;
+                void main() { gl_Position = vec4(position, 1.0); vColour = position; }
+                """, """
+                #version 450
+                in vec3 vColour;
+                layout(location = 0) out vec4 colour;
+                void main() { colour = vec4(vColour, 1.0); }
+                """);
+        assertNotNull(invariant.failure(), "an invariant output no fragment input matches must refuse the lowering");
+        assertTrue(invariant.failure().contains("vColour"),
+                () -> "the refusal names the varying: " + invariant.failure());
+    }
+
+    /**
+     * A qualifier with no seat on the re-emitted declaration - on an attribute or a uniform - is refused by
+     * name rather than dropped silently or left behind as a stray token.
+     */
+    @Test
+    void aQualifierWithNoSeatOnTheDeclarationIsRefused() {
+        ModGlslTranslator.Result attribute = ModGlslTranslator.translate("""
+                #version 450
+                invariant in vec3 position;
+                void main() { gl_Position = vec4(position, 1.0); }
+                """, """
+                #version 450
+                layout(location = 0) out vec4 colour;
+                void main() { colour = vec4(1.0); }
+                """);
+        assertNotNull(attribute.failure(), "an invariant attribute must refuse the lowering");
+        assertTrue(attribute.failure().contains("invariant"),
+                () -> "the refusal names the qualifier: " + attribute.failure());
+
+        ModGlslTranslator.Result uniform = ModGlslTranslator.translate("""
+                #version 120
+                attribute vec3 position;
+                precise uniform float gain;
+                void main() { gl_Position = vec4(position * gain, 1.0); }
+                """, """
+                #version 120
+                void main() { gl_FragColor = vec4(1.0); }
+                """);
+        assertNotNull(uniform.failure(), "a precise uniform must refuse the lowering");
+        assertTrue(uniform.failure().contains("precise"),
+                () -> "the refusal names the qualifier: " + uniform.failure());
+    }
+
+    /** A run GLSL does not allow is refused by name, not re-emitted for shaderc to reject after success. */
+    @Test
+    void anInvalidQualifierCombinationIsRefused() {
+        ModGlslTranslator.Result flatSample = ModGlslTranslator.translate("""
+                #version 450
+                layout(location = 0) in vec3 position;
+                flat sample out vec3 vColour;
+                void main() { gl_Position = vec4(position, 1.0); vColour = position; }
+                """, """
+                #version 450
+                flat sample in vec3 vColour;
+                layout(location = 0) out vec4 colour;
+                void main() { colour = vec4(vColour, 1.0); }
+                """);
+        assertNotNull(flatSample.failure(), "flat with sample must refuse the lowering");
+
+        ModGlslTranslator.Result repeated = ModGlslTranslator.translate("""
+                #version 450
+                layout(location = 0) in vec3 position;
+                invariant invariant out vec3 vColour;
+                void main() { gl_Position = vec4(position, 1.0); vColour = position; }
+                """, """
+                #version 450
+                invariant in vec3 vColour;
+                layout(location = 0) out vec4 colour;
+                void main() { colour = vec4(vColour, 1.0); }
+                """);
+        assertNotNull(repeated.failure(), "a repeated qualifier must refuse the lowering");
+    }
+
+    /**
+     * The geometry stage's seats of the same run: {@code invariant} is re-emitted on the geometry output and
+     * dropped on its input, like the vertex/fragment pair.
+     */
+    @Test
+    void invariantGeometryInterfaceIsCarriedThrough() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translateDirect("""
+                #version 450
+                layout(location = 0) in vec3 position;
+                invariant out vec3 vColour;
+                void main() { gl_Position = vec4(position, 1.0); vColour = position; }
+                """, """
+                #version 450
+                invariant in vec3 fColour;
+                layout(location = 0) out vec4 colour;
+                void main() { colour = vec4(fColour, 1.0); }
+                """, """
+                #version 450
+                layout(triangles) in;
+                layout(triangle_strip, max_vertices = 3) out;
+                invariant in vec3 vColour[];
+                invariant out vec3 fColour;
+                void main() {
+                    for (int i = 0; i < 3; i++) {
+                        gl_Position = gl_in[i].gl_Position;
+                        fColour = vColour[i];
+                        EmitVertex();
+                    }
+                    EndPrimitive();
+                }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertNotNull(result.geometry(), "the geometry stage is lowered");
+        assertTrue(result.geometry().contains("layout(location = 0) in vec3 vColour[];"), result.geometry());
+        assertTrue(result.geometry().contains("layout(location = 1) invariant out vec3 fColour;"), result.geometry());
+        assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
+        assertCompiles(result.geometry(), Shaderc.shaderc_geometry_shader);
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    /**
+     * Neighbour: {@code sample} and {@code precise} as names a legacy source chose are still renamed, not
+     * mistaken for qualifiers - the run capture only takes them ahead of a storage word.
+     */
+    @Test
+    void sampleAndPreciseAsNamesAreStillRenamed() {
+        ModGlslTranslator.Result result = ModGlslTranslator.translate("""
+                #version 120
+                attribute vec3 position;
+                varying vec3 sample;
+                void main() { gl_Position = vec4(position, 1.0); sample = position; }
+                """, """
+                #version 120
+                varying vec3 sample;
+                void main() { float precise = 0.5; gl_FragColor = vec4(sample * precise, 1.0); }
+                """);
+        assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+        assertTrue(result.vertex().contains("out vec3 facet_r_sample;"), result.vertex());
+        assertTrue(result.fragment().contains("float facet_r_precise = 0.5;"), result.fragment());
+        assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
 }
