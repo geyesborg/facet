@@ -144,6 +144,35 @@ class SlabCollectBeforeGrowContractTest {
     }
 
     @Test
+    void theBoundaryDrainCollectsDirectReleasesWhenNoSlabBufferRetired() throws Exception {
+        VulkanContext context = context(11L);
+        SlabAllocator allocator = new SlabAllocator(context, "contract", 0, 64 * PAGE, 4, false);
+        SlabPool pool = (SlabPool) get(allocator, "pool");
+        SlabPool.Allocation pooled = pool.allocate(PAGE, 1L);
+        assertNotNull(pooled);
+        // A direct deferred release (the texture/frame-target/host delete
+        // shape), already past the context's completed value (serial - 1).
+        pool.freeDeferred(pooled, 5L);
+        assertEquals(1, pool.pendingDeferredCount());
+
+        set(context, "deviceLocalSlabsByType", new HashMap<>(Map.of(0, allocator)));
+        set(context, "hostVisibleSlabsByType", new HashMap<>());
+        set(context, "deviceLocalImageSlabsByType", new HashMap<>());
+        set(context, "frameTargetImageSlabsByType", new HashMap<>());
+        set(context, "completedSequenceSource", (LongSupplier) () -> 5L);
+        set(context, "retiredSlabBuffers", new ArrayList<>());
+
+        assertEquals(0, context.facet$drainRetiredSlabBuffers(),
+                "no slab buffer retired, so the drain destroys nothing");
+        assertEquals(0, pool.pendingDeferredCount(),
+                "the boundary drain collects direct deferred releases even when no slab buffer retired");
+        SlabPool.Allocation reused = pool.allocate(PAGE, 1L);
+        assertNotNull(reused);
+        assertEquals(pooled.offset(), reused.offset(),
+                "the collected range re-enters the ledger at the frame boundary");
+    }
+
+    @Test
     void theGatedDrainLeavesUnconfirmedEntriesAlone() throws Exception {
         VulkanContext context = context(11L);
         SlabAllocator allocator = new SlabAllocator(context, "contract", 0, 64 * PAGE, 4, false);
