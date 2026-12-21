@@ -173,15 +173,15 @@ public final class SkyPackScanner {
             List<RejectedEntry> rejected,
             List<WarningEntry> warnings) throws IOException {
         // Optional sky.properties (i = -1) and sky0.properties (i = 0): missing does NOT terminate.
-        tryLoadLayer(source, allPaths, wd.dirPath() + "/sky.properties",
+        tryLoadLayer(source, allPaths, resolvePropertiesPath(allPaths, wd.dirPath() + "/sky.properties"),
                 SkyLayer.Profile.MCPATCHER, outLayers, rejected, warnings);
-        tryLoadLayer(source, allPaths, wd.dirPath() + "/sky0.properties",
+        tryLoadLayer(source, allPaths, resolvePropertiesPath(allPaths, wd.dirPath() + "/sky0.properties"),
                 SkyLayer.Profile.MCPATCHER, outLayers, rejected, warnings);
 
         // sky1.properties .. sky999.properties: terminate at the first missing index.
         for (int i = 1; i <= MAX_SKY_INDEX; i++) {
-            String path = wd.dirPath() + "/sky" + i + ".properties";
-            if (!allPaths.contains(path)) {
+            String path = resolvePropertiesPath(allPaths, wd.dirPath() + "/sky" + i + ".properties");
+            if (path == null) {
                 break;
             }
             tryLoadLayer(source, allPaths, path, SkyLayer.Profile.MCPATCHER, outLayers, rejected, warnings);
@@ -189,12 +189,12 @@ public final class SkyPackScanner {
 
         // MCPatcher-only sun.properties and moon_phases.properties overrides.
         CelestialOverride sun = tryLoadCelestial(source, allPaths, wd.dimension(),
-                wd.dirPath() + "/sun.properties", rejected);
+                resolvePropertiesPath(allPaths, wd.dirPath() + "/sun.properties"), rejected);
         if (sun != null) {
             suns.put(wd.dimension(), sun);
         }
         CelestialOverride moon = tryLoadCelestial(source, allPaths, wd.dimension(),
-                wd.dirPath() + "/moon_phases.properties", rejected);
+                resolvePropertiesPath(allPaths, wd.dirPath() + "/moon_phases.properties"), rejected);
         if (moon != null) {
             moons.put(wd.dimension(), moon);
         }
@@ -209,8 +209,8 @@ public final class SkyPackScanner {
             List<WarningEntry> warnings) throws IOException {
         // OptiFine G5 enumerates sky1..sky999 only and terminates at the first missing index.
         for (int k = 1; k <= MAX_SKY_INDEX; k++) {
-            String path = wd.dirPath() + "/sky" + k + ".properties";
-            if (!allPaths.contains(path)) {
+            String path = resolvePropertiesPath(allPaths, wd.dirPath() + "/sky" + k + ".properties");
+            if (path == null) {
                 break;
             }
             tryLoadLayer(source, allPaths, path, SkyLayer.Profile.OPTIFINE_G5, outLayers, rejected, warnings);
@@ -225,7 +225,7 @@ public final class SkyPackScanner {
             List<SkyLayer> outLayers,
             List<RejectedEntry> rejected,
             List<WarningEntry> warnings) throws IOException {
-        if (!allPaths.contains(path)) {
+        if (path == null || !allPaths.contains(path)) {
             return;
         }
         McPatcherProperties props;
@@ -282,7 +282,7 @@ public final class SkyPackScanner {
             int dimension,
             String path,
             List<RejectedEntry> rejected) throws IOException {
-        if (!allPaths.contains(path)) {
+        if (path == null || !allPaths.contains(path)) {
             return null;
         }
         McPatcherProperties props;
@@ -312,10 +312,33 @@ public final class SkyPackScanner {
     }
 
     /**
+     * The actual pack path for a constructed {@code .properties} name: the
+     * canonical lowercase spelling when it ships, else the same stem with
+     * the extension in another case (Windows-authored packs), else null.
+     * The stem stays exact, so {@code SKY1.properties} is not a sky layer.
+     */
+    private static String resolvePropertiesPath(Set<String> allPaths, String constructed) {
+        if (allPaths.contains(constructed)) {
+            return constructed;
+        }
+        String stem = constructed.substring(0, constructed.length() - ".properties".length());
+        for (String path : allPaths) {
+            if (path.length() == constructed.length() && path.startsWith(stem)
+                    && path.regionMatches(true, stem.length(), ".properties", 0,
+                            ".properties".length())) {
+                return path;
+            }
+        }
+        return null;
+    }
+
+    /**
      * Parses {@code assets/<ns>/<mcpatcher|optifine>/sky/world<dim>/<file>.properties}.
      */
     private static WorldDir parseWorldDir(String path) {
-        if (!path.endsWith(".properties")) {
+        if (path.length() < ".properties".length()
+                || !path.regionMatches(true, path.length() - ".properties".length(),
+                        ".properties", 0, ".properties".length())) {
             return null;
         }
         String[] seg = path.split("/");
