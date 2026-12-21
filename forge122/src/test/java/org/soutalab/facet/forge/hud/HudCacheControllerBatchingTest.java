@@ -17,6 +17,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -41,6 +42,7 @@ class HudCacheControllerBatchingTest {
         final List<Boolean> transitions = new ArrayList<>();
         int frameEnds;
         int composites;
+        boolean throwOnComposite;
         long cycles;
         int structuralInvalidations;
         int liveDraws;
@@ -95,6 +97,9 @@ class HudCacheControllerBatchingTest {
         @Override
         public void compositeFrontIfReady() {
             this.composites++;
+            if (this.throwOnComposite) {
+                throw new IllegalStateException("composite failed");
+            }
         }
 
         @Override public long cyclesCompleted() { return this.cycles; }
@@ -811,5 +816,84 @@ class HudCacheControllerBatchingTest {
         SubscribeEvent annotation = postMethod.getAnnotation(SubscribeEvent.class);
         assertEquals(EventPriority.HIGHEST, annotation.priority(),
                 "per-element Post handlers keep HIGHEST priority so no Post event can observe a stale redirect state");
+    }
+
+    /**
+     * A HOTBAR capture draw that never pairs with its Post or frame end, as left
+     * behind when an exception escapes the overlay draw: depth 1, an animated
+     * observation gathered, and the redirect still on the back face.
+     */
+    private static HudCacheController leakedHotbarDraw(RecordingBridge bridge) {
+        bridge.rebuilding = true;
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+        controller.onOverlayPre(pre(ElementType.HOTBAR));
+        controller.noteGuiItemDraw(glintingStack(), null);
+        assertTrue(bridge.redirectActive, "setup: HOTBAR capture must redirect to the back face");
+        return controller;
+    }
+
+    @Test
+    void frameHeadClearsLeakedHotbarDepthAndRedirectBeforeBypassReturn() {
+        RecordingBridge bridge = new RecordingBridge();
+        HudCacheController controller = leakedHotbarDraw(bridge);
+
+        // Next frame's head; the cache-enabled override is unset in tests, so this
+        // takes frameHead's first bypass early return. The leaked state must still
+        // be cleared there, not perpetuated by the bypass frame.
+        controller.frameHead();
+        assertFalse(bridge.redirectActive,
+                "frameHead must restore main-target recording even on a bypass frame");
+
+        // Depth is back to 0: a HOTBAR Post with no matching Pre commits nothing,
+        // so the leaked animated observation cannot schedule a live transition.
+        controller.setActiveForTest(true);
+        controller.onOverlayPost(post(ElementType.HOTBAR));
+        assertEquals(null, controller.pendingHotbarLive(),
+                "leaked hotbar depth must not commit its stale observation next frame");
+        assertFalse(controller.hotbarLiveAnimated());
+    }
+
+    @Test
+    void frameEndOnInactiveFrameRestoresRedirectWithoutCompositing() {
+        RecordingBridge bridge = new RecordingBridge();
+        HudCacheController controller = leakedHotbarDraw(bridge);
+        controller.setActiveForTest(false);
+
+        controller.frameEnd(1L);
+        assertFalse(bridge.redirectActive,
+                "frameEnd must restore main-target recording even when inactive");
+        assertEquals(0, bridge.frameEnds,
+                "inactive frameEnd must not run the runtime frame end (bypass seat)");
+        assertEquals(0, bridge.composites,
+                "inactive frameEnd must not composite (bypass seat)");
+
+        controller.setActiveForTest(true);
+        controller.onOverlayPost(post(ElementType.HOTBAR));
+        assertEquals(null, controller.pendingHotbarLive(),
+                "inactive frameEnd must clear the leaked hotbar depth");
+    }
+
+    @Test
+    void frameEndClearsDepthAndActiveWhenCompositeThrows() {
+        RecordingBridge bridge = new RecordingBridge();
+        HudCacheController controller = leakedHotbarDraw(bridge);
+        bridge.throwOnComposite = true;
+
+        assertThrows(IllegalStateException.class, () -> controller.frameEnd(1L));
+        assertFalse(bridge.redirectActive,
+                "redirect restore must happen before the throwing composite");
+
+        // Active and depth were reset despite the throw: a second frameEnd takes
+        // the inactive path (no second composite) and a stray HOTBAR Post commits
+        // no stale observation.
+        bridge.throwOnComposite = false;
+        controller.frameEnd(1L);
+        assertEquals(1, bridge.composites,
+                "active must be cleared even when composite throws");
+        controller.setActiveForTest(true);
+        controller.onOverlayPost(post(ElementType.HOTBAR));
+        assertEquals(null, controller.pendingHotbarLive(),
+                "depth must be cleared even when composite throws");
     }
 }
