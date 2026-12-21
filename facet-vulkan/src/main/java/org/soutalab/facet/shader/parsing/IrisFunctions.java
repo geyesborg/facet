@@ -2192,10 +2192,16 @@ public class IrisFunctions {
 	}
 
 	// Bool-selector mix beside the float-selector forms above:
-	// mix(float, float, bool) and mix(vecN, vecN, bvecN), selecting
-	// y where the selector component is true and x where it is false.
+	// mix(float, float, bool), mix(vecN, vecN, bvecN),
+	// mix(int, int, bool), mix(ivecN, ivecN, bvecN) and the
+	// scalar-bool vector forms mix(vecN, vecN, bool) /
+	// mix(ivecN, ivecN, bool), selecting y where the selector
+	// component is true and x where it is false. The int/ivec and
+	// scalar-bool forms were missing, so those uniforms dropped.
 	// Components are copied out before the next parameter is
-	// evaluated; fresh result per evaluation.
+	// evaluated; fresh result per evaluation. Ivec forms carry
+	// priority 1 like the other ivec helpers so constructor
+	// operands do not go ambiguous.
 	static void addMixBoolSelector() {
 		add("mix", new AbstractTypedFunction(Type.Float,
 				new Type[]{Type.Float, Type.Float, Type.Boolean}) {
@@ -2207,6 +2213,18 @@ public class IrisFunctions {
 				float y = functionReturn.floatReturn;
 				params[2].evaluateTo(context, functionReturn);
 				functionReturn.floatReturn = functionReturn.booleanReturn ? y : x;
+			}
+		});
+		add("mix", new AbstractTypedFunction(Type.Int,
+				new Type[]{Type.Int, Type.Int, Type.Boolean}) {
+			@Override
+			public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+				params[0].evaluateTo(context, functionReturn);
+				int x = functionReturn.intReturn;
+				params[1].evaluateTo(context, functionReturn);
+				int y = functionReturn.intReturn;
+				params[2].evaluateTo(context, functionReturn);
+				functionReturn.intReturn = functionReturn.booleanReturn ? y : x;
 			}
 		});
 		for (int size = 2; size <= 4; size++) {
@@ -2227,6 +2245,52 @@ public class IrisFunctions {
 						out[i] = selector[i] ? y[i] : x[i];
 					}
 					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+			add("mix", new AbstractTypedFunction(type,
+					new Type[]{type, type, Type.Boolean}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float[] x = floatVecComponents(functionReturn.objectReturn);
+					params[1].evaluateTo(context, functionReturn);
+					float[] y = floatVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					functionReturn.objectReturn = buildFloatVec(
+							functionReturn.booleanReturn ? y : x);
+				}
+			});
+			VectorType intType = intVecType(size);
+			add("mix", new AbstractTypedFunction(intType,
+					new Parameter[]{new Parameter(intType), new Parameter(intType),
+							new Parameter(selectorType)}, 1, true) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					int[] x = intVecComponents(functionReturn.objectReturn);
+					params[1].evaluateTo(context, functionReturn);
+					int[] y = intVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					boolean[] selector = (boolean[]) functionReturn.objectReturn;
+					int[] out = new int[x.length];
+					for (int i = 0; i < x.length; i++) {
+						out[i] = selector[i] ? y[i] : x[i];
+					}
+					functionReturn.objectReturn = buildIntVec(out);
+				}
+			});
+			add("mix", new AbstractTypedFunction(intType,
+					new Parameter[]{new Parameter(intType), new Parameter(intType),
+							new Parameter(Type.Boolean)}, 1, true) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					int[] x = intVecComponents(functionReturn.objectReturn);
+					params[1].evaluateTo(context, functionReturn);
+					int[] y = intVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					functionReturn.objectReturn = buildIntVec(
+							functionReturn.booleanReturn ? y : x);
 				}
 			});
 		}
