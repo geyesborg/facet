@@ -495,10 +495,20 @@ public final class HudCacheController {
     /**
      * RenderItem GUI-draw feed. Only item draws inside an actual HOTBAR element count;
      * inventory/screen item draws cannot change the classification. Detection is
-     * piggybacked on draws that already happen: glint is {@code stack.hasEffect()} and
-     * animated sprites use GuiItemBakeController's identity-memoized detector, so there
-     * is no per-frame model scan. Once one animated/glinting stack is seen, the rest of
-     * this hotbar draw pays no detection cost.
+     * piggybacked on draws that already happen and uses GuiItemBakeController's
+     * identity-memoized detector, so there is no per-frame model scan. Once one
+     * animated/glinting stack is seen, the rest of this hotbar draw pays no
+     * detection cost.
+     * <p>
+     * The predicate mirrors what vanilla {@code RenderItem.renderItem} actually
+     * draws: a built-in-renderer model goes to its TEISR and neither its quads nor
+     * the enchantment foil are ever rendered (the foil call sits in the
+     * non-built-in branch), and {@code renderEffect} draws the foil by re-rendering
+     * the model's quads, so a quad-less model glints nothing. An enchanted
+     * shield/chest or an animated-quad TEISR model therefore does not live-exclude
+     * the hotbar. TEISR animation itself remains undetected (separate proposal).
+     * Each half is contained separately so a throwing {@code hasEffect} cannot
+     * suppress the animated check, or vice versa.
      */
     public void noteGuiItemDraw(ItemStack stack,
                                 net.minecraft.client.renderer.block.model.IBakedModel model) {
@@ -506,13 +516,32 @@ public final class HudCacheController {
                 || stack == null || stack.isEmpty()) {
             return;
         }
-        try {
-            if (stack.hasEffect() || GuiItemBakeController.INSTANCE.hasAnimatedSprite(model)) {
-                this.hotbarDrawAnimated = true;
+        boolean builtIn = false;
+        if (model != null) {
+            try {
+                builtIn = model.isBuiltInRenderer();
+            } catch (RuntimeException error) {
+                // Unknown: fall through to the quad/glint checks below.
             }
+        }
+        if (builtIn) {
+            return;
+        }
+        boolean animated = false;
+        try {
+            animated = GuiItemBakeController.INSTANCE.hasAnimatedSprite(model);
         } catch (RuntimeException error) {
-            // Detection must never break the draw it observes; a throwing mod stack or
-            // model simply does not live-exclude the hotbar on this draw.
+            // Detection must never break the draw it observes.
+        }
+        boolean glint = false;
+        try {
+            glint = stack.hasEffect()
+                    && (model == null || GuiItemBakeController.INSTANCE.hasAnyQuad(model));
+        } catch (RuntimeException error) {
+            // A throwing hasEffect must not suppress the animated half above.
+        }
+        if (animated || glint) {
+            this.hotbarDrawAnimated = true;
         }
     }
 
