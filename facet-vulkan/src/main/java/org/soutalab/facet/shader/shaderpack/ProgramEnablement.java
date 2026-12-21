@@ -40,10 +40,10 @@ public final class ProgramEnablement {
 			return true;
 		}
 		String trimmed = expression.trim();
-		if (trimmed.isEmpty() || "true".equals(trimmed)) {
+		if (trimmed.isEmpty() || "true".equalsIgnoreCase(trimmed)) {
 			return true;
 		}
-		if ("false".equals(trimmed)) {
+		if ("false".equalsIgnoreCase(trimmed)) {
 			return false;
 		}
 		Parser parser = new Parser(trimmed, values);
@@ -279,10 +279,10 @@ public final class ProgramEnablement {
 			if (identifier == null) {
 				return null;
 			}
-			if ("true".equals(identifier)) {
+			if ("true".equalsIgnoreCase(identifier)) {
 				return new Operand(1.0, true);
 			}
-			if ("false".equals(identifier)) {
+			if ("false".equalsIgnoreCase(identifier)) {
 				return new Operand(0.0, false);
 			}
 			if ("defined".equals(identifier)) {
@@ -326,10 +326,10 @@ public final class ProgramEnablement {
 		}
 
 		private boolean booleanValue(String name) {
-			if ("true".equals(name)) {
+			if ("true".equalsIgnoreCase(name)) {
 				return true;
 			}
-			if ("false".equals(name)) {
+			if ("false".equalsIgnoreCase(name)) {
 				return false;
 			}
 			OptionalBoolean bool = values.getBooleanValue(name);
