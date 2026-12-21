@@ -358,7 +358,7 @@ public class ShaderProperties {
 				}
 			});
 
-			handlePassDirective("alphaTest.", key, value, pass -> {
+			handlePassDirective("alphaTest.", key, value, true, pass -> {
 				String token = singleToken(value);
 				if ("off".equals(token) || "false".equals(token)) {
 					alphaTestOverrides.put(pass, AlphaTestOverride.OFF);
@@ -457,7 +457,7 @@ public class ShaderProperties {
 				conditionallyEnabledPrograms.put(program, value);
 			});
 
-			handlePassDirective("indirect.", key, value, pass -> {
+			handlePassDirective("indirect.", key, value, true, pass -> {
 				// The pointer reaches vkCmdDispatchIndirect unchecked downstream
 				// (PackSsboArena.fill passes the offset through and even creates a
 				// scratch slot for an undeclared buffer index), so validate here:
@@ -724,12 +724,13 @@ public class ShaderProperties {
 	// as the canonical spelling, like the any-case values those
 	// directives already accept (clouds=OFF, sun=TRUE) and the
 	// any-case known keys of the neighbouring CIT/CTM/sky/colors
-	// families. The blend. family folds its prefix and
-	// target name; profile./profile2./screen. fold their
-	// prefix (and the .columns suffix) in the handlers
-	// below; the scale. and size.buffer. families fold
-	// their known prefix token. Names inside values keep
-	// their case.
+	// families. The blend., alphaTest. and indirect.
+	// families fold their prefix (blend. also its target
+	// name); profile./profile2./screen. fold their prefix
+	// (and the .columns suffix) in the handlers below;
+	// the scale. and size.buffer. families fold their
+	// known prefix token. Names inside values keep their
+	// case.
 	private static boolean isKnownKey(String key, String expectedKey) {
 		return expectedKey.equalsIgnoreCase(key);
 	}
@@ -871,8 +872,8 @@ public class ShaderProperties {
 		handlePassDirective(prefix, key, value, false, handler);
 	}
 
-	// A fixed known prefix in any case (blend., scale. and
-	// size.buffer. today): the segment
+	// A fixed known prefix in any case (blend., alphaTest.,
+	// indirect., scale. and size.buffer. today): the segment
 	// after the prefix is a program or buffer name and keeps its
 	// case, only the known token itself folds.
 	private void handlePassDirective(String prefix, String key, String value,
