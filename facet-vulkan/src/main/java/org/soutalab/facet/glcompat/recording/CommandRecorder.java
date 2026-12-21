@@ -208,6 +208,39 @@ public final class CommandRecorder {
         track(() -> buffer.writePolygonOffset(factor, units));
     }
 
+    public void recordPolygonOffsetClamp(float factor, float units, float clamp) {
+        track(() -> buffer.writePolygonOffsetClamp(factor, units, clamp));
+    }
+
+    public void recordSampleCoverage(float value, boolean invert) {
+        track(() -> buffer.writeSampleCoverage(value, invert));
+    }
+
+    public void recordPatchParameteri(int pname, int value) {
+        track(() -> buffer.writePatchParameteri(pname, value));
+    }
+
+    public void recordPatchParameterfv(int pname, FloatBuffer params) {
+        track(() -> buffer.writePatchParameterfv(pname, params));
+    }
+
+    public void recordMinSampleShading(float value) {
+        track(() -> buffer.writeMinSampleShading(value));
+    }
+
+    public void recordPrimitiveBoundingBox(float minX, float minY, float minZ, float minW,
+                                            float maxX, float maxY, float maxZ, float maxW) {
+        track(() -> buffer.writePrimitiveBoundingBox(minX, minY, minZ, minW, maxX, maxY, maxZ, maxW));
+    }
+
+    public void recordProvokingVertex(int mode) {
+        track(() -> buffer.writeProvokingVertex(mode));
+    }
+
+    public void recordClampColor(int target, int mode) {
+        track(() -> buffer.writeClampColor(target, mode));
+    }
+
     public void recordPolygonMode(int face, int mode) {
         track(() -> buffer.writePolygonMode(face, mode));
     }

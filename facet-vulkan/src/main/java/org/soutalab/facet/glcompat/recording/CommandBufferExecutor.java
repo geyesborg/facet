@@ -307,6 +307,59 @@ public final class CommandBufferExecutor {
                     ptr += 8;
                     GLSMRasterizer.glPolygonOffset(factor, units);
                 }
+                case GLCommand.POLYGON_OFFSET_CLAMP -> {
+                    final float factor = memGetFloat(ptr);
+                    final float units = memGetFloat(ptr + 4);
+                    final float clamp = memGetFloat(ptr + 8);
+                    ptr += 12;
+                    GLSMRasterizer.glPolygonOffsetClamp(factor, units, clamp);
+                }
+                case GLCommand.SAMPLE_COVERAGE -> {
+                    final float value = memGetFloat(ptr);
+                    final boolean invert = memGetInt(ptr + 4) != 0;
+                    ptr += 8;
+                    GLSMRasterizer.glSampleCoverage(value, invert);
+                }
+                case GLCommand.PATCH_PARAMETERI -> {
+                    final int pname = memGetInt(ptr);
+                    final int value = memGetInt(ptr + 4);
+                    ptr += 8;
+                    GLSMRasterizer.glPatchParameteri(pname, value);
+                }
+                case GLCommand.PATCH_PARAMETERFV -> {
+                    final int pname = memGetInt(ptr);
+                    final int count = memGetInt(ptr + 4);
+                    ptr += 8;
+                    PARAMS_BUFFER.clear();
+                    for (int i = 0; i < count; i++) {
+                        PARAMS_BUFFER.put(memGetFloat(ptr));
+                        ptr += 4;
+                    }
+                    PARAMS_BUFFER.flip();
+                    GLSMRasterizer.glPatchParameterfv(pname, PARAMS_BUFFER);
+                }
+                case GLCommand.MIN_SAMPLE_SHADING -> {
+                    GLSMRasterizer.glMinSampleShading(memGetFloat(ptr));
+                    ptr += 4;
+                }
+                case GLCommand.PRIMITIVE_BOUNDING_BOX -> {
+                    final float[] box = new float[8];
+                    for (int i = 0; i < 8; i++) {
+                        box[i] = memGetFloat(ptr + i * 4);
+                    }
+                    ptr += 32;
+                    GLSMRasterizer.glPrimitiveBoundingBox(box[0], box[1], box[2], box[3], box[4], box[5], box[6], box[7]);
+                }
+                case GLCommand.PROVOKING_VERTEX -> {
+                    GLSMRasterizer.glProvokingVertex(memGetInt(ptr));
+                    ptr += 4;
+                }
+                case GLCommand.CLAMP_COLOR -> {
+                    final int target = memGetInt(ptr);
+                    final int mode = memGetInt(ptr + 4);
+                    ptr += 8;
+                    GLSMRasterizer.glClampColor(target, mode);
+                }
                 case GLCommand.COLOR -> {
                     final float r = memGetFloat(ptr);
                     final float g = memGetFloat(ptr + 4);

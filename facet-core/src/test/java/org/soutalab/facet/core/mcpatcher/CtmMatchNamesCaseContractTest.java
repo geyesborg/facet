@@ -52,6 +52,22 @@ class CtmMatchNamesCaseContractTest {
     }
 
     @Test
+    void emptyNamespaceDefaultsToMinecraft() throws IOException {
+        assertTrue(onlyRule("matchBlocks=:stone").matchesBlock("minecraft:stone"));
+        assertFalse(onlyRule("matchBlocks=:stone").matchesBlock("minecraft:dirt"));
+        assertTrue(onlyRule("matchTiles=:stone").matchesTile("minecraft:blocks/stone"));
+        assertFalse(onlyRule("matchTiles=:stone").matchesTile("minecraft:blocks/dirt"));
+    }
+
+    @Test
+    void emptyNamespaceKeepsItsPropertyRestrictions() throws IOException {
+        ScannedCtmRule rule = onlyRule("matchBlocks=:wool:color=white");
+        assertTrue(rule.matchesBlock("minecraft:wool"));
+        assertTrue(rule.blockPropertiesMatch("minecraft:wool", p -> "white"));
+        assertFalse(rule.blockPropertiesMatch("minecraft:wool", p -> "blue"));
+    }
+
+    @Test
     void exactCaseEntriesAreUnchanged() throws IOException {
         assertTrue(onlyRule("matchBlocks=minecraft:stone").matchesBlock("minecraft:stone"));
         assertTrue(onlyRule("matchTiles=stone").matchesTile("minecraft:blocks/stone"));
