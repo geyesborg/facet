@@ -4,7 +4,11 @@ import net.minecraftforge.client.event.RenderGameOverlayEvent;
 import net.minecraftforge.client.event.RenderGameOverlayEvent.ElementType;
 import net.minecraftforge.fml.common.eventhandler.EventPriority;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+import net.minecraft.init.Bootstrap;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Method;
@@ -31,11 +35,24 @@ class HudCacheControllerBatchingTest {
         boolean canSkip;
         boolean rebuilding;
         boolean presentable;
+        boolean compositeWired = true;
         org.soutalab.facet.vulkan.hud.HudPassPartition.Range range;
         boolean redirectActive;
         final List<Boolean> transitions = new ArrayList<>();
         int frameEnds;
         int composites;
+        long cycles;
+        int structuralInvalidations;
+        int liveDraws;
+        int captures;
+        int cachedSkips;
+        int gatedSkips;
+        int transitionSkips;
+        int postAllSkips;
+        int postAllCaptures;
+        int postAllLiveDraws;
+        boolean hotbarLiveState;
+        Boolean hotbarPendingState;
 
         @Override
         public org.soutalab.facet.vulkan.hud.HudPassPartition.Range currentPassRange() {
@@ -45,6 +62,11 @@ class HudCacheControllerBatchingTest {
         @Override
         public boolean presentable() {
             return this.presentable;
+        }
+
+        @Override
+        public boolean compositeWired() {
+            return this.compositeWired;
         }
 
         @Override
@@ -74,6 +96,47 @@ class HudCacheControllerBatchingTest {
         public void compositeFrontIfReady() {
             this.composites++;
         }
+
+        @Override public long cyclesCompleted() { return this.cycles; }
+        @Override public void invalidateStructural() { this.structuralInvalidations++; }
+        @Override public void noteLiveElementDraw() { this.liveDraws++; }
+        @Override public void noteCachedElementCapture() { this.captures++; }
+        @Override public void noteCachedElementSkip() { this.cachedSkips++; }
+        @Override public void noteGatedElementSkip() { this.gatedSkips++; }
+        @Override public void noteHotbarTransitionSkip() { this.transitionSkips++; }
+        @Override public void notePostAllSkipped() { this.postAllSkips++; }
+        @Override public void notePostAllCaptured() { this.postAllCaptures++; }
+        @Override public void notePostAllLiveDraw() { this.postAllLiveDraws++; }
+        @Override public void noteHotbarLiveState(boolean liveAnimated, Boolean transitionPending) {
+            this.hotbarLiveState = liveAnimated;
+            this.hotbarPendingState = transitionPending;
+        }
+    }
+
+    @BeforeAll
+    static void bootstrap() {
+        Bootstrap.register();
+    }
+
+    private static ItemStack glintingStack() {
+        Item item = new Item() {
+            @Override
+            public boolean hasEffect(ItemStack stack) {
+                return true;
+            }
+        };
+        return new ItemStack(item, 1);
+    }
+
+    private static HudCacheController animatedHotbarController(RecordingBridge bridge) {
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+        controller.noteHotbarObservation(true);
+        controller.beginHotbarTransitionFrame();
+        bridge.cycles++;
+        controller.frameEnd(1L);
+        controller.setActiveForTest(true);
+        return controller;
     }
 
     private static RenderGameOverlayEvent.Pre pre(ElementType type) {
@@ -318,6 +381,275 @@ class HudCacheControllerBatchingTest {
         assertTrue(bridge.redirectActive, "without a front face every element captures");
         assertFalse(controller.shouldSkipPostAll(),
                 "without a front face Post(ALL) must not be skipped on a rebuilding frame");
+    }
+
+    @Test
+    void glintObservedInActualHotbarDrawTransitionsLiveAfterExcludingCycle() {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.rebuilding = true;
+        bridge.presentable = true;
+        bridge.range = new org.soutalab.facet.vulkan.hud.HudPassPartition.Range(0, 15);
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+
+        // Outside HOTBAR, a glinting GUI item draw must not change classification.
+        controller.noteGuiItemDraw(glintingStack(), null);
+        assertEquals(null, controller.pendingHotbarLive());
+
+        // Capture draw observes glint; applied state stays cached until the
+        // transition cycle excluding HOTBAR completes.
+        RenderGameOverlayEvent.Pre capture = pre(ElementType.HOTBAR);
+        controller.onOverlayPre(capture);
+        assertFalse(capture.isCanceled());
+        assertTrue(bridge.redirectActive);
+        assertEquals(1, bridge.captures);
+        controller.noteGuiItemDraw(glintingStack(), null);
+        controller.onOverlayPost(post(ElementType.HOTBAR));
+        assertFalse(controller.hotbarLiveAnimated());
+        assertEquals(Boolean.TRUE, controller.pendingHotbarLive());
+        assertEquals(0, bridge.structuralInvalidations);
+
+        controller.beginHotbarTransitionFrame();
+        controller.beginHotbarTransitionFrame();
+        assertEquals(1, bridge.structuralInvalidations,
+                "toggle-on spends exactly one structural invalidation");
+        // Non-final pass: the old front face composites this frame, so HOTBAR
+        // is suppressed behind it.
+        bridge.range = new org.soutalab.facet.vulkan.hud.HudPassPartition.Range(0, 2);
+        RenderGameOverlayEvent.Pre suppressed = pre(ElementType.HOTBAR);
+        controller.onOverlayPre(suppressed);
+        assertTrue(suppressed.isCanceled(),
+                "old front face presents HOTBAR during the excluding cycle");
+        assertFalse(bridge.redirectActive);
+        assertEquals(1, bridge.transitionSkips);
+        controller.onOverlayPost(post(ElementType.HOTBAR));
+        assertEquals(Boolean.TRUE, controller.pendingHotbarLive(),
+                "suppressed HOTBAR must not commit a false observation");
+
+        // Final pass: frame end flips and composites the new face, which
+        // excludes HOTBAR, in this same frame. Suppressing here would drop
+        // the hotbar for one frame, so it draws live, still uncaptured.
+        bridge.range = new org.soutalab.facet.vulkan.hud.HudPassPartition.Range(
+                10, HudCacheController.CAPTURE_SLOT_COUNT);
+        RenderGameOverlayEvent.Pre finalPass = pre(ElementType.HOTBAR);
+        controller.onOverlayPre(finalPass);
+        assertFalse(finalPass.isCanceled(),
+                "final transition pass must not drop HOTBAR behind the flipping face");
+        assertFalse(bridge.redirectActive,
+                "final transition pass draws live, excluded from capture");
+        assertEquals(1, bridge.liveDraws);
+        assertEquals(1, bridge.transitionSkips);
+        controller.noteGuiItemDraw(glintingStack(), null);
+        controller.onOverlayPost(post(ElementType.HOTBAR));
+
+        bridge.cycles++;
+        controller.frameEnd(1L);
+        assertTrue(controller.hotbarLiveAnimated());
+        assertEquals(null, controller.pendingHotbarLive());
+        assertTrue(bridge.hotbarLiveState);
+        assertEquals(null, bridge.hotbarPendingState);
+
+        // HIT frame: HOTBAR draws live, other cached elements still skip.
+        controller.setActiveForTest(true);
+        bridge.rebuilding = false;
+        bridge.canSkip = true;
+        RenderGameOverlayEvent.Pre live = pre(ElementType.HOTBAR);
+        controller.onOverlayPre(live);
+        assertFalse(live.isCanceled());
+        assertEquals(2, bridge.liveDraws);
+        controller.noteGuiItemDraw(glintingStack(), null);
+        controller.onOverlayPost(post(ElementType.HOTBAR));
+        RenderGameOverlayEvent.Pre health = pre(ElementType.HEALTH);
+        controller.onOverlayPre(health);
+        assertTrue(health.isCanceled(), "animated HOTBAR must not live-exclude other elements");
+        assertEquals(1, bridge.cachedSkips);
+    }
+
+    @Test
+    void animatedHotbarToggleOffCapturesOnlyOnFinalPass() {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.presentable = true;
+        HudCacheController controller = animatedHotbarController(bridge);
+        assertTrue(controller.hotbarLiveAnimated());
+        int invalidationsBefore = bridge.structuralInvalidations;
+
+        controller.noteHotbarObservation(false);
+        assertEquals(Boolean.FALSE, controller.pendingHotbarLive());
+        controller.beginHotbarTransitionFrame();
+        controller.beginHotbarTransitionFrame();
+        assertEquals(invalidationsBefore + 1, bridge.structuralInvalidations,
+                "toggle-off spends exactly one structural invalidation");
+
+        // Non-final pass: front face excludes HOTBAR, so it stays live.
+        bridge.rebuilding = true;
+        bridge.range = new org.soutalab.facet.vulkan.hud.HudPassPartition.Range(0, 2);
+        RenderGameOverlayEvent.Pre live = pre(ElementType.HOTBAR);
+        controller.onOverlayPre(live);
+        assertFalse(live.isCanceled());
+        assertFalse(bridge.redirectActive);
+        assertEquals(1, bridge.liveDraws);
+        controller.frameEnd(1L);
+        controller.setActiveForTest(true);
+        assertTrue(controller.hotbarLiveAnimated(),
+                "non-final pass must not apply cached classification early");
+
+        // Final pass captures HOTBAR; completion flips/composites same frame.
+        bridge.range = new org.soutalab.facet.vulkan.hud.HudPassPartition.Range(
+                10, HudCacheController.CAPTURE_SLOT_COUNT);
+        RenderGameOverlayEvent.Pre capture = pre(ElementType.HOTBAR);
+        controller.onOverlayPre(capture);
+        assertFalse(capture.isCanceled());
+        assertTrue(bridge.redirectActive, "final pass must capture HOTBAR into back face");
+        assertEquals(1, bridge.captures);
+        bridge.cycles++;
+        controller.frameEnd(1L);
+        assertFalse(controller.hotbarLiveAnimated());
+        assertEquals(null, controller.pendingHotbarLive());
+
+        controller.setActiveForTest(true);
+        bridge.rebuilding = false;
+        bridge.canSkip = true;
+        RenderGameOverlayEvent.Pre skipped = pre(ElementType.HOTBAR);
+        controller.onOverlayPre(skipped);
+        assertTrue(skipped.isCanceled(), "clear HOTBAR returns to cached HIT skip");
+        assertEquals(1, bridge.cachedSkips);
+    }
+
+    @Test
+    void pendingToggleOffCancelsWhenAnimatedContentReturns() {
+        RecordingBridge bridge = new RecordingBridge();
+        HudCacheController controller = animatedHotbarController(bridge);
+        controller.noteHotbarObservation(false);
+        controller.beginHotbarTransitionFrame();
+        int invalidations = bridge.structuralInvalidations;
+        controller.noteHotbarObservation(true);
+        assertEquals(null, controller.pendingHotbarLive());
+        assertTrue(controller.hotbarLiveAnimated());
+        controller.beginHotbarTransitionFrame();
+        assertEquals(invalidations, bridge.structuralInvalidations,
+                "cancelled transition must not spend another invalidation");
+    }
+
+    @Test
+    void pendingToggleOnDrawsLiveWhenNoFrontFaceCanCoverSuppression() {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.rebuilding = true;
+        bridge.presentable = false;
+        bridge.range = new org.soutalab.facet.vulkan.hud.HudPassPartition.Range(0, 1);
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+        controller.noteHotbarObservation(true);
+        controller.beginHotbarTransitionFrame();
+
+        RenderGameOverlayEvent.Pre hotbar = pre(ElementType.HOTBAR);
+        controller.onOverlayPre(hotbar);
+        assertFalse(hotbar.isCanceled(),
+                "first-cycle/resize shape must not hole HOTBAR behind no front face");
+        assertFalse(bridge.redirectActive,
+                "pending-live HOTBAR is excluded from capture even when drawn live");
+        assertEquals(1, bridge.liveDraws);
+        assertEquals(0, bridge.transitionSkips);
+        controller.noteGuiItemDraw(glintingStack(), null);
+        controller.onOverlayPost(post(ElementType.HOTBAR));
+        bridge.cycles++;
+        controller.frameEnd(1L);
+        assertTrue(controller.hotbarLiveAnimated());
+    }
+
+    @Test
+    void pendingToggleOnDrawsLiveWhenNoCompositeSeatPresentsFrontFace() {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.rebuilding = true;
+        bridge.presentable = true;
+        bridge.compositeWired = false;
+        bridge.range = new org.soutalab.facet.vulkan.hud.HudPassPartition.Range(0, 2);
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+        controller.noteHotbarObservation(true);
+        controller.beginHotbarTransitionFrame();
+
+        RenderGameOverlayEvent.Pre hotbar = pre(ElementType.HOTBAR);
+        controller.onOverlayPre(hotbar);
+        assertFalse(hotbar.isCanceled(),
+                "a front face nobody composites cannot cover a suppression");
+        assertFalse(bridge.redirectActive);
+        assertEquals(1, bridge.liveDraws);
+        assertEquals(0, bridge.transitionSkips);
+    }
+
+    @Test
+    void userHotbarExclusionRemovalOwesFinalPassCapture() {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.presentable = true;
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+        HudCacheController.setLiveExclusionsOverride(List.of("HOTBAR"));
+        controller.beginHotbarTransitionFrame();
+        assertEquals(1, bridge.structuralInvalidations);
+        RenderGameOverlayEvent.Pre userLive = pre(ElementType.HOTBAR);
+        controller.onOverlayPre(userLive);
+        assertFalse(userLive.isCanceled());
+        controller.onOverlayPost(post(ElementType.HOTBAR));
+
+        HudCacheController.setLiveExclusionsOverride(null);
+        controller.beginHotbarTransitionFrame();
+        assertEquals(Boolean.FALSE, controller.pendingHotbarLive(),
+                "front face excluded user-live HOTBAR, so removal owes capture");
+        assertEquals(2, bridge.structuralInvalidations);
+        bridge.rebuilding = true;
+        bridge.range = new org.soutalab.facet.vulkan.hud.HudPassPartition.Range(0, 2);
+        RenderGameOverlayEvent.Pre live = pre(ElementType.HOTBAR);
+        controller.onOverlayPre(live);
+        assertFalse(live.isCanceled());
+        assertFalse(bridge.redirectActive);
+        controller.frameEnd(1L);
+        controller.setActiveForTest(true);
+        bridge.range = new org.soutalab.facet.vulkan.hud.HudPassPartition.Range(
+                10, HudCacheController.CAPTURE_SLOT_COUNT);
+        controller.onOverlayPre(pre(ElementType.HOTBAR));
+        assertTrue(bridge.redirectActive);
+        bridge.cycles++;
+        controller.frameEnd(1L);
+        assertEquals(null, controller.pendingHotbarLive());
+        assertFalse(controller.hotbarLiveAnimated());
+    }
+
+    @Test
+    void elementAndPostAllCountersCountEachDecisionExactlyOnce() {
+        RecordingBridge bridge = new RecordingBridge();
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+
+        bridge.canSkip = true;
+        controller.onOverlayPre(pre(ElementType.HEALTH));
+        controller.onOverlayPre(pre(ElementType.CROSSHAIRS));
+        assertTrue(controller.shouldSkipPostAll());
+
+        bridge.canSkip = false;
+        bridge.rebuilding = true;
+        bridge.presentable = true;
+        bridge.range = new org.soutalab.facet.vulkan.hud.HudPassPartition.Range(0, 2);
+        controller.onOverlayPre(pre(ElementType.HEALTH));
+        controller.onOverlayPre(pre(ElementType.CHAT));
+        assertTrue(controller.shouldSkipPostAll(), "Post(ALL) slot is gated on this pass");
+
+        bridge.range = new org.soutalab.facet.vulkan.hud.HudPassPartition.Range(
+                HudCacheController.POST_ALL_SLOT, HudCacheController.CAPTURE_SLOT_COUNT);
+        assertFalse(controller.shouldSkipPostAll());
+        controller.beforePostAll();
+
+        HudCacheController.setLiveExclusionsOverride(List.of("POST_ALL"));
+        bridge.canSkip = true;
+        assertFalse(controller.shouldSkipPostAll());
+        controller.beforePostAll();
+
+        assertEquals(1, bridge.cachedSkips);
+        assertEquals(1, bridge.liveDraws);
+        assertEquals(1, bridge.captures);
+        assertEquals(1, bridge.gatedSkips);
+        assertEquals(2, bridge.postAllSkips);
+        assertEquals(1, bridge.postAllCaptures);
+        assertEquals(1, bridge.postAllLiveDraws);
     }
 
     @Test

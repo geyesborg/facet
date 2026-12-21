@@ -13,12 +13,14 @@ import net.minecraft.world.World;
 import net.minecraftforge.client.event.RenderGameOverlayEvent;
 import net.minecraftforge.fml.common.eventhandler.EventPriority;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+import org.soutalab.facet.forge.gui.GuiItemBakeController;
 import org.soutalab.facet.forge.ui.ShaderPackAccess;
 import org.soutalab.facet.vulkan.hud.HudCacheRuntime;
 import org.soutalab.facet.vulkan.hud.HudPassPartition;
 
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -29,8 +31,11 @@ import java.util.Set;
  * {@link HudCacheRuntime}'s measured scheduler with the real gui wall time.
  * <p>
  * Element classification (§2.2.2): CROSSHAIRS, VIGNETTE, HELMET, PORTAL, DEBUG and FPS_GRAPH are
- * always Live, as is anything the user names in {@code hudCacheLiveExclusions}; the first-person
- * hand is not an overlay element at all and is never touched. A cached element's
+ * always Live, as is anything the user names in {@code hudCacheLiveExclusions}. HOTBAR is also
+ * dynamically Live while an actual hotbar-element item draw glints or uses an animated sprite
+ * (#2844 seat 1), so animation runs at its intended rate instead of the bounded-refresh rate;
+ * the whole element is the granularity because the front face composites after live elements.
+ * The first-person hand is not an overlay element at all and is never touched. A cached element's
  * {@code RenderGameOverlayEvent.Pre} is cancelled - the actual CPU skip, the whole point of the
  * cache - only while the runtime reports a completed front face <em>and</em> the recorder-side
  * composite seat is wired ({@link HudCacheRuntime#compositeWired()}). Until that seat exists the
@@ -56,6 +61,19 @@ public final class HudCacheController {
         HudPassPartition.Range currentPassRange();
         /** Whether a completed front face exists to cover elements this pass suppresses. */
         boolean presentable();
+        /** Whether a recorder-side composite seat will actually present the front face. */
+        boolean compositeWired();
+        long cyclesCompleted();
+        void invalidateStructural();
+        void noteLiveElementDraw();
+        void noteCachedElementCapture();
+        void noteCachedElementSkip();
+        void noteGatedElementSkip();
+        void noteHotbarTransitionSkip();
+        void notePostAllSkipped();
+        void notePostAllCaptured();
+        void notePostAllLiveDraw();
+        void noteHotbarLiveState(boolean liveAnimated, Boolean transitionPending);
     }
 
     private static final RuntimeBridge PRODUCTION_BRIDGE = new RuntimeBridge() {
@@ -92,6 +110,66 @@ public final class HudCacheController {
         @Override
         public boolean presentable() {
             return HudCacheRuntime.presentable();
+        }
+
+        @Override
+        public boolean compositeWired() {
+            return HudCacheRuntime.compositeWired();
+        }
+
+        @Override
+        public long cyclesCompleted() {
+            return HudCacheRuntime.snapshot().cyclesCompleted();
+        }
+
+        @Override
+        public void invalidateStructural() {
+            HudCacheRuntime.invalidate(HudCacheRuntime.Invalidation.STRUCTURAL);
+        }
+
+        @Override
+        public void noteLiveElementDraw() {
+            HudCacheRuntime.noteLiveElementDraw();
+        }
+
+        @Override
+        public void noteCachedElementCapture() {
+            HudCacheRuntime.noteCachedElementCapture();
+        }
+
+        @Override
+        public void noteCachedElementSkip() {
+            HudCacheRuntime.noteCachedElementSkip();
+        }
+
+        @Override
+        public void noteGatedElementSkip() {
+            HudCacheRuntime.noteGatedElementSkip();
+        }
+
+        @Override
+        public void noteHotbarTransitionSkip() {
+            HudCacheRuntime.noteHotbarTransitionSkip();
+        }
+
+        @Override
+        public void notePostAllSkipped() {
+            HudCacheRuntime.notePostAllSkipped();
+        }
+
+        @Override
+        public void notePostAllCaptured() {
+            HudCacheRuntime.notePostAllCaptured();
+        }
+
+        @Override
+        public void notePostAllLiveDraw() {
+            HudCacheRuntime.notePostAllLiveDraw();
+        }
+
+        @Override
+        public void noteHotbarLiveState(boolean liveAnimated, Boolean transitionPending) {
+            HudCacheRuntime.noteHotbarLiveState(liveAnimated, transitionPending);
         }
     };
 
@@ -193,6 +271,18 @@ public final class HudCacheController {
     private int lastPackIdentity;
     private int lastRidingEntityId;
     private long lastRefreshNanos;
+    private boolean hotbarLiveAnimated;
+    private boolean observedHotbarAnimated;
+    private Boolean pendingHotbarLive;
+    private boolean hotbarTransitionInvalidationPending;
+    private boolean hotbarTransitionStarted;
+    private long hotbarTransitionCycleBaseline = -1L;
+    private boolean lastUserHotbarExcluded;
+    private int hotbarDrawDepth;
+    private boolean hotbarDrawAnimated;
+    private boolean hotbarStatePublished;
+    private boolean publishedHotbarLiveAnimated;
+    private Boolean publishedHotbarTransitionPending;
 
     static boolean isLiveElement(RenderGameOverlayEvent.ElementType type, Set<String> userExclusions) {
         // ALL is deliberately absent: it is the frame bracket marker, not a drawable
@@ -235,6 +325,174 @@ public final class HudCacheController {
         return isPostAllCached(LIVE_BY_NAME);
     }
 
+    boolean hotbarLiveAnimated() {
+        return this.hotbarLiveAnimated;
+    }
+
+    Boolean pendingHotbarLive() {
+        return this.pendingHotbarLive;
+    }
+
+    private void publishHotbarLiveState() {
+        if (this.hotbarStatePublished
+                && this.publishedHotbarLiveAnimated == this.hotbarLiveAnimated
+                && Objects.equals(this.publishedHotbarTransitionPending,
+                        this.pendingHotbarLive)) {
+            return;
+        }
+        this.hotbarStatePublished = true;
+        this.publishedHotbarLiveAnimated = this.hotbarLiveAnimated;
+        this.publishedHotbarTransitionPending = this.pendingHotbarLive;
+        this.bridge.noteHotbarLiveState(this.hotbarLiveAnimated, this.pendingHotbarLive);
+    }
+
+    private void clearPendingHotbarTransition() {
+        this.pendingHotbarLive = null;
+        this.hotbarTransitionInvalidationPending = false;
+        this.hotbarTransitionStarted = false;
+        this.hotbarTransitionCycleBaseline = -1L;
+        publishHotbarLiveState();
+    }
+
+    private void schedulePendingHotbarTransition(boolean targetLive) {
+        this.pendingHotbarLive = Boolean.valueOf(targetLive);
+        this.hotbarTransitionInvalidationPending = true;
+        this.hotbarTransitionStarted = false;
+        this.hotbarTransitionCycleBaseline = -1L;
+        publishHotbarLiveState();
+    }
+
+    /**
+     * Commits one actual HOTBAR element draw's animated/glint observation. The applied
+     * classification does not flip in the same frame: the front face still contains the
+     * opposite hotbar state, so a transition cycle has to complete first (see
+     * {@link #beginHotbarTransitionFrame()}).
+     */
+    void noteHotbarObservation(boolean animated) {
+        this.observedHotbarAnimated = animated;
+        if (this.pendingHotbarLive != null) {
+            if (animated == this.pendingHotbarLive.booleanValue()) {
+                publishHotbarLiveState();
+                return;
+            }
+            if (animated == this.hotbarLiveAnimated) {
+                // The content flipped back before the transition completed. The front
+                // face still matches the applied classification, so no transition is owed.
+                clearPendingHotbarTransition();
+                return;
+            }
+            // User-exclusion removal had scheduled a capture transition while the
+            // applied dynamic state was cached; animated content appearing instead
+            // means the already-excluded front face is correct and HOTBAR can go
+            // live at once.
+            this.hotbarLiveAnimated = true;
+            clearPendingHotbarTransition();
+            return;
+        }
+        if (animated != this.hotbarLiveAnimated) {
+            schedulePendingHotbarTransition(animated);
+        } else {
+            publishHotbarLiveState();
+        }
+    }
+
+    private void maybeApplyPendingHotbarTransition() {
+        if (this.pendingHotbarLive != null && this.hotbarTransitionStarted
+                && this.bridge.cyclesCompleted() > this.hotbarTransitionCycleBaseline) {
+            this.hotbarLiveAnimated = this.pendingHotbarLive.booleanValue();
+            clearPendingHotbarTransition();
+        }
+    }
+
+    /**
+     * Frame-head half of the HOTBAR transition. Toggle-on suppresses HOTBAR behind the
+     * old front face during the transition cycle (or draws it live, excluded from
+     * capture, when no front face can cover it), so the old face never composites a
+     * second hotbar over the live one. Toggle-off keeps HOTBAR live until the final
+     * pass captures it; that pass flips and composites in the same frame, so there is
+     * no missing-hotbar frame. Exactly one structural invalidation is spent to start
+     * the transition cycle.
+     */
+    void beginHotbarTransitionFrame() {
+        boolean userExcluded = LIVE_BY_NAME.contains(RenderGameOverlayEvent.ElementType.HOTBAR.name());
+        if (userExcluded) {
+            if (!this.lastUserHotbarExcluded) {
+                // The front face may still contain HOTBAR; rebuild without it. The
+                // intermediate double-draw is the pre-existing user-exclusion-change
+                // shape, bounded by this one cycle.
+                this.bridge.invalidateStructural();
+            }
+            this.lastUserHotbarExcluded = true;
+            this.hotbarLiveAnimated = this.observedHotbarAnimated;
+            if (this.pendingHotbarLive != null) {
+                clearPendingHotbarTransition();
+            } else {
+                publishHotbarLiveState();
+            }
+            return;
+        }
+        if (this.lastUserHotbarExcluded && !this.observedHotbarAnimated
+                && this.pendingHotbarLive == null) {
+            // While user-live, capture cycles excluded HOTBAR from the front face.
+            // Removing the exclusion therefore owes the same final-pass capture
+            // transition as animated content disappearing, even though the applied
+            // dynamic classification is already cached.
+            schedulePendingHotbarTransition(false);
+        }
+        this.lastUserHotbarExcluded = false;
+        if (this.pendingHotbarLive == null) {
+            publishHotbarLiveState();
+            return;
+        }
+        if (!this.hotbarTransitionStarted) {
+            if (this.hotbarTransitionInvalidationPending) {
+                this.bridge.invalidateStructural();
+                this.hotbarTransitionInvalidationPending = false;
+            }
+            this.hotbarTransitionCycleBaseline = this.bridge.cyclesCompleted();
+            this.hotbarTransitionStarted = true;
+            publishHotbarLiveState();
+        } else {
+            maybeApplyPendingHotbarTransition();
+        }
+    }
+
+    private boolean finalPass() {
+        HudPassPartition.Range range = this.bridge.currentPassRange();
+        return range != null && range.endExclusive() == CAPTURE_SLOT_COUNT;
+    }
+
+    private void beginHotbarDraw() {
+        if (this.hotbarDrawDepth == 0) {
+            this.hotbarDrawAnimated = false;
+        }
+        this.hotbarDrawDepth++;
+    }
+
+    /**
+     * RenderItem GUI-draw feed. Only item draws inside an actual HOTBAR element count;
+     * inventory/screen item draws cannot change the classification. Detection is
+     * piggybacked on draws that already happen: glint is {@code stack.hasEffect()} and
+     * animated sprites use GuiItemBakeController's identity-memoized detector, so there
+     * is no per-frame model scan. Once one animated/glinting stack is seen, the rest of
+     * this hotbar draw pays no detection cost.
+     */
+    public void noteGuiItemDraw(ItemStack stack,
+                                net.minecraft.client.renderer.block.model.IBakedModel model) {
+        if (!this.active || this.hotbarDrawDepth == 0 || this.hotbarDrawAnimated
+                || stack == null || stack.isEmpty()) {
+            return;
+        }
+        try {
+            if (stack.hasEffect() || GuiItemBakeController.INSTANCE.hasAnimatedSprite(model)) {
+                this.hotbarDrawAnimated = true;
+            }
+        } catch (RuntimeException error) {
+            // Detection must never break the draw it observes; a throwing mod stack or
+            // model simply does not live-exclude the hotbar on this draw.
+        }
+    }
+
     /**
      * True on a HIT frame when the {@code Post(ALL)} bus post itself may be skipped wholesale:
      * {@code GuiIngameMixin} cancels {@code GuiIngameForge.post(ALL)} before the event bus runs,
@@ -261,7 +519,7 @@ public final class HudCacheController {
         boolean skip = this.active && isPostAllCached()
                 && (this.bridge.canSkipCachedElements() || slotGatedOut(POST_ALL_SLOT));
         if (skip) {
-            HudCacheRuntime.notePostAllSkipped();
+            this.bridge.notePostAllSkipped();
         }
         return skip;
     }
@@ -278,7 +536,9 @@ public final class HudCacheController {
         }
         boolean capture = isPostAllCached() && this.bridge.rebuilding() && !slotGatedOut(POST_ALL_SLOT);
         if (capture) {
-            HudCacheRuntime.notePostAllCaptured();
+            this.bridge.notePostAllCaptured();
+        } else {
+            this.bridge.notePostAllLiveDraw();
         }
         this.bridge.setRedirectToBackFace(capture);
     }
@@ -288,7 +548,9 @@ public final class HudCacheController {
      * skipped outright; on a MISS frame, cached elements are redirected into the cache's back face
      * while Live elements always draw to main. Consecutive cached elements stay redirected across
      * element boundaries without toggling back to main on every {@code Post} event, avoiding
-     * redundant immediate-pass window splits during HUD cache rebuilds.
+     * redundant immediate-pass window splits during HUD cache rebuilds. Every active non-ALL
+     * element decision is counted exactly once as live, captured, HIT-skipped, pass-gated, or
+     * HOTBAR-transition-skipped for Souta's before/after measurement (#2844).
      */
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void onOverlayPre(RenderGameOverlayEvent.Pre event) {
@@ -302,12 +564,58 @@ public final class HudCacheController {
             // (shouldSkipPostAll / beforePostAll) owns the ALL decision.
             return;
         }
-        if (isLiveElement(event.getType(), LIVE_BY_NAME)) {
+        boolean hotbar = event.getType() == RenderGameOverlayEvent.ElementType.HOTBAR;
+        boolean classifiedLive = isLiveElement(event.getType(), LIVE_BY_NAME);
+        if (hotbar && !classifiedLive && this.pendingHotbarLive != null) {
+            if (this.pendingHotbarLive.booleanValue()) {
+                if (this.bridge.presentable() && this.bridge.compositeWired()
+                        && !(this.bridge.rebuilding() && finalPass())) {
+                    // Transition cycle: the old front face still presents HOTBAR
+                    // and composites this frame. Suppress the element until a
+                    // cycle excluding it completes; drawing it live now would
+                    // double-draw under the composite.
+                    event.setCanceled(true);
+                    this.bridge.setRedirectToBackFace(false);
+                    this.bridge.noteHotbarTransitionSkip();
+                    return;
+                }
+                // No old front face will composite this frame: either none can
+                // cover a suppression, no composite seat is wired, or this is
+                // the cycle's final pass, whose frame-end flip composites the
+                // new face (which excludes HOTBAR) in this same frame. Draw
+                // live while still excluding HOTBAR from capture, so the
+                // transition never drops the hotbar for a frame.
+                this.bridge.setRedirectToBackFace(false);
+                this.bridge.noteLiveElementDraw();
+                beginHotbarDraw();
+                return;
+            }
+            if (this.bridge.rebuilding() && finalPass()) {
+                // Transition cycle's final pass: capture HOTBAR into the back face.
+                // Frame end flips and composites it in this same frame.
+                this.bridge.setRedirectToBackFace(true);
+                this.bridge.noteCachedElementCapture();
+                beginHotbarDraw();
+                return;
+            }
+            // Non-final transition pass: the front face excludes HOTBAR, so it
+            // stays live until the final pass captures it.
             this.bridge.setRedirectToBackFace(false);
+            this.bridge.noteLiveElementDraw();
+            beginHotbarDraw();
+            return;
+        }
+        if (classifiedLive || (hotbar && this.hotbarLiveAnimated)) {
+            this.bridge.setRedirectToBackFace(false);
+            this.bridge.noteLiveElementDraw();
+            if (hotbar) {
+                beginHotbarDraw();
+            }
             return;
         }
         if (this.bridge.canSkipCachedElements()) {
             event.setCanceled(true);
+            this.bridge.noteCachedElementSkip();
         } else if (this.bridge.rebuilding()) {
             if (slotGatedOut(captureSlot(event.getType()))) {
                 // Not this pass's element: suppress it for this frame. The completed front
@@ -315,8 +623,21 @@ public final class HudCacheController {
                 // pass that owns its slot captures it later in this same cycle.
                 event.setCanceled(true);
                 this.bridge.setRedirectToBackFace(false);
+                this.bridge.noteGatedElementSkip();
             } else {
                 this.bridge.setRedirectToBackFace(true);
+                this.bridge.noteCachedElementCapture();
+                if (hotbar) {
+                    beginHotbarDraw();
+                }
+            }
+        } else {
+            // No HIT skip and no rebuild pass (first cycle not presentable, composite
+            // unwired, or cache warming): the element draws live on main.
+            this.bridge.setRedirectToBackFace(false);
+            this.bridge.noteLiveElementDraw();
+            if (hotbar) {
+                beginHotbarDraw();
             }
         }
     }
@@ -327,10 +648,18 @@ public final class HudCacheController {
      * {@code Post(ALL)} is itself a cached element - its redirect state is decided by
      * {@link #beforePostAll()} immediately before the bus post, and {@link #frameEnd(long)}
      * (the tail of {@code func_175180_a}) always restores main-target recording afterwards.
+     * HOTBAR Post additionally commits the animated/glint observation gathered from the
+     * element's actual item draws; redirect behaviour is unchanged.
      */
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void onOverlayPost(RenderGameOverlayEvent.Post event) {
-        // No-op by design; see class contract above.
+        if (event.getType() == RenderGameOverlayEvent.ElementType.HOTBAR
+                && this.hotbarDrawDepth > 0) {
+            this.hotbarDrawDepth--;
+            if (this.hotbarDrawDepth == 0) {
+                noteHotbarObservation(this.hotbarDrawAnimated);
+            }
+        }
     }
 
     /** Frame head, called from GuiIngameMixin at the head of func_175180_a. */
@@ -377,6 +706,7 @@ public final class HudCacheController {
         }
         HudCacheRuntime.noteScreenClosed();
         this.active = true;
+        beginHotbarTransitionFrame();
         ScaledResolution resolution = new ScaledResolution(mc);
         int width = resolution.getScaledWidth();
         int height = resolution.getScaledHeight();
@@ -435,7 +765,12 @@ public final class HudCacheController {
             this.bridge.setRedirectToBackFace(false);
             this.bridge.onFrameEnd(guiNanos);
             this.bridge.compositeFrontIfReady();
+            maybeApplyPendingHotbarTransition();
         }
+        // A HOTBAR Pre cancelled by a later listener may never pair with a Post;
+        // never let its draw depth leak into the next frame's item draws.
+        this.hotbarDrawDepth = 0;
+        this.hotbarDrawAnimated = false;
         this.active = false;
     }
 

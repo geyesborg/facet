@@ -186,6 +186,10 @@ public abstract class RenderItemMixin {
      */
     @Inject(method = { "func_191962_a", "renderItemModelIntoGUI" }, at = @At("HEAD"), cancellable = true, require = 0)
     private void facet$guiItemBakeHead(ItemStack stack, int x, int y, IBakedModel bakedmodel, CallbackInfo info) {
+        // #2844 seat 1: piggyback animated/glint detection on the actual GUI item
+        // draw. HudCacheController ignores this outside an active HOTBAR element,
+        // so inventory/screen draws cannot change HUD classification.
+        org.soutalab.facet.forge.hud.HudCacheController.INSTANCE.noteGuiItemDraw(stack, bakedmodel);
         if (org.soutalab.facet.forge.gui.GuiItemBakeController.INSTANCE
                 .onRenderItemModelIntoGuiHead(stack, x, y, bakedmodel)) {
             info.cancel();

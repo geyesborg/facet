@@ -88,6 +88,7 @@ public final class GuiItemBakeController {
 
     private final RuntimeBridge bridge;
     private final IdentityHashMap<IBakedModel, ModelInfo> modelInfoCache = new IdentityHashMap<>(64);
+    private final IdentityHashMap<IBakedModel, Boolean> animatedSpriteCache = new IdentityHashMap<>(64);
     private final GuiItemBakeCache.LookupResult lookupResult = new GuiItemBakeCache.LookupResult();
 
     private int lastPackIdentity;
@@ -109,9 +110,59 @@ public final class GuiItemBakeController {
     /** Clears model-info memo and invalidates all baked cells on resource reload. */
     public void onResourceReload() {
         this.modelInfoCache.clear();
+        this.animatedSpriteCache.clear();
         this.activeBakeSlot = UNUSED_SLOT;
         this.nestingDepth = 0;
         this.bridge.invalidateAll();
+    }
+
+    /**
+     * Whether any quad of {@code model} uses an animated sprite. This is deliberately
+     * separate from bake eligibility: a tinted or light-carrying model is ineligible for
+     * the bake cache, but its animated sprite still has to live-exclude the HUD hotbar
+     * (#2844 seat 1). Memoized by model identity until resource reload, so actual item
+     * draws pay one identity lookup after the first draw of a model. A model whose quad
+     * query throws answers false for this draw and is not memoized.
+     */
+    public boolean hasAnimatedSprite(IBakedModel model) {
+        if (model == null) {
+            return false;
+        }
+        Boolean cached = this.animatedSpriteCache.get(model);
+        if (cached != null) {
+            return cached.booleanValue();
+        }
+        boolean animated;
+        try {
+            animated = scanAnimatedSprite(model);
+        } catch (RuntimeException error) {
+            return false;
+        }
+        if (this.animatedSpriteCache.size() >= MODEL_INFO_CAP) {
+            this.animatedSpriteCache.clear();
+        }
+        this.animatedSpriteCache.put(model, Boolean.valueOf(animated));
+        return animated;
+    }
+
+    static boolean scanAnimatedSprite(IBakedModel model) {
+        for (int i = 0; i < 7; i++) {
+            EnumFacing face = i < FACINGS.length ? FACINGS[i] : null;
+            List<BakedQuad> quads = model.getQuads((IBlockState) null, face, 0L);
+            if (quads == null) {
+                continue;
+            }
+            for (BakedQuad quad : quads) {
+                if (quad == null) {
+                    continue;
+                }
+                TextureAtlasSprite sprite = quad.getSprite();
+                if (sprite != null && sprite.hasAnimationMetadata()) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
