@@ -370,6 +370,21 @@ public final class HudCacheController {
      */
     void noteHotbarObservation(boolean animated) {
         this.observedHotbarAnimated = animated;
+        if (LIVE_BY_NAME.contains(RenderGameOverlayEvent.ElementType.HOTBAR.name())) {
+            // User-live: HOTBAR already draws live and capture cycles exclude it
+            // from the front face, so the observation is absorbed into the
+            // applied classification at once. Scheduling a toggle-on here would
+            // survive an exclusion removal that happens before the next active
+            // frame head (settings screen bypass) and then suppress HOTBAR
+            // behind a front face that already excludes it.
+            this.hotbarLiveAnimated = animated;
+            if (this.pendingHotbarLive != null) {
+                clearPendingHotbarTransition();
+            } else {
+                publishHotbarLiveState();
+            }
+            return;
+        }
         if (this.pendingHotbarLive != null) {
             if (animated == this.pendingHotbarLive.booleanValue()) {
                 publishHotbarLiveState();
