@@ -343,7 +343,9 @@ public final class ShaderManager {
         // program stays bound for this frame and the key state stays
         // uncommitted, so the next preDraw retries the same variant - by then
         // the abandoned compile's harvest normally makes it a cache hit.
-        final Program program = cache.getOrCreate(vkPacked, currentFKScratch, fkLen);
+        // Deferral requires a fallback: with no program bound yet, the variant
+        // compiles synchronously rather than dropping the frame's draws.
+        final Program program = cache.getOrCreate(vkPacked, currentFKScratch, fkLen, currentProgram != null);
         if (program == null) {
             return;
         }
