@@ -94,6 +94,8 @@ public final class CommandBufferProcessor {
             case GLCommand.COPY_TEX_IMAGE_1D -> out.writeCopyTexImage1D(raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt());
             case GLCommand.COPY_TEX_SUB_IMAGE_1D -> out.writeCopyTexSubImage1D(raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt());
             case GLCommand.COPY_TEX_SUB_IMAGE_3D -> out.writeCopyTexSubImage3D(raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt());
+            case GLCommand.TEX_IMAGE_2D_OFFSET -> out.writeTexImage2DOffset(raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), readOffset(raw));
+            case GLCommand.TEX_SUB_IMAGE_2D_OFFSET -> out.writeTexSubImage2DOffset(raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), readOffset(raw));
             case GLCommand.COLOR -> out.writeColor(raw.readFloat(), raw.readFloat(), raw.readFloat(), raw.readFloat());
             case GLCommand.SECONDARY_COLOR -> out.writeSecondaryColor(raw.readFloat(), raw.readFloat(), raw.readFloat());
             case GLCommand.CLEAR_COLOR -> out.writeClearColor(raw.readFloat(), raw.readFloat(), raw.readFloat(), raw.readFloat());
@@ -156,6 +158,13 @@ public final class CommandBufferProcessor {
     }
 
     /** Reads a counted inline float block, flipped ready for the write side. */
+    /** Reads a 64-bit buffer offset stored as a hi/lo int pair (the stream has no long form). */
+    private static long readOffset(CommandBuffer raw) {
+        final long hi = raw.readInt();
+        final long lo = raw.readInt() & 0xFFFFFFFFL;
+        return (hi << 32) | lo;
+    }
+
     private static FloatBuffer readFloats(CommandBuffer raw) {
         final int count = raw.readInt();
         final FloatBuffer fb = FloatBuffer.allocate(count);

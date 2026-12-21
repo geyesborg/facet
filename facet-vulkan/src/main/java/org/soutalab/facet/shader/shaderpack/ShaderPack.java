@@ -842,7 +842,21 @@ public class ShaderPack {
 	static String readProperties(Path shaderPath, String name) {
 		try {
 			// Property files should be encoded in ISO_8859_1.
-			byte[] bytes = Files.readAllBytes(shaderPath.resolve(name));
+			byte[] bytes;
+			try {
+				bytes = Files.readAllBytes(shaderPath.resolve(name));
+			} catch (NoSuchFileException missing) {
+				// Windows-authored packs ship shaders.PROPERTIES; inside a zip or on a
+				// case-sensitive file system the exact lowercase name misses and the
+				// file is silently dead. The stem stays exact, the canonical
+				// lowercase spelling above wins when both ship, and only absence
+				// falls through - a present but unreadable file still errors below.
+				if (!name.endsWith(".properties")) {
+					throw missing;
+				}
+				bytes = Files.readAllBytes(shaderPath.resolve(
+						name.substring(0, name.length() - ".properties".length()) + ".PROPERTIES"));
+			}
 			// An editor that saves UTF-8 with a signature puts EF BB BF first; read as ISO_8859_1
 			// those are three stray characters glued to the first key, so BOM+clouds=off set a key
 			// named "\u00ef\u00bb\u00bfclouds" and BOM+#ifdef was no longer a directive.

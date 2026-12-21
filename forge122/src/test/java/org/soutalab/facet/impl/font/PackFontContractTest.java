@@ -126,6 +126,39 @@ class PackFontContractTest {
     }
 
     @Test
+    void uppercaseSheetAndSidecarAreConsumed() throws IOException {
+        Map<String, byte[]> files = new HashMap<>();
+        files.put("textures/font/ascii.png", png(sheet(128, 8)));
+        files.put("mcpatcher/font/ascii.PNG", png(sheet(128, 5)));
+        files.put("mcpatcher/font/ascii.PROPERTIES",
+                "width.65=3\nblur=true\n".getBytes(StandardCharsets.UTF_8));
+        // The game resource stack throws for a missing file instead of
+        // returning null; the probe must treat that as absent.
+        PackFont.Resources throwing = path -> {
+            byte[] bytes = files.get(path);
+            if (bytes == null) throw new IOException("missing " + path);
+            return new ByteArrayInputStream(bytes);
+        };
+        PackFont.Page page = PackFont.load("textures/font/ascii.png", throwing);
+        assertNotNull(page);
+        assertEquals("mcpatcher/font/ascii.PNG", page.path());
+        assertNotNull(page.metrics());
+        int[] widths = new int[256];
+        page.metrics().install(widths);
+        assertEquals(3, widths[65]);
+        assertTrue(page.metrics().linear());
+
+        // Lowercase spelling wins when both ship in the same root, and an
+        // uppercase sidecar still supplies a lowercase sheet.
+        files.put("mcpatcher/font/ascii.png", png(sheet(128, 8)));
+        page = PackFont.load("textures/font/ascii.png", throwing);
+        assertNotNull(page);
+        assertEquals("mcpatcher/font/ascii.png", page.path());
+        page.metrics().install(widths);
+        assertEquals(3, widths[65]);
+    }
+
+    @Test
     void missingOrMalformedSheetsYieldNoPage() throws IOException {
         assertNull(PackFont.load("textures/font/ascii.png", resources(Map.of())));
         Map<String, byte[]> files = new HashMap<>();

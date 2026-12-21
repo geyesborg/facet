@@ -119,6 +119,39 @@ class MobPackScannerMixedRootContractTest {
     }
 
     @Test
+    void uppercasePropertiesExtensionRulesAreConsumed() throws IOException {
+        MobPackScanner.MobAsset asset = MobPackScanner.scan(PackResourceSource.ofMap(Map.of(
+                "assets/minecraft/optifine/random/entity/zombie/zombie.PROPERTIES",
+                props("skins.1=2\nbiomes.1=desert\n"),
+                "assets/minecraft/optifine/random/entity/zombie/zombie2.png", PNG)))
+                .index().lookup(ZOMBIE);
+
+        assertNotNull(asset, "uppercase-extension rule file is not silently dead");
+        assertEquals("assets/minecraft/optifine/random/entity/zombie/zombie.PROPERTIES",
+                asset.propertiesPath(), "the asset reports the pack's actual spelling");
+        assertEquals(List.of(2), asset.rules().entries().get(0).skins());
+
+        MobPackScanner.MobAsset mixed = MobPackScanner.scan(PackResourceSource.ofMap(Map.of(
+                "assets/minecraft/mcpatcher/mob/zombie/zombie.Properties",
+                props("skins.1=3\n"))))
+                .index().lookup(ZOMBIE);
+        assertNotNull(mixed, "mixed-case extension is consumed too");
+        assertEquals(List.of(3), mixed.rules().entries().get(0).skins());
+
+        MobPackScanner.MobAsset both = MobPackScanner.scan(PackResourceSource.ofMap(Map.of(
+                "assets/minecraft/mcpatcher/mob/zombie/zombie.properties",
+                props("skins.1=2\n"),
+                "assets/minecraft/mcpatcher/mob/zombie/zombie.PROPERTIES",
+                props("skins.1=3\n"))))
+                .index().lookup(ZOMBIE);
+        assertNotNull(both);
+        assertEquals("assets/minecraft/mcpatcher/mob/zombie/zombie.properties",
+                both.propertiesPath(), "lowercase spelling wins when both ship");
+        assertEquals(List.of(2), both.rules().entries().get(0).skins(),
+                "the uppercase twin is not a second rule file");
+    }
+
+    @Test
     void singleHalfAssetsKeepTheirShape() throws IOException {
         MobPackScanner.MobAsset rulesOnly = MobPackScanner.scan(PackResourceSource.ofMap(Map.of(
                 "assets/minecraft/mcpatcher/mob/zombie/zombie.properties",
