@@ -21,7 +21,8 @@ import java.util.TreeMap;
  *
  * <p>Layout: {@code assets/<namespace>/<root>/<kind>/...} where
  * {@code root} is {@code mcpatcher} (Facet's primary spelling) or
- * {@code optifine} (the compatibility spelling), and {@code kind} is
+ * {@code optifine} (the compatibility spelling), either in any case,
+ * and {@code kind} is
  * {@code ctm} or {@code cit}. When the same relative rule file exists
  * under both roots of one namespace, the {@code mcpatcher} copy wins
  * and the {@code optifine} copy is not scanned twice. Files are
@@ -98,15 +99,16 @@ public final class McPatcherPackScanner {
             }
         }
         candidates.sort(Comparator.naturalOrder());
-        // The .properties extension is recognised case-insensitively
-        // (a Windows-authored pack may ship glass.PROPERTIES), but the
-        // canonical lowercase spelling wins when both ship, and two
-        // non-canonical spellings of one file scan once, in path order.
+        // The root folder and the .properties extension are recognised
+        // case-insensitively (a Windows-authored pack may ship
+        // OPTIFINE/ctm/glass.PROPERTIES), but the canonical lowercase
+        // spelling wins when both ship, and two non-canonical spellings
+        // of one file scan once, in path order.
         Map<String, String> byCanonical = new LinkedHashMap<>();
         for (String path : candidates) {
-            String canonical = canonicalPropertiesPath(path);
+            String canonical = canonicalPackPath(path);
             String kept = byCanonical.get(canonical);
-            if (kept == null || (path.endsWith(".properties") && !kept.endsWith(".properties"))) {
+            if (kept == null || spellingRank(path) > spellingRank(kept)) {
                 byCanonical.put(canonical, path);
             }
         }
@@ -415,21 +417,26 @@ public final class McPatcherPackScanner {
         sorted.sort(Comparator.naturalOrder());
         Map<CustomColors.Channel, String> out = new HashMap<>();
         for (String root : List.of("mcpatcher", "optifine")) {
-            // The extension is recognised case-insensitively (a
-            // Windows-authored pack may ship water.PNG), but the
-            // canonical lowercase spelling wins when both ship, so
-            // exact .png names are claimed before other cases.
-            for (boolean exactPng : List.of(true, false)) {
-                for (String path : sorted) {
-                    String[] seg = path.split("/");
-                    if (seg.length != 5 || !seg[0].equals("assets") || !seg[2].equals(root)
-                            || !seg[3].equals("colormap")
-                            || seg[4].endsWith(".png") != exactPng) {
-                        continue;
-                    }
-                    for (CustomColors.Channel channel : CustomColors.Channel.values()) {
-                        if (isChannelColormap(seg[4], channel)) {
-                            out.putIfAbsent(channel, path);
+            // The root folder and the extension are recognised
+            // case-insensitively (a Windows-authored pack may ship
+            // OPTIFINE/colormap/water.PNG), but the canonical lowercase
+            // spelling wins when both ship, so exact root/.png names
+            // are claimed before other cases.
+            for (boolean exactRoot : List.of(true, false)) {
+                for (boolean exactPng : List.of(true, false)) {
+                    for (String path : sorted) {
+                        String[] seg = path.split("/");
+                        if (seg.length != 5 || !seg[0].equals("assets")
+                                || !seg[2].equalsIgnoreCase(root)
+                                || seg[2].equals(root) != exactRoot
+                                || !seg[3].equals("colormap")
+                                || seg[4].endsWith(".png") != exactPng) {
+                            continue;
+                        }
+                        for (CustomColors.Channel channel : CustomColors.Channel.values()) {
+                            if (isChannelColormap(seg[4], channel)) {
+                                out.putIfAbsent(channel, path);
+                            }
                         }
                     }
                 }
@@ -474,7 +481,7 @@ public final class McPatcherPackScanner {
             if (seg.length < 4 || !seg[0].equals("assets")) {
                 continue;
             }
-            if (!seg[2].equals("mcpatcher") && !seg[2].equals("optifine")) {
+            if (canonicalRoot(seg[2]) == null) {
                 continue;
             }
             String root = "assets/" + seg[1] + "/" + seg[2];
@@ -535,7 +542,7 @@ public final class McPatcherPackScanner {
         for (String path : paths) {
             String[] seg = path.split("/");
             if (seg.length == 5 && seg[0].equals("assets") && seg[3].equals("colormap")
-                    && (seg[2].equals("mcpatcher") || seg[2].equals("optifine"))) {
+                    && canonicalRoot(seg[2]) != null) {
                 for (CustomColors.Channel channel : CustomColors.Channel.values()) {
                     if (isChannelColormap(seg[4], channel)) {
                         out.add(path);
@@ -626,7 +633,7 @@ public final class McPatcherPackScanner {
         for (String path : allPaths) {
             String[] seg = path.split("/");
             if (seg.length == 4 && seg[0].equals("assets") && isStemProperties(seg[3], "emissive")
-                    && (seg[2].equals("mcpatcher") || seg[2].equals("optifine"))) {
+                    && canonicalRoot(seg[2]) != null) {
                 found.add(path);
             }
         }
@@ -640,11 +647,11 @@ public final class McPatcherPackScanner {
         Set<String> honoured = new HashSet<>();
         Map<String, String> byCanonical = new LinkedHashMap<>();
         for (String path : found) {
-            String canonical = canonicalPropertiesPath(path);
+            String canonical = canonicalPackPath(path);
             String kept = byCanonical.get(canonical);
             if (kept == null) {
                 byCanonical.put(canonical, path);
-            } else if (path.endsWith(".properties") && !kept.endsWith(".properties")) {
+            } else if (spellingRank(path) > spellingRank(kept)) {
                 honoured.add(kept);
                 byCanonical.put(canonical, path);
             } else {
@@ -657,8 +664,8 @@ public final class McPatcherPackScanner {
         for (String path : configs) {
             String[] seg = path.split("/");
             String twin = "assets/" + seg[1] + "/mcpatcher/emissive.properties";
-            boolean shadowed = seg[2].equals("optifine") && configs.stream()
-                    .anyMatch(c -> canonicalPropertiesPath(c).equals(twin));
+            boolean shadowed = "optifine".equals(canonicalRoot(seg[2])) && configs.stream()
+                    .anyMatch(c -> canonicalPackPath(c).equals(twin));
             if (shadowed) {
                 honoured.add(path);
             } else {
@@ -706,7 +713,7 @@ public final class McPatcherPackScanner {
     private static boolean hasMcpatcherTwin(List<String> candidates, Layout optifineLayout) {
         String twin = "assets/" + optifineLayout.namespace() + "/mcpatcher/" + optifineLayout.subpath();
         for (String candidate : candidates) {
-            if (canonicalPropertiesPath(candidate).equals(twin)) {
+            if (canonicalPackPath(candidate).equals(twin)) {
                 return true;
             }
         }
@@ -733,6 +740,59 @@ public final class McPatcherPackScanner {
         return hasPropertiesExtension(path)
                 ? path.substring(0, path.length() - ".properties".length()) + ".properties"
                 : path;
+    }
+
+    /**
+     * The canonical spelling of a pack root folder, or null when
+     * {@code segment} is neither root: a Windows-authored pack may ship
+     * {@code OPTIFINE/} or {@code MCPATCHER/} in a zip or on a
+     * case-sensitive filesystem, and the exact-lowercase match left
+     * every rule under it silently dead.
+     */
+    private static String canonicalRoot(String segment) {
+        if (segment.equalsIgnoreCase("mcpatcher")) {
+            return "mcpatcher";
+        }
+        if (segment.equalsIgnoreCase("optifine")) {
+            return "optifine";
+        }
+        return null;
+    }
+
+    /**
+     * {@code path} with its root folder and .properties extension in
+     * the canonical lowercase spelling, so two spellings of one file
+     * dedupe and shadow across cases; the scanned path itself keeps
+     * the pack's actual spelling.
+     */
+    private static String canonicalPackPath(String path) {
+        String canonical = canonicalPropertiesPath(path);
+        String[] seg = canonical.split("/", -1);
+        if (seg.length >= 4 && seg[0].equals("assets")) {
+            String root = canonicalRoot(seg[2]);
+            if (root != null) {
+                seg[2] = root;
+                return String.join("/", seg);
+            }
+        }
+        return canonical;
+    }
+
+    /**
+     * How canonical a spelling is, for both-ship precedence: an exact
+     * lowercase root outranks an exact lowercase extension, so
+     * {@code optifine/glass.PROPERTIES} beats
+     * {@code OPTIFINE/glass.properties} and the fully lowercase
+     * spelling beats both.
+     */
+    private static int spellingRank(String path) {
+        String[] seg = path.split("/", -1);
+        int rank = path.endsWith(".properties") ? 1 : 0;
+        if (seg.length >= 4 && seg[0].equals("assets")
+                && seg[2].equals(canonicalRoot(seg[2]))) {
+            rank += 2;
+        }
+        return rank;
     }
 
     /** {@code block_<name>.properties} ⇒ matchBlocks {@code <name>}; anything else infers nothing. */
@@ -777,18 +837,19 @@ public final class McPatcherPackScanner {
         if (seg.length < 4 || !seg[0].equals("assets")) {
             return null;
         }
-        if (!seg[2].equals("mcpatcher") && !seg[2].equals("optifine")) {
+        String root = canonicalRoot(seg[2]);
+        if (root == null) {
             return null;
         }
         // MP-5: color.properties sits directly under the root, not in a kind directory.
         if (seg.length == 4 && isStemProperties(seg[3], "color")) {
-            return new Layout(seg[1], seg[2], "color", "color.properties");
+            return new Layout(seg[1], root, "color", "color.properties");
         }
         // The global CIT config also sits directly under the root in the
         // OptiDocs spelling; the cit/cit.properties form is a cit-kind
         // path the scan loop recognises by subpath.
         if (seg.length == 4 && isStemProperties(seg[3], "cit")) {
-            return new Layout(seg[1], seg[2], "citglobal", "cit.properties");
+            return new Layout(seg[1], root, "citglobal", "cit.properties");
         }
         if (seg.length < 5) {
             return null;
@@ -806,6 +867,6 @@ public final class McPatcherPackScanner {
         // Canonical extension spelling, so cit/cit.PROPERTIES is the
         // global config and root twins shadow across spellings; the
         // scanned path itself keeps the pack's actual spelling.
-        return new Layout(seg[1], seg[2], seg[3], canonicalPropertiesPath(sub.toString()));
+        return new Layout(seg[1], root, seg[3], canonicalPropertiesPath(sub.toString()));
     }
 }
