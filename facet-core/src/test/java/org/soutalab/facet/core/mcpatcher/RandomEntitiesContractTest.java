@@ -518,12 +518,14 @@ class RandomEntitiesContractTest {
 
     @Test
     void unsupportedConditionsFailClosedInsteadOfBroadening() {
-        // Conditions Facet cannot evaluate yet, an unknown key, and a
-        // case-misspelling: none may be dropped, or the gated skin would
-        // match every mob and shadow the later plain entry.
+        // Conditions Facet cannot evaluate yet and an unknown key:
+        // none may be dropped, or the gated skin would match every mob
+        // and shadow the later plain entry. (A case variant of a
+        // supported key such as Baby.1 is not here: since #3261 it
+        // parses as the canonical baby.1 condition.)
         List<String> conditions = List.of(
                 "name.1=Bob", "colors.1=red",
-                "health.1=50", "moonPhase.1=0", "sizes.1=2", "frobnicate.1=x", "Baby.1=true",
+                "health.1=50", "moonPhase.1=0", "sizes.1=2", "frobnicate.1=x",
                 // Documented nbt.N.TAG ends in the tag name, not the
                 // entry index; it must fail closed like the rest.
                 "nbt.1.Potion=minecraft:strength", "nbt.1.display.Name=Bob");
