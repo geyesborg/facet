@@ -578,8 +578,14 @@ public final class McPatcherPackScanner {
     private record EmissiveConfig(String suffix, Set<String> honoured) {
     }
 
-    /** One parsed {@code emissive.properties}: declared suffix (null when absent/invalid). */
-    private record DeclaredSuffix(String suffix, boolean cleanKeys) {
+    /**
+     * One parsed {@code emissive.properties}: declared suffix (null when
+     * absent/invalid), whether it carries no keys beyond
+     * {@code suffix.emissive}, and whether that key was present at all —
+     * the last distinguishes a file that declares nothing (honoured)
+     * from a declared-but-invalid suffix (still reported).
+     */
+    private record DeclaredSuffix(String suffix, boolean cleanKeys, boolean suffixKeyPresent) {
     }
 
     /**
@@ -589,10 +595,12 @@ public final class McPatcherPackScanner {
      * shadowed copy is neither applied nor reported. A valid declared
      * suffix replaces the default {@code _e}; an absent, unreadable, or
      * invalid declaration keeps the default. A config counts as honoured
-     * (and leaves the unsupported list) only when the suffix it declares
-     * is the one applied and it carries no keys beyond
-     * {@code suffix.emissive} — unknown keys are config Facet does not
-     * implement and stay reported even when the suffix applies.
+     * (and leaves the unsupported list) only when it carries no keys
+     * beyond {@code suffix.emissive} and either the suffix it declares
+     * is the one applied or it declares no suffix at all — an empty or
+     * comment-only file asks for nothing (#3124), while unknown keys are
+     * config Facet does not implement and stay reported even when the
+     * suffix applies.
      */
     private static EmissiveConfig emissiveConfig(PackResourceSource source, List<String> allPaths) {
         List<String> configs = new ArrayList<>();
@@ -628,7 +636,8 @@ public final class McPatcherPackScanner {
             applied = first.suffix();
         }
         for (Map.Entry<String, DeclaredSuffix> e : declared.entrySet()) {
-            if (applied.equals(e.getValue().suffix()) && e.getValue().cleanKeys()) {
+            DeclaredSuffix d = e.getValue();
+            if (d.cleanKeys() && (applied.equals(d.suffix()) || !d.suffixKeyPresent())) {
                 honoured.add(e.getKey());
             }
         }
@@ -639,7 +648,7 @@ public final class McPatcherPackScanner {
         try {
             byte[] bytes = source.read(path);
             if (bytes == null) {
-                return new DeclaredSuffix(null, false);
+                return new DeclaredSuffix(null, false, true);
             }
             McPatcherProperties props = McPatcherProperties.parse(new InputStreamReader(
                     new ByteArrayInputStream(bytes), StandardCharsets.UTF_8));
@@ -648,10 +657,10 @@ public final class McPatcherPackScanner {
                     ? value.trim() : null;
             boolean clean = props.asMap().keySet().stream()
                     .allMatch(key -> key.equals("suffix.emissive"));
-            return new DeclaredSuffix(suffix, clean);
+            return new DeclaredSuffix(suffix, clean, value != null);
         } catch (IOException | RuntimeException e) {
             // Unreadable config: default pairing, still reported unsupported.
-            return new DeclaredSuffix(null, false);
+            return new DeclaredSuffix(null, false, true);
         }
     }
 
