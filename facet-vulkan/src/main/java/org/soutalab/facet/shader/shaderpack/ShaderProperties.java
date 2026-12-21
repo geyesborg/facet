@@ -335,6 +335,9 @@ public class ShaderProperties {
 				if (refuseDottedPassName(key, pass)) {
 					return;
 				}
+				if (refuseSlashEdgedPassName(key, pass)) {
+					return;
+				}
 				float scale, offsetX = 0.0f, offsetY = 0.0f;
 				String[] parts = value.strip().split("\\s+");
 
@@ -375,6 +378,9 @@ public class ShaderProperties {
 				if (refuseDottedPassName(key, pass)) {
 					return;
 				}
+				if (refuseSlashEdgedPassName(key, pass)) {
+					return;
+				}
                 final String[] parts = value.strip().split("\\s+");
 
 				if (parts.length != 2) {
@@ -394,6 +400,9 @@ public class ShaderProperties {
 					return;
 				}
 				if (refuseDottedPassName(key, pass)) {
+					return;
+				}
+				if (refuseSlashEdgedPassName(key, pass)) {
 					return;
 				}
 				String token = singleToken(value);
@@ -502,6 +511,9 @@ public class ShaderProperties {
 					return;
 				}
 				if (refuseDottedPassName(key, pass)) {
+					return;
+				}
+				if (refuseSlashEdgedPassName(key, pass)) {
 					return;
 				}
 				// The pointer reaches vkCmdDispatchIndirect unchecked downstream
@@ -1022,6 +1034,24 @@ public class ShaderProperties {
 		}
 		ShaderLogger.LOGGER.warn("Ignoring directive \"" + key
 				+ "\" in shaders.properties: dotted pass name \"" + pass + "\"");
+		return true;
+	}
+
+	// A leading or trailing slash in a scale. / size.buffer. /
+	// alphaTest. / indirect. name (scale./composite,
+	// alphaTest.composite/) keys the override map by a name no
+	// program or buffer lookup can ever match - the phantom-entry
+	// shape above. program.<name>.enabled already refuses a
+	// leading/trailing slash in the program name; these four
+	// handlers refuse empty and dotted names but not this one.
+	// Dimension-qualified names (world0/composite) carry the
+	// slash inside and are unchanged, as are plain names.
+	private boolean refuseSlashEdgedPassName(String key, String pass) {
+		if (!pass.startsWith("/") && !pass.endsWith("/")) {
+			return false;
+		}
+		ShaderLogger.LOGGER.warn("Ignoring directive \"" + key
+				+ "\" in shaders.properties: slash-edged pass name \"" + pass + "\"");
 		return true;
 	}
 
