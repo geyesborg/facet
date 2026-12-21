@@ -58,12 +58,14 @@ class BlendEquationSeparateIDisplayListTest {
 
         CommandBuffer out = new CommandBuffer();
         CommandBuffer raw = recorder.getBuffer();
+        raw.resetRead();
         while (raw.hasRemaining()) {
             CommandBufferProcessor.copyCommand(raw, out);
         }
         assertEquals(16, out.size());
         assertEquals(GLCommand.BLEND_EQUATION_SEPARATE_I, memGetInt(out.address()));
         assertEquals(16, GLCommand.getCommandSize(GLCommand.BLEND_EQUATION_SEPARATE_I, out.address()));
+        out.resetRead();
         assertEquals(GLCommand.BLEND_EQUATION_SEPARATE_I, out.readInt());
         assertEquals(2, out.readInt());
         assertEquals(GL_FUNC_SUBTRACT, out.readInt());
