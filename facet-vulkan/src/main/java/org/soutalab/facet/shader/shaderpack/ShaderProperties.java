@@ -359,7 +359,8 @@ public class ShaderProperties {
 			});
 
 			handlePassDirective("alphaTest.", key, value, pass -> {
-				if ("off".equals(value) || "false".equals(value)) {
+				String token = singleToken(value);
+				if ("off".equals(token) || "false".equals(token)) {
 					alphaTestOverrides.put(pass, AlphaTestOverride.OFF);
 					return;
 				}
@@ -422,7 +423,7 @@ public class ShaderProperties {
 					return;
 				}
 
-				if ("off".equals(value)) {
+				if ("off".equals(singleToken(value))) {
 					blendModeOverrides.put(pass, BlendModeOverride.OFF);
 					return;
 				}
