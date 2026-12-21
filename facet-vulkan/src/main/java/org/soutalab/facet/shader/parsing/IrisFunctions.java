@@ -710,6 +710,14 @@ public class IrisFunctions {
 				// #443: GLSL genType step(float, genType) and step(genType, genType)
 				IrisFunctions.addScalarVecBinary("step", (edge, x) -> (x < edge) ? 0.0f : 1.0f);
 				IrisFunctions.addVecVecBinary("step", (edge, x) -> (x < edge) ? 0.0f : 1.0f);
+
+				// GLSL pack/unpack (packSnorm2x16, packUnorm2x16,
+				// packHalf2x16, packSnorm4x8, packUnorm4x8 and the
+				// five unpack forms) were unregistered, so a custom
+				// uniform using any of them dropped whole. GLSL
+				// returns uint; Facet has no uint type, so the int
+				// carries the same bits.
+				IrisFunctions.addPackUnpack();
 			}
 
 			{
@@ -2734,6 +2742,74 @@ public class IrisFunctions {
 				}
 			});
 		}
+	}
+
+	interface PackComponentOp {
+		int apply(float value);
+	}
+
+	interface UnpackComponentOp {
+		float apply(int bits);
+	}
+
+	// GLSL pack/unpack: the first component goes in the least
+	// significant bits. Snorm clamps to [-1, 1] and scales by
+	// 32767 (2x16) or 127 (4x8); unorm clamps to [0, 1] and
+	// scales by 65535 or 255; both round to nearest. Unpack
+	// divides back, snorm clamping the -32768/-128 endpoint to
+	// -1. Components are copied out before the next parameter
+	// is evaluated; fresh result per evaluation.
+	static void addPackUnpack() {
+		addPack("packSnorm2x16", 2, 16,
+				v -> Math.round(Math.max(-1.0f, Math.min(1.0f, v)) * 32767.0f));
+		addPack("packUnorm2x16", 2, 16,
+				v -> Math.round(Math.max(0.0f, Math.min(1.0f, v)) * 65535.0f));
+		addPack("packHalf2x16", 2, 16, Float::floatToFloat16);
+		addPack("packSnorm4x8", 4, 8,
+				v -> Math.round(Math.max(-1.0f, Math.min(1.0f, v)) * 127.0f));
+		addPack("packUnorm4x8", 4, 8,
+				v -> Math.round(Math.max(0.0f, Math.min(1.0f, v)) * 255.0f));
+		addUnpack("unpackSnorm2x16", 2, 16,
+				bits -> Math.max(-1.0f, Math.min(1.0f, (short) bits / 32767.0f)));
+		addUnpack("unpackUnorm2x16", 2, 16, bits -> (bits & 0xFFFF) / 65535.0f);
+		addUnpack("unpackHalf2x16", 2, 16, bits -> Float.float16ToFloat((short) bits));
+		addUnpack("unpackSnorm4x8", 4, 8,
+				bits -> Math.max(-1.0f, Math.min(1.0f, (byte) bits / 127.0f)));
+		addUnpack("unpackUnorm4x8", 4, 8, bits -> (bits & 0xFF) / 255.0f);
+	}
+
+	static void addPack(String name, int size, int bits, PackComponentOp op) {
+		VectorType type = floatVecType(size);
+		int mask = (1 << bits) - 1;
+		add(name, new AbstractTypedFunction(Type.Int, new Type[]{type}) {
+			@Override
+			public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+				params[0].evaluateTo(context, functionReturn);
+				float[] components = floatVecComponents(functionReturn.objectReturn);
+				int packed = 0;
+				for (int i = 0; i < components.length; i++) {
+					packed |= (op.apply(components[i]) & mask) << (i * bits);
+				}
+				functionReturn.intReturn = packed;
+			}
+		});
+	}
+
+	static void addUnpack(String name, int size, int bits, UnpackComponentOp op) {
+		VectorType type = floatVecType(size);
+		int mask = (1 << bits) - 1;
+		add(name, new AbstractTypedFunction(type, new Type[]{Type.Int}) {
+			@Override
+			public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+				params[0].evaluateTo(context, functionReturn);
+				int packed = functionReturn.intReturn;
+				float[] out = new float[size];
+				for (int i = 0; i < size; i++) {
+					out[i] = op.apply((packed >>> (i * bits)) & mask);
+				}
+				functionReturn.objectReturn = buildFloatVec(out);
+			}
+		});
 	}
 
 	static void addScalarScalarVecTernary(String name, FloatTernaryOp op) {
