@@ -994,9 +994,13 @@ public class ShaderProperties {
 			// column-count key no menu entry can select, the
 			// dotted sibling of the empty name above (this
 			// handler claims the key before the screen. list
-			// handler can judge it). Refuse log-and-drop here;
-			// named and any-case forms are unchanged.
-			if (affixStrippedKey.indexOf('.') >= 0) {
+			// handler can judge it). A slash in the name
+			// (screen.foo/bar.columns) is the same phantom: a
+			// sub-screen name has no dimension-qualified form,
+			// so any slash is malformed. Refuse log-and-drop
+			// here; named and any-case forms are unchanged.
+			if (affixStrippedKey.indexOf('.') >= 0
+					|| affixStrippedKey.indexOf('/') >= 0) {
 				ShaderLogger.LOGGER.warn("Ignoring malformed screen columns directive \"" + key
 						+ "\" in shaders.properties: expected screen.<name>.columns");
 				return true;
