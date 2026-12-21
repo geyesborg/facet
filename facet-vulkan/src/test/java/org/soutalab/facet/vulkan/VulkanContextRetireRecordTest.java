@@ -93,6 +93,23 @@ class VulkanContextRetireRecordTest {
     }
 
     @Test
+    void recordsStayBoundedWhenNoDrainerRuns() throws Exception {
+        VulkanContext context = bareContext();
+        // No pack executor drains while shaders are off, so retirements
+        // recorded in that mode must not accumulate without bound: past
+        // the record cap the window degrades to unattributed instead.
+        for (long handle = 1L; handle <= 5000L; handle++) {
+            context.noteImageViewRetired(handle);
+        }
+        VulkanContext.RetiredViews drained = context.drainRetiredViews(0L);
+        assertTrue(drained.unattributed(),
+                "overflow degrades the window to the conservative unattributed form");
+        assertTrue(drained.handles().length <= 4096,
+                "the record map stays bounded without a drainer, got " + drained.handles().length);
+        assertTrue(drained.watermark() > 0L);
+    }
+
+    @Test
     void watermarkNeverSkipsAnUnseenRecord() throws Exception {
         VulkanContext context = bareContext();
         context.noteImageViewRetired(111L);
