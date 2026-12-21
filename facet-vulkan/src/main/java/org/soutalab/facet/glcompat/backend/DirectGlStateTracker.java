@@ -1172,6 +1172,15 @@ public final class DirectGlStateTracker {
     }
 
     public void polygonMode(int face, int mode) {
+        // Only GL_POINT/GL_LINE/GL_FILL (0x1B00-0x1B02) are modes;
+        // anything else is GL_INVALID_ENUM and leaves both faces'
+        // recorded modes untouched, rather than being answered back
+        // by GL_POLYGON_MODE and consumed by the raster sync. The
+        // face argument itself is guarded separately.
+        if (mode < 0x1B00 || mode > 0x1B02) {
+            recordError(0x0500); // GL_INVALID_ENUM
+            return;
+        }
         // The face argument routes the value: GL_FRONT (0x0404) moves only the front's
         // mode, GL_BACK (0x0405) only the back's, GL_FRONT_AND_BACK (0x0408) both. The
         // state key consumes the front's (see the field's note).
