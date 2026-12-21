@@ -136,7 +136,7 @@ class LightmapRefreshSupplyContractTest {
                 "no mirror stays a failure");
         assertFalse(recorder.facet$uploadLightmapOwnerPixels(mirror(16, 16), new int[64], 8),
                 "a mirror without full content stays a failure");
-        String supply = window(read(RECORDER), "private boolean facet$uploadLightmapOwnerPixels(", 2600);
+        String supply = window(read(RECORDER), "private boolean facet$uploadLightmapOwnerPixels(", 3400);
         assertTrue(supply.contains("return usable && image.hasFullContent();"),
                 "usable gates the answer, so the exact-pixels uploadFromImage=false case still succeeds");
     }
