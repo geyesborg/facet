@@ -43,7 +43,13 @@ class ProgramUppercaseExtensionContractTest {
         assertTrue(programs.getCompositeFinal().orElseThrow().getFragmentSource()
                         .orElse("").contains("0.25"),
                 "the uppercase-extension fragment source must be the one read");
-        assertTrue(programs.getComposite()[0].getFragmentSource().orElse("").contains("0.5"),
-                "lowercase composite.fsh must win over composite.FSH");
+        // On a case-insensitive filesystem (Windows) composite.fsh and
+        // composite.FSH are the same file, so the two spellings cannot
+        // coexist and the preference order is untestable there; the
+        // uppercase-consumption assertions above still run everywhere.
+        if (!Files.isSameFile(shaders.resolve("composite.fsh"), shaders.resolve("composite.FSH"))) {
+            assertTrue(programs.getComposite()[0].getFragmentSource().orElse("").contains("0.5"),
+                    "lowercase composite.fsh must win over composite.FSH");
+        }
     }
 }
