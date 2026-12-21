@@ -168,6 +168,20 @@ public final class McPatcherPackScanner {
                     refusals.put(path, "unimplemented CTM key(s) " + unimplemented);
                     continue;
                 }
+                // Range-expansion total budget (#2773 ruling): repeated
+                // individually-legal wide tokens expand unbounded in sum,
+                // paid here in sprite paths and again in CtmRule tiles/
+                // weights. Refuse the rule whole, named, before expanding
+                // tiles= or the metadata= seat that shares the shape.
+                String budgetRefusal = TileRef.budgetRefusal("tiles", props.tokens("tiles"));
+                if (budgetRefusal == null) {
+                    budgetRefusal = TileRange.budgetRefusal("metadata", props.tokens("metadata"));
+                }
+                if (budgetRefusal != null) {
+                    skipped.add(path);
+                    refusals.put(path, budgetRefusal);
+                    continue;
+                }
                 String dir = path.substring(0, path.lastIndexOf('/'));
                 String assetsRoot = "assets/" + l.namespace();
                 List<TileRef> tiles = TileRef.expand(props.tokens("tiles"), dir, assetsRoot);
