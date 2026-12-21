@@ -1216,6 +1216,14 @@ public final class DirectGlStateTracker {
     }
 
     public void polygonMode(int face, int mode) {
+        if (face != 0x0404 && face != 0x0405 && face != 0x0408) {
+            // GL_INVALID_ENUM: face must be GL_FRONT, GL_BACK or
+            // GL_FRONT_AND_BACK; anything else is an error and leaves
+            // both faces' recorded state unchanged (it used to fall
+            // into the GL_FRONT_AND_BACK branch and move both).
+            recordError(0x0500); // GL_INVALID_ENUM
+            return;
+        }
         // Only GL_POINT/GL_LINE/GL_FILL (0x1B00-0x1B02) are modes;
         // anything else is GL_INVALID_ENUM and leaves both faces'
         // recorded modes untouched, rather than being answered back
@@ -1258,6 +1266,14 @@ public final class DirectGlStateTracker {
     }
 
     public void stencilFuncSeparate(int face, int func, int ref, int mask) {
+        if (face != 0x0404 && face != 0x0405 && face != 0x0408) {
+            // GL_INVALID_ENUM: face must be GL_FRONT, GL_BACK or
+            // GL_FRONT_AND_BACK; anything else is an error and leaves
+            // both faces' recorded state unchanged (it used to fall
+            // into the GL_FRONT_AND_BACK branch and move both).
+            recordError(0x0500); // GL_INVALID_ENUM
+            return;
+        }
         if (!isCompareFunc(func)) {
             recordError(0x0500); // GL_INVALID_ENUM
             return;
@@ -1289,6 +1305,14 @@ public final class DirectGlStateTracker {
     }
 
     public void stencilOpSeparate(int face, int sfail, int dpfail, int dppass) {
+        if (face != 0x0404 && face != 0x0405 && face != 0x0408) {
+            // GL_INVALID_ENUM: face must be GL_FRONT, GL_BACK or
+            // GL_FRONT_AND_BACK; anything else is an error and leaves
+            // both faces' recorded state unchanged (it used to fall
+            // into the GL_FRONT_AND_BACK branch and move both).
+            recordError(0x0500); // GL_INVALID_ENUM
+            return;
+        }
         // GL_KEEP/GL_ZERO/GL_REPLACE/GL_INCR/GL_INCR_WRAP/GL_DECR/
         // GL_DECR_WRAP/GL_INVERT only; anything else is GL_INVALID_ENUM
         // and leaves every recorded action unchanged.
@@ -1322,6 +1346,14 @@ public final class DirectGlStateTracker {
     }
 
     public void stencilMaskSeparate(int face, int mask) {
+        if (face != 0x0404 && face != 0x0405 && face != 0x0408) {
+            // GL_INVALID_ENUM: face must be GL_FRONT, GL_BACK or
+            // GL_FRONT_AND_BACK; anything else is an error and leaves
+            // both faces' recorded state unchanged (it used to fall
+            // into the GL_FRONT_AND_BACK branch and move both).
+            recordError(0x0500);
+            return;
+        }
         if (face == 0x0405) { // GL_BACK
             this.stencilBackWriteMask = mask;
         } else if (face == 0x0404) { // GL_FRONT
