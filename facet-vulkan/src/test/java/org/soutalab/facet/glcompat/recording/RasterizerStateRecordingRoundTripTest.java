@@ -35,6 +35,7 @@ class RasterizerStateRecordingRoundTripTest {
 
         CommandBuffer out = new CommandBuffer();
         CommandBuffer raw = recorder.getBuffer();
+        raw.resetRead();
         while (raw.hasRemaining()) {
             CommandBufferProcessor.copyCommand(raw, out);
         }
@@ -55,6 +56,7 @@ class RasterizerStateRecordingRoundTripTest {
         assertEquals(expected.length, i);
         assertEquals(end, ptr, "size walk must end exactly at the buffer end");
 
+        out.resetRead();
         assertEquals(GLCommand.POLYGON_OFFSET_CLAMP, out.readInt());
         assertEquals(1.5f, out.readFloat());
         assertEquals(-2.0f, out.readFloat());
