@@ -41,6 +41,38 @@ class PropertiesUppercaseExtensionContractTest {
     }
 
     @Test
+    void uppercaseStemIsReadAndExactStemOutranksExactExtension(@TempDir Path dir) throws IOException {
+        Files.writeString(dir.resolve("SHADERS.PROPERTIES"), "clouds=both\n", StandardCharsets.ISO_8859_1);
+        assertEquals("clouds=both\n", ShaderPack.readProperties(dir, "shaders.properties"));
+
+        Files.writeString(dir.resolve("shaders.PROPERTIES"), "clouds=extension\n", StandardCharsets.ISO_8859_1);
+        assertEquals("clouds=extension\n", ShaderPack.readProperties(dir, "shaders.properties"),
+                "an exact stem outranks the both-uppercase spelling");
+
+        Files.writeString(dir.resolve("SHADERS.properties"), "clouds=stem\n", StandardCharsets.ISO_8859_1);
+        assertEquals("clouds=extension\n", ShaderPack.readProperties(dir, "shaders.properties"),
+                "an exact stem outranks an exact extension");
+
+        Files.writeString(dir.resolve("DIMENSION.properties"), "dimension.world0=0\n", StandardCharsets.ISO_8859_1);
+        assertEquals("dimension.world0=0\n", ShaderPack.readProperties(dir, "dimension.properties"),
+                "an uppercase stem alone is read");
+
+        Files.writeString(dir.resolve("shaders.properties"), "clouds=exact\n", StandardCharsets.ISO_8859_1);
+        assertEquals("clouds=exact\n", ShaderPack.readProperties(dir, "shaders.properties"),
+                "the canonical lowercase spelling wins when all ship");
+    }
+
+    @Test
+    void uppercaseStemBlockPropertiesStillMaps(@TempDir Path dir) throws IOException {
+        Files.writeString(dir.resolve("BLOCK.properties"), "block.100=minecraft:stone\n", StandardCharsets.ISO_8859_1);
+
+        ShaderPackOptions options = new ShaderPackOptions(new IncludeGraph(dir, ImmutableList.of()), Map.of());
+        IdMap idMap = new IdMap(dir, options, List.of(new StringPair("MC_VERSION", "11202")));
+        assertEquals(List.of(new NamespacedId("minecraft", "stone")),
+                idMap.getBlockProperties().get(100).stream().map(entry -> entry.getId()).toList());
+    }
+
+    @Test
     void uppercaseShadersPropertiesStillApplies(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("gbuffers_basic.vsh"), "#version 120\nvoid main() { gl_Position = ftransform(); }\n");
         Files.writeString(dir.resolve("gbuffers_basic.fsh"), "#version 120\nvoid main() { gl_FragData[0] = vec4(1.0); }\n");
