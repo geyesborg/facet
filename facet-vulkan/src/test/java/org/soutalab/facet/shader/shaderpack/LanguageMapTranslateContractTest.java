@@ -95,4 +95,21 @@ class LanguageMapTranslateContractTest {
         LanguageMap map = new LanguageMap(lang);
         assertEquals(Optional.of("Underscore"), map.translate("en_us", "option.SHADOWS"));
     }
+
+    @Test
+    void canonicalLowercaseFileWinsACaseCollision(@TempDir Path dir) throws IOException {
+        Path lang = Files.createDirectory(dir.resolve("lang"));
+        // every case spelling of one file loads (the name is lowercased), so
+        // when several ship the canonical lowercase filename must win
+        // deterministically, not whichever Files.list happens to yield last
+        Files.writeString(lang.resolve("EN_US.LANG"), "option.SHADOWS=Upper\n", StandardCharsets.UTF_8);
+        Files.writeString(lang.resolve("en_US.lang"), "option.SHADOWS=MixedStem\n", StandardCharsets.UTF_8);
+        Files.writeString(lang.resolve("en_us.LANG"), "option.SHADOWS=UpperExt\n", StandardCharsets.UTF_8);
+        Files.writeString(lang.resolve("en_us.lang"), "option.SHADOWS=Canonical\n", StandardCharsets.UTF_8);
+        // a lone uppercase-extension file still loads on its own
+        Files.writeString(lang.resolve("de_de.LANG"), "option.SHADOWS=Schatten\n", StandardCharsets.UTF_8);
+        LanguageMap map = new LanguageMap(lang);
+        assertEquals(Optional.of("Canonical"), map.translate("en_us", "option.SHADOWS"));
+        assertEquals(Optional.of("Schatten"), map.translate("de_DE", "option.SHADOWS"));
+    }
 }
