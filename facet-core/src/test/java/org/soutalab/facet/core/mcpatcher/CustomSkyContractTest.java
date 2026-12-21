@@ -557,8 +557,8 @@ class CustomSkyContractTest {
         assertTrue(typo.layer().biomes().isEmpty());
         assertEquals(java.util.Set.of(SkyLayer.Weather.CLEAR), typo.layer().weather());
 
-        // A fully-known G5 layer gains no warnings, and a known-but-
-        // profile-inapplicable key (fade= in G5) is not warned about here.
+        // A fully-known G5 layer gains no warnings except the known-but-
+        // profile-inapplicable key (fade= in G5), which warns by name (#2784).
         SkyLayer.ParseResult known = SkyLayer.parse(
                 McPatcherProperties.parse(base
                         + "source=./sky1.png\nblend=add\nrotate=true\nspeed=1\naxis=0 0 1\n"
@@ -566,14 +566,17 @@ class CustomSkyContractTest {
                         + "days=0-7\ndaysLoop=8\ntransition=1\nfade=false\n"),
                 G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
         assertTrue(known.isValid(), String.valueOf(known.rejectionReason()));
-        assertEquals(List.of(), known.warnings());
+        assertEquals(List.of("key 'fade' is inapplicable under OPTIFINE_G5; ignored"),
+                known.warnings());
 
-        // MCPatcher profile: unknown keys warn the same way, known keys do not.
+        // MCPatcher profile: unknown keys warn, and the known-but-inapplicable
+        // biomes= warns by name too instead of silently widening (#2784).
         SkyLayer.ParseResult mc = SkyLayer.parse(
                 McPatcherProperties.parse("fade=false\nbiomes=plains\nbiome=plains\n"),
                 MC_PATH, SkyLayer.Profile.MCPATCHER);
         assertTrue(mc.isValid());
-        assertEquals(List.of("unknown key 'biome' ignored"), mc.warnings());
+        assertEquals(List.of("key 'biomes' is inapplicable under MCPATCHER; ignored",
+                "unknown key 'biome' ignored"), mc.warnings());
     }
 
     @Test
