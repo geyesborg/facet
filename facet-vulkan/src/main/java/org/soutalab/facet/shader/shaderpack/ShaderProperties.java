@@ -752,13 +752,15 @@ public class ShaderProperties {
 		handler.accept(program);
 	}
 
-	// "".split(" +") is [""] and a leading space yields a leading "",
+	// "".split("\\s+") is [""] and leading whitespace yields a leading "",
 	// so empty tokens are dropped: an empty directive means an empty
 	// list (an empty screen, no phantom feature flag), not one phantom
-	// empty element.
+	// empty element. Lists are whitespace-separated like every
+	// neighbouring directive, so a tab separates two options instead of
+	// joining them into one phantom token that never matches.
 	private static List<String> splitWhitespacedList(String value) {
 		final List<String> elements = new ArrayList<>();
-		for (String element : value.split(" +")) {
+		for (String element : value.split("\\s+")) {
 			if (!element.isEmpty()) {
 				elements.add(element);
 			}
