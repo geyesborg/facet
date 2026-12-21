@@ -54,6 +54,8 @@ public final class HudCacheController {
     interface RuntimeBridge {
         boolean canSkipCachedElements();
         boolean rebuilding();
+        /** Whether a rebuild cycle is active, including between its pass frames. */
+        boolean cycleActive();
         void setRedirectToBackFace(boolean active);
         void onFrameEnd(long guiNanos);
         void compositeFrontIfReady();
@@ -85,6 +87,11 @@ public final class HudCacheController {
         @Override
         public boolean rebuilding() {
             return HudCacheRuntime.rebuilding();
+        }
+
+        @Override
+        public boolean cycleActive() {
+            return HudCacheRuntime.cycleActive();
         }
 
         @Override
