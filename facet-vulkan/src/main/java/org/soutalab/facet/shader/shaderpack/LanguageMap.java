@@ -38,8 +38,14 @@ public class LanguageMap {
 		try (Stream<Path> stream = Files.list(root)) {
 			// Sorted so that when both en-us.lang and en_us.lang ship, the canonical
 			// underscore spelling wins deterministically ('-' sorts before '_').
+			// The exact-name tie-break does the same for case spellings of one
+			// file (en_us.lang vs en_US.LANG tie on the lowercased key, and
+			// uppercase sorts before lowercase), so the canonical lowercase
+			// filename loads last and wins instead of Files.list order deciding.
 			stream.filter(path -> !Files.isDirectory(path))
-					.sorted(java.util.Comparator.comparing(path -> path.getFileName().toString().toLowerCase(Locale.ROOT)))
+					.sorted(java.util.Comparator
+							.comparing((Path path) -> path.getFileName().toString().toLowerCase(Locale.ROOT))
+							.thenComparing(path -> path.getFileName().toString()))
 					.forEach(path -> {
 				// Also note that OptiFine uses a property scheme for loading language entries to keep parity with other
 				// OptiFine features
