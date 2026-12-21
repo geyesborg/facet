@@ -1606,6 +1606,20 @@ public class ShaderProperties {
 		try {
 			final int index = Integer.parseInt(indexStr);
 
+			// Only the canonical spelling names a buffer:
+			// bufferObject.01 / bufferObject.+1 / bufferObject.-0
+			// parse to 1/1/0 and silently overwrite the canonical
+			// bufferObject.1/0 entry depending on file order, the
+			// alias shape the per-buffer blend target already
+			// refuses for colortex01/colortex+1. Refuse
+			// log-and-drop; canonical 0-8 and the reserved-range
+			// refusal below are unchanged.
+			if (!indexStr.equals(Integer.toString(index))) {
+				ShaderLogger.LOGGER.error("Invalid buffer object index \"" + indexStr
+						+ "\": expected bufferObject.<0-8>");
+				return;
+			}
+
 			if (index < 0 || index > 8) {
 				ShaderLogger.LOGGER.error("SSBO index " + index + " is outside 0-8, buffers 9+ are reserved");
 				return;
