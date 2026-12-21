@@ -147,8 +147,48 @@ public final class DirectGlShaderCompiler {
                 : new SpirvModuleBundle(vertexWords, fragmentWords, geometryWords);
         return new CompiledProgram(
                 bundle,
-                translated.attributes(), translated.uniforms(), translated.uniformBlockSize(),
+                consumedAttributes(translated.attributes(), vertexWords),
+                translated.uniforms(), translated.uniformBlockSize(),
                 translated.samplers(), translated.fragOutputCount(), translated.blocks(), null);
+    }
+
+    /**
+     * The translator's attribute table, reduced to the attributes the compiled
+     * vertex module actually consumes. The translator registers every attribute
+     * the source mentions - a legacy shader can mention gl_Normal in dead code,
+     * and the fixed-function generator declares it for states whose generated
+     * main never reads it - but shaderc's optimizer drops an input the entry
+     * point never loads from the module's interface, so the registered table
+     * named an attribute the pipeline must not describe (the validation
+     * layer's WARNING-Shader-OutputNotConsumed, location 4 in the E2EE census
+     * runs; the sink-side intersection in PR #3102 could not drop it because
+     * the program's own table still carried it). GL's own definition agrees:
+     * an attribute the program does not use is not active, and
+     * glGetActiveAttrib / glGetAttribLocation answer accordingly. Reflection
+     * reads the entry point's interface list, which the optimizer has already
+     * pruned to consumed inputs; if reflection itself fails, the translator's
+     * table stands unchanged rather than risk dropping a live attribute.
+     */
+    static List<ModGlslTranslator.Attribute> consumedAttributes(
+            List<ModGlslTranslator.Attribute> declared, int[] vertexWords) {
+        java.util.Set<Integer> consumed = new java.util.HashSet<>();
+        try {
+            for (org.soutalab.facet.vulkan.pack.SpirvReflection.InterfaceVariable input
+                    : org.soutalab.facet.vulkan.pack.SpirvReflection.reflect(vertexWords).inputs()) {
+                if (input.location() >= 0) {
+                    consumed.add(input.location());
+                }
+            }
+        } catch (RuntimeException failure) {
+            return declared;
+        }
+        List<ModGlslTranslator.Attribute> kept = new java.util.ArrayList<>(declared.size());
+        for (ModGlslTranslator.Attribute attribute : declared) {
+            if (consumed.contains(attribute.location())) {
+                kept.add(attribute);
+            }
+        }
+        return List.copyOf(kept);
     }
 
     /** Translates and compiles one compute program. */
