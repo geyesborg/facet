@@ -90,6 +90,45 @@ class MobPackScannerUppercaseFolderContractTest {
     }
 
     @Test
+    void uppercaseAssetsFolderLoadsAndCanonicalSpellingWinsBothShip() throws IOException {
+        PackResourceSource source = PackResourceSource.ofMap(Map.ofEntries(
+                Map.entry("ASSETS/minecraft/optifine/random/entity/zombie/zombie2.png", PNG),
+                Map.entry("ASSETS/minecraft/optifine/random/entity/zombie/zombie.properties",
+                        rules("2")),
+                // Both spellings of one sheet/rule: canonical assets wins.
+                Map.entry("ASSETS/minecraft/optifine/mob/cow/cow2.png", PNG),
+                Map.entry("assets/minecraft/optifine/mob/cow/cow2.png", PNG),
+                Map.entry("ASSETS/minecraft/optifine/mob/cow/cow.properties", rules("2")),
+                Map.entry("assets/minecraft/optifine/mob/cow/cow.properties", rules("1"))));
+
+        MobPackScanner.Index index = MobPackScanner.scan(source).index();
+
+        MobPackScanner.MobAsset zombie = index
+                .lookup("assets/minecraft/textures/entity/zombie/zombie.png");
+        assertNotNull(zombie);
+        assertEquals(List.of(
+                "assets/minecraft/textures/entity/zombie/zombie.png",
+                "ASSETS/minecraft/optifine/random/entity/zombie/zombie2.png"),
+                zombie.variants(),
+                "uppercase ASSETS loads, reported in the pack's actual spelling");
+        assertEquals("ASSETS/minecraft/optifine/random/entity/zombie/zombie.properties",
+                zombie.propertiesPath());
+        assertEquals(1, zombie.rules().entries().size());
+
+        MobPackScanner.MobAsset cow = index
+                .lookup("assets/minecraft/textures/entity/cow/cow.png");
+        assertNotNull(cow);
+        assertEquals(List.of(
+                "assets/minecraft/textures/entity/cow/cow.png",
+                "assets/minecraft/optifine/mob/cow/cow2.png"), cow.variants(),
+                "canonical lowercase assets wins when both spellings ship");
+        assertEquals("assets/minecraft/optifine/mob/cow/cow.properties",
+                cow.propertiesPath());
+        assertEquals(List.of(1), cow.rules().entries().get(0).skins(),
+                "the canonical rule file is the one parsed");
+    }
+
+    @Test
     void entityPathBelowKindFolderStaysExact() throws IOException {
         PackResourceSource source = PackResourceSource.ofMap(Map.ofEntries(
                 // Entity folder/stem case is not a folder-name spelling.
