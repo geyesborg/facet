@@ -14,10 +14,11 @@ import org.soutalab.facet.core.mcpatcher.PackResourceSource;
 /**
  * Scans a {@link PackResourceSource} for G5 CEM {@code .jem} models exclusively under
  * {@code assets/minecraft/optifine/cem/<modelName>.jem} ({@code mcpatcher/cem} is ignored per G5).
- * The {@code optifine/cem} folder segments and the extension are recognised
- * case-insensitively ({@code OPTIFINE/CEM/cow.JEM} loads; the canonical
- * lowercase folder wins when both spellings ship, folder rank outranking
- * extension), while {@code assets/minecraft} and the model stem stay exact
+ * The {@code assets/optifine/cem} folder segments and the extension are
+ * recognised case-insensitively ({@code ASSETS/minecraft/OPTIFINE/CEM/cow.JEM}
+ * loads; the canonical lowercase folder wins when both spellings ship,
+ * folder rank outranking extension), while the {@code minecraft}
+ * namespace and the model stem stay exact
  * and the pack's actual folder spelling is carried into the model path so
  * external {@code .jpm} references resolve inside it.
  * Any {@code .jem} that fails validation is rejected as a whole and recorded in {@link Result#skipped()}.
@@ -113,21 +114,28 @@ public final class CemPackScanner {
 
     /**
      * Spelling rank of a path under the CEM folders, or {@code -1} when it
-     * is not under them. {@code assets/minecraft/} stays exact; the
-     * {@code optifine/cem} segments are recognised in any case (a
-     * Windows-authored pack may ship {@code OPTIFINE/CEM/} in a zip or on a
-     * case-sensitive filesystem). Folder rank outranks extension rank, so
+     * is not under them. The {@code minecraft} namespace stays exact; the
+     * {@code assets/optifine/cem} segments are recognised in any case (a
+     * Windows-authored pack may ship {@code ASSETS/minecraft/OPTIFINE/CEM/}
+     * in a zip or on a case-sensitive filesystem, as Sky/Mob already
+     * accept for {@code assets}). Folder rank outranks extension rank, so
      * the canonical lowercase directory wins both-ship even against a
      * lowercase-extension file in an uppercase directory.
      */
     private static int spellingRank(String path) {
         String assets = "assets/minecraft/";
         String folders = "optifine/cem/";
-        if (path.length() < CEM_PREFIX.length() || !path.startsWith(assets)
+        if (path.length() < CEM_PREFIX.length()
+                || !path.regionMatches(true, 0, "assets", 0, "assets".length())
+                || !path.regionMatches(false, "assets".length(), "/minecraft/",
+                        0, "/minecraft/".length())
                 || !path.regionMatches(true, assets.length(), folders, 0, folders.length())) {
             return -1;
         }
         int folderRank = 0;
+        if (!path.regionMatches(false, 0, "assets", 0, "assets".length())) {
+            folderRank++;
+        }
         if (!path.regionMatches(false, assets.length(), "optifine", 0, "optifine".length())) {
             folderRank++;
         }
