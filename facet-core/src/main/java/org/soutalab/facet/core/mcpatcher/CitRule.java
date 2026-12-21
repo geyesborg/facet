@@ -189,10 +189,38 @@ public record CitRule(
             return fallback;
         }
         try {
-            return Integer.parseInt(v.trim());
+            return parsePlainInt(v.trim());
         } catch (NumberFormatException e) {
             return fallback;
         }
+    }
+
+    /**
+     * Plain whole-number spelling only: digits with a leading {@code -}
+     * only before a non-zero value (so {@code -5} stays).
+     * {@link Integer#parseInt} would otherwise accept a leading
+     * {@code +} ({@code weight=+5}) and signed zero
+     * ({@code weight=-0}) as the plain form, even though the grammar
+     * writes neither and a garbled weight already refuses the rule
+     * whole.
+     */
+    private static int parsePlainInt(String t) {
+        int start = t.startsWith("-") ? 1 : 0;
+        if (start == t.length()) {
+            throw new NumberFormatException(t);
+        }
+        boolean nonZero = false;
+        for (int i = start; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (c < '0' || c > '9') {
+                throw new NumberFormatException(t);
+            }
+            nonZero |= c != '0';
+        }
+        if (start == 1 && !nonZero) {
+            throw new NumberFormatException(t);
+        }
+        return Integer.parseInt(t);
     }
 
     private static boolean booleanValue(McPatcherProperties props, String key, boolean fallback) {
@@ -570,7 +598,7 @@ public record CitRule(
 
     private static boolean validInt(String s) {
         try {
-            Integer.parseInt(s.trim());
+            parsePlainInt(s.trim());
             return true;
         } catch (NumberFormatException e) {
             return false;
