@@ -66,7 +66,7 @@ class ShadowCullGpuParamsContractTest {
                 mainFrustum, mainPose, shadowDistance, desc)) {
             return false;
         }
-        return gateDistance < 0.0f || TerrainCullStage.sectionWithinDistance(shadowPose, desc, gateDistance);
+        return gateDistance < 0.0f || TerrainCullStage.sectionWithinDistance(mainPose != null ? mainPose : shadowPose, desc, gateDistance);
     }
 
     @Test
@@ -200,6 +200,38 @@ class ShadowCullGpuParamsContractTest {
                 }
             }
         }
+    }
+
+    @Test
+    void distanceGateMeasuresFromTheMainCameraNotTheShadowCamera() {
+        // shadowDistanceRenderMul culls geometry outside
+        // shadowDistance * mul blocks from the camera (the main pose), not
+        // from the shadow camera, which the feeder retreats 100 blocks
+        // along the light direction. Complementary Unbound declares
+        // shadowDistanceRenderMul = 1.0, so the retreat must not eat the
+        // far half of its shadow range (or, at a short shadow distance,
+        // the terrain around the player).
+        MemorySegment ubo = newUbo();
+        CameraPose mainPose = new CameraPose(0, 64, 0, 0.0f, 0.0f);
+        // Shadow camera retreated 100 blocks in -x from the player.
+        CameraPose shadowPose = new CameraPose(-100, 64, 0, -90.0f, 0.0f);
+        float gate = 192.0f;
+        // Centre x=184: inside the gate from the main camera, 284 from the
+        // shadow camera. Centre x=-200: inside the gate from the shadow
+        // camera (100), outside it from the main camera.
+        SectionDesc farSide = section(11, 4, 0);
+        SectionDesc nearSide = section(-13, 4, 0);
+
+        ShadowCullGpuParams.pack(ubo, ShadowCulling.DEFAULTS, box(1000), shadowPose,
+                box(1000), mainPose, 192.0f, gate);
+        assertTrue(ShadowCullGpuParams.evaluatePacked(ubo, farSide),
+                "GPU: a caster inside the gate from the camera is kept");
+        assertFalse(ShadowCullGpuParams.evaluatePacked(ubo, nearSide),
+                "GPU: a caster outside the gate from the camera is culled");
+        assertTrue(cpuReference(ShadowCulling.DEFAULTS, box(1000), shadowPose,
+                box(1000), mainPose, 192.0f, gate, farSide));
+        assertFalse(cpuReference(ShadowCulling.DEFAULTS, box(1000), shadowPose,
+                box(1000), mainPose, 192.0f, gate, nearSide));
     }
 
     @Test
