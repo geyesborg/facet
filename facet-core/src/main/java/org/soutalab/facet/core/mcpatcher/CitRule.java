@@ -510,8 +510,51 @@ public record CitRule(
                 && Math.abs((long) range[1] - (long) range[0]) > TileRange.MAX_RANGE_SPAN;
     }
 
+    /**
+     * Plain mask spelling only: decimal digits with a leading {@code -}
+     * only before a non-zero value (so {@code -1} stays), or plain hex
+     * digits after {@code 0x}. {@link Integer#parseInt} and
+     * {@link Integer#parseUnsignedInt} would otherwise accept a leading
+     * {@code +} ({@code damageMask=+5}, {@code damageMask=0x+5}) and
+     * signed zero ({@code damageMask=-0}) as the plain form, even though
+     * the grammar writes neither and a garbled mask already refuses the
+     * rule whole.
+     */
+    private static boolean plainMask(String t) {
+        if (t.startsWith("0x") || t.startsWith("0X")) {
+            if (t.length() == 2) {
+                return false;
+            }
+            for (int i = 2; i < t.length(); i++) {
+                char c = t.charAt(i);
+                boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+                        || (c >= 'A' && c <= 'F');
+                if (!hex) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        int start = t.startsWith("-") ? 1 : 0;
+        if (start == t.length()) {
+            return false;
+        }
+        boolean nonZero = false;
+        for (int i = start; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+            nonZero |= c != '0';
+        }
+        return start == 0 || nonZero;
+    }
+
     private static boolean validMask(String s) {
         String t = s.trim();
+        if (!plainMask(t)) {
+            return false;
+        }
         try {
             if (t.startsWith("0x") || t.startsWith("0X")) {
                 // A 32-bit mask: 0xFFFFFFFF keeps every bit, so parse it unsigned.
@@ -551,6 +594,9 @@ public record CitRule(
             return null;
         }
         String t = s.trim();
+        if (!plainMask(t)) {
+            return null;
+        }
         try {
             return t.startsWith("0x") || t.startsWith("0X")
                     ? Integer.parseUnsignedInt(t.substring(2), 16)
