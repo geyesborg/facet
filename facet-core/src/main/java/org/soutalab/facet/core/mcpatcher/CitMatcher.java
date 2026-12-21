@@ -217,7 +217,11 @@ public final class CitMatcher {
         boolean negate = expected != null && expected.startsWith("!");
         String want = negate ? expected.substring(1) : expected;
         List<Object> values = new ArrayList<>();
-        collect(nbt, path.split("\\."), 0, values);
+        // Limit -1 keeps a trailing empty segment ("display.Name."), so it
+        // reads as the same literal empty-key lookup an interior or leading
+        // empty segment already is, instead of vanishing and landing as the
+        // genuine path without the dot.
+        collect(nbt, path.split("\\.", -1), 0, values);
         if (want != null && hasExistsPrefix(want)) {
             // Presence, not value: exists:true matches when the path is
             // defined (for a * segment, when any element defines it),
