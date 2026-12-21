@@ -465,6 +465,21 @@ public class ShaderProperties {
 				if (refuseEmptyPassName(key, pass)) {
 					return;
 				}
+				// A whitespace-bearing blend name (blend.foo\ bar,
+				// blend.foo\ bar.colortex0, blend.composite.colortex0\ foo -
+				// an escaped space in the properties key) keys a phantom
+				// blend override no program or buffer lookup can match,
+				// the whitespace shape the image/customTexture names
+				// already refuse. Judge the whole name before per-buffer
+				// routing so both forms refuse; plain,
+				// dimension-qualified (world0/composite), per-buffer and
+				// any-case prefix forms carry no whitespace and are
+				// unchanged.
+				if (pass.chars().anyMatch(Character::isWhitespace)) {
+					ShaderLogger.LOGGER.warn("Ignoring directive \"" + key
+							+ "\" in shaders.properties: whitespace blend name \"" + pass + "\"");
+					return;
+				}
 				// A slash-edged pass (blend./composite,
 				// blend.composite/, and the per-buffer
 				// blend./composite.colortex0 /
