@@ -309,7 +309,7 @@ public class ShaderProperties {
 			// TODO: Min optifine versions, shader options layout / appearance / profiles
 			// TODO: Custom uniforms
 
-			handlePassDirective("scale.", key, value, pass -> {
+			handlePassDirective("scale.", key, value, true, pass -> {
 				float scale, offsetX = 0.0f, offsetY = 0.0f;
 				String[] parts = value.strip().split("\\s+");
 
@@ -343,7 +343,7 @@ public class ShaderProperties {
 				viewportScaleOverrides.put(pass, new ViewportData(scale, offsetX, offsetY));
 			});
 
-			handlePassDirective("size.buffer.", key, value, pass -> {
+			handlePassDirective("size.buffer.", key, value, true, pass -> {
                 final String[] parts = value.strip().split("\\s+");
 
 				if (parts.length != 2) {
@@ -724,10 +724,10 @@ public class ShaderProperties {
 	// as the canonical spelling, like the any-case values those
 	// directives already accept (clouds=OFF, sun=TRUE) and the
 	// any-case known keys of the neighbouring CIT/CTM/sky/colors
-	// families. Prefixed families (scale., profile.,
-	// screen.<name>) keep their exact prefixes for now; the
-	// blend. family folds its prefix and target name. Names
-	// inside values keep their case.
+	// families. Prefixed families (profile., screen.<name>)
+	// keep their exact prefixes for now; the blend., scale.
+	// and size.buffer. families fold their known prefix
+	// token. Names inside values keep their case.
 	private static boolean isKnownKey(String key, String expectedKey) {
 		return expectedKey.equalsIgnoreCase(key);
 	}
@@ -864,7 +864,8 @@ public class ShaderProperties {
 		handlePassDirective(prefix, key, value, false, handler);
 	}
 
-	// A fixed known prefix in any case (blend. today): the segment
+	// A fixed known prefix in any case (blend., scale. and
+	// size.buffer. today): the segment
 	// after the prefix is a program or buffer name and keeps its
 	// case, only the known token itself folds.
 	private void handlePassDirective(String prefix, String key, String value,
