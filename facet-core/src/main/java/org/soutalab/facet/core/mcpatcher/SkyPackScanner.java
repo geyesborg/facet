@@ -410,9 +410,25 @@ public final class SkyPackScanner {
                 || !worldSeg.regionMatches(true, 0, "world", 0, "world".length())) {
             return null;
         }
+        // Plain digits only, with '-' only before a non-zero value:
+        // parseInt would also accept a leading '+' (world+1) and signed
+        // zero (world-0), landing both as the plain dimension folder.
+        String dimText = worldSeg.substring("world".length());
+        int start = dimText.startsWith("-") ? 1 : 0;
+        boolean nonZero = false;
+        for (int i = start; i < dimText.length(); i++) {
+            char c = dimText.charAt(i);
+            if (c < '0' || c > '9') {
+                return null;
+            }
+            nonZero |= c != '0';
+        }
+        if (start == dimText.length() || (start == 1 && !nonZero)) {
+            return null;
+        }
         int dim;
         try {
-            dim = Integer.parseInt(worldSeg.substring("world".length()));
+            dim = Integer.parseInt(dimText);
         } catch (NumberFormatException e) {
             return null;
         }
