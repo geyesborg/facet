@@ -70,6 +70,30 @@ class CemUppercaseFolderContractTest {
     }
 
     @Test
+    void uppercaseAssetsFolderLoadsAndCanonicalSpellingWinsBothShip() {
+        CemPackScanner.Result result = scan(Map.of(
+                "ASSETS/minecraft/optifine/cem/cow.jem", jem("./hat"),
+                "ASSETS/minecraft/optifine/cem/hat.jpm", jpm(10)));
+        assertEquals(10.0f, translateX(result), 0.001f,
+                "uppercase ASSETS loads, .jpm resolves in the actual folder");
+
+        CemPackScanner.Result both = scan(Map.of(
+                "ASSETS/minecraft/optifine/cem/cow.jem", jem("./hat"),
+                "ASSETS/minecraft/optifine/cem/hat.jpm", jpm(10),
+                "assets/minecraft/optifine/cem/cow.jem", jem("./hat"),
+                "assets/minecraft/optifine/cem/hat.jpm", jpm(1)));
+        assertEquals(1.0f, translateX(both), 0.001f,
+                "canonical lowercase assets wins when both spellings ship");
+
+        // Namespace stays exact: ASSETS/MINECRAFT/... is not a CEM path.
+        CemPackScanner.Result wrongNamespace = scan(Map.of(
+                "ASSETS/MINECRAFT/optifine/cem/cow.jem", jem("./hat"),
+                "ASSETS/MINECRAFT/optifine/cem/hat.jpm", jpm(10)));
+        assertTrue(wrongNamespace.programs().isEmpty());
+        assertTrue(wrongNamespace.skipped().isEmpty());
+    }
+
+    @Test
     void mcpatcherAndWrongFoldersStayDeadAndSubfolderIsRecorded() {
         CemPackScanner.Result result = scan(Map.of(
                 "assets/minecraft/MCPATCHER/CEM/cow.jem", jem("./hat"),
