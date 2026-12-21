@@ -799,6 +799,7 @@ public class IrisFunctions {
 				// #443: GLSL genType step(float, genType) and step(genType, genType)
 				IrisFunctions.addScalarVecBinary("step", (edge, x) -> (x < edge) ? 0.0f : 1.0f);
 				IrisFunctions.addVecVecBinary("step", (edge, x) -> (x < edge) ? 0.0f : 1.0f);
+				IrisFunctions.addVecScalarBinary("step", (edge, x) -> (x < edge) ? 0.0f : 1.0f);
 
 				// GLSL pack/unpack (packSnorm2x16, packUnorm2x16,
 				// packHalf2x16, packSnorm4x8, packUnorm4x8 and the
