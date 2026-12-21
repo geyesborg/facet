@@ -1273,6 +1273,20 @@ public class ShaderProperties {
 				return;
 			}
 
+			// profile.foo\ bar / profile2.foo\ bar / screen.foo\ bar
+			// (an escaped space in the properties key, tab escape
+			// the same) name nothing either: references to a
+			// profile or sub-screen are whitespace-separated
+			// tokens, so a whitespace-bearing name lands a phantom
+			// profile or sub-screen no menu entry can select, the
+			// whitespace sibling of the dotted/slash names above.
+			// Refuse log-and-drop; named entries unchanged.
+			if (prefixStrippedKey.chars().anyMatch(Character::isWhitespace)) {
+				ShaderLogger.LOGGER.warn("Ignoring malformed directive \"" + key
+						+ "\" in shaders.properties: expected " + prefix + "<name>");
+				return;
+			}
+
 			handler.accept(prefixStrippedKey, splitWhitespacedList(value));
 		}
 	}
