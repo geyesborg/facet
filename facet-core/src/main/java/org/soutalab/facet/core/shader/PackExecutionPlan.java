@@ -492,14 +492,15 @@ public record PackExecutionPlan(
 
             /**
              * The {@code workGroups} directive's exact group counts, dispatched
-             * verbatim (each axis clamped to at least one group at dispatch time:
-             * a zero-group dispatch is not a legal Vulkan command).
+             * verbatim. Every axis is at least one group: a zero-group
+             * dispatch is not a legal Vulkan command, so a non-positive
+             * count is refused at parse time and never reaches the plan.
              */
             record Absolute(int groupsX, int groupsY, int groupsZ) implements ComputeDispatch {
                 public Absolute {
-                    if (groupsX < 0 || groupsY < 0 || groupsZ < 0) {
+                    if (groupsX <= 0 || groupsY <= 0 || groupsZ <= 0) {
                         throw new IllegalArgumentException(
-                                "work group counts must not be negative: "
+                                "workGroups counts must be positive: "
                                         + groupsX + ", " + groupsY + ", " + groupsZ);
                     }
                 }
@@ -639,10 +640,16 @@ public record PackExecutionPlan(
              * scaled by {@code entityShadowDistanceMul}, or a negative value when the
              * gate is off. The multiplier's neutral value (1.0, declared or not) is
              * the off state, so an undeclared pack keeps the pre-directive behaviour
-             * of no entity distance culling at all.
+             * of no entity distance culling at all. A negative or non-finite
+             * multiplier has no meaning (0 is cull-all, above 1 widens) and also
+             * resolves to gate-off, mirroring the terrain gate, rather than to a
+             * scaled negative or NaN/Infinity distance the consumers would read
+             * as ungated.
              */
             public float entityCullDistance(float baseDistance) {
-                return entityShadowDistanceMul != 1.0f
+                return Float.isFinite(entityShadowDistanceMul)
+                        && entityShadowDistanceMul >= 0.0f
+                        && entityShadowDistanceMul != 1.0f
                         ? baseDistance * entityShadowDistanceMul
                         : -1.0f;
             }

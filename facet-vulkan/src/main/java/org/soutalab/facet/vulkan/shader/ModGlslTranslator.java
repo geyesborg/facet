@@ -188,7 +188,7 @@ public final class ModGlslTranslator {
     private static final Pattern VERSION = Pattern.compile("^\\s*#\\s*version[^\\n]*\\n?", Pattern.MULTILINE);
     private static final Pattern EXTENSION = Pattern.compile("^\\s*#\\s*extension[^\\n]*\\n?", Pattern.MULTILINE);
     private static final Pattern EXTENSION_DECLARATION = Pattern.compile(
-            "^\\s*#\\s*extension\\s+(\\w+)\\s*:\\s*(enable|require)\\b", Pattern.MULTILINE);
+            "^\\s*#\\s*extension\\s+(\\w+)\\s*:\\s*(enable|require|warn|disable)\\b", Pattern.MULTILINE);
     /**
      * The {@code #extension} names a source may carry through this lowering into the
      * {@code #version 450} output. Every other extension line is stripped, as it always
@@ -2860,30 +2860,56 @@ public final class ModGlslTranslator {
     }
 
     /**
-     * The whitelisted {@code #extension} lines {@code source} declares with
-     * {@code enable}/{@code require}, deduplicated in declaration order, ready to
-     * re-emit directly after {@code #version 450} (the only seat glslang accepts).
-     * Read from the comment-stripped text, so a commented-out declaration does not
-     * count. {@code imageExtensionAlreadyEmitted} suppresses the formatless-image
-     * line when the shared header already carries it for a program with images.
+     * The whitelisted {@code #extension} lines {@code source} leaves in force,
+     * in declaration order, ready to re-emit directly after {@code #version 450}
+     * (the only seat glslang accepts). Read from the comment-stripped text, so a
+     * commented-out declaration does not count, and a declaration in a branch the
+     * source's own conditionals certainly reject does not count either: the
+     * driver's preprocessor never sees it, so neither may this scan. The last
+     * in-force declaration wins, so {@code enable} followed by {@code disable}
+     * (or {@code all : disable}) leaves nothing to re-emit and a later
+     * {@code enable} after a {@code disable} restores it; {@code warn} passes
+     * through as written. A declaration in a branch the source's defines cannot
+     * decide keeps the old count-it behaviour, matching extraction.
+     * {@code imageExtensionAlreadyEmitted} suppresses the formatless-image line
+     * when the shared header already carries it for a program with images.
      */
     private static String passthroughExtensions(String source, boolean imageExtensionAlreadyEmitted) {
         if (source == null) {
             return "";
         }
         String cleaned = VERSION.matcher(stripComments(source.replace("\r\n", "\n"))).replaceAll("");
-        StringBuilder out = new StringBuilder();
-        java.util.Set<String> seen = new java.util.HashSet<>();
+        byte[] activity = conditionalActivity(cleaned, true);
+        java.util.Map<String, String> inForce = new java.util.LinkedHashMap<>();
         java.util.regex.Matcher matcher = EXTENSION_DECLARATION.matcher(cleaned);
         while (matcher.find()) {
+            if (activity[matcher.start()] == REGION_INACTIVE) {
+                continue;
+            }
             String name = matcher.group(1);
-            if (!PASSTHROUGH_EXTENSIONS.contains(name) || !seen.add(name)) {
+            String behaviour = matcher.group(2);
+            if ("all".equals(name)) {
+                if ("disable".equals(behaviour)) {
+                    inForce.clear();
+                }
                 continue;
             }
-            if (imageExtensionAlreadyEmitted && "GL_EXT_shader_image_load_formatted".equals(name)) {
+            if (!PASSTHROUGH_EXTENSIONS.contains(name)) {
                 continue;
             }
-            out.append("#extension ").append(name).append(" : ").append(matcher.group(2)).append('\n');
+            inForce.remove(name);
+            if (!"disable".equals(behaviour)) {
+                inForce.put(name, behaviour);
+            }
+        }
+        StringBuilder out = new StringBuilder();
+        for (java.util.Map.Entry<String, String> entry : inForce.entrySet()) {
+            if (imageExtensionAlreadyEmitted
+                    && "GL_EXT_shader_image_load_formatted".equals(entry.getKey())) {
+                continue;
+            }
+            out.append("#extension ").append(entry.getKey()).append(" : ")
+                    .append(entry.getValue()).append('\n');
         }
         return out.toString();
     }
@@ -3137,8 +3163,24 @@ public final class ModGlslTranslator {
         return conditionalScan(source).activity();
     }
 
+    /**
+     * As {@link #conditionalActivity(String)}, except directive lines classify by the
+     * region enclosing them instead of {@link #REGION_UNKNOWN} when
+     * {@code directiveRegion} is set. The extension-passthrough scan reads the
+     * activity at an {@code #extension} line itself, which the extraction
+     * classification deliberately leaves unknown.
+     */
+    private static byte[] conditionalActivity(String source, boolean directiveRegion) {
+        return conditionalScan(source, directiveRegion).activity();
+    }
+
     /** {@return the conditional scan of a stage source}: its activity map and define snapshots. */
     private static ConditionalScan conditionalScan(String source) {
+        return conditionalScan(source, false);
+    }
+
+    /** As {@link #conditionalScan(String)}, with the directive-line classification of {@link #conditionalActivity(String, boolean)}. */
+    private static ConditionalScan conditionalScan(String source, boolean directiveRegion) {
         byte[] activity = new byte[source.length()];
         DefineTable defines = new DefineTable();
         List<Integer> defineOffsets = new ArrayList<>();
@@ -3171,7 +3213,7 @@ public final class ModGlslTranslator {
                 pos = spanEnd;
                 continue;
             }
-            Arrays.fill(activity, pos, spanEnd, REGION_UNKNOWN);
+            Arrays.fill(activity, pos, spanEnd, directiveRegion ? regionOf(frames) : REGION_UNKNOWN);
             pos = spanEnd;
             String rest = directive.group(2);
             switch (directive.group(1)) {

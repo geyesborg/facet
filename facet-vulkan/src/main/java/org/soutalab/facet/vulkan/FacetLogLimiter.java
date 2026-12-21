@@ -30,7 +30,22 @@ import java.util.concurrent.atomic.AtomicLong;
  * disables the bound entirely.
  */
 public final class FacetLogLimiter {
-    static final int LIMIT = Integer.getInteger("facet.debug.logLinesPerTag", 16);
+    static final int LIMIT = resolveLimit(Integer.getInteger("facet.debug.logLinesPerTag", 16));
+
+    /**
+     * The per-tag limit a configured value resolves to: negative values clamp to 0, the
+     * seat that admits no bounded lines. The settings routes already clamp this way
+     * ({@code FacetConfig} to {@code 0..1024}, {@link #setLimitOverride(Integer)} to
+     * {@code >= 0}); the launch property was the odd path out, storing a negative limit
+     * verbatim. Admission then matched the 0 seat by accident (a count of 1 is not
+     * {@code <= -5}), but {@link #suppressionSummary()} overstated every counted tag's
+     * overrun by the magnitude of the negative value ({@code 1 - (-5) = 6} for one
+     * suppressed line). A negative limit is not an "unlimited" spelling: the unlimited
+     * routes are the periodic-logs and diagnostics switches, or raising the limit.
+     */
+    static int resolveLimit(int limit) {
+        return Math.max(0, limit);
+    }
 
     /**
      * The video settings screen's per-tag limit override, or null when unset: the
@@ -44,7 +59,7 @@ public final class FacetLogLimiter {
     private static volatile Integer limitOverride;
 
     public static void setLimitOverride(Integer limit) {
-        Integer next = limit == null ? null : Integer.valueOf(Math.max(0, limit.intValue()));
+        Integer next = limit == null ? null : Integer.valueOf(resolveLimit(limit.intValue()));
         if (!java.util.Objects.equals(limitOverride, next)) {
             limitOverride = next;
             if (System.getProperty("facet.debug.logLinesPerTag") == null) {

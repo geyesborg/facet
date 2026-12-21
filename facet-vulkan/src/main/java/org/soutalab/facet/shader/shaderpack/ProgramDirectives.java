@@ -222,8 +222,10 @@ public class ProgramDirectives {
 
 	/**
 	 * The {@code RENDERTARGETS} list, in order, each target once. A token that is empty (before or
-	 * between commas), not a number, or negative makes the whole directive unusable: null, for the
-	 * same reason as {@link #parseDigits}. A blank directive is the empty list.
+	 * between commas), not a number, negative, or above the last color buffer
+	 * ({@code IrisLimits.MAX_COLOR_BUFFERS - 1}; colortex16 and up do not exist) makes the whole
+	 * directive unusable: null, for the same reason as {@link #parseDigits}. A blank directive is
+	 * the empty list.
 	 */
 	static int[] parseDigitList(String digitListString) {
 		if (digitListString.isBlank()) {
@@ -240,6 +242,12 @@ public class ProgramDirectives {
 
 				if (index < 0) {
 					ShaderLogger.LOGGER.warn("Negative render target '{}' in RENDERTARGETS directive", trimmed);
+					return null;
+				}
+
+				if (index >= IrisLimits.MAX_COLOR_BUFFERS) {
+					ShaderLogger.LOGGER.warn("Render target '{}' in RENDERTARGETS directive is above colortex{}",
+							trimmed, IrisLimits.MAX_COLOR_BUFFERS - 1);
 					return null;
 				}
 

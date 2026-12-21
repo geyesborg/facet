@@ -73,10 +73,63 @@ class ExtensionWhitelistPassthroughContractTest {
         assertTrue(result.ok(), () -> "lowering refused: " + result.failure());
         assertEquals(1, result.fragment().split("GL_EXT_control_flow_attributes").length - 1,
                 () -> "duplicate declaration not deduplicated:\n" + result.fragment());
-        assertTrue(result.fragment().contains("#extension GL_EXT_control_flow_attributes : require"),
-                () -> "first declaration wins:\n" + result.fragment());
+        assertTrue(result.fragment().contains("#extension GL_EXT_control_flow_attributes : enable"),
+                () -> "last declaration wins, as the preprocessor leaves it:\n" + result.fragment());
         assertFalse(result.fragment().contains("GL_EXT_samplerless_texture_functions"),
                 () -> "disabled extension must stay stripped:\n" + result.fragment());
+    }
+
+    @Test
+    void disabledAndInactiveBranchDeclarationsDoNotPass() {
+        String fragment = """
+                #version 450
+                #extension GL_EXT_control_flow_attributes : enable
+                #extension GL_EXT_control_flow_attributes : disable
+                #if 0
+                #extension GL_EXT_samplerless_texture_functions : enable
+                #endif
+                #ifdef FACET_NOT_DEFINED_HERE
+                #extension GL_EXT_shader_image_load_formatted : require
+                #else
+                #extension GL_EXT_samplerless_texture_functions : warn
+                #endif
+                layout(location = 0) in vec2 uv;
+                layout(location = 0) out vec4 color;
+                void main() { color = vec4(uv, 0.0, 1.0); }
+                """;
+        var result = ModGlslTranslator.translateDirect(VERTEX, fragment);
+        assertTrue(result.ok(), () -> "lowering refused: " + result.failure());
+        assertFalse(result.fragment().contains("GL_EXT_control_flow_attributes"),
+                () -> "enable then disable must leave nothing in force:\n" + result.fragment());
+        assertFalse(result.fragment().contains("GL_EXT_shader_image_load_formatted"),
+                () -> "extension in a rejected branch must not pass:\n" + result.fragment());
+        assertTrue(result.fragment().contains(
+                "#extension GL_EXT_samplerless_texture_functions : warn"),
+                () -> "the selected branch's warn declaration passes as written:\n" + result.fragment());
+        assertEquals(1, result.fragment().split("GL_EXT_samplerless_texture_functions").length - 1,
+                () -> "inactive enable must not duplicate the live warn:\n" + result.fragment());
+    }
+
+    @Test
+    void reEnableAfterDisableAndAllDisableFollowTheLastWord() {
+        String fragment = """
+                #version 450
+                #extension GL_EXT_control_flow_attributes : disable
+                #extension GL_EXT_control_flow_attributes : enable
+                #extension GL_EXT_samplerless_texture_functions : enable
+                #extension all : disable
+                #extension GL_EXT_samplerless_texture_functions : require
+                layout(location = 0) in vec2 uv;
+                layout(location = 0) out vec4 color;
+                void main() { color = vec4(uv, 0.0, 1.0); }
+                """;
+        var result = ModGlslTranslator.translateDirect(VERTEX, fragment);
+        assertTrue(result.ok(), () -> "lowering refused: " + result.failure());
+        assertFalse(result.fragment().contains("GL_EXT_control_flow_attributes"),
+                () -> "all : disable clears earlier enables:\n" + result.fragment());
+        assertTrue(result.fragment().contains(
+                "#extension GL_EXT_samplerless_texture_functions : require"),
+                () -> "enable after all : disable is back in force:\n" + result.fragment());
     }
 
     @Test

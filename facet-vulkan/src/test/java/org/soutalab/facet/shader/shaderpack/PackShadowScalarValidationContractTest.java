@@ -23,8 +23,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * invalid declaration keeps the current value (the default, or an earlier
  * valid declaration) instead of replacing it. The documented zero states
  * stay valid: {@code voxelDistance = 0} is the undeclared safe-zone radius
- * and {@code shadowIntervalSize = 0} is snapping off, and the distance
- * multipliers keep their finite gate-off values.
+ * and {@code shadowIntervalSize = 0} is snapping off, and the terrain
+ * multiplier keeps its finite gate-off value, while a negative
+ * entity multiplier is refused (its off state is the neutral 1.0).
  */
 class PackShadowScalarValidationContractTest {
 
@@ -145,6 +146,30 @@ class PackShadowScalarValidationContractTest {
         assertEquals(-1.0f, gateOff.getDistanceRenderMul());
         assertTrue(gateOff.isDistanceRenderMulExplicit(),
                 "a finite declared gate-off multiplier is still a declaration");
+    }
+
+    @Test
+    void negativeEntityMultiplierKeepsCurrentButZeroAndWideningApply(@TempDir Path tempDir) {
+        // Issue #3074: unlike shadowDistanceRenderMul, whose finite negative
+        // value is a gate-off declaration, the entity multiplier's off state
+        // is its neutral 1.0, so a negative declaration is refused and keeps
+        // the current value. Zero (cull-all) and widening above 1 still apply.
+        for (String value : List.of("-0.5", "-1.0")) {
+            PackShadowDirectives shadow = feed(tempDir,
+                    "const float entityShadowDistanceMul = " + value + ";\n");
+            assertEquals(1.0f, shadow.getEntityShadowDistanceMul(), value);
+        }
+
+        PackShadowDirectives kept = feed(tempDir,
+                "const float entityShadowDistanceMul = 0.25;\n",
+                "const float entityShadowDistanceMul = -0.5;\n");
+        assertEquals(0.25f, kept.getEntityShadowDistanceMul(),
+                "a refused declaration keeps the earlier valid value");
+
+        assertEquals(0.0f, feed(tempDir,
+                "const float entityShadowDistanceMul = 0.0;\n").getEntityShadowDistanceMul());
+        assertEquals(2.0f, feed(tempDir,
+                "const float entityShadowDistanceMul = 2.0;\n").getEntityShadowDistanceMul());
     }
 
     @Test
