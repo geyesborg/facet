@@ -241,6 +241,14 @@ public final class HudCacheRuntime {
     private static final long[] GROUP_CLASSES = new long[HudGroupClass.Category.values().length];
     private static long postAllSkipped;
     private static long postAllCaptured;
+    private static long postAllLiveDraws;
+    private static long liveElementDraws;
+    private static long cachedElementCaptures;
+    private static long cachedElementSkips;
+    private static long gatedElementSkips;
+    private static long hotbarTransitionSkips;
+    private static boolean hotbarLiveAnimated;
+    private static Boolean hotbarTransitionPending;
 
     /** The forge controller's feed: one HIT frame skipped the Post(ALL) bus post (item 18 instrument). */
     public static synchronized void notePostAllSkipped() {
@@ -258,6 +266,75 @@ public final class HudCacheRuntime {
 
     public static synchronized long postAllCaptured() {
         return postAllCaptured;
+    }
+
+    /** The forge controller's feed: one active frame drew Post(ALL) live on main. */
+    public static synchronized void notePostAllLiveDraw() {
+        postAllLiveDraws++;
+    }
+
+    public static synchronized long postAllLiveDraws() {
+        return postAllLiveDraws;
+    }
+
+    /** One overlay element decision drew live on main (always-live, user-excluded,
+     *  dynamically live HOTBAR, or cached element with no skip/capture gate open). */
+    public static synchronized void noteLiveElementDraw() {
+        liveElementDraws++;
+    }
+
+    public static synchronized long liveElementDraws() {
+        return liveElementDraws;
+    }
+
+    /** One cached overlay element decision redirected the element into the back face. */
+    public static synchronized void noteCachedElementCapture() {
+        cachedElementCaptures++;
+    }
+
+    public static synchronized long cachedElementCaptures() {
+        return cachedElementCaptures;
+    }
+
+    /** One cached overlay element was skipped on a HIT frame behind the front face. */
+    public static synchronized void noteCachedElementSkip() {
+        cachedElementSkips++;
+    }
+
+    public static synchronized long cachedElementSkips() {
+        return cachedElementSkips;
+    }
+
+    /** One cached overlay element was suppressed because its slot was outside this pass. */
+    public static synchronized void noteGatedElementSkip() {
+        gatedElementSkips++;
+    }
+
+    public static synchronized long gatedElementSkips() {
+        return gatedElementSkips;
+    }
+
+    /** HOTBAR was suppressed behind the old front face while live exclusion was pending. */
+    public static synchronized void noteHotbarTransitionSkip() {
+        hotbarTransitionSkips++;
+    }
+
+    public static synchronized long hotbarTransitionSkips() {
+        return hotbarTransitionSkips;
+    }
+
+    /** Publishes the forge controller's dynamic HOTBAR classification for the census line. */
+    public static synchronized void noteHotbarLiveState(boolean liveAnimated, Boolean transitionPending) {
+        hotbarLiveAnimated = liveAnimated;
+        hotbarTransitionPending = transitionPending;
+    }
+
+    public static synchronized boolean hotbarLiveAnimated() {
+        return hotbarLiveAnimated;
+    }
+
+    public static synchronized Boolean hotbarTransitionPending() {
+        return hotbarTransitionPending;
     }
 
     /**
@@ -677,6 +754,15 @@ public final class HudCacheRuntime {
                 + " groupsNoState=" + GROUP_CLASSES[HudGroupClass.Category.NO_STATE.ordinal()]
                 + " postAllSkipped=" + postAllSkipped
                 + " postAllCaptured=" + postAllCaptured
+                + " postAllLiveDraws=" + postAllLiveDraws
+                + " liveElementDraws=" + liveElementDraws
+                + " cachedElementCaptures=" + cachedElementCaptures
+                + " cachedElementSkips=" + cachedElementSkips
+                + " gatedElementSkips=" + gatedElementSkips
+                + " hotbarTransitionSkips=" + hotbarTransitionSkips
+                + " hotbarLiveAnimated=" + hotbarLiveAnimated
+                + " hotbarTransitionPending=" + (hotbarTransitionPending == null
+                        ? "none" : hotbarTransitionPending.toString())
                 + " framesHeaded=" + s.framesHeaded()
                 + " composites=" + compositesRecorded
                 + " compositesDisplay=" + compositesDisplayOrder.get()
@@ -722,6 +808,14 @@ public final class HudCacheRuntime {
         java.util.Arrays.fill(GROUP_CLASSES, 0L);
         postAllSkipped = 0L;
         postAllCaptured = 0L;
+        postAllLiveDraws = 0L;
+        liveElementDraws = 0L;
+        cachedElementCaptures = 0L;
+        cachedElementSkips = 0L;
+        gatedElementSkips = 0L;
+        hotbarTransitionSkips = 0L;
+        hotbarLiveAnimated = false;
+        hotbarTransitionPending = null;
         INVALIDATIONS.clear();
     }
 }
