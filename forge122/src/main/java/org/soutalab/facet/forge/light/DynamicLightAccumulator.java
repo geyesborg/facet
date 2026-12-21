@@ -56,7 +56,9 @@ public final class DynamicLightAccumulator {
      * {@link DynamicLightService#GATHER_RADIUS} of the camera, are ignored.
      */
     public void offer(double x, double y, double z, float level) {
-        if (level <= 0.0F) {
+        // !(level > 0) also refuses NaN, which <= would admit into a slot
+        // and write back out of finish/copyWorldSources.
+        if (!(level > 0.0F) || !Float.isFinite(level)) {
             return;
         }
         double dx = x - this.cameraX;
@@ -117,7 +119,7 @@ public final class DynamicLightAccumulator {
         int written = 0;
         for (int i = 0; i < this.count; i++) {
             float level = fadedLevel(i);
-            if (level <= 0.0F) {
+            if (!(level > 0.0F)) {
                 continue;
             }
             out[written * 4] = (float) (this.world[i * 3] - this.cameraX);
@@ -138,7 +140,7 @@ public final class DynamicLightAccumulator {
         int written = 0;
         for (int i = 0; i < this.count; i++) {
             float level = fadedLevel(i);
-            if (level <= 0.0F) {
+            if (!(level > 0.0F)) {
                 continue;
             }
             out[written * 4] = (float) this.world[i * 3];
