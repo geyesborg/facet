@@ -275,6 +275,21 @@ public final class CommandBuffer {
         writeInt(dstAlpha);
     }
 
+    public void writePixelStorei(int pname, int param) {
+        ensureCapacity(12);
+        writeInt(GLCommand.PIXEL_STORE_I);
+        writeInt(pname);
+        writeInt(param);
+    }
+
+    public void writeBindMultiTextureEXT(int texunit, int target, int texture) {
+        ensureCapacity(16);
+        writeInt(GLCommand.BIND_MULTI_TEXTURE_EXT);
+        writeInt(texunit);
+        writeInt(target);
+        writeInt(texture);
+    }
+
     public void writeBlendEquation(int modeRgb, int modeAlpha) {
         ensureCapacity(12);
         writeInt(GLCommand.BLEND_EQUATION);

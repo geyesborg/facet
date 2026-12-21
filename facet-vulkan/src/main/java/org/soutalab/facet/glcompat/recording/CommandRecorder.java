@@ -128,6 +128,14 @@ public final class CommandRecorder {
         track(() -> buffer.writeBlendEquation(modeRgb, modeAlpha));
     }
 
+    public void recordPixelStorei(int pname, int param) {
+        track(() -> buffer.writePixelStorei(pname, param));
+    }
+
+    public void recordBindMultiTextureEXT(int texunit, int target, int texture) {
+        track(() -> buffer.writeBindMultiTextureEXT(texunit, target, texture));
+    }
+
     public void recordAlphaFunc(int func, float ref) {
         track(() -> buffer.writeAlphaFunc(func, ref));
     }
