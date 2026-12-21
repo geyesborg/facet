@@ -1114,6 +1114,21 @@ public class ShaderProperties {
 			return new TextureDefinition.PNGDefinition(value);
 		}
 
+		// The declared type must match the arity's dimension count:
+		// a 6-part TEXTURE_2D stored sizeY=0 (and a 7-part TEXTURE_3D
+		// sizeZ=0), which only failed at allocation, while a 7/8-part
+		// TEXTURE_1D silently ignored the extra dimensions. Refuse the
+		// mismatch here, log-and-drop like the size seats below. An
+		// unknown type name falls through to the branches' own error.
+		if (parts.length >= 6 && parts.length <= 8) {
+			final Optional<TextureType> declared = TextureType.fromString(parts[1].toUpperCase(Locale.ROOT));
+			if (declared.isPresent() && !rawTextureArityMatches(parts.length, declared.get())) {
+				ShaderLogger.LOGGER.error("Invalid texture type for {}: {} does not match {} dimension(s) in {}",
+						key, parts[1], parts.length - 5, value);
+				return null;
+			}
+		}
+
 		try {
 			if (parts.length == 6) {
 				// 1D raw texture: path type format sizeX pixelFormat pixelType
@@ -1255,6 +1270,15 @@ public class ShaderProperties {
 			return Boolean.FALSE;
 		}
 		return null;
+	}
+
+	/** Whether a raw texture form's part count carries the declared type's dimensions. */
+	private static boolean rawTextureArityMatches(int parts, TextureType type) {
+		return switch (type) {
+			case TEXTURE_1D -> parts == 6;
+			case TEXTURE_2D, TEXTURE_RECTANGLE -> parts == 7;
+			case TEXTURE_3D -> parts == 8;
+		};
 	}
 
 	private static boolean inUnitRange(float value) {
