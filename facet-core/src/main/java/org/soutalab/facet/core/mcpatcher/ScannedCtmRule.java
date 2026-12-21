@@ -146,7 +146,7 @@ public record ScannedCtmRule(
 
     /**
      * The property restrictions of a {@code matchBlocks} entry: property to allowed values, or
-     * null when one of them cannot be read (no {@code =}, a name or no value at all). A property
+     * null when one of them cannot be read (no {@code =}, or an empty value in the list). A property
      * written more than once keeps only the values every spelling allows.
      */
     static java.util.Map<String, java.util.Set<String>> blockEntryProperties(String entry) {
@@ -159,10 +159,14 @@ public record ScannedCtmRule(
                 return null;
             }
             var values = new java.util.LinkedHashSet<String>();
-            for (String value : seg[i].substring(eq + 1).split(",")) {
-                if (!value.isEmpty()) {
-                    values.add(value);
+            // Limit -1 keeps a trailing empty value ("color=white,"), and an
+            // empty value anywhere in the list is unreadable like "color="
+            // alone, instead of being skipped so the rest lands as genuine.
+            for (String value : seg[i].substring(eq + 1).split(",", -1)) {
+                if (value.isEmpty()) {
+                    return null;
                 }
+                values.add(value);
             }
             if (values.isEmpty()) {
                 return null;
