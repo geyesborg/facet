@@ -359,12 +359,22 @@ public class PackDirectives {
 
 		for (String prefix : new String[]{"colortex", "shadowcolor"}) {
 			if (buffer.startsWith(prefix)) {
+				int index;
+
 				try {
-					Integer.parseInt(buffer.substring(prefix.length()));
-					return buffer;
+					index = Integer.parseInt(buffer.substring(prefix.length()));
 				} catch (NumberFormatException e) {
 					return null;
 				}
+
+				// Only canonically spelled names denote a target, mirroring
+				// the blend-directive rule: colortex01 or colortex+1 would
+				// otherwise be stored verbatim, never match the colortex1
+				// lookup, and silently no-op instead of warning as unknown;
+				// colortex16 and beyond have no buffer at all.
+				boolean inRange = !"colortex".equals(prefix) || index < IrisLimits.MAX_COLOR_BUFFERS;
+
+				return index >= 0 && inRange && buffer.equals(prefix + index) ? buffer : null;
 			}
 		}
 
