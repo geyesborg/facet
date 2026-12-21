@@ -576,6 +576,15 @@ public class ShaderProperties {
 
 			// Parse custom images: image.<name> = <sampler> <pixelFormat> <internalFormat> <pixelType> <clear> <relative> [dimensions...]
 			handlePassDirective("image.", key, value, true, imageName -> {
+				// image.= names nothing: stored as-is it lands as a phantom
+				// empty-name custom image spending one of the 16 image
+				// slots. Refuse log-and-drop like the empty profile/screen
+				// names, before the slot is spent.
+				if (imageName.isEmpty()) {
+					ShaderLogger.LOGGER.warn("Ignoring malformed image directive \"" + key
+							+ "\" in shaders.properties: expected image.<name>");
+					return;
+				}
 				parseCustomImage(imageName, value);
 			});
 
@@ -586,6 +595,16 @@ public class ShaderProperties {
 
 			// Parse custom textures: customTexture.<name> = <path> [type format sizeX [sizeY [sizeZ]] pixelFormat pixelType]
 			handlePassDirective("customTexture.", key, value, true, samplerName -> {
+				// customTexture.= names nothing: stored as-is it lands as a
+				// phantom empty-name sampler, and acceptCustomTexture below
+				// spends a capped slot on it before the name is judged.
+				// Refuse log-and-drop like the empty profile/screen names,
+				// before the slot is spent.
+				if (samplerName.isEmpty()) {
+					ShaderLogger.LOGGER.warn("Ignoring malformed customTexture directive \"" + key
+							+ "\" in shaders.properties: expected customTexture.<name>");
+					return;
+				}
 				if (!acceptCustomTexture(key)) {
 					return;
 				}
