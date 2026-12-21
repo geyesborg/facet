@@ -123,7 +123,17 @@ public class ProfileSet {
 				continue;
 			}
 			String option = frame.options.get(frame.index++);
-			if (option.startsWith("!program.")) {
+			// An empty-name token names nothing: "!" / "=high" / ":high"
+			// stored a phantom "" entry that matches() ignores but that
+			// inflates the profile's precedence (optionValues.size()),
+			// "!program." disabled a phantom "" program, and "profile."
+			// threw and skipped the whole profile. Warn and drop the
+			// one token, like an unknown bare option below; named
+			// entries, including undeclared name=value options, are
+			// unchanged.
+			if (option.equals("!") || option.equals("!program.") || option.equals("profile.")) {
+				ShaderLogger.LOGGER.warn("Invalid pack option: " + option);
+			} else if (option.startsWith("!program.")) {
 				frame.builder.disableProgram(option.substring("!program.".length()));
 			} else if (option.startsWith("profile.")) {
 				String dependency = option.substring("profile.".length());
@@ -181,6 +191,10 @@ public class ProfileSet {
 	 * false/0) and any other value is dropped with a warning instead of being stored.
 	 */
 	private static void addValue(Profile.Builder builder, OptionSet optionSet, String name, String value) {
+		if (name.isEmpty()) {
+			ShaderLogger.LOGGER.warn("Invalid pack option: " + name + "=" + value);
+			return;
+		}
 		if (optionSet.isBooleanOption(name)) {
 			// The true/false spelling is stripped and recognised in any
 			// case, like the shaders.properties boolean grammar: TRUE is
