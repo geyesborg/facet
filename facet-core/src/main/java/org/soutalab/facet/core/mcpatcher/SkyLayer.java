@@ -699,6 +699,13 @@ public final class SkyLayer {
                 : "";
         String namespace = extractNamespace(normalizedProps);
         String root = extractRoot(normalizedProps);
+        // The scanners accept ASSETS/OPTIFINE folder spellings and carry
+        // the pack's actual spelling into the properties path, so the
+        // constructed forms below must reuse that spelling: building
+        // lowercase assets/minecraft/mcpatcher/... for a pack shipping
+        // ASSETS/minecraft/OPTIFINE/... names a file the pack does not
+        // have and the layer is rejected as source-not-found.
+        String assets = extractAssets(normalizedProps);
 
         String resolved;
         if (rawSource == null || rawSource.isBlank()) {
@@ -715,8 +722,9 @@ public final class SkyLayer {
             if (s.startsWith("./")) {
                 resolved = dir.isEmpty() ? s.substring(2) : dir + "/" + s.substring(2);
             } else if (s.startsWith("~/")) {
-                resolved = "assets/" + namespace + "/" + root + "/" + s.substring(2);
-            } else if (s.startsWith("assets/")) {
+                resolved = assets + "/" + namespace + "/" + root + "/" + s.substring(2);
+            } else if (s.regionMatches(true, 0, "assets/", 0, "assets/".length())) {
+                // Full pack path in the author's spelling (ASSETS/... too).
                 resolved = s;
             } else if (s.indexOf(':') >= 0) {
                 int colon = s.indexOf(':');
@@ -725,13 +733,16 @@ public final class SkyLayer {
                 if (rest.startsWith("/")) {
                     rest = rest.substring(1);
                 }
-                resolved = "assets/" + ns + "/" + rest;
+                // Reuse the pack's assets spelling only for its own
+                // namespace; another namespace's folder may ship in the
+                // canonical lowercase spelling beside an ASSETS twin.
+                resolved = (ns.equals(namespace) ? assets : "assets") + "/" + ns + "/" + rest;
             } else if (s.startsWith("/")) {
-                resolved = "assets/" + namespace + "/" + s.substring(1);
+                resolved = assets + "/" + namespace + "/" + s.substring(1);
             } else if (s.indexOf('/') < 0) {
                 resolved = dir.isEmpty() ? s : dir + "/" + s;
             } else {
-                resolved = "assets/" + namespace + "/" + s;
+                resolved = assets + "/" + namespace + "/" + s;
             }
         }
 
@@ -744,15 +755,22 @@ public final class SkyLayer {
         return resolved;
     }
 
+    /** The pack's actual {@code assets} segment spelling, or canonical. */
+    private static String extractAssets(String path) {
+        String[] seg = path.split("/");
+        return (seg.length >= 1 && "assets".equalsIgnoreCase(seg[0])) ? seg[0] : "assets";
+    }
+
     private static String extractNamespace(String path) {
         String[] seg = path.split("/");
-        return (seg.length >= 2 && "assets".equals(seg[0])) ? seg[1] : "minecraft";
+        return (seg.length >= 2 && "assets".equalsIgnoreCase(seg[0])) ? seg[1] : "minecraft";
     }
 
     private static String extractRoot(String path) {
         String[] seg = path.split("/");
-        if (seg.length >= 3 && "assets".equals(seg[0])
-                && ("mcpatcher".equals(seg[2]) || "optifine".equals(seg[2]))) {
+        if (seg.length >= 3 && "assets".equalsIgnoreCase(seg[0])
+                && ("mcpatcher".equalsIgnoreCase(seg[2])
+                        || "optifine".equalsIgnoreCase(seg[2]))) {
             return seg[2];
         }
         return "mcpatcher";
