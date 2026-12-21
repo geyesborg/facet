@@ -1253,6 +1253,12 @@ public final class DirectGlStateTracker {
     }
 
     public void viewport(int x, int y, int width, int height) {
+        if (width < 0 || height < 0) {
+            // GL_INVALID_VALUE: a negative viewport dimension is an error and
+            // leaves the recorded viewport unchanged.
+            recordError(0x0501);
+            return;
+        }
         this.viewport[0] = x;
         this.viewport[1] = y;
         this.viewport[2] = width;
@@ -1265,6 +1271,12 @@ public final class DirectGlStateTracker {
     }
 
     public void scissor(int x, int y, int width, int height) {
+        if (width < 0 || height < 0) {
+            // GL_INVALID_VALUE: a negative scissor dimension is an error and
+            // leaves the recorded box (and its explicitly-set flag) unchanged.
+            recordError(0x0501);
+            return;
+        }
         this.scissor[0] = x;
         this.scissor[1] = y;
         this.scissor[2] = width;
