@@ -718,4 +718,42 @@ class CustomSkyContractTest {
         assertEquals("assets/minecraft/mcpatcher/sky/world0/sun.PROPERTIES",
                 result.sunByDimension().get(0).propertiesPath());
     }
+
+    @Test
+    void scannerRecognisesUppercasePngSkyTexture() throws IOException {
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        String validG5 = "startFadeIn=6:00\nendFadeIn=7:00\nendFadeOut=18:00\n";
+        byte[] png = new byte[] {1, 2, 3};
+        String optifine = "assets/minecraft/optifine/sky/world0/";
+        // sky1: default texture constructed as sky1.png, pack ships sky1.PNG.
+        files.put(optifine + "sky1.properties", validG5.getBytes(StandardCharsets.UTF_8));
+        files.put(optifine + "sky1.PNG", png);
+        // sky2: explicit lowercase source, only the uppercase file ships.
+        files.put(optifine + "sky2.properties",
+                (validG5 + "source=./custom.png\n").getBytes(StandardCharsets.UTF_8));
+        files.put(optifine + "custom.PNG", png);
+        // sky3: both spellings ship, the lowercase one wins.
+        files.put(optifine + "sky3.properties", validG5.getBytes(StandardCharsets.UTF_8));
+        files.put(optifine + "sky3.png", png);
+        files.put(optifine + "sky3.PNG", png);
+        // sky4: no texture in any spelling stays rejected.
+        files.put(optifine + "sky4.properties", validG5.getBytes(StandardCharsets.UTF_8));
+        // MCPatcher celestial default texture, uppercase extension only.
+        String mcpatcher = "assets/minecraft/mcpatcher/sky/world0/";
+        files.put(mcpatcher + "sun.properties", "fade=false\n".getBytes(StandardCharsets.UTF_8));
+        files.put(mcpatcher + "sun.PNG", png);
+
+        SkyPackScanner.Result result = SkyPackScanner.scan(PackResourceSource.ofMap(files));
+
+        List<SkyLayer> dim0 = result.layersFor(0);
+        assertEquals(3, dim0.size());
+        assertEquals(optifine + "sky1.PNG", dim0.get(0).source());
+        assertEquals(optifine + "custom.PNG", dim0.get(1).source());
+        assertEquals(optifine + "sky3.png", dim0.get(2).source());
+        assertNotNull(result.sunByDimension().get(0));
+        assertEquals(mcpatcher + "sun.PNG", result.sunByDimension().get(0).sourceTexture());
+        assertTrue(result.rejected().stream().anyMatch(r ->
+                r.path().equals(optifine + "sky4.properties")
+                        && r.reason().contains("sky4.png")));
+    }
 }
