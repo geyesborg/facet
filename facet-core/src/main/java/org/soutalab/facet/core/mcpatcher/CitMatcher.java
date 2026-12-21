@@ -218,13 +218,15 @@ public final class CitMatcher {
         String want = negate ? expected.substring(1) : expected;
         List<Object> values = new ArrayList<>();
         collect(nbt, path.split("\\."), 0, values);
-        if (want != null && want.startsWith("exists:")) {
+        if (want != null && hasExistsPrefix(want)) {
             // Presence, not value: exists:true matches when the path is
             // defined (for a * segment, when any element defines it),
             // exists:false when it is not. The refusal check above has
-            // already limited the body to true/false.
+            // already limited the body to true/false (any case, like
+            // the prefix: EXISTS:TRUE means exists:true, as CIT
+            // type/hand/boolean values already accept any case).
             boolean present = !values.isEmpty();
-            boolean wanted = want.substring("exists:".length()).equals("true");
+            boolean wanted = want.substring("exists:".length()).equalsIgnoreCase("true");
             return negate != (present == wanted);
         }
         boolean any = false;
@@ -298,13 +300,18 @@ public final class CitMatcher {
         if (want.startsWith("range:") && parseRange(want.substring("range:".length())) == null) {
             return "invalid range (" + want.substring("range:".length()) + ")";
         }
-        if (want.startsWith("exists:")) {
+        if (hasExistsPrefix(want)) {
             String body = want.substring("exists:".length());
-            if (!body.equals("true") && !body.equals("false")) {
+            if (!body.equalsIgnoreCase("true") && !body.equalsIgnoreCase("false")) {
                 return "invalid exists (" + body + ")";
             }
         }
         return null;
+    }
+
+    /** Whether {@code s} carries the {@code exists:} prefix in any case. */
+    private static boolean hasExistsPrefix(String s) {
+        return s.regionMatches(true, 0, "exists:", 0, "exists:".length());
     }
 
     private static boolean valueMatches(Object value, String want) {
@@ -361,7 +368,7 @@ public final class CitMatcher {
                 return inner.isEmpty() ? "invalid raw (" + body + ")" : null;
             }
         }
-        if (body.startsWith("range:") || body.startsWith("exists:")) {
+        if (body.startsWith("range:") || hasExistsPrefix(body)) {
             return "raw:" + body.substring(0, body.indexOf(':') + 1)
                     + " values are not supported";
         }
