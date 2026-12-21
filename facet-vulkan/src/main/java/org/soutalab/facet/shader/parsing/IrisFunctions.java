@@ -717,7 +717,42 @@ public class IrisFunctions {
 			}
 
 			{
-				// TODO: Add matrices
+				// GLSL matrix functions. Only the constructors and
+				// conversions were registered, so transpose(m),
+				// determinant(m), inverse(m), matrixCompMult(a, b)
+				// and outerProduct(c, r) failed to resolve and the
+				// whole custom uniform dropped. Square mat2/3/4
+				// forms only (Facet has no non-square matrix type,
+				// so outerProduct is the square vec2/3/4 form).
+				// Every result is a fresh matrix and the source is
+				// only read, never mutated - it may be a shared
+				// uniform. inverse() of a singular matrix is
+				// undefined in GLSL and keeps JOML's result.
+				addMatrixUnary("transpose", MatrixType.MAT2,
+						m -> ((Matrix2f) m).transpose(new Matrix2f()));
+				addMatrixUnary("transpose", MatrixType.MAT3,
+						m -> ((Matrix3f) m).transpose(new Matrix3f()));
+				addMatrixUnary("transpose", MatrixType.MAT4,
+						m -> ((Matrix4f) m).transpose(new Matrix4f()));
+				addMatrixUnary("inverse", MatrixType.MAT2,
+						m -> ((Matrix2f) m).invert(new Matrix2f()));
+				addMatrixUnary("inverse", MatrixType.MAT3,
+						m -> ((Matrix3f) m).invert(new Matrix3f()));
+				addMatrixUnary("inverse", MatrixType.MAT4,
+						m -> ((Matrix4f) m).invert(new Matrix4f()));
+				addMatrixDeterminant(MatrixType.MAT2, m -> ((Matrix2f) m).determinant());
+				addMatrixDeterminant(MatrixType.MAT3, m -> ((Matrix3f) m).determinant());
+				addMatrixDeterminant(MatrixType.MAT4, m -> ((Matrix4f) m).determinant());
+				addMatrixBinary("matrixCompMult", MatrixType.MAT2,
+						(a, b) -> ((Matrix2f) a).mulComponentWise((Matrix2f) b, new Matrix2f()));
+				addMatrixBinary("matrixCompMult", MatrixType.MAT3,
+						(a, b) -> ((Matrix3f) a).mulComponentWise((Matrix3f) b, new Matrix3f()));
+				addMatrixBinary("matrixCompMult", MatrixType.MAT4,
+						(a, b) -> ((Matrix4f) a).mulComponentWise((Matrix4f) b, new Matrix4f()));
+				// outerProduct(c, r): column j is c scaled by r[j].
+				addOuterProduct(VectorType.VEC2, MatrixType.MAT2, 2);
+				addOuterProduct(VectorType.VEC3, MatrixType.MAT3, 3);
+				addOuterProduct(VectorType.VEC4, MatrixType.MAT4, 4);
 			}
 
 			{
@@ -2064,6 +2099,95 @@ public class IrisFunctions {
 				T b = (T) functionReturn.objectReturn;
 
 				functionReturn.booleanReturn = function.apply(a, b) != inverted;
+			}
+		});
+	}
+
+	interface MatrixUnaryOp {
+		Object apply(Object matrix);
+	}
+
+	interface MatrixBinaryOp {
+		Object apply(Object a, Object b);
+	}
+
+	interface MatrixDeterminantOp {
+		float apply(Object matrix);
+	}
+
+	static void addMatrixUnary(String name, MatrixType<?> type, MatrixUnaryOp op) {
+		add(name, new AbstractTypedFunction(type, new Type[]{type}) {
+			@Override
+			public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+				params[0].evaluateTo(context, functionReturn);
+				functionReturn.objectReturn = op.apply(functionReturn.objectReturn);
+			}
+		});
+	}
+
+	static void addMatrixBinary(String name, MatrixType<?> type, MatrixBinaryOp op) {
+		add(name, new AbstractTypedFunction(type, new Type[]{type, type}) {
+			@Override
+			public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+				params[0].evaluateTo(context, functionReturn);
+				Object a = functionReturn.objectReturn;
+				params[1].evaluateTo(context, functionReturn);
+				functionReturn.objectReturn = op.apply(a, functionReturn.objectReturn);
+			}
+		});
+	}
+
+	static void addMatrixDeterminant(MatrixType<?> type, MatrixDeterminantOp op) {
+		add("determinant", new AbstractTypedFunction(Type.Float, new Type[]{type}) {
+			@Override
+			public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+				params[0].evaluateTo(context, functionReturn);
+				functionReturn.floatReturn = op.apply(functionReturn.objectReturn);
+			}
+		});
+	}
+
+	static void addOuterProduct(VectorType vectorType, MatrixType<?> matrixType, int size) {
+		add("outerProduct", new AbstractTypedFunction(matrixType, new Type[]{vectorType, vectorType}) {
+			@Override
+			public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+				params[0].evaluateTo(context, functionReturn);
+				float[] c = floatVecComponents(functionReturn.objectReturn);
+				params[1].evaluateTo(context, functionReturn);
+				float[] r = floatVecComponents(functionReturn.objectReturn);
+				// JOML fields are m<column><row>; column j is c * r[j].
+				functionReturn.objectReturn = switch (size) {
+					case 2 -> {
+						Matrix2f m = new Matrix2f();
+						m.m00 = c[0] * r[0];
+						m.m01 = c[1] * r[0];
+						m.m10 = c[0] * r[1];
+						m.m11 = c[1] * r[1];
+						yield m;
+					}
+					case 3 -> {
+						Matrix3f m = new Matrix3f();
+						m.m00 = c[0] * r[0];
+						m.m01 = c[1] * r[0];
+						m.m02 = c[2] * r[0];
+						m.m10 = c[0] * r[1];
+						m.m11 = c[1] * r[1];
+						m.m12 = c[2] * r[1];
+						m.m20 = c[0] * r[2];
+						m.m21 = c[1] * r[2];
+						m.m22 = c[2] * r[2];
+						yield m;
+					}
+					case 4 -> {
+						Matrix4f m = new Matrix4f();
+						for (int col = 0; col < 4; col++) {
+							m.setColumn(col, new Vector4f(
+									c[0] * r[col], c[1] * r[col], c[2] * r[col], c[3] * r[col]));
+						}
+						yield m;
+					}
+					default -> throw new IllegalArgumentException("bad matrix size " + size);
+				};
 			}
 		});
 	}
