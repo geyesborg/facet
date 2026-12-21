@@ -205,7 +205,10 @@ public final class HudCacheRuntime {
             compositeSeat.setHudCacheRedirect(false);
             redirectActive = false;
         }
-        compositeSeat = seat;
+        if (compositeSeat != seat) {
+            compositeSeat = seat;
+            dropFrontFaceForSeatChange();
+        }
     }
 
     /** Unregisters {@code seat} if it is the currently bound composite seat (idempotent teardown). */
@@ -216,7 +219,26 @@ public final class HudCacheRuntime {
                 redirectActive = false;
             }
             compositeSeat = null;
+            dropFrontFaceForSeatChange();
         }
+    }
+
+    /**
+     * A composite seat change (register, unregister, or replacement) drops the front face.
+     * Capture only reaches the back face through a wired seat, so a cycle that ran unwired
+     * flipped to a face nothing was captured into, and a face captured before the change is
+     * stale by the time a new seat composites it. Clearing the presentable generation and
+     * invalidating the scheduler keeps {@link #presentable()} closed until a fresh cycle
+     * completes through the currently wired seat. With nothing captured yet there is no face
+     * to drop and the pending first cycle already is the fresh capture.
+     */
+    private static void dropFrontFaceForSeatChange() {
+        if (scheduler != null && (presentableGeneration != -1L
+                || scheduler.cyclesCompleted() > 0 || scheduler.cycleActive())) {
+            count(Invalidation.STRUCTURAL);
+            scheduler.invalidate();
+        }
+        presentableGeneration = -1L;
     }
 
     /** {@return the last finished frame's gui group count, the next frame's hint}. */
