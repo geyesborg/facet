@@ -40,7 +40,10 @@ class CtmUppercaseKeysContractTest {
         assertTrue(result.unsupported().isEmpty(), result.unsupported().toString());
         CtmRule rule = result.index().ctmRules().get(0).rule();
         assertEquals(CtmRule.Method.FIXED, rule.method());
-        assertEquals(List.of("minecraft:stone"), rule.matchBlocks());
+        // matchBlocks keeps the pack token as written; the matcher
+        // normalises namespace and case at match time (as the lowercase
+        // contract in CtmSymmetryLinkedContractTest pins).
+        assertEquals(List.of("stone"), rule.matchBlocks());
         assertEquals(3, rule.weight());
     }
 
