@@ -782,10 +782,18 @@ public final class MobRuleList {
 
     private static Integer parseHeightEnd(String text) {
         String t = text.trim();
-        if (t.startsWith("(") && t.endsWith(")") && t.length() > 2) {
+        boolean parenthesised = t.startsWith("(") && t.endsWith(")") && t.length() > 2;
+        if (parenthesised) {
             t = t.substring(1, t.length() - 1);
         }
-        return parseSignedInt(t);
+        Integer value = parseSignedInt(t);
+        // Parentheses are only the negative-end spelling ((-3)-64);
+        // a parenthesised non-negative end such as (64) is garbled,
+        // not the plain 64 form, mirroring CTM heights=.
+        if (parenthesised && value != null && value >= 0) {
+            return null;
+        }
+        return value;
     }
 
     /**
