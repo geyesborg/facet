@@ -682,8 +682,15 @@ public final class MobRuleList {
         }
         List<Integer> out = new ArrayList<>(tokens.size());
         for (String token : tokens) {
+            String t = token.trim();
+            // Plain digits only: parseInt would also accept a leading
+            // '+' (+5) and signed zero (-0), landing them as the plain
+            // form, mirroring heights.N= values.
+            if (t.isEmpty() || !t.chars().allMatch(c -> c >= '0' && c <= '9')) {
+                return null;
+            }
             try {
-                int w = Integer.parseInt(token.trim());
+                int w = Integer.parseInt(t);
                 if (w < 0) {
                     // A negative weight used to clamp to 0, so "-5 -1" became [0, 0] and the
                     // entry matched while picking nothing it was told to, and "-5 1" made the
