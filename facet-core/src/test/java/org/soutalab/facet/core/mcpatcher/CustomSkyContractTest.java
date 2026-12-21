@@ -288,7 +288,7 @@ class CustomSkyContractTest {
         // MCPatcher accepts color, none, and numeric custom pairs
         SkyLayer mcColor = parseValid("fade=false\nblend=color\n", MC_PATH, SkyLayer.Profile.MCPATCHER);
         assertEquals(SkyLayer.BlendMode.COLOR, mcColor.blend().mode());
-        assertTrue(mcColor.blend().mode().isMcpatcherOnly());
+        assertFalse(mcColor.blend().mode().isMcpatcherOnly());
 
         SkyLayer mcCustom = parseValid("fade=false\nblend=770 1\n", MC_PATH, SkyLayer.Profile.MCPATCHER);
         assertEquals(SkyLayer.BlendMode.CUSTOM, mcCustom.blend().mode());
@@ -309,12 +309,32 @@ class CustomSkyContractTest {
             assertFalse(bad.isValid(), badBlend);
         }
 
-        // In G5, MCPatcher-only forms fall back to ADD with warning
+        // In G5, color/none are honoured with no warning (#2746 ruling);
+        // custom stays gated.
         SkyLayer.ParseResult g5Color = SkyLayer.parse(McPatcherProperties.parse(g5Base + "blend=color\n"),
                 G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
         assertTrue(g5Color.isValid());
-        assertEquals(SkyLayer.BlendMode.ADD, g5Color.layer().blend().mode());
-        assertFalse(g5Color.warnings().isEmpty());
+        assertEquals(SkyLayer.BlendMode.COLOR, g5Color.layer().blend().mode());
+        assertTrue(g5Color.warnings().isEmpty(), g5Color.warnings().toString());
+        SkyLayer g5None = parseValid(g5Base + "blend=none\n", G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
+        assertEquals(SkyLayer.BlendMode.NONE, g5None.blend().mode());
+        assertFalse(g5None.blend().mode().isMcpatcherOnly());
+
+        // Numeric forms follow the named mode they duplicate in G5;
+        // a non-duplicate custom pair stays gated and is named.
+        assertEquals(SkyLayer.BlendMode.ADD, parseValid(g5Base + "blend=770 1\n",
+                G5_PATH, SkyLayer.Profile.OPTIFINE_G5).blend().mode());
+        assertEquals(SkyLayer.BlendMode.ALPHA, parseValid(g5Base + "blend=770 771\n",
+                G5_PATH, SkyLayer.Profile.OPTIFINE_G5).blend().mode());
+        assertEquals(SkyLayer.BlendMode.REPLACE, parseValid(g5Base + "blend=1 0\n",
+                G5_PATH, SkyLayer.Profile.OPTIFINE_G5).blend().mode());
+        SkyLayer.ParseResult g5Custom = SkyLayer.parse(
+                McPatcherProperties.parse(g5Base + "blend=772 773\n"),
+                G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
+        assertTrue(g5Custom.isValid());
+        assertEquals(SkyLayer.BlendMode.ADD, g5Custom.layer().blend().mode());
+        assertTrue(g5Custom.warnings().stream().anyMatch(w -> w.contains("772 773")),
+                g5Custom.warnings().toString());
 
         // Axis reordering: (x, y, z) -> (z, y, -x)
         SkyLayer axisLayer = parseValid(g5Base + "axis=0.5 0.25 1.0\n", G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
@@ -499,13 +519,13 @@ class CustomSkyContractTest {
     void scannerRecordsParseWarningsForValidAndRejectedLayers() throws IOException {
         Map<String, byte[]> files = new LinkedHashMap<>();
         String validG5 = "startFadeIn=6:00\nendFadeIn=7:00\nendFadeOut=18:00\n";
-        // Valid layer: blend=color falls back to add in OPTIFINE_G5 with a warning.
+        // Valid layer: unknown blend falls back to add in OPTIFINE_G5 with a warning.
         files.put("assets/minecraft/optifine/sky/world0/sky1.properties",
-                (validG5 + "blend=color\n").getBytes(StandardCharsets.UTF_8));
+                (validG5 + "blend=bogus\n").getBytes(StandardCharsets.UTF_8));
         files.put("assets/minecraft/optifine/sky/world0/sky1.png", new byte[] {1});
         // Rejected layer: blend warning recorded before the missing-fade-times rejection.
         files.put("assets/minecraft/optifine/sky/world0/sky2.properties",
-                "blend=color\n".getBytes(StandardCharsets.UTF_8));
+                "blend=bogus\n".getBytes(StandardCharsets.UTF_8));
 
         SkyPackScanner.Result result = SkyPackScanner.scan(PackResourceSource.ofMap(files));
 
@@ -513,12 +533,12 @@ class CustomSkyContractTest {
         assertEquals(SkyLayer.BlendMode.ADD, result.layersFor(0).get(0).blend().mode());
         assertTrue(result.warnings().stream().anyMatch(w ->
                 w.path().equals("assets/minecraft/optifine/sky/world0/sky1.properties")
-                        && w.warning().contains("blend=color")));
+                        && w.warning().contains("bogus")));
         assertTrue(result.rejected().stream().anyMatch(r ->
                 r.path().equals("assets/minecraft/optifine/sky/world0/sky2.properties")));
         assertTrue(result.warnings().stream().anyMatch(w ->
                 w.path().equals("assets/minecraft/optifine/sky/world0/sky2.properties")
-                        && w.warning().contains("blend=color")));
+                        && w.warning().contains("bogus")));
     }
 
     @Test
