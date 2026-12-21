@@ -294,6 +294,15 @@ public class ShaderProperties {
 				// default instead of silently turning the weather (or
 				// its particles) off.
 				String[] parts = value.strip().split("\\s+");
+				// Exactly "<weather> [weatherParticles]", like the
+				// neighbouring alphaTest./scale./blend. handlers refuse
+				// any other token count. Extra tokens used to warn and
+				// then apply the first two anyway, so a garbled tail
+				// read as a deliberate weather setting.
+				if (parts.length > 2) {
+					ShaderLogger.LOGGER.warn("Unexpected extra values for boolean key " + key + " in shaders.properties: got " + value + ", but expected weather and optionally weatherParticles");
+					return;
+				}
 				OptionalBoolean parsedWeather = parseBooleanToken(key, parts[0]);
 				if (parsedWeather != null) {
 					weather = parsedWeather;
@@ -303,9 +312,6 @@ public class ShaderProperties {
 					if (parsedParticles != null) {
 						weatherParticles = parsedParticles;
 					}
-				}
-				if (parts.length > 2) {
-					ShaderLogger.LOGGER.warn("Unexpected extra values for boolean key " + key + " in shaders.properties: got " + value + ", but expected weather and optionally weatherParticles");
 				}
 			}
 
