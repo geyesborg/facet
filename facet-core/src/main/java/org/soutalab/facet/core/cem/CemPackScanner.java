@@ -14,6 +14,8 @@ import org.soutalab.facet.core.mcpatcher.PackResourceSource;
 /**
  * Scans a {@link PackResourceSource} for G5 CEM {@code .jem} models exclusively under
  * {@code assets/minecraft/optifine/cem/<modelName>.jem} ({@code mcpatcher/cem} is ignored per G5).
+ * The extension is recognised case-insensitively ({@code cow.JEM} loads; the
+ * lowercase spelling wins when both ship), the model stem stays exact.
  * Any {@code .jem} that fails validation is rejected as a whole and recorded in {@link Result#skipped()}.
  */
 public final class CemPackScanner {
@@ -44,7 +46,14 @@ public final class CemPackScanner {
         CemModelParser.ResourceLoader loader = source::read;
 
         for (String path : sortedPaths) {
-            if (!path.startsWith(CEM_PREFIX) || !path.endsWith(JEM_SUFFIX)) {
+            if (!path.startsWith(CEM_PREFIX) || !endsWithJem(path)) {
+                continue;
+            }
+            if (!path.endsWith(JEM_SUFFIX)
+                    && sortedPaths.contains(
+                            path.substring(0, path.length() - JEM_SUFFIX.length()) + JEM_SUFFIX)) {
+                // Both spellings ship: the canonical lowercase .jem wins,
+                // the uppercase-extension twin is not a second model.
                 continue;
             }
             String modelName = path.substring(CEM_PREFIX.length(), path.length() - JEM_SUFFIX.length());
@@ -82,6 +91,17 @@ public final class CemPackScanner {
             }
         }
         return new Result(programs, skipped);
+    }
+
+    /**
+     * Whether {@code path} carries the {@code .jem} extension in any case
+     * (Windows-authored packs ship {@code cow.JEM}); the model stem itself
+     * stays exact, so {@code Cow.jem} is still a distinct model name.
+     */
+    private static boolean endsWithJem(String path) {
+        return path.length() >= JEM_SUFFIX.length()
+                && path.regionMatches(true, path.length() - JEM_SUFFIX.length(),
+                        JEM_SUFFIX, 0, JEM_SUFFIX.length());
     }
 
     /**

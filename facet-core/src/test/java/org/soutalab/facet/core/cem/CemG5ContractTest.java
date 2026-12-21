@@ -303,6 +303,39 @@ class CemG5ContractTest {
     }
 
     @Test
+    void uppercaseJemExtensionLoadsAndLowercaseTwinWins() {
+        String goodJem = """
+                { "models": [ { "part": "head", "id": "h" } ] }
+                """;
+        String badJem = """
+                { "models": [ { "part": "head", "id": "h",
+                    "animations": [ { "this.zz": "1" } ] } ] }
+                """;
+        PackResourceSource pack = PackResourceSource.ofMap(Map.of(
+                "assets/minecraft/optifine/cem/cow.JEM", goodJem.getBytes(StandardCharsets.UTF_8),
+                "assets/minecraft/optifine/cem/pig.jem", goodJem.getBytes(StandardCharsets.UTF_8),
+                // Both spellings ship: lowercase wins, so the invalid
+                // lowercase sheep.jem is the model that gets skipped and
+                // the valid sheep.JEM twin does not load behind it.
+                "assets/minecraft/optifine/cem/sheep.jem", badJem.getBytes(StandardCharsets.UTF_8),
+                "assets/minecraft/optifine/cem/sheep.JEM", goodJem.getBytes(StandardCharsets.UTF_8),
+                // Stem stays exact: Cow is its own model name, not folded.
+                "assets/minecraft/optifine/cem/Cow.Jem", goodJem.getBytes(StandardCharsets.UTF_8),
+                "assets/minecraft/optifine/cem/wolf2.JEM", goodJem.getBytes(StandardCharsets.UTF_8),
+                "assets/minecraft/optifine/cem/sub/nested.JEM", goodJem.getBytes(StandardCharsets.UTF_8),
+                "assets/minecraft/mcpatcher/cem/ignored.JEM", goodJem.getBytes(StandardCharsets.UTF_8)
+        ));
+        CemPackScanner.Result res = CemPackScanner.scan(pack);
+        assertEquals(Set.of("cow", "pig", "Cow"), res.programs().keySet());
+        assertEquals(3, res.skipped().size());
+        assertTrue(res.skipped().stream().anyMatch(s -> s.path().endsWith("cem/sheep.jem")));
+        assertTrue(res.skipped().stream().anyMatch(s ->
+                s.path().endsWith("cem/wolf2.JEM") && s.reason().contains("numbered CEM variant")));
+        assertTrue(res.skipped().stream().anyMatch(s ->
+                s.path().endsWith("sub/nested.JEM") && s.reason().contains("not directly under")));
+    }
+
+    @Test
     void transformCompositionParentRotateZ90Scale2ChildTranslate100() {
         String jem = """
                 {
