@@ -654,7 +654,9 @@ public final class McPatcherPackScanner {
      * is the one applied or it declares no suffix at all — an empty or
      * comment-only file asks for nothing (#3124), while unknown keys are
      * config Facet does not implement and stay reported even when the
-     * suffix applies.
+     * suffix applies. The {@code suffix.emissive} key itself is
+     * recognised in any case, the exact canonical spelling winning
+     * when both ship in one file.
      */
     private static EmissiveConfig emissiveConfig(PackResourceSource source, List<String> allPaths) {
         List<String> found = new ArrayList<>();
@@ -726,11 +728,23 @@ public final class McPatcherPackScanner {
             }
             McPatcherProperties props = McPatcherProperties.parse(new InputStreamReader(
                     new ByteArrayInputStream(bytes), StandardCharsets.UTF_8));
+            // The key is recognised in any case (SUFFIX.EMISSIVE=),
+            // like the emissive.PROPERTIES filename and the CIT/CTM/
+            // Custom Sky/Random Mobs keys; the exact canonical
+            // spelling wins when both ship in one file.
             String value = props.get("suffix.emissive");
+            if (value == null) {
+                for (String key : props.asMap().keySet()) {
+                    if (key.equalsIgnoreCase("suffix.emissive")) {
+                        value = props.get(key);
+                        break;
+                    }
+                }
+            }
             String suffix = value != null && EmissiveTextures.validSuffix(value.trim())
                     ? value.trim() : null;
             boolean clean = props.asMap().keySet().stream()
-                    .allMatch(key -> key.equals("suffix.emissive"));
+                    .allMatch(key -> key.equalsIgnoreCase("suffix.emissive"));
             return new DeclaredSuffix(suffix, clean, value != null);
         } catch (IOException | RuntimeException e) {
             // Unreadable config: default pairing, still reported unsupported.
