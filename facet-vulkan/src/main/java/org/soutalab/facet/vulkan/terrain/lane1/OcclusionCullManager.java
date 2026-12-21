@@ -498,7 +498,17 @@ public final class OcclusionCullManager {
                     }
                 } else {
                     censusBoxGpuOccluded++;
-                    int idx = getOrCreateBox(slotBoxKeys[i]);
+                    // Existing subjects only, like the visible arm: a subject removed
+                    // while its test was in flight (near-camera exemption, TTL prune,
+                    // guard/world clear) must not be resurrected by the verdict - a
+                    // recreated entry carries lastSeen=Long.MIN_VALUE, which prune
+                    // skips, so it would stay tracked forever and a later same-key
+                    // subject would inherit its streak. queryBoxVisible creates the
+                    // subject before staging, so a live subject is always present.
+                    int idx = boxIndex.get(slotBoxKeys[i]);
+                    if (idx < 0) {
+                        continue;
+                    }
                     byte prev = boxStreak[idx];
                     if (prev == 0) {
                         occludedTrackedBoxes++;
