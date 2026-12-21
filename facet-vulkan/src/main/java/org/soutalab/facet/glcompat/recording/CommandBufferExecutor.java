@@ -360,6 +360,64 @@ public final class CommandBufferExecutor {
                     ptr += 8;
                     GLSMRasterizer.glClampColor(target, mode);
                 }
+                case GLCommand.COPY_TEX_IMAGE_2D -> {
+                    final int target = memGetInt(ptr);
+                    final int level = memGetInt(ptr + 4);
+                    final int internalFormat = memGetInt(ptr + 8);
+                    final int x = memGetInt(ptr + 12);
+                    final int y = memGetInt(ptr + 16);
+                    final int width = memGetInt(ptr + 20);
+                    final int height = memGetInt(ptr + 24);
+                    final int border = memGetInt(ptr + 28);
+                    ptr += 32;
+                    GLSMTextures.glCopyTexImage2D(target, level, internalFormat, x, y, width, height, border);
+                }
+                case GLCommand.COPY_TEX_SUB_IMAGE_2D -> {
+                    final int target = memGetInt(ptr);
+                    final int level = memGetInt(ptr + 4);
+                    final int xoffset = memGetInt(ptr + 8);
+                    final int yoffset = memGetInt(ptr + 12);
+                    final int x = memGetInt(ptr + 16);
+                    final int y = memGetInt(ptr + 20);
+                    final int width = memGetInt(ptr + 24);
+                    final int height = memGetInt(ptr + 28);
+                    ptr += 32;
+                    GLSMTextures.glCopyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height);
+                }
+                case GLCommand.COPY_TEX_IMAGE_1D -> {
+                    final int target = memGetInt(ptr);
+                    final int level = memGetInt(ptr + 4);
+                    final int internalFormat = memGetInt(ptr + 8);
+                    final int x = memGetInt(ptr + 12);
+                    final int y = memGetInt(ptr + 16);
+                    final int width = memGetInt(ptr + 20);
+                    final int border = memGetInt(ptr + 24);
+                    ptr += 28;
+                    GLSMTextures.glCopyTexImage1D(target, level, internalFormat, x, y, width, border);
+                }
+                case GLCommand.COPY_TEX_SUB_IMAGE_1D -> {
+                    final int target = memGetInt(ptr);
+                    final int level = memGetInt(ptr + 4);
+                    final int xoffset = memGetInt(ptr + 8);
+                    final int x = memGetInt(ptr + 12);
+                    final int y = memGetInt(ptr + 16);
+                    final int width = memGetInt(ptr + 20);
+                    ptr += 24;
+                    GLSMTextures.glCopyTexSubImage1D(target, level, xoffset, x, y, width);
+                }
+                case GLCommand.COPY_TEX_SUB_IMAGE_3D -> {
+                    final int target = memGetInt(ptr);
+                    final int level = memGetInt(ptr + 4);
+                    final int xoffset = memGetInt(ptr + 8);
+                    final int yoffset = memGetInt(ptr + 12);
+                    final int zoffset = memGetInt(ptr + 16);
+                    final int x = memGetInt(ptr + 20);
+                    final int y = memGetInt(ptr + 24);
+                    final int width = memGetInt(ptr + 28);
+                    final int height = memGetInt(ptr + 32);
+                    ptr += 36;
+                    GLSMTextures.glCopyTexSubImage3D(target, level, xoffset, yoffset, zoffset, x, y, width, height);
+                }
                 case GLCommand.COLOR -> {
                     final float r = memGetFloat(ptr);
                     final float g = memGetFloat(ptr + 4);
