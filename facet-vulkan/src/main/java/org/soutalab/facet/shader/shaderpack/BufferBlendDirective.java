@@ -38,7 +38,10 @@ record BufferBlendDirective(String key, String value, String program, BufferBlen
 		}
 
 		GlBlendState blend = null;
-		if (!value.equals("off")) {
+		// The off spelling is stripped and recognised in any case, like
+		// the neighbouring single-token directives: OFF is the same
+		// disabled blend, not a one-factor list to warn about and drop.
+		if (!value.strip().equalsIgnoreCase("off")) {
 			blend = parseFactors(key, value);
 			if (blend == null) {
 				return null;
