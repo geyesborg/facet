@@ -72,6 +72,20 @@ public final class CitArmorTextures {
             return null;
         }
         base = toResourceLocation(resolved);
+        // An authored overlay sheet (leather_layer_1_overlay) names
+        // the overlay seat the way a plain _layer_N name names its
+        // layer: strip the overlay segment (keeping its spelling)
+        // so the layer digit can swap below, instead of deriving a
+        // dead leather_layer_1_overlay_layer_1_overlay. Only after a
+        // layer suffix - a bare _overlay name is the author's stem.
+        String authoredOverlay = null;
+        int overlayStart = base.length() - "_overlay".length();
+        if (overlayStart > 0
+                && base.regionMatches(true, overlayStart, "_overlay", 0, "_overlay".length())
+                && layerSuffixStart(base.substring(0, overlayStart)) >= 0) {
+            authoredOverlay = base.substring(overlayStart);
+            base = base.substring(0, overlayStart);
+        }
         String suffix = "_layer_" + layer;
         // A Windows-authored pack may name diamond_LAYER_1: the named-sheet
         // keys and the .PNG extension are already recognised in any case,
@@ -88,7 +102,8 @@ public final class CitArmorTextures {
             base = base + suffix;
         }
         if (overlay) {
-            base = base + (uppercaseSuffix ? "_OVERLAY" : "_overlay");
+            base = base + (authoredOverlay != null ? authoredOverlay
+                    : uppercaseSuffix ? "_OVERLAY" : "_overlay");
         }
         return base + extension;
     }
