@@ -1037,14 +1037,32 @@ public final class DirectGlStateTracker {
     }
 
     public void blendEquation(int mode) {
+        if (!isBlendEquation(mode)) {
+            recordError(0x0500); // GL_INVALID_ENUM
+            return;
+        }
         this.blendEquationPerBuffer.clear();
         this.blendEquationRgb = mode;
         this.blendEquationAlpha = mode;
     }
 
     public void blendEquationSeparate(int modeRGB, int modeAlpha) {
+        if (!isBlendEquation(modeRGB) || !isBlendEquation(modeAlpha)) {
+            recordError(0x0500); // GL_INVALID_ENUM
+            return;
+        }
         this.blendEquationPerBuffer.clear();
         setBlendEquationSeparate(modeRGB, modeAlpha);
+    }
+
+    private static boolean isBlendEquation(int mode) {
+        // GL_FUNC_ADD/GL_FUNC_SUBTRACT/GL_FUNC_REVERSE_SUBTRACT/
+        // GL_MIN/GL_MAX only; anything else is GL_INVALID_ENUM and
+        // leaves every recorded equation unchanged.
+        return switch (mode) {
+            case 0x8006, 0x800A, 0x800B, 0x8007, 0x8008 -> true;
+            default -> false;
+        };
     }
 
     private void setBlendEquationSeparate(int modeRGB, int modeAlpha) {
@@ -1053,6 +1071,10 @@ public final class DirectGlStateTracker {
     }
 
     public void blendEquationSeparatei(int buf, int modeRGB, int modeAlpha) {
+        if (!isBlendEquation(modeRGB) || !isBlendEquation(modeAlpha)) {
+            recordError(0x0500); // GL_INVALID_ENUM
+            return;
+        }
         if (buf == 0) {
             // Buffer 0 alone: unrecorded buffers are pinned before the live pair moves,
             // as in blendFuncSeparatei.
