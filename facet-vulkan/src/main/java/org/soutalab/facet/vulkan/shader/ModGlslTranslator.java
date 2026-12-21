@@ -118,9 +118,13 @@ public final class ModGlslTranslator {
      */
     private static final Pattern STRUCT_DEFINITION = Pattern.compile(
             "(?<![\\w.])struct\\s+(\\w+)\\s*\\{([^{}]*)\\}\\s*([^;]*);");
-    /** One struct member declaration: optional precision, type, name, optional sized array. */
+    /**
+     * One struct member declaration: optional precision, type, and the declarator list
+     * ({@code float a, b[2]} declares two members of the one type; each declarator is read
+     * with {@link #DECLARATOR} after {@link #splitDeclarators}).
+     */
     private static final Pattern STRUCT_MEMBER = Pattern.compile(
-            "^\\s*(?:(?:lowp|mediump|highp)\\s+)?(\\w+)\\s+(\\w+)\\s*(?:\\[\\s*(\\d+)\\s*\\])?\\s*$");
+            "^\\s*(?:(?:lowp|mediump|highp)\\s+)?(\\w+)\\s+(.+)$", Pattern.DOTALL);
 
     /** The most leaf uniforms one struct-typed uniform may expand into in the reported interface. */
     private static final int MAX_STRUCT_LEAF_UNIFORMS = 4096;
@@ -230,8 +234,16 @@ public final class ModGlslTranslator {
                     + "((?:(?:(?:readonly|writeonly|coherent|volatile|restrict)"
                     + "|facet_r_(?:readonly|writeonly|coherent|volatile|restrict))\\s+)*)(\\w+)\\s+([^;{}]+);");
     private static final Pattern LAYOUT_LOCATION = Pattern.compile("\\blocation\\s*=\\s*(\\d+)");
+    /**
+     * One declarator: name, an optional array bracket (group 2 - the size expression as written, empty
+     * for the unsized form, null for no bracket) and an optional initializer. The bracket captures any
+     * text up to its closing bracket, not just digits: {@code uniform float x[N];}, {@code x[N * 2]} and
+     * {@code x[2 + 2]} are ordinary GLSL, and a digits-only capture made the whole declaration
+     * unparseable. {@link #sizedArrayLength} evaluates the expression; what it cannot evaluate refuses
+     * by name rather than filing the declaration under a guessed length.
+     */
     private static final Pattern DECLARATOR = Pattern.compile(
-            "^\\s*(\\w+)\\s*(?:\\[\\s*(\\d*)\\s*\\])?\\s*(?:=\\s*(.*))?$", Pattern.DOTALL);
+            "^\\s*(\\w+)\\s*(?:\\[([^\\]]*)\\])?\\s*(?:=\\s*(.*))?$", Pattern.DOTALL);
     /**
      * A constant constructor initializer: a type name, an optional array size, and the argument text. The
      * bracket group also matches the unsized form {@code float[](...)} (group 2 is then empty, not null):
@@ -248,13 +260,15 @@ public final class ModGlslTranslator {
      * A modern global input/output declaration: an optional {@code layout(... location = N ...)}, an optional
      * qualifier run (group 2, as on {@link #DECLARATION}), {@code in}/{@code out}, optional precision, type,
      * declarators. The declarator part
-     * excludes parentheses, so a function parameter list ({@code const in float f}) can never match.
+     * excludes bare parentheses, so a function parameter list ({@code const in float f}) can never match;
+     * parentheses inside an array bracket are the size expression's own ({@code out float x[(N + 1) * 2];})
+     * and are admitted there.
      */
     private static final Pattern IO_DECLARATION = Pattern.compile(
             "(?<![\\w.])(?:layout\\s*\\([^)]*?location\\s*=\\s*(\\d+)[^)]*?\\)\\s*)?"
                     + "((?:(?:invariant|facet_r_precise|flat|smooth|noperspective|centroid|facet_r_sample)\\s+)*)"
                     + "(in|out)\\s+"
-                    + "(?:(?:lowp|mediump|highp)\\s+)?(\\w+)\\s+([^;{}()]+);");
+                    + "(?:(?:lowp|mediump|highp)\\s+)?(\\w+)\\s+((?:[^;{}()]|\\[[^\\]]*\\])+);");
     /**
      * A named interface block's head: an optional layout (a {@code location = N} inside it is the block's
      * base location, group 1), an optional qualifier run that applies to every member (group 2),
@@ -273,7 +287,7 @@ public final class ModGlslTranslator {
      * array bracket (group 2, its size in group 3 - empty for the unsized form) and the semicolon.
      */
     private static final Pattern INTERFACE_BLOCK_TAIL = Pattern.compile(
-            "\\s*(\\w+)?\\s*(\\[\\s*(\\d*)\\s*\\])?\\s*;");
+            "\\s*(\\w+)?\\s*(\\[([^\\]]*)\\])?\\s*;");
     /**
      * One member of an interface block: an optional layout (its {@code location = N} in group 1), an
      * optional qualifier run (group 2), an optional precision qualifier, the type (group 3) and
@@ -3054,6 +3068,15 @@ public final class ModGlslTranslator {
                 poison(name);
             }
         }
+
+        /** {@return an independent copy of this state}, for the snapshot a later position reads. */
+        private DefineTable snapshot() {
+            DefineTable copy = new DefineTable();
+            copy.objectLike.putAll(this.objectLike);
+            copy.functionLike.putAll(this.functionLike);
+            copy.poisoned.addAll(this.poisoned);
+            return copy;
+        }
     }
 
     /** One open {@code #if} chain: the current branch's activity, and whether an earlier branch was taken. */
@@ -3077,6 +3100,33 @@ public final class ModGlslTranslator {
     }
 
     /**
+     * One conditional scan of a stage source: the activity of every position, and the {@code #define}
+     * state as it stood after each {@code #define}/{@code #undef} line (parallel lists of the offset the
+     * state takes effect at and a snapshot of it). The snapshots are what an array-size expression reads:
+     * a size spelled {@code [N]} means the {@code N} defined before that declaration, in the branch that
+     * declaration sits in - not whatever {@code N} means by the end of the source.
+     */
+    private record ConditionalScan(byte[] activity, List<Integer> defineOffsets,
+                                   List<DefineTable> defineSnapshots) {
+        /** {@return the define state in effect at {@code offset}} (empty before the first directive). */
+        private DefineTable definesAt(int offset) {
+            int lo = 0;
+            int hi = this.defineOffsets.size() - 1;
+            int found = -1;
+            while (lo <= hi) {
+                int mid = (lo + hi) >>> 1;
+                if (this.defineOffsets.get(mid) <= offset) {
+                    found = mid;
+                    lo = mid + 1;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            return found < 0 ? new DefineTable() : this.defineSnapshots.get(found);
+        }
+    }
+
+    /**
      * {@return the activity of every position of a stripped stage source} under the preprocessor conditionals
      * enclosing it. Directive lines themselves classify {@link #REGION_UNKNOWN} (a declaration spelled inside a
      * {@code #define} body is extracted exactly as before this classification existed), and a structurally
@@ -3084,8 +3134,15 @@ public final class ModGlslTranslator {
      * it unknown rather than risk following a chain that has lost its shape.
      */
     private static byte[] conditionalActivity(String source) {
+        return conditionalScan(source).activity();
+    }
+
+    /** {@return the conditional scan of a stage source}: its activity map and define snapshots. */
+    private static ConditionalScan conditionalScan(String source) {
         byte[] activity = new byte[source.length()];
         DefineTable defines = new DefineTable();
+        List<Integer> defineOffsets = new ArrayList<>();
+        List<DefineTable> defineSnapshots = new ArrayList<>();
         List<ConditionalFrame> frames = new ArrayList<>();
         boolean broken = false;
         int pos = 0;
@@ -3167,19 +3224,23 @@ public final class ModGlslTranslator {
                                 : head.group(3).strip();
                         defines.define(head.group(1), replacement, function, regionOf(frames));
                     }
+                    defineOffsets.add(spanEnd);
+                    defineSnapshots.add(defines.snapshot());
                 }
                 case "undef" -> {
                     Matcher id = IDENTIFIER_HEAD.matcher(rest);
                     if (id.find()) {
                         defines.undef(id.group(1), regionOf(frames));
                     }
+                    defineOffsets.add(spanEnd);
+                    defineSnapshots.add(defines.snapshot());
                 }
                 default -> {
                     // #pragma, #error, #line and friends carry no conditional state.
                 }
             }
         }
-        return activity;
+        return new ConditionalScan(activity, defineOffsets, defineSnapshots);
     }
 
     /** {@return the branch activity a {@code #if}/{@code #elif} condition selects}, or unknown. */
@@ -3647,6 +3708,294 @@ public final class ModGlslTranslator {
             }
         }    }
 
+    // ----- Array-size expressions -----------------------------------------------------------------
+    //
+    // A declaration's array size is an integer constant expression in GLSL, and packs spell it with
+    // symbols as often as with digits: a #define, a global const int, or arithmetic over either. The
+    // lowering needs the number itself (the std140 geometry, the location claims and the cross-stage
+    // match all count elements), so the expression is evaluated here, at the declaration's own point
+    // in the source: object-like macros defined before it (the conditional scan's snapshots, poisoned
+    // names included), global const int declarations before it, and + - * / % over parentheses. What
+    // that cannot settle - an unknown name, defined(), a function-like macro, a non-positive or
+    // overflowing result - refuses naming the declaration. It never reads an unknown name as 0 the
+    // way a #if condition does: in a condition that is the preprocessor's own rule, in a size it
+    // would file the array under a length the source never declared.
+
+    /** A global {@code const int} declaration: the declarators (group 1), each {@code NAME = expression}. */
+    private static final Pattern CONST_INT_DECLARATION = Pattern.compile(
+            "(?<![\\w.])const\\s+(?:(?:lowp|mediump|highp)\\s+)?int\\s+([^;{}]+);");
+
+    /** The symbols an array-size expression at one point of a source may read. */
+    private record ArraySizeContext(DefineTable defines, Map<String, Long> constInts,
+                                    Set<String> poisonedConstInts) { }
+
+    /**
+     * The array-size symbols of one stage source, in source order: the conditional scan's define
+     * snapshots plus the global {@code const int} declarations, each evaluated against the symbols
+     * before it and snapshotted after it. A const declaration in a certainly-rejected branch is not
+     * a definition; one in an undecidable branch, one whose initializer this evaluation cannot
+     * settle, and a redefinition with a different value poison the name, so a size that reads it
+     * refuses instead of guessing which definition compiled. A poisoned or unevaluable const that
+     * no size reads refuses nothing by itself - its declaration stays in the body for shaderc.
+     */
+    private static final class ArraySizeScope {
+        private final ConditionalScan scan;
+        private final List<Integer> constOffsets = new ArrayList<>();
+        private final List<Map<String, Long>> constSnapshots = new ArrayList<>();
+        private final List<Set<String>> poisonedSnapshots = new ArrayList<>();
+
+        private ArraySizeScope(String source, ConditionalScan scan) {
+            this.scan = scan;
+            Map<String, Long> constInts = new LinkedHashMap<>();
+            Set<String> poisoned = new HashSet<>();
+            Matcher m = CONST_INT_DECLARATION.matcher(source);
+            while (m.find()) {
+                if (onPreprocessorLine(source, m.start()) || braceDepth(source, m.start()) != 0) {
+                    continue;
+                }
+                byte region = scan.activity()[m.start()];
+                if (region == REGION_INACTIVE) {
+                    continue;
+                }
+                for (String declarator : splitDeclarators(m.group(1))) {
+                    Matcher d = DECLARATOR.matcher(declarator);
+                    if (!d.matches()) {
+                        continue;
+                    }
+                    String name = d.group(1);
+                    if (region == REGION_UNKNOWN || d.group(2) != null || d.group(3) == null) {
+                        constInts.remove(name);
+                        poisoned.add(name);
+                        continue;
+                    }
+                    try {
+                        long value = evaluateArraySizeExpression(d.group(3),
+                                new ArraySizeContext(scan.definesAt(m.start()), constInts, poisoned),
+                                "const int " + name);
+                        Long previous = constInts.get(name);
+                        if (previous != null && previous.longValue() != value) {
+                            constInts.remove(name);
+                            poisoned.add(name);
+                        } else {
+                            constInts.put(name, value);
+                            poisoned.remove(name);
+                        }
+                    } catch (IllegalArgumentException unevaluable) {
+                        constInts.remove(name);
+                        poisoned.add(name);
+                    }
+                }
+                this.constOffsets.add(m.end());
+                this.constSnapshots.add(new LinkedHashMap<>(constInts));
+                this.poisonedSnapshots.add(new HashSet<>(poisoned));
+            }
+        }
+
+        /** {@return the symbols in effect at {@code offset}}: defines and const ints declared before it. */
+        private ArraySizeContext at(int offset) {
+            int lo = 0;
+            int hi = this.constOffsets.size() - 1;
+            int found = -1;
+            while (lo <= hi) {
+                int mid = (lo + hi) >>> 1;
+                if (this.constOffsets.get(mid) <= offset) {
+                    found = mid;
+                    lo = mid + 1;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            return new ArraySizeContext(this.scan.definesAt(offset),
+                    found < 0 ? Map.of() : this.constSnapshots.get(found),
+                    found < 0 ? Set.of() : this.poisonedSnapshots.get(found));
+        }
+    }
+
+    /** {@return the refusal for an array size this lowering cannot evaluate}, naming the declaration. */
+    private static IllegalArgumentException arraySizeRefusal(String declaration, String expression,
+                                                             String detail) {
+        return new IllegalArgumentException("declaration " + declaration + " declares an array size ["
+                + expression.strip() + "] that is not lowered" + (detail == null ? "" : ": " + detail));
+    }
+
+    /**
+     * {@return the value of an array-size expression} against the symbols in effect at its declaration:
+     * object-like macros expand first (the conditional machinery's own expansion, so a macro body may
+     * itself name a const int), remaining identifiers must be const ints, and the arithmetic is
+     * {@code + - * / %} over parentheses and unary signs, exact - overflow, division by zero, an
+     * unknown or poisoned name, {@code defined()} and any other operator refuse naming the declaration.
+     */
+    private static long evaluateArraySizeExpression(String expression, ArraySizeContext context,
+                                                    String declaration) {
+        List<CondToken> tokens;
+        try {
+            tokens = tokenizeCondition(expression);
+            for (int i = 0; i < tokens.size(); i++) {
+                CondToken token = tokens.get(i);
+                if (token.kind() == CondKind.DEFINED) {
+                    throw arraySizeRefusal(declaration, expression, "defined() is not a size");
+                }
+                if (token.kind() == CondKind.IDENT && context.defines().poisoned.contains(token.text())) {
+                    throw arraySizeRefusal(declaration, expression,
+                            token.text() + " is defined on only one side of a conditional");
+                }
+                if (token.kind() == CondKind.IDENT && context.defines().functionLike.containsKey(token.text())
+                        && i + 1 < tokens.size() && tokens.get(i + 1).kind() == CondKind.LPAREN) {
+                    throw arraySizeRefusal(declaration, expression,
+                            token.text() + " is a function-like macro");
+                }
+            }
+            tokens = expandCondition(tokens, context.defines(), Set.of(), 0);
+        } catch (Undecidable undecidable) {
+            throw arraySizeRefusal(declaration, expression, null);
+        }
+        List<CondToken> resolved = new ArrayList<>();
+        for (CondToken token : tokens) {
+            switch (token.kind()) {
+                case DEFINED -> throw arraySizeRefusal(declaration, expression, "defined() is not a size");
+                case IDENT -> {
+                    Long value = context.constInts().get(token.text());
+                    if (value == null) {
+                        throw arraySizeRefusal(declaration, expression, context.poisonedConstInts()
+                                .contains(token.text())
+                                ? "const int " + token.text() + " has no value this lowering can settle"
+                                : context.defines().objectLike.containsKey(token.text())
+                                        ? token.text() + " expands to itself"
+                                        : token.text() + " is not a #define or const int defined before it");
+                    }
+                    resolved.add(new CondToken(CondKind.NUMBER, value, null));
+                }
+                case NUMBER -> {
+                    if (token.value() < 0) {
+                        throw arraySizeRefusal(declaration, expression, "the size overflows");
+                    }
+                    resolved.add(token);
+                }
+                case OP -> {
+                    if (!List.of("+", "-", "*", "/", "%").contains(token.text())) {
+                        throw arraySizeRefusal(declaration, expression,
+                                "the operator " + token.text() + " is not a size operator");
+                    }
+                    resolved.add(token);
+                }
+                case LPAREN, RPAREN, END -> resolved.add(token);
+                default -> throw arraySizeRefusal(declaration, expression, null);
+            }
+        }
+        return new ArraySizeParser(resolved, declaration, expression).parse();
+    }
+
+    /** A recursive-descent evaluator for a resolved array-size expression, with exact arithmetic. */
+    private static final class ArraySizeParser {
+        private final List<CondToken> tokens;
+        private final String declaration;
+        private final String expression;
+        private int pos;
+
+        private ArraySizeParser(List<CondToken> tokens, String declaration, String expression) {
+            this.tokens = tokens;
+            this.declaration = declaration;
+            this.expression = expression;
+        }
+
+        private long parse() {
+            long value = parseAdditive();
+            if (peek().kind() != CondKind.END) {
+                throw refusal(null);
+            }
+            return value;
+        }
+
+        private IllegalArgumentException refusal(String detail) {
+            return arraySizeRefusal(this.declaration, this.expression, detail);
+        }
+
+        private CondToken peek() {
+            return this.tokens.get(Math.min(this.pos, this.tokens.size() - 1));
+        }
+
+        private CondToken next() {
+            CondToken token = peek();
+            this.pos++;
+            return token;
+        }
+
+        private boolean atOp(String op) {
+            CondToken token = peek();
+            return token.kind() == CondKind.OP && op.equals(token.text());
+        }
+
+        private long parseAdditive() {
+            long left = parseMultiplicative();
+            while (atOp("+") || atOp("-")) {
+                boolean add = atOp("+");
+                next();
+                long right = parseMultiplicative();
+                try {
+                    left = add ? Math.addExact(left, right) : Math.subtractExact(left, right);
+                } catch (ArithmeticException overflow) {
+                    throw refusal("the size overflows");
+                }
+            }
+            return left;
+        }
+
+        private long parseMultiplicative() {
+            long left = parseUnary();
+            while (atOp("*") || atOp("/") || atOp("%")) {
+                String op = next().text();
+                long right = parseUnary();
+                if ("*".equals(op)) {
+                    try {
+                        left = Math.multiplyExact(left, right);
+                    } catch (ArithmeticException overflow) {
+                        throw refusal("the size overflows");
+                    }
+                } else {
+                    if (right == 0) {
+                        throw refusal("division by zero");
+                    }
+                    if ("/".equals(op) && left == Long.MIN_VALUE && right == -1) {
+                        throw refusal("the size overflows");
+                    }
+                    left = "/".equals(op) ? left / right : left % right;
+                }
+            }
+            return left;
+        }
+
+        private long parseUnary() {
+            if (atOp("-")) {
+                next();
+                long value = parseUnary();
+                if (value == Long.MIN_VALUE) {
+                    throw refusal("the size overflows");
+                }
+                return -value;
+            }
+            if (atOp("+")) {
+                next();
+                return parseUnary();
+            }
+            return parsePrimary();
+        }
+
+        private long parsePrimary() {
+            CondToken token = next();
+            if (token.kind() == CondKind.NUMBER) {
+                return token.value();
+            }
+            if (token.kind() == CondKind.LPAREN) {
+                long value = parseAdditive();
+                if (next().kind() != CondKind.RPAREN) {
+                    throw refusal(null);
+                }
+                return value;
+            }
+            throw refusal(null);
+        }
+    }
+
     /** The stage kinds {@link #removeDeclarations} maps modern {@code in}/{@code out} spellings for. */
     private static final int STAGE_VERTEX = 0;
     private static final int STAGE_FRAGMENT = 1;
@@ -3674,7 +4023,9 @@ public final class ModGlslTranslator {
     }
 
     private static String extractStructDefinitions(String source, Map<String, StructDef> into, String stage) {
-        byte[] activity = conditionalActivity(source);
+        ConditionalScan scan = conditionalScan(source);
+        byte[] activity = scan.activity();
+        ArraySizeScope sizes = new ArraySizeScope(source, scan);
         Matcher m = STRUCT_DEFINITION.matcher(source);
         StringBuilder rest = new StringBuilder();
         while (m.find()) {
@@ -3691,7 +4042,7 @@ public final class ModGlslTranslator {
                 throw new IllegalArgumentException("struct " + m.group(1) + " is defined with a declarator ("
                         + m.group(3).strip() + "), which is not lowered");
             }
-            StructDef def = parseStructDef(m.group(1), m.group(2));
+            StructDef def = parseStructDef(m.group(1), m.group(2), sizes.at(m.start()));
             StructDef seen = into.putIfAbsent(def.name(), def);
             if (seen != null && !seen.members().equals(def.members())) {
                 throw new IllegalArgumentException("struct " + def.name()
@@ -3704,7 +4055,7 @@ public final class ModGlslTranslator {
     }
 
     /** Parses one struct definition's member body and rebuilds the definition in normalised spelling. */
-    private static StructDef parseStructDef(String name, String body) {
+    private static StructDef parseStructDef(String name, String body, ArraySizeContext sizes) {
         List<StructMember> members = new ArrayList<>();
         for (String part : body.split(";")) {
             if (part.isBlank()) {
@@ -3715,12 +4066,24 @@ public final class ModGlslTranslator {
                 throw new IllegalArgumentException("struct " + name
                         + " has a member declaration that is not lowered: " + part.strip());
             }
-            int length = mm.group(3) == null ? 0 : Integer.parseInt(mm.group(3));
-            if (mm.group(3) != null && length <= 0) {
-                throw new IllegalArgumentException("struct " + name + " member " + mm.group(2)
-                        + " declares an array of size " + length + ", which is not lowered");
+            for (String declarator : splitDeclarators(mm.group(2))) {
+                Matcher d = DECLARATOR.matcher(declarator);
+                if (!d.matches()) {
+                    throw new IllegalArgumentException("struct " + name
+                            + " has a member declaration that is not lowered: " + part.strip());
+                }
+                if (d.group(3) != null) {
+                    throw new IllegalArgumentException("struct " + name + " member " + d.group(1)
+                            + " carries an initializer, which is not lowered");
+                }
+                if (members.stream().anyMatch(member -> member.name().equals(d.group(1)))) {
+                    throw new IllegalArgumentException("struct " + name + " declares member "
+                            + d.group(1) + " twice, which is not lowered");
+                }
+                int length = sizedArrayLength(d.group(2),
+                        "struct " + name + " member " + d.group(1), sizes);
+                members.add(new StructMember(mm.group(1), d.group(1), length));
             }
-            members.add(new StructMember(mm.group(1), mm.group(2), length));
         }
         if (members.isEmpty()) {
             throw new IllegalArgumentException("struct " + name + " declares no members, which is not lowered");
@@ -3865,7 +4228,9 @@ public final class ModGlslTranslator {
     }
 
     private static String removeDeclarations(String source, List<Declaration> out, int stage) {
-        byte[] activity = conditionalActivity(source);
+        ConditionalScan scan = conditionalScan(source);
+        byte[] activity = scan.activity();
+        ArraySizeScope sizes = new ArraySizeScope(source, scan);
         Matcher m = DECLARATION.matcher(source);
         StringBuilder rest = new StringBuilder();
         while (m.find()) {
@@ -3914,7 +4279,7 @@ public final class ModGlslTranslator {
                 if (!d.matches()) {
                     throw new IllegalArgumentException("unparsed declaration: " + m.group(0).strip());
                 }
-                int length = sizedArrayLength(d.group(2), m.group(0).strip());
+                int length = sizedArrayLength(d.group(2), m.group(0).strip(), sizes.at(m.start()));
                 String initializer = d.group(3) == null ? null : d.group(3).strip();
                 out.add(new Declaration(qualifier, type, d.group(1), length, explicit, interpolation, initializer,
                         memoryQualifiers, explicitBinding));
@@ -3927,7 +4292,9 @@ public final class ModGlslTranslator {
         String restText = rest.toString();
         // The conditional structure survives the first pass (directive lines are never removed), so the second
         // pass classifies its own text the same way.
-        byte[] modernActivity = conditionalActivity(restText);
+        ConditionalScan modernScan = conditionalScan(restText);
+        byte[] modernActivity = modernScan.activity();
+        ArraySizeScope modernSizes = new ArraySizeScope(restText, modernScan);
         Matcher io = IO_DECLARATION.matcher(restText);
         StringBuilder modern = new StringBuilder();
         while (io.find()) {
@@ -3945,13 +4312,16 @@ public final class ModGlslTranslator {
             }
             List<Declaration> parsed = new ArrayList<>();
             boolean builtin = false;
-            for (String declarator : io.group(5).split(",")) {
+            for (String declarator : splitDeclarators(io.group(5))) {
                 Matcher d = DECLARATOR.matcher(declarator);
                 if (!d.matches()) {
                     throw new IllegalArgumentException("unparsed declaration: " + io.group(0).strip());
                 }
                 builtin |= d.group(1).startsWith("gl_");
-                int length = ioArrayLength(d.group(2), stage, io.group(0).strip());
+                // A built-in redeclaration's text stays in the body for shaderc, size expression and
+                // all; only a user declaration's size is this lowering's to evaluate.
+                int length = d.group(1).startsWith("gl_") ? 0
+                        : ioArrayLength(d.group(2), stage, io.group(0).strip(), modernSizes.at(io.start()));
                 String qualifier = switch (stage) {
                     case STAGE_VERTEX -> "in".equals(io.group(3)) ? "attribute" : "varying";
                     case STAGE_GEOMETRY -> "in".equals(io.group(3)) ? "geomin" : "geomout";
@@ -3981,15 +4351,32 @@ public final class ModGlslTranslator {
      * outside a geometry stage's per-vertex inputs (see {@link #ioArrayLength})
      * GLSL itself gives an unsized array no meaning this lowering could keep.
      */
-    private static int sizedArrayLength(String bracket, String declaration) {
+    private static int sizedArrayLength(String bracket, String declaration, ArraySizeContext sizes) {
         if (bracket == null) {
             return 0;
         }
-        if (bracket.isEmpty()) {
+        if (bracket.isBlank()) {
             throw new IllegalArgumentException(
                     "declaration " + declaration + " declares an unsized array, which is not lowered");
         }
-        return Integer.parseInt(bracket);
+        return evaluatedArrayLength(bracket, declaration, sizes);
+    }
+
+    /**
+     * {@return the positive length a size expression evaluates to}. A size of zero or less and a size
+     * past an {@code int} refuse naming the declaration: filing either under 0 would read as "not an
+     * array" downstream, which is a different interface than the source declared.
+     */
+    private static int evaluatedArrayLength(String bracket, String declaration, ArraySizeContext sizes) {
+        long value = evaluateArraySizeExpression(bracket, sizes, declaration);
+        if (value <= 0) {
+            throw new IllegalArgumentException("declaration " + declaration + " declares an array of size "
+                    + value + ", which is not lowered");
+        }
+        if (value > Integer.MAX_VALUE) {
+            throw arraySizeRefusal(declaration, bracket, "the size overflows");
+        }
+        return (int) value;
     }
 
     /**
@@ -3999,18 +4386,18 @@ public final class ModGlslTranslator {
      * geometry emission spells it unsized again, letting the stage's own
      * primitive layout fix the count.
      */
-    private static int ioArrayLength(String bracket, int stage, String declaration) {
+    private static int ioArrayLength(String bracket, int stage, String declaration, ArraySizeContext sizes) {
         if (bracket == null) {
             return 0;
         }
-        if (bracket.isEmpty()) {
+        if (bracket.isBlank()) {
             if (stage == STAGE_GEOMETRY) {
                 return -1;
             }
             throw new IllegalArgumentException(
                     "declaration " + declaration + " declares an unsized array, which is not lowered");
         }
-        return Integer.parseInt(bracket);
+        return evaluatedArrayLength(bracket, declaration, sizes);
     }
 
     /**
@@ -4034,7 +4421,9 @@ public final class ModGlslTranslator {
      * block instances are per-vertex arrays by definition and are spelled unsized as often as sized.
      */
     private static String flattenInterfaceBlocks(String source, List<Declaration> out, int stage) {
-        byte[] activity = conditionalActivity(source);
+        ConditionalScan scan = conditionalScan(source);
+        byte[] activity = scan.activity();
+        ArraySizeScope sizes = new ArraySizeScope(source, scan);
         Matcher m = INTERFACE_BLOCK_HEAD.matcher(source);
         StringBuilder rest = new StringBuilder();
         List<InterfaceInstance> instances = new ArrayList<>();
@@ -4060,7 +4449,7 @@ public final class ModGlslTranslator {
             String instance = tail.group(1);
             int instanceLength = 0;
             if (tail.group(2) != null) {
-                if (tail.group(3).isEmpty()) {
+                if (tail.group(3).isBlank()) {
                     // A geometry stage's block instances are arrays over the
                     // primitive's vertices and are spelled unsized as often as
                     // sized; the unsized form is recorded as -1, like a scalar
@@ -4071,7 +4460,8 @@ public final class ModGlslTranslator {
                     }
                     instanceLength = -1;
                 } else {
-                    instanceLength = Integer.parseInt(tail.group(3));
+                    instanceLength = evaluatedArrayLength(tail.group(3),
+                            "interface block " + blockName + " instance", sizes.at(close + 1));
                 }
             }
             int base = m.group(1) == null ? -1 : Integer.parseInt(m.group(1));
@@ -4084,7 +4474,7 @@ public final class ModGlslTranslator {
                 refuseUncarriedQualifiers(blockInterpolation, "attribute", m.group(0).strip());
             }
             List<InterfaceMember> members = parseInterfaceBlockMembers(blockName,
-                    source.substring(m.end(), close));
+                    source.substring(m.end(), close), sizes, m.end());
             String qualifier = switch (stage) {
                 case STAGE_VERTEX -> "in".equals(m.group(3)) ? "attribute" : "varying";
                 case STAGE_GEOMETRY -> "in".equals(m.group(3)) ? "geomin" : "geomout";
@@ -4132,7 +4522,8 @@ public final class ModGlslTranslator {
     }
 
     /** Parses the member declarations between an interface block's braces, in declaration order. */
-    private static List<InterfaceMember> parseInterfaceBlockMembers(String blockName, String text) {
+    private static List<InterfaceMember> parseInterfaceBlockMembers(String blockName, String text,
+                                                                    ArraySizeScope sizes, int bodyOffset) {
         List<InterfaceMember> members = new ArrayList<>();
         int cursor = 0;
         while (cursor < text.length()) {
@@ -4152,7 +4543,7 @@ public final class ModGlslTranslator {
                     throw new IllegalArgumentException("interface block member " + d.group(1)
                             + " carries an initializer, which is not lowered");
                 }
-                int length = sizedArrayLength(d.group(2), declarator.strip());
+                int length = sizedArrayLength(d.group(2), declarator.strip(), sizes.at(bodyOffset + mm.start()));
                 members.add(new InterfaceMember(mm.group(3), d.group(1), length, explicit, interpolation));
             }
             cursor = mm.end();

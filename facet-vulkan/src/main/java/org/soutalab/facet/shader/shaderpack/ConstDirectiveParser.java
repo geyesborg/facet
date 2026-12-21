@@ -168,6 +168,49 @@ public class ConstDirectiveParser {
 		return Optional.of(new ConstDirective(type, key, value));
 	}
 
+	/**
+	 * Parses an integer literal as GLSL spells it, for const directive
+	 * values: decimal, octal with a leading zero ({@code 010} is 8), or
+	 * hexadecimal with a {@code 0x}/{@code 0X} prefix, with an optional
+	 * sign. {@link Integer#parseInt} alone reads {@code 010} as decimal
+	 * 10 and rejects {@code 0x800} outright, so a pack writing either
+	 * form was silently misread or dropped. An octal spelling carrying
+	 * 8 or 9 is not a valid GLSL literal and is refused, as is anything
+	 * outside the int range; callers already log and drop a
+	 * {@link NumberFormatException}.
+	 */
+	public static int parseGlslInt(String text) {
+		String digits = text.trim();
+		boolean negative = false;
+
+		if (digits.startsWith("+") || digits.startsWith("-")) {
+			negative = digits.charAt(0) == '-';
+			digits = digits.substring(1);
+		}
+
+		int radix = 10;
+
+		if (digits.startsWith("0x") || digits.startsWith("0X")) {
+			radix = 16;
+			digits = digits.substring(2);
+		} else if (digits.length() > 1 && digits.charAt(0) == '0') {
+			radix = 8;
+		}
+
+		if (digits.isEmpty()) {
+			throw new NumberFormatException("empty integer literal: " + text);
+		}
+
+		long magnitude = Long.parseLong(digits, radix);
+		long value = negative ? -magnitude : magnitude;
+
+		if (value < Integer.MIN_VALUE || value > Integer.MAX_VALUE) {
+			throw new NumberFormatException("integer literal out of range: " + text);
+		}
+
+		return (int) value;
+	}
+
 	private static boolean startsWithWhitespace(String text) {
 		return !text.isEmpty() && Character.isWhitespace(text.charAt(0));
 	}
