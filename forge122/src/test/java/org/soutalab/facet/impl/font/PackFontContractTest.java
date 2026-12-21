@@ -159,6 +159,36 @@ class PackFontContractTest {
     }
 
     @Test
+    void uppercaseRootAndFontFolderAreConsumed() throws IOException {
+        Map<String, byte[]> files = new HashMap<>();
+        files.put("textures/font/ascii.png", png(sheet(128, 8)));
+        files.put("optifine/font/ascii.png", png(sheet(128, 8)));
+        files.put("MCPATCHER/FONT/ascii.png", png(sheet(128, 5)));
+        files.put("MCPATCHER/FONT/ascii.properties",
+                "width.65=3\n".getBytes(StandardCharsets.UTF_8));
+        PackFont.Page page = PackFont.load("textures/font/ascii.png", resources(files));
+        assertNotNull(page);
+        assertEquals("MCPATCHER/FONT/ascii.png", page.path());
+        assertNotNull(page.metrics());
+        int[] widths = new int[256];
+        page.metrics().install(widths);
+        assertEquals(3, widths[65]);
+
+        // Exact spelling wins within the root, and an uppercase vanilla
+        // folder is still vanilla: a plain sheet carries no metrics.
+        files.put("mcpatcher/font/ascii.png", png(sheet(128, 8)));
+        page = PackFont.load("textures/font/ascii.png", resources(files));
+        assertNotNull(page);
+        assertEquals("mcpatcher/font/ascii.png", page.path());
+        files.clear();
+        files.put("TEXTURES/FONT/ascii.png", png(sheet(128, 5)));
+        page = PackFont.load("textures/font/ascii.png", resources(files));
+        assertNotNull(page);
+        assertEquals("TEXTURES/FONT/ascii.png", page.path());
+        assertNull(page.metrics());
+    }
+
+    @Test
     void missingOrMalformedSheetsYieldNoPage() throws IOException {
         assertNull(PackFont.load("textures/font/ascii.png", resources(Map.of())));
         Map<String, byte[]> files = new HashMap<>();
