@@ -120,6 +120,10 @@ public final class CommandRecorder {
         track(() -> buffer.writeBlendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha));
     }
 
+    public void recordBlendEquationSeparatei(int buf, int modeRgb, int modeAlpha) {
+        track(() -> buffer.writeBlendEquationSeparatei(buf, modeRgb, modeAlpha));
+    }
+
     public void recordBlendEquation(int modeRgb, int modeAlpha) {
         track(() -> buffer.writeBlendEquation(modeRgb, modeAlpha));
     }

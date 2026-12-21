@@ -111,6 +111,8 @@ public final class GLCommand {
     public static final int BIND_VBO = 120;
     public static final int BIND_VAO = 121;
 
+    public static final int BLEND_EQUATION_SEPARATE_I = 138; // [cmd:4][buf:4][modeRgb:4][modeAlpha:4]
+
     public static final int COMPLEX_REF = 255;       // [cmd:4][index:4] = 8 bytes
 
     /**
@@ -187,6 +189,7 @@ public final class GLCommand {
             case DRAW_BUFFER -> "DRAW_BUFFER";
             case DRAW_BUFFERS -> "DRAW_BUFFERS";
             case READ_BUFFER -> "READ_BUFFER";
+            case BLEND_EQUATION_SEPARATE_I -> "BLEND_EQUATION_SEPARATE_I";
             case COMPLEX_REF -> "COMPLEX_REF";
             case DRAW_RANGE_RESTORE -> "DRAW_RANGE_RESTORE";
             case BIND_VAO -> "BIND_VAO";
@@ -218,7 +221,7 @@ public final class GLCommand {
             case GLCommand.STENCIL_FUNC, GLCommand.STENCIL_OP, GLCommand.TEX_PARAMETERI,
                  GLCommand.LIGHTF, GLCommand.LIGHTI,
                  GLCommand.MATERIALF, GLCommand.TEX_PARAMETERF, GLCommand.DRAW_ARRAYS,
-                 GLCommand.SECONDARY_COLOR -> 16;
+                 GLCommand.SECONDARY_COLOR, GLCommand.BLEND_EQUATION_SEPARATE_I -> 16;
 
             case GLCommand.VIEWPORT, GLCommand.BLEND_FUNC, GLCommand.COLOR_MASK,
                  GLCommand.STENCIL_FUNC_SEPARATE, GLCommand.STENCIL_OP_SEPARATE,
