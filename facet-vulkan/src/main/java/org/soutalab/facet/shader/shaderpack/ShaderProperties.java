@@ -1679,8 +1679,14 @@ public class ShaderProperties {
 
 			final int size = Integer.parseInt(parts[0]);
 
-			// Size < 1 means the shader dev intended to disable the buffer
+			// Size < 1 means the shader dev intended to disable the buffer.
+			// Remove any earlier entry for this index instead of only
+			// returning: an any-case duplicate key
+			// (BUFFEROBJECT.0=0 after bufferObject.0=1024, a distinct
+			// Properties key) is a genuine later directive, and
+			// dropping it silently kept the buffer allocated.
 			if (size < 1) {
+				bufferObjects.remove(index);
 				return;
 			}
 
