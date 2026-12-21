@@ -591,10 +591,14 @@ public class ShaderProperties {
 				// cap slot. A sampler identifier has no
 				// dimension-qualified form, so any slash is
 				// malformed; a slash after a dot is already truncated
-				// away above. Refuse log-and-drop here only, so the
-				// flip. two-arg sibling stays untouched, before any
-				// slot is spent.
-				if (samplerName.indexOf('/') >= 0) {
+				// away above. A whitespace-bearing name
+				// (texture.composite.foo\ bar, an escaped space in
+				// the properties key) is the same phantom, since no
+				// GLSL identifier contains whitespace. Refuse
+				// log-and-drop here only, so the flip. two-arg
+				// sibling stays untouched, before any slot is spent.
+				if (samplerName.indexOf('/') >= 0
+						|| samplerName.chars().anyMatch(Character::isWhitespace)) {
 					ShaderLogger.LOGGER.warn("Ignoring malformed texture directive \"" + key
 							+ "\" in shaders.properties: expected texture.<stage>.<sampler>");
 					return;
@@ -1084,10 +1088,15 @@ public class ShaderProperties {
 			// handler can judge it). A slash in the name
 			// (screen.foo/bar.columns) is the same phantom: a
 			// sub-screen name has no dimension-qualified form,
-			// so any slash is malformed. Refuse log-and-drop
-			// here; named and any-case forms are unchanged.
+			// so any slash is malformed. A whitespace-bearing
+			// name (screen.foo\ bar.columns, an escaped space
+			// in the properties key) is the same phantom: no
+			// sub-screen name contains whitespace. Refuse
+			// log-and-drop here; named and any-case forms are
+			// unchanged.
 			if (affixStrippedKey.indexOf('.') >= 0
-					|| affixStrippedKey.indexOf('/') >= 0) {
+					|| affixStrippedKey.indexOf('/') >= 0
+					|| affixStrippedKey.chars().anyMatch(Character::isWhitespace)) {
 				ShaderLogger.LOGGER.warn("Ignoring malformed screen columns directive \"" + key
 						+ "\" in shaders.properties: expected screen.<name>.columns");
 				return true;
@@ -1201,9 +1210,16 @@ public class ShaderProperties {
 			return;
 		}
 		final String program = key.substring(prefix.length(), key.length() - suffix.length());
+		// A whitespace-bearing name (program.foo\ bar.enabled, an
+		// escaped space in the properties key) is the same phantom
+		// as the empty/dotted/slash-edged names below: no program
+		// name contains whitespace, so the gate could never match
+		// a program lookup. Refuse log-and-drop here; plain,
+		// dimension-qualified and any-case forms are unchanged.
 		if (program.isEmpty() || program.indexOf('.') >= 0
 				|| program.startsWith("/") || program.endsWith("/")
-				|| program.contains("//")) {
+				|| program.contains("//")
+				|| program.chars().anyMatch(Character::isWhitespace)) {
 			ShaderLogger.LOGGER.warn("Ignoring malformed program directive \"" + key
 					+ "\" in shaders.properties: bad program name \"" + program + "\"");
 			return;

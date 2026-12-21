@@ -88,7 +88,10 @@ public final class GuiItemBakeController {
 
     private final RuntimeBridge bridge;
     private final IdentityHashMap<IBakedModel, ModelInfo> modelInfoCache = new IdentityHashMap<>(64);
-    private final IdentityHashMap<IBakedModel, Boolean> animatedSpriteCache = new IdentityHashMap<>(64);
+    private static final int DETECTOR_ANIMATED = 1;
+    private static final int DETECTOR_HAS_QUAD = 2;
+
+    private final IdentityHashMap<IBakedModel, Integer> detectorCache = new IdentityHashMap<>(64);
     private final GuiItemBakeCache.LookupResult lookupResult = new GuiItemBakeCache.LookupResult();
 
     private int lastPackIdentity;
@@ -110,7 +113,7 @@ public final class GuiItemBakeController {
     /** Clears model-info memo and invalidates all baked cells on resource reload. */
     public void onResourceReload() {
         this.modelInfoCache.clear();
-        this.animatedSpriteCache.clear();
+        this.detectorCache.clear();
         this.activeBakeSlot = UNUSED_SLOT;
         this.nestingDepth = 0;
         this.bridge.invalidateAll();
@@ -128,24 +131,47 @@ public final class GuiItemBakeController {
         if (model == null) {
             return false;
         }
-        Boolean cached = this.animatedSpriteCache.get(model);
-        if (cached != null) {
-            return cached.booleanValue();
-        }
-        boolean animated;
         try {
-            animated = scanAnimatedSprite(model);
+            return (detectorBits(model) & DETECTOR_ANIMATED) != 0;
         } catch (RuntimeException error) {
             return false;
         }
-        if (this.animatedSpriteCache.size() >= MODEL_INFO_CAP) {
-            this.animatedSpriteCache.clear();
-        }
-        this.animatedSpriteCache.put(model, Boolean.valueOf(animated));
-        return animated;
     }
 
-    static boolean scanAnimatedSprite(IBakedModel model) {
+    /**
+     * Whether {@code model} returns any quad at all, from the same identity-memoized
+     * scan as {@link #hasAnimatedSprite}. The HUD detector needs it because vanilla
+     * {@code RenderItem.renderEffect} draws the enchantment foil by re-rendering the
+     * model's quads: a quad-less model draws no foil however enchanted the stack is.
+     * A model whose quad query throws answers true (unknown: assume foil is drawn,
+     * the safe live direction) and is not memoized.
+     */
+    public boolean hasAnyQuad(IBakedModel model) {
+        if (model == null) {
+            return false;
+        }
+        try {
+            return (detectorBits(model) & DETECTOR_HAS_QUAD) != 0;
+        } catch (RuntimeException error) {
+            return true;
+        }
+    }
+
+    private int detectorBits(IBakedModel model) {
+        Integer cached = this.detectorCache.get(model);
+        if (cached != null) {
+            return cached.intValue();
+        }
+        int bits = scanDetectorBits(model);
+        if (this.detectorCache.size() >= MODEL_INFO_CAP) {
+            this.detectorCache.clear();
+        }
+        this.detectorCache.put(model, Integer.valueOf(bits));
+        return bits;
+    }
+
+    static int scanDetectorBits(IBakedModel model) {
+        int bits = 0;
         for (int i = 0; i < 7; i++) {
             EnumFacing face = i < FACINGS.length ? FACINGS[i] : null;
             List<BakedQuad> quads = model.getQuads((IBlockState) null, face, 0L);
@@ -156,13 +182,14 @@ public final class GuiItemBakeController {
                 if (quad == null) {
                     continue;
                 }
+                bits |= DETECTOR_HAS_QUAD;
                 TextureAtlasSprite sprite = quad.getSprite();
                 if (sprite != null && sprite.hasAnimationMetadata()) {
-                    return true;
+                    return bits | DETECTOR_ANIMATED;
                 }
             }
         }
-        return false;
+        return bits;
     }
 
     /**

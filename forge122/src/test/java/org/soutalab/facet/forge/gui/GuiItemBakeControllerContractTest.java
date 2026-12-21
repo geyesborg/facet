@@ -261,6 +261,31 @@ class GuiItemBakeControllerContractTest {
     }
 
     @Test
+    void hasAnyQuadSharesDetectorMemoAndFailsSafeOnThrowingModel() {
+        FakeBridge bridge = new FakeBridge();
+        GuiItemBakeController controller = new GuiItemBakeController(bridge);
+        FakeSprite still = new FakeSprite("minecraft:blocks/stone", false);
+        StubModel withQuad = new StubModel(List.of(quad(still, -1)), false, false, still);
+        StubModel quadLess = new StubModel(Collections.emptyList(), true, false, still);
+
+        assertTrue(controller.hasAnyQuad(withQuad));
+        int queriesAfterFirst = withQuad.quadQueries;
+        assertFalse(controller.hasAnimatedSprite(withQuad));
+        assertEquals(queriesAfterFirst, withQuad.quadQueries,
+                "hasAnyQuad and hasAnimatedSprite share one memoized scan");
+        assertFalse(controller.hasAnyQuad(quadLess), "quad-less model draws no foil");
+        assertFalse(controller.hasAnyQuad(null));
+
+        StubModel throwing = new StubModel(List.of(quad(still, -1)), false, false, still);
+        throwing.throwOnQuads = true;
+        assertTrue(controller.hasAnyQuad(throwing),
+                "throwing model answers true: assume foil is drawn (safe live direction)");
+        throwing.throwOnQuads = false;
+        throwing.quads = Collections.emptyList();
+        assertFalse(controller.hasAnyQuad(throwing), "throwing answer must not be memoized");
+    }
+
+    @Test
     void exclusionsBypassBuiltInEnchantedTintedAndEmptyModels() {
         FakeBridge bridge = new FakeBridge();
         GuiItemBakeController controller = new GuiItemBakeController(bridge);
