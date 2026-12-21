@@ -14,8 +14,12 @@ import org.soutalab.facet.core.mcpatcher.PackResourceSource;
 /**
  * Scans a {@link PackResourceSource} for G5 CEM {@code .jem} models exclusively under
  * {@code assets/minecraft/optifine/cem/<modelName>.jem} ({@code mcpatcher/cem} is ignored per G5).
- * The extension is recognised case-insensitively ({@code cow.JEM} loads; the
- * lowercase spelling wins when both ship), the model stem stays exact.
+ * The {@code optifine/cem} folder segments and the extension are recognised
+ * case-insensitively ({@code OPTIFINE/CEM/cow.JEM} loads; the canonical
+ * lowercase folder wins when both spellings ship, folder rank outranking
+ * extension), while {@code assets/minecraft} and the model stem stay exact
+ * and the pack's actual folder spelling is carried into the model path so
+ * external {@code .jpm} references resolve inside it.
  * Any {@code .jem} that fails validation is rejected as a whole and recorded in {@link Result#skipped()}.
  */
 public final class CemPackScanner {
@@ -45,17 +49,29 @@ public final class CemPackScanner {
         List<SkippedModel> skipped = new ArrayList<>();
         CemModelParser.ResourceLoader loader = source::read;
 
+        // One candidate per model name: when a pack ships both the
+        // canonical lowercase folders and an uppercase twin (or both
+        // extension spellings), the canonical spelling wins
+        // deterministically instead of whichever path sorts first.
+        Map<String, Candidate> best = new LinkedHashMap<>();
         for (String path : sortedPaths) {
-            if (!path.startsWith(CEM_PREFIX) || !endsWithJem(path)) {
+            int rank = spellingRank(path);
+            if (rank < 0 || !endsWithJem(path)) {
                 continue;
             }
-            if (!path.endsWith(JEM_SUFFIX)
-                    && sortedPaths.contains(
-                            path.substring(0, path.length() - JEM_SUFFIX.length()) + JEM_SUFFIX)) {
-                // Both spellings ship: the canonical lowercase .jem wins,
-                // the uppercase-extension twin is not a second model.
-                continue;
+            String modelName = path.substring(CEM_PREFIX.length(), path.length() - JEM_SUFFIX.length());
+            Candidate kept = best.get(modelName);
+            if (kept == null || rank < kept.rank()) {
+                best.put(modelName, new Candidate(path, rank));
             }
+        }
+        List<String> winners = new ArrayList<>();
+        for (Candidate candidate : best.values()) {
+            winners.add(candidate.path());
+        }
+        Collections.sort(winners);
+
+        for (String path : winners) {
             String modelName = path.substring(CEM_PREFIX.length(), path.length() - JEM_SUFFIX.length());
             String variantBase = numberedVariantBase(modelName);
             if (variantBase != null) {
@@ -91,6 +107,36 @@ public final class CemPackScanner {
             }
         }
         return new Result(programs, skipped);
+    }
+
+    private record Candidate(String path, int rank) {}
+
+    /**
+     * Spelling rank of a path under the CEM folders, or {@code -1} when it
+     * is not under them. {@code assets/minecraft/} stays exact; the
+     * {@code optifine/cem} segments are recognised in any case (a
+     * Windows-authored pack may ship {@code OPTIFINE/CEM/} in a zip or on a
+     * case-sensitive filesystem). Folder rank outranks extension rank, so
+     * the canonical lowercase directory wins both-ship even against a
+     * lowercase-extension file in an uppercase directory.
+     */
+    private static int spellingRank(String path) {
+        String assets = "assets/minecraft/";
+        String folders = "optifine/cem/";
+        if (path.length() < CEM_PREFIX.length() || !path.startsWith(assets)
+                || !path.regionMatches(true, assets.length(), folders, 0, folders.length())) {
+            return -1;
+        }
+        int folderRank = 0;
+        if (!path.regionMatches(false, assets.length(), "optifine", 0, "optifine".length())) {
+            folderRank++;
+        }
+        int cemStart = assets.length() + "optifine/".length();
+        if (!path.regionMatches(false, cemStart, "cem", 0, "cem".length())) {
+            folderRank++;
+        }
+        int extensionRank = path.endsWith(JEM_SUFFIX) ? 0 : 1;
+        return folderRank * 2 + extensionRank;
     }
 
     /**
