@@ -966,6 +966,10 @@ public final class DirectGlStateTracker {
     }
 
     public void blendFunc(int sfactor, int dfactor) {
+        if (!isBlendFactor(sfactor) || !isBlendFactor(dfactor)) {
+            recordError(0x0500); // GL_INVALID_ENUM
+            return;
+        }
         // The unindexed form sets every draw buffer, so any per-buffer deviation ends here.
         this.blendFuncPerBuffer.clear();
         this.blendSrcRgb = sfactor;
@@ -975,8 +979,25 @@ public final class DirectGlStateTracker {
     }
 
     public void blendFuncSeparate(int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {
+        if (!isBlendFactor(srcRGB) || !isBlendFactor(dstRGB)
+                || !isBlendFactor(srcAlpha) || !isBlendFactor(dstAlpha)) {
+            recordError(0x0500); // GL_INVALID_ENUM
+            return;
+        }
         this.blendFuncPerBuffer.clear();
         setBlendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha);
+    }
+
+    private static boolean isBlendFactor(int factor) {
+        // The fifteen classic factors plus the four SRC1 dual-source
+        // factors only; anything else is GL_INVALID_ENUM and leaves
+        // every recorded factor unchanged.
+        return switch (factor) {
+            case 0, 1, 0x0300, 0x0301, 0x0302, 0x0303, 0x0304, 0x0305,
+                    0x0306, 0x0307, 0x0308, 0x8001, 0x8002, 0x8003, 0x8004,
+                    0x88F9, 0x88FA, 0x8589, 0x88FB -> true;
+            default -> false;
+        };
     }
 
     private void setBlendFuncSeparate(int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {
@@ -987,6 +1008,11 @@ public final class DirectGlStateTracker {
     }
 
     public void blendFuncSeparatei(int buf, int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {
+        if (!isBlendFactor(srcRGB) || !isBlendFactor(dstRGB)
+                || !isBlendFactor(srcAlpha) || !isBlendFactor(dstAlpha)) {
+            recordError(0x0500); // GL_INVALID_ENUM
+            return;
+        }
         if (buf == 0) {
             // Buffer 0 alone: the other buffers' recorded sets must survive this call, and
             // so must the unrecorded ones - they follow the live fields this call moves, so
