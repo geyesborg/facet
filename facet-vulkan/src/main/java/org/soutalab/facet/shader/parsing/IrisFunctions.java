@@ -797,6 +797,10 @@ public class IrisFunctions {
 				// mix(genType, genType, genType)
 				IrisFunctions.addVecVecScalarTernary("mix", (x, y, a) -> x + (y - x) * a);
 				IrisFunctions.addVecVecVecTernary("mix", (x, y, a) -> x + (y - x) * a);
+				// Scalar-endpoint mirror of the vec-selector form:
+				// mix(0.0, 1.0, phaseVec) dropped while
+				// smoothstep(float, float, vecN) resolved.
+				IrisFunctions.addScalarScalarVecTernary("mix", (x, y, a) -> x + (y - x) * a);
 				// GLSL mix(genType, genType, bool/genBType) selects
 				// per component; without it mix(a, b, flag) and
 				// mix(vec3, vec3, bvec3) dropped the custom uniform.
