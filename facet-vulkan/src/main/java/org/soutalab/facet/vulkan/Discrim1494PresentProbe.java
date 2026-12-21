@@ -2656,6 +2656,43 @@ public final class Discrim1494PresentProbe {
         return K32_WRITER_STORE_NONBLACK;
     }
 
+    // #1494 K33 (PREREG-K33): the K32-B verdict left one ordering question
+    // open - at the publish door in the audit frame, the censused pair held
+    // only its framebuffer clear. Either its producing draw group was still
+    // unrecorded at door time, or the game never issued that pass in the
+    // pause frame. The door line below is printed at door time, while the
+    // K32 census is armed, and carries the pair's own counters plus the
+    // immediate-group state for the published identity, which is exactly
+    // the evidence that separates the two.
+    private static int k33DoorLines;
+
+    /** Pure: one K33 door-ordering line's text form. */
+    static String k33DoorText(int guest, long identity, long frame, int pairCreations, int pairClears,
+            int queuedForIdentity, int recordedForIdentity, boolean currentGroupForIdentity,
+            long gameClearsQueued, long gameClearsInPass) {
+        return "FACET_K33_DOOR guest=" + guest
+                + " identity=0x" + Long.toHexString(identity)
+                + " frame=" + frame
+                + " pairCreations=" + pairCreations
+                + " pairClears=" + pairClears
+                + " queuedForIdentity=" + queuedForIdentity
+                + " recordedForIdentity=" + recordedForIdentity
+                + " currentGroupForIdentity=" + currentGroupForIdentity
+                + " gameClearsQueued=" + gameClearsQueued
+                + " gameClearsInPass=" + gameClearsInPass;
+    }
+
+    /** M33 seat: one publish-door chain-pair observation, printed at door time while the K32 census is armed. */
+    public static synchronized void noteK33Door(int guest, long identity, long frame, int pairCreations,
+            int pairClears, int queuedForIdentity, int recordedForIdentity, boolean currentGroupForIdentity,
+            long gameClearsQueued, long gameClearsInPass) {
+        if (!k32ShouldCensus() || k33DoorLines >= 64) return;
+        k33DoorLines++;
+        System.out.println("[Facet] " + k33DoorText(guest, identity, frame, pairCreations, pairClears,
+                queuedForIdentity, recordedForIdentity, currentGroupForIdentity,
+                gameClearsQueued, gameClearsInPass));
+    }
+
     /**
      * Pure: the PREREG-K32 verdict band, applied mechanically.
      * K32-A when the 568-class entry is a Pair publication, full-black

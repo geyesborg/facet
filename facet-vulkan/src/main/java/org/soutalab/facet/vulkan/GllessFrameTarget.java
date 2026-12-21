@@ -2791,6 +2791,18 @@ public final class GllessFrameTarget implements FrameImageTarget {
         return pair != null && pair.acquired;
     }
 
+    /** {@return how many times the identity's chain pair has been created, or -1 before it exists}. */
+    public int chainPairCreations(long identity) {
+        Pair pair = existingChainPair(identity);
+        return pair == null ? -1 : pair.creations;
+    }
+
+    /** {@return how many clears the identity's chain pair has recorded, or -1 before it exists}. */
+    public int chainPairClears(long identity) {
+        Pair pair = existingChainPair(identity);
+        return pair == null ? -1 : pair.clears;
+    }
+
     /** {@return whether the identity's chain pair still owes the one-shot self-test for its current images}. */
     public boolean chainPairNeedsSelfTest(long identity) {
         Pair pair = existingChainPair(identity);
