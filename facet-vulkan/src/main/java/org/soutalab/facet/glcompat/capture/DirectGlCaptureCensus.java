@@ -2,10 +2,10 @@ package org.soutalab.facet.glcompat.capture;
 
 /**
  * Census and gate state split out of {@link DirectGlCaptureEntry} (issue #449):
- * the unknown-symbol census, the font-window gate, and the drawing-entry
- * predicate. All state here is static and process-global, exactly as it was
- * inside the entry class; the entry keeps delegating methods so every
- * existing caller and signature is unchanged.
+ * the unknown-symbol census, the font-window gate, the drawing-entry
+ * predicate, and the dispatch-failure census. All state here is static and
+ * process-global, exactly as it was inside the entry class; the entry keeps
+ * delegating methods so every existing caller and signature is unchanged.
  */
 final class DirectGlCaptureCensus {
 
@@ -83,6 +83,58 @@ public static void noteFontWindowSuppressed() {
 /** {@return how many legacy begins the font window has suppressed}. */
 public static long fontWindowSuppressed() {
     return FONT_WINDOW_SUPPRESSED.get();
+}
+
+    // ---- the dispatch-failure census ------------------------------------------------
+
+private static final java.util.concurrent.atomic.AtomicLong DISPATCH_FAILURES =
+        new java.util.concurrent.atomic.AtomicLong();
+private static final java.util.Map<String, java.util.concurrent.atomic.AtomicLong> DISPATCH_FAILURES_BY_NAME =
+        new java.util.concurrent.ConcurrentHashMap<>();
+private static final java.util.concurrent.atomic.AtomicInteger DISPATCH_FAILURE_LOGS =
+        new java.util.concurrent.atomic.AtomicInteger();
+
+/**
+ * Counts one dispatch failure for {@code name} and logs the first few in
+ * full. Split out of {@link DirectGlCaptureEntry} with the rest of the census
+ * (issue #449); the entry keeps a delegating {@code facet$noteDispatchFailure},
+ * so the counting, the breach note, and the capped log line are unchanged.
+ */
+public static void noteDispatchFailure(String name, Throwable failure) {
+    ModProfileCensus.noteBreach("dispatch failure " + name);
+    long total = DISPATCH_FAILURES.incrementAndGet();
+    java.util.concurrent.atomic.AtomicLong counter = DISPATCH_FAILURES_BY_NAME.get(name);
+    if (counter == null) {
+        java.util.concurrent.atomic.AtomicLong fresh = new java.util.concurrent.atomic.AtomicLong();
+        java.util.concurrent.atomic.AtomicLong raced = DISPATCH_FAILURES_BY_NAME.putIfAbsent(name, fresh);
+        counter = raced == null ? fresh : raced;
+    }
+    long forName = counter.incrementAndGet();
+    if (DISPATCH_FAILURE_LOGS.incrementAndGet() <= 8) {
+        System.out.println("[Facet] FACET_GL_DISPATCH_FAILURE fn=" + name + " count=" + forName
+                + " total=" + total + " error=" + failure.getClass().getName() + ": " + failure.getMessage()
+                + " (the call is answered with zero; a Java exception must not cross the upcall boundary)");
+        failure.printStackTrace(System.err);
+    }
+}
+
+/** {@return the dispatch failures so far: the total and the worst offenders by name}. */
+public static String dispatchFailureSummary() {
+    long total = DISPATCH_FAILURES.get();
+    if (total == 0L) {
+        return "dispatchFailures=0";
+    }
+    java.util.List<java.util.Map.Entry<String, java.util.concurrent.atomic.AtomicLong>> entries =
+            new java.util.ArrayList<>(DISPATCH_FAILURES_BY_NAME.entrySet());
+    entries.sort((a, b) -> Long.compare(b.getValue().get(), a.getValue().get()));
+    StringBuilder line = new StringBuilder("dispatchFailures=").append(total).append(" top=[");
+    for (int i = 0; i < entries.size() && i < 8; i++) {
+        if (i > 0) {
+            line.append(' ');
+        }
+        line.append(entries.get(i).getKey()).append('=').append(entries.get(i).getValue().get());
+    }
+    return line.append(']').toString();
 }
 
     // ---- the drawing-entry predicate ------------------------------------------------

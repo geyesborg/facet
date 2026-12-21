@@ -97,7 +97,7 @@ class F12ConnectionContractTest {
     }
 
     private static long dispatchFailuresFor(String name) throws Exception {
-        var f = DirectGlCaptureEntry.class.getDeclaredField("DISPATCH_FAILURES_BY_NAME");
+        var f = DirectGlCaptureCensus.class.getDeclaredField("DISPATCH_FAILURES_BY_NAME");
         f.setAccessible(true);
         Map<?, ?> byName = (Map<?, ?>) f.get(null);
         Object counter = byName.get(name);
