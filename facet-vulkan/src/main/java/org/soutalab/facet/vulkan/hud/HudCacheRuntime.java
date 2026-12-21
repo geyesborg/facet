@@ -465,6 +465,19 @@ public final class HudCacheRuntime {
     }
 
     /**
+     * {@return whether a multi-pass rebuild cycle is active, including between
+     * its pass frames}. Unlike {@link #rebuilding()} (true only while a pass
+     * frame is in flight), this stays true after a pass completes and before
+     * the next pass frame begins, while the back face already holds the
+     * earlier passes' captures. A merely pending cycle (no pass captured yet)
+     * reads false: it will build entirely under whatever state holds when it
+     * starts.
+     */
+    public static synchronized boolean cycleActive() {
+        return scheduler != null && scheduler.cycleActive();
+    }
+
+    /**
      * {@return whether cached overlay elements may be skipped on this frame}.
      * <p>
      * True only when the cache is enabled, this frame is a HIT frame (not rebuilding), a completed

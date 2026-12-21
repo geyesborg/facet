@@ -54,6 +54,8 @@ public final class HudCacheController {
     interface RuntimeBridge {
         boolean canSkipCachedElements();
         boolean rebuilding();
+        /** Whether a rebuild cycle is active, including between its pass frames. */
+        boolean cycleActive();
         void setRedirectToBackFace(boolean active);
         void onFrameEnd(long guiNanos);
         void compositeFrontIfReady();
@@ -85,6 +87,11 @@ public final class HudCacheController {
         @Override
         public boolean rebuilding() {
             return HudCacheRuntime.rebuilding();
+        }
+
+        @Override
+        public boolean cycleActive() {
+            return HudCacheRuntime.cycleActive();
         }
 
         @Override
@@ -237,15 +244,64 @@ public final class HudCacheController {
     }
 
     public static void setLiveExclusionsOverride(java.util.List<String> exclusions) {
+        INSTANCE.applyLiveExclusionsOverride(exclusions);
+    }
+
+    /**
+     * Instance seat behind {@link #setLiveExclusionsOverride}: applying the set through the
+     * controller (rather than purely static state) lets the change reach the runtime bridge,
+     * and lets tests drive it with a recording bridge.
+     */
+    void applyLiveExclusionsOverride(java.util.List<String> exclusions) {
         exclusionsOverride = exclusions;
-        LIVE_BY_NAME.clear();
+        Set<String> next = new HashSet<>();
         if (exclusions != null) {
             for (String name : exclusions) {
                 if (name != null && !name.isBlank()) {
-                    LIVE_BY_NAME.add(name.trim().toUpperCase(java.util.Locale.ROOT));
+                    next.add(name.trim().toUpperCase(java.util.Locale.ROOT));
                 }
             }
         }
+        boolean classificationChanged = !canonicalExclusions(LIVE_BY_NAME)
+                .equals(canonicalExclusions(next));
+        LIVE_BY_NAME.clear();
+        LIVE_BY_NAME.addAll(next);
+        // #3377: HOTBAR reclassifies through its transition seat, but every
+        // other element and Post(ALL) flip instantly while the completed
+        // front face was built under the old set - adding an exclusion would
+        // double-draw over the captured copy, removing one would hole the
+        // element behind a face that excludes it, until a bounded-refresh
+        // cycle happened to rebuild (and an in-flight cycle captured some
+        // slots under the old classification, so its mixed face could flip
+        // first). Spend one structural invalidation, which abandons any
+        // mixed cycle and rebuilds under the new set at once. The cycle test
+        // is cycleActive(), not rebuilding(): between pass frames no pass is
+        // in flight, yet earlier passes already captured under the old set
+        // (and on a first/resize/seat cycle nothing is presentable yet), so
+        // rebuilding() alone would let the mixed face flip. With no front
+        // face presentable and no cycle active (the startup push, cache
+        // disabled, faces released, a merely pending cycle) the next cycle
+        // already builds under the new set, so invalidating would be
+        // spurious; an unchanged re-push (settings Apply) never invalidates
+        // either.
+        if (classificationChanged && (this.bridge.presentable() || this.bridge.cycleActive())) {
+            this.bridge.invalidateStructural();
+        }
+    }
+
+    /**
+     * The exclusion set reduced to what reclassifies instantly: HOTBAR is
+     * dropped (its transition seat owns that change) and the {@code ALL} /
+     * {@code POST_ALL} spellings of the Post(ALL) seat are folded together,
+     * so swapping spellings does not read as a classification change.
+     */
+    private static Set<String> canonicalExclusions(Set<String> exclusions) {
+        Set<String> canonical = new HashSet<>(exclusions);
+        canonical.remove(RenderGameOverlayEvent.ElementType.HOTBAR.name());
+        if (canonical.remove("ALL")) {
+            canonical.add("POST_ALL");
+        }
+        return canonical;
     }
 
     private static void pushConfig() {

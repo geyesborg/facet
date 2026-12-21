@@ -51,12 +51,20 @@ class HudCacheRuntimeContractTest {
         HudCacheRuntime.configure(true, 20);
         // 2000 groups at the scheduler's 1us fallback cost against the runtime's 1.5ms budget:
         // the partition needs two passes, so the first pass end must not flip the faces.
+        assertFalse(HudCacheRuntime.cycleActive(),
+                "a merely pending first cycle has captured nothing yet");
         HudPassPartition.Range first = HudCacheRuntime.onFrameHead(854, 480, 2000);
         assertNotNull(first);
         int frontBefore = HudCacheRuntime.snapshot().frontFace();
         HudCacheRuntime.onFrameEnd(9_000L);
         assertEquals(0L, HudCacheRuntime.snapshot().cyclesCompleted(),
                 "a multi-pass cycle must not flip before its last pass");
+        // Between pass frames: no pass in flight and nothing presentable,
+        // but the cycle is active with pass 0 already captured.
+        assertFalse(HudCacheRuntime.rebuilding());
+        assertFalse(HudCacheRuntime.presentable());
+        assertTrue(HudCacheRuntime.cycleActive(),
+                "cycle stays active between its pass frames");
         HudPassPartition.Range second = HudCacheRuntime.onFrameHead(854, 480, 2000);
         assertNotNull(second);
         HudCacheRuntime.onFrameEnd(9_000L);
