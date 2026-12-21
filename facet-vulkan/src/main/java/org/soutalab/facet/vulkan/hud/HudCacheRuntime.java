@@ -530,11 +530,24 @@ public final class HudCacheRuntime {
         return ridingBypassFrames;
     }
 
-    /** Immediate invalidation from the forge control point (structural or fingerprint). */
+    /**
+     * Immediate invalidation from the forge control point (structural or fingerprint).
+     * Structural invalidation abandons any in-flight cycle at once: a resize, world, screen or
+     * pack change invalidates the passes already captured. A vanilla-fingerprint invalidation
+     * coalesces behind an in-flight cycle instead ({@link HudScheduler#invalidateCoalesced()}):
+     * fingerprint fields such as air and hurt time change on consecutive ticks, and abandoning a
+     * multi-pass cycle per tick starves it whenever a tick spans fewer frames than the cycle has
+     * passes. With no cycle in flight the fingerprint path still restarts at the next frame head,
+     * so the zero-delay guarantee holds wherever a single pass can honour it.
+     */
     public static synchronized void invalidate(Invalidation kind) {
         count(kind);
         if (scheduler != null) {
-            scheduler.invalidate();
+            if (kind == Invalidation.VANILLA) {
+                scheduler.invalidateCoalesced();
+            } else {
+                scheduler.invalidate();
+            }
         }
     }
 
