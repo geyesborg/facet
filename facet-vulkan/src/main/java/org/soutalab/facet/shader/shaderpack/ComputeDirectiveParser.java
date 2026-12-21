@@ -40,10 +40,22 @@ public class ComputeDirectiveParser {
 		}
 
 		try {
-			source.setWorkGroups(new Vector3i(
-				ConstDirectiveParser.parseGlslInt(parts[0]),
-				ConstDirectiveParser.parseGlslInt(parts[1]),
-				ConstDirectiveParser.parseGlslInt(parts[2])));
+			int groupsX = ConstDirectiveParser.parseGlslInt(parts[0]);
+			int groupsY = ConstDirectiveParser.parseGlslInt(parts[1]);
+			int groupsZ = ConstDirectiveParser.parseGlslInt(parts[2]);
+			// A zero axis is not a legal Vulkan dispatch and a negative
+			// one is not a group count at all: the executor used to clamp
+			// zero to one group silently, and a negative count threw out
+			// of the compiler's Absolute record. Refuse it like a
+			// malformed directive, leaving the relative or cover
+			// dispatch (or an earlier valid declaration), instead of
+			// storing it.
+			if (groupsX <= 0 || groupsY <= 0 || groupsZ <= 0) {
+				ShaderLogger.LOGGER.error("Failed to process " + directive +
+					": workGroups counts must be positive, got " + groupsX + ", " + groupsY + ", " + groupsZ);
+				return;
+			}
+			source.setWorkGroups(new Vector3i(groupsX, groupsY, groupsZ));
 		} catch (NumberFormatException e) {
 			ShaderLogger.LOGGER.error("Failed to process " + directive, e);
 		}
