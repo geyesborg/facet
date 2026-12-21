@@ -216,7 +216,7 @@ public record CitRule(
     private static final Set<String> SUPPORTED_KEYS = Set.of(
             "type", "items", "texture",
             "damage", "damagePercentage", "damageMask", "stackSize",
-            "enchantments", "enchantmentIDs", "enchantmentLevels", "weight");
+            "enchantments", "enchantmentIDs", "enchantmentLevels", "weight", "hand");
 
     /**
      * Why this rule must not be used, or null when every property it carries is honored
@@ -309,7 +309,15 @@ public record CitRule(
             }
         }
         if (props.contains("hand")) {
-            return "hand= is not supported (the hand condition cannot be matched yet)";
+            // #2756 ruling, option 2: hand=any is the no-restriction it
+            // grammatically is, accepted at the armor seat. main/off have no
+            // honest reading for worn armor and keep refusing whole, naming
+            // the value, until the item seat gives them meaning.
+            String hand = props.get("hand") == null ? "" : props.get("hand").trim();
+            if (!hand.equalsIgnoreCase("any")) {
+                return "hand=" + hand + " is not supported (only hand=any is, "
+                        + "until the item seat exists)";
+            }
         }
         if (props.contains("model")) {
             // #2770 ruling, option 1: model= refuses by name until the item
