@@ -369,7 +369,10 @@ public final class SkyLayer {
 
         boolean rotate = props.getBoolean("rotate", true);
         float speed = parseFloat(props.get("speed"), 1.0f, "speed", warnings);
-        if (profile == Profile.OPTIFINE_G5 && (Float.isNaN(speed) || Float.isInfinite(speed) || speed < 0.0f)) {
+        // Non-finite speed is garbled in both profiles (Float.parseFloat accepts
+        // NaN/Infinity forms; a NaN rotation would be silent). Negative speed
+        // stays MCPatcher-legal (reverse rotation) and G5-invalid.
+        if (!Float.isFinite(speed) || (profile == Profile.OPTIFINE_G5 && speed < 0.0f)) {
             return ParseResult.rejected("invalid speed: " + speed, warnings);
         }
 
