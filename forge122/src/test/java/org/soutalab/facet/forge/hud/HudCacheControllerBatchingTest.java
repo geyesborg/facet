@@ -806,6 +806,70 @@ class HudCacheControllerBatchingTest {
     }
 
     @Test
+    void liveExclusionChangesInvalidateFrontFaceExceptHotbarOnlyAndNoChange() {
+        // #3377: HOTBAR has a transition seat, but every other element and
+        // Post(ALL) reclassify instantly while the completed front face was
+        // built under the old set - adding an exclusion double-draws over the
+        // captured copy, removing one holes the element behind a face that
+        // excludes it. A non-HOTBAR change must therefore spend one structural
+        // invalidation; HOTBAR-only changes keep the existing seat, an
+        // unchanged re-push (settings Apply) must not invalidate, and the
+        // startup push (no front face, no cycle in flight) must not either -
+        // the first cycle builds under the new set anyway.
+        RecordingBridge bridge = new RecordingBridge();
+        HudCacheController controller = new HudCacheController(bridge);
+
+        // Startup shape: nothing presentable, nothing rebuilding.
+        controller.applyLiveExclusionsOverride(List.of("HEALTH", "POST_ALL"));
+        assertEquals(0, bridge.structuralInvalidations,
+                "first push before any front face exists must not invalidate");
+        assertFalse(controller.isPostAllCached());
+
+        // Behind a completed front face, removing exclusions invalidates once.
+        bridge.presentable = true;
+        controller.applyLiveExclusionsOverride(null);
+        assertEquals(1, bridge.structuralInvalidations,
+                "removing HEALTH/POST_ALL exclusions must rebuild the excluding face");
+        assertTrue(controller.isPostAllCached());
+
+        // Adding an exclusion invalidates once; re-pushing the same set in
+        // another case/spelling does not.
+        controller.applyLiveExclusionsOverride(List.of("HEALTH"));
+        assertEquals(2, bridge.structuralInvalidations,
+                "adding a HEALTH exclusion must rebuild the capturing face");
+        controller.applyLiveExclusionsOverride(List.of(" health "));
+        assertEquals(2, bridge.structuralInvalidations,
+                "unchanged re-push must not invalidate");
+
+        // Post(ALL) add invalidates; swapping its POST_ALL/ALL spellings is
+        // the same classification and must not.
+        controller.applyLiveExclusionsOverride(List.of("HEALTH", "POST_ALL"));
+        assertEquals(3, bridge.structuralInvalidations,
+                "adding a POST_ALL exclusion must invalidate");
+        controller.applyLiveExclusionsOverride(List.of("HEALTH", "ALL"));
+        assertEquals(3, bridge.structuralInvalidations,
+                "POST_ALL -> ALL is the same Post(ALL) classification");
+
+        // HOTBAR-only changes keep the transition seat: no invalidation here
+        // (beginHotbarTransitionFrame spends its own, covered above).
+        controller.applyLiveExclusionsOverride(List.of("HEALTH", "ALL", "HOTBAR"));
+        assertEquals(3, bridge.structuralInvalidations,
+                "HOTBAR-only add must not invalidate in the setter");
+        controller.applyLiveExclusionsOverride(List.of("HEALTH", "ALL"));
+        assertEquals(3, bridge.structuralInvalidations,
+                "HOTBAR-only remove must not invalidate in the setter");
+
+        // Mid-cycle with no presentable face yet (first cycle): the in-flight
+        // cycle captured slots under the old classification, so the change
+        // still invalidates and abandons the mixed cycle.
+        bridge.presentable = false;
+        bridge.rebuilding = true;
+        controller.applyLiveExclusionsOverride(null);
+        assertEquals(4, bridge.structuralInvalidations,
+                "change during a rebuild must abandon the mixed-classification cycle");
+    }
+
+    @Test
     void onOverlayPostRunsAtHighestPriorityBeforeModAllPostListeners() throws Exception {
         Method postMethod = HudCacheController.class.getMethod("onOverlayPost", RenderGameOverlayEvent.Post.class);
         SubscribeEvent annotation = postMethod.getAnnotation(SubscribeEvent.class);
