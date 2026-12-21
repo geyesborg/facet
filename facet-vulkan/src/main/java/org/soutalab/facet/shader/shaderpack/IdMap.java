@@ -318,6 +318,17 @@ public class IdMap {
         idMap.put(id, intId);
     }
 
+    /**
+     * Whether {@code key} carries the known {@code block.}/{@code item.}/
+     * {@code entity.}/{@code layer.} prefix in any case: a pack writing
+     * {@code BLOCK.100=} means the same mapping as {@code block.100=}, like
+     * the alternate id spellings ({@code block.0100}) already accepted for
+     * the same id. The id/type after the prefix keeps its own parsing.
+     */
+    private static boolean hasKeyPrefix(String key, String keyPrefix) {
+        return key.regionMatches(true, 0, keyPrefix, 0, keyPrefix.length());
+    }
+
     private static ParsedIdMap parseIdMap(Properties properties, String keyPrefix, String fileName) {
         Object2IntMap<NamespacedId> idMap = new Object2IntOpenHashMap<>();
         idMap.defaultReturnValue(-1);
@@ -327,7 +338,7 @@ public class IdMap {
             String key = (String) keyObject;
             String value = (String) valueObject;
 
-            if (!key.startsWith(keyPrefix)) {
+            if (!hasKeyPrefix(key, keyPrefix)) {
                 return;
             }
 
@@ -382,7 +393,7 @@ public class IdMap {
             String key = (String) keyObject;
             StringBuilder value = new StringBuilder((String) valueObject);
 
-            if (!key.startsWith(keyPrefix)) {
+            if (!hasKeyPrefix(key, keyPrefix)) {
                 return;
             }
 
@@ -468,12 +479,12 @@ public class IdMap {
             String key = (String) keyObject;
             String value = (String) valueObject;
 
-            if (!key.startsWith(keyPrefix)) {
+            if (!hasKeyPrefix(key, keyPrefix)) {
                 return;
             }
 
             String keyWithoutPrefix = key.substring(keyPrefix.length());
-            BlockRenderType renderType = BlockRenderType.fromString(keyWithoutPrefix).orElse(null);
+            BlockRenderType renderType = BlockRenderType.fromString(keyWithoutPrefix.toLowerCase(Locale.ROOT)).orElse(null);
             if (renderType == null) {
                 ShaderLogger.LOGGER.warn("Failed to parse line in " + fileName + ": invalid block render type: " + key);
                 return;
