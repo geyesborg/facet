@@ -331,6 +331,71 @@ class HudCacheRuntimeContractTest {
     }
 
     @Test
+    void reallocatingTheTargetClosesPresentableUntilAFreshCycleCompletes() {
+        HudCacheTarget target = allocatedFakeTarget(854, 480);
+        HudCacheRuntime.bindForTest(new HudScheduler(1_000L, 10_000_000L, 4), target);
+        RecordingCompositeSeat seat = new RecordingCompositeSeat();
+        HudCacheRuntime.registerCompositeSeat(seat);
+        HudCacheRuntime.configure(true, 20);
+
+        // Complete one cycle into the already-allocated fake: the front face is presentable,
+        // the next frame is a HIT frame, and the composite presents it.
+        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        HudCacheRuntime.onFrameEnd(4_000L);
+        assertTrue(HudCacheRuntime.presentable());
+        assertNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        assertTrue(HudCacheRuntime.canSkipCachedElements());
+        HudCacheRuntime.compositeFrontIfReady();
+        assertEquals(1, seat.compositedFaces.size());
+
+        // Re-allocating the shape and formats already held is a no-op: the same faces stand,
+        // so the completed front face stays presentable.
+        target.allocate(854, 480, 44, 130);
+        assertTrue(HudCacheRuntime.presentable(),
+                "same-shape allocate must not invalidate the completed front face");
+
+        // A resize replaces both faces with undefined images. The scheduler still counts the
+        // completed cycle and the target stands allocated, but there is no front face to
+        // present: presentable and the skip gate close and the composite is a no-op. The
+        // realloc is driven directly on the target here (ensureTarget needs a live context),
+        // so the generation gate is what has to catch it.
+        target.allocate(1280, 720, 44, 130);
+        assertTrue(target.allocated());
+        assertFalse(HudCacheRuntime.presentable(),
+                "a resized target holds undefined faces, not the completed front face");
+        assertFalse(HudCacheRuntime.canSkipCachedElements(),
+                "element skip must close until a fresh cycle completes at the new size");
+        HudCacheRuntime.compositeFrontIfReady();
+        assertEquals(1, seat.compositedFaces.size(),
+                "composite must not present the undefined resized faces");
+
+        // A fresh cycle into the resized faces restores presentation.
+        HudCacheRuntime.invalidate(HudCacheRuntime.Invalidation.STRUCTURAL);
+        assertNotNull(HudCacheRuntime.onFrameHead(1280, 720, 4));
+        HudCacheRuntime.onFrameEnd(4_000L);
+        assertTrue(HudCacheRuntime.presentable());
+        assertNull(HudCacheRuntime.onFrameHead(1280, 720, 4));
+        assertTrue(HudCacheRuntime.canSkipCachedElements());
+        HudCacheRuntime.compositeFrontIfReady();
+        assertEquals(2, seat.compositedFaces.size());
+
+        // A format change at the same size reallocates just the same, and closes it again
+        // until the next fresh cycle completes.
+        target.allocate(1280, 720, 50, 130);
+        assertFalse(HudCacheRuntime.presentable(),
+                "a format change replaces the faces just as a resize does");
+        assertFalse(HudCacheRuntime.canSkipCachedElements());
+        HudCacheRuntime.compositeFrontIfReady();
+        assertEquals(2, seat.compositedFaces.size());
+        HudCacheRuntime.invalidate(HudCacheRuntime.Invalidation.STRUCTURAL);
+        assertNotNull(HudCacheRuntime.onFrameHead(1280, 720, 4));
+        HudCacheRuntime.onFrameEnd(4_000L);
+        assertTrue(HudCacheRuntime.presentable());
+        HudCacheRuntime.compositeFrontIfReady();
+        assertEquals(3, seat.compositedFaces.size());
+    }
+
+    @Test
     void disabledRuntimeNeverRedirectsOrCompositesEvenWhenWired() {
         HudCacheTarget target = allocatedFakeTarget(854, 480);
         HudCacheRuntime.bindForTest(new HudScheduler(1_000L, 10_000_000L, 4), target);
