@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
 
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.soutalab.facet.vulkan.pack.ShaderPackRuntime;
@@ -21,6 +22,22 @@ import org.soutalab.facet.vulkan.pack.ShaderPackRuntime;
  * empty so the caller keeps its raw label.
  */
 class LanguageMapTranslateContractTest {
+
+
+    /**
+     * Several tests here ship two case spellings of one name side by side.
+     * On a case-insensitive filesystem (Windows) the spellings are a single
+     * entry and cannot coexist, so those tests are untestable there.
+     */
+    private static void requireCaseSensitiveFileSystem(Path dir) throws IOException {
+        Path probe = Files.createFile(dir.resolve("caseprobe"));
+        try {
+            Assumptions.assumeTrue(!Files.exists(dir.resolve("CASEPROBE")),
+                    "case-insensitive filesystem: case spellings cannot coexist");
+        } finally {
+            Files.deleteIfExists(probe);
+        }
+    }
 
     private static LanguageMap map(Path dir) throws IOException {
         Path lang = Files.createDirectory(dir.resolve("lang"));
@@ -111,5 +128,36 @@ class LanguageMapTranslateContractTest {
         LanguageMap map = new LanguageMap(lang);
         assertEquals(Optional.of("Canonical"), map.translate("en_us", "option.SHADOWS"));
         assertEquals(Optional.of("Schatten"), map.translate("de_DE", "option.SHADOWS"));
+    }
+
+    @Test
+    void anUppercaseLangFolderLoadsAndLowercaseWins(@TempDir Path dir) throws IOException {
+        requireCaseSensitiveFileSystem(dir);
+        // ShaderPack always asks for shaders/lang; a pack shipping only
+        // shaders/LANG lost every translation on a case-sensitive file system
+        Path upper = Files.createDirectory(dir.resolve("LANG"));
+        Files.writeString(upper.resolve("en_us.lang"), "option.SHADOWS=UpperFolder\n",
+                StandardCharsets.UTF_8);
+        LanguageMap map = new LanguageMap(dir.resolve("lang"));
+        assertEquals(Optional.of("UpperFolder"), map.translate("en_us", "option.SHADOWS"));
+
+        // both spellings ship: the canonical lowercase folder wins
+        Path lower = Files.createDirectory(dir.resolve("lang"));
+        Files.writeString(lower.resolve("en_us.lang"), "option.SHADOWS=LowerFolder\n",
+                StandardCharsets.UTF_8);
+        assertEquals(Optional.of("LowerFolder"),
+                new LanguageMap(dir.resolve("lang")).translate("en_us", "option.SHADOWS"));
+    }
+
+    @Test
+    void aRegularFileNamedLangDoesNotFallThroughToUppercase(@TempDir Path dir) throws IOException {
+        requireCaseSensitiveFileSystem(dir);
+        Files.writeString(dir.resolve("lang"), "not a folder", StandardCharsets.UTF_8);
+        Path upper = Files.createDirectory(dir.resolve("LANG"));
+        Files.writeString(upper.resolve("en_us.lang"), "option.SHADOWS=UpperFolder\n",
+                StandardCharsets.UTF_8);
+        // present-but-not-a-folder keeps the warn-and-ignore, no fall-through
+        assertEquals(Optional.empty(),
+                new LanguageMap(dir.resolve("lang")).translate("en_us", "option.SHADOWS"));
     }
 }

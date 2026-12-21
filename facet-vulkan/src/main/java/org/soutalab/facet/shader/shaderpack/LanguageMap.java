@@ -22,6 +22,19 @@ public class LanguageMap {
 	public LanguageMap(Path root) throws IOException {
 		this.translationMaps = new HashMap<>();
 
+		if (!Files.exists(root) && root.getFileName() != null
+				&& "lang".equals(root.getFileName().toString())) {
+			// Windows-authored packs ship shaders/LANG; inside a zip or on a
+			// case-sensitive file system the exact lowercase folder misses and
+			// every translation is silently dead. The canonical lowercase
+			// folder wins when both ship, and only absence falls through - a
+			// regular file named lang keeps the warn-and-ignore below.
+			Path uppercase = root.resolveSibling("LANG");
+			if (Files.isDirectory(uppercase)) {
+				root = uppercase;
+			}
+		}
+
 		if (!Files.isDirectory(root)) {
 			// A regular file where the lang folder should be: Files.list would throw
 			// NotDirectoryException out of the pack load. The pack just has no translations.
