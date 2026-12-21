@@ -623,6 +623,11 @@ public class IrisFunctions {
 				IrisFunctions.<F2FFunction>add("roundEven", (a) -> (float) Math.rint(a));
 				IrisFunctions.addFloatVecUnary("roundEven", (a) -> (float) Math.rint(a));
 				IrisFunctions.<F2IFunction>add("roundEven", (a) -> (int) Math.rint(a));
+				// Vec-to-ivec mirror of the scalar int form above, as
+				// floor/ceil/round have: without it an ivec uniform fed
+				// roundEven(sunVec) dropped. Cast saturates like the
+				// scalar form.
+				IrisFunctions.addFloatVecToIntVecUnary("roundEven", (a) -> (int) Math.rint(a));
 				IrisFunctions.<F2FFunction>add("trunc", (a) -> a < 0.0f ? (float) Math.ceil(a) : (float) Math.floor(a));
 				IrisFunctions.addFloatVecUnary("trunc",
 						(a) -> a < 0.0f ? (float) Math.ceil(a) : (float) Math.floor(a));
