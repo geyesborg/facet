@@ -183,7 +183,21 @@ public class IdMap {
 
     private static String readProperties(Path shaderPath, String name) {
         try {
-            return Files.readString(shaderPath.resolve(name), StandardCharsets.ISO_8859_1);
+            try {
+                return Files.readString(shaderPath.resolve(name), StandardCharsets.ISO_8859_1);
+            } catch (NoSuchFileException missing) {
+                // Windows-authored packs ship block.PROPERTIES; inside a zip or on a
+                // case-sensitive file system the exact lowercase name misses and the
+                // id map is silently dead. The stem stays exact, the canonical
+                // lowercase spelling above wins when both ship, and only absence
+                // falls through - a present but unreadable file still errors below.
+                if (!name.endsWith(".properties")) {
+                    throw missing;
+                }
+                return Files.readString(shaderPath.resolve(
+                        name.substring(0, name.length() - ".properties".length()) + ".PROPERTIES"),
+                        StandardCharsets.ISO_8859_1);
+            }
         } catch (NoSuchFileException e) {
             ShaderLogger.LOGGER.debug("An " + name + " file was not found in the current shaderpack");
             return null;
