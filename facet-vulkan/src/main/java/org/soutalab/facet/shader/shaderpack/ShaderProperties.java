@@ -945,8 +945,18 @@ public class ShaderProperties {
 			}
 			final PixelType pixelType = pixelTypeOpt.get();
 
-			final boolean clear = Boolean.parseBoolean(parts[4]);
-			final boolean relative = Boolean.parseBoolean(parts[5]);
+			// The sibling boolean grammar (handleBooleanValue): true/1 and
+			// false/0, anything else is garbage. Boolean.parseBoolean read
+			// every other spelling - "1" included - as false, so a typo
+			// silently disabled clearing and a garbled relative flag
+			// reinterpreted the dimension tail instead of naming the field.
+			final Boolean clear = parseBooleanField(parts[4]);
+			final Boolean relative = parseBooleanField(parts[5]);
+			if (clear == null || relative == null) {
+				ShaderLogger.LOGGER.error("Invalid boolean field for custom image {}: clear={} relative={} (expected true/1 or false/0), ignoring",
+						imageName, parts[4], parts[5]);
+				return;
+			}
 
 			ImageInformation imageInfo;
 
@@ -1234,6 +1244,17 @@ public class ShaderProperties {
 		} catch (IOException | IllegalArgumentException e) {
 			ShaderLogger.LOGGER.error("Error loading shaders.properties!", e);
 		}
+	}
+
+	/** The shaders.properties boolean grammar: {@code true}/{@code 1} and {@code false}/{@code 0}, else null. */
+	private static Boolean parseBooleanField(String value) {
+		if ("true".equals(value) || "1".equals(value)) {
+			return Boolean.TRUE;
+		}
+		if ("false".equals(value) || "0".equals(value)) {
+			return Boolean.FALSE;
+		}
+		return null;
 	}
 
 	private static boolean inUnitRange(float value) {
