@@ -158,6 +158,31 @@ class FacetLogLimiterTest {
     }
 
     @Test
+    void pairClearAuditTagIsBounded() {
+        // 2026-12-21 operator log: FACET_PAIR_CLEAR_AUDIT printed two lines per
+        // frame (frames 2279..2289 in one screenshot) because the #1880 probe
+        // was left armed in the instance and its only bound was a 20000-line
+        // cap at the emission point, printed straight to System.out. The tag
+        // now earns a bounded place by measurement: the first limit() lines
+        // keep the evidence, the rest are counted as suppressed, and a
+        // correlation leg raises logLinesPerTag (as the #1880 legs do) or
+        // enables diagnostics/periodic logs for the full stream.
+        String tag = "FACET_PAIR_CLEAR_AUDIT";
+        assertTrue(FacetLogLimiter.isBounded(tag), tag + " is a bounded tag");
+        int admitted = 0;
+        for (int i = 0; i < FacetLogLimiter.LIMIT + 50; i++) {
+            if (FacetLogLimiter.admit("[Facet] " + tag + " frame=" + i)) {
+                admitted++;
+            }
+        }
+        assertEquals(FacetLogLimiter.limit(), admitted,
+                tag + " passes its limit and no more");
+        assertTrue(FacetLogLimiter.suppressionSummary().contains(tag + "="),
+                tag + " overrun is named in the summary: "
+                        + FacetLogLimiter.suppressionSummary());
+    }
+
+    @Test
     void emitWritesAdmittedLinesToThePlainSystemOut() {
         PrintStream original = System.out;
         ByteArrayOutputStream captured = new ByteArrayOutputStream();

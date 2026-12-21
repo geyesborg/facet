@@ -97,7 +97,8 @@ public final class FacetLogLimiter {
             "FACET_PRESENT_TIMING", "FACET_MODEL_MESH", "FACET_UNIT_BIND", "FACET_HUD_CACHE",
             "FACET_SAMPLER_FILTER", "FACET_ANIM_TICK", "FACET_LIFECYCLE", "FACET_DESC_WRITE",
             "FACET_OCCLUSION_CENSUS", "FACET_BOUNDARY_SPLIT",
-            "FACET_PIPELINE_SLOW", "FACET_FREE_MEMORY_SLOW", "FACET_HAND_TRACE_DRAW");
+            "FACET_PIPELINE_SLOW", "FACET_FREE_MEMORY_SLOW", "FACET_HAND_TRACE_DRAW",
+            "FACET_PAIR_CLEAR_AUDIT");
 
     private static final Map<String, AtomicLong> COUNTS = new ConcurrentHashMap<String, AtomicLong>();
 
