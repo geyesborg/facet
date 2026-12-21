@@ -19,7 +19,9 @@ import java.util.List;
  *   <li>{@code 8-11} → {@code 8.png, 9.png, 10.png, 11.png} in the
  *       properties directory</li>
  *   <li>a token containing {@code /} is a path relative to the
- *       namespace's {@code assets/<namespace>/} root</li>
+ *       namespace's {@code assets/<namespace>/} root; the
+ *       Windows-authored backslash spelling of the same path
+ *       resolves identically</li>
  *   <li>{@code <skip>} / {@code <null>} keep their slot but select nothing
  *       (the resolver falls through to the next matching rule), matching
  *       {@link TileRange}'s treatment of the same tokens</li>
@@ -67,7 +69,17 @@ public record TileRef(Kind kind, String path) {
         }
         List<TileRef> out = new ArrayList<>();
         for (String raw : tokens) {
-            String t = raw.trim();
+            // A Windows-authored pack writes the path form with
+            // backslashes (tiles=textures\\blocks\\glass.png in the
+            // file, unescaped to single backslashes by the properties
+            // grammar); only '/' counted as a separator here, so the
+            // token resolved under the properties directory with
+            // literal backslashes and never matched in a zip or on a
+            // case-sensitive file system. SkyLayer.resolveSource and
+            // CemModelParser already fold backslash onto '/', and the
+            // traversal check below splits on both - do the same so
+            // both spellings are one path.
+            String t = raw.trim().replace('\\', '/');
             if (t.isEmpty()) {
                 continue;
             }
