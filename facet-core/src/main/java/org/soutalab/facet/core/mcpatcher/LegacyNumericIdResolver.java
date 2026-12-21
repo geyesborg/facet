@@ -82,8 +82,8 @@ public interface LegacyNumericIdResolver {
 
     /**
      * Whether a token is written as a numeric id in a form {@link #numericId}
-     * cannot read exactly: metadata folded in ({@code 20:5}), a negative id,
-     * or an id past {@code int} range. Such a token names no registry entry
+     * cannot read exactly: metadata folded in ({@code 20:5}), a signed id
+     * ({@code -20}, {@code +20}), or an id past {@code int} range. Such a token names no registry entry
      * as written, so it refuses by name rather than installing dead.
      */
     static boolean isNumericForm(String token) {
@@ -95,12 +95,18 @@ public interface LegacyNumericIdResolver {
         if (seg.length > 2) {
             return false;
         }
-        String head = seg[0].startsWith("-") ? seg[0].substring(1) : seg[0];
+        String head = stripSign(seg[0]);
         if (head.isEmpty() || !head.chars().allMatch(Character::isDigit)) {
             return false;
         }
-        return seg.length == 2
-                ? !seg[1].isEmpty() && seg[1].chars().allMatch(Character::isDigit)
-                : numericId(token) == null;
+        if (seg.length == 2) {
+            String meta = stripSign(seg[1]);
+            return !meta.isEmpty() && meta.chars().allMatch(Character::isDigit);
+        }
+        return numericId(token) == null;
+    }
+
+    private static String stripSign(String s) {
+        return s.startsWith("-") || s.startsWith("+") ? s.substring(1) : s;
     }
 }
