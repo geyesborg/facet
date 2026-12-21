@@ -640,10 +640,16 @@ public record PackExecutionPlan(
              * scaled by {@code entityShadowDistanceMul}, or a negative value when the
              * gate is off. The multiplier's neutral value (1.0, declared or not) is
              * the off state, so an undeclared pack keeps the pre-directive behaviour
-             * of no entity distance culling at all.
+             * of no entity distance culling at all. A negative or non-finite
+             * multiplier has no meaning (0 is cull-all, above 1 widens) and also
+             * resolves to gate-off, mirroring the terrain gate, rather than to a
+             * scaled negative or NaN/Infinity distance the consumers would read
+             * as ungated.
              */
             public float entityCullDistance(float baseDistance) {
-                return entityShadowDistanceMul != 1.0f
+                return Float.isFinite(entityShadowDistanceMul)
+                        && entityShadowDistanceMul >= 0.0f
+                        && entityShadowDistanceMul != 1.0f
                         ? baseDistance * entityShadowDistanceMul
                         : -1.0f;
             }
