@@ -188,6 +188,13 @@ public class IrisFunctions {
 				IrisFunctions.<II2IFunction>addVectorizable("remainder", (a, b) -> b == 0 ? 0 : a % b);
 				IrisFunctions.addIntVecBinary("remainder", (a, b) -> b == 0 ? 0 : a % b);
 				IrisFunctions.<FF2FFunction>add("remainder", (a, b) -> a % b);
+				// The % operator maps to remainder, but float
+				// remainder was scalar-only while int/ivec had
+				// every vec form, so sunVec % divisorVec,
+				// sunVec % 2.0 and 1.0 % sunVec dropped.
+				IrisFunctions.addVecVecBinary("remainder", (a, b) -> a % b);
+				IrisFunctions.addVecScalarBinary("remainder", (a, b) -> a % b);
+				IrisFunctions.addScalarVecBinary("remainder", (a, b) -> a % b);
 				IrisFunctions.addIntVecScalarBinary("remainder", (a, b) -> b == 0 ? 0 : a % b);
 				IrisFunctions.addScalarIntVecBinary("remainder", (a, b) -> b == 0 ? 0 : a % b);
 
@@ -428,6 +435,12 @@ public class IrisFunctions {
 				// whole custom uniform, as pow/mod below did.
 				IrisFunctions.addVecVecBinary("atan", (y, x) -> (float) Math.atan2(y, x));
 				IrisFunctions.addVecVecBinary("atan2", (y, x) -> (float) Math.atan2(y, x));
+				// Scalar-broadcast mirrors, as mod/min/step below:
+				// without them atan(sunVec, 1.0) dropped.
+				IrisFunctions.addVecScalarBinary("atan", (y, x) -> (float) Math.atan2(y, x));
+				IrisFunctions.addScalarVecBinary("atan", (y, x) -> (float) Math.atan2(y, x));
+				IrisFunctions.addVecScalarBinary("atan2", (y, x) -> (float) Math.atan2(y, x));
+				IrisFunctions.addScalarVecBinary("atan2", (y, x) -> (float) Math.atan2(y, x));
 
 				// R-314 (#443): hyperbolic trigonometry
 				IrisFunctions.<F2FFunction>add("sinh", (a) -> (float) Math.sinh(a));
@@ -441,12 +454,21 @@ public class IrisFunctions {
 				IrisFunctions.<F2FFunction>add("acosh", (a) -> (float) Math.log(a + Math.sqrt((double) a * a - 1.0)));
 				IrisFunctions.addFloatVecUnary("acosh", (a) -> (float) Math.log(a + Math.sqrt((double) a * a - 1.0)));
 				IrisFunctions.<F2FFunction>add("atanh", (a) -> (float) (0.5 * Math.log((1.0 + a) / (1.0 - a))));
+				// GLSL genType forms of the angle/trigonometry
+				// functions above: only the scalar forms (and
+				// atan(vec, vec)) were registered, so
+				// sin(sunVec) over a declared vecN dropped the
+				// custom uniform, unlike sign/fract/round.
 				IrisFunctions.addFloatVecUnary("atanh", (a) -> (float) (0.5 * Math.log((1.0 + a) / (1.0 - a))));
 			}
 			{
 				// Exponential Functions
 				IrisFunctions.<FF2FFunction>add("pow", (a, b) -> (float) Math.pow(a, b));
 				IrisFunctions.addVecVecBinary("pow", (a, b) -> (float) Math.pow(a, b));
+				// Scalar-broadcast mirrors: pow(sunVec, 2.0) and
+				// pow(2.0, sunVec) dropped without them.
+				IrisFunctions.addVecScalarBinary("pow", (a, b) -> (float) Math.pow(a, b));
+				IrisFunctions.addScalarVecBinary("pow", (a, b) -> (float) Math.pow(a, b));
 				IrisFunctions.<F2FFunction>add("exp", (a) -> (float) Math.exp(a));
 				IrisFunctions.addFloatVecUnary("exp", (a) -> (float) Math.exp(a));
 				IrisFunctions.<F2FFunction>add("log", (a) -> (float) Math.log(a));
@@ -471,10 +493,17 @@ public class IrisFunctions {
 					(base, value) -> (float) (Math.log(value) / Math.log(base)));
 				IrisFunctions.addVecVecBinary("log",
 					(base, value) -> (float) (Math.log(value) / Math.log(base)));
+				// Scalar-broadcast mirrors: log(2.0, sunVec) and
+				// log(bases, 64.0) dropped without them.
+				IrisFunctions.addVecScalarBinary("log",
+					(base, value) -> (float) (Math.log(value) / Math.log(base)));
+				IrisFunctions.addScalarVecBinary("log",
+					(base, value) -> (float) (Math.log(value) / Math.log(base)));
 
 				// cause I want consistency
 				IrisFunctions.<F2FFunction>add("exp10", (a) -> (float) Math.pow(10, a));
 				IrisFunctions.addFloatVecUnary("exp10", (a) -> (float) Math.pow(10, a));
+
 
 				// GLSL ldexp(genType, genIType) scales by a power of
 				// two; unregistered, a custom uniform using it failed
@@ -491,6 +520,9 @@ public class IrisFunctions {
 					}
 				});
 				IrisFunctions.addVecIVecBinary("ldexp", Math::scalb);
+				// Scalar exponent broadcasts, as mod/min/step do:
+				// ldexp(sunVec, 2) scales every component by 2^2.
+				IrisFunctions.addVecIntScalarBinary("ldexp", Math::scalb);
 
 			}
 
@@ -571,6 +603,13 @@ public class IrisFunctions {
 				// optifine
 				IrisFunctions.<F2FFunction>add("signum", Math::signum);
 				IrisFunctions.addFloatVecUnary("signum", Math::signum);
+				// The signum alias had no int/ivec mirror of the
+				// sign forms above, so signum(eyeBrightness) over
+				// a declared ivec2 dropped the custom uniform.
+				IrisFunctions.<I2IFunction>addVectorizable("signum",
+						(a) -> a > 0 ? 1 : (a < 0 ? -1 : 0));
+				IrisFunctions.addIntVecUnary("signum",
+						(a) -> a > 0 ? 1 : (a < 0 ? -1 : 0));
 
 				// because my type checker can handle (float) -> float and (float) -> int,
 				// floor doesn't require a cast to int, but does not cause issues if the float is too big and
@@ -582,6 +621,11 @@ public class IrisFunctions {
 				IrisFunctions.addUnaryOpJOML("floor", VectorType.VEC2, Vector2f::floor);
 				IrisFunctions.addUnaryOpJOML("floor", VectorType.VEC3, Vector3f::floor);
 				IrisFunctions.addUnaryOpJOML("floor", VectorType.VEC4, Vector4f::floor);
+				// The float->int scalar forms of floor/ceil/round
+				// had no vec->ivec mirror, so an ivec custom
+				// uniform fed floor(sunVec) dropped, unlike
+				// floatBitsToInt which has the vec->ivec form.
+				IrisFunctions.addFloatVecToIntVecUnary("floor", (a) -> (int) Math.floor(a));
 
 				IrisFunctions.<F2FFunction>add("ceil", (a) -> (float) Math.ceil(a));
 				IrisFunctions.<F2IFunction>add("ceil", (a) -> (int) Math.ceil(a));
@@ -589,6 +633,7 @@ public class IrisFunctions {
 				IrisFunctions.addUnaryOpJOML("ceil", VectorType.VEC2, Vector2f::ceil);
 				IrisFunctions.addUnaryOpJOML("ceil", VectorType.VEC3, Vector3f::ceil);
 				IrisFunctions.addUnaryOpJOML("ceil", VectorType.VEC4, Vector4f::ceil);
+				IrisFunctions.addFloatVecToIntVecUnary("ceil", (a) -> (int) Math.ceil(a));
 
 				IrisFunctions.<F2FFunction>add("frac", (a) -> (float) (a - Math.floor(a)));
 				IrisFunctions.addFloatVecUnary("frac", (a) -> (float) (a - Math.floor(a)));
@@ -609,9 +654,24 @@ public class IrisFunctions {
 				IrisFunctions.<F2FFunction>add("roundEven", (a) -> (float) Math.rint(a));
 				IrisFunctions.addFloatVecUnary("roundEven", (a) -> (float) Math.rint(a));
 				IrisFunctions.<F2IFunction>add("roundEven", (a) -> (int) Math.rint(a));
+				// Vec-to-ivec mirror of the scalar int form above, as
+				// floor/ceil/round have: without it an ivec uniform fed
+				// roundEven(sunVec) dropped. Cast saturates like the
+				// scalar form.
+				IrisFunctions.addFloatVecToIntVecUnary("roundEven", (a) -> (int) Math.rint(a));
+				IrisFunctions.addFloatVecToIntVecUnary("round", Math::round);
 				IrisFunctions.<F2FFunction>add("trunc", (a) -> a < 0.0f ? (float) Math.ceil(a) : (float) Math.floor(a));
 				IrisFunctions.addFloatVecUnary("trunc",
 						(a) -> a < 0.0f ? (float) Math.ceil(a) : (float) Math.floor(a));
+				// floor/ceil/round each have a float-to-int form
+				// beside the float/vec forms, but trunc had none,
+				// so an int uniform fed trunc(x) and an ivec
+				// uniform fed trunc(sunVec) dropped. The cast
+				// saturates like the floor/ceil int forms.
+				IrisFunctions.<F2IFunction>add("trunc",
+						(a) -> (int) (a < 0.0f ? Math.ceil(a) : Math.floor(a)));
+				IrisFunctions.addFloatVecToIntVecUnary("trunc",
+						(a) -> (int) (a < 0.0f ? Math.ceil(a) : Math.floor(a)));
 				// GLSL isnan/isinf(genType) return bool/bvec; neither was
 				// registered, so a custom uniform guarding with isnan(x)
 				// or isnan(vec3(...)) failed to resolve and dropped.
@@ -627,6 +687,16 @@ public class IrisFunctions {
 				// GLSL mod(genType, genType) and mod(genType, float).
 				IrisFunctions.addVecVecBinary("mod", (a, b) -> (float) (a - b * Math.floor(a / b)));
 				IrisFunctions.addVecScalarBinary("mod", (a, b) -> (float) (a - b * Math.floor(a / b)));
+				// Scalar-first mirrors mod(float, genType) and
+				// mod(int, genIType): without them mod(360.0, angles)
+				// / mod(240, cell) dropped, unlike min/max/step which
+				// have scalar-first forms. Zero int divisor reads 0,
+				// like the ivec-ivec form above.
+				IrisFunctions.addScalarVecBinary("mod", (a, b) -> (float) (a - b * Math.floor(a / b)));
+				IrisFunctions.addScalarIntVecBinary("mod", (a, b) -> b == 0 ? 0 : Math.floorMod(a, b));
+				// The int mirror of mod(genType, float) was missing, so
+				// mod(eyeBrightness, 16) over a declared ivec2 dropped.
+				IrisFunctions.addIntVecScalarBinary("mod", (a, b) -> b == 0 ? 0 : Math.floorMod(a, b));
 				IrisFunctions.<FFF2FFunction>add("smoothstep", (edge0, edge1, x) -> {
 					// GLSL leaves edge0 == edge1 undefined; Facet defines it as
 					// step(edge0, x) so packs get a deterministic boundary value.
@@ -642,6 +712,29 @@ public class IrisFunctions {
 						? (x < edge0 ? 0.0f : 1.0f)
 						: smoothstepComponent(edge0, edge1, x));
 				IrisFunctions.addVecVecVecTernary("smoothstep",
+					(edge0, edge1, x) -> edge0 == edge1
+						? (x < edge0 ? 0.0f : 1.0f)
+						: smoothstepComponent(edge0, edge1, x));
+				// Single-vec-edge scalar-x mirrors: smoothstep(lowVec, 1.0,
+				// phase) / smoothstep(0.0, highVec, phase) dropped while the
+				// scalar, scalar-scalar-vec and vec-vec-vec forms resolved.
+				IrisFunctions.addVecScalarScalarTernary("smoothstep",
+					(edge0, edge1, x) -> edge0 == edge1
+						? (x < edge0 ? 0.0f : 1.0f)
+						: smoothstepComponent(edge0, edge1, x));
+				IrisFunctions.addScalarVecScalarTernary("smoothstep",
+					(edge0, edge1, x) -> edge0 == edge1
+						? (x < edge0 ? 0.0f : 1.0f)
+						: smoothstepComponent(edge0, edge1, x));
+				IrisFunctions.addVecVecScalarTernary("smoothstep",
+					(edge0, edge1, x) -> edge0 == edge1
+						? (x < edge0 ? 0.0f : 1.0f)
+						: smoothstepComponent(edge0, edge1, x));
+				// Mixed-edge mirror of the forms above:
+				// smoothstep(vecN, float, vecN) and
+				// smoothstep(float, vecN, vecN) were unregistered
+				// and dropped the custom uniform.
+				IrisFunctions.addSmoothstepMixedEdges(
 					(edge0, edge1, x) -> edge0 == edge1
 						? (x < edge0 ? 0.0f : 1.0f)
 						: smoothstepComponent(edge0, edge1, x));
@@ -673,6 +766,13 @@ public class IrisFunctions {
 				// min(eyeBrightness, 240) over a declared ivec2 dropped.
 				IrisFunctions.addIntVecScalarBinary("min", Math::min);
 				IrisFunctions.addIntVecScalarBinary("max", Math::max);
+				// Scalar-first mirrors: min(0.0, sunVec),
+				// max(240, cell) failed to resolve and dropped,
+				// unlike step(float, vecN) above.
+				IrisFunctions.addScalarVecBinary("min", Math::min);
+				IrisFunctions.addScalarVecBinary("max", Math::max);
+				IrisFunctions.addScalarIntVecBinary("min", Math::min);
+				IrisFunctions.addScalarIntVecBinary("max", Math::max);
 
 				{
 					// Fake vararg
@@ -752,12 +852,28 @@ public class IrisFunctions {
 				// #443: GLSL genType clamp(genType, float, float)
 				IrisFunctions.addVecScalarScalarTernary("clamp",
 					(val, min, max) -> Math.max(min, Math.min(max, val)));
+				// Mixed-bound clamp mirrors: clamp(vecN, vecN, float)
+				// and clamp(vecN, float, vecN) were unregistered, so a
+				// custom uniform with one per-component bound and one
+				// scalar bound dropped, unlike the fma/mix broadcast
+				// mirrors. Same component formula as above.
+				IrisFunctions.addVecVecScalarTernary("clamp",
+					(val, min, max) -> Math.max(min, Math.min(max, val)));
+				IrisFunctions.addVecScalarVecTernary("clamp",
+					(val, min, max) -> Math.max(min, Math.min(max, val)));
 				IrisFunctions.<III2IFunction>addVectorizable("clamp",
 					(val, min, max) -> Math.max(min, Math.min(max, val)));
 				IrisFunctions.addIntVecTernary("clamp",
 					(val, min, max) -> Math.max(min, Math.min(max, val)));
 				// GLSL genIType clamp(genIType, int, int), as above.
 				IrisFunctions.addIntVecScalarScalarTernary("clamp",
+					(val, min, max) -> Math.max(min, Math.min(max, val)));
+				// Mixed-bound int mirror of the float clamp forms:
+				// clamp(ivecN, ivecN, int) / clamp(ivecN, int, ivecN)
+				// were unregistered and dropped the custom uniform.
+				IrisFunctions.addIntVecVecScalarTernary("clamp",
+					(val, min, max) -> Math.max(min, Math.min(max, val)));
+				IrisFunctions.addIntVecScalarVecTernary("clamp",
 					(val, min, max) -> Math.max(min, Math.min(max, val)));
 				IrisFunctions.<FFF2FFunction>add("clamp",
 					(val, min, max) -> Math.max(min, Math.min(max, val)));
@@ -779,6 +895,16 @@ public class IrisFunctions {
 				// mix(genType, genType, genType)
 				IrisFunctions.addVecVecScalarTernary("mix", (x, y, a) -> x + (y - x) * a);
 				IrisFunctions.addVecVecVecTernary("mix", (x, y, a) -> x + (y - x) * a);
+				// Scalar-endpoint mirror of the vec-selector form:
+				// mix(0.0, 1.0, phaseVec) dropped while
+				// smoothstep(float, float, vecN) resolved.
+				IrisFunctions.addScalarScalarVecTernary("mix", (x, y, a) -> x + (y - x) * a);
+				// Mixed-endpoint mirrors mix(genType, float, float)
+				// and mix(float, genType, float) were missing, so
+				// mix(sunVec, 1.0, phase) and mix(0.0, sunVec, phase)
+				// dropped, unlike the clamp/smoothstep mixed mirrors.
+				IrisFunctions.addVecScalarScalarTernary("mix", (x, y, a) -> x + (y - x) * a);
+				IrisFunctions.addMixScalarVecScalar();
 				// GLSL mix(genType, genType, bool/genBType) selects
 				// per component; without it mix(a, b, flag) and
 				// mix(vec3, vec3, bvec3) dropped the custom uniform.
@@ -792,6 +918,14 @@ public class IrisFunctions {
 						(a, b, c) -> (float) Math.fma(a, b, c));
 				IrisFunctions.addVecVecVecTernary("fma",
 						(a, b, c) -> (float) Math.fma(a, b, c));
+				// Scalar-broadcast mirrors, as mix(vec, vec, float)
+				// and clamp(vec, float, float) already broadcast:
+				// fma(sunVec, scaleVec, bias) and fma(sunVec, gain,
+				// bias) dropped the custom uniform.
+				IrisFunctions.addVecVecScalarTernary("fma",
+						(a, b, c) -> (float) Math.fma(a, b, c));
+				IrisFunctions.addVecScalarScalarTernary("fma",
+						(a, b, c) -> (float) Math.fma(a, b, c));
 
 				IrisFunctions.<II2IFunction>addVectorizable("step", (edge, x) -> (x < edge) ? 0 : 1);
 				IrisFunctions.addIntVecBinary("step", (edge, x) -> (x < edge) ? 0 : 1);
@@ -799,6 +933,7 @@ public class IrisFunctions {
 				// #443: GLSL genType step(float, genType) and step(genType, genType)
 				IrisFunctions.addScalarVecBinary("step", (edge, x) -> (x < edge) ? 0.0f : 1.0f);
 				IrisFunctions.addVecVecBinary("step", (edge, x) -> (x < edge) ? 0.0f : 1.0f);
+				IrisFunctions.addVecScalarBinary("step", (edge, x) -> (x < edge) ? 0.0f : 1.0f);
 
 				// GLSL pack/unpack (packSnorm2x16, packUnorm2x16,
 				// packHalf2x16, packSnorm4x8, packUnorm4x8 and the
@@ -820,6 +955,11 @@ public class IrisFunctions {
 						IrisFunctions::bitfieldInsertComponent);
 				IrisFunctions.addIntVecVecScalarScalar("bitfieldInsert",
 						IrisFunctions::bitfieldInsertComponent);
+				// Scalar-broadcast mirrors, as min/max already have:
+				// step(edgeVec, 0.5), step(cellVec, 240) and
+				// step(0, cellVec) were unregistered and dropped.
+				IrisFunctions.addIntVecScalarBinary("step", (edge, x) -> (x < edge) ? 0 : 1);
+				IrisFunctions.addScalarIntVecBinary("step", (edge, x) -> (x < edge) ? 0 : 1);
 			}
 
 			{
@@ -944,6 +1084,15 @@ public class IrisFunctions {
 					IrisFunctions.addIntVecBinary("fmod", (a, b) -> b == 0 ? 0 : Math.floorMod(a, b));
 					IrisFunctions.<FF2FFunction>add("fmod", (a, b) -> (a % b + b) % b);
 					IrisFunctions.addVecVecBinary("fmod", (a, b) -> (a % b + b) % b);
+					// Scalar-first mirrors fmod(float, genType) and
+					// fmod(int, genIType), as for mod above; zero int
+					// divisor reads 0.
+					IrisFunctions.addScalarVecBinary("fmod", (a, b) -> (a % b + b) % b);
+					IrisFunctions.addScalarIntVecBinary("fmod", (a, b) -> b == 0 ? 0 : Math.floorMod(a, b));
+					// Scalar-divisor mirrors, as mod above: without them
+					// fmod(sunVec, 2.0) and fmod(cell, 4) dropped.
+					IrisFunctions.addVecScalarBinary("fmod", (a, b) -> (a % b + b) % b);
+					IrisFunctions.addIntVecScalarBinary("fmod", (a, b) -> b == 0 ? 0 : Math.floorMod(a, b));
 				}
 				{
 					Random random = new Random();
@@ -965,8 +1114,9 @@ public class IrisFunctions {
 				}
 				{
 					// if(boolean, primitive, primitive) -> primitive
-					// if(boolean, xvec, xvec) -> xvec
-					// TODO: REDO: if(bvec, xvec, xvec) -> xvec
+					// if(boolean, xvec, xvec) -> xvec, plus the
+					// component-wise if(bvec, xvec, xvec) -> xvec
+					// registered by addIfBoolVecSelector below.
 					// OptiFine vararg if(c1, v1, c2, v2, ..., default) is
 					// registered below as a fake vararg for primitives and
 					// vector types (#443).
@@ -997,6 +1147,8 @@ public class IrisFunctions {
 							}
 						});
 					}
+
+					IrisFunctions.addIfBoolVecSelector();
 
 					{
 						// FAKE vararg
@@ -1269,7 +1421,6 @@ public class IrisFunctions {
 			IrisFunctions.<FFF2BFunction>add("equals", (a, b, epsilon) -> Math.abs(a - b) <= epsilon);
 
 			// TODO: varargs
-			// TODO also for other types
 			{
 				// FAKE vararg
 				for (int length = 2; length <= 32; length++) {
@@ -1287,6 +1438,33 @@ public class IrisFunctions {
 							for (int i = 1; i < finalLength; i++) {
 								params[i].evaluateTo(context, functionReturn);
 								if (functionReturn.floatReturn == value) {
+									functionReturn.booleanReturn = true;
+									return;
+								}
+							}
+							functionReturn.booleanReturn = false;
+						}
+					});
+				}
+				// Int mirror of in(...) above: without it an int
+				// custom uniform such as in(biome, 1, 2, 3) could
+				// only resolve through float casts, which collapse
+				// distinct ints above 2^24 onto each other.
+				for (int length = 2; length <= 32; length++) {
+					Type[] params = new Type[length];
+					Arrays.fill(params, Type.Int);
+					int finalLength = length;
+					IrisFunctions.add("in", new AbstractTypedFunction(
+						Type.Boolean,
+						params
+					) {
+						@Override
+						public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+							params[0].evaluateTo(context, functionReturn);
+							int value = functionReturn.intReturn;
+							for (int i = 1; i < finalLength; i++) {
+								params[i].evaluateTo(context, functionReturn);
+								if (functionReturn.intReturn == value) {
 									functionReturn.booleanReturn = true;
 									return;
 								}
@@ -2339,6 +2517,56 @@ public class IrisFunctions {
 		}
 	}
 
+	// Mixed-bound int-vector ternary forms
+	// (clamp(ivecN, ivecN, int) / clamp(ivecN, int, ivecN))
+	// beside addIntVecScalarScalarTernary, at the same
+	// priority 1 so constructor operands do not go ambiguous.
+	// Components are copied out before the next parameter is
+	// evaluated; fresh result per evaluation.
+	static void addIntVecVecScalarTernary(String name, IntTernaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = intVecType(size);
+			add(name, new AbstractTypedFunction(type, new Parameter[]{new Parameter(type), new Parameter(type), new Parameter(Type.Int)}, 1, true) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					int[] a = intVecComponents(functionReturn.objectReturn);
+					params[1].evaluateTo(context, functionReturn);
+					int[] b = intVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					int c = functionReturn.intReturn;
+					int[] out = new int[a.length];
+					for (int i = 0; i < a.length; i++) {
+						out[i] = op.apply(a[i], b[i], c);
+					}
+					functionReturn.objectReturn = buildIntVec(out);
+				}
+			});
+		}
+	}
+
+	static void addIntVecScalarVecTernary(String name, IntTernaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = intVecType(size);
+			add(name, new AbstractTypedFunction(type, new Parameter[]{new Parameter(type), new Parameter(Type.Int), new Parameter(type)}, 1, true) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					int[] a = intVecComponents(functionReturn.objectReturn);
+					params[1].evaluateTo(context, functionReturn);
+					int b = functionReturn.intReturn;
+					params[2].evaluateTo(context, functionReturn);
+					int[] c = intVecComponents(functionReturn.objectReturn);
+					int[] out = new int[a.length];
+					for (int i = 0; i < a.length; i++) {
+						out[i] = op.apply(a[i], b, c[i]);
+					}
+					functionReturn.objectReturn = buildIntVec(out);
+				}
+			});
+		}
+	}
+
 	static <T> void addBinaryToBooleanOpJOML(
 		String name,
 		VectorType.JOMLVector<T> type,
@@ -2884,6 +3112,28 @@ public class IrisFunctions {
 		}
 	}
 
+	// Component-wise vec2/3/4 x int -> vec2/3/4 form (ldexp
+	// with a scalar exponent broadcast to every component).
+	static void addVecIntScalarBinary(String name, FloatIntBinaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = floatVecType(size);
+			add(name, new AbstractTypedFunction(type, new Type[]{type, Type.Int}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float[] a = floatVecComponents(functionReturn.objectReturn);
+					params[1].evaluateTo(context, functionReturn);
+					int b = functionReturn.intReturn;
+					float[] out = new float[a.length];
+					for (int i = 0; i < a.length; i++) {
+						out[i] = op.apply(a[i], b);
+					}
+					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+		}
+	}
+
 	static void addVecScalarScalarTernary(String name, FloatTernaryOp op) {
 		for (int size = 2; size <= 4; size++) {
 			VectorType type = floatVecType(size);
@@ -2928,6 +3178,28 @@ public class IrisFunctions {
 		}
 	}
 
+	static void addVecScalarVecTernary(String name, FloatTernaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = floatVecType(size);
+			add(name, new AbstractTypedFunction(type, new Type[]{type, Type.Float, type}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float[] a = floatVecComponents(functionReturn.objectReturn);
+					params[1].evaluateTo(context, functionReturn);
+					float b = functionReturn.floatReturn;
+					params[2].evaluateTo(context, functionReturn);
+					float[] c = floatVecComponents(functionReturn.objectReturn);
+					float[] out = new float[a.length];
+					for (int i = 0; i < a.length; i++) {
+						out[i] = op.apply(a[i], b, c[i]);
+					}
+					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+		}
+	}
+
 	static void addVecVecVecTernary(String name, FloatTernaryOp op) {
 		for (int size = 2; size <= 4; size++) {
 			VectorType type = floatVecType(size);
@@ -2943,6 +3215,34 @@ public class IrisFunctions {
 					float[] out = new float[a.length];
 					for (int i = 0; i < a.length; i++) {
 						out[i] = op.apply(a[i], b[i], c[i]);
+					}
+					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+		}
+	}
+
+	// Mixed-endpoint mix(float, genType, float), beside the
+	// vec-vec-scalar form above; the vec-first mirror reuses
+	// addVecScalarScalarTernary. Components are copied out
+	// before the next parameter is evaluated; fresh result
+	// per evaluation.
+	static void addMixScalarVecScalar() {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = floatVecType(size);
+			add("mix", new AbstractTypedFunction(type,
+					new Type[]{Type.Float, type, Type.Float}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float x = functionReturn.floatReturn;
+					params[1].evaluateTo(context, functionReturn);
+					float[] y = floatVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					float a = functionReturn.floatReturn;
+					float[] out = new float[y.length];
+					for (int i = 0; i < y.length; i++) {
+						out[i] = x + (y[i] - x) * a;
 					}
 					functionReturn.objectReturn = buildFloatVec(out);
 				}
@@ -3123,6 +3423,72 @@ public class IrisFunctions {
 		});
 	}
 
+	// Component-wise if(bvecN, xvecN, xvecN) for vec/ivec/bvec
+	// values, beside the scalar-bool if() forms: the mask picks
+	// the first value's component where true and the second's
+	// where false, as mix(vecN, vecN, bvecN) does. Components
+	// are copied out before the next parameter is evaluated;
+	// fresh result per evaluation. Mismatched mask/value sizes
+	// have no registration and stay refused.
+	static void addIfBoolVecSelector() {
+		for (int size = 2; size <= 4; size++) {
+			VectorType maskType = VectorType.of(Type.Boolean, size);
+			VectorType floatType = floatVecType(size);
+			add("if", new AbstractTypedFunction(floatType,
+					new Type[]{maskType, floatType, floatType}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					boolean[] mask = (boolean[]) functionReturn.objectReturn;
+					params[1].evaluateTo(context, functionReturn);
+					float[] a = floatVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					float[] b = floatVecComponents(functionReturn.objectReturn);
+					float[] out = new float[a.length];
+					for (int i = 0; i < a.length; i++) {
+						out[i] = mask[i] ? a[i] : b[i];
+					}
+					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+			VectorType intType = intVecType(size);
+			add("if", new AbstractTypedFunction(intType,
+					new Type[]{maskType, intType, intType}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					boolean[] mask = (boolean[]) functionReturn.objectReturn;
+					params[1].evaluateTo(context, functionReturn);
+					int[] a = intVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					int[] b = intVecComponents(functionReturn.objectReturn);
+					int[] out = new int[a.length];
+					for (int i = 0; i < a.length; i++) {
+						out[i] = mask[i] ? a[i] : b[i];
+					}
+					functionReturn.objectReturn = buildIntVec(out);
+				}
+			});
+			add("if", new AbstractTypedFunction(maskType,
+					new Type[]{maskType, maskType, maskType}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					boolean[] mask = (boolean[]) functionReturn.objectReturn;
+					params[1].evaluateTo(context, functionReturn);
+					boolean[] a = (boolean[]) functionReturn.objectReturn;
+					params[2].evaluateTo(context, functionReturn);
+					boolean[] b = (boolean[]) functionReturn.objectReturn;
+					boolean[] out = new boolean[a.length];
+					for (int i = 0; i < a.length; i++) {
+						out[i] = mask[i] ? a[i] : b[i];
+					}
+					functionReturn.objectReturn = out;
+				}
+			});
+		}
+	}
+
 	static void addScalarScalarVecTernary(String name, FloatTernaryOp op) {
 		for (int size = 2; size <= 4; size++) {
 			VectorType type = floatVecType(size);
@@ -3138,6 +3504,71 @@ public class IrisFunctions {
 					float[] out = new float[c.length];
 					for (int i = 0; i < c.length; i++) {
 						out[i] = op.apply(a, b, c[i]);
+					}
+					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+		}
+	}
+
+	static void addScalarVecScalarTernary(String name, FloatTernaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = floatVecType(size);
+			add(name, new AbstractTypedFunction(type, new Type[]{Type.Float, type, Type.Float}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float a = functionReturn.floatReturn;
+					params[1].evaluateTo(context, functionReturn);
+					float[] b = floatVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					float c = functionReturn.floatReturn;
+					float[] out = new float[b.length];
+					for (int i = 0; i < b.length; i++) {
+						out[i] = op.apply(a, b[i], c);
+					}
+					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+		}
+	}
+
+	// Mixed-edge smoothstep: (vecN, float, vecN) and
+	// (float, vecN, vecN), broadcasting the scalar edge
+	// across components. Components are copied out before
+	// the next parameter is evaluated; fresh result per
+	// evaluation.
+	static void addSmoothstepMixedEdges(FloatTernaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = floatVecType(size);
+			add("smoothstep", new AbstractTypedFunction(type, new Type[]{type, Type.Float, type}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float[] a = floatVecComponents(functionReturn.objectReturn);
+					params[1].evaluateTo(context, functionReturn);
+					float b = functionReturn.floatReturn;
+					params[2].evaluateTo(context, functionReturn);
+					float[] c = floatVecComponents(functionReturn.objectReturn);
+					float[] out = new float[c.length];
+					for (int i = 0; i < c.length; i++) {
+						out[i] = op.apply(a[i], b, c[i]);
+					}
+					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+			add("smoothstep", new AbstractTypedFunction(type, new Type[]{Type.Float, type, type}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float a = functionReturn.floatReturn;
+					params[1].evaluateTo(context, functionReturn);
+					float[] b = floatVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					float[] c = floatVecComponents(functionReturn.objectReturn);
+					float[] out = new float[c.length];
+					for (int i = 0; i < c.length; i++) {
+						out[i] = op.apply(a, b[i], c[i]);
 					}
 					functionReturn.objectReturn = buildFloatVec(out);
 				}
