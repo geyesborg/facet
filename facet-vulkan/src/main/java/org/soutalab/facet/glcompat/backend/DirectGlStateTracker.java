@@ -1164,10 +1164,22 @@ public final class DirectGlStateTracker {
     }
 
     public void cullFace(int mode) {
+        // GL_FRONT / GL_BACK / GL_FRONT_AND_BACK only; anything else is
+        // GL_INVALID_ENUM and leaves the recorded mode unchanged.
+        if (mode != 0x0404 && mode != 0x0405 && mode != 0x0408) {
+            recordError(0x0500); // GL_INVALID_ENUM
+            return;
+        }
         this.cullFaceMode = mode;
     }
 
     public void frontFace(int mode) {
+        // GL_CW / GL_CCW only; anything else is GL_INVALID_ENUM and leaves
+        // the recorded winding unchanged.
+        if (mode != 0x0900 && mode != 0x0901) {
+            recordError(0x0500); // GL_INVALID_ENUM
+            return;
+        }
         this.frontFaceMode = mode;
     }
 
