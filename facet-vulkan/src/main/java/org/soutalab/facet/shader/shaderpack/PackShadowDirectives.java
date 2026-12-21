@@ -239,8 +239,11 @@ public class PackShadowDirectives {
 				nearPlane -> acceptPositiveFinite("shadowNearPlane", nearPlane, value -> this.nearPlane = value));
 		directives.acceptConstFloatDirective("shadowFarPlane",
 				farPlane -> acceptPositiveFinite("shadowFarPlane", farPlane, value -> this.farPlane = value));
+		// Zero is cull-all and a value above 1 widens, but a negative entity
+		// multiplier has no meaning: its off state is the neutral 1.0, unlike
+		// shadowDistanceRenderMul below, whose negative value is gate-off.
 		directives.acceptConstFloatDirective("entityShadowDistanceMul",
-				distance -> acceptFinite("entityShadowDistanceMul", distance,
+				distance -> acceptNonNegativeFinite("entityShadowDistanceMul", distance,
 						value -> this.entityShadowDistanceMul = value));
 
 		directives.acceptConstFloatDirective("shadowDistanceRenderMul",
@@ -315,8 +318,8 @@ public class PackShadowDirectives {
 	}
 
 	/**
-	 * The distance multipliers keep every finite value, including the
-	 * negative/zero gate-off states; only a non-finite declaration, which
+	 * The terrain distance multiplier keeps every finite value, including
+	 * the negative/zero gate-off states; only a non-finite declaration, which
 	 * would resolve to a non-finite cull distance, is dropped.
 	 */
 	private static void acceptFinite(String name, float value, FloatConsumer setter) {
