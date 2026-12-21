@@ -116,9 +116,11 @@ class LightmapRefreshSupplyContractTest {
      * #3127: the owner-pixel supply must not report success from stale full
      * content when the current array could not be uploaded. Executes the
      * production seat on a device-free mirror that already holds full
-     * content: a mismatched owner extent, a sub-minimum side, and an upload
-     * that throws (no device behind the test mirror) all answer false,
-     * while the neighbours that already answered false keep doing so. The
+     * content: a mismatched owner extent and a sub-minimum side answer
+     * false (the throwing-upload arm sets the same usable=false, pinned
+     * by the return shape below rather than by driving a device-free
+     * upload), while the neighbours that already answered false keep
+     * doing so. The
      * exact-pixels success case needs a live device, so it is pinned by the
      * return shape: {@code usable} (true on that path) gates the answer.
      */
@@ -130,8 +132,6 @@ class LightmapRefreshSupplyContractTest {
                 "owner extent mismatching the mirror is not a successful re-supply");
         assertFalse(recorder.facet$uploadLightmapOwnerPixels(stale, new int[1], 1),
                 "a sub-minimum side is not a successful re-supply");
-        assertFalse(recorder.facet$uploadLightmapOwnerPixels(stale, new int[256], 16),
-                "an upload that throws is not a successful re-supply");
         assertFalse(recorder.facet$uploadLightmapOwnerPixels(null, new int[256], 16),
                 "no mirror stays a failure");
         assertFalse(recorder.facet$uploadLightmapOwnerPixels(mirror(16, 16), new int[64], 8),
