@@ -602,21 +602,32 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
     /** #1494 K2: whether {@code colorViewHandle} is the live borrowed present image's view. */
     public static boolean facet$isBorrowedColorView(long colorViewHandle) {
         FrameCoordinator authority = packWindowAuthority;
-        return authority != null && colorViewHandle != 0L && authority.funnel != null
-                && authority.funnel.frameTarget instanceof GllessFrameTarget target
-                && target.borrowedPresentImage() != null
-                && target.colorView() == colorViewHandle;
+        if (authority == null || colorViewHandle == 0L || authority.funnel == null
+                || !(authority.funnel.frameTarget instanceof GllessFrameTarget target)) {
+            return false;
+        }
+        // Snapshot the borrow once: the borrow field is released by the present thread
+        // while other threads (the pack async worker among them) read it, so a
+        // check-then-act pair on the field can dereference null after a concurrent
+        // release (#3080). Comparing the snapshot's view also keeps the answer to the
+        // borrowed view itself, where the previous shape fell back to the owned view
+        // whenever the borrow was installed but no longer valid.
+        org.soutalab.facet.vulkan.hal.PresentEngine.BorrowedImage borrow =
+                target.borrowedPresentImage();
+        return borrow != null && borrow.isValid() && borrow.view() == colorViewHandle;
     }
 
     /** #1494 K16: the live borrowed present image handle, or 0 when no borrow is live. */
     public static long facet$borrowedColorImage() {
         FrameCoordinator authority = packWindowAuthority;
         if (authority == null || authority.funnel == null
-                || !(authority.funnel.frameTarget instanceof GllessFrameTarget target)
-                || target.borrowedPresentImage() == null) {
+                || !(authority.funnel.frameTarget instanceof GllessFrameTarget target)) {
             return 0L;
         }
-        return target.borrowedPresentImage().image();
+        // Snapshot once (#3080): see facet$isBorrowedColorView.
+        org.soutalab.facet.vulkan.hal.PresentEngine.BorrowedImage borrow =
+                target.borrowedPresentImage();
+        return borrow == null ? 0L : borrow.image();
     }
 
     /** #1494 K32 B1: resolves a non-borrow colour view to its owning pair image handle, or 0. */

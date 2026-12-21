@@ -135,6 +135,15 @@ public class ShaderProperties {
 	// in file order. The byte-side aggregate cap lives in ShaderPack where
 	// the sizes are known.
 	static final int MAX_CUSTOM_TEXTURES = 1024;
+	// screen.columns / screen.<name>.columns: the format gives no upper
+	// bound (examples are 2 and 3, matching the 2/3 absent-value default in
+	// OptionMenuElementScreen), so this is not a spec limit. It only
+	// refuses counts no option-menu layout can use: non-positive values,
+	// and absurd magnitudes over 64 (more than twenty times the default
+	// maximum - a typo or overflow, not a layout choice). Refused counts
+	// drop that one directive with a named warning, leaving the screen on
+	// its default; 1..64 land unchanged.
+	static final int MAX_SCREEN_COLUMNS = 64;
 	private int customTextureCount;
 	private boolean customTextureLimitWarned;
 	private int customTexAmount;
@@ -629,11 +638,11 @@ public class ShaderProperties {
 			handlePrefixedWhitespacedListDirective("profile.", key, value, profiles::put);
             handlePrefixedWhitespacedListDirective("profile2.", key, value, profiles2::put);
 
-			if (handleIntDirective(key, value, "screen.columns", columns -> mainScreenColumnCount = columns)) {
+			if (handleColumnCountDirective(key, value, columns -> mainScreenColumnCount = columns)) {
 				return;
 			}
 
-			if (handleAffixedIntDirective("screen.", ".columns", key, value, subScreenColumnCount::put)) {
+			if (handleAffixedColumnCountDirective(key, value, subScreenColumnCount::put)) {
 				return;
 			}
 
@@ -780,11 +789,45 @@ public class ShaderProperties {
 		return true;
 	}
 
-	private boolean handleAffixedIntDirective(String prefix, String suffix, String key, String value, BiConsumer<String, Integer> handler) {
-		if (key.startsWith(prefix) && key.endsWith(suffix)) {
+	// One screen column count, or null (with the sibling integer warning)
+	// when the value is non-numeric, non-positive, or absurd; see
+	// MAX_SCREEN_COLUMNS. A refused count stores nothing, so the screen
+	// keeps its absent-value default instead of a layout-breaking count.
+	private static Integer parseColumnCount(String key, String value) {
+		final int result;
+		try {
+            result = Integer.parseInt(value);
+		} catch (NumberFormatException nex) {
+			ShaderLogger.LOGGER.warn("Unexpected value for integer key " + key + " in shaders.properties: got " + value + ", but expected an integer");
+			return null;
+		}
+		if (result <= 0 || result > MAX_SCREEN_COLUMNS) {
+			ShaderLogger.LOGGER.warn("Unexpected value for integer key " + key + " in shaders.properties: got " + value + ", but expected a column count between 1 and " + MAX_SCREEN_COLUMNS);
+			return null;
+		}
+		return result;
+	}
+
+	private boolean handleColumnCountDirective(String key, String value, Consumer<Integer> handler) {
+		if (!"screen.columns".equals(key)) {
+			return false;
+		}
+
+		handledKeys.add(key);
+
+		Integer columns = parseColumnCount(key, value);
+		if (columns != null) {
+			handler.accept(columns);
+		}
+
+		return true;
+	}
+
+	private boolean handleAffixedColumnCountDirective(String key, String value, BiConsumer<String, Integer> handler) {
+		if (key.startsWith("screen.") && key.endsWith(".columns")) {
 			handledKeys.add(key);
-            final int substrBegin = prefix.length();
-            final int substrEnd = key.length() - suffix.length();
+            final int substrBegin = "screen.".length();
+            final int substrEnd = key.length() - ".columns".length();
 
 			if (substrEnd <= substrBegin) {
 				return false;
@@ -792,12 +835,9 @@ public class ShaderProperties {
 
             final String affixStrippedKey = key.substring(substrBegin, substrEnd);
 
-			try {
-                final int result = Integer.parseInt(value);
-
-				handler.accept(affixStrippedKey, result);
-			} catch (NumberFormatException nex) {
-				ShaderLogger.LOGGER.warn("Unexpected value for integer key " + key + " in shaders.properties: got " + value + ", but expected an integer");
+			Integer columns = parseColumnCount(key, value);
+			if (columns != null) {
+				handler.accept(affixStrippedKey, columns);
 			}
 
 			return true;

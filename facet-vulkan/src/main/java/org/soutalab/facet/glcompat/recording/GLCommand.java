@@ -119,6 +119,7 @@ public final class GLCommand {
     public static final int PRIMITIVE_BOUNDING_BOX = 135; // [cmd:4][minX..maxW:32f] = 36 bytes
     public static final int PROVOKING_VERTEX = 136;     // [cmd:4][mode:4]
     public static final int CLAMP_COLOR = 137;          // [cmd:4][target:4][mode:4]
+    public static final int BLEND_EQUATION_SEPARATE_I = 138; // [cmd:4][buf:4][modeRgb:4][modeAlpha:4]
     public static final int PIXEL_STORE_I = 139;        // [cmd:4][pname:4][param:4]
     public static final int BIND_MULTI_TEXTURE_EXT = 140; // [cmd:4][texunit:4][target:4][texture:4]
 
@@ -198,6 +199,7 @@ public final class GLCommand {
             case DRAW_BUFFER -> "DRAW_BUFFER";
             case DRAW_BUFFERS -> "DRAW_BUFFERS";
             case READ_BUFFER -> "READ_BUFFER";
+            case BLEND_EQUATION_SEPARATE_I -> "BLEND_EQUATION_SEPARATE_I";
             case COMPLEX_REF -> "COMPLEX_REF";
             case PIXEL_STORE_I -> "PIXEL_STORE_I";
             case BIND_MULTI_TEXTURE_EXT -> "BIND_MULTI_TEXTURE_EXT";
@@ -241,8 +243,8 @@ public final class GLCommand {
             case GLCommand.STENCIL_FUNC, GLCommand.STENCIL_OP, GLCommand.TEX_PARAMETERI,
                  GLCommand.LIGHTF, GLCommand.LIGHTI,
                  GLCommand.MATERIALF, GLCommand.TEX_PARAMETERF, GLCommand.DRAW_ARRAYS,
-                 GLCommand.SECONDARY_COLOR, GLCommand.POLYGON_OFFSET_CLAMP,
-                 GLCommand.BIND_MULTI_TEXTURE_EXT -> 16;
+                 GLCommand.SECONDARY_COLOR, GLCommand.BLEND_EQUATION_SEPARATE_I,
+                 GLCommand.POLYGON_OFFSET_CLAMP, GLCommand.BIND_MULTI_TEXTURE_EXT -> 16;
 
             case GLCommand.PRIMITIVE_BOUNDING_BOX -> 36;
 

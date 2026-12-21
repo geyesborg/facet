@@ -60,8 +60,11 @@ public final class CitArmorTextures {
             return null;
         }
         String base = rule.texture().trim();
-        if (base.endsWith(".png")) {
-            base = base.substring(0, base.length() - ".png".length());
+        String extension = pngExtension(base);
+        if (extension != null) {
+            base = base.substring(0, base.length() - extension.length());
+        } else {
+            extension = ".png";
         }
         String resolved = SkyLayer.resolveSource(base,
                 rule.sourceName() == null ? "" : rule.sourceName());
@@ -78,18 +81,34 @@ public final class CitArmorTextures {
         if (overlay) {
             base = base + "_overlay";
         }
-        return base + ".png";
+        return base + extension;
     }
 
 
     /** Resolve one named sheet value verbatim (no layer suffix derived). */
     private static String resolveSheet(String value, String sourceName) {
         String base = value.trim();
-        if (base.endsWith(".png")) {
-            base = base.substring(0, base.length() - ".png".length());
+        String extension = pngExtension(base);
+        if (extension != null) {
+            base = base.substring(0, base.length() - extension.length());
+        } else {
+            extension = ".png";
         }
         String resolved = SkyLayer.resolveSource(base, sourceName == null ? "" : sourceName);
-        return resolved == null ? null : toResourceLocation(resolved) + ".png";
+        return resolved == null ? null : toResourceLocation(resolved) + extension;
+    }
+
+    /**
+     * The author's {@code .png} extension spelling ({@code .png},
+     * {@code .PNG}, ...), or null when the name carries none. Windows
+     * packs ship uppercase extensions; derived sheets keep that
+     * spelling, as in {@code TileRef} and {@code EmissiveTextures}.
+     */
+    private static String pngExtension(String name) {
+        int start = name.length() - ".png".length();
+        return start >= 0 && name.regionMatches(true, start, ".png", 0, ".png".length())
+                ? name.substring(start)
+                : null;
     }
 
     /** {@code assets/<namespace>/<path>} → {@code <namespace>:<path>}. */

@@ -71,6 +71,7 @@ public final class CommandBufferProcessor {
             case GLCommand.BLEND_EQUATION -> out.writeBlendEquation(raw.readInt(), raw.readInt());
             case GLCommand.PIXEL_STORE_I -> out.writePixelStorei(raw.readInt(), raw.readInt());
             case GLCommand.BIND_MULTI_TEXTURE_EXT -> out.writeBindMultiTextureEXT(raw.readInt(), raw.readInt(), raw.readInt());
+            case GLCommand.BLEND_EQUATION_SEPARATE_I -> out.writeBlendEquationSeparatei(raw.readInt(), raw.readInt(), raw.readInt());
             case GLCommand.COLOR_MASK -> out.writeColorMask(raw.readInt() != 0, raw.readInt() != 0, raw.readInt() != 0, raw.readInt() != 0);
             case GLCommand.STENCIL_FUNC_SEPARATE -> out.writeStencilFuncSeparate(raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt());
             case GLCommand.STENCIL_OP_SEPARATE -> out.writeStencilOpSeparate(raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt());

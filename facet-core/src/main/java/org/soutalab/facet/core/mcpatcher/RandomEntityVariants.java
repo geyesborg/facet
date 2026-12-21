@@ -61,7 +61,12 @@ public final class RandomEntityVariants {
      * {@code <variantStem>.2.png} when the stem ends in a digit), falling
      * back to the legacy {@code <variantStem>_2.png} scheme when no
      * spec-named skin 2 exists. The scheme is chosen by skin 2 and never
-     * mixed within one sequence; enumeration stops at the first gap.</p>
+     * mixed within one sequence; enumeration stops at the first gap.
+     * Each slot is probed with {@code variantBasePath}'s extension
+     * spelling first and the other case ({@code .png} / {@code .PNG})
+     * second, because the scanner indexes uppercase-extension sheets
+     * ({@link #endsWithPng} is case-insensitive) while the variant path
+     * is constructed from the lowercase vanilla texture path.</p>
      */
     public static List<String> enumerate(
             String baseTexturePath, String variantBasePath, Predicate<String> exists) {
@@ -72,29 +77,49 @@ public final class RandomEntityVariants {
             return List.of(baseTexturePath);
         }
         String stem = variantBasePath.substring(0, variantBasePath.length() - PNG_SUFFIX.length());
+        String preferredExtension =
+                variantBasePath.substring(variantBasePath.length() - PNG_SUFFIX.length());
+        String alternateExtension = PNG_SUFFIX.equals(preferredExtension) ? ".PNG" : PNG_SUFFIX;
         List<String> variants = new ArrayList<>();
-        String skin1 = (!variantBasePath.equals(baseTexturePath) && exists.test(variantBasePath))
-                ? variantBasePath
-                : baseTexturePath;
+        String skin1 = baseTexturePath;
+        if (!variantBasePath.equals(baseTexturePath)) {
+            if (exists.test(variantBasePath)) {
+                skin1 = variantBasePath;
+            } else if (exists.test(stem + alternateExtension)) {
+                skin1 = stem + alternateExtension;
+            }
+        }
         variants.add(skin1);
         String specSeparator = (!stem.isEmpty()
                 && Character.isDigit(stem.charAt(stem.length() - 1))) ? "." : "";
         String separator;
-        if (exists.test(stem + specSeparator + 2 + PNG_SUFFIX)) {
+        if (slotPath(stem, specSeparator, 2, preferredExtension, alternateExtension, exists) != null) {
             separator = specSeparator;
-        } else if (exists.test(stem + "_2" + PNG_SUFFIX)) {
+        } else if (slotPath(stem, "_", 2, preferredExtension, alternateExtension, exists) != null) {
             separator = "_";
         } else {
             return List.copyOf(variants);
         }
         for (int i = 2; ; i++) {
-            String candidate = stem + separator + i + PNG_SUFFIX;
-            if (!exists.test(candidate)) {
+            String candidate =
+                    slotPath(stem, separator, i, preferredExtension, alternateExtension, exists);
+            if (candidate == null) {
                 break;
             }
             variants.add(candidate);
         }
         return List.copyOf(variants);
+    }
+
+    /** The existing spelling of one numbered slot, or {@code null} at a gap. */
+    private static String slotPath(String stem, String separator, int index,
+            String preferredExtension, String alternateExtension, Predicate<String> exists) {
+        String preferred = stem + separator + index + preferredExtension;
+        if (exists.test(preferred)) {
+            return preferred;
+        }
+        String alternate = stem + separator + index + alternateExtension;
+        return exists.test(alternate) ? alternate : null;
     }
 
     /**

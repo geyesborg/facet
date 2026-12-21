@@ -336,6 +336,14 @@ public final class CommandBuffer {
         writeFloat(width);
     }
 
+    public void writeBlendEquationSeparatei(int buf, int modeRgb, int modeAlpha) {
+        ensureCapacity(16);
+        writeInt(GLCommand.BLEND_EQUATION_SEPARATE_I);
+        writeInt(buf);
+        writeInt(modeRgb);
+        writeInt(modeAlpha);
+    }
+
     public void writePolygonOffset(float factor, float units) {
         ensureCapacity(12);
         writeInt(GLCommand.POLYGON_OFFSET);
