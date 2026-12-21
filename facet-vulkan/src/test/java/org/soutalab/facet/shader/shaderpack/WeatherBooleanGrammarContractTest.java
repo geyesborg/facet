@@ -63,9 +63,14 @@ class WeatherBooleanGrammarContractTest {
         assertTrue(particles.shouldRenderWeatherParticles(),
                 "a garbled second token keeps the particles default");
 
+        // Since #3316 extra tokens refuse the directive whole, like
+        // the neighbouring fixed-arity handlers: a garbled tail no
+        // longer reads as a deliberate weather setting, so both
+        // defaults are kept.
         PackDirectives extra = directives(tempDir, "weather = false true true\n");
-        assertFalse(extra.shouldRenderWeather());
+        assertTrue(extra.shouldRenderWeather(),
+                "extra tokens refuse the directive, keeping the weather default");
         assertTrue(extra.shouldRenderWeatherParticles(),
-                "extra tokens are warned about, the first two still land");
+                "extra tokens refuse the directive, keeping the particles default");
     }
 }
