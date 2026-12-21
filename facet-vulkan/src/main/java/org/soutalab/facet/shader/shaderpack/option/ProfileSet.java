@@ -131,11 +131,20 @@ public class ProfileSet {
 			// one token, like an unknown bare option below; named
 			// entries, including undeclared name=value options, are
 			// unchanged.
-			if (option.equals("!") || option.equals("!program.") || option.equals("profile.")) {
+			// The include/disable tokens are fixed known words, recognised
+			// in any case like the PROFILE.<name>= keys and boolean values
+			// around them: PROFILE.High dropped the include with an
+			// invalid-option warning, and !PROGRAM.composite stored a
+			// phantom PROGRAM.composite=false option entry (counting
+			// toward precedence) instead of disabling the program. Only
+			// the token folds; the profile/program name keeps its case,
+			// and the empty-name guard above folds with it so PROFILE. /
+			// !PROGRAM. warn-and-drop like their canonical spellings.
+			if (option.equals("!") || option.equalsIgnoreCase("!program.") || option.equalsIgnoreCase("profile.")) {
 				ShaderLogger.LOGGER.warn("Invalid pack option: " + option);
-			} else if (option.startsWith("!program.")) {
+			} else if (option.regionMatches(true, 0, "!program.", 0, "!program.".length())) {
 				frame.builder.disableProgram(option.substring("!program.".length()));
-			} else if (option.startsWith("profile.")) {
+			} else if (option.regionMatches(true, 0, "profile.", 0, "profile.".length())) {
 				String dependency = option.substring("profile.".length());
 				if (parents.contains(dependency)) {
 					throw new IllegalArgumentException("Error parsing profile \"" + frame.name
