@@ -67,7 +67,11 @@ class ProdWave20LeverContractTest {
         };
         for (String[] c : cases) {
             NamespacedId id = new NamespacedId(c[0], c[1]);
-            assertEquals(Objects.hash(c[0], c[1]), id.hashCode(),
+            // The hash formula is pinned against the stored fields, not the raw
+            // constructor arguments: storage normalises (lowercase, empty
+            // namespace -> minecraft) since #3067, so the raw spelling of the
+            // {"", "b"} case no longer equals the stored one.
+            assertEquals(Objects.hash(id.getNamespace(), id.getName()), id.hashCode(),
                     "hash drift for " + c[0] + ":" + c[1]);
             assertEquals(new NamespacedId(c[0], c[1]), id);
         }
