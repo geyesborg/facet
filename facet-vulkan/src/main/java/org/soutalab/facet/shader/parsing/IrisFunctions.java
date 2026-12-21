@@ -791,6 +791,19 @@ public class IrisFunctions {
 				// returns uint; Facet has no uint type, so the int
 				// carries the same bits.
 				IrisFunctions.addPackUnpack();
+
+				// GLSL bitfieldExtract(genIType, int, int) sign-extends
+				// the extracted field; bitfieldInsert(genIType, genIType,
+				// int, int) replaces it. Neither was registered, so a
+				// custom uniform using either dropped whole.
+				IrisFunctions.<III2IFunction>add("bitfieldExtract",
+						IrisFunctions::bitfieldExtractComponent);
+				IrisFunctions.addIntVecScalarScalarTernary("bitfieldExtract",
+						IrisFunctions::bitfieldExtractComponent);
+				IrisFunctions.addIntQuaternary("bitfieldInsert",
+						IrisFunctions::bitfieldInsertComponent);
+				IrisFunctions.addIntVecVecScalarScalar("bitfieldInsert",
+						IrisFunctions::bitfieldInsertComponent);
 			}
 
 			{
@@ -2143,6 +2156,73 @@ public class IrisFunctions {
 					int[] out = new int[a.length];
 					for (int i = 0; i < a.length; i++) {
 						out[i] = op.apply(a[i], b, c);
+					}
+					functionReturn.objectReturn = buildIntVec(out);
+				}
+			});
+		}
+	}
+
+	interface IntQuaternaryOp {
+		int apply(int a, int b, int c, int d);
+	}
+
+	// GLSL leaves a negative offset/bits or offset + bits > 32
+	// undefined; Facet clamps offset into [0, 31] and bits into
+	// [0, 32 - offset] so packs get a deterministic field.
+	static int bitfieldExtractComponent(int value, int offset, int bits) {
+		int clampedOffset = Math.max(0, Math.min(31, offset));
+		int clampedBits = Math.max(0, Math.min(32 - clampedOffset, bits));
+		if (clampedBits == 0) {
+			return 0;
+		}
+		return (value << (32 - clampedOffset - clampedBits)) >> (32 - clampedBits);
+	}
+
+	static int bitfieldInsertComponent(int base, int insert, int offset, int bits) {
+		int clampedOffset = Math.max(0, Math.min(31, offset));
+		int clampedBits = Math.max(0, Math.min(32 - clampedOffset, bits));
+		if (clampedBits == 0) {
+			return base;
+		}
+		int mask = clampedBits == 32 ? -1 : ((1 << clampedBits) - 1) << clampedOffset;
+		return (base & ~mask) | ((insert << clampedOffset) & mask);
+	}
+
+	static void addIntQuaternary(String name, IntQuaternaryOp op) {
+		add(name, new AbstractTypedFunction(Type.Int,
+				new Type[]{Type.Int, Type.Int, Type.Int, Type.Int}) {
+			@Override
+			public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+				params[0].evaluateTo(context, functionReturn);
+				int a = functionReturn.intReturn;
+				params[1].evaluateTo(context, functionReturn);
+				int b = functionReturn.intReturn;
+				params[2].evaluateTo(context, functionReturn);
+				int c = functionReturn.intReturn;
+				params[3].evaluateTo(context, functionReturn);
+				functionReturn.intReturn = op.apply(a, b, c, functionReturn.intReturn);
+			}
+		});
+	}
+
+	static void addIntVecVecScalarScalar(String name, IntQuaternaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = intVecType(size);
+			add(name, new AbstractTypedFunction(type, new Parameter[]{new Parameter(type), new Parameter(type), new Parameter(Type.Int), new Parameter(Type.Int)}, 1, true) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					int[] a = intVecComponents(functionReturn.objectReturn);
+					params[1].evaluateTo(context, functionReturn);
+					int[] b = intVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					int c = functionReturn.intReturn;
+					params[3].evaluateTo(context, functionReturn);
+					int d = functionReturn.intReturn;
+					int[] out = new int[a.length];
+					for (int i = 0; i < a.length; i++) {
+						out[i] = op.apply(a[i], b[i], c, d);
 					}
 					functionReturn.objectReturn = buildIntVec(out);
 				}
