@@ -186,6 +186,15 @@ public final class McPatcherPackScanner {
                 String assetsRoot = "assets/" + l.namespace();
                 List<TileRef> tiles = TileRef.expand(props.tokens("tiles"), dir, assetsRoot);
                 CtmRule parsed = CtmRule.parse(props, path);
+                // A blank heights= read as absent and widened the rule to
+                // the legacy pair / unbounded; refuse it whole, named,
+                // like a blank faces=/biomes=.
+                String heightsRefusal = CtmRule.heightsRefusal(props);
+                if (heightsRefusal != null) {
+                    skipped.add(path);
+                    refusals.put(path, heightsRefusal);
+                    continue;
+                }
                 // An unparseable heights= drops the rule: matching at every
                 // height would render a broken pack wrong instead of falling
                 // back to the face's normal texture.
