@@ -531,6 +531,93 @@ class HudCacheControllerBatchingTest {
     }
 
     @Test
+    void toggleOnFlipBackDuringStartedCycleKeepsPendingUntilFlip() {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.rebuilding = true;
+        bridge.presentable = true;
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+        controller.noteHotbarObservation(true);
+        controller.beginHotbarTransitionFrame();
+
+        // Final pass draws live; content flipped back meanwhile. The cycle
+        // still flips to a face excluding HOTBAR, so pending must survive.
+        bridge.range = new org.soutalab.facet.vulkan.hud.HudPassPartition.Range(
+                10, HudCacheController.CAPTURE_SLOT_COUNT);
+        controller.onOverlayPre(pre(ElementType.HOTBAR));
+        controller.onOverlayPost(post(ElementType.HOTBAR));
+        assertEquals(Boolean.TRUE, controller.pendingHotbarLive(),
+                "started excluding cycle must not be cancelled by flip-back");
+        assertFalse(controller.hotbarLiveAnimated());
+
+        bridge.cycles++;
+        controller.frameEnd(1L);
+        assertTrue(controller.hotbarLiveAnimated(),
+                "pending applies when the excluding cycle flips");
+        assertEquals(null, controller.pendingHotbarLive());
+
+        // Next live observation schedules the reverse transition.
+        controller.setActiveForTest(true);
+        controller.noteHotbarObservation(false);
+        assertEquals(Boolean.FALSE, controller.pendingHotbarLive());
+    }
+
+    @Test
+    void toggleOffFlipBackOnFinalCapturePassKeepsPendingUntilFlip() {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.presentable = true;
+        HudCacheController controller = animatedHotbarController(bridge);
+        controller.noteHotbarObservation(false);
+        controller.beginHotbarTransitionFrame();
+
+        bridge.rebuilding = true;
+        bridge.range = new org.soutalab.facet.vulkan.hud.HudPassPartition.Range(
+                10, HudCacheController.CAPTURE_SLOT_COUNT);
+        controller.onOverlayPre(pre(ElementType.HOTBAR));
+        assertTrue(bridge.redirectActive, "final pass captures HOTBAR");
+        controller.noteGuiItemDraw(glintingStack(), null);
+        controller.onOverlayPost(post(ElementType.HOTBAR));
+        assertEquals(Boolean.FALSE, controller.pendingHotbarLive(),
+                "captured final pass must not be cancelled by flip-back");
+
+        bridge.cycles++;
+        controller.frameEnd(1L);
+        assertFalse(controller.hotbarLiveAnimated());
+        assertEquals(null, controller.pendingHotbarLive());
+    }
+
+    @Test
+    void userRemovalAnimatedOnFinalCapturePassKeepsPendingUntilFlip() {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.presentable = true;
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+        HudCacheController.setLiveExclusionsOverride(List.of("HOTBAR"));
+        controller.beginHotbarTransitionFrame();
+        controller.onOverlayPre(pre(ElementType.HOTBAR));
+        controller.onOverlayPost(post(ElementType.HOTBAR));
+
+        HudCacheController.setLiveExclusionsOverride(null);
+        controller.beginHotbarTransitionFrame();
+        assertEquals(Boolean.FALSE, controller.pendingHotbarLive());
+        bridge.rebuilding = true;
+        bridge.range = new org.soutalab.facet.vulkan.hud.HudPassPartition.Range(
+                10, HudCacheController.CAPTURE_SLOT_COUNT);
+        controller.onOverlayPre(pre(ElementType.HOTBAR));
+        assertTrue(bridge.redirectActive, "final pass captures HOTBAR");
+        controller.noteGuiItemDraw(glintingStack(), null);
+        controller.onOverlayPost(post(ElementType.HOTBAR));
+        assertEquals(Boolean.FALSE, controller.pendingHotbarLive(),
+                "going live over the just-captured face would double-draw");
+        assertFalse(controller.hotbarLiveAnimated());
+
+        bridge.cycles++;
+        controller.frameEnd(1L);
+        assertFalse(controller.hotbarLiveAnimated());
+        assertEquals(null, controller.pendingHotbarLive());
+    }
+
+    @Test
     void pendingToggleOnDrawsLiveWhenNoFrontFaceCanCoverSuppression() {
         RecordingBridge bridge = new RecordingBridge();
         bridge.rebuilding = true;
