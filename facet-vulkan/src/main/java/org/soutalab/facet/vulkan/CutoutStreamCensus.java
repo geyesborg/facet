@@ -52,6 +52,9 @@ public final class CutoutStreamCensus {
     private static final int SUPPRESSED = streamIndexToSuppress(
             System.getProperty("facet.debug.cutoutSuppress", ""));
 
+    private static final String FRAG_DIAG = fragDiagMode(
+            System.getProperty("facet.debug.cutoutFragDiag", ""));
+
     // Window accumulators (reset at every print). Written on the render thread only.
     private static long gpuDrawsAxis;
     private static long gpuDrawsGeneral;
@@ -81,6 +84,29 @@ public final class CutoutStreamCensus {
             case "general" -> STREAM_GENERAL;
             default -> -1;
         };
+    }
+
+    /**
+     * Parses the fragment-diagnostic property (q-facet-v040-2461): {@code nofetch}
+     * and {@code earlyz} name the diagnostic variant of the general-stream
+     * NO_DYNLIGHT cutout fragment stage; anything else (including unset) is the
+     * production stage.
+     *
+     * @return {@code "nofetch"}, {@code "earlyz"}, or {@code ""} for production
+     */
+    public static String fragDiagMode(String value) {
+        if (value == null) {
+            return "";
+        }
+        return switch (value.trim().toLowerCase(Locale.ROOT)) {
+            case "nofetch", "earlyz" -> value.trim().toLowerCase(Locale.ROOT);
+            default -> "";
+        };
+    }
+
+    /** {@return the fragment diagnostic in force for this JVM, or "" for production}. */
+    public static String fragDiag() {
+        return FRAG_DIAG;
     }
 
     /** {@return the stream this JVM suppresses for MAIN_CUTOUT, or -1}. */
@@ -132,6 +158,7 @@ public final class CutoutStreamCensus {
                                               long residentAxisQuads, long residentGeneralQuads) {
         String line = "variant=" + variant
                 + " preparedLights=" + preparedLightCount
+                + " fragDiag=" + (FRAG_DIAG.isEmpty() ? "none" : FRAG_DIAG)
                 + " suppress=" + (SUPPRESSED == STREAM_AXIS ? "axis"
                         : SUPPRESSED == STREAM_GENERAL ? "general" : "none")
                 + " residentAxisQuads=" + residentAxisQuads

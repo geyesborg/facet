@@ -183,6 +183,7 @@ public final class FacetDebugFlags {
             "facet.debug.packAttachmentReadbackTargets",
             "facet.debug.panoramaStageReadback",
             "facet.debug.perfSampler",
+            "facet.debug.cutoutFragDiag",
             "facet.debug.cutoutSuppress",
             "facet.debug.periodicLogs",
             "facet.debug.quadCensusSections",

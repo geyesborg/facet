@@ -6071,8 +6071,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 ? words(ModShaderCompiler.compile(fp16NoLight
                         ? Lane1Shaders.fp16NoDynLightFragment(Lane1Shaders.TERRAIN_FRAGMENT_CUTOUT_NO_DYNLIGHT)
                         : Lane1Shaders.TERRAIN_FRAGMENT_CUTOUT_NO_DYNLIGHT, false)) : cutoutFragmentWords;
+        // q-2461 fragment diagnostic: when facet.debug.cutoutFragDiag names a
+        // variant, the general NO_DYNLIGHT fragment stage is that variant
+        // (fp16 conversion skipped; the diagnostic is a measurement instrument).
+        String cutoutFragDiag = org.soutalab.facet.vulkan.CutoutStreamCensus.fragDiag();
         int[] noLightGeneralFragmentWords = buildNoLight
-                ? words(ModShaderCompiler.compile(fp16NoLight
+                ? words(ModShaderCompiler.compile(!cutoutFragDiag.isEmpty()
+                        ? Lane1Shaders.cutoutFragDiagFragment(
+                                Lane1Shaders.GENERAL_FRAGMENT_NO_DYNLIGHT, cutoutFragDiag)
+                        : fp16NoLight
                         ? Lane1Shaders.fp16NoDynLightFragment(Lane1Shaders.GENERAL_FRAGMENT_NO_DYNLIGHT)
                         : Lane1Shaders.GENERAL_FRAGMENT_NO_DYNLIGHT, false)) : generalFragmentWords;
         int[] noLightSolidFragmentWords = buildNoLight
