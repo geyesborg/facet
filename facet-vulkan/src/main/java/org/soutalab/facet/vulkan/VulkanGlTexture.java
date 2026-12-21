@@ -2947,6 +2947,14 @@ public final class VulkanGlTexture {
         // reads GL's initial transparent black, which resolves to the historical sampler.
         float[] recordedBorder = new float[4];
         VulkanTextureRegistry.captureStore().textureBorderColor(glTextureId, recordedBorder);
+        // Compare and store the colour SamplerBorderColor.resolve will build, not the raw
+        // recording: a non-finite component resolves to 0 there, and a raw NaN here would
+        // read as changed (NaN != NaN) on every later parameter version bump, rebuilding
+        // the sampler each time for a colour that never moved.
+        recordedBorder[0] = SamplerBorderColor.finiteOrZero(recordedBorder[0]);
+        recordedBorder[1] = SamplerBorderColor.finiteOrZero(recordedBorder[1]);
+        recordedBorder[2] = SamplerBorderColor.finiteOrZero(recordedBorder[2]);
+        recordedBorder[3] = SamplerBorderColor.finiteOrZero(recordedBorder[3]);
         boolean borderChanges = recordedBorder[0] != this.samplerBorderRed
                 || recordedBorder[1] != this.samplerBorderGreen
                 || recordedBorder[2] != this.samplerBorderBlue

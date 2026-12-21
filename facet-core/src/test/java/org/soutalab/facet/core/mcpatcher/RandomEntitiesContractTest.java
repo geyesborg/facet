@@ -645,10 +645,74 @@ class RandomEntitiesContractTest {
         assertEquals(1, mixed.entries().get(0).index());
         assertTrue(mixed.entries().get(1).neverMatches());
         assertEquals(2, mixed.diagnostics().size());
-        // the largest int is still an ordinary entry, and a non-digit suffix is still ignored
+        // the largest int is still an ordinary entry; a non-digit suffix beside
+        // it is a refused garbled key (see below), not a dropped one
         MobRuleList ok = MobRuleList.parse(McPatcherProperties.parse("skins.2147483647=2\nskins.abc=2\n"));
-        assertEquals(1, ok.entries().size());
+        assertEquals(2, ok.entries().size());
         assertFalse(ok.entries().get(0).neverMatches());
+        assertTrue(ok.entries().get(1).neverMatches());
+        assertEquals(List.of("garbled key 'skins.abc' never matches: it has no parseable entry index"),
+                ok.diagnostics());
+    }
+
+    @Test
+    void garbledIndexKeysFailClosedInsteadOfWideningOrGoingUniform() {
+        // A supported key whose entry index is garbled (skins.1a, skins.-1,
+        // biomes.1a, bare skins=) used to hit continue with no entry and no
+        // diagnostic: a sole garbled entry read as EMPTY and fell back to
+        // uniform selection, and a garbled condition beside skins.1 widened
+        // that entry to every mob. Every supported prefix, sole:
+        for (String key : List.of(
+                "skins.1a=2", "textures.1a=2", "weights.1a=1", "biomes.1a=desert",
+                "heights.1a=64", "minHeight.1a=0", "maxHeight.1a=64", "baby.1a=true",
+                "professions.1a=farmer", "skins.-1=2", "skins.abc=2", "skins.=2", "skins=2")) {
+            MobRuleList sole = MobRuleList.parse(McPatcherProperties.parse(key + "\n"));
+            assertEquals(1, sole.entries().size(), key + ": entry retained, not dropped");
+            assertTrue(sole.entries().get(0).neverMatches(), key);
+            assertEquals(1, sole.diagnostics().size(), key);
+            assertTrue(sole.diagnostics().get(0).contains("'" + key.substring(0, key.indexOf('=')) + "'"),
+                    key + ": diagnostic names the key, got " + sole.diagnostics());
+            // Seed 1 would pick v2 under uniform fallback; base proves the
+            // retained entry suppresses it.
+            assertEquals("base.png", resolve(sole, 1, 64, "minecraft:plains"), key);
+        }
+        MobRuleList named = MobRuleList.parse(McPatcherProperties.parse("skins.1a=2\n"));
+        assertEquals(List.of("entry .1 never matches: garbled key 'skins.1a'"
+                + " has no parseable entry index"), named.diagnostics());
+
+        // The widening shape: the garbled condition names entry 1, so entry 1
+        // refuses instead of matching in the plains, and the later plain
+        // entry still applies everywhere.
+        MobRuleList widened = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2\nbiomes.1a=desert\nskins.2=3\n"));
+        assertEquals(2, widened.entries().size());
+        assertTrue(widened.entries().get(0).neverMatches());
+        assertFalse(widened.entries().get(1).neverMatches());
+        assertEquals(List.of("entry .1 never matches: garbled key 'biomes.1a'"
+                + " has no parseable entry index"), widened.diagnostics());
+        assertEquals("v3.png", resolve(widened, 0, 64, "minecraft:plains"));
+        assertEquals("v3.png", resolve(widened, 0, 64, "minecraft:desert"));
+
+        // A garbled skins key beside its garbled condition is one refused
+        // entry with both keys named; the later entry still applies.
+        MobRuleList pair = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1a=2\nbiomes.1a=desert\nskins.2=3\n"));
+        assertEquals(2, pair.entries().size());
+        assertTrue(pair.entries().get(0).neverMatches());
+        assertEquals(2, pair.diagnostics().size());
+        assertEquals("v3.png", resolve(pair, 0, 64, "minecraft:desert"));
+
+        // A bare supported key names no entry at all: it retains one
+        // never-matching entry with a diagnostic (like the overflow index)
+        // instead of vanishing, and numbered entries are unchanged.
+        MobRuleList bare = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2\nskins=3\nskins.2=3\n"));
+        assertEquals(3, bare.entries().size());
+        assertFalse(bare.entries().get(0).neverMatches());
+        assertTrue(bare.entries().get(2).neverMatches());
+        assertEquals(List.of("garbled key 'skins' never matches: it has no parseable entry index"),
+                bare.diagnostics());
+        assertEquals("v2.png", resolve(bare, 0, 64, "minecraft:plains"));
     }
 
     @Test
