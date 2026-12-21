@@ -69,9 +69,9 @@ class ShaderPropertiesParticlesBeforeDeferredFalseContractTest {
                 "a later ordering=before still lands after a false");
         assertEquals(Optional.of(ParticleRenderingSettings.BEFORE), properties(tempDir,
                 "particles.before.deferred=true\n"
-                        + "particles.before.deferred=garbage\n")
+                        + "PARTICLES.BEFORE.DEFERRED=garbage\n")
                 .getParticleRenderingSettings(),
-                "a garbled token still warn-drops and keeps BEFORE");
+                "a garbled any-case token still warn-drops and keeps BEFORE");
         assertEquals(List.of(), properties(tempDir,
                 "particles.before.deferred=true\n"
                         + "PARTICLES.BEFORE.DEFERRED=false\n").getUnknownKeys(),
