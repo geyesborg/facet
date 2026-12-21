@@ -1700,6 +1700,14 @@ public final class DirectGlStateTracker {
     }
 
     public void logicOp(int opcode) {
+        // The sixteen logic ops are the contiguous GL_CLEAR..GL_SET block;
+        // anything else is GL_INVALID_ENUM and leaves the recorded op
+        // untouched, rather than being answered back by GL_LOGIC_OP_MODE
+        // and silently mapped to COPY by logicOpVk.
+        if (opcode < 0x1500 || opcode > 0x150F) {
+            recordError(0x0500); // GL_INVALID_ENUM
+            return;
+        }
         this.logicOp = opcode;
     }
 
