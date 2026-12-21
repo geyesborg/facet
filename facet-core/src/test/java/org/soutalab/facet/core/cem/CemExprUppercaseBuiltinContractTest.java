@@ -25,8 +25,9 @@ class CemExprUppercaseBuiltinContractTest {
         CemRenderContext ctx = CemRenderContext.builder().build();
         CemState state = new CemState(0, new float[0], new CemSmoother());
 
-        assertEquals((float) Math.sin(1.0),
-                CemExprParser.parseFloat("SIN(1)", null).evalFloat(state, ctx), EPS);
+        // CEM trig is degree-based, so SIN(90) is 1.
+        assertEquals(1.0f,
+                CemExprParser.parseFloat("SIN(90)", null).evalFloat(state, ctx), EPS);
         assertEquals((float) Math.PI,
                 CemExprParser.parseFloat("PI", null).evalFloat(state, ctx), EPS);
         assertEquals(1.0f,
