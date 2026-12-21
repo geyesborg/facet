@@ -675,6 +675,16 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         return offTarget == null ? 0L : offTarget.facet$pairColorImageForView(colorViewHandle);
     }
 
+    /** #1494 K37: resolves a VkImage handle to its owning chain-pair identity, or Long.MIN_VALUE. */
+    public static long facet$chainPairIdentityForImage(long imageHandle) {
+        FrameCoordinator authority = packWindowAuthority;
+        if (authority == null || imageHandle == 0L || authority.funnel == null) {
+            return Long.MIN_VALUE;
+        }
+        GllessFrameTarget offTarget = authority.funnel.offTargetTarget();
+        return offTarget == null ? Long.MIN_VALUE : offTarget.chainPairIdentityForImage(imageHandle);
+    }
+
     static boolean needsBorrowAcquire(boolean borrowed, int layout) {
         return borrowed && layout != GllessFrameTarget.COLOR_RENDER_LAYOUT;
     }

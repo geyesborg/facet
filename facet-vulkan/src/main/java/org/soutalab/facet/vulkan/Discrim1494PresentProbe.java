@@ -1497,6 +1497,7 @@ public final class Discrim1494PresentProbe {
         k34NextTag = 0L;
         k34LastClearTagByImage.clear();
         resetK35State();
+        resetK37State();
         return auditK21Text;
     }
 
@@ -2672,14 +2673,18 @@ public final class Discrim1494PresentProbe {
     // the evidence that separates the two.
     private static int k33DoorLines;
 
-    /** Pure: one K33 door-ordering line's text form (the K34 fields ride at the tail, PREREG-K34). */
+    /** Pure: one K33 door-ordering line's text form (the K34/K35/K37 fields ride at the tail). */
     static String k33DoorText(int guest, long identity, long frame, int pairCreations, int pairClears,
             int queuedForIdentity, int recordedForIdentity, boolean currentGroupForIdentity,
             long gameClearsQueued, long gameClearsInPass,
             long k34DoorTag, int k34LastWindowSeq, long k34LastWindowTag, long k34LastWindowDraws,
             long k34LastClearTag,
             long k35WinLane2, long k35WinFunnel, long k35SinkBegins, long k35LastSinkTag,
-            long k35ChainExec, long k35ChainRefU, long k35ChainRefC, String k35ChainReason) {
+            long k35ChainExec, long k35ChainRefU, long k35ChainRefC, String k35ChainReason,
+            long k37ImgLastTag, String k37ImgLastKind,
+            long k37IdLastTag, String k37IdLastKind,
+            long k37SideDraws, long k37SideLastDrawTag,
+            long k37SideDrawsTotal, long k37SideClearsTotal) {
         return "FACET_K33_DOOR guest=" + guest
                 + " identity=0x" + Long.toHexString(identity)
                 + " frame=" + frame
@@ -2702,7 +2707,15 @@ public final class Discrim1494PresentProbe {
                 + " k35ChainExec=" + k35ChainExec
                 + " k35ChainRefU=" + k35ChainRefU
                 + " k35ChainRefC=" + k35ChainRefC
-                + " k35ChainReason=" + (k35ChainReason == null ? "none" : k35ChainReason);
+                + " k35ChainReason=" + (k35ChainReason == null ? "none" : k35ChainReason)
+                + " k37ImgLastTag=" + k37ImgLastTag
+                + " k37ImgLastKind=" + (k37ImgLastKind == null ? "none" : k37ImgLastKind)
+                + " k37IdLastTag=" + k37IdLastTag
+                + " k37IdLastKind=" + (k37IdLastKind == null ? "none" : k37IdLastKind)
+                + " k37SideDraws=" + k37SideDraws
+                + " k37SideLastDrawTag=" + k37SideLastDrawTag
+                + " k37SideDrawsTotal=" + k37SideDrawsTotal
+                + " k37SideClearsTotal=" + k37SideClearsTotal;
     }
 
     /** M33 seat: one publish-door chain-pair observation, printed at door time while the K32 census is armed. */
@@ -2713,11 +2726,266 @@ public final class Discrim1494PresentProbe {
         k33DoorLines++;
         long[] k34 = applyK34DoorJoin(pairImage, k32TotalDraws());
         long[] k35 = applyK35DoorJoin(pairImage);
+        K37DoorJoin k37 = applyK37DoorJoin(pairImage, identity, k34[0], guest, true);
         System.out.println("[Facet] " + k33DoorText(guest, identity, frame, pairCreations, pairClears,
                 queuedForIdentity, recordedForIdentity, currentGroupForIdentity,
                 gameClearsQueued, gameClearsInPass,
                 k34[0], (int) k34[1], k34[2], k34[3], k34[4],
-                k35[0], k35[1], k35[2], k35[3], k35[4], k35[5], k35[6], k35ChainReasonText()));
+                k35[0], k35[1], k35[2], k35[3], k35[4], k35[5], k35[6], k35ChainReasonText(),
+                k37.imgLastTag, k37.imgLastKind, k37.idLastTag, k37.idLastKind,
+                k37.sideDraws, k37.sideLastDrawTag, k37.sideDrawsTotal, k37.sideClearsTotal));
+    }
+
+    // #1494 K37 (PREREG-K37): image-keyed + identity-keyed shared sequence
+    // ledger across six seats, sharing the K34 monotonic order counter
+    // (k34NextTag) during the K32 census interval:
+    //   1. VulkanDirectGlSink.beginSideRendering (draw or clear), keyed by
+    //      FBO colour VkImage handle (incl. external-texture arm) +
+    //      chainPairIdentityForImage (the blind seat K34/K35 missed).
+    //   2. Lane 2 window begin for a pair (existing K32/K34 seat).
+    //   3. Pair creation / recreation (ensureChainPair* when colorImage
+    //      changes), with old and new handles.
+    //   4. Every pair clear route (window-begin, deferred, and
+    //      facet$gameClear arms), with the route named.
+    //   5. Publish doors (existing K33 door line extended with pre-door
+    //      last event tag/kind per image and per identity, plus seat-1
+    //      side-draw counts).
+    //   6. Lane 3 main-target draws sampling a chain-pair image at tex0.
+    static final class K37DoorJoin {
+        final long imgLastTag;
+        final String imgLastKind;
+        final long idLastTag;
+        final String idLastKind;
+        final long sideDraws;
+        final long sideLastDrawTag;
+        final long sideDrawsTotal;
+        final long sideClearsTotal;
+
+        K37DoorJoin(long imgLastTag, String imgLastKind, long idLastTag, String idLastKind,
+                long sideDraws, long sideLastDrawTag, long sideDrawsTotal, long sideClearsTotal) {
+            this.imgLastTag = imgLastTag;
+            this.imgLastKind = imgLastKind;
+            this.idLastTag = idLastTag;
+            this.idLastKind = idLastKind;
+            this.sideDraws = sideDraws;
+            this.sideLastDrawTag = sideLastDrawTag;
+            this.sideDrawsTotal = sideDrawsTotal;
+            this.sideClearsTotal = sideClearsTotal;
+        }
+    }
+
+    private static final int K37_EVENT_CAP = 256;
+    private static final int K37_OTHER_SIDE_CAP = 32;
+    private static final java.util.HashMap<Long, Long> k37LastTagByImage = new java.util.HashMap<>();
+    private static final java.util.HashMap<Long, String> k37LastKindByImage = new java.util.HashMap<>();
+    private static final java.util.HashMap<Long, Long> k37LastTagByIdentity = new java.util.HashMap<>();
+    private static final java.util.HashMap<Long, String> k37LastKindByIdentity = new java.util.HashMap<>();
+    // Per-image {drawCount, lastDrawTag, clearCount, lastClearTag} from seat 1 (beginSideRendering).
+    private static final java.util.HashMap<Long, long[]> k37SideByImage = new java.util.HashMap<>();
+    private static long k37SideDrawsTotal;
+    private static long k37SideClearsTotal;
+    private static long k37PairCreates;
+    private static long k37MainSamples;
+    private static int k37EventLines;
+    private static int k37OtherSideLines;
+
+    static synchronized void resetK37State() {
+        k37LastTagByImage.clear();
+        k37LastKindByImage.clear();
+        k37LastTagByIdentity.clear();
+        k37LastKindByIdentity.clear();
+        k37SideByImage.clear();
+        k37SideDrawsTotal = 0L;
+        k37SideClearsTotal = 0L;
+        k37PairCreates = 0L;
+        k37MainSamples = 0L;
+        k37EventLines = 0;
+        k37OtherSideLines = 0;
+    }
+
+    /** Package-private test helper so contract tests exercise the real K37 state without a device. */
+    static synchronized void resetK37ForTest() {
+        resetK37State();
+    }
+
+    private static String k37HexOrNone(long identity) {
+        return identity == Long.MIN_VALUE ? "none" : "0x" + Long.toHexString(identity);
+    }
+
+    private static void k37RecordKey(long image, long identity, long tag, String kind) {
+        if (image != 0L) {
+            k37LastTagByImage.put(image, tag);
+            k37LastKindByImage.put(image, kind);
+        }
+        if (identity != Long.MIN_VALUE) {
+            k37LastTagByIdentity.put(identity, tag);
+            k37LastKindByIdentity.put(identity, kind);
+        }
+    }
+
+    /** K37 seat 1: VulkanDirectGlSink.beginSideRendering (draw or clear), census interval only. */
+    public static synchronized void noteK37SideBegin(long image, long chainIdentity,
+            boolean external, boolean isClear, int extGlTexId) {
+        if (!k32ShouldCensus() || image == 0L) return;
+        applyK37SideBegin(image, chainIdentity, external, isClear, extGlTexId, true);
+    }
+
+    static synchronized long applyK37SideBegin(long image, long chainIdentity,
+            boolean external, boolean isClear, int extGlTexId, boolean emitLog) {
+        if (image == 0L) return -1L;
+        long tag = ++k34NextTag;
+        long[] stats = k37SideByImage.get(image);
+        if (stats == null) {
+            stats = new long[] { 0L, -1L, 0L, -1L };
+            k37SideByImage.put(image, stats);
+        }
+        String kind;
+        if (isClear) {
+            k37SideClearsTotal++;
+            stats[2]++;
+            stats[3] = tag;
+            kind = "side-clear";
+        } else {
+            k37SideDrawsTotal++;
+            stats[0]++;
+            stats[1] = tag;
+            kind = "side-draw";
+        }
+        k37RecordKey(image, chainIdentity, tag, kind);
+        if (emitLog) {
+            boolean priority = chainIdentity != Long.MIN_VALUE || external;
+            if (priority && k37EventLines < K37_EVENT_CAP) {
+                k37EventLines++;
+                System.out.println("[Facet] FACET_K37_EVENT tag=" + tag
+                        + " seat=SIDE_BEGIN kind=" + kind
+                        + " image=0x" + Long.toHexString(image)
+                        + " chainId=" + k37HexOrNone(chainIdentity)
+                        + " external=" + external
+                        + " extGlId=" + extGlTexId);
+            } else if (!priority && k37OtherSideLines < K37_OTHER_SIDE_CAP) {
+                k37OtherSideLines++;
+                System.out.println("[Facet] FACET_K37_EVENT tag=" + tag
+                        + " seat=SIDE_BEGIN kind=" + kind
+                        + " image=0x" + Long.toHexString(image)
+                        + " chainId=none external=false extGlId=0");
+            }
+        }
+        return tag;
+    }
+
+    /** K37 seat 2: Lane 2 window begin (called from applyK34WindowBegin with the already-assigned K34 tag). */
+    static synchronized void applyK37WindowBegin(long image, long chainIdentity, long tag,
+            long drawsStart, boolean emitLog) {
+        if (image == 0L) return;
+        k37RecordKey(image, chainIdentity, tag, "l2-win");
+        if (emitLog && k37EventLines < K37_EVENT_CAP) {
+            k37EventLines++;
+            System.out.println("[Facet] FACET_K37_EVENT tag=" + tag
+                    + " seat=L2_WIN image=0x" + Long.toHexString(image)
+                    + " chainId=" + k37HexOrNone(chainIdentity)
+                    + " drawsStart=" + drawsStart);
+        }
+    }
+
+    /** K37 seat 3: pair creation / recreation when colorImage changes, census interval only. */
+    public static synchronized void noteK37PairCreate(long identity, long oldImage, long newImage, String route) {
+        if (!k32ShouldCensus()) return;
+        applyK37PairCreate(identity, oldImage, newImage, route, true);
+    }
+
+    static synchronized long applyK37PairCreate(long identity, long oldImage, long newImage,
+            String route, boolean emitLog) {
+        long tag = ++k34NextTag;
+        k37PairCreates++;
+        String kind = oldImage == 0L ? "pair-create" : "pair-recreate";
+        if (oldImage != 0L) {
+            k37LastTagByImage.put(oldImage, tag);
+            k37LastKindByImage.put(oldImage, kind + "-old");
+        }
+        k37RecordKey(newImage, identity, tag, kind);
+        if (emitLog && k37EventLines < K37_EVENT_CAP) {
+            k37EventLines++;
+            System.out.println("[Facet] FACET_K37_EVENT tag=" + tag
+                    + " seat=PAIR_CREATE route=" + (route == null ? "unknown" : route)
+                    + " identity=" + k37HexOrNone(identity)
+                    + " oldImage=0x" + Long.toHexString(oldImage)
+                    + " newImage=0x" + Long.toHexString(newImage));
+        }
+        return tag;
+    }
+
+    /** K37 seat 4: every pair clear route with route name, census interval only. */
+    public static synchronized void noteK37PairClear(long image, long identity, String route) {
+        if (!k32ShouldCensus()) return;
+        applyK37PairClear(image, identity, route, true);
+    }
+
+    static synchronized long applyK37PairClear(long image, long identity, String route, boolean emitLog) {
+        long tag = ++k34NextTag;
+        String safeRoute = route == null ? "unknown" : route;
+        k37RecordKey(image, identity, tag, "clear:" + safeRoute);
+        if (emitLog && k37EventLines < K37_EVENT_CAP) {
+            k37EventLines++;
+            System.out.println("[Facet] FACET_K37_EVENT tag=" + tag
+                    + " seat=PAIR_CLEAR route=" + safeRoute
+                    + " image=0x" + Long.toHexString(image)
+                    + " identity=" + k37HexOrNone(identity));
+        }
+        return tag;
+    }
+
+    /** K37 seat 6: Lane 3 main-target draw whose sampler-0 image is a chain-pair image, census interval only. */
+    public static synchronized void noteK37MainSample(long pairImage, long chainIdentity, long programHandle) {
+        if (!k32ShouldCensus() || pairImage == 0L) return;
+        applyK37MainSample(pairImage, chainIdentity, programHandle, true);
+    }
+
+    static synchronized long applyK37MainSample(long pairImage, long chainIdentity,
+            long programHandle, boolean emitLog) {
+        if (pairImage == 0L) return -1L;
+        long tag = ++k34NextTag;
+        k37MainSamples++;
+        k37RecordKey(pairImage, chainIdentity, tag, "main-sample");
+        if (emitLog && k37EventLines < K37_EVENT_CAP) {
+            k37EventLines++;
+            System.out.println("[Facet] FACET_K37_EVENT tag=" + tag
+                    + " seat=MAIN_SAMPLE image=0x" + Long.toHexString(pairImage)
+                    + " chainId=" + k37HexOrNone(chainIdentity)
+                    + " prog=" + programHandle);
+        }
+        return tag;
+    }
+
+    /**
+     * K37 seat 5: publish-door join returning the pre-door last event tag/kind
+     * for {@code pairImage} and separately for {@code identity}, plus seat-1
+     * side-draw stats, then recording this door under {@code doorTag}.
+     */
+    static synchronized K37DoorJoin applyK37DoorJoin(long pairImage, long identity,
+            long doorTag, int guest, boolean emitLog) {
+        Long imgTagObj = pairImage == 0L ? null : k37LastTagByImage.get(pairImage);
+        String imgKind = pairImage == 0L ? null : k37LastKindByImage.get(pairImage);
+        Long idTagObj = identity == Long.MIN_VALUE ? null : k37LastTagByIdentity.get(identity);
+        String idKind = identity == Long.MIN_VALUE ? null : k37LastKindByIdentity.get(identity);
+        long[] side = pairImage == 0L ? null : k37SideByImage.get(pairImage);
+        K37DoorJoin join = new K37DoorJoin(
+                imgTagObj == null ? -1L : imgTagObj.longValue(),
+                imgKind,
+                idTagObj == null ? -1L : idTagObj.longValue(),
+                idKind,
+                side == null ? -1L : side[0],
+                side == null ? -1L : side[1],
+                k37SideDrawsTotal,
+                k37SideClearsTotal);
+        k37RecordKey(pairImage, identity, doorTag, "door");
+        if (emitLog && k37EventLines < K37_EVENT_CAP) {
+            k37EventLines++;
+            System.out.println("[Facet] FACET_K37_EVENT tag=" + doorTag
+                    + " seat=DOOR guest=" + guest
+                    + " image=0x" + Long.toHexString(pairImage)
+                    + " identity=" + k37HexOrNone(identity));
+        }
+        return join;
     }
 
     // #1494 K35 (PREREG-K35): K34-C left two things unseparated. (a) The
@@ -2875,6 +3143,8 @@ public final class Discrim1494PresentProbe {
         if (k34LedgerCount < K34_LEDGER_CAP) {
             k34LedgerCount++;
         }
+        applyK37WindowBegin(image, FrameCoordinator.facet$chainPairIdentityForImage(image),
+                k34Tags[slot], drawsStart, k32ShouldCensus());
     }
 
     /** K34 seat: closes the still-open ledger windows, in lockstep with the K32 pair ledger. */

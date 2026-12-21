@@ -20937,6 +20937,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             // Shared-depth immediate pass: route through the shared-depth clear guard so a second
                             // member sharing depthtex0/shadowtex0 cannot wipe depth written earlier in the frame.
                             pairClearAuditRoute = "routed-shared-depth";
+                            Discrim1494PresentProbe.noteK37PairClear(
+                                    offTarget.chainPairColorImage(chainIdentityValue), chainIdentityValue,
+                                    "win-routed-shared-depth");
                             facet$consumeRoutedTargetClear(offTarget, chainIdentityValue, windowDepthKey);
                             offTarget.recordChainPairAttachAcquire(chainIdentityValue, windowDepthKey,
                                     this.frame.commandBuffer);
@@ -20968,6 +20971,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                 long maskedBeforeLatched = offTarget.facet$maskedClearDraw().maskedDraws();
                                 pairClearAuditRoute = "latched";
                                 pairClearAuditRgba = latchedColour;
+                                Discrim1494PresentProbe.noteK37PairClear(
+                                        offTarget.chainPairColorImage(chainIdentityValue), chainIdentityValue,
+                                        "win-latch-applied");
                                 offTarget.applyGameClearToChainPair(chainIdentityValue, this.frame.commandBuffer,
                                         latchedMask, latchedColour, latchedDepth, latched.channelMask);
                                 facet$resetTrackersIfMaskedClearRecorded(offTarget, maskedBeforeLatched);
@@ -20986,10 +20992,16 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                         chainIdentityValue, pairClearColourScratch);
                                 this.pendingChainPairClear = chainIdentityValue;
                                 this.pendingChainPairClearColors = windowColorCount;
+                                Discrim1494PresentProbe.noteK37PairClear(
+                                        offTarget.chainPairColorImage(chainIdentityValue), chainIdentityValue,
+                                        "win-deferred");
                             } else {
                                 pairClearAuditRoute = "standalone-live";
                                 pairClearAuditRgba = pairClearColourScratch;
                                 FramebufferClearState.current().clearColor(pairClearAuditRgba);
+                                Discrim1494PresentProbe.noteK37PairClear(
+                                        offTarget.chainPairColorImage(chainIdentityValue), chainIdentityValue,
+                                        "win-standalone-live");
                                 offTarget.clearChainPair(chainIdentityValue, this.frame.commandBuffer);
                             }
                             this.targetRegistry.noteChainPairCleared(chainIdentityValue,
@@ -21466,6 +21478,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 deferredOwner.recordChainPairDeferredClear(deferredClearIdentity, this.frame.commandBuffer,
                         passWidth, passHeight, deferredClearColors, this.openPassColorFormat,
                         this.openPassColorCount, this.openPassDepthFormat, masked);
+                Discrim1494PresentProbe.noteK37PairClear(
+                        deferredOwner.chainPairColorImage(deferredClearIdentity), deferredClearIdentity,
+                        "win-deferred-recorded");
                 if (masked.maskedDraws() != maskedBefore) {
                     // The masked form set the dynamic viewport and scissor to the clear rect,
                     // which the trackers do not describe - and its pipeline declares neither
@@ -23289,6 +23304,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 this.gameClearsQueued++;
                 this.glsmFrameState.clearState()
                         .noteRoute(GlsmFrameState.ClearRoute.QUEUED);
+                Discrim1494PresentProbe.noteK37PairClear(glless.chainPairColorImage(identity), identity,
+                        "game-queued");
                 return;
             }
         }
@@ -23309,6 +23326,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             facet$recordQueuedClearsInPass(single, identity);
             this.gameClearsInPassArm++;
             this.glsmFrameState.clearState().noteRoute(GlsmFrameState.ClearRoute.IN_PASS);
+            Discrim1494PresentProbe.noteK37PairClear(glless.chainPairColorImage(identity), identity,
+                    "game-in-pass");
             facet$noteGameClearRoute(drawFbo, mask, "inPass", identity);
             return;
         }
@@ -23322,6 +23341,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // left unapplied - texels inside the box keep what they had, which is the smaller
             // error than repainting the whole framebuffer around it.
             this.gameClearsScissorRefused++;
+            Discrim1494PresentProbe.noteK37PairClear(glless.chainPairColorImage(identity), identity,
+                    "game-scissor-refused");
             facet$noteGameClearRoute(drawFbo, mask, "scissor-refused", identity);
             return;
         }
@@ -23352,6 +23373,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         this.gameClearsSubmittedStandalone++;
                         this.glsmFrameState.clearState()
                                 .noteRoute(GlsmFrameState.ClearRoute.STANDALONE);
+                        Discrim1494PresentProbe.noteK37PairClear(pairOwner.chainPairColorImage(identity), identity,
+                                "game-standalone");
                         submitted = true;
                         facet$noteGameClearRoute(drawFbo, mask, "standalone", identity);
                     } else if (!this.frame.frameBufferOpen && this.frame.commandState.recording()) {
@@ -23384,6 +23407,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.glsmFrameState.clearState().latch(identity, mask, rgba[0], rgba[1], rgba[2],
                 rgba[3], depth, drawFbo, channelMask);
         this.gameClearsLatchedForPairs++;
+        Discrim1494PresentProbe.noteK37PairClear(glless.chainPairColorImage(identity), identity,
+                "game-latch");
         facet$noteGameClearRoute(drawFbo, mask, "latch", identity);
     }
 
