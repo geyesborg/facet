@@ -10758,6 +10758,26 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 offTarget.initializeChainPairForSampling(identity);
                 image = offTarget.chainPairColorImage(identity);
                 view = offTarget.chainPairColorView(identity);
+                // #1494 K33 (PREREG-K33): while the K32 census is armed, note what this door
+                // can see of the pair's production state - its own clear/creation counters and
+                // whether a draw group for this identity has been recorded yet - so a leg can
+                // separate a door that fired before the producing draw from a pass the game
+                // never issued in the frame. Disarmed in every non-audit run.
+                if (Discrim1494PresentProbe.k32ShouldCensus()) {
+                    int queuedForIdentity = 0;
+                    for (ImmediateGroup group : this.immediateGroups) {
+                        if (group.target == identity) queuedForIdentity++;
+                    }
+                    int recordedForIdentity = 0;
+                    for (ImmediateGroup group : this.frame.recordedImmediateGroups) {
+                        if (group.target == identity) recordedForIdentity++;
+                    }
+                    Discrim1494PresentProbe.noteK33Door(glTextureName, identity, this.frame.frameId,
+                            offTarget.chainPairCreations(identity), offTarget.chainPairClears(identity),
+                            queuedForIdentity, recordedForIdentity,
+                            this.currentGroupUsed && this.currentGroupTarget == identity,
+                            this.gameClearsQueued, this.gameClearsInPassArm);
+                }
             } else {
                 offTarget.ensureOffTarget(this.targetWidth, this.targetHeight);
                 image = offTarget.offTargetColorImage();
