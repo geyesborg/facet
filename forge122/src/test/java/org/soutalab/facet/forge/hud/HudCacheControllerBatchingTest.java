@@ -4,7 +4,15 @@ import net.minecraftforge.client.event.RenderGameOverlayEvent;
 import net.minecraftforge.client.event.RenderGameOverlayEvent.ElementType;
 import net.minecraftforge.fml.common.eventhandler.EventPriority;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+import net.minecraft.block.state.IBlockState;
+import net.minecraft.client.renderer.block.model.BakedQuad;
+import net.minecraft.client.renderer.block.model.IBakedModel;
+import net.minecraft.client.renderer.block.model.ItemCameraTransforms;
+import net.minecraft.client.renderer.block.model.ItemOverrideList;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.renderer.vertex.DefaultVertexFormats;
 import net.minecraft.init.Bootstrap;
+import net.minecraft.util.EnumFacing;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import org.junit.jupiter.api.AfterEach;
@@ -13,6 +21,7 @@ import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -126,6 +135,61 @@ class HudCacheControllerBatchingTest {
             }
         };
         return new ItemStack(item, 1);
+    }
+
+    private static ItemStack stackWithEffect(Boolean effect) {
+        Item item = new Item() {
+            @Override
+            public boolean hasEffect(ItemStack stack) {
+                if (effect == null) {
+                    throw new IllegalStateException("stub hasEffect failure");
+                }
+                return effect.booleanValue();
+            }
+        };
+        return new ItemStack(item, 1);
+    }
+
+    private static IBakedModel stubModel(boolean builtIn, boolean animated, boolean hasQuad) {
+        TextureAtlasSprite sprite = new TextureAtlasSprite("facet:test") {
+            @Override
+            public boolean hasAnimationMetadata() {
+                return animated;
+            }
+        };
+        List<BakedQuad> quads = hasQuad
+                ? List.of(new BakedQuad(new int[28], -1, EnumFacing.UP, sprite, true,
+                        DefaultVertexFormats.ITEM))
+                : Collections.emptyList();
+        return new IBakedModel() {
+            @Override
+            public List<BakedQuad> getQuads(IBlockState state, EnumFacing side, long rand) {
+                return side == null ? quads : Collections.emptyList();
+            }
+
+            @Override public boolean isAmbientOcclusion() { return true; }
+            @Override public boolean isGui3d() { return false; }
+            @Override public boolean isBuiltInRenderer() { return builtIn; }
+            @Override public TextureAtlasSprite getParticleTexture() { return sprite; }
+            @Override public ItemCameraTransforms getItemCameraTransforms() {
+                return ItemCameraTransforms.DEFAULT;
+            }
+            @Override public ItemOverrideList getOverrides() { return ItemOverrideList.NONE; }
+        };
+    }
+
+    /** Pending live state after one capture HOTBAR draw noting {@code stack}/{@code model}. */
+    private static Boolean observeHotbarDraw(ItemStack stack, IBakedModel model) {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.rebuilding = true;
+        bridge.presentable = true;
+        bridge.range = new org.soutalab.facet.vulkan.hud.HudPassPartition.Range(0, 15);
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+        controller.onOverlayPre(pre(ElementType.HOTBAR));
+        controller.noteGuiItemDraw(stack, model);
+        controller.onOverlayPost(post(ElementType.HOTBAR));
+        return controller.pendingHotbarLive();
     }
 
     private static HudCacheController animatedHotbarController(RecordingBridge bridge) {
@@ -803,6 +867,41 @@ class HudCacheControllerBatchingTest {
         assertEquals(2, bridge.postAllSkips);
         assertEquals(1, bridge.postAllCaptures);
         assertEquals(1, bridge.postAllLiveDraws);
+    }
+
+    @Test
+    void builtInOrQuadLessGlintDoesNotLiveExcludeHotbar() {
+        // Vanilla RenderItem.renderItem draws the foil only in the non-built-in
+        // branch, and renderEffect re-renders the model's quads: an enchanted
+        // built-in-renderer item (shield/chest/shulker) or a quad-less model
+        // draws no glint pixels, so it must not live-exclude the whole hotbar.
+        assertEquals(null, observeHotbarDraw(stackWithEffect(true), stubModel(true, false, false)),
+                "enchanted built-in quad-less model draws no foil");
+        assertEquals(null, observeHotbarDraw(stackWithEffect(true), stubModel(true, false, true)),
+                "enchanted built-in model draws no foil even with quads");
+        assertEquals(null, observeHotbarDraw(stackWithEffect(true), stubModel(false, false, false)),
+                "enchanted quad-less model draws no foil");
+        assertEquals(Boolean.TRUE, observeHotbarDraw(stackWithEffect(true), stubModel(false, false, true)),
+                "enchanted model with quads still live-excludes for the foil");
+    }
+
+    @Test
+    void builtInAnimatedQuadsDoNotLiveExcludeHotbar() {
+        // A built-in-renderer model is drawn by its TEISR; its quads are never
+        // rendered, so an animated sprite on them animates no presented pixel.
+        // (TEISR animation itself is the separate proposal awaiting Souta.)
+        assertEquals(null, observeHotbarDraw(stackWithEffect(false), stubModel(true, true, true)),
+                "built-in model's animated quads are never drawn");
+        assertEquals(Boolean.TRUE, observeHotbarDraw(stackWithEffect(false), stubModel(false, true, true)),
+                "non-built-in animated model still live-excludes");
+    }
+
+    @Test
+    void throwingHasEffectDoesNotSuppressAnimatedCheck() {
+        assertEquals(Boolean.TRUE, observeHotbarDraw(stackWithEffect(null), stubModel(false, true, true)),
+                "animated model behind a throwing hasEffect still live-excludes");
+        assertEquals(null, observeHotbarDraw(stackWithEffect(null), stubModel(false, false, true)),
+                "throwing hasEffect with a static model neither throws nor live-excludes");
     }
 
     @Test
