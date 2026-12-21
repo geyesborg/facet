@@ -122,7 +122,9 @@ class CustomSkyContractTest {
     @Test
     void presentButUnparseableHeightsOrDaysRejectTheLayer() {
         String base = "startFadeIn=6:00\nendFadeIn=7:00\nendFadeOut=18:00\n";
-        for (String bad : new String[]{"heights=high low\n", "days=a-b x\n", "heights=-\n"}) {
+        // Present-but-blank widens exactly like all-garbled, mirroring weather=/biomes=.
+        for (String bad : new String[]{"heights=high low\n", "days=a-b x\n", "heights=-\n",
+                "heights=\n", "days=\n", "heights=   \n", "days= \n"}) {
             SkyLayer.ParseResult r = SkyLayer.parse(McPatcherProperties.parse(base + bad),
                     G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
             assertFalse(r.isValid(), bad + " must not widen the layer to every height or day");
