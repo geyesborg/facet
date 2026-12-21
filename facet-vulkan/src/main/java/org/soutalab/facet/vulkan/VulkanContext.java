@@ -5515,7 +5515,7 @@ public final class VulkanContext {
             }
         }
         if (took > 2_000_000L) {
-            System.out.println("[Facet] FACET_PIPELINE_SLOW ms=" + took / 1_000_000L + " thread="
+            FacetLogLimiter.emit("[Facet] FACET_PIPELINE_SLOW ms=" + took / 1_000_000L + " thread="
                     + Thread.currentThread().getName() + " " + pipelineCreationSummary());
         }
         return result;
@@ -5652,7 +5652,7 @@ public final class VulkanContext {
             if (took > slowFreeMemoryWorstNanos) {
                 slowFreeMemoryWorstNanos = took;
             }
-            System.out.println("[Facet] FACET_FREE_MEMORY_SLOW millis=" + (took / 1_000_000L)
+            FacetLogLimiter.emit("[Facet] FACET_FREE_MEMORY_SLOW millis=" + (took / 1_000_000L)
                     + " size=" + (size == null ? -1L : size.longValue())
                     + " slowCalls=" + slowFreeMemoryCalls
                     + " slowTotalMillis=" + (slowFreeMemoryNanos / 1_000_000L)

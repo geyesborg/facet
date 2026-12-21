@@ -131,6 +131,33 @@ class FacetLogLimiterTest {
     }
 
     @Test
+    void measuredSlowAndTraceTagsAreBounded() {
+        // 2026-12-21 operator log: FACET_PIPELINE_SLOW printed for nearly every
+        // pipeline creation (236..282 in one screenshot) because its emission
+        // point bypassed this limiter despite the javadoc claiming the bound.
+        // The neighbouring slow-free line had the same shape, and the hand
+        // trace's per-executor cap restarts when a pack executor is rebuilt.
+        // All three now earn bounded tags by measurement: the first limit()
+        // lines keep the evidence, the rest are counted as suppressed, and
+        // diagnostics/periodic-log opt-ins still admit them in full.
+        for (String tag : new String[]{"FACET_PIPELINE_SLOW", "FACET_FREE_MEMORY_SLOW",
+                "FACET_HAND_TRACE_DRAW"}) {
+            assertTrue(FacetLogLimiter.isBounded(tag), tag + " is a bounded tag");
+            int admitted = 0;
+            for (int i = 0; i < FacetLogLimiter.LIMIT + 50; i++) {
+                if (FacetLogLimiter.admit("[Facet] " + tag + " probe=" + i)) {
+                    admitted++;
+                }
+            }
+            assertEquals(FacetLogLimiter.limit(), admitted,
+                    tag + " passes its limit and no more");
+            assertTrue(FacetLogLimiter.suppressionSummary().contains(tag + "="),
+                    tag + " overrun is named in the summary: "
+                            + FacetLogLimiter.suppressionSummary());
+        }
+    }
+
+    @Test
     void emitWritesAdmittedLinesToThePlainSystemOut() {
         PrintStream original = System.out;
         ByteArrayOutputStream captured = new ByteArrayOutputStream();
