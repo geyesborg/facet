@@ -752,6 +752,15 @@ public class IrisFunctions {
 				// #443: GLSL genType clamp(genType, float, float)
 				IrisFunctions.addVecScalarScalarTernary("clamp",
 					(val, min, max) -> Math.max(min, Math.min(max, val)));
+				// Mixed-bound clamp mirrors: clamp(vecN, vecN, float)
+				// and clamp(vecN, float, vecN) were unregistered, so a
+				// custom uniform with one per-component bound and one
+				// scalar bound dropped, unlike the fma/mix broadcast
+				// mirrors. Same component formula as above.
+				IrisFunctions.addVecVecScalarTernary("clamp",
+					(val, min, max) -> Math.max(min, Math.min(max, val)));
+				IrisFunctions.addVecScalarVecTernary("clamp",
+					(val, min, max) -> Math.max(min, Math.min(max, val)));
 				IrisFunctions.<III2IFunction>addVectorizable("clamp",
 					(val, min, max) -> Math.max(min, Math.min(max, val)));
 				IrisFunctions.addIntVecTernary("clamp",
@@ -2737,6 +2746,28 @@ public class IrisFunctions {
 					float[] out = new float[a.length];
 					for (int i = 0; i < a.length; i++) {
 						out[i] = op.apply(a[i], b[i], c);
+					}
+					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+		}
+	}
+
+	static void addVecScalarVecTernary(String name, FloatTernaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = floatVecType(size);
+			add(name, new AbstractTypedFunction(type, new Type[]{type, Type.Float, type}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float[] a = floatVecComponents(functionReturn.objectReturn);
+					params[1].evaluateTo(context, functionReturn);
+					float b = functionReturn.floatReturn;
+					params[2].evaluateTo(context, functionReturn);
+					float[] c = floatVecComponents(functionReturn.objectReturn);
+					float[] out = new float[a.length];
+					for (int i = 0; i < a.length; i++) {
+						out[i] = op.apply(a[i], b, c[i]);
 					}
 					functionReturn.objectReturn = buildFloatVec(out);
 				}
