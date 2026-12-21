@@ -216,6 +216,82 @@ class HudCacheControllerBatchingTest {
     }
 
     @Test
+    void bossInfoPreInheritsOuterBossHealthDecision() {
+        // #3365 (R2-3): GuiBossOverlay posts a nested BOSSINFO Pre per bar inside
+        // BOSSHEALTH. BOSSINFO holds no capture slot and is not always-Live, so
+        // re-deciding it inflated the capture counter per bar and defeated a
+        // BOSSHEALTH user exclusion (redirect back on rebuild, cancel on HIT).
+        // Like ALL, its Pre must be neutral in every outer shape.
+        // Capture shape: outer captures once; inner bars change nothing.
+        RecordingBridge capture = new RecordingBridge();
+        capture.rebuilding = true;
+        HudCacheController captureController = new HudCacheController(capture);
+        captureController.setActiveForTest(true);
+        captureController.onOverlayPre(pre(ElementType.BOSSHEALTH));
+        assertTrue(capture.redirectActive);
+        assertEquals(1, capture.captures);
+        for (int bar = 0; bar < 2; bar++) {
+            RenderGameOverlayEvent.Pre bossInfo = pre(ElementType.BOSSINFO);
+            captureController.onOverlayPre(bossInfo);
+            assertFalse(bossInfo.isCanceled(), "BOSSINFO must not be cancelled during capture");
+        }
+        assertEquals(List.of(true), capture.transitions, "BOSSINFO must not touch the redirect");
+        assertEquals(1, capture.captures, "BOSSINFO must not inflate the capture counter");
+        assertEquals(0, capture.liveDraws + capture.cachedSkips + capture.gatedSkips);
+
+        // HIT shape: BOSSINFO Pre is never cancelled or counted.
+        RecordingBridge hit = new RecordingBridge();
+        hit.canSkip = true;
+        HudCacheController hitController = new HudCacheController(hit);
+        hitController.setActiveForTest(true);
+        RenderGameOverlayEvent.Pre hitBossInfo = pre(ElementType.BOSSINFO);
+        hitController.onOverlayPre(hitBossInfo);
+        assertFalse(hitBossInfo.isCanceled(), "BOSSINFO must not be cancelled on a HIT frame");
+        assertTrue(hit.transitions.isEmpty(), "BOSSINFO must not touch the redirect on HIT");
+        assertEquals(0, hit.captures + hit.liveDraws + hit.cachedSkips + hit.gatedSkips);
+
+        // User-excluded outer shape: BOSSHEALTH excluded (Live) on both a
+        // rebuilding frame and a HIT frame; inner bars stay live on main.
+        HudCacheController.setLiveExclusionsOverride(List.of("BOSSHEALTH"));
+        for (boolean canSkip : new boolean[] {false, true}) {
+            RecordingBridge excluded = new RecordingBridge();
+            excluded.rebuilding = true;
+            excluded.canSkip = canSkip;
+            HudCacheController excludedController = new HudCacheController(excluded);
+            excludedController.setActiveForTest(true);
+            RenderGameOverlayEvent.Pre outer = pre(ElementType.BOSSHEALTH);
+            excludedController.onOverlayPre(outer);
+            assertFalse(outer.isCanceled(), "excluded BOSSHEALTH draws live");
+            assertFalse(excluded.redirectActive);
+            assertEquals(1, excluded.liveDraws);
+            RenderGameOverlayEvent.Pre bossInfo = pre(ElementType.BOSSINFO);
+            excludedController.onOverlayPre(bossInfo);
+            assertFalse(bossInfo.isCanceled(),
+                    "BOSSINFO must not defeat the BOSSHEALTH exclusion (canSkip=" + canSkip + ")");
+            assertFalse(excluded.redirectActive,
+                    "BOSSINFO must not redirect an excluded boss bar into the back face");
+            assertEquals(1, excluded.liveDraws, "BOSSINFO must not be counted");
+            assertEquals(0, excluded.captures + excluded.cachedSkips + excluded.gatedSkips);
+        }
+
+        // BOSSINFO-only exclusion must not pull bars out of an outer capture.
+        HudCacheController.setLiveExclusionsOverride(List.of("BOSSINFO"));
+        RecordingBridge innerExcluded = new RecordingBridge();
+        innerExcluded.rebuilding = true;
+        HudCacheController innerController = new HudCacheController(innerExcluded);
+        innerController.setActiveForTest(true);
+        innerController.onOverlayPre(pre(ElementType.BOSSHEALTH));
+        RenderGameOverlayEvent.Pre innerBossInfo = pre(ElementType.BOSSINFO);
+        innerController.onOverlayPre(innerBossInfo);
+        assertFalse(innerBossInfo.isCanceled());
+        assertTrue(innerExcluded.redirectActive,
+                "BOSSINFO exclusion must not restore main mid-capture");
+        assertEquals(List.of(true), innerExcluded.transitions);
+        assertEquals(1, innerExcluded.captures);
+        assertEquals(0, innerExcluded.liveDraws);
+    }
+
+    @Test
     void postAllSkipAndCaptureFollowTheDefaultAndExclusionContract() {
         RecordingBridge bridge = new RecordingBridge();
         HudCacheController controller = new HudCacheController(bridge);

@@ -571,9 +571,10 @@ public final class HudCacheController {
      * skipped outright; on a MISS frame, cached elements are redirected into the cache's back face
      * while Live elements always draw to main. Consecutive cached elements stay redirected across
      * element boundaries without toggling back to main on every {@code Post} event, avoiding
-     * redundant immediate-pass window splits during HUD cache rebuilds. Every active non-ALL
-     * element decision is counted exactly once as live, captured, HIT-skipped, pass-gated, or
-     * HOTBAR-transition-skipped for Souta's before/after measurement (#2844).
+     * redundant immediate-pass window splits during HUD cache rebuilds. Every active element
+     * decision (the ALL bracket and the nested BOSSINFO adjunct excluded) is counted exactly
+     * once as live, captured, HIT-skipped, pass-gated, or HOTBAR-transition-skipped for
+     * Souta's before/after measurement (#2844).
      */
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void onOverlayPre(RenderGameOverlayEvent.Pre event) {
@@ -585,6 +586,16 @@ public final class HudCacheController {
             // gate would skip the whole overlay, Live elements included) and
             // never forces the redirect to main. The Post(ALL) contract below
             // (shouldSkipPostAll / beforePostAll) owns the ALL decision.
+            return;
+        }
+        if (event.getType() == RenderGameOverlayEvent.ElementType.BOSSINFO) {
+            // Nested adjunct, not an element (#3365): GuiBossOverlay posts one
+            // BOSSINFO Pre per bar inside BOSSHEALTH, which already made the
+            // decision (capture, HIT-skip, or user-excluded Live). Re-deciding
+            // here inflated the capture counter per bar and defeated a
+            // BOSSHEALTH exclusion (redirect back on rebuild, cancel on HIT);
+            // classifying BOSSINFO Live instead would force main mid-capture.
+            // Inherit the outer decision: no cancel, redirect, or count change.
             return;
         }
         boolean hotbar = event.getType() == RenderGameOverlayEvent.ElementType.HOTBAR;
