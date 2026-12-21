@@ -21009,7 +21009,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             this.chainPairClears++;
                             if (PAIR_CLEAR_AUDIT && pairClearAuditRoute != null && this.pairClearAuditLogs < 20000) {
                                 this.pairClearAuditLogs++;
-                                System.out.println("[Facet] FACET_PAIR_CLEAR_AUDIT frame=" + this.frame.frameId
+                                FacetLogLimiter.emit("[Facet] FACET_PAIR_CLEAR_AUDIT frame=" + this.frame.frameId
                                         + " identity=" + chainIdentityValue
                                         + " route=" + pairClearAuditRoute
                                         + " rgba=" + (pairClearAuditRgba == null ? "?"
@@ -22389,7 +22389,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * #1880 pair-clear audit instrument: when armed ({@code -Dfacet.debug.probes=facet.vulkan.pairClearAudit}),
      * every once-per-frame chain-pair clear logs its route and the rgba it applies
      * ({@code FACET_PAIR_CLEAR_AUDIT}), so a black Xaero minimap frame can be correlated with the
-     * clear alpha its 512 pair received in the same frame.
+     * clear alpha its 512 pair received in the same frame. The line routes through
+     * {@link FacetLogLimiter} as a bounded tag: a probe left armed in an operator instance
+     * flooded the default log at two lines per frame (2026-12-21), so by default only the
+     * first per-tag limit prints and the rest is counted suppressed; a correlation leg
+     * raises {@code facet.debug.logLinesPerTag} (as the #1880 legs already do) or enables
+     * diagnostics/periodic logs for the full stream, under the 20000-line hard cap.
      */
     static final boolean PAIR_CLEAR_AUDIT = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.pairClearAudit");
 
