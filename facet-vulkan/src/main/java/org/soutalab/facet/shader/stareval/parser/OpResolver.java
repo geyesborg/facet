@@ -2,7 +2,10 @@ package org.soutalab.facet.shader.stareval.parser;
 
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import org.soutalab.facet.shader.stareval.exception.ParseException;
+import org.soutalab.facet.shader.stareval.exception.UnexpectedCharacterException;
+import org.soutalab.facet.shader.stareval.exception.UnexpectedEndingException;
 
+import java.util.HashMap;
 import java.util.Map;
 
 /**
@@ -38,61 +41,37 @@ abstract class OpResolver<T> {
 		}
 
 		public OpResolver<T> build() {
-			if (map.size() > 2) {
-				throw new RuntimeException("unimplemented: Cannot currently build an optimized operator resolver " +
-					"tree when more than two operators start with the same character");
+			if (map.isEmpty()) {
+				throw new RuntimeException("Tried to build an operator resolver tree that contains no operators.");
 			}
 
 			T singleChar = map.get("");
-
-			if (singleChar != null) {
-				if (map.size() == 1) {
-					return new OpResolver.SingleChar<>(singleChar);
-				} else {
-					for (Map.Entry<String, T> subEntry : map.entrySet()) {
-						if ("".equals(subEntry.getKey())) {
-							// We already checked this key
-							continue;
-						}
-
-						if (subEntry.getKey().length() != 1) {
-							throw new RuntimeException("unimplemented: Optimized operator resolver trees can " +
-								"currently only be built of operators that contain one or two characters.");
-						}
-
-						// We can assume that this is the only other entry in the map due to the size check above
-						return new OpResolver.SingleDualChar<>(
-							singleChar,
-							subEntry.getValue(),
-							subEntry.getKey().charAt(0)
-						);
-					}
+			Map<Character, T> dualChar = new HashMap<>();
+			for (Map.Entry<String, T> subEntry : map.entrySet()) {
+				if ("".equals(subEntry.getKey())) {
+					continue;
 				}
-			} else {
-				if (map.size() > 1) {
-					throw new RuntimeException("unimplemented: Optimized operator resolver trees can currently only " +
-						"handle two operators starting with the same character if one operator is a single character");
+				if (subEntry.getKey().length() != 1) {
+					throw new RuntimeException("unimplemented: Optimized operator resolver trees can " +
+						"currently only be built of operators that contain one or two characters.");
 				}
-
-				for (Map.Entry<String, T> subEntry : map.entrySet()) {
-					if (subEntry.getKey().length() != 1) {
-						throw new RuntimeException("unimplemented: Optimized operator resolver trees can " +
-							"currently only be built of operators that contain one or two characters.");
-					}
-
-					// We can assume that this is the only entry in the map due to the size check above.
-					return new OpResolver.DualChar<>(
-						subEntry.getValue(),
-						subEntry.getKey().charAt(0)
-					);
-				}
+				dualChar.put(subEntry.getKey().charAt(0), subEntry.getValue());
 			}
 
-			if (map.isEmpty()) {
-				throw new RuntimeException("Tried to build an operator resolver tree that contains no operators.");
-			} else {
-				throw new RuntimeException("This shouldn't be reachable");
+			if (dualChar.isEmpty()) {
+				return new OpResolver.SingleChar<>(singleChar);
 			}
+			if (singleChar == null && dualChar.size() == 1) {
+				Map.Entry<Character, T> only = dualChar.entrySet().iterator().next();
+				return new OpResolver.DualChar<>(only.getValue(), only.getKey());
+			}
+			if (singleChar != null && dualChar.size() == 1) {
+				Map.Entry<Character, T> only = dualChar.entrySet().iterator().next();
+				return new OpResolver.SingleDualChar<>(singleChar, only.getValue(), only.getKey());
+			}
+			// More than two operators share a first character, as with
+			// <, <= and << once the GLSL shift operators exist.
+			return new OpResolver.MultiChar<>(singleChar, dualChar);
 		}
 	}
 
@@ -152,6 +131,39 @@ abstract class OpResolver<T> {
 			} else {
 				return this.singleCharOperator;
 			}
+		}
+	}
+
+	/**
+	 * Matches any of several two-character operators sharing a first
+	 * character, falling back to the single-character operator when one
+	 * is registered and the next character starts no two-character form.
+	 */
+	static class MultiChar<T> extends OpResolver<T> {
+		private final T singleCharOperator;
+		private final Map<Character, T> doubleCharOperators;
+
+		MultiChar(T singleCharOperator, Map<Character, T> doubleCharOperators) {
+			this.singleCharOperator = singleCharOperator;
+			this.doubleCharOperators = doubleCharOperators;
+		}
+
+		@Override
+		T resolve(StringReader input) throws ParseException {
+			if (input.canRead()) {
+				T doubleCharOperator = this.doubleCharOperators.get(input.peek());
+				if (doubleCharOperator != null) {
+					input.skipOneCharacter();
+					return doubleCharOperator;
+				}
+			}
+			if (this.singleCharOperator != null) {
+				return this.singleCharOperator;
+			}
+			if (!input.canRead()) {
+				throw new UnexpectedEndingException("An expression can't end with an incomplete operator");
+			}
+			throw new UnexpectedCharacterException(input.peek(), input.getCurrentIndex());
 		}
 	}
 }
