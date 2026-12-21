@@ -93,6 +93,18 @@ class RandomEntitiesContractTest {
     }
 
     @Test
+    void wildcardBesideOtherSkinTokensRefusesTheEntry() {
+        for (String skins : List.of("* garbage", "garbage *", "2 * 3", "all 2")) {
+            MobRuleList rules = MobRuleList.parse(McPatcherProperties.parse("skins.1=" + skins + "\n"));
+            assertTrue(rules.entries().get(0).neverMatches(), skins);
+            assertFalse(rules.diagnostics().isEmpty(), skins);
+        }
+        MobRuleList sole = MobRuleList.parse(McPatcherProperties.parse("skins.1=*\n"));
+        assertFalse(sole.entries().get(0).neverMatches());
+        assertTrue(sole.entries().get(0).allSkins());
+    }
+
+    @Test
     void weightedSelectionRespectsCumulativeBoundariesAndDefaults() {
         MobRuleList rules = MobRuleList.parse(McPatcherProperties.parse(
                 "skins.1=1 2 3\nweights.1=1 3 2\n"));
