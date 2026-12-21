@@ -788,6 +788,10 @@ public class ShaderProperties {
 		}
 	}
 
+	// The one integer token, stripped like the boolean toggles'
+	// singleToken: a trailing space or tab on fallbackTex or a
+	// screen column count warned and kept the default while every
+	// neighbouring directive strips or splits its value.
 	private boolean handleIntDirective(String key, String value, String expectedKey, Consumer<Integer> handler) {
 		if (!isKnownKey(key, expectedKey)) {
 			return false;
@@ -796,7 +800,7 @@ public class ShaderProperties {
 		handledKeys.add(key);
 
 		try {
-            final int result = Integer.parseInt(value);
+            final int result = Integer.parseInt(value.strip());
 
 			handler.accept(result);
 		} catch (NumberFormatException nex) {
@@ -813,7 +817,7 @@ public class ShaderProperties {
 	private static Integer parseColumnCount(String key, String value) {
 		final int result;
 		try {
-            result = Integer.parseInt(value);
+            result = Integer.parseInt(value.strip());
 		} catch (NumberFormatException nex) {
 			ShaderLogger.LOGGER.warn("Unexpected value for integer key " + key + " in shaders.properties: got " + value + ", but expected an integer");
 			return null;
