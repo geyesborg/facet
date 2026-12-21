@@ -2243,17 +2243,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * 0 (the caller's fallback seat), and level 0 keeps the recorded-extent route it always used.
      */
     public static int texLevelSize(int target, int level, int pname) {
-        if (target != 0x0DE1 || level < 0) { // GL_TEXTURE_2D
-            return 0;
-        }
-        int name = NativeTextureBindings.current().texture2d();
-        int recorded = texLevelSizeNamed(name, level, pname);
-        if (recorded > 0 || level != 0) {
-            return recorded;
-        }
-        int[] extent = VulkanTextureRegistry.captureStore().textureExtent(name);
-        return extent == null ? 0
-                : org.soutalab.facet.vulkan.TextureLevelAnswer.answer(extent[0], extent[1], pname);
+        return DirectGlCaptureTexLevelQuery.texLevelSize(target, level, pname);
     }
 
     /**
@@ -2262,13 +2252,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * record and invents no fallback.
      */
     public static int texLevelSizeNamed(int texture, int level, int pname) {
-        if (texture <= 0 || level < 0) {
-            return 0;
-        }
-        int[] extent = VulkanTextureRegistry.captureStore().texLevels()
-                .get(CaptureUploadContext.texLevelKey(texture, level));
-        return extent == null ? 0
-                : org.soutalab.facet.vulkan.TextureLevelAnswer.answer(extent[0], extent[1], pname);
+        return DirectGlCaptureTexLevelQuery.texLevelSizeNamed(texture, level, pname);
     }
 
     /** One recorded attribute answer, from the bound VAO's per-attribute record. */
