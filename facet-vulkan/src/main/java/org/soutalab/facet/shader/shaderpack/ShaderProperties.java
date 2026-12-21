@@ -278,8 +278,21 @@ public class ShaderProperties {
 			handleBooleanDirective(key, value, "shadow.enabled", bool -> shadowEnabled = bool);
 			handleBooleanDirective(key, value, "dhShadow.enabled", bool -> dhShadowEnabled = bool);
 			handleBooleanDirective(key, value, "particles.before.deferred", bool -> {
+				// An explicit false is a directive too: it used to be
+				// silently dropped, so a later any-case duplicate
+				// (PARTICLES.BEFORE.DEFERRED=false after
+				// particles.before.deferred=true, a distinct
+				// Properties key) or a false after
+				// particles.ordering=before left particles BEFORE
+				// anyway. Clear a BEFORE ordering back to the
+				// absent/default state; an explicit after/mixed
+				// ordering is not this directive's to undo, and a
+				// true still only fills an absent ordering.
 				if (bool.orElse(false) && particleRenderingSettings.isEmpty()) {
 					particleRenderingSettings = Optional.of(ParticleRenderingSettings.BEFORE);
+				} else if (bool == OptionalBoolean.FALSE
+						&& particleRenderingSettings.orElse(null) == ParticleRenderingSettings.BEFORE) {
+					particleRenderingSettings = Optional.empty();
 				}
 			});
 			handleBooleanDirective(key, value, "prepareBeforeShadow", bool -> prepareBeforeShadow = bool);
