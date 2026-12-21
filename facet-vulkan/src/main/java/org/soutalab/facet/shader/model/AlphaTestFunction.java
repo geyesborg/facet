@@ -2,6 +2,7 @@ package org.soutalab.facet.shader.model;
 
 import org.lwjgl.opengl.GL11;
 
+import java.util.Locale;
 import java.util.Optional;
 
 public enum AlphaTestFunction {
@@ -37,7 +38,12 @@ public enum AlphaTestFunction {
 	}
 
 	public static Optional<AlphaTestFunction> fromString(String name) {
-		if ("GL_ALWAYS".equals(name)) {
+		// Blend factors accept camelCase and the neighbouring format /
+		// ordering enums are uppercased by their callers, so a pack
+		// spelling the function greater / Greater / gl_always means
+		// that function, not an unknown-function drop.
+		String token = name.strip().toUpperCase(Locale.ROOT);
+		if ("GL_ALWAYS".equals(token)) {
 			// shaders.properties states that GL_ALWAYS is the name to use, but I haven't verified that this actually
 			// matches the implementation... All of the other names do not have the GL_ prefix.
 			//
@@ -47,7 +53,7 @@ public enum AlphaTestFunction {
 		}
 
 		try {
-			return Optional.of(AlphaTestFunction.valueOf(name));
+			return Optional.of(AlphaTestFunction.valueOf(token));
 		} catch (IllegalArgumentException e) {
 			return Optional.empty();
 		}
