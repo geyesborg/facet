@@ -308,6 +308,36 @@ class RandomEntitiesContractTest {
     }
 
     @Test
+    void variantEnumerationFindsUppercasePngSheets() {
+        // The scanner indexes cow.PNG/cow2.PNG (endsWithPng is
+        // case-insensitive) but lookup constructs the lowercase variant
+        // path, so enumeration must probe the uppercase spelling too.
+        Set<String> upper = Set.of("mob/cow.PNG", "mob/cow2.PNG", "mob/cow3.PNG");
+        assertEquals(List.of("mob/cow.PNG", "mob/cow2.PNG", "mob/cow3.PNG"),
+                RandomEntityVariants.enumerate(
+                        "textures/entity/cow.png", "mob/cow.png", upper::contains),
+                "uppercase-extension sheets must not be dead");
+
+        Set<String> upperLegacy = Set.of("mob/cow_2.PNG", "mob/cow_3.PNG");
+        assertEquals(List.of("textures/entity/cow.png", "mob/cow_2.PNG", "mob/cow_3.PNG"),
+                RandomEntityVariants.enumerate(
+                        "textures/entity/cow.png", "mob/cow.png", upperLegacy::contains),
+                "legacy scheme also probes the uppercase spelling");
+
+        Set<String> both = Set.of("mob/cow.png", "mob/cow.PNG", "mob/cow2.png", "mob/cow2.PNG");
+        assertEquals(List.of("mob/cow.png", "mob/cow2.png"),
+                RandomEntityVariants.enumerate(
+                        "textures/entity/cow.png", "mob/cow.png", both::contains),
+                "the constructed spelling wins when both exist");
+
+        Set<String> gap = Set.of("mob/cow2.PNG", "mob/cow4.PNG");
+        assertEquals(List.of("textures/entity/cow.png", "mob/cow2.PNG"),
+                RandomEntityVariants.enumerate(
+                        "textures/entity/cow.png", "mob/cow.png", gap::contains),
+                "enumeration still stops at the first gap");
+    }
+
+    @Test
     void fallbackPropertiesStripsAllEightAuxiliarySuffixes() {
         List<String> suffixes = List.of(
                 "_eyes", "_overlay", "_tame", "_angry",
