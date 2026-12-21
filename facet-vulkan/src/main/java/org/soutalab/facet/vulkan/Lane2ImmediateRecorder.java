@@ -19307,7 +19307,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     + " image=" + (image == null ? "none" : image.width() + "x" + image.height())
                     + " full=" + (image != null && image.hasFullContent()));
         }
-        return image != null && image.hasFullContent();
+        return usable && image.hasFullContent();
     }
 
 
