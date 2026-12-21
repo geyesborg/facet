@@ -10,6 +10,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -18,6 +19,12 @@ import java.util.Set;
  * ({@code assets/<ns>/optifine/random/entity/...},
  * {@code assets/<ns>/optifine/mob/...} and
  * {@code assets/<ns>/mcpatcher/mob/...}).
+ *
+ * <p>The root and kind folders are recognised case-insensitively (a
+ * Windows-authored pack may ship {@code OPTIFINE/RANDOM/ENTITY/...} or
+ * {@code MCPATCHER/MOB/...}); the canonical lowercase folders win when
+ * both spellings ship, and lookup reports the pack's actual spelling.
+ * The namespace and the entity path below the kind folder stay exact.</p>
  *
  * <p>Kept independent of {@link McPatcherPackScanner} and
  * {@link McPatcherPackIndex}. Maps entity texture paths of the form
@@ -60,17 +67,38 @@ public final class MobPackScanner {
 
         private final Set<String> mobPaths;
         private final Map<String, MobRuleList> ruleLists;
-        /** Canonical lowercase-extension path to the pack's actual spelling. */
+        /** Canonical lowercase-folder/extension path to the pack's actual spelling. */
+        private final Map<String, String> mobPathByCanonical;
+        /** Canonical lowercase-folder/extension path to the pack's actual spelling. */
         private final Map<String, String> rulePathByCanonical;
 
         Index(Set<String> mobPaths, Map<String, MobRuleList> ruleLists) {
             this.mobPaths = Collections.unmodifiableSet(new HashSet<>(mobPaths));
             this.ruleLists = Collections.unmodifiableMap(new HashMap<>(ruleLists));
+            this.mobPathByCanonical = Collections.unmodifiableMap(
+                    canonicalSpellings(mobPaths));
+            this.rulePathByCanonical = Collections.unmodifiableMap(
+                    canonicalSpellings(ruleLists.keySet()));
+        }
+
+        /**
+         * Canonical path to actual spelling, the most canonical spelling
+         * winning when both ship (exact lowercase folders outrank an exact
+         * lowercase extension); two non-canonical spellings resolve in
+         * path order, so the choice is deterministic.
+         */
+        private static Map<String, String> canonicalSpellings(Set<String> paths) {
+            List<String> sorted = new ArrayList<>(paths);
+            sorted.sort(Comparator.naturalOrder());
             Map<String, String> byCanonical = new HashMap<>();
-            for (String path : ruleLists.keySet()) {
-                byCanonical.put(RandomEntityVariants.canonicalPropertiesPath(path), path);
+            for (String path : sorted) {
+                String canonical = canonicalMobPath(path);
+                String kept = byCanonical.get(canonical);
+                if (kept == null || spellingRank(path) > spellingRank(kept)) {
+                    byCanonical.put(canonical, path);
+                }
             }
-            this.rulePathByCanonical = Collections.unmodifiableMap(byCanonical);
+            return byCanonical;
         }
 
         public boolean isEmpty() {
@@ -105,8 +133,18 @@ public final class MobPackScanner {
                 }
                 boolean variantsFoundHere = false;
                 if (variants == null) {
+                    // Variant sheets may sit under uppercase root/kind
+                    // folders; enumeration constructs the lowercase path,
+                    // so existence resolves through the canonical map and
+                    // each slot is then reported in the pack's spelling.
                     List<String> enumerated = RandomEntityVariants.enumerate(
-                            entityTexturePath, variantPng, mobPaths::contains);
+                            entityTexturePath, variantPng,
+                            candidate -> mobPathByCanonical.containsKey(
+                                    canonicalMobPath(candidate)))
+                            .stream()
+                            .map(slot -> mobPathByCanonical.getOrDefault(
+                                    canonicalMobPath(slot), slot))
+                            .toList();
                     boolean hasVariantOverride = enumerated.size() > 1
                             || (!enumerated.isEmpty() && !enumerated.get(0).equals(entityTexturePath));
                     if (hasVariantOverride) {
@@ -123,8 +161,7 @@ public final class MobPackScanner {
                     String resolvedCanonical = RandomEntityVariants.resolvePropertiesPath(
                             directProps, rulePathByCanonical::containsKey);
                     String resolvedProps = resolvedCanonical != null
-                            ? rulePathByCanonical.get(
-                                    RandomEntityVariants.canonicalPropertiesPath(resolvedCanonical))
+                            ? rulePathByCanonical.get(canonicalMobPath(resolvedCanonical))
                             : null;
                     MobRuleList rootRules = resolvedProps != null
                             ? ruleLists.get(resolvedProps)
@@ -205,18 +242,18 @@ public final class MobPackScanner {
         }
         propPaths.sort(Comparator.naturalOrder());
         // One rule file per stem: when a pack ships both spellings of the
-        // extension, the canonical lowercase one wins and the twin is not
-        // parsed as a second rule file.
+        // root/kind folders or the extension, the most canonical one wins
+        // and the twin is not parsed as a second rule file.
         Map<String, String> chosenByCanonical = new HashMap<>();
         for (String path : propPaths) {
-            String canonical = RandomEntityVariants.canonicalPropertiesPath(path);
+            String canonical = canonicalMobPath(path);
             String chosen = chosenByCanonical.get(canonical);
-            if (chosen == null || (path.equals(canonical) && !chosen.equals(canonical))) {
+            if (chosen == null || spellingRank(path) > spellingRank(chosen)) {
                 chosenByCanonical.put(canonical, path);
             }
         }
         propPaths.removeIf(path -> !path.equals(
-                chosenByCanonical.get(RandomEntityVariants.canonicalPropertiesPath(path))));
+                chosenByCanonical.get(canonicalMobPath(path))));
 
         Map<String, MobRuleList> ruleLists = new HashMap<>();
         List<String> skipped = new ArrayList<>();
@@ -253,10 +290,69 @@ public final class MobPackScanner {
         if (seg.length < 5 || !seg[0].equals("assets") || seg[1].isEmpty()) {
             return false;
         }
-        boolean mobRoot = (seg[2].equals("mcpatcher") || seg[2].equals("optifine"))
-                && seg[3].equals("mob");
-        boolean randomRoot = seg[2].equals("optifine") && seg[3].equals("random")
-                && seg.length >= 6 && seg[4].equals("entity");
+        // Root and kind folders are recognised case-insensitively: a
+        // Windows-authored pack may ship OPTIFINE/RANDOM/ENTITY/... or
+        // MCPATCHER/MOB/... in a zip or on a case-sensitive filesystem,
+        // and the exact-lowercase match left every variant and rule
+        // under it silently dead. The namespace and the entity path
+        // below the kind folder stay exact.
+        boolean mobRoot = (seg[2].equalsIgnoreCase("mcpatcher")
+                || seg[2].equalsIgnoreCase("optifine"))
+                && seg[3].equalsIgnoreCase("mob");
+        boolean randomRoot = seg[2].equalsIgnoreCase("optifine")
+                && seg[3].equalsIgnoreCase("random")
+                && seg.length >= 6 && seg[4].equalsIgnoreCase("entity");
         return mobRoot || randomRoot;
+    }
+
+    /**
+     * {@code path} with its root/kind folders and extension in the
+     * canonical lowercase spelling, so two spellings of one sheet or rule
+     * file dedupe and resolve across cases; the indexed path itself keeps
+     * the pack's actual spelling. Non-mob paths only get their
+     * {@code .properties} extension canonicalised, as before.
+     */
+    private static String canonicalMobPath(String path) {
+        if (!isMobAssetPath(path)) {
+            return RandomEntityVariants.canonicalPropertiesPath(path);
+        }
+        String[] seg = path.split("/", -1);
+        seg[2] = seg[2].toLowerCase(Locale.ROOT);
+        seg[3] = seg[3].toLowerCase(Locale.ROOT);
+        if (seg[3].equals("random")) {
+            seg[4] = seg[4].toLowerCase(Locale.ROOT);
+        }
+        String joined = String.join("/", seg);
+        if (RandomEntityVariants.endsWithPng(joined)) {
+            joined = joined.substring(0, joined.length() - ".png".length()) + ".png";
+        } else {
+            joined = RandomEntityVariants.canonicalPropertiesPath(joined);
+        }
+        return joined;
+    }
+
+    /**
+     * How canonical a spelling is, for both-ship precedence: exact
+     * lowercase folders outrank an exact lowercase extension, so
+     * {@code optifine/mob/zombie.PROPERTIES} beats
+     * {@code OPTIFINE/MOB/zombie.properties} and the fully lowercase
+     * spelling beats both.
+     */
+    private static int spellingRank(String path) {
+        String[] seg = path.split("/", -1);
+        int rank = (path.endsWith(".png") || path.endsWith(".properties")) ? 1 : 0;
+        if (isMobAssetPath(path)) {
+            if (seg[2].equals(seg[2].toLowerCase(Locale.ROOT))) {
+                rank += 2;
+            }
+            if (seg[3].equals(seg[3].toLowerCase(Locale.ROOT))) {
+                rank += 2;
+            }
+            if (seg[3].equalsIgnoreCase("random")
+                    && seg[4].equals(seg[4].toLowerCase(Locale.ROOT))) {
+                rank += 2;
+            }
+        }
+        return rank;
     }
 }
