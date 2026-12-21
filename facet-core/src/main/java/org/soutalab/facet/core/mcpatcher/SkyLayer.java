@@ -316,6 +316,14 @@ public final class SkyLayer {
     public Profile profile() { return profile; }
     public String propertiesPath() { return propertiesPath; }
     public String source() { return source; }
+
+    /** This layer with its source texture path replaced (scanner-resolved actual spelling). */
+    SkyLayer withSource(String resolvedSource) {
+        return new SkyLayer(profile, propertiesPath, resolvedSource,
+                startFadeInTicks, endFadeInTicks, startFadeOutTicks, endFadeOutTicks,
+                blend, rotate, speed, axis, weather, biomes, heights, days,
+                daysLoop, transitionSeconds, fade, cosA, cosB, cosC);
+    }
     public int startFadeInTicks() { return startFadeInTicks; }
     public int endFadeInTicks() { return endFadeInTicks; }
     public int startFadeOutTicks() { return startFadeOutTicks; }

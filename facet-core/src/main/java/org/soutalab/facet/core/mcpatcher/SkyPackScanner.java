@@ -250,11 +250,13 @@ public final class SkyPackScanner {
             return;
         }
         String texture = parsed.layer().source();
-        if (!textureExists(source, allPaths, texture)) {
+        String resolvedTexture = resolveTexturePath(source, allPaths, texture);
+        if (resolvedTexture == null) {
             rejected.add(new RejectedEntry(path, "source texture not found: " + texture));
             return;
         }
-        outLayers.add(parsed.layer());
+        outLayers.add(resolvedTexture.equals(texture)
+                ? parsed.layer() : parsed.layer().withSource(resolvedTexture));
     }
 
     /**
@@ -304,11 +306,40 @@ public final class SkyPackScanner {
             rejected.add(new RejectedEntry(path, "missing or unsafe celestial source path"));
             return null;
         }
-        if (!textureExists(source, allPaths, resolved)) {
+        String resolvedTexture = resolveTexturePath(source, allPaths, resolved);
+        if (resolvedTexture == null) {
             rejected.add(new RejectedEntry(path, "celestial source texture not found: " + resolved));
             return null;
         }
-        return new CelestialOverride(dimension, path, resolved);
+        return new CelestialOverride(dimension, path, resolvedTexture);
+    }
+
+    /**
+     * The actual pack path for a sky source texture: the resolved spelling
+     * when it exists, else the same stem with the {@code .png} extension in
+     * another case (a Windows-authored pack may ship {@code sky1.PNG} beside
+     * {@code sky1.properties}, whose default texture is constructed as
+     * {@code sky1.png}), else null. The stem stays exact, and the exact
+     * spelling wins when both ship.
+     */
+    private static String resolveTexturePath(
+            PackResourceSource source, Set<String> allPaths, String texture) throws IOException {
+        if (textureExists(source, allPaths, texture)) {
+            return texture;
+        }
+        if (texture.length() < ".png".length()
+                || !texture.regionMatches(true, texture.length() - ".png".length(),
+                        ".png", 0, ".png".length())) {
+            return null;
+        }
+        String stem = texture.substring(0, texture.length() - ".png".length());
+        for (String path : allPaths) {
+            if (path.length() == texture.length() && path.startsWith(stem)
+                    && path.regionMatches(true, stem.length(), ".png", 0, ".png".length())) {
+                return path;
+            }
+        }
+        return null;
     }
 
     /**
