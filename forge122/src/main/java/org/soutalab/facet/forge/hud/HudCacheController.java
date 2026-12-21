@@ -58,6 +58,8 @@ public final class HudCacheController {
         boolean cycleActive();
         void setRedirectToBackFace(boolean active);
         void onFrameEnd(long guiNanos);
+        /** Abandons this frame's pass without completing it (Pre(ALL) was cancelled). */
+        void abandonPass();
         void compositeFrontIfReady();
         /** The pass range the scheduler handed out at this frame's head, or null on a HIT frame. */
         HudPassPartition.Range currentPassRange();
@@ -102,6 +104,11 @@ public final class HudCacheController {
         @Override
         public void onFrameEnd(long guiNanos) {
             HudCacheRuntime.onFrameEnd(guiNanos);
+        }
+
+        @Override
+        public void abandonPass() {
+            HudCacheRuntime.abandonFramePass();
         }
 
         @Override
@@ -315,6 +322,8 @@ public final class HudCacheController {
     private final VanillaHudFingerprint.Fields fields = new VanillaHudFingerprint.Fields();
 
     private boolean active;
+    /** A later listener cancelled Pre(ALL): Forge skipped the whole overlay this frame. */
+    private boolean frameAborted;
     private int lastWidth = -1;
     private int lastHeight = -1;
     private int lastScale = -1;
@@ -642,6 +651,9 @@ public final class HudCacheController {
     }
 
     public boolean shouldSkipPostAll() {
+        // Post(ALL) was reached, so the overlay proceeded past Pre(ALL) after all
+        // (a still-later listener un-cancelled it): no abort to honour at frame end.
+        this.frameAborted = false;
         boolean skip = this.active && isPostAllCached()
                 && (this.bridge.canSkipCachedElements() || slotGatedOut(POST_ALL_SLOT));
         if (skip) {
@@ -660,6 +672,7 @@ public final class HudCacheController {
         if (!this.active) {
             return;
         }
+        this.frameAborted = false;
         boolean capture = isPostAllCached() && this.bridge.rebuilding() && !slotGatedOut(POST_ALL_SLOT);
         if (capture) {
             this.bridge.notePostAllCaptured();
@@ -688,7 +701,9 @@ public final class HudCacheController {
             // Bracket marker, not an element: never cancels (Forge's pre(ALL)
             // gate would skip the whole overlay, Live elements included) and
             // never forces the redirect to main. The Post(ALL) contract below
-            // (shouldSkipPostAll / beforePostAll) owns the ALL decision.
+            // (shouldSkipPostAll / beforePostAll) owns the ALL decision. Another
+            // mod cancelling Pre(ALL) is the whole-HUD-hide seat; that is observed
+            // by onOverlayPreAllCancelled below, after every ordinary listener ran.
             return;
         }
         if (event.getType() == RenderGameOverlayEvent.ElementType.BOSSINFO) {
@@ -701,6 +716,9 @@ public final class HudCacheController {
             // Inherit the outer decision: no cancel, redirect, or count change.
             return;
         }
+        // An element event proves the overlay proceeded past Pre(ALL), so any abort
+        // mark from a cancellation a still-later listener undid no longer applies.
+        this.frameAborted = false;
         boolean hotbar = event.getType() == RenderGameOverlayEvent.ElementType.HOTBAR;
         boolean classifiedLive = isLiveElement(event.getType(), LIVE_BY_NAME);
         if (hotbar && !classifiedLive && this.pendingHotbarLive != null) {
@@ -780,6 +798,26 @@ public final class HudCacheController {
     }
 
     /**
+     * The whole-HUD-hide seat: if a later listener cancelled {@code Pre(ALL)}, Forge
+     * returns from {@code renderGameOverlay} before any element or {@code Post(ALL)}
+     * runs, but {@code frameHead} already started this frame's pass and the RETURN
+     * seat still fires {@link #frameEnd(long)}. Mark the frame aborted so frame end
+     * neither composites the cached HUD over the hidden frame nor completes the pass
+     * as if captured (completing a final pass would flip to a back face missing that
+     * pass's elements). LOWEST + {@code receiveCanceled} is load-bearing: default
+     * handlers never run on a cancelled event, and the mark must observe the final
+     * cancellation state. An element or Post(ALL) event afterwards proves a
+     * still-later listener un-cancelled it and clears the mark again.
+     */
+    @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
+    public void onOverlayPreAllCancelled(RenderGameOverlayEvent.Pre event) {
+        if (this.active && event.getType() == RenderGameOverlayEvent.ElementType.ALL
+                && event.isCanceled()) {
+            this.frameAborted = true;
+        }
+    }
+
+    /**
      * Per-element Post boundary: deliberately does not restore the main target. Consecutive
      * cached elements batch into a single back-face window, and since the 2026-12-07 ruling
      * {@code Post(ALL)} is itself a cached element - its redirect state is decided by
@@ -802,6 +840,7 @@ public final class HudCacheController {
     /** Frame head, called from GuiIngameMixin at the head of func_175180_a. */
     public void frameHead() {
         this.active = false;
+        this.frameAborted = false;
         // Exception hardening (#3386): if the previous frame's overlay draw threw,
         // its RETURN seat never ran frameEnd, so the hotbar draw depth/animated
         // flag and the back-face redirect can still be set. Clear them before any
@@ -915,14 +954,22 @@ public final class HudCacheController {
             // the redirect is already clear.
             this.bridge.setRedirectToBackFace(false);
             if (this.active) {
-                this.bridge.onFrameEnd(guiNanos);
-                this.bridge.compositeFrontIfReady();
-                maybeApplyPendingHotbarTransition();
+                if (this.frameAborted) {
+                    // Pre(ALL) was cancelled by another mod: nothing drew, so present
+                    // nothing cached and abandon the pass instead of completing it.
+                    this.bridge.abandonPass();
+                } else {
+                    this.bridge.onFrameEnd(guiNanos);
+                    this.bridge.compositeFrontIfReady();
+                    maybeApplyPendingHotbarTransition();
+                }
             }
         } finally {
             // A HOTBAR Pre cancelled by a later listener may never pair with a
             // Post, and a throwing composite must not skip the reset: never let
-            // draw depth, the animated flag, or active leak into the next frame.
+            // draw depth, the animated flag, the abort mark, or active leak
+            // into the next frame.
+            this.frameAborted = false;
             this.hotbarDrawDepth = 0;
             this.hotbarDrawAnimated = false;
             this.active = false;
