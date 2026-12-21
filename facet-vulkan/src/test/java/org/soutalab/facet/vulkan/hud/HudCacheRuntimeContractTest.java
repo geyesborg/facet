@@ -239,6 +239,55 @@ class HudCacheRuntimeContractTest {
     }
 
     @Test
+    void elementDecisionCountersAndHotbarStateAreExactAndReset() {
+        HudCacheRuntime.noteLiveElementDraw();
+        HudCacheRuntime.noteLiveElementDraw();
+        HudCacheRuntime.noteCachedElementCapture();
+        HudCacheRuntime.noteCachedElementSkip();
+        HudCacheRuntime.noteCachedElementSkip();
+        HudCacheRuntime.noteCachedElementSkip();
+        HudCacheRuntime.noteGatedElementSkip();
+        HudCacheRuntime.noteHotbarTransitionSkip();
+        HudCacheRuntime.notePostAllSkipped();
+        HudCacheRuntime.notePostAllCaptured();
+        HudCacheRuntime.notePostAllLiveDraw();
+        HudCacheRuntime.noteHotbarLiveState(true, Boolean.FALSE);
+
+        assertEquals(2L, HudCacheRuntime.liveElementDraws());
+        assertEquals(1L, HudCacheRuntime.cachedElementCaptures());
+        assertEquals(3L, HudCacheRuntime.cachedElementSkips());
+        assertEquals(1L, HudCacheRuntime.gatedElementSkips());
+        assertEquals(1L, HudCacheRuntime.hotbarTransitionSkips());
+        assertEquals(1L, HudCacheRuntime.postAllSkipped());
+        assertEquals(1L, HudCacheRuntime.postAllCaptured());
+        assertEquals(1L, HudCacheRuntime.postAllLiveDraws());
+        assertTrue(HudCacheRuntime.hotbarLiveAnimated());
+        assertEquals(Boolean.FALSE, HudCacheRuntime.hotbarTransitionPending());
+        String line = HudCacheRuntime.hudCacheLine();
+        assertTrue(line.contains("liveElementDraws=2"), line);
+        assertTrue(line.contains("cachedElementCaptures=1"), line);
+        assertTrue(line.contains("cachedElementSkips=3"), line);
+        assertTrue(line.contains("gatedElementSkips=1"), line);
+        assertTrue(line.contains("hotbarTransitionSkips=1"), line);
+        assertTrue(line.contains("postAllLiveDraws=1"), line);
+        assertTrue(line.contains("hotbarLiveAnimated=true"), line);
+        assertTrue(line.contains("hotbarTransitionPending=false"), line);
+
+        HudCacheRuntime.resetForTest();
+        assertEquals(0L, HudCacheRuntime.liveElementDraws());
+        assertEquals(0L, HudCacheRuntime.cachedElementCaptures());
+        assertEquals(0L, HudCacheRuntime.cachedElementSkips());
+        assertEquals(0L, HudCacheRuntime.gatedElementSkips());
+        assertEquals(0L, HudCacheRuntime.hotbarTransitionSkips());
+        assertEquals(0L, HudCacheRuntime.postAllSkipped());
+        assertEquals(0L, HudCacheRuntime.postAllCaptured());
+        assertEquals(0L, HudCacheRuntime.postAllLiveDraws());
+        assertFalse(HudCacheRuntime.hotbarLiveAnimated());
+        assertNull(HudCacheRuntime.hotbarTransitionPending());
+        assertTrue(HudCacheRuntime.hudCacheLine().contains("hotbarTransitionPending=none"));
+    }
+
+    @Test
     void refreshDuringACycleDoesNotQueueAnotherCycleBehindIt() {
         // leg1071b: refresh re-pending mid-cycle restarted capture the frame after each flip,
         // so no HIT frame ever opened. The in-flight cycle is the fresh capture.
