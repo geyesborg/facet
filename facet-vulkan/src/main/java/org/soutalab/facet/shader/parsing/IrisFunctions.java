@@ -721,6 +721,7 @@ public class IrisFunctions {
 						? (x < edge0 ? 0.0f : 1.0f)
 						: smoothstepComponent(edge0, edge1, x));
 				IrisFunctions.addScalarVecScalarTernary("smoothstep",
+				IrisFunctions.addVecVecScalarTernary("smoothstep",
 					(edge0, edge1, x) -> edge0 == edge1
 						? (x < edge0 ? 0.0f : 1.0f)
 						: smoothstepComponent(edge0, edge1, x));
