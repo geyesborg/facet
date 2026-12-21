@@ -140,7 +140,9 @@ class GuiItemBakeControllerContractTest {
     }
 
     private static final class StubModel implements IBakedModel {
-        private final List<BakedQuad> quads;
+        private List<BakedQuad> quads;
+        boolean throwOnQuads;
+        int quadQueries;
         private final boolean builtIn;
         private final boolean gui3d;
         private final TextureAtlasSprite particle;
@@ -154,6 +156,10 @@ class GuiItemBakeControllerContractTest {
 
         @Override
         public List<BakedQuad> getQuads(IBlockState state, EnumFacing side, long rand) {
+            this.quadQueries++;
+            if (this.throwOnQuads) {
+                throw new IllegalStateException("stub quad failure");
+            }
             return side == null ? this.quads : Collections.emptyList();
         }
 
@@ -218,6 +224,40 @@ class GuiItemBakeControllerContractTest {
         assertTrue(controller.beginGuiItem(stack, model, 10, 20, 2, 42, 240f, 240f));
         assertEquals(2, sprite.activeMarks);
         assertEquals(2, bridge.cache.snapshot().hits());
+    }
+
+    @Test
+    void animatedSpriteDetectorIgnoresBakeEligibilityAndMemoizesUntilReload() {
+        FakeBridge bridge = new FakeBridge();
+        GuiItemBakeController controller = new GuiItemBakeController(bridge);
+        FakeSprite animated = new FakeSprite("minecraft:items/clock", true);
+        FakeSprite still = new FakeSprite("minecraft:blocks/stone", false);
+        StubModel tintedAnimated = new StubModel(List.of(quad(animated, 0)), false, false, animated);
+        StubModel staticModel = new StubModel(List.of(quad(still, -1)), false, false, still);
+
+        assertTrue(controller.hasAnimatedSprite(tintedAnimated),
+                "tinted models are bake-ineligible but still animated for HUD live exclusion");
+        int queriesAfterFirst = tintedAnimated.quadQueries;
+        assertTrue(controller.hasAnimatedSprite(tintedAnimated));
+        assertEquals(queriesAfterFirst, tintedAnimated.quadQueries,
+                "detector memo must avoid rescanning the same model identity");
+        assertFalse(controller.hasAnimatedSprite(staticModel));
+        assertFalse(controller.hasAnimatedSprite(null));
+
+        tintedAnimated.quads = List.of(quad(still, 0));
+        assertTrue(controller.hasAnimatedSprite(tintedAnimated),
+                "memo stands until resource reload replaces model identities");
+        controller.onResourceReload();
+        assertFalse(controller.hasAnimatedSprite(tintedAnimated),
+                "resource reload clears the animated-sprite memo");
+
+        StubModel throwing = new StubModel(List.of(quad(animated, -1)), false, false, animated);
+        throwing.throwOnQuads = true;
+        assertFalse(controller.hasAnimatedSprite(throwing),
+                "throwing model answers false instead of breaking the item draw");
+        throwing.throwOnQuads = false;
+        assertTrue(controller.hasAnimatedSprite(throwing),
+                "throwing answer must not be memoized");
     }
 
     @Test
