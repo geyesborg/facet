@@ -501,7 +501,7 @@ public class ShaderProperties {
 				indirectPointers.put(pass, new IndirectPointer(buffer, offset));
 			});
 
-			handleTwoArgDirective("texture.", key, value, (stageName, samplerName) -> {
+			handleTwoArgDirective("texture.", key, value, true, (stageName, samplerName) -> {
 				String[] parts = value.strip().split("\\s+");
 				// Handle sampler names with dots by taking only the first part
 				samplerName = samplerName.split("\\.")[0];
@@ -563,7 +563,7 @@ public class ShaderProperties {
 						.put(newSamplerName, new TextureDefinition.PNGDefinition(value));
 			});
 
-			handleTwoArgDirective("flip.", key, value, (pass, buffer) -> {
+			handleTwoArgDirective("flip.", key, value, true, (pass, buffer) -> {
 				handleBooleanValue(key, value, shouldFlip -> {
 					explicitFlips.computeIfAbsent(pass, _pass -> new Object2BooleanOpenHashMap<>())
 							.put(buffer, shouldFlip);
@@ -955,8 +955,16 @@ public class ShaderProperties {
 		}
 	}
 
-	private void handleTwoArgDirective(String prefix, String key, String value, BiConsumer<String, String> handler) {
-		if (key.startsWith(prefix)) {
+	// The two-arg families (texture./flip.) fold their known
+	// prefix in any case like blend.: TEXTURE.deferred.<sampler>
+	// and FLIP.composite.<buffer> mean the canonical directives,
+	// while stage/pass/sampler/buffer names keep their case.
+	private void handleTwoArgDirective(String prefix, String key, String value,
+			boolean anyCasePrefix, BiConsumer<String, String> handler) {
+		boolean matches = anyCasePrefix
+				? key.regionMatches(true, 0, prefix, 0, prefix.length())
+				: key.startsWith(prefix);
+		if (matches) {
 			handledKeys.add(key);
             final int endOfPassIndex = key.indexOf(".", prefix.length());
 			// A key with no second segment (texture.<stage> alone) has no
