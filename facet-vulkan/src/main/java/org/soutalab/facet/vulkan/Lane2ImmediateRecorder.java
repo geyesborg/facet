@@ -20985,9 +20985,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                 // exactly one consumer, and the fallback branch below records the ordinary clear if the
                                 // routing fails before that pass is begun.
                                 pairClearAuditRoute = "deferred";
-                                Discrim1494PresentProbe.noteK37PairClear(
-                                        offTarget.chainPairColorImage(chainIdentityValue), chainIdentityValue,
-                                        "win-deferred");
                                 // The refill scratch, not the copying form: the audit
                                 // line below reads the four components synchronously
                                 // and retains nothing (#1822).
@@ -20995,6 +20992,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                         chainIdentityValue, pairClearColourScratch);
                                 this.pendingChainPairClear = chainIdentityValue;
                                 this.pendingChainPairClearColors = windowColorCount;
+                                Discrim1494PresentProbe.noteK37PairClear(
+                                        offTarget.chainPairColorImage(chainIdentityValue), chainIdentityValue,
+                                        "win-deferred");
                             } else {
                                 pairClearAuditRoute = "standalone-live";
                                 pairClearAuditRgba = pairClearColourScratch;

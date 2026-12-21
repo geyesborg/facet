@@ -624,7 +624,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                         FrameCoordinator.noteLane3SideFboDuringCaptureAny();
                     }
                     closeOpenMainRendering(cmd);
-                    beginSideRendering(cmd, stack, fbo, targets, false);
+                    beginSideRendering(cmd, stack, fbo, targets);
+                    noteK37SideBeginForFbo(fbo, false);
                     sideOpen = true;
                     this.dynamicStateLedger.invalidate();
                 } else {
@@ -1991,17 +1992,21 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private static final long SIDE_DEPTH_ATTACHMENT_ACCESS = VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT
             | VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 
-    private static void beginSideRendering(VkCommandBuffer cmd, MemoryStack stack, FboRec fbo,
-                                           ActiveRenderTargets targets, boolean isClear) {
-        if (Discrim1494PresentProbe.k32ShouldCensus()) {
-            for (FramebufferImage color : fbo.colorImages) {
-                if (color != null && color.handle() != 0L) {
-                    Discrim1494PresentProbe.noteK37SideBegin(color.handle(),
-                            FrameCoordinator.facet$chainPairIdentityForImage(color.handle()),
-                            color.externalTexture() != null, isClear, color.externalGlTextureId());
-                }
+    private static void noteK37SideBeginForFbo(FboRec fbo, boolean isClear) {
+        if (!Discrim1494PresentProbe.k32ShouldCensus()) {
+            return;
+        }
+        for (FramebufferImage color : fbo.colorImages) {
+            if (color != null && color.handle() != 0L) {
+                Discrim1494PresentProbe.noteK37SideBegin(color.handle(),
+                        FrameCoordinator.facet$chainPairIdentityForImage(color.handle()),
+                        color.externalTexture() != null, isClear, color.externalGlTextureId());
             }
         }
+    }
+
+    private static void beginSideRendering(VkCommandBuffer cmd, MemoryStack stack, FboRec fbo,
+                                           ActiveRenderTargets targets) {
         int depthLayout = restingLayout(cmd, fbo.depth);
         // Every colour point the framebuffer carries transitions, not only point 0: a
         // point the current routing does not name keeps its contents, and leaving it in
@@ -3940,7 +3945,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
             if (fbo != null) {
                 closeOpenMainRendering(cmd);
-                beginSideRendering(cmd, stack, fbo, targets, true);
+                beginSideRendering(cmd, stack, fbo, targets);
+                noteK37SideBeginForFbo(fbo, true);
             } else {
                 // A main-target clear names the same target as the coalesced bracket:
                 // it joins the held instance when one is open for this recording.
