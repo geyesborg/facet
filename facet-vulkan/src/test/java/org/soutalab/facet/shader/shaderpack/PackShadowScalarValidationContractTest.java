@@ -1,12 +1,19 @@
 package org.soutalab.facet.shader.shaderpack;
 
 import com.google.common.collect.ImmutableList;
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.simple.SimpleLogger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.soutalab.facet.shader.ShaderLogger;
 import org.soutalab.facet.shader.shaderpack.include.IncludeGraph;
 import org.soutalab.facet.shader.shaderpack.option.ShaderPackOptions;
 
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -25,7 +32,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * stay valid: {@code voxelDistance = 0} is the undeclared safe-zone radius
  * and {@code shadowIntervalSize = 0} is snapping off, and the terrain
  * multiplier keeps its finite gate-off value, while a negative
+ *
+ * <p>A rejection also warns only once per directive name, as documented:
+ * every program source in a pack feeds the same holder, so a shared include
+ * repeating one invalid declaration must not repeat the warning per program.
  * entity multiplier is refused (its off state is the neutral 1.0).
+ *
+ * <p>A rejection also warns only once per directive name, as documented:
+ * every program source in a pack feeds the same holder, so a shared include
+ * repeating one invalid declaration must not repeat the warning per program.
  */
 class PackShadowScalarValidationContractTest {
 
@@ -34,6 +49,11 @@ class PackShadowScalarValidationContractTest {
         ShaderProperties properties = new ShaderProperties("", new ShaderPackOptions(graph, Map.of()),
                 List.of(), () -> false);
         PackShadowDirectives shadow = new PackShadowDirectives(properties);
+        feedInto(shadow, programSources);
+        return shadow;
+    }
+
+    private static void feedInto(PackShadowDirectives shadow, String... programSources) {
         DispatchingDirectiveHolder holder = new DispatchingDirectiveHolder();
         shadow.acceptDirectives(holder);
         for (String source : programSources) {
@@ -42,7 +62,38 @@ class PackShadowScalarValidationContractTest {
                 holder.processDirective(directive);
             }
         }
-        return shadow;
+    }
+
+    /**
+     * The test classpath carries log4j-api only, so {@code FacetShader} is a
+     * {@link SimpleLogger} writing to a stream captured at creation; point it
+     * at a buffer for the duration and count the warning lines it emits.
+     */
+    private static String captureWarnings(Runnable action) {
+        assertTrue(ShaderLogger.LOGGER instanceof SimpleLogger,
+                "test classpath is log4j-api only, so the shader logger is a SimpleLogger");
+        SimpleLogger logger = (SimpleLogger) ShaderLogger.LOGGER;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        Level originalLevel = logger.getLevel();
+        logger.setStream(new PrintStream(captured, true, StandardCharsets.UTF_8));
+        // SimpleLogger defaults to ERROR, which would swallow the warnings
+        // under test; the game runs with a real log4j core at WARN.
+        logger.setLevel(Level.WARN);
+        try {
+            action.run();
+        } finally {
+            logger.setLevel(originalLevel);
+            logger.setStream(System.err);
+        }
+        return captured.toString(StandardCharsets.UTF_8);
+    }
+
+    private static int occurrences(String text, String needle) {
+        int count = 0;
+        for (int index = text.indexOf(needle); index >= 0; index = text.indexOf(needle, index + 1)) {
+            count++;
+        }
+        return count;
     }
 
     @Test
@@ -185,5 +236,51 @@ class PackShadowScalarValidationContractTest {
         assertEquals(2048, shadow.getResolution());
         assertEquals(60.0f, shadow.getFov());
         assertEquals(96.0f, shadow.getDistance());
+    }
+
+    @Test
+    void repeatedInvalidDeclarationWarnsOncePerName(@TempDir Path tempDir) {
+        PackShadowDirectives shadow = feed(tempDir, "const float shadowDistance = 96.0;\n");
+        String[] repeatedDistance = new String[30];
+        Arrays.fill(repeatedDistance, "const float shadowDistance = -1.0;\n");
+
+        String warnings = captureWarnings(() -> {
+            // One shared include repeated by every program in the pack.
+            feedInto(shadow, repeatedDistance);
+            // A distinct invalid name still gets its own first warning.
+            feedInto(shadow,
+                    "const float shadowNearPlane = -1.0;\n",
+                    "const float shadowNearPlane = -2.0;\n",
+                    "const int shadowcolor0Format = NOT_A_FORMAT;\n",
+                    "const int shadowcolor0Format = NOT_A_FORMAT;\n");
+            // A copy carries the spent warnings instead of re-warning.
+            feedInto(new PackShadowDirectives(shadow), repeatedDistance);
+            // Valid neighbours still apply and warn about nothing.
+            feedInto(shadow, "const float shadowFarPlane = 512.0;\n");
+        });
+
+        assertEquals(1, occurrences(warnings, "Dropping shadow directive 'shadowDistance'"),
+                "30 programs repeating one invalid declaration warn once, not per program");
+        assertEquals(1, occurrences(warnings, "Dropping shadow directive 'shadowNearPlane'"),
+                "a distinct invalid name still warns once");
+        assertEquals(1, occurrences(warnings, "specified for shadowcolor0Format"),
+                "an unrecognized shadowcolor format warns once per buffer name");
+        assertEquals(96.0f, shadow.getDistance(), "the earlier valid value is kept");
+        assertEquals(0.05f, shadow.getNearPlane());
+        assertEquals(512.0f, shadow.getFarPlane(), "a valid neighbour still applies");
+    }
+
+    @Test
+    void validDeclarationsWarnAboutNothing(@TempDir Path tempDir) {
+        PackShadowDirectives shadow = feed(tempDir);
+
+        String warnings = captureWarnings(() -> feedInto(shadow,
+                "const float shadowDistance = 96.0;\n",
+                "const float shadowDistance = 128.0;\n",
+                "const int shadowcolor0Format = RGBA16F;\n"));
+
+        assertEquals(0, occurrences(warnings, "Dropping shadow directive"));
+        assertEquals(0, occurrences(warnings, "Unrecognized internal texture format"));
+        assertEquals(128.0f, shadow.getDistance());
     }
 }

@@ -343,6 +343,73 @@ public final class CommandBuffer {
         writeFloat(units);
     }
 
+    public void writePolygonOffsetClamp(float factor, float units, float clamp) {
+        ensureCapacity(16);
+        writeInt(GLCommand.POLYGON_OFFSET_CLAMP);
+        writeFloat(factor);
+        writeFloat(units);
+        writeFloat(clamp);
+    }
+
+    public void writeSampleCoverage(float value, boolean invert) {
+        ensureCapacity(12);
+        writeInt(GLCommand.SAMPLE_COVERAGE);
+        writeFloat(value);
+        writeInt(invert ? 1 : 0);
+    }
+
+    public void writePatchParameteri(int pname, int value) {
+        ensureCapacity(12);
+        writeInt(GLCommand.PATCH_PARAMETERI);
+        writeInt(pname);
+        writeInt(value);
+    }
+
+    public void writePatchParameterfv(int pname, FloatBuffer params) {
+        final int count = Math.min(params.remaining(), 4);
+        ensureCapacity(12 + count * 4);
+        writeInt(GLCommand.PATCH_PARAMETERFV);
+        writeInt(pname);
+        writeInt(count);
+        final int pos = params.position();
+        for (int i = 0; i < count; i++) {
+            writeFloat(params.get(pos + i));
+        }
+    }
+
+    public void writeMinSampleShading(float value) {
+        ensureCapacity(8);
+        writeInt(GLCommand.MIN_SAMPLE_SHADING);
+        writeFloat(value);
+    }
+
+    public void writePrimitiveBoundingBox(float minX, float minY, float minZ, float minW,
+                                          float maxX, float maxY, float maxZ, float maxW) {
+        ensureCapacity(36);
+        writeInt(GLCommand.PRIMITIVE_BOUNDING_BOX);
+        writeFloat(minX);
+        writeFloat(minY);
+        writeFloat(minZ);
+        writeFloat(minW);
+        writeFloat(maxX);
+        writeFloat(maxY);
+        writeFloat(maxZ);
+        writeFloat(maxW);
+    }
+
+    public void writeProvokingVertex(int mode) {
+        ensureCapacity(8);
+        writeInt(GLCommand.PROVOKING_VERTEX);
+        writeInt(mode);
+    }
+
+    public void writeClampColor(int target, int mode) {
+        ensureCapacity(12);
+        writeInt(GLCommand.CLAMP_COLOR);
+        writeInt(target);
+        writeInt(mode);
+    }
+
     public void writeColor(float r, float g, float b, float a) {
         ensureCapacity(20);
         writeInt(GLCommand.COLOR);

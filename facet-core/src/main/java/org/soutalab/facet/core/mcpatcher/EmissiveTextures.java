@@ -66,8 +66,22 @@ public final class EmissiveTextures {
 
     /** Whether {@code path} names an emissive sheet under {@code suffix}. */
     public static boolean isEmissivePath(String path, String suffix) {
-        return path != null && validSuffix(suffix) && path.endsWith(suffix + ".png")
+        // The extension spelling is the pack author's: a Windows-authored
+        // pack may ship glowstone.PNG beside glowstone_e.PNG, and both
+        // paths reach pairs() in the scanner listing. Recognise .png
+        // case-insensitively (as TileRef and RandomEntityVariants do);
+        // the suffix itself stays exact.
+        return path != null && validSuffix(suffix) && endsWithPng(path)
+                && path.regionMatches(false,
+                        path.length() - ".png".length() - suffix.length(),
+                        suffix, 0, suffix.length())
                 && stemBefore(path, suffix) != null;
+    }
+
+    private static boolean endsWithPng(String path) {
+        return path.length() >= ".png".length()
+                && path.regionMatches(true, path.length() - ".png".length(),
+                        ".png", 0, ".png".length());
     }
 
     /** The emissive sheet path belonging to {@code basePath}, or null when it is not a {@code .png}. */
@@ -77,11 +91,14 @@ public final class EmissiveTextures {
 
     /** The emissive sheet path belonging to {@code basePath} under {@code suffix}, or null. */
     public static String emissivePathFor(String basePath, String suffix) {
-        if (basePath == null || !validSuffix(suffix) || !basePath.endsWith(".png")
+        if (basePath == null || !validSuffix(suffix) || !endsWithPng(basePath)
                 || isEmissivePath(basePath, suffix)) {
             return null;
         }
-        return basePath.substring(0, basePath.length() - ".png".length()) + suffix + ".png";
+        // Keep the author's extension spelling so the derived sheet path
+        // names the file the pack actually ships.
+        return basePath.substring(0, basePath.length() - ".png".length()) + suffix
+                + basePath.substring(basePath.length() - ".png".length());
     }
 
     /** The base texture path an emissive sheet belongs to, or null when it is not an emissive sheet. */
@@ -94,7 +111,8 @@ public final class EmissiveTextures {
         if (!isEmissivePath(emissivePath, suffix)) {
             return null;
         }
-        return stemBefore(emissivePath, suffix) + ".png";
+        return stemBefore(emissivePath, suffix)
+                + emissivePath.substring(emissivePath.length() - ".png".length());
     }
 
     /**

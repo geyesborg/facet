@@ -78,6 +78,16 @@ public final class CommandBufferProcessor {
             case GLCommand.POINT_SIZE -> out.writePointSize(raw.readFloat());
             case GLCommand.LINE_WIDTH -> out.writeLineWidth(raw.readFloat());
             case GLCommand.POLYGON_OFFSET -> out.writePolygonOffset(raw.readFloat(), raw.readFloat());
+            case GLCommand.POLYGON_OFFSET_CLAMP -> out.writePolygonOffsetClamp(raw.readFloat(), raw.readFloat(), raw.readFloat());
+            case GLCommand.SAMPLE_COVERAGE -> out.writeSampleCoverage(raw.readFloat(), raw.readInt() != 0);
+            case GLCommand.PATCH_PARAMETERI -> out.writePatchParameteri(raw.readInt(), raw.readInt());
+            case GLCommand.PATCH_PARAMETERFV -> out.writePatchParameterfv(raw.readInt(), readFloats(raw));
+            case GLCommand.MIN_SAMPLE_SHADING -> out.writeMinSampleShading(raw.readFloat());
+            case GLCommand.PRIMITIVE_BOUNDING_BOX -> out.writePrimitiveBoundingBox(
+                raw.readFloat(), raw.readFloat(), raw.readFloat(), raw.readFloat(),
+                raw.readFloat(), raw.readFloat(), raw.readFloat(), raw.readFloat());
+            case GLCommand.PROVOKING_VERTEX -> out.writeProvokingVertex(raw.readInt());
+            case GLCommand.CLAMP_COLOR -> out.writeClampColor(raw.readInt(), raw.readInt());
             case GLCommand.COLOR -> out.writeColor(raw.readFloat(), raw.readFloat(), raw.readFloat(), raw.readFloat());
             case GLCommand.SECONDARY_COLOR -> out.writeSecondaryColor(raw.readFloat(), raw.readFloat(), raw.readFloat());
             case GLCommand.CLEAR_COLOR -> out.writeClearColor(raw.readFloat(), raw.readFloat(), raw.readFloat(), raw.readFloat());

@@ -20294,6 +20294,30 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
 
     /**
+     * Offers one closed group to the async stream (translucent distance-key
+     * precompute and bindless array pre-warming). Called from every queueing
+     * point - the self-built group paths and the ordinary close path alike.
+     * Until the close path called this, the stream only ever saw compositor and
+     * model-replay groups: in the E2EE census run (q-facet-v040-2430) it
+     * enqueued nothing (distEnq=0) and all 119 translucent distance keys fell
+     * back to synchronous computation in the batcher. The offer is
+     * non-blocking and the worker is fail-safe, so a group the worker cannot
+     * serve keeps the synchronous result.
+     */
+    void facet$offerToAsyncStream(ImmediateGroup group) {
+        if (Lane2AsyncStream.ENABLED) {
+            Lane2AsyncStream stream = this.asyncStream;
+            if (stream == null && this.recordsPipelines != null) {
+                stream = new Lane2AsyncStream(this.recordsPipelines);
+                this.asyncStream = stream;
+            }
+            if (stream != null) {
+                stream.offer(group, this.context);
+            }
+        }
+    }
+
+    /**
      * Queues one group and advances the mutation stamp with the add.
      * <p>
      * For the paths that build their own group instead of closing an open immediate batch: the native framebuffer
@@ -20305,16 +20329,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         facet$attachDeferredMainPreClear(group);
         this.immediateGroups.add(group);
         this.groupQueueMutation++;
-        if (Lane2AsyncStream.ENABLED) {
-            Lane2AsyncStream stream = this.asyncStream;
-            if (stream == null && this.recordsPipelines != null) {
-                stream = new Lane2AsyncStream(this.recordsPipelines);
-                this.asyncStream = stream;
-            }
-            if (stream != null) {
-                stream.offer(group, this.context);
-            }
-        }
+        facet$offerToAsyncStream(group);
         if (org.soutalab.facet.vulkan.CrashBreadcrumbs.enabled()) {
             // Every group the window will draw passes this one queueing point, model groups included: the format,
             // the pipeline it was prepared with, and the target it is stamped for are what item 414's window
@@ -21984,6 +21999,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             facet$noteJmBracketGroup(group, groupVertices);
             facet$attachDeferredMainPreClear(group);
                     this.immediateGroups.add(group);
+            facet$offerToAsyncStream(group);
             if (this.currentGroupTarget != this.targetRegistry.mainIdentity()
                     && this.groupCloseDebugLines < 12) {
                 this.groupCloseDebugLines++;
