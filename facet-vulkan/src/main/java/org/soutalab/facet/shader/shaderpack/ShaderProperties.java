@@ -620,6 +620,19 @@ public class ShaderProperties {
 			});
 
 			handleTwoArgDirective("flip.", key, value, true, (pass, buffer) -> {
+				// A dotted buffer segment (flip.composite.colortex0.foo)
+				// names no buffer: stored as-is it lands as a phantom
+				// explicit flip no lookup can match, the dotted-name
+				// shape the scale./size.buffer./alphaTest./indirect.
+				// handlers refuse. Refuse log-and-drop here only, so
+				// texture.<stage>.<sampler> dotted sampler names in the
+				// shared two-arg handler stay untouched; named and
+				// dimension-qualified pass forms are unchanged.
+				if (buffer.indexOf('.') >= 0) {
+					ShaderLogger.LOGGER.warn("Ignoring malformed flip directive \"" + key
+							+ "\" in shaders.properties: expected flip.<pass>.<buffer>");
+					return;
+				}
 				handleBooleanValue(key, value, shouldFlip -> {
 					explicitFlips.computeIfAbsent(pass, _pass -> new Object2BooleanOpenHashMap<>())
 							.put(buffer, shouldFlip);
