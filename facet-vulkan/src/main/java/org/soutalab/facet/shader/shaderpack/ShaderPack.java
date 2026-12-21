@@ -49,6 +49,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -867,23 +868,45 @@ public class ShaderPack {
 		}
 	}
 
+	/**
+	 * The case spellings of a fixed {@code <stem>.properties} name in
+	 * precedence order: exact, uppercase extension, uppercase stem,
+	 * both uppercase. A name without the extension has only itself.
+	 */
+	private static List<String> propertiesSpellings(String name) {
+		if (!name.endsWith(".properties")) {
+			return List.of(name);
+		}
+		String stem = name.substring(0, name.length() - ".properties".length());
+		String upperStem = stem.toUpperCase(Locale.ROOT);
+		return List.of(name, stem + ".PROPERTIES", upperStem + ".properties",
+				upperStem + ".PROPERTIES");
+	}
+
 	static String readProperties(Path shaderPath, String name) {
 		try {
 			// Property files should be encoded in ISO_8859_1.
-			byte[] bytes;
-			try {
-				bytes = Files.readAllBytes(shaderPath.resolve(name));
-			} catch (NoSuchFileException missing) {
-				// Windows-authored packs ship shaders.PROPERTIES; inside a zip or on a
-				// case-sensitive file system the exact lowercase name misses and the
-				// file is silently dead. The stem stays exact, the canonical
-				// lowercase spelling above wins when both ship, and only absence
-				// falls through - a present but unreadable file still errors below.
-				if (!name.endsWith(".properties")) {
-					throw missing;
+			// Windows-authored packs ship SHADERS.properties or
+			// shaders.PROPERTIES; inside a zip or on a case-sensitive file
+			// system the exact lowercase name misses and the file is
+			// silently dead. Fall back through the other case spellings,
+			// an exact stem outranking an exact extension (so
+			// shaders.PROPERTIES beats SHADERS.properties), so the
+			// canonical lowercase spelling wins when several ship. Only
+			// absence falls through - a present but unreadable file still
+			// errors below.
+			byte[] bytes = null;
+			NoSuchFileException missing = null;
+			for (String candidate : propertiesSpellings(name)) {
+				try {
+					bytes = Files.readAllBytes(shaderPath.resolve(candidate));
+					break;
+				} catch (NoSuchFileException e) {
+					missing = e;
 				}
-				bytes = Files.readAllBytes(shaderPath.resolve(
-						name.substring(0, name.length() - ".properties".length()) + ".PROPERTIES"));
+			}
+			if (bytes == null) {
+				throw missing;
 			}
 			// An editor that saves UTF-8 with a signature puts EF BB BF first; read as ISO_8859_1
 			// those are three stray characters glued to the first key, so BOM+clouds=off set a key
