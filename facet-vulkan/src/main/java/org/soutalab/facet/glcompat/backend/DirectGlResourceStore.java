@@ -562,6 +562,7 @@ final class DirectGlResourceStore {
         rec.sinkVkFormat = 0;
         rec.sinkMipLevels = 0;
         forwardMaxLevel(rec);
+        forwardBaseLevel(rec);
     }
 
     /**
@@ -593,6 +594,7 @@ final class DirectGlResourceStore {
         rec.sinkVkFormat = sampledVkFormat(rec);
         rec.sinkMipLevels = sampledMipLevels(rec);
         forwardMaxLevel(rec);
+        forwardBaseLevel(rec);
         forwardSamplerParams(rec);
     }
 
@@ -1352,6 +1354,9 @@ final class DirectGlResourceStore {
             if (pname == GL_TEXTURE_MAX_LEVEL) {
                 forwardMaxLevel(rec);
             }
+            if (pname == GL_TEXTURE_BASE_LEVEL) {
+                forwardBaseLevel(rec);
+            }
             if (isSamplerParam(pname)) {
                 forwardSamplerParams(rec);
             }
@@ -1419,6 +1424,9 @@ final class DirectGlResourceStore {
             }
             if (pname == GL_TEXTURE_MAX_LEVEL) {
                 forwardMaxLevel(rec);
+            }
+            if (pname == GL_TEXTURE_BASE_LEVEL) {
+                forwardBaseLevel(rec);
             }
             if (isSamplerParam(pname)) {
                 forwardSamplerParams(rec);
@@ -1541,6 +1549,22 @@ final class DirectGlResourceStore {
         if (rec.intParams.containsKey(GL_TEXTURE_MAX_LEVEL)) {
             this.shell.sink().textureOps().setTextureMaxLevel(rec.sinkId,
                     rec.intParams.get(GL_TEXTURE_MAX_LEVEL));
+        }
+    }
+
+    /**
+     * Hands a recorded GL_TEXTURE_BASE_LEVEL to the sink texture, whose sampler
+     * otherwise reads from level 0 whatever the guest set. Called when the
+     * parameter is set and again when the sink texture is (re)created, so the
+     * base level survives a re-specification - the MAX_LEVEL seat's shape.
+     */
+    private void forwardBaseLevel(DirectGlRecords.Texture rec) {
+        if (rec == null || !rec.sinkCreated || this.shell.sink() == null) {
+            return;
+        }
+        if (rec.intParams.containsKey(GL_TEXTURE_BASE_LEVEL)) {
+            this.shell.sink().textureOps().setTextureBaseLevel(rec.sinkId,
+                    rec.intParams.get(GL_TEXTURE_BASE_LEVEL));
         }
     }
 
