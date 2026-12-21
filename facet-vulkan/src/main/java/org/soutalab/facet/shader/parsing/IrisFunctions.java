@@ -191,6 +191,11 @@ public class IrisFunctions {
 				IrisFunctions.addIntVecScalarBinary("shiftRight", (a, b) -> a >> b);
 				IrisFunctions.addScalarIntVecBinary("shiftRight", (a, b) -> a >> b);
 			}
+			// GLSL matrix arithmetic operators (matN +/-/* matN,
+			// matN * vecN, vecN * matN, matN * float, float * matN,
+			// matN / float, -matN): only the constructors/conversions
+			// were registered, so gbufferModelView * vec4(...) dropped.
+			MatrixArithmetic.register();
 		}
 		{
 			IrisFunctions.<II2BFunction>addBooleanVectorizable("equals", (a, b) -> a == b);
