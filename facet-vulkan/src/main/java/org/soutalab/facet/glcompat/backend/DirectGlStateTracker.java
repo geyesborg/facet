@@ -1104,7 +1104,17 @@ public final class DirectGlStateTracker {
     }
 
     public void depthFunc(int func) {
+        // GL_NEVER..GL_ALWAYS (0x0200-0x0207) only; anything else is
+        // GL_INVALID_ENUM and leaves the recorded func unchanged.
+        if (!isCompareFunc(func)) {
+            recordError(0x0500); // GL_INVALID_ENUM
+            return;
+        }
         this.depthFunc = func;
+    }
+
+    private static boolean isCompareFunc(int func) {
+        return func >= 0x0200 && func <= 0x0207;
     }
 
     public void depthMask(boolean flag) {
@@ -1191,6 +1201,10 @@ public final class DirectGlStateTracker {
     }
 
     public void stencilFunc(int func, int ref, int mask) {
+        if (!isCompareFunc(func)) {
+            recordError(0x0500); // GL_INVALID_ENUM
+            return;
+        }
         // The common form addresses both faces (GL_FRONT_AND_BACK semantics).
         this.stencilFunc = func;
         this.stencilRef = ref;
@@ -1201,6 +1215,10 @@ public final class DirectGlStateTracker {
     }
 
     public void stencilFuncSeparate(int face, int func, int ref, int mask) {
+        if (!isCompareFunc(func)) {
+            recordError(0x0500); // GL_INVALID_ENUM
+            return;
+        }
         if (face == 0x0405) { // GL_BACK
             this.stencilBackFunc = func;
             this.stencilBackRef = ref;
