@@ -1671,6 +1671,32 @@ public class IrisFunctions {
 					}
 				}
 			}
+
+			// bvec single-component accessors: flags.x / flags.g over a
+			// declared bvec2/3/4 (boolean[]). Only the vec/ivec forms
+			// above were registered, so reading one component of a
+			// bvec failed to resolve and dropped the custom uniform,
+			// even though any/all/not/mix over the same bvec resolve.
+			// Out-of-bounds components stay unregistered and keep
+			// failing closed during resolution.
+			for (int dim = 2; dim <= 4; dim++) {
+				VectorType type = VectorType.of(Type.Boolean, dim);
+				for (int index = 0; index < dim; index++) {
+					int finalIndex = index;
+					for (String access : accessNames[index]) {
+						IrisFunctions.add("<access$" + access + ">", new AbstractTypedFunction(
+							Type.Boolean,
+							new Type[]{type}
+						) {
+							@Override
+							public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+								params[0].evaluateTo(context, functionReturn);
+								functionReturn.booleanReturn = ((boolean[]) functionReturn.objectReturn)[finalIndex];
+							}
+						});
+					}
+				}
+			}
 		}
 
 		functions = builder.build();
@@ -2085,6 +2111,24 @@ public class IrisFunctions {
 			floatVecType(indices.length), floatVecType(dim), indices, false));
 		add("<access$" + access + ">", new SwizzleAccessFunction(
 			SwizzleAccessFunction.intVecType(indices.length), SwizzleAccessFunction.intVecType(dim), indices, true));
+
+		// bvec swizzle beside the vec/ivec forms: flags.yx over a
+		// declared bvec (boolean[]) gathers into a fresh boolean[].
+		add("<access$" + access + ">", new AbstractTypedFunction(
+			VectorType.of(Type.Boolean, indices.length),
+			new Type[]{VectorType.of(Type.Boolean, dim)}
+		) {
+			@Override
+			public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+				params[0].evaluateTo(context, functionReturn);
+				boolean[] components = (boolean[]) functionReturn.objectReturn;
+				boolean[] out = new boolean[indices.length];
+				for (int i = 0; i < out.length; i++) {
+					out[i] = components[indices[i]];
+				}
+				functionReturn.objectReturn = out;
+			}
+		});
 	}
 
 	// Registers every legal mixed/truncating argument shape for one vecN name.
