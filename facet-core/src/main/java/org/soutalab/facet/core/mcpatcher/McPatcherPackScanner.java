@@ -826,10 +826,17 @@ public final class McPatcherPackScanner {
         return rank;
     }
 
-    /** {@code block_<name>.properties} ⇒ matchBlocks {@code <name>}; anything else infers nothing. */
+    /**
+     * {@code block_<name>.properties} ⇒ matchBlocks {@code <name>};
+     * anything else infers nothing. The {@code block_} prefix is
+     * recognised in any case (a Windows-authored pack may ship
+     * {@code BLOCK_glass.properties}); the extracted name keeps the
+     * pack's spelling, and matching lowercases it.
+     */
     static List<String> inferMatchBlocks(String propertiesPath) {
         String file = propertiesPath.substring(propertiesPath.lastIndexOf('/') + 1);
-        if (file.startsWith("block_") && hasPropertiesExtension(file)) {
+        if (file.regionMatches(true, 0, "block_", 0, "block_".length())
+                && hasPropertiesExtension(file)) {
             String name = file.substring("block_".length(),
                     file.length() - ".properties".length());
             if (!name.isEmpty()) {
@@ -839,10 +846,16 @@ public final class McPatcherPackScanner {
         return List.of();
     }
 
-    /** The numeric id a {@code block<N>.properties} filename names, else null. */
+    /**
+     * The numeric id a {@code block<N>.properties} filename names, else
+     * null. The {@code block} prefix is recognised in any case, so
+     * {@code BLOCK20.properties} resolves (or refuses by name) like
+     * {@code block20.properties} instead of silently matching nothing.
+     */
     static Integer filenameNumericId(String propertiesPath) {
         String file = propertiesPath.substring(propertiesPath.lastIndexOf('/') + 1);
-        if (file.startsWith("block") && hasPropertiesExtension(file)) {
+        if (file.regionMatches(true, 0, "block", 0, "block".length())
+                && hasPropertiesExtension(file)) {
             String digits = file.substring("block".length(),
                     file.length() - ".properties".length());
             if (!digits.isEmpty() && digits.chars().allMatch(Character::isDigit)) {
