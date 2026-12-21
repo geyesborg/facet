@@ -29,8 +29,8 @@ from headless_wayland import HeadlessWayland
 import loss_counter_gate
 
 
-#: Pack directories a caller may add to the isolated game dir. `mods`, `config`, `resourcepacks` and `saves` are
-#: copied unconditionally; these are the content directories a pack keeps beside them (`resources` for custom
+#: Pack directories a caller may add to the isolated game dir. `mods`, `config`, `resourcepacks`, `saves` and
+#: `shaderpacks` are copied unconditionally; these are the content directories a pack keeps beside them (`resources` for custom
 #: assets, `structures` for Recurrent Complex-style world content, `scripts` for CraftTweaker recipes,
 #: `schematics` for WorldEdit/Schematica files). A name outside this list is refused rather than copied, so the
 #: harness never carries in something it has not audited. `structures` was added when RLCraft 2.9.3's P1
@@ -56,12 +56,17 @@ def supplemental_pack_dirs(requested):
 def copy_pack_into_game_dir(source_game, game, extra_dirs, ignored_mods):
     """Copy the pack's game directories into an isolated game dir; report what the extra ones carried.
 
-    `mods`, `config`, `resourcepacks` and `saves` are always copied. `extra_dirs` (already validated by
-    :func:`supplemental_pack_dirs`) are copied too, and each one is recorded with its file count, so a run can
-    say whether the content it needed was present instead of assuming the request was honoured. A directory the
-    source profile does not have is recorded as `copied: false` rather than counted as content.
+    `mods`, `config`, `resourcepacks`, `saves` and `shaderpacks` are always copied. `shaderpacks` belongs
+    with them: the pack selection itself lives in `config/facet-options.json`, so a run whose config selects
+    a pack but whose game dir never receives the folder reports a pack compile failure for an entry that
+    was never there (measured 2026-12-21, q-facet-v040-2438: the E2EE shader leg's pack was selected in the
+    copied config and still ended COMPILE_FAILED because `shaderpacks` was left behind). `extra_dirs`
+    (already validated by :func:`supplemental_pack_dirs`) are copied too, and each one is recorded with its
+    file count, so a run can say whether the content it needed was present instead of assuming the request
+    was honoured. A directory the source profile does not have is recorded as `copied: false` rather than
+    counted as content.
     """
-    for name in ("mods", "config", "resourcepacks", "saves", *extra_dirs):
+    for name in ("mods", "config", "resourcepacks", "saves", "shaderpacks", *extra_dirs):
         source = source_game / name
         if source.is_dir():
             ignore = shutil.ignore_patterns(*ignored_mods) if name == "mods" else None

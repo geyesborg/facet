@@ -493,6 +493,23 @@ class LegRunnerTests(unittest.TestCase):
         with self.assertRaises(runner.LegError):
             self.plan(leg="unknown-content")
 
+    def test_the_isolated_copy_carries_the_shaderpacks_folder(self):
+        # Measured 2026-12-21 (q-facet-v040-2438): the E2EE shader leg's config selected
+        # ComplementaryReimagined_r5.10.1.zip - config is copied unconditionally, so the selection
+        # reached the run - but the copy helper never carried `shaderpacks`, so the pack entry the
+        # selection named did not exist in the game dir and the pack ended COMPILE_FAILED. The
+        # selection and the folder it names must travel together, with no opt-in.
+        from prism_validation import copy_pack_into_game_dir
+        pack_dir = self.instance / "minecraft/shaderpacks"
+        pack_dir.mkdir(parents=True)
+        (pack_dir / "Pack_r1.zip").write_bytes(b"pack bytes")
+        isolated = self.root / "shaderpack-copy"
+        isolated.mkdir()
+        copy_pack_into_game_dir(self.instance / "minecraft", isolated, [], [])
+        self.assertEqual((isolated / "shaderpacks/Pack_r1.zip").read_bytes(), b"pack bytes")
+        self.assertTrue((pack_dir / "Pack_r1.zip").is_file(),
+                        "the copy is for the isolated dir; the source instance is not modified")
+
     def test_a_requested_pack_directory_the_run_did_not_carry_fails_the_leg(self):
         (self.instance / "minecraft/resources").mkdir()
         (self.instance / "minecraft/resources/pack.mcmeta").write_text("{}")
