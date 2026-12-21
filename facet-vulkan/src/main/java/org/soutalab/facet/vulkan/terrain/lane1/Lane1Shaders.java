@@ -2314,15 +2314,15 @@ public final class Lane1Shaders {
         if ("nofetch".equals(mode)) {
             return source
                     .replace("""
-                if (fragTiled > 0.5) {
-                    vec2 uv = fragSpriteRect.xy + fract(fragAtlasUv) * fragSpriteRect.zw;
-                    texel = textureGrad(atlas, uv,
-                            dFdx(fragAtlasUv) * fragSpriteRect.zw,
-                            dFdy(fragAtlasUv) * fragSpriteRect.zw);
-                } else {
-                    texel = texture(atlas, fragAtlasUv);
-                }
-                if (texel.a < fog.alphaCutoff) discard;""", "                texel = vec4(1.0);");
+    if (fragTiled > 0.5) {
+        vec2 uv = fragSpriteRect.xy + fract(fragAtlasUv) * fragSpriteRect.zw;
+        texel = textureGrad(atlas, uv,
+                dFdx(fragAtlasUv) * fragSpriteRect.zw,
+                dFdy(fragAtlasUv) * fragSpriteRect.zw);
+    } else {
+        texel = texture(atlas, fragAtlasUv);
+    }
+    if (texel.a < fog.alphaCutoff) discard;""", "    texel = vec4(1.0);");
         }
         if ("earlyz".equals(mode)) {
             return source.replace("#version 450\n",
