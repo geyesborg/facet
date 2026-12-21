@@ -1,5 +1,8 @@
 package org.soutalab.facet.forge.light;
 
+import net.minecraft.block.Block;
+import net.minecraft.block.material.Material;
+import net.minecraft.block.state.IBlockState;
 import net.minecraft.entity.item.EntityFireworkRocket;
 import net.minecraft.entity.item.EntityItemFrame;
 import net.minecraft.entity.item.EntityTNTPrimed;
@@ -13,6 +16,7 @@ import net.minecraft.init.Bootstrap;
 import net.minecraft.init.Items;
 import net.minecraft.inventory.EntityEquipmentSlot;
 import net.minecraft.item.Item;
+import net.minecraft.item.ItemBlock;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.util.EnumFacing;
@@ -202,6 +206,57 @@ class DynamicLightGroup2ContractTest {
                 "a bucket of a non-luminous fluid gives no light");
         assertEquals(0, MinecraftDynamicLightService.stackLight(new ItemStack(Items.MILK_BUCKET)),
                 "a milk bucket contains no Forge fluid and gives no light");
+    }
+
+    /** A modded block whose state reports the given emission, on or off vanilla's scale. */
+    private static ItemStack blockStackWithEmission(int emission) {
+        Block block = new Block(Material.ROCK) {
+            @Override
+            public int getLightValue(IBlockState state) {
+                return emission;
+            }
+        };
+        return new ItemStack(new ItemBlock(block));
+    }
+
+    @Test
+    void stackLightClampsBlockEmissionToVanillasScale() {
+        // Issue #3071: a modded block reporting emission past 15 (or below 0) must
+        // offer the clamped level, the scale the gather radius and the held-light
+        // uniform contract on - the same clamp policy overrides already apply.
+        assertEquals(15, MinecraftDynamicLightService.stackLight(blockStackWithEmission(16)),
+                "emission 16 clamps to 15");
+        assertEquals(15, MinecraftDynamicLightService.stackLight(blockStackWithEmission(255)),
+                "emission 255 clamps to 15");
+        assertEquals(0, MinecraftDynamicLightService.stackLight(blockStackWithEmission(-3)),
+                "negative emission clamps to 0");
+        assertEquals(14, MinecraftDynamicLightService.stackLight(blockStackWithEmission(14)),
+                "an in-range emission is unchanged");
+        assertEquals(0, MinecraftDynamicLightService.stackLight(blockStackWithEmission(0)),
+                "a dark block stays dark");
+    }
+
+    @Test
+    void stackLightClampsFluidLuminosityToVanillasScale() {
+        Fluid overbright = new Fluid("facet_test_overbright",
+                new net.minecraft.util.ResourceLocation("minecraft", "water"),
+                new net.minecraft.util.ResourceLocation("minecraft", "water")).setLuminosity(20);
+        if (!FluidRegistry.isFluidRegistered(overbright)) {
+            FluidRegistry.registerFluid(overbright);
+        }
+        ItemStack tank = new ItemStack(new TestFluidContainer(new FluidStack(overbright, 1000)));
+        assertEquals(15, MinecraftDynamicLightService.stackLight(tank),
+                "a fluid luminosity past 15 clamps to 15");
+
+        Fluid negative = new Fluid("facet_test_negative_luminosity",
+                new net.minecraft.util.ResourceLocation("minecraft", "water"),
+                new net.minecraft.util.ResourceLocation("minecraft", "water")).setLuminosity(-5);
+        if (!FluidRegistry.isFluidRegistered(negative)) {
+            FluidRegistry.registerFluid(negative);
+        }
+        ItemStack darkTank = new ItemStack(new TestFluidContainer(new FluidStack(negative, 1000)));
+        assertEquals(0, MinecraftDynamicLightService.stackLight(darkTank),
+                "a negative fluid luminosity gives no light");
     }
 
     @Test
