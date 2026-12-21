@@ -263,10 +263,24 @@ public class ShaderProperties {
 
 			if ("weather".equals(key)) {
 				handledKeys.add(key);
+				// Same boolean grammar as every sibling toggle
+				// (handleBooleanDirective): true/1 and false/0 land, a
+				// garbled token warns and leaves that toggle at its
+				// default instead of silently turning the weather (or
+				// its particles) off.
 				String[] parts = value.strip().split("\\s+");
-				weather = parts[0].equals("true") ? OptionalBoolean.TRUE : OptionalBoolean.FALSE;
+				OptionalBoolean parsedWeather = parseBooleanToken(key, parts[0]);
+				if (parsedWeather != null) {
+					weather = parsedWeather;
+				}
 				if (parts.length > 1) {
-					weatherParticles = parts[1].equals("true") ? OptionalBoolean.TRUE : OptionalBoolean.FALSE;
+					OptionalBoolean parsedParticles = parseBooleanToken(key, parts[1]);
+					if (parsedParticles != null) {
+						weatherParticles = parsedParticles;
+					}
+				}
+				if (parts.length > 2) {
+					ShaderLogger.LOGGER.warn("Unexpected extra values for boolean key " + key + " in shaders.properties: got " + value + ", but expected weather and optionally weatherParticles");
 				}
 			}
 
@@ -677,6 +691,19 @@ public class ShaderProperties {
 		}
 		customTextureCount++;
 		return true;
+	}
+
+	// One boolean token under the sibling-toggle grammar, or null (with
+	// the sibling warning) when the token is neither true/1 nor false/0.
+	private static OptionalBoolean parseBooleanToken(String key, String token) {
+		if ("true".equals(token) || "1".equals(token)) {
+			return OptionalBoolean.TRUE;
+		}
+		if ("false".equals(token) || "0".equals(token)) {
+			return OptionalBoolean.FALSE;
+		}
+		ShaderLogger.LOGGER.warn("Unexpected value for boolean key " + key + " in shaders.properties: got " + token + ", but expected either true or false");
+		return null;
 	}
 
 	private static void handleBooleanValue(String key, String value, BooleanConsumer handler) {
