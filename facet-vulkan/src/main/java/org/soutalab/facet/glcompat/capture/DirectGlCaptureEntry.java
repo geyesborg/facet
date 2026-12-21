@@ -521,23 +521,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     private static final boolean FN_CENSUS = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.debug.fnCensus");
 
     private static String fnCensusSummary() {
-        java.util.List<GlFn> rows = new java.util.ArrayList<>(TABLE);
-        rows.sort((a, b) -> Long.compare(b.calls, a.calls));
-        StringBuilder line = new StringBuilder("fn=[");
-        int named = 0;
-        for (GlFn fn : rows) {
-            if (fn.calls <= 0L) {
-                continue;
-            }
-            if (named > 0) {
-                line.append(' ');
-            }
-            line.append(fn.name).append('=').append(fn.calls);
-            if (++named >= 24) {
-                break;
-            }
-        }
-        return line.append(']').toString();
+        return DirectGlCaptureCensus.fnCensusSummary(TABLE);
     }
 
     // ---- duty 4: the font-window gate ------------------------------------------------------
