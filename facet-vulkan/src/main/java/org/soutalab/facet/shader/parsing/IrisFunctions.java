@@ -724,6 +724,15 @@ public class IrisFunctions {
 				// mix(vec3, vec3, bvec3) dropped the custom uniform.
 				IrisFunctions.addMixBoolSelector();
 
+				// GLSL fma(genType, genType, genType) was unregistered, so a
+				// custom uniform using fma(a, b, c) or fma(vec3(...), ...)
+				// failed to resolve and dropped, while mix/clamp resolve
+				// scalar and vec forms. Componentwise fused multiply-add.
+				IrisFunctions.<FFF2FFunction>add("fma",
+						(a, b, c) -> (float) Math.fma(a, b, c));
+				IrisFunctions.addVecVecVecTernary("fma",
+						(a, b, c) -> (float) Math.fma(a, b, c));
+
 				IrisFunctions.<II2IFunction>addVectorizable("step", (edge, x) -> (x < edge) ? 0 : 1);
 				IrisFunctions.addIntVecBinary("step", (edge, x) -> (x < edge) ? 0 : 1);
 				IrisFunctions.<FF2FFunction>add("step", (edge, x) -> (x < edge) ? 0 : 1);
