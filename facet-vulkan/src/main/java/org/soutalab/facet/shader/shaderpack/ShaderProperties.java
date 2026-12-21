@@ -185,13 +185,13 @@ public class ShaderProperties {
             final String key = (String) keyObject;
             final String value = (String) valueObject;
 
-			if ("texture.noise".equals(key)) {
+			if (isKnownKey(key, "texture.noise")) {
 				handledKeys.add(key);
 				noiseTexturePath = value;
 				return;
 			}
 
-			if ("clouds".equals(key)) {
+			if (isKnownKey(key, "clouds")) {
 				handledKeys.add(key);
 				String token = singleToken(value);
 				if ("off".equals(token)) {
@@ -209,7 +209,7 @@ public class ShaderProperties {
 				}
 			}
 
-			if ("dhClouds".equals(key)) {
+			if (isKnownKey(key, "dhClouds")) {
 				handledKeys.add(key);
 				String token = singleToken(value);
 				if ("off".equals(token)) {
@@ -221,7 +221,7 @@ public class ShaderProperties {
 				}
 			}
 
-			if ("shadow.culling".equals(key)) {
+			if (isKnownKey(key, "shadow.culling")) {
 				handledKeys.add(key);
 				String token = singleToken(value);
 				if ("false".equals(token)) {
@@ -273,7 +273,7 @@ public class ShaderProperties {
 			handleBooleanDirective(key, value, "supportsColorCorrection", bool -> supportsColorCorrection = bool);
 			handleIntDirective(key, value, "fallbackTex", val -> fallbackTex = val);
 
-			if ("weather".equals(key)) {
+			if (isKnownKey(key, "weather")) {
 				handledKeys.add(key);
 				// Same boolean grammar as every sibling toggle
 				// (handleBooleanDirective): true/1 and false/0 land, a
@@ -296,7 +296,7 @@ public class ShaderProperties {
 				}
 			}
 
-			if ("particles.ordering".equals(key)) {
+			if (isKnownKey(key, "particles.ordering")) {
 				handledKeys.add(key);
 				Optional<ParticleRenderingSettings> settings = ParticleRenderingSettings.fromString(value.trim().toUpperCase(Locale.ROOT));
 				if (settings.isPresent()) {
@@ -719,6 +719,18 @@ public class ShaderProperties {
 		return true;
 	}
 
+	// A fixed known directive key in any case: a pack writing
+	// CLOUDS=off / SUN=false / SLIDERS=... means the same directive
+	// as the canonical spelling, like the any-case values those
+	// directives already accept (clouds=OFF, sun=TRUE) and the
+	// any-case known keys of the neighbouring CIT/CTM/sky/colors
+	// families. Prefixed families (scale., blend., profile.,
+	// screen.<name>) keep their exact prefixes; names inside
+	// values keep their case.
+	private static boolean isKnownKey(String key, String expectedKey) {
+		return expectedKey.equalsIgnoreCase(key);
+	}
+
 	// Single-token directive values (clouds, dhClouds, shadow.culling,
 	// the boolean toggles) compared against the raw properties value,
 	// so a trailing space or a capitalised spelling (clouds=OFF,
@@ -756,7 +768,7 @@ public class ShaderProperties {
 	}
 
 	private void handleBooleanDirective(String key, String value, String expectedKey, Consumer<OptionalBoolean> handler) {
-		if (!expectedKey.equals(key)) {
+		if (!isKnownKey(key, expectedKey)) {
 			return;
 		}
 
@@ -773,7 +785,7 @@ public class ShaderProperties {
 	}
 
 	private boolean handleIntDirective(String key, String value, String expectedKey, Consumer<Integer> handler) {
-		if (!expectedKey.equals(key)) {
+		if (!isKnownKey(key, expectedKey)) {
 			return false;
 		}
 
@@ -810,7 +822,7 @@ public class ShaderProperties {
 	}
 
 	private boolean handleColumnCountDirective(String key, String value, Consumer<Integer> handler) {
-		if (!"screen.columns".equals(key)) {
+		if (!isKnownKey(key, "screen.columns")) {
 			return false;
 		}
 
@@ -902,7 +914,7 @@ public class ShaderProperties {
 	}
 
 	private void handleWhitespacedListDirective(String key, String value, String expectedKey, Consumer<List<String>> handler) {
-		if (!expectedKey.equals(key)) {
+		if (!isKnownKey(key, expectedKey)) {
 			return;
 		}
 
