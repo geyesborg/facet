@@ -863,4 +863,117 @@ class HudCacheRuntimeContractTest {
         assertTrue(HudCacheRuntime.presentable(),
                 "a fresh wired cycle makes the front face presentable again");
     }
+
+    @Test
+    void disableDefersReleaseUntilNextFrameHead() {
+        HudCacheTarget target = allocatedFakeTarget(854, 480);
+        HudCacheRuntime.bindForTest(new HudScheduler(1_000L, 10_000_000L, 4), target);
+        RecordingCompositeSeat seat = new RecordingCompositeSeat();
+        HudCacheRuntime.registerCompositeSeat(seat);
+        HudCacheRuntime.configure(true, 20);
+        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        HudCacheRuntime.onFrameEnd(4_000L);
+        assertTrue(HudCacheRuntime.presentable());
+
+        // Disable (settings Apply, between frames): presentation closes at once, but
+        // the face images must survive until the next frame head - a deferred
+        // composite captured earlier may still replay against them, and submitted
+        // GPU work may still read the front face.
+        HudCacheRuntime.configure(false, 20);
+        assertFalse(HudCacheRuntime.presentable(),
+                "disable clears presentable synchronously");
+        assertFalse(HudCacheRuntime.canSkipCachedElements());
+        HudCacheRuntime.compositeFrontIfReady();
+        assertTrue(seat.compositedFaces.isEmpty(),
+                "nothing composites after disable, even while the images stand");
+        assertTrue(target.allocated(),
+                "disable must not destroy the face images synchronously");
+        assertEquals(0L, target.releasesMade());
+
+        // The next frame head performs the deferred release exactly once.
+        assertNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        assertFalse(target.allocated(), "the frame head releases the deferred images");
+        assertEquals(3L, target.releasesMade(), "both faces and the depth claim");
+        assertEquals(0L, HudCacheRuntime.snapshot().allocatedBytes());
+        assertNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        assertEquals(3L, target.releasesMade(), "the release is one-shot");
+    }
+
+    @Test
+    void reEnableBeforeFrameHeadCancelsPendingRelease() {
+        HudCacheTarget target = allocatedFakeTarget(854, 480);
+        HudCacheRuntime.bindForTest(new HudScheduler(1_000L, 10_000_000L, 4), target);
+        RecordingCompositeSeat seat = new RecordingCompositeSeat();
+        HudCacheRuntime.registerCompositeSeat(seat);
+        HudCacheRuntime.configure(true, 20);
+        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        HudCacheRuntime.onFrameEnd(4_000L);
+        assertTrue(HudCacheRuntime.presentable());
+        long allocations = target.allocationsMade();
+
+        // Off and back on within one settings Apply (or a save-failure rollback)
+        // before any frame head runs: the pending release is cancelled, the images
+        // stand, but the face cleared at disable must not present again - only a
+        // fresh cycle reopens presentable, into the same allocation.
+        HudCacheRuntime.configure(false, 20);
+        HudCacheRuntime.configure(true, 20);
+        HudCacheRuntime.onFrameHead(854, 480, 4);
+        assertTrue(target.allocated(),
+                "re-enable before the frame head cancels the pending release");
+        assertEquals(0L, target.releasesMade());
+        assertEquals(allocations, target.allocationsMade());
+        assertFalse(HudCacheRuntime.presentable(),
+                "the cancelled release does not resurrect the cleared front face");
+        assertFalse(HudCacheRuntime.canSkipCachedElements());
+
+        HudCacheRuntime.invalidate(HudCacheRuntime.Invalidation.STRUCTURAL);
+        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        HudCacheRuntime.onFrameEnd(4_000L);
+        assertTrue(HudCacheRuntime.presentable(),
+                "a fresh cycle presents again into the retained allocation");
+        assertEquals(allocations, target.allocationsMade());
+    }
+
+    @Test
+    void cancelReleaseMidCycleRestartsFromPassZero() {
+        HudCacheTarget target = allocatedFakeTarget(854, 480);
+        HudCacheRuntime.bindForTest(new HudScheduler(1_000L, 1_500_000L, 4), target);
+        HudCacheRuntime.registerCompositeSeat(new RecordingCompositeSeat());
+        HudCacheRuntime.configure(true, 20);
+
+        // Multi-pass cycle whose pass 0 opens no capture window, so its back-face
+        // clear is never consumed. Filing each pass at 1 ms for its 1000 groups
+        // keeps the measured cost (and the 2-pass partition) stable.
+        HudPassPartition.Range first = HudCacheRuntime.onFrameHead(854, 480, 2000);
+        assertNotNull(first);
+        assertEquals(0, first.startInclusive());
+        HudCacheRuntime.onFrameEnd(1_000_000L);
+
+        // Disable and re-enable between pass frames, with no frame head between
+        // them: the pending release is cancelled and the allocation retained, so
+        // no realloc invalidates the scheduler. The cycle must still restart -
+        // resuming at pass 1 would capture over the back face's stale contents
+        // with the pass-0 clear dropped at disable, and present the ghost.
+        HudCacheRuntime.configure(false, 20);
+        HudCacheRuntime.configure(true, 20);
+        HudPassPartition.Range restarted = HudCacheRuntime.onFrameHead(854, 480, 2000);
+        assertNotNull(restarted);
+        assertEquals(0, restarted.startInclusive(),
+                "cancel-release must restart the cycle at pass 0, not resume mid-cycle");
+        assertTrue(HudCacheRuntime.consumeBackFaceClear(),
+                "the restarted pass 0 re-arms the back-face clear");
+        assertTrue(target.allocated(), "the release stays cancelled");
+        assertEquals(0L, target.releasesMade());
+        HudCacheRuntime.onFrameEnd(1_000_000L);
+
+        // Run the restarted cycle out (its pass count follows the measured cost):
+        // it must complete and present into the retained allocation.
+        for (int frames = 0; !HudCacheRuntime.presentable() && frames < 4; frames++) {
+            assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 2000),
+                    "the restarted cycle keeps filing passes until it flips");
+            HudCacheRuntime.onFrameEnd(1_000_000L);
+        }
+        assertTrue(HudCacheRuntime.presentable(),
+                "the restarted cycle presents into the retained allocation");
+    }
 }

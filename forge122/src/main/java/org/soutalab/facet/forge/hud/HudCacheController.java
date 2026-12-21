@@ -851,6 +851,13 @@ public final class HudCacheController {
         this.hotbarDrawAnimated = false;
         this.bridge.setRedirectToBackFace(false);
         if (!Boolean.TRUE.equals(enabledOverride)) {
+            // A disable defers the face-image release to the next frame head; this
+            // seat is that head, and it must still run while disabled or the
+            // release would never happen. One volatile read per HUD frame while
+            // off, and only while a release is actually owed.
+            if (HudCacheRuntime.hasPendingRelease()) {
+                HudCacheRuntime.onFrameHead(0, 0, 0);
+            }
             return;
         }
         Minecraft mc = Minecraft.getMinecraft();
