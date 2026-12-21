@@ -72,4 +72,17 @@ final class DirectGlCaptureTexLevelQueryTest {
         DirectGlCaptureTexLevelQuery.getTexLevelParameterNamed(
                 0, 0, GL_TEXTURE_WIDTH, 0L, false);
     }
+    @Test
+    void dispatchLevelParameterAnswersZeroForAnUnrecordedTarget() {
+        // Nothing is bound or recorded in this JVM, so the target resolves to no
+        // texture and every pname seat answers 0, including the component-size
+        // seat that answers 8 only when a level record exists.
+        assertEquals(0, DirectGlCaptureTexLevelQuery.texLevelParam(
+                GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH));
+        assertEquals(0, DirectGlCaptureTexLevelQuery.texLevelParam(
+                GL_TEXTURE_2D, 0, 0x1005)); // GL_TEXTURE_BORDER
+        assertEquals(0, DirectGlCaptureTexLevelQuery.texLevelParam(
+                GL_TEXTURE_2D, 0, 0x805C)); // GL_TEXTURE_RED_SIZE
+    }
+
 }
