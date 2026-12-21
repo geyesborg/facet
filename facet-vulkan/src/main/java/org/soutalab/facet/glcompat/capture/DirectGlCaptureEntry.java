@@ -1881,54 +1881,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      */
     public static void clearBufferRoute(int targetOrName, boolean named, long offset, long size, long data) {
         DirectGlCaptureEntry entry = installed;
-        if (entry == null || data != 0L) {
+        if (entry == null) {
             return;
         }
         int name = named ? targetOrName : entry.boundBuffer(targetOrName);
-        if (name == 0) {
-            return;
-        }
-        long capacity;
-        try {
-            NativeGeometryBuffer nativeBuffer = NativeGeometryBuffer.find(name);
-            if (nativeBuffer != null) {
-                capacity = nativeBuffer.byteSize();
-                if (offset < 0L || offset >= capacity) {
-                    return;
-                }
-                if (size <= 0L) {
-                    size = capacity - offset;
-                }
-                if (BufferStorageRecord.mapRangeOffset(offset, size, capacity) < 0L) {
-                    return;
-                }
-                byte[] zeros = new byte[(int) Math.min(size, 1 << 16)];
-                long written = 0L;
-                while (written < size) {
-                    int chunk = (int) Math.min(size - written, zeros.length);
-                    nativeBuffer.write(offset + written, java.nio.ByteBuffer.wrap(zeros, 0, chunk));
-                    written += chunk;
-                }
-                return;
-            }
-        } catch (RuntimeException error) {
-            return;
-        }
-        ByteBuffer storage = GlsmBufferState.current().storage(name);
-        if (storage == null) {
-            return;
-        }
-        capacity = BufferStorageRecord.current().logicalSizeOf(name, storage.capacity());
-        if (offset < 0L || offset >= capacity) {
-            return;
-        }
-        if (size <= 0L) {
-            size = capacity - offset;
-        }
-        if (BufferStorageRecord.mapRangeOffset(offset, size, capacity) < 0L) {
-            return;
-        }
-        MemoryUtil.memSet(MemoryUtil.memAddress(storage) + offset, 0, size);
+        DirectGlCaptureBufferRoutes.clearBuffer(name, offset, size, data);
     }
 
     /** The transformer's {@code glClear} route: the clear latch on the entry. */
@@ -1943,99 +1900,38 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     public static void readBufferRoute(int target, long offset, long size, long out) {
         DirectGlCaptureEntry entry = installed;
         if (entry != null) {
-            readBuffer(entry.boundBuffer(target), offset, size, out);
+            DirectGlCaptureBufferRoutes.readBuffer(entry.boundBuffer(target), offset, size, out);
         }
     }
 
     /** The DSA spelling of the buffer readback. */
     public static void readNamedBufferRoute(int name, long offset, long size, long out) {
-        readBuffer(name, offset, size, out);
+        DirectGlCaptureBufferRoutes.readBuffer(name, offset, size, out);
     }
 
+    /** Name-resolved readback seat kept for reflective callers; the body lives in the routes owner. */
     private static void readBuffer(int name, long offset, long size, long out) {
-        if (name == 0 || out == 0L || offset < 0L || size <= 0L) {
-            return;
-        }
-        ByteBuffer view;
-        long capacity;
-        try {
-            NativeGeometryBuffer nativeBuffer = NativeGeometryBuffer.find(name);
-            view = nativeBuffer != null ? nativeBuffer.compatibilityView() : GlsmBufferState.current().storage(name);
-            if (view == null) {
-                return;
-            }
-            capacity = nativeBuffer != null ? view.capacity()
-                    : BufferStorageRecord.current().logicalSizeOf(name, view.capacity());
-        } catch (RuntimeException error) {
-            return;
-        }
-        if (BufferStorageRecord.mapRangeOffset(offset, size, capacity) < 0L) {
-            return;
-        }
-        MemoryUtil.memCopy(MemoryUtil.memAddress(view) + offset, out, size);
+        DirectGlCaptureBufferRoutes.readBuffer(name, offset, size, out);
     }
 
     /** Copies a byte range between the two bound buffer mirrors. */
     public static void copyBufferRoute(int readTarget, int writeTarget, long readOffset, long writeOffset, long size) {
         DirectGlCaptureEntry entry = installed;
         if (entry != null) {
-            copyBuffer(entry.boundBuffer(readTarget), entry.boundBuffer(writeTarget), readOffset, writeOffset, size);
+            DirectGlCaptureBufferRoutes.copyBuffer(entry.boundBuffer(readTarget), entry.boundBuffer(writeTarget),
+                    readOffset, writeOffset, size);
         }
     }
 
     /** The DSA spelling of the buffer copy. */
     public static void copyNamedBufferRoute(int readBuffer, int writeBuffer, long readOffset, long writeOffset,
             long size) {
-        copyBuffer(readBuffer, writeBuffer, readOffset, writeOffset, size);
+        DirectGlCaptureBufferRoutes.copyBuffer(readBuffer, writeBuffer, readOffset, writeOffset, size);
     }
 
+    /** Name-resolved copy seat kept for reflective callers; the body lives in the routes owner. */
     private static void copyBuffer(int readName, int writeName, long readOffset, long writeOffset, long size) {
-        if (readName == 0 || writeName == 0 || readOffset < 0L || writeOffset < 0L || size <= 0L) {
-            return;
-        }
-        ByteBuffer source;
-        long readCapacity;
-        try {
-            NativeGeometryBuffer nativeRead = NativeGeometryBuffer.find(readName);
-            source = nativeRead != null ? nativeRead.compatibilityView() : GlsmBufferState.current().storage(readName);
-            if (source == null) {
-                return;
-            }
-            readCapacity = nativeRead != null ? source.capacity()
-                    : BufferStorageRecord.current().logicalSizeOf(readName, source.capacity());
-        } catch (RuntimeException error) {
-            return;
-        }
-        if (BufferStorageRecord.mapRangeOffset(readOffset, size, readCapacity) < 0L) {
-            return;
-        }
-        ByteBuffer slice = source.duplicate();
-        slice.position((int) readOffset);
-        slice.limit((int) (readOffset + size));
-        slice = slice.slice();
-        try {
-            NativeGeometryBuffer nativeWrite = NativeGeometryBuffer.find(writeName);
-            if (nativeWrite != null) {
-                if (BufferStorageRecord.mapRangeOffset(writeOffset, size, nativeWrite.byteSize()) >= 0L) {
-                    nativeWrite.write(writeOffset, slice);
-                }
-                return;
-            }
-            ByteBuffer destination = GlsmBufferState.current().storage(writeName);
-            if (destination != null && BufferStorageRecord.mapRangeOffset(writeOffset, size,
-                    BufferStorageRecord.current().logicalSizeOf(writeName, destination.capacity())) >= 0L) {
-                ByteBuffer out = destination.duplicate();
-                out.position((int) writeOffset);
-                out.put(slice);
-                // The destination write lands in the mirror only, like the sub-data
-                // route's: without this record an adopted copy of the destination
-                // never read as stale and kept serving the pre-copy bytes (the copy
-                // seat was the one mirror write with no generation record).
-                GlsmBufferState.current().noteStorageWrite(writeName, writeOffset, size);
-            }
-        } catch (RuntimeException ignored) {
-            // A closed or mapped destination keeps its previous content, as the GL copy would have refused.
-        }
+        DirectGlCaptureBufferRoutes.copyBuffer(readName, writeName, readOffset, writeOffset, size);
     }
 
     /** The transformer's {@code glBufferSubData} route, against the bound buffer. */
