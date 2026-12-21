@@ -35,6 +35,7 @@ class HudCacheControllerBatchingTest {
         boolean canSkip;
         boolean rebuilding;
         boolean presentable;
+        boolean compositeWired = true;
         org.soutalab.facet.vulkan.hud.HudPassPartition.Range range;
         boolean redirectActive;
         final List<Boolean> transitions = new ArrayList<>();
@@ -61,6 +62,11 @@ class HudCacheControllerBatchingTest {
         @Override
         public boolean presentable() {
             return this.presentable;
+        }
+
+        @Override
+        public boolean compositeWired() {
+            return this.compositeWired;
         }
 
         @Override
@@ -407,6 +413,9 @@ class HudCacheControllerBatchingTest {
         controller.beginHotbarTransitionFrame();
         assertEquals(1, bridge.structuralInvalidations,
                 "toggle-on spends exactly one structural invalidation");
+        // Non-final pass: the old front face composites this frame, so HOTBAR
+        // is suppressed behind it.
+        bridge.range = new org.soutalab.facet.vulkan.hud.HudPassPartition.Range(0, 2);
         RenderGameOverlayEvent.Pre suppressed = pre(ElementType.HOTBAR);
         controller.onOverlayPre(suppressed);
         assertTrue(suppressed.isCanceled(),
@@ -416,6 +425,22 @@ class HudCacheControllerBatchingTest {
         controller.onOverlayPost(post(ElementType.HOTBAR));
         assertEquals(Boolean.TRUE, controller.pendingHotbarLive(),
                 "suppressed HOTBAR must not commit a false observation");
+
+        // Final pass: frame end flips and composites the new face, which
+        // excludes HOTBAR, in this same frame. Suppressing here would drop
+        // the hotbar for one frame, so it draws live, still uncaptured.
+        bridge.range = new org.soutalab.facet.vulkan.hud.HudPassPartition.Range(
+                10, HudCacheController.CAPTURE_SLOT_COUNT);
+        RenderGameOverlayEvent.Pre finalPass = pre(ElementType.HOTBAR);
+        controller.onOverlayPre(finalPass);
+        assertFalse(finalPass.isCanceled(),
+                "final transition pass must not drop HOTBAR behind the flipping face");
+        assertFalse(bridge.redirectActive,
+                "final transition pass draws live, excluded from capture");
+        assertEquals(1, bridge.liveDraws);
+        assertEquals(1, bridge.transitionSkips);
+        controller.noteGuiItemDraw(glintingStack(), null);
+        controller.onOverlayPost(post(ElementType.HOTBAR));
 
         bridge.cycles++;
         controller.frameEnd(1L);
@@ -431,7 +456,7 @@ class HudCacheControllerBatchingTest {
         RenderGameOverlayEvent.Pre live = pre(ElementType.HOTBAR);
         controller.onOverlayPre(live);
         assertFalse(live.isCanceled());
-        assertEquals(1, bridge.liveDraws);
+        assertEquals(2, bridge.liveDraws);
         controller.noteGuiItemDraw(glintingStack(), null);
         controller.onOverlayPost(post(ElementType.HOTBAR));
         RenderGameOverlayEvent.Pre health = pre(ElementType.HEALTH);
@@ -529,6 +554,27 @@ class HudCacheControllerBatchingTest {
         bridge.cycles++;
         controller.frameEnd(1L);
         assertTrue(controller.hotbarLiveAnimated());
+    }
+
+    @Test
+    void pendingToggleOnDrawsLiveWhenNoCompositeSeatPresentsFrontFace() {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.rebuilding = true;
+        bridge.presentable = true;
+        bridge.compositeWired = false;
+        bridge.range = new org.soutalab.facet.vulkan.hud.HudPassPartition.Range(0, 2);
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+        controller.noteHotbarObservation(true);
+        controller.beginHotbarTransitionFrame();
+
+        RenderGameOverlayEvent.Pre hotbar = pre(ElementType.HOTBAR);
+        controller.onOverlayPre(hotbar);
+        assertFalse(hotbar.isCanceled(),
+                "a front face nobody composites cannot cover a suppression");
+        assertFalse(bridge.redirectActive);
+        assertEquals(1, bridge.liveDraws);
+        assertEquals(0, bridge.transitionSkips);
     }
 
     @Test
