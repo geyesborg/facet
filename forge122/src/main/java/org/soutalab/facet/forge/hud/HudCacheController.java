@@ -370,6 +370,21 @@ public final class HudCacheController {
      */
     void noteHotbarObservation(boolean animated) {
         this.observedHotbarAnimated = animated;
+        if (LIVE_BY_NAME.contains(RenderGameOverlayEvent.ElementType.HOTBAR.name())) {
+            // User-live: HOTBAR already draws live and capture cycles exclude it
+            // from the front face, so the observation is absorbed into the
+            // applied classification at once. Scheduling a toggle-on here would
+            // survive an exclusion removal that happens before the next active
+            // frame head (settings screen bypass) and then suppress HOTBAR
+            // behind a front face that already excludes it.
+            this.hotbarLiveAnimated = animated;
+            if (this.pendingHotbarLive != null) {
+                clearPendingHotbarTransition();
+            } else {
+                publishHotbarLiveState();
+            }
+            return;
+        }
         if (this.pendingHotbarLive != null) {
             if (animated == this.pendingHotbarLive.booleanValue()) {
                 publishHotbarLiveState();
@@ -527,11 +542,14 @@ public final class HudCacheController {
      * rebuilding frame behind a completed front face: the front face is what covers a suppressed
      * element's presentation, so while no cycle has completed yet (the first cycle after the
      * cache enables) nothing is gated and every pass captures every element - a slower first
-     * capture, never a hole. A slot with no range (HIT frame) or no slot at all (-1) is never
-     * gated.
+     * capture, never a hole. The same holds while no composite seat is wired: a front face
+     * nobody composites covers nothing, so nothing is gated (the redirect no-ops unwired and
+     * elements draw on main). A slot with no range (HIT frame) or no slot at all (-1) is
+     * never gated.
      */
     private boolean slotGatedOut(int slot) {
-        if (slot < 0 || !this.bridge.rebuilding() || !this.bridge.presentable()) {
+        if (slot < 0 || !this.bridge.rebuilding() || !this.bridge.presentable()
+                || !this.bridge.compositeWired()) {
             return false;
         }
         HudPassPartition.Range range = this.bridge.currentPassRange();
