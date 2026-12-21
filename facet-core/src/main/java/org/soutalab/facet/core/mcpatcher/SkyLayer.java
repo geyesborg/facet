@@ -438,7 +438,13 @@ public final class SkyLayer {
         }
 
         Set<Weather> weather = parseWeather(props, warnings);
+        if (weather == null) {
+            return ParseResult.rejected("weather has no valid token", warnings);
+        }
         Set<String> biomes = parseBiomes(props, warnings);
+        if (biomes == null) {
+            return ParseResult.rejected("biomes has no valid biome or is truncated", warnings);
+        }
         List<IntRange> heights = parseRangeList(props.tokens("heights"), "heights", warnings);
         if (heights == null) {
             return ParseResult.rejected("heights has no valid range or is truncated", warnings);
@@ -783,6 +789,13 @@ public final class SkyLayer {
         }
     }
 
+    /**
+     * Parses {@code weather=}. An absent key defaults to clear-only. A key that is present but
+     * yields no valid token returns null, mirroring {@code heights=}/{@code days=}: the empty set
+     * would give the layer a weather weight of 0 in every weather, so it would silently never
+     * draw, and the caller rejects the layer instead. An unknown token beside a valid one only
+     * warns.
+     */
     private static Set<Weather> parseWeather(McPatcherProperties props, List<String> warnings) {
         if (!props.contains("weather")) {
             return Collections.unmodifiableSet(EnumSet.of(Weather.CLEAR));
@@ -796,26 +809,35 @@ public final class SkyLayer {
                 default -> warnings.add("unknown weather token '" + token + "' ignored");
             }
         }
-        return Collections.unmodifiableSet(set);
+        return set.isEmpty() ? null : Collections.unmodifiableSet(set);
     }
 
+    /**
+     * Parses {@code biomes=}. An absent key is an empty (unconstrained) set. A key that is present
+     * but yields no valid biome, or that names more than {@link #MAX_LIST_ENTRIES} distinct valid
+     * biomes, returns null, mirroring {@code heights=}/{@code days=}: an empty set would silently
+     * widen the layer to every biome and a truncated one would silently drop the tail the pack
+     * asked for, so the caller rejects the layer instead. An unparseable token beside a valid one
+     * only warns, by name; duplicates past the cap lose nothing and do not reject.
+     */
     private static Set<String> parseBiomes(McPatcherProperties props, List<String> warnings) {
-        List<String> tokens = props.tokens("biomes");
-        if (tokens.isEmpty()) {
+        if (!props.contains("biomes")) {
             return Set.of();
         }
         Set<String> out = new LinkedHashSet<>();
-        for (String token : tokens) {
-            if (out.size() >= MAX_LIST_ENTRIES) {
-                warnings.add("biomes list truncated at " + MAX_LIST_ENTRIES);
-                break;
-            }
+        for (String token : props.tokens("biomes")) {
             String norm = normalizeBiomeName(token);
-            if (norm != null) {
+            if (norm == null) {
+                warnings.add("invalid biomes token '" + token + "' ignored");
+            } else if (!out.contains(norm)) {
+                if (out.size() >= MAX_LIST_ENTRIES) {
+                    warnings.add("biomes list truncated at " + MAX_LIST_ENTRIES);
+                    return null;
+                }
                 out.add(norm);
             }
         }
-        return Collections.unmodifiableSet(out);
+        return out.isEmpty() ? null : Collections.unmodifiableSet(out);
     }
 
     /**
