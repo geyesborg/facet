@@ -543,6 +543,16 @@ public class ShaderProperties {
 
 				final TextureStage stage = optionalTextureStage.get();
 
+				// An empty value names no texture: stored as-is it lands
+				// as a phantom empty-path PNGDefinition below, after
+				// spending a custom-texture cap slot. Refuse
+				// log-and-drop like the empty texture.noise path,
+				// before the slot is spent.
+				if (value.strip().isEmpty()) {
+					ShaderLogger.LOGGER.warn("Ignoring malformed texture directive \"" + key
+							+ "\" in shaders.properties: expected a texture path");
+					return;
+				}
 				if (!acceptCustomTexture(key)) {
 					return;
 				}
@@ -588,7 +598,7 @@ public class ShaderProperties {
 				customTexAmount++;
 				customTexturePatching.put(new Tri<>(samplerName, TextureType.TEXTURE_2D, stage), newSamplerName);
 				customTextures.computeIfAbsent(stage, _stage -> new Object2ObjectLinkedOpenHashMap<>())
-						.put(newSamplerName, new TextureDefinition.PNGDefinition(value));
+						.put(newSamplerName, new TextureDefinition.PNGDefinition(parts[0]));
 			});
 
 			handleTwoArgDirective("flip.", key, value, true, (pass, buffer) -> {
@@ -631,6 +641,16 @@ public class ShaderProperties {
 				if (samplerName.isEmpty()) {
 					ShaderLogger.LOGGER.warn("Ignoring malformed customTexture directive \"" + key
 							+ "\" in shaders.properties: expected customTexture.<name>");
+					return;
+				}
+				// An empty value names no texture: parseTextureDefinition
+				// would store a phantom empty-path PNGDefinition, and
+				// acceptCustomTexture below spends a capped slot on it
+				// before the value is judged. Refuse log-and-drop like
+				// the empty texture.noise path, before the slot is spent.
+				if (value.strip().isEmpty()) {
+					ShaderLogger.LOGGER.warn("Ignoring malformed customTexture directive \"" + key
+							+ "\" in shaders.properties: expected a texture path");
 					return;
 				}
 				if (!acceptCustomTexture(key)) {
@@ -1342,8 +1362,18 @@ public class ShaderProperties {
 		final String[] parts = value.strip().split("\\s+");
 
 		if (parts.length == 1) {
-			// PNG texture - just a path
-			return new TextureDefinition.PNGDefinition(value);
+			// PNG texture - just a path. The stripped token, as the
+			// raw forms below take parts[0]: the raw value kept any
+			// trailing padding as part of a dead path, and an empty
+			// value ("".split is [""]) landed as a phantom
+			// empty-path texture. Callers refuse empty values
+			// before spending a cap slot; this keeps the parser
+			// itself honest.
+			if (parts[0].isEmpty()) {
+				ShaderLogger.LOGGER.warn("Ignoring texture directive for {}: expected a texture path", key);
+				return null;
+			}
+			return new TextureDefinition.PNGDefinition(parts[0]);
 		}
 
 		// The declared type must match the arity's dimension count:
