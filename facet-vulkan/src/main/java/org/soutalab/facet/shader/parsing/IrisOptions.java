@@ -19,8 +19,11 @@ public class IrisOptions {
 	static final BinaryOp MoreThanOrEquals = new BinaryOp("moreThanOrEquals", 2);
 	static final BinaryOp Equals = new BinaryOp("equals", 3);
 	static final BinaryOp NotEquals = new BinaryOp("notEquals", 3);
+	// Logical operators in GLSL order: && binds tighter than ^^,
+	// which binds tighter than ||.
 	static final BinaryOp And = new BinaryOp("and", 4);
-	static final BinaryOp Or = new BinaryOp("or", 5);
+	static final BinaryOp Xor = new BinaryOp("xor", 5);
+	static final BinaryOp Or = new BinaryOp("or", 6);
 	static final UnaryOp Not = new UnaryOp("not");
 	static final UnaryOp Negate = new UnaryOp("negate");
 
@@ -45,6 +48,7 @@ public class IrisOptions {
 		builder.addBinaryOp("≥", MoreThanOrEquals);
 
 		builder.addBinaryOp("&&", And);
+		builder.addBinaryOp("^^", Xor);
 		builder.addBinaryOp("||", Or);
 
 		builder.addUnaryOp("!", Not);
