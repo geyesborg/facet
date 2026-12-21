@@ -1293,6 +1293,23 @@ public class ShaderProperties {
 					+ "\" in shaders.properties: bad program name \"" + program + "\"");
 			return;
 		}
+		// An empty/blank gate expression names no condition:
+		// stored verbatim it evaluates as true downstream
+		// (ProgramEnablement reads a blank expression as an
+		// open gate), so an any-case duplicate key
+		// (PROGRAM.composite.enabled= after
+		// program.composite.enabled=false, a distinct
+		// Properties key) silently overwrote the genuine
+		// gate and ran the program unconditionally. Refuse
+		// log-and-drop like the empty texture.noise and
+		// texture./customTexture. values; a named,
+		// dimension-qualified or compound expression is
+		// stored verbatim, unchanged.
+		if (value.isBlank()) {
+			ShaderLogger.LOGGER.warn("Ignoring malformed program directive \"" + key
+					+ "\" in shaders.properties: expected program.<program>.enabled=<expression>");
+			return;
+		}
 		handler.accept(program);
 	}
 
