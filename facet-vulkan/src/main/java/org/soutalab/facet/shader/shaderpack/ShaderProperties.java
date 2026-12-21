@@ -604,6 +604,21 @@ public class ShaderProperties {
 					return;
 				}
 
+				// Only the canonical spelling names a buffer:
+				// indirect.composite=+1 / =01 / =-0 parse to 1/1/0
+				// and silently overwrite the genuine indirect entry
+				// for that pass depending on file order, the alias
+				// shape parseBufferObject already refuses for
+				// bufferObject.01/+1/-0. Refuse log-and-drop;
+				// canonical 0-8, the reserved-range refusal and
+				// offset validation below are unchanged.
+				if (!locations[0].equals(Integer.toString(buffer))) {
+					ShaderLogger.LOGGER.error("Unable to use indirect directive for " + pass
+							+ ": invalid buffer index \"" + locations[0]
+							+ "\", expected indirect.<pass>=<0-8> <offset>: " + value);
+					return;
+				}
+
 				if (buffer < 0 || buffer > 8) {
 					ShaderLogger.LOGGER.error("Unable to use indirect directive for " + pass
 							+ ": SSBO index " + buffer + " is outside 0-8, buffers 9+ are reserved: " + value);
