@@ -330,6 +330,15 @@ public class IrisFunctions {
 			IrisFunctions.addRelationalVecBinary("greaterThan", (a, b) -> a > b, (a, b) -> a > b);
 			IrisFunctions.addRelationalVecBinary("lessThanEqual", (a, b) -> a <= b, (a, b) -> a <= b);
 			IrisFunctions.addRelationalVecBinary("greaterThanEqual", (a, b) -> a >= b, (a, b) -> a >= b);
+			// Scalar-broadcast mirrors of the relational forms
+			// above, as step/min/max already broadcast:
+			// lessThan(sunVec, 0.5), lessThan(0.5, sunVec) and
+			// the ivec/int mirrors lessThan(cell, 240) /
+			// lessThan(0, cell) dropped the custom uniform.
+			IrisFunctions.addRelationalScalarBroadcast("lessThan", (a, b) -> a < b, (a, b) -> a < b);
+			IrisFunctions.addRelationalScalarBroadcast("greaterThan", (a, b) -> a > b, (a, b) -> a > b);
+			IrisFunctions.addRelationalScalarBroadcast("lessThanEqual", (a, b) -> a <= b, (a, b) -> a <= b);
+			IrisFunctions.addRelationalScalarBroadcast("greaterThanEqual", (a, b) -> a >= b, (a, b) -> a >= b);
 		}
 		{
 
@@ -3768,6 +3777,78 @@ public class IrisFunctions {
 					boolean[] out = new boolean[a.length];
 					for (int i = 0; i < a.length; i++) {
 						out[i] = intOp.apply(a[i], b[i]);
+					}
+					functionReturn.objectReturn = out;
+				}
+			});
+		}
+	}
+
+	// Scalar-broadcast relational forms beside the vec-vec forms
+	// above: (vecN, float), (float, vecN), (ivecN, int) and
+	// (int, ivecN) returning a fresh bvec, the scalar compared
+	// against every component. Components are copied out before
+	// the next parameter is evaluated; ivec forms carry
+	// priority 1 like the vec-vec ivec forms.
+	static void addRelationalScalarBroadcast(String name, FloatRelationalOp floatOp, IntRelationalOp intOp) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType floatType = floatVecType(size);
+			VectorType boolType = VectorType.of(Type.Boolean, size);
+			add(name, new AbstractTypedFunction(boolType, new Type[]{floatType, Type.Float}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float[] a = floatVecComponents(functionReturn.objectReturn);
+					params[1].evaluateTo(context, functionReturn);
+					float b = functionReturn.floatReturn;
+					boolean[] out = new boolean[a.length];
+					for (int i = 0; i < a.length; i++) {
+						out[i] = floatOp.apply(a[i], b);
+					}
+					functionReturn.objectReturn = out;
+				}
+			});
+			add(name, new AbstractTypedFunction(boolType, new Type[]{Type.Float, floatType}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float a = functionReturn.floatReturn;
+					params[1].evaluateTo(context, functionReturn);
+					float[] b = floatVecComponents(functionReturn.objectReturn);
+					boolean[] out = new boolean[b.length];
+					for (int i = 0; i < b.length; i++) {
+						out[i] = floatOp.apply(a, b[i]);
+					}
+					functionReturn.objectReturn = out;
+				}
+			});
+			VectorType intType = intVecType(size);
+			add(name, new AbstractTypedFunction(boolType,
+					new Parameter[]{new Parameter(intType), new Parameter(Type.Int)}, 1, true) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					int[] a = intVecComponents(functionReturn.objectReturn);
+					params[1].evaluateTo(context, functionReturn);
+					int b = functionReturn.intReturn;
+					boolean[] out = new boolean[a.length];
+					for (int i = 0; i < a.length; i++) {
+						out[i] = intOp.apply(a[i], b);
+					}
+					functionReturn.objectReturn = out;
+				}
+			});
+			add(name, new AbstractTypedFunction(boolType,
+					new Parameter[]{new Parameter(Type.Int), new Parameter(intType)}, 1, true) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					int a = functionReturn.intReturn;
+					params[1].evaluateTo(context, functionReturn);
+					int[] b = intVecComponents(functionReturn.objectReturn);
+					boolean[] out = new boolean[b.length];
+					for (int i = 0; i < b.length; i++) {
+						out[i] = intOp.apply(a, b[i]);
 					}
 					functionReturn.objectReturn = out;
 				}
