@@ -28,12 +28,18 @@ public enum CemVariableType {
         return key;
     }
 
-    /** Exact case-sensitive lookup, or {@code null} if unknown. */
+    /**
+     * Lookup by variable name in any case, or {@code null} if unknown.
+     * The axis-letter fields in the model parser already accept any
+     * case, so an animation target spelled {@code this.TX} means the
+     * tx variable, not an unresolvable target that rejects the
+     * whole model.
+     */
     public static CemVariableType parse(String name) {
         if (name == null) {
             return null;
         }
-        return switch (name) {
+        return switch (name.toLowerCase(java.util.Locale.ROOT)) {
             case "tx" -> TX;
             case "ty" -> TY;
             case "tz" -> TZ;
