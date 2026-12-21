@@ -1449,6 +1449,19 @@ public class IrisFunctions {
 			// Under-filled forms (vec4(ivec2)) stay unregistered.
 			addVectorConversionConstructors();
 
+			// GLSL splat, mixed and truncating boolean-vector
+			// constructors: bvec2(true), bvec3(flags, true),
+			// bvec4(bvec2, bvec2), bvec2(flags3). Only the
+			// exact-arity boolean forms were registered, so every
+			// splat or mixed bvec call failed to resolve and the
+			// custom uniform was dropped. Same shape rule as the
+			// float forms, plus the single-scalar splat the vec
+			// and ivec names already have.
+			for (int size = 2; size <= 4; size++) {
+				addBooleanVectorConstructors(size, new int[size], 0, 0);
+				add("bvec" + size, new MixedBooleanVectorConstructor(size, new Type[]{Type.Boolean}));
+			}
+
 			// Matrix constructors (hunt H4-04): the diagonal form of each size
 			// and the mat4 -> mat3 truncation, the shapes a pack can use to
 			// give a mat* custom uniform a value. Same-type copies resolve
@@ -2478,6 +2491,31 @@ public class IrisFunctions {
 			out[i] = sourceKind == 0 ? floats[i] != 0.0f : ints[i] != 0;
 		}
 		return out;
+	}
+
+	// Registers every legal mixed/truncating argument shape for one
+	// bvecN name, mirroring addFloatVectorConstructors. The
+	// all-scalar leaf is the exact-arity form registered in the
+	// static block; a second same-signature overload would trip the
+	// resolver's ambiguity check, so it is skipped. The splat shape
+	// is registered beside the call site.
+	static void addBooleanVectorConstructors(int size, int[] shape, int depth, int supplied) {
+		for (int components = 1; components <= 4; components++) {
+			shape[depth] = components;
+			if (supplied + components < size) {
+				addBooleanVectorConstructors(size, shape, depth + 1, supplied + components);
+				continue;
+			}
+			Type[] parameterTypes = new Type[depth + 1];
+			boolean allScalars = true;
+			for (int i = 0; i <= depth; i++) {
+				parameterTypes[i] = shape[i] == 1 ? Type.Boolean : VectorType.of(Type.Boolean, shape[i]);
+				allScalars &= shape[i] == 1;
+			}
+			if (!allScalars) {
+				add("bvec" + size, new MixedBooleanVectorConstructor(size, parameterTypes));
+			}
+		}
 	}
 
 	// Component-wise vec2/3/4 form of a scalar float unary common
