@@ -334,102 +334,28 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     }
 
     /**
-     * The extensions this converter advertises on the fabricated {@code GLCapabilities}: an
-     * explicit whitelist, derived from the converter's own evidence - an extension is claimed
-     * only when <b>every</b> entry point it defines passes {@link #isImplemented(String)} (a
-     * substantive table semantics or a direct route; a {@code SEM_NOOP} row and an unknown
-     * symbol do not count), the shader compiler accepts the stages the extension needs, and the
-     * sink executes the feature. Everything else advertises {@code false}, so a mod branching
-     * on extension presence falls back instead of walking a path whose calls would land on
-     * no-op trampolines and fail silently (Neon ruling via the GL45 advertising census:
-     * no global fake advertisement; the compat floor is carried by {@link GlContextTerms}).
-     * <p>
-     * The derivation, per entry (defining entry points in parentheses):
-     * <ul>
-     * <li>{@code GL_ARB_vertex_buffer_object} (glBindBuffer, glBufferData, glBufferSubData,
-     * glMapBuffer, glUnmapBuffer, gen/delete/is and the buffer queries - all substantive
-     * semantics);</li>
-     * <li>{@code GL_ARB_vertex_array_object} (glGenVertexArrays, glBindVertexArray,
-     * glDeleteVertexArrays, glIsVertexArray - all substantive);</li>
-     * <li>{@code GL_ARB_buffer_storage} (glBufferStorage, glNamedBufferStorage - both
-     * {@code SEM_BUFFER_DATA}; the mirror machinery is built on this storage);</li>
-     * <li>{@code GL_ARB_copy_image} (glCopyImageSubData - {@code SEM_COPY_IMAGE_SUB_DATA},
-     * served in full);</li>
-     * <li>{@code GL_ARB_multi_draw_indirect} (glMultiDrawArraysIndirect,
-     * glMultiDrawElementsIndirect - both direct routes into the multi-draw executor);</li>
-     * <li>{@code GL_ARB_compute_shader} (glDispatchCompute, glDispatchComputeIndirect - direct
-     * routes; the compiler's compute lowering and the sink's dispatch execute them);</li>
-     * <li>{@code GL_ARB_clip_control} (glClipControl - direct route into the clip-control
-     * ledger the present path consumes);</li>
-     * <li>{@code GL_ARB_framebuffer_object} and {@code GL_EXT_framebuffer_object} (the
-     * gen/delete/bind/is/status rows carry substantive semantics - {@code SEM_GEN},
-     * {@code SEM_DELETE}, {@code SEM_BIND_FRAMEBUFFER}, {@code SEM_IS_OBJECT},
-     * {@code SEM_FBO_COMPLETE}, {@code SEM_STATUS} for the two parameter queries - and the
-     * attach/storage/mipmap rows carry direct routes to the same {@code GLSMFramebuffer}
-     * destinations the legacy name switch already served them through, so the sink executes
-     * the whole defining set; measured as a live compat seat on 2026-12-07: VoxelMap reads
-     * {@code GL_EXT_framebuffer_object} once at class load and, finding it false, never
-     * creates the framebuffer its minimap renders through).</li>
-     * </ul>
-     * Deliberate under-claims, recorded rather than argued around: families whose defining
-     * calls are carried by the legacy name switch over {@code SEM_NOOP} rows (the shader
-     * lifecycle family, instanced draws, {@code glWaitSync},
-     * {@code glFlushMappedBufferRange}) fail the predicate by its own design and stay
-     * unadvertised until those rows gain substantive semantics or direct routes;
-     * {@code GL_ARB_draw_indirect} is incomplete on this surface - glDrawElementsIndirect
-     * carries a direct route but glDrawArraysIndirect is a counted no-op arrival here (its
-     * route serves transformed callers only), so the pair does not pass; the DSA and
-     * transform-feedback families have load-bearing members that are plain no-ops or not
-     * registered at all; storage images are refused by the compiler, so
-     * {@code GL_ARB_shader_image_load_store} stays unadvertised even though its two entry
-     * points are implemented. Individually registered functions keep executing when called
-     * directly - capability flags and function addresses are independent surfaces.
-     */
-    private static final java.util.Set<String> SUPPORTED_EXTENSIONS = java.util.Set.of(
-            "GL_ARB_vertex_buffer_object",
-            "GL_ARB_vertex_array_object",
-            "GL_ARB_buffer_storage",
-            "GL_ARB_copy_image",
-            "GL_ARB_multi_draw_indirect",
-            "GL_ARB_compute_shader",
-            "GL_ARB_clip_control",
-            "GL_ARB_framebuffer_object",
-            "GL_EXT_framebuffer_object");
-
-    /**
-     * {@return the extension-name set {@link #installFirstCapabilities()} hands to the
-     * capabilities constructor: the {@link #SUPPORTED_EXTENSIONS} whitelist plus the version
-     * pseudo-extensions up to the version the context terms advertise (read from
-     * {@link GlContextTerms}, the one source - a literal list here used to stop at OpenGL30
-     * while the terms already reported 3.3, so the flags and the version string told two
-     * stories)}.
+     * {@return the extension-name set the capabilities install hands to the
+     * constructor}. The whitelist and its derivation live in
+     * {@link DirectGlCaptureCensus} (issue #449); this delegating method
+     * keeps the entry's signature unchanged.
      */
     static java.util.Set<String> advertisedExtensionNames() {
-        java.util.Set<String> extensions = new java.util.HashSet<>(SUPPORTED_EXTENSIONS);
-        extensions.addAll(GlContextTerms.current().versionPseudoExtensions());
-        return extensions;
+        return DirectGlCaptureCensus.advertisedExtensionNames();
     }
 
     /**
      * {@return the whitelisted extension names in a stable order, for the
      * {@code GL_EXTENSIONS} string, {@code GL_NUM_EXTENSIONS} and
-     * {@code glGetStringi} answers on every surface}. Those answers used to name
-     * nothing, so a capabilities object rebuilt from them (the game's own
-     * {@code GL.createCapabilities} after display creation) lost every whitelisted
-     * flag the first install had set - measured 2026-12-11: VoxelMap read
-     * {@code GL_EXT_framebuffer_object=false} on both surfaces and never created
-     * its minimap framebuffer, although the whitelist and the first install both
-     * claimed it. The string answers and the capability flags are one story now.
+     * {@code glGetStringi} answers on every surface; the derivation is
+     * recorded on {@link DirectGlCaptureCensus#advertisedExtensions()}}.
      */
     public static java.util.List<String> advertisedExtensions() {
-        java.util.List<String> names = new java.util.ArrayList<>(SUPPORTED_EXTENSIONS);
-        java.util.Collections.sort(names);
-        return names;
+        return DirectGlCaptureCensus.advertisedExtensions();
     }
 
     /** {@return {@link #advertisedExtensions()} as the space-separated GL_EXTENSIONS string}. */
     public static String advertisedExtensionsString() {
-        return String.join(" ", advertisedExtensions());
+        return DirectGlCaptureCensus.advertisedExtensionsString();
     }
 
     /**
