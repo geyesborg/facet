@@ -10772,8 +10772,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // has no pair yet and the name's currently published image is the slot-0 colour
                 // image of another identity's live chain pair, adopt that pair's identity for this
                 // publication instead of creating an empty pair.
-                VulkanGlTexture published = VulkanTextureRegistry.captureStore()
-                        .existingExternal(glTextureName);
+                if (this.textureRegistry == null) {
+                    this.textureRegistry = this.owner.facet$registry();
+                }
+                VulkanGlTexture published = this.textureRegistry == null ? null
+                        : this.textureRegistry.existingExternal(glTextureName);
                 long publishedImage = published == null ? 0L : published.image();
                 long publishedOwner = offTarget.chainPairIdentityForImage(publishedImage);
                 long adopted = facet$doorAdoptionIdentity(identity,
