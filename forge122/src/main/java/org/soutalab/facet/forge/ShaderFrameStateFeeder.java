@@ -1615,21 +1615,24 @@ public final class ShaderFrameStateFeeder {
     }
 
     private static void writePlane(float[] out, int plane, float[] flat, int row3, int rowN, float sign) {
-        float a = flat[row3] + sign * flat[rowN];
-        float b = flat[4 + row3] + sign * flat[4 + rowN];
-        float c = flat[8 + row3] + sign * flat[8 + rowN];
-        float d = flat[12 + row3] + sign * flat[12 + rowN];
-        float length = (float) Math.sqrt(a * a + b * b + c * c);
-        if (length > 0.0f) {
+        // Normalise in double precision: a tiny shadowDistance makes the
+        // ortho scale huge, and squaring it in float overflowed to Infinity,
+        // collapsing the side planes to zero planes that cull nothing.
+        double a = flat[row3] + sign * flat[rowN];
+        double b = flat[4 + row3] + sign * flat[4 + rowN];
+        double c = flat[8 + row3] + sign * flat[8 + rowN];
+        double d = flat[12 + row3] + sign * flat[12 + rowN];
+        double length = Math.sqrt(a * a + b * b + c * c);
+        if (length > 0.0) {
             a /= length;
             b /= length;
             c /= length;
             d /= length;
         }
         int offset = plane * 4;
-        out[offset] = a;
-        out[offset + 1] = b;
-        out[offset + 2] = c;
-        out[offset + 3] = d;
+        out[offset] = (float) a;
+        out[offset + 1] = (float) b;
+        out[offset + 2] = (float) c;
+        out[offset + 3] = (float) d;
     }
 }
