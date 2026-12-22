@@ -107,7 +107,7 @@ public class ParsedString {
 			position += 1;
 		}
 
-		while (position < text.length() && Character.isDigit(text.charAt(position))) {
+		while (position < text.length() && isAsciiDigit(text.charAt(position))) {
 			position += 1;
 			digitsBefore += 1;
 		}
@@ -139,7 +139,7 @@ public class ParsedString {
 
 				int digitsAfter = 0;
 
-				while (position < text.length() && Character.isDigit(text.charAt(position))) {
+				while (position < text.length() && isAsciiDigit(text.charAt(position))) {
 					position += 1;
 					digitsAfter += 1;
 				}
@@ -179,7 +179,7 @@ public class ParsedString {
 			end += 1;
 		}
 		int digitsStart = end;
-		while (end < text.length() && Character.isDigit(text.charAt(end))) {
+		while (end < text.length() && isAsciiDigit(text.charAt(end))) {
 			end += 1;
 		}
 		return end > digitsStart ? end : position;
@@ -194,6 +194,14 @@ public class ParsedString {
 		}
 
 		return number;
+	}
+
+	// GLSL and option numbers write ASCII digits. Character.isDigit
+	// also accepts Unicode decimal digits (fullwidth, Arabic-Indic,
+	// ...), which would take a value no shader line can write as a
+	// number token.
+	private static boolean isAsciiDigit(char character) {
+		return character >= '0' && character <= '9';
 	}
 
 	private static boolean isAsciiWordCharacter(char character) {
