@@ -61,9 +61,9 @@ public class MutableOptionValues implements OptionValues {
 			// recognise the spelling stripped any-case instead of
 			// reading it as invalid and keeping the default.
 			String token = asciiTrim(value);
-			if (token.equalsIgnoreCase("false") || token.equals("0")) {
+			if (equalsAsciiIgnoreCase(token, "false") || token.equals("0")) {
 				booleanValue = OptionalBoolean.FALSE;
-			} else if (token.equalsIgnoreCase("true") || token.equals("1")) {
+			} else if (equalsAsciiIgnoreCase(token, "true") || token.equals("1")) {
 				booleanValue = OptionalBoolean.TRUE;
 			} else {
 				// Invalid value specified, ignore it
@@ -136,6 +136,23 @@ public class MutableOptionValues implements OptionValues {
 	@Override
 	public OptionSet getOptionSet() {
 		return options;
+	}
+
+	/** ASCII case-insensitive match only: equalsIgnoreCase also folds Unicode case (long-s to s). */
+	private static boolean equalsAsciiIgnoreCase(String token, String ascii) {
+		if (token.length() != ascii.length()) {
+			return false;
+		}
+		for (int i = 0; i < ascii.length(); i++) {
+			char c = token.charAt(i);
+			if (c >= 'A' && c <= 'Z') {
+				c = (char) (c + ('a' - 'A'));
+			}
+			if (c != ascii.charAt(i)) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/** Trims ASCII whitespace only; control pads stay part of the token. */
