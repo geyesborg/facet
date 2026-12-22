@@ -35,8 +35,13 @@ public record TagEntry(NamespacedId id, Map<String, String> propertyPredicates) 
 
 		Map<String, String> predicates = new HashMap<>();
 		for (int i = firstPredicate; i < fields.length; i++) {
-			String[] assignment = fields[i].split("=");
-			if (assignment.length == 2) {
+			String[] assignment = fields[i].split("=", -1);
+			if (assignment.length == 2 && !assignment[1].isEmpty()
+					&& !assignment[1].startsWith(",") && !assignment[1].endsWith(",")
+					&& !assignment[1].contains(",,")) {
+				// A comma lists alternate values for the property
+				// (axis=y,z), resolved as a union by FlatteningMap; an
+				// empty component is a malformed narrowing, refused below.
 				predicates.put(assignment[0], assignment[1]);
 			} else {
 				// Skipping it would widen the tag to every member the author meant to
