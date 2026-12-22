@@ -355,7 +355,7 @@ public class ShaderProperties {
 					return;
 				}
 				float scale, offsetX = 0.0f, offsetY = 0.0f;
-				String[] parts = value.strip().split("\\s+");
+				String[] parts = asciiSplit(value);
 
 				// The grammar is "scale" or "scale offsetX offsetY", each 0.0 to 1.0.
 				// Any other token count used to apply the first three and ignore the
@@ -400,7 +400,7 @@ public class ShaderProperties {
 				if (refuseWhitespacePassName(key, pass)) {
 					return;
 				}
-                final String[] parts = value.strip().split("\\s+");
+                final String[] parts = asciiSplit(value);
 
 				if (parts.length != 2) {
 					ShaderLogger.LOGGER.error("Unable to parse size.buffer directive for " + pass + ": " + value);
@@ -433,7 +433,7 @@ public class ShaderProperties {
 					return;
 				}
 
-                final String[] parts = value.strip().split("\\s+");
+                final String[] parts = asciiSplit(value);
 
 				// Exactly "<function> <reference>", like the neighbouring
 				// scale./size.buffer./blend. handlers refuse any other token
@@ -534,7 +534,7 @@ public class ShaderProperties {
 					return;
 				}
 
-                final String[] modeArray = value.strip().split("\\s+");
+                final String[] modeArray = asciiSplit(value);
 
 				if (modeArray.length != 4) {
 					ShaderLogger.LOGGER.error("Unable to parse blend directive for " + pass + ", expected 4 blend functions but got " + modeArray.length + ": " + value);
@@ -585,7 +585,7 @@ public class ShaderProperties {
 				// 4-byte aligned). Anything else log-and-drops like the
 				// neighbouring size.buffer/blend handlers - one line per
 				// directive, at parse time only.
-				final String[] locations = value.strip().split("\\s+");
+				final String[] locations = asciiSplit(value);
 
 				if (locations.length != 2) {
 					ShaderLogger.LOGGER.error("Unable to parse indirect directive for " + pass
@@ -1066,7 +1066,7 @@ public class ShaderProperties {
 
 	// Properties whitespace is ASCII: String.strip also removes
 	// em/ideographic/line-separator and other Unicode spaces, so a
-	// value padded with one landed as the canonical token/integer
+	// value padded with one landed as the canonical token/integer/pass override
 	// even though no properties file can mean that padding. Strip
 	// space/tab/CR/LF/VT/FF only (the set strip already removed
 	// among ASCII); Unicode padding stays in the token and the
@@ -1085,6 +1085,30 @@ public class ShaderProperties {
 
 	private static boolean isAsciiWhitespace(char c) {
 		return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0x0b || c == '\f';
+	}
+
+	// The pass directives (scale, size.buffer, alphaTest, blend,
+	// indirect) split their value on whitespace: String.strip
+	// before the split removed Unicode whitespace and the
+	// FS-GS-RS-US controls at the edges, and a token still padded
+	// with one landed anyway downstream (Float.parseFloat trims
+	// controls itself, AlphaTestFunction.fromString strips), so
+	// a padded value stored the canonical override even though
+	// properties whitespace is ASCII. Split on ASCII whitespace
+	// only and refuse a value whose tokens still carry Unicode
+	// or control padding whole, through each handler's existing
+	// arity log-and-drop; canonical tokens are unchanged.
+	private static String[] asciiSplit(String value) {
+		String[] parts = asciiStrip(value).split("\\s+");
+		for (String part : parts) {
+			for (int i = 0; i < part.length(); i++) {
+				char c = part.charAt(i);
+				if (c <= ' ' || Character.isWhitespace(c)) {
+					return new String[0];
+				}
+			}
+		}
+		return parts;
 	}
 
 	// One boolean token under the sibling-toggle grammar, or null (with
