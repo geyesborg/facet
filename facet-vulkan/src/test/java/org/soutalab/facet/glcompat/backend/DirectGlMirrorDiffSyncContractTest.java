@@ -264,7 +264,15 @@ final class DirectGlMirrorDiffSyncContractTest {
         int unmapEnd = source.indexOf("private void bufferData(GlFn fn, long[] c)", unmapStart);
         assertTrue(unmapEnd > unmapStart, "the raw dispatch unmap's end is found");
         String unmap = source.substring(unmapStart, unmapEnd);
-        assertTrue(unmap.contains("BufferStorageRecord.unmap(name)"),
+        assertTrue(unmap.contains("DirectGlCaptureBufferRoutes.unmapBuffer(bufferFor(fn, c))"),
+                "the raw dispatch unmap delegates to the buffer-routes owner");
+        String routes = Files.readString(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/capture/DirectGlCaptureBufferRoutes.java"))
+                .replace("\r\n", "\n");
+        int ownerStart = routes.indexOf("static boolean unmapBuffer(int name)");
+        assertTrue(ownerStart >= 0, "the owner's unmap exists");
+        String ownerUnmap = routes.substring(ownerStart, routes.indexOf("}", ownerStart));
+        assertTrue(ownerUnmap.contains("BufferStorageRecord.unmap(name)"),
                 "a mirror name's unmap goes through the record that records the flush");
     }
 
