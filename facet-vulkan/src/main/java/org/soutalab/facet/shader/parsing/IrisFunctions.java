@@ -356,6 +356,17 @@ public class IrisFunctions {
 			// declared bvecs dropped as unresolvable.
 			IrisFunctions.addBooleanVectorizedOnly("equal", (BB2BFunction) (a, b) -> a == b, false);
 			IrisFunctions.addBooleanVectorizedOnly("notEqual", (BB2BFunction) (a, b) -> a != b, true);
+			// GLSL equal/notEqual return a bvec component-wise; only
+			// the bool-returning forms above were registered, so a
+			// bvec custom uniform fed by equal(sunVec, vec3(0.0)),
+			// notEqual(cell, ivec3(0)) or equal(flagsA, flagsB)
+			// dropped while lessThan and friends resolve to a bvec.
+			// The resolver keys on return type, so the bvec forms
+			// sit beside the bool forms without ambiguity.
+			IrisFunctions.addRelationalVecBinary("equal", (a, b) -> a == b, (a, b) -> a == b);
+			IrisFunctions.addRelationalVecBinary("notEqual", (a, b) -> a != b, (a, b) -> a != b);
+			IrisFunctions.<BB2BFunction>addVectorized("equal", (a, b) -> a == b);
+			IrisFunctions.<BB2BFunction>addVectorized("notEqual", (a, b) -> a != b);
 			// Logical and/or short-circuit (0.3 #343, q-facet-v040-0945):
 			// a false first operand decides "and", a true first operand
 			// decides "or", and the second operand is not evaluated.
