@@ -125,7 +125,16 @@ public final class PackFont {
                     } else if (canonicalWidth[index] || overrides[index] >= 0) {
                         continue;
                     }
-                    float width = Float.parseFloat(properties.getProperty(key).strip());
+                    String widthValue = asciiTrim(properties.getProperty(key));
+                    // Float.parseFloat trims with String.trim itself, so a
+                    // control pad would still land; refuse a value whose
+                    // edges carry a non-ASCII-whitespace pad.
+                    if (!widthValue.isEmpty()
+                            && (isPad(widthValue.charAt(0))
+                                    || isPad(widthValue.charAt(widthValue.length() - 1)))) {
+                        throw new NumberFormatException("padded width");
+                    }
+                    float width = Float.parseFloat(widthValue);
                     if (Float.isFinite(width) && width >= 0 && width <= 64) {
                         overrides[index] = Math.round(width);
                         hasOverrides = true;
@@ -145,7 +154,7 @@ public final class PackFont {
                 }
             }
         }
-        blur = blur == null ? "" : blur.strip();
+        blur = blur == null ? "" : asciiTrim(blur);
         boolean blurOn = blur.equalsIgnoreCase("true") || blur.equalsIgnoreCase("on");
         boolean blurOff = blur.equalsIgnoreCase("false") || blur.equalsIgnoreCase("off");
         if (!alternate && !hd && !hasOverrides && !blurOn) return null;
@@ -167,6 +176,26 @@ public final class PackFont {
             advances[index] = overrides[index] >= 0 ? overrides[index] : index == 32 ? 4 : Math.round(measured) + 1;
         }
         return new Metrics(ink, advances, linear);
+    }
+
+    // Properties whitespace is ASCII: String.strip also removes Unicode
+    // whitespace and the FS-GS-RS-US controls, so an escaped control or
+    // em-space pad surviving the properties layer would land as the
+    // canonical width/blur value. Trim ASCII whitespace only.
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) start++;
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) end--;
+        return value.substring(start, end);
+    }
+
+    private static boolean isPad(char c) {
+        return c <= ' ' || Character.isWhitespace(c);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0x0B || c == 0x0C;
     }
 
     private static BufferedImage image(Resources resources, String path) {
