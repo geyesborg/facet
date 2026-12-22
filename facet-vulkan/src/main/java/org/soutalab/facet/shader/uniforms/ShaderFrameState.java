@@ -90,8 +90,14 @@ public final class ShaderFrameState {
      * current value (never filled) or a non-positive dt snaps to the target.
      */
     public static float smoothDayTimeTicks(float current, double targetTicks, float dtSeconds) {
+        if (!Double.isFinite(targetTicks)) {
+            return Float.isFinite(current) ? current : 0.0f;
+        }
         double target = ((targetTicks % DAY_TICKS) + DAY_TICKS) % DAY_TICKS;
-        if (Float.isNaN(current) || dtSeconds <= 0.0f) {
+        // !(dt > 0) also catches a NaN dt, which dt <= 0 let through to a
+        // NaN smoothing alpha and a NaN result outside [0, 24000); a
+        // non-finite current (not only NaN) snaps the same way.
+        if (!Float.isFinite(current) || !(dtSeconds > 0.0f)) {
             return (float) target;
         }
         double diff = target - current;
@@ -106,7 +112,10 @@ public final class ShaderFrameState {
      * switch or a large time jump), not a passage of time, and snaps.
      */
     public static float smoothAgeTicks(float current, double targetTicks, float dtSeconds) {
-        if (Float.isNaN(current) || dtSeconds <= 0.0f) {
+        if (!Double.isFinite(targetTicks)) {
+            return Float.isFinite(current) ? current : 0.0f;
+        }
+        if (!Float.isFinite(current) || !(dtSeconds > 0.0f)) {
             return (float) targetTicks;
         }
         double diff = targetTicks - current;
