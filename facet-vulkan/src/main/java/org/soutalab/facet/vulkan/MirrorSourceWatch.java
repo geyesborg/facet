@@ -62,12 +62,12 @@ final class MirrorSourceWatch {
 
     /** Parses the property value; {@code null} and empty parse to the empty watch. */
     static MirrorSourceWatch parse(String spec) {
-        if (spec == null || spec.trim().isEmpty()) {
+        if (spec == null || asciiTrim(spec).isEmpty()) {
             return EMPTY;
         }
         java.util.List<Entry> parsed = new java.util.ArrayList<>();
         for (String part : spec.split(",")) {
-            Entry entry = parseEntry(part.trim());
+            Entry entry = parseEntry(asciiTrim(part));
             if (entry != null) {
                 parsed.add(entry);
             }
@@ -81,14 +81,14 @@ final class MirrorSourceWatch {
             return null;
         }
         String size = part.substring(0, colon);
-        String source = part.substring(colon + 1).trim();
+        String source = asciiTrim(part.substring(colon + 1));
         int cross = size.indexOf('x');
         if (cross <= 0 || cross == size.length() - 1 || source.isEmpty()) {
             return null;
         }
         try {
-            int width = Integer.parseInt(size.substring(0, cross).trim());
-            int height = Integer.parseInt(size.substring(cross + 1).trim());
+            int width = Integer.parseInt(asciiTrim(size.substring(0, cross)));
+            int height = Integer.parseInt(asciiTrim(size.substring(cross + 1)));
             if (width <= 0 || height <= 0) {
                 return null;
             }
@@ -114,5 +114,26 @@ final class MirrorSourceWatch {
 
     int size() {
         return this.entries.length;
+    }
+
+    /**
+     * Trims ASCII whitespace only (space/tab/CR/LF/VT/FF). {@code String.trim} also removes every
+     * control at or below space, so a control-padded entry would aim the watch as canonical even
+     * though property whitespace is ASCII and an em-space pad already drops as malformed.
+     */
+    private static String asciiTrim(String s) {
+        int start = 0;
+        int end = s.length();
+        while (start < end && isAsciiWhitespace(s.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(s.charAt(end - 1))) {
+            end--;
+        }
+        return s.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\u000b' || c == '\f';
     }
 }
