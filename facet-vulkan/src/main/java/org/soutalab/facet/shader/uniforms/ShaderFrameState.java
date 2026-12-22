@@ -72,9 +72,14 @@ public final class ShaderFrameState {
      */
     public static final double SMOOTH_TIME_RATE_PER_SECOND = 3.0;
 
+    /** The day time in [0, 24000): a negative world time wraps, as the smooth step wraps its target. */
+    public int worldTimeOfDay() {
+        return (int) Math.floorMod(worldTime, 24000L);
+    }
+
     /** The day time the {@code worldTimeSmooth} writer supplies: the eased value, or the raw day time while unfilled. */
     public float worldTimeSmoothOrRaw() {
-        return Float.isNaN(worldTimeSmooth) ? (float) (worldTime % 24000L) : worldTimeSmooth;
+        return Float.isNaN(worldTimeSmooth) ? (float) worldTimeOfDay() : worldTimeSmooth;
     }
 
     /** The world age the {@code worldAgeSmooth} writer supplies: the eased value, or the raw total time while unfilled. */

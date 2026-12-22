@@ -303,7 +303,7 @@ public final class Std140UniformPacker {
         h.uniform1f(perFrame, "viewWidth", () -> (float) s.viewWidth);
         h.uniform1f(perFrame, "viewHeight", () -> (float) s.viewHeight);
         h.uniform1f(perFrame, "aspectRatio", s::aspectRatio);
-        h.uniform1i(perFrame, "worldTime", () -> (int) (s.worldTime % 24000L));
+        h.uniform1i(perFrame, "worldTime", s::worldTimeOfDay);
         h.uniform1f(perFrame, "worldTimeSmooth", s::worldTimeSmoothOrRaw);
         h.uniform1f(perFrame, "worldAgeSmooth", s::worldAgeSmoothOrRaw);
         h.uniform1i(perFrame, "worldDay", () -> s.worldDay);
@@ -543,7 +543,7 @@ public final class Std140UniformPacker {
         b.addFloat("currentPlayerHealth", (c, s) -> s.currentPlayerHealth);
         b.addFloat("maxPlayerHealth", (c, s) -> s.maxPlayerHealth);
 
-        b.addInt("worldTime", (c, s) -> (int) (s.worldTime % 24000L));
+        b.addInt("worldTime", (c, s) -> s.worldTimeOfDay());
         b.addInt("worldDay", (c, s) -> s.worldDay);
         // The wall-clock set (see the stareval seat above): ivec3 date and
         // time, ivec2 (seconds into year, seconds remaining in year).
