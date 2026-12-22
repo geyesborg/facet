@@ -37,7 +37,11 @@ public record TagEntry(NamespacedId id, Map<String, String> propertyPredicates) 
 		for (int i = firstPredicate; i < fields.length; i++) {
 			String[] assignment = fields[i].split("=");
 			if (assignment.length == 2) {
-				predicates.put(assignment[0], assignment[1]);
+				// Lowercase like the tag id: registry state names and
+				// values are lowercase, and a verbatim Persistent=False
+				// misses the flattening table and widens the tag.
+				predicates.put(assignment[0].toLowerCase(java.util.Locale.ROOT),
+						assignment[1].toLowerCase(java.util.Locale.ROOT));
 			} else {
 				// Skipping it would widen the tag to every member the author meant to
 				// narrow, so the whole entry is refused (IdMap logs and drops it).
