@@ -11,8 +11,10 @@ import java.util.List;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockOldLeaf;
 import net.minecraft.block.material.Material;
+import net.minecraft.init.Bootstrap;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.shader.shaderpack.IdMap;
 import org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId;
@@ -26,6 +28,13 @@ import org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId;
  * seat (structural pin: the seat's shape is the contract, per AGENTS.md).
  */
 class ModdedLeavesWiringContractTest {
+
+    @BeforeAll
+    static void bootstrap() {
+        // Constructing a Block before Bootstrap poisons SoundType/Items
+        // class initialisation for the whole test worker.
+        Bootstrap.register();
+    }
 
     @AfterEach
     void resetExtraLeaves() {
