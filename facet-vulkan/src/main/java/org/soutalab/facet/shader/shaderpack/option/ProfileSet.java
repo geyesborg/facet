@@ -143,9 +143,34 @@ public class ProfileSet {
 			if (option.equals("!") || option.equalsIgnoreCase("!program.") || option.equalsIgnoreCase("profile.")) {
 				ShaderLogger.LOGGER.warn("Invalid pack option: " + option);
 			} else if (option.regionMatches(true, 0, "!program.", 0, "!program.".length())) {
-				frame.builder.disableProgram(option.substring("!program.".length()));
+				String program = option.substring("!program.".length());
+				// A dotted or slash-edged program name (!program.foo.bar,
+				// !program./composite, !program.composite/,
+				// !program.world0//composite) names no program: stored
+				// as-is it lands as a phantom disabled program no lookup
+				// can match, the shape program.<name>.enabled already
+				// refuses. Warn and drop the one token; plain and
+				// dimension-qualified (world0/composite) names are
+				// unchanged.
+				if (program.indexOf('.') >= 0 || program.startsWith("/")
+						|| program.endsWith("/") || program.contains("//")) {
+					ShaderLogger.LOGGER.warn("Invalid pack option: " + option);
+				} else {
+					frame.builder.disableProgram(program);
+				}
 			} else if (option.regionMatches(true, 0, "profile.", 0, "profile.".length())) {
 				String dependency = option.substring("profile.".length());
+				// A dotted or slash-bearing include name
+				// (profile.foo.bar, profile.foo/bar) names no profile:
+				// profile.<name> keys refuse dotted/slash names, so the
+				// lookup below always missed and threw, skipping the
+				// whole profile for one malformed token. Warn and drop
+				// the one token, like the empty profile. include; a
+				// missing named profile still skips as before.
+				if (dependency.indexOf('.') >= 0 || dependency.indexOf('/') >= 0) {
+					ShaderLogger.LOGGER.warn("Invalid pack option: " + option);
+					continue;
+				}
 				if (parents.contains(dependency)) {
 					throw new IllegalArgumentException("Error parsing profile \"" + frame.name
 							+ "\", recursively included by: " + String.join(", ", parents));
