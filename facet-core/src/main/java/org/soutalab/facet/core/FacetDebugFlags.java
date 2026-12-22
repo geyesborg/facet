@@ -244,15 +244,15 @@ public final class FacetDebugFlags {
         while (start <= len) {
             int comma = rawList.indexOf(',', start);
             int end = comma < 0 ? len : comma;
-            String entry = rawList.substring(start, end).trim();
+            String entry = asciiTrim(rawList.substring(start, end));
             if (!entry.isEmpty()) {
                 int eq = entry.indexOf('=');
                 if (eq < 0) {
                     map.putIfAbsent(entry, "true");
                 } else {
-                    String k = entry.substring(0, eq).trim();
+                    String k = asciiTrim(entry.substring(0, eq));
                     if (!k.isEmpty()) {
-                        map.putIfAbsent(k, entry.substring(eq + 1).trim());
+                        map.putIfAbsent(k, asciiTrim(entry.substring(eq + 1)));
                     }
                 }
             }
@@ -326,5 +326,22 @@ public final class FacetDebugFlags {
     public static Long probeLong(String key, long defaultValue) {
         Long value = probeLong(key);
         return value == null ? Long.valueOf(defaultValue) : value;
+    }
+
+    /** Trims ASCII whitespace only; a control pad is not probe whitespace. */
+    private static String asciiTrim(String s) {
+        int start = 0;
+        int end = s.length();
+        while (start < end && isAsciiWhitespace(s.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(s.charAt(end - 1))) {
+            end--;
+        }
+        return s.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\u000b' || c == '\f';
     }
 }
