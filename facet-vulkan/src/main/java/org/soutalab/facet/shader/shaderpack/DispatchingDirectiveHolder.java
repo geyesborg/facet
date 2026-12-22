@@ -168,7 +168,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 					return;
 				}
 
-				String vec2Args = value.substring("vec2".length()).trim();
+				String vec2Args = trimAscii(value.substring("vec2".length()));
 
 				if (!vec2Args.startsWith("(") || !vec2Args.endsWith(")")) {
 					ShaderLogger.LOGGER.error("Failed to process " + directive + ": value was not a valid vec2 constructor");
@@ -180,7 +180,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 				String[] parts = vec2Args.split(",", -1);
 
 				for (int i = 0; i < parts.length; i++) {
-					parts[i] = parts[i].trim();
+					parts[i] = trimAscii(parts[i]);
 				}
 
 				if (parts.length == 1) {
@@ -198,8 +198,8 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 
 				try {
 					consumer.accept(new Vector2f(
-						Float.parseFloat(parts[0]),
-						Float.parseFloat(parts[1])
+						parseComponentOrThrow(parts[0]),
+						parseComponentOrThrow(parts[1])
 					));
 				} catch (NumberFormatException e) {
 					ShaderLogger.LOGGER.error("Failed to process " + directive, e);
@@ -221,7 +221,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 					return;
 				}
 
-				String ivec3Args = value.substring("ivec3".length()).trim();
+				String ivec3Args = trimAscii(value.substring("ivec3".length()));
 
 				if (!ivec3Args.startsWith("(") || !ivec3Args.endsWith(")")) {
 					ShaderLogger.LOGGER.error("Failed to process " + directive + ": value was not a valid ivec3 constructor");
@@ -233,7 +233,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 				String[] parts = ivec3Args.split(",", -1);
 
 				for (int i = 0; i < parts.length; i++) {
-					parts[i] = parts[i].trim();
+					parts[i] = trimAscii(parts[i]);
 				}
 
 				if (parts.length == 1) {
@@ -275,7 +275,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 					return;
 				}
 
-				String vec4Args = value.substring("vec4".length()).trim();
+				String vec4Args = trimAscii(value.substring("vec4".length()));
 
 				if (!vec4Args.startsWith("(") || !vec4Args.endsWith(")")) {
 					ShaderLogger.LOGGER.error("Failed to process " + directive + ": value was not a valid vec4 constructor");
@@ -379,7 +379,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 			int nestedSize = nestedVecSize(part);
 
 			if (nestedSize > 0) {
-				String nestedArgs = part.substring("vecN".length()).trim();
+				String nestedArgs = trimAscii(part.substring("vecN".length()));
 				List<Float> nested = flattenVecComponents(
 						nestedArgs.substring(1, nestedArgs.length() - 1), nestedSize);
 
@@ -408,7 +408,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 			String name = "vec" + size;
 
 			if (part.startsWith(name)) {
-				String rest = part.substring(name.length()).trim();
+				String rest = trimAscii(part.substring(name.length()));
 
 				if (rest.startsWith("(") && rest.endsWith(")")) {
 					return size;
@@ -420,11 +420,55 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 	}
 
 	private static Float parseComponent(String part) {
+		if (isPadded(part)) {
+			return null;
+		}
+
 		try {
 			return Float.parseFloat(part);
 		} catch (NumberFormatException e) {
 			return null;
 		}
+	}
+
+	private static float parseComponentOrThrow(String part) {
+		Float component = parseComponent(part);
+
+		if (component == null) {
+			throw new NumberFormatException("invalid float component: " + part);
+		}
+
+		return component;
+	}
+
+	// GLSL whitespace is ASCII (space/tab/CR/LF/VT/FF). String.trim also
+	// strips the FS-GS-RS-US controls and every control at or below
+	// space, and Float.parseFloat trims controls itself, so a
+	// control-padded constructor landed as the genuine const value.
+	private static String trimAscii(String text) {
+		int start = 0;
+		int end = text.length();
+
+		while (start < end && isAsciiWhitespace(text.charAt(start))) {
+			start++;
+		}
+
+		while (end > start && isAsciiWhitespace(text.charAt(end - 1))) {
+			end--;
+		}
+
+		return text.substring(start, end);
+	}
+
+	private static boolean isAsciiWhitespace(char c) {
+		return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\u000b' || c == '\f';
+	}
+
+	private static boolean isPadded(String part) {
+		return !part.isEmpty()
+				&& (part.charAt(0) <= ' ' || Character.isWhitespace(part.charAt(0))
+						|| part.charAt(part.length() - 1) <= ' '
+						|| Character.isWhitespace(part.charAt(part.length() - 1)));
 	}
 
 	/** Splits on commas outside nested parentheses; null on an empty part or unbalanced parentheses. */
@@ -443,7 +487,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 					return null;
 				}
 			} else if (c == ',' && depth == 0) {
-				parts.add(args.substring(start, i).trim());
+				parts.add(trimAscii(args.substring(start, i)));
 				start = i + 1;
 			}
 		}
@@ -452,7 +496,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 			return null;
 		}
 
-		parts.add(args.substring(start).trim());
+		parts.add(trimAscii(args.substring(start)));
 
 		for (String part : parts) {
 			if (part.isEmpty()) {
