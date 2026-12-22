@@ -29,16 +29,31 @@ public enum PBRType {
     }
 
     public String appendToFileLocation(String fileLocation) {
-        int extensionIndex = fileLocation.lastIndexOf('.');
+        int extensionIndex = extensionIndex(fileLocation);
         if (extensionIndex != -1) {
             return fileLocation.substring(0, extensionIndex) + suffix + fileLocation.substring(extensionIndex);
         }
         return fileLocation + suffix;
     }
 
+    /**
+     * The extension dot of the final path segment, or -1 when that
+     * segment has none: a dot in a directory segment
+     * ({@code textures.v2/stone}) is not an extension, and splicing the
+     * suffix in there named a companion in a different directory that
+     * no resource pack ships, so the sprite silently lost its PBR
+     * companion (and a {@code _n} under a dotted directory was never
+     * recognised as one).
+     */
+    private static int extensionIndex(String fileLocation) {
+        int slash = Math.max(fileLocation.lastIndexOf('/'), fileLocation.lastIndexOf('\\'));
+        int dot = fileLocation.lastIndexOf('.');
+        return dot > slash + 1 ? dot : -1;
+    }
+
     @Nullable
     public static PBRType fromFileLocation(String fileLocation) {
-        int extensionIndex = fileLocation.lastIndexOf('.');
+        int extensionIndex = extensionIndex(fileLocation);
         String base = extensionIndex != -1 ? fileLocation.substring(0, extensionIndex) : fileLocation;
         for (PBRType type : VALUES) {
             if (base.endsWith(type.suffix)) {
