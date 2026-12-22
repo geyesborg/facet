@@ -103,7 +103,13 @@ public final class MobRuleList {
             if (biomes.isEmpty() && excludedBiomes.isEmpty()) {
                 return true;
             }
-            if (biomeId == null || biomeId.isBlank()) {
+            // ASCII blank only: String.isBlank also reads Unicode
+            // whitespace and FS-GS-RS-US as blank, so a biome id made
+            // only of those refused even an exclusion-only entry
+            // instead of matching like any other differing biome name
+            // (an NBSP-only id already did). normalizeBiome below
+            // already treats whitespace as ASCII.
+            if (biomeId == null || asciiTrim(biomeId).isEmpty()) {
                 return false;
             }
             String biome = stripNamespace(normalizeBiome(biomeId));
