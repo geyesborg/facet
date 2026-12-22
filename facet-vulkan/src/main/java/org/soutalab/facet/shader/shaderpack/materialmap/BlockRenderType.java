@@ -37,7 +37,11 @@ public enum BlockRenderType {
 		// (layer.SOLID in block.properties); the block ids beside it
 		// are case-normalised, so recognise it stripped any-case
 		// instead of warning invalid and dropping the override.
-		switch (name.trim().toLowerCase(java.util.Locale.ROOT)) {
+		// Strip ASCII whitespace only: String.trim also removes
+		// every control at or below space, so a control-padded
+		// name would land as canonical even though properties
+		// whitespace is ASCII (an em-space pad already misses).
+		switch (asciiTrim(name).toLowerCase(java.util.Locale.ROOT)) {
 			case "solid":
 				return Optional.of(SOLID);
 			case "cutout":
@@ -49,5 +53,22 @@ public enum BlockRenderType {
 			default:
 				return Optional.empty();
 		}
+	}
+
+	private static String asciiTrim(String value) {
+		int start = 0;
+		int end = value.length();
+		while (start < end && isAsciiWhitespace(value.charAt(start))) {
+			start++;
+		}
+		while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+			end--;
+		}
+		return value.substring(start, end);
+	}
+
+	private static boolean isAsciiWhitespace(char c) {
+		return c == ' ' || c == '\t' || c == '\n' || c == '\r'
+				|| c == '\u000b' || c == '\f';
 	}
 }
