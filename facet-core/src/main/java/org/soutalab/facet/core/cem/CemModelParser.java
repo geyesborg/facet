@@ -60,8 +60,12 @@ public final class CemModelParser {
             throw new CemParseException("Empty external model reference");
         }
         String normalizedRef = modelRef.replace('\\', '/');
-        if (normalizedRef.contains("..")) {
-            throw new CemParseException("External model path escapes pack root: " + modelRef);
+        // Only a .. path segment traverses; a .. substring inside a
+        // name (hat..jpm, v1..2/hat) stays inside the pack.
+        for (String segment : normalizedRef.split("/", -1)) {
+            if (segment.equals("..")) {
+                throw new CemParseException("External model path escapes pack root: " + modelRef);
+            }
         }
         String withExt = normalizedRef.length() >= 4
                 && normalizedRef.regionMatches(true, normalizedRef.length() - 4, ".jpm", 0, 4)
