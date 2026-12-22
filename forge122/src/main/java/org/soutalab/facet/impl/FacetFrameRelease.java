@@ -112,6 +112,50 @@ public final class FacetFrameRelease {
         return bytes;
     }
 
+    /**
+     * Per-sprite absorption contract (#1122): a lazy sprite can throw {@link RuntimeException} from any
+     * accessor when a mod handler rejects its frames on first load (VintageFix via LoliASM
+     * {@code FramesTextureData} on the broken Chisel {@code strobe.png}). Vanilla absorbs that per sprite
+     * during stitch; this pass must do the same and never let one sprite abort the whole reload.
+     * Returns {@code -1} when the frame count is unreadable.
+     */
+    static int frameCountOrUnreadable(java.util.function.IntSupplier read) {
+        try {
+            return read.getAsInt();
+        } catch (RuntimeException unavailable) {
+            return -1;
+        }
+    }
+
+    /** {@code null} when the animation flag is unreadable (see {@link #frameCountOrUnreadable}). */
+    static Boolean animationMetadataOrNull(java.util.function.BooleanSupplier read) {
+        try {
+            return read.getAsBoolean();
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    /** The icon name for logging, or {@code "<unknown>"} when even that accessor throws. */
+    static String iconNameOrUnknown(java.util.function.Supplier<String> read) {
+        try {
+            String name = read.get();
+            return name != null ? name : "<unknown>";
+        } catch (RuntimeException unavailable) {
+            return "<unknown>";
+        }
+    }
+
+    /** {@code true} when the clear ran; {@code false} when the sprite threw and was skipped. */
+    static boolean clearFramesOrSkip(Runnable clear) {
+        try {
+            clear.run();
+            return true;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
     private static boolean excluded(String iconName) {
         if (iconName == null) {
             return false;
@@ -148,20 +192,38 @@ public final class FacetFrameRelease {
         java.util.Arrays.fill(releasable, -1L);
         for (int i = 0; i < snapshot.size(); i++) {
             TextureAtlasSprite sprite = snapshot.get(i);
-            int frames = sprite.getFrameCount();
+            int frames = frameCountOrUnreadable(sprite::getFrameCount);
+            if (frames < 0) {
+                if (++unreadable <= 3) {
+                    System.err.println("[Facet] Skipping unreadable sprite "
+                            + iconNameOrUnknown(sprite::getIconName)
+                            + " in frame census (frame count unreadable)");
+                }
+                continue;
+            }
             if (frames == 0) {
                 continue;
             }
             long bytes = frameBytes(frames, sprite::getFrameTextureData);
             if (bytes < 0) {
                 if (++unreadable <= 3) {
-                    System.err.println("[Facet] Skipping unreadable sprite " + sprite.getIconName()
+                    System.err.println("[Facet] Skipping unreadable sprite "
+                            + iconNameOrUnknown(sprite::getIconName)
                             + " in frame census (reported frames=" + frames + ")");
                 }
                 continue;
             }
+            Boolean animatedFlag = animationMetadataOrNull(sprite::hasAnimationMetadata);
+            if (animatedFlag == null) {
+                if (++unreadable <= 3) {
+                    System.err.println("[Facet] Skipping unreadable sprite "
+                            + iconNameOrUnknown(sprite::getIconName)
+                            + " in frame census (animation metadata unreadable)");
+                }
+                continue;
+            }
             sprites++;
-            if (sprite.hasAnimationMetadata()) {
+            if (animatedFlag) {
                 animated++;
                 animatedBytes += bytes;
             } else {
@@ -190,21 +252,25 @@ public final class FacetFrameRelease {
         long releasedSprites = 0L;
         long releasedBytes = 0L;
         long excludedSprites = 0L;
+        long clearSkipped = 0L;
         for (int i = 0; i < snapshot.size(); i++) {
             if (releasable[i] < 0L) continue;
             TextureAtlasSprite sprite = snapshot.get(i);
-            if (excluded(sprite.getIconName())) {
+            if (excluded(iconNameOrUnknown(sprite::getIconName))) {
                 excludedSprites++;
                 continue;
             }
+            if (!clearFramesOrSkip(sprite::clearFramesTextureData)) {
+                clearSkipped++;
+                continue;
+            }
             releasedBytes += releasable[i];
-            sprite.clearFramesTextureData();
             releasedSprites++;
         }
         long[] captures = org.soutalab.facet.vulkan.VulkanTextureRegistry.captureStore().releaseSettledTextureCaptures();
         System.out.println("[Facet] FACET_FRAME_RELEASE pass=" + passes
                 + " spritesReleased=" + releasedSprites + " spriteBytesFreed=" + releasedBytes
-                + " excluded=" + excludedSprites
+                + " excluded=" + excludedSprites + " clearSkipped=" + clearSkipped
                 + " capturesReleased=" + captures[0] + " captureBytesFreed=" + captures[1]);
     }
 }
