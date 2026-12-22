@@ -272,11 +272,7 @@ public final class FacetLoadingProgress {
                 hex(config, "memoryWarn", 0xE6E84A), hex(config, "memoryLow", 0xE42F2F)};
         showMemory = !"false".equalsIgnoreCase(config.getProperty("showMemory", "true"));
         rotate = "true".equalsIgnoreCase(config.getProperty("rotate", "false"));
-        try {
-            logoOffset = Integer.parseInt(config.getProperty("logoOffset", "0").trim());
-        } catch (NumberFormatException ignored) {
-            logoOffset = 0;
-        }
+        logoOffset = logoOffsetValue(config.getProperty("logoOffset", "0"));
         logo = image(mc, new ResourceLocation("textures/gui/title/mojang.png"));
         font = image(mc, new ResourceLocation(config.getProperty("fontTexture", "textures/font/ascii.png")));
         forge = image(mc, new ResourceLocation(config.getProperty("forgeTexture", "fml:textures/gui/forge.png")));
@@ -286,11 +282,36 @@ public final class FacetLoadingProgress {
     }
 
     private static int hex(Properties config, String key, int fallback) {
+        return hexValue(config.getProperty(key, "0x" + Integer.toHexString(fallback)), fallback);
+    }
+
+    /** A control-padded value keeps its pad and falls back, like an em-space pad; only ASCII whitespace trims. */
+    static int logoOffsetValue(String raw) {
         try {
-            return Integer.decode(config.getProperty(key, "0x" + Integer.toHexString(fallback)).trim()) & 0xFFFFFF;
+            return Integer.parseInt(asciiTrim(raw));
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
+    }
+
+    static int hexValue(String raw, int fallback) {
+        try {
+            return Integer.decode(asciiTrim(raw)) & 0xFFFFFF;
         } catch (NumberFormatException ignored) {
             return fallback;
         }
+    }
+
+    private static String asciiTrim(String text) {
+        int start = 0;
+        int end = text.length();
+        while (start < end && isAsciiWhitespace(text.charAt(start))) start++;
+        while (end > start && isAsciiWhitespace(text.charAt(end - 1))) end--;
+        return text.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000b' || c == '\f';
     }
 
     private static InputStream openResource(Minecraft mc, ResourceLocation location) {
