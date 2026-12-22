@@ -33,7 +33,11 @@ public final class NativePassRegistry {
 
         /** Parses a stage name strictly; rejects null, blank or unknown names. */
         public static PassStage parse(String name) {
-            if (name == null || name.isBlank()) {
+            // Name whitespace is ASCII (see asciiTrim below): a
+            // Unicode-whitespace/FS-GS-RS-US-only name is a literal
+            // invalid stage, not a blank one; String.isBlank also
+            // reads those forms as blank.
+            if (name == null || asciiTrim(name).isEmpty()) {
                 throw new IllegalArgumentException("pass stage must not be blank");
             }
             try {
@@ -102,7 +106,7 @@ public final class NativePassRegistry {
             PassState state,
             PassStage stage) {
         public NativePassSpec {
-            if (name == null || name.isBlank()) {
+            if (name == null || isAsciiBlank(name)) {
                 throw new IllegalArgumentException("pass name must not be blank");
             }
             if (vertexGlsl == null || vertexGlsl.isBlank()) {
@@ -115,12 +119,12 @@ public final class NativePassRegistry {
                 throw new IllegalArgumentException("inputTargets must not be null for pass " + name);
             }
             for (String input : inputTargets) {
-                if (input == null || input.isBlank()) {
+                if (input == null || isAsciiBlank(input)) {
                     throw new IllegalArgumentException("input target name must not be blank for pass " + name);
                 }
             }
             inputTargets = List.copyOf(inputTargets);
-            if (outputTarget == null || outputTarget.isBlank()) {
+            if (outputTarget == null || isAsciiBlank(outputTarget)) {
                 throw new IllegalArgumentException("outputTarget must not be blank for pass " + name);
             }
             if (state == null) {
@@ -130,6 +134,20 @@ public final class NativePassRegistry {
                 throw new IllegalArgumentException("invalid pass stage: null");
             }
         }
+    }
+
+    // Name whitespace is ASCII: a Unicode-whitespace/FS-GS-RS-US-only
+    // pass or target name is a literal name (which then misses its
+    // target lookup), not a blank one; String.isBlank also reads those
+    // forms as blank. GLSL bodies above keep the String.isBlank seat.
+    private static boolean isAsciiBlank(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != '\u000b' && c != '\u000c') {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Registered pass along with its SPIR-V compilation outcome. */
