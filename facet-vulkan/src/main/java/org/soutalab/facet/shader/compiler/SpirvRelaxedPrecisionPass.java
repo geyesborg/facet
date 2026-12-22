@@ -26,7 +26,14 @@ import java.util.Map;
  * <p>Safety invariant: a backward taint cone from every texture/image coordinate, shadow
  * comparison ({@code Dref}), depth/storage store, matrix multiply, bitcast, derivative,
  * floating-point comparison (branch/discard predicates), and trig/fract noise op keeps all
- * coordinate, depth, projection, hash, and control-flow math strictly FP32.
+ * coordinate, depth, projection, hash, and control-flow math strictly FP32. The cone passes
+ * through {@code OpPhi}, so a ray-march position stays FP32 across loop iterations.
+ *
+ * <p>Range invariant: FP16 ends at 65504, so squaring a 256-block distance already overflows.
+ * Everything computed from a value of unknown magnitude (stage inputs, uniforms, built-ins,
+ * matrix products, integer conversions) stays FP32 until an operation bounds it, such as
+ * {@code normalize}, {@code clamp} or {@code smoothstep}. That bounding operation itself also
+ * stays FP32, because it consumes the large value.
  *
  * <p>Kill switch: {@code -Dfacet.debug.probes=relaxedPrecision=false}.
  */
@@ -45,6 +52,8 @@ public final class SpirvRelaxedPrecisionPass {
     private static final int DEC_NO_CONTRACTION = 42;
 
     // SPIR-V storage classes
+    private static final int SC_INPUT = 1;
+    private static final int SC_UNIFORM = 2;
     private static final int SC_PUSH_CONSTANT = 9;
     private static final int SC_STORAGE_BUFFER = 12;
 
@@ -55,7 +64,9 @@ public final class SpirvRelaxedPrecisionPass {
     private static final int OP_TYPE_FLOAT = 22;
     private static final int OP_TYPE_VECTOR = 23;
     private static final int OP_FUNCTION = 54;
+    private static final int OP_FUNCTION_PARAMETER = 55;
     private static final int OP_FUNCTION_END = 56;
+    private static final int OP_FUNCTION_CALL = 57;
     private static final int OP_VARIABLE = 59;
     private static final int OP_LOAD = 61;
     private static final int OP_STORE = 62;
@@ -110,6 +121,7 @@ public final class SpirvRelaxedPrecisionPass {
     private static final int OP_DPDX_COARSE = 213;
     private static final int OP_DPDY_COARSE = 214;
     private static final int OP_FWIDTH_COARSE = 215;
+    private static final int OP_PHI = 245;
 
     private record Insn(int wordOffset, int wordCount, int opcode) { }
 
@@ -315,6 +327,16 @@ public final class SpirvRelaxedPrecisionPass {
                 }
             }
 
+            // A phi is never decorated, but the cone must reach the values it merges.
+            if (op == OP_PHI && insn.wordCount >= 5) {
+                int[] merged = new int[(insn.wordCount - 3) / 2];
+                for (int k = 0; k < merged.length; k++) {
+                    merged[k] = words[off + 3 + 2 * k];
+                }
+                defOperands.put(words[off + 2], merged);
+                continue;
+            }
+
             // Record SSA operands for shading-eligible instructions so backward taint can flow.
             if (isCandidateShadingOp(op, words, off, insn.wordCount, glslExtId)) {
                 int resType = words[off + 1];
@@ -357,6 +379,8 @@ public final class SpirvRelaxedPrecisionPass {
             }
         }
 
+        BitSet unbounded = unboundedValues(words, insns, idBound, glslExtId);
+
         // Collect all safe candidate IDs to decorate with RelaxedPrecision.
         List<Integer> decorateIds = new ArrayList<>();
         inFunction = false;
@@ -385,6 +409,9 @@ public final class SpirvRelaxedPrecisionPass {
             if (resId <= 0 || resId >= idBound || highpOnly.get(resId) || alreadyBlockedDec.get(resId)) {
                 continue;
             }
+            if (unbounded.get(resId) || readsUnbounded(op, words, off, insn.wordCount, unbounded, idBound)) {
+                continue;
+            }
             alreadyBlockedDec.set(resId); // avoid duplicate decorations
             decorateIds.add(resId);
         }
@@ -406,6 +433,96 @@ public final class SpirvRelaxedPrecisionPass {
         }
         System.arraycopy(words, annotationInsertOffset, out, cursor, words.length - annotationInsertOffset);
         return out;
+    }
+
+    /**
+     * The ids whose magnitude nothing in the module limits, found by a forward walk to a fixed
+     * point. Pointers are ids too: a store of an unbounded value marks the whole local variable.
+     */
+    private static BitSet unboundedValues(int[] words, List<Insn> insns, int idBound, int glslExtId) {
+        BitSet unbounded = new BitSet(idBound);
+        Map<Integer, Integer> chainBase = new HashMap<>();
+        for (Insn insn : insns) {
+            int off = insn.wordOffset;
+            int op = insn.opcode;
+            if (op == OP_VARIABLE && insn.wordCount >= 4) {
+                int sc = words[off + 3];
+                if (sc == SC_INPUT || sc == SC_UNIFORM || sc == SC_PUSH_CONSTANT || sc == SC_STORAGE_BUFFER) {
+                    markId(unbounded, words[off + 2], idBound);
+                }
+            } else if (op == OP_ACCESS_CHAIN || op == OP_IN_BOUNDS_ACCESS_CHAIN) {
+                chainBase.put(words[off + 2], words[off + 3]);
+            } else if (op == OP_FUNCTION_PARAMETER || op == OP_FUNCTION_CALL
+                    || op == OP_CONVERT_S_TO_F || op == OP_CONVERT_U_TO_F || op == OP_BITCAST
+                    || (op >= OP_MATRIX_TIMES_SCALAR && op <= OP_OUTER_PRODUCT)) {
+                markId(unbounded, words[off + 2], idBound);
+            }
+        }
+        boolean changed = true;
+        while (changed) {
+            changed = false;
+            for (Insn insn : insns) {
+                int off = insn.wordOffset;
+                int op = insn.opcode;
+                int wc = insn.wordCount;
+                if (op == OP_STORE) {
+                    Integer target = words[off + 1];
+                    while (target != null && unbounded.get(words[off + 2]) && !unbounded.get(target)) {
+                        unbounded.set(target);
+                        changed = true;
+                        target = chainBase.get(target);
+                    }
+                    continue;
+                }
+                if (wc < 4 || !propagatesRange(op, words, off, glslExtId)) {
+                    continue;
+                }
+                int resId = words[off + 2];
+                if (resId > 0 && resId < idBound && !unbounded.get(resId)
+                        && readsUnbounded(op, words, off, wc, unbounded, idBound)) {
+                    unbounded.set(resId);
+                    changed = true;
+                }
+            }
+        }
+        return unbounded;
+    }
+
+    /** Whether an unbounded operand can make the result unbounded. */
+    private static boolean propagatesRange(int op, int[] words, int off, int glslExtId) {
+        if (op == OP_EXT_INST) {
+            return words[off + 3] != glslExtId || !isRangeBoundingGlslExtOp(words[off + 4]);
+        }
+        return op == OP_LOAD || op == OP_ACCESS_CHAIN || op == OP_IN_BOUNDS_ACCESS_CHAIN || op == OP_PHI
+                || op == OP_F_REM || op == OP_F_MOD
+                || (op >= OP_DPDX && op <= OP_FWIDTH_COARSE)
+                || isCandidateShadingOp(op, words, off, Integer.MAX_VALUE, glslExtId);
+    }
+
+    /** FSign, Fract, Sin, Cos, FClamp, SmoothStep and Normalize results have a small fixed range. */
+    private static boolean isRangeBoundingGlslExtOp(int extOp) {
+        return extOp == 6 || extOp == 10 || extOp == 13 || extOp == 14
+                || extOp == 43 || extOp == 49 || extOp == 69;
+    }
+
+    private static boolean readsUnbounded(int op, int[] words, int off, int wc, BitSet unbounded, int idBound) {
+        int[] operands;
+        if (op == OP_PHI) {
+            operands = new int[(wc - 3) / 2];
+            for (int k = 0; k < operands.length; k++) {
+                operands[k] = words[off + 3 + 2 * k];
+            }
+        } else if (op == OP_LOAD || op == OP_ACCESS_CHAIN || op == OP_IN_BOUNDS_ACCESS_CHAIN) {
+            operands = new int[]{words[off + 3]};
+        } else {
+            operands = extractSsaOperands(op, words, off, wc);
+        }
+        for (int id : operands) {
+            if (id > 0 && id < idBound && unbounded.get(id)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static List<Insn> parseInstructions(int[] words) {
