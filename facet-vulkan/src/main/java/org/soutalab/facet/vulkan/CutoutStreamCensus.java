@@ -79,7 +79,11 @@ public final class CutoutStreamCensus {
         if (value == null) {
             return -1;
         }
-        return switch (value.trim().toLowerCase(Locale.ROOT)) {
+        // Probe whitespace is ASCII: String.trim also removes every
+        // control at or below space, so a control-padded value landed
+        // as canonical even though an em-space pad already misses.
+        // Trim ASCII whitespace only.
+        return switch (asciiTrim(value).toLowerCase(Locale.ROOT)) {
             case "axis" -> STREAM_AXIS;
             case "general" -> STREAM_GENERAL;
             default -> -1;
@@ -98,8 +102,9 @@ public final class CutoutStreamCensus {
         if (value == null) {
             return "";
         }
-        return switch (value.trim().toLowerCase(Locale.ROOT)) {
-            case "nofetch", "earlyz" -> value.trim().toLowerCase(Locale.ROOT);
+        String mode = asciiTrim(value).toLowerCase(Locale.ROOT);
+        return switch (mode) {
+            case "nofetch", "earlyz" -> mode;
             default -> "";
         };
     }
@@ -180,5 +185,21 @@ public final class CutoutStreamCensus {
         cpuSuppressedAxisQuads = 0L;
         cpuSuppressedGeneralQuads = 0L;
         return line;
+    }
+
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0x0b || c == '\f';
     }
 }
