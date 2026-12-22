@@ -273,18 +273,35 @@ public final class SpirvStateFoldPass {
         String[] declarations = block.group(2).split(";");
         int index = -1;
         for (String rawDeclaration : declarations) {
-            String declaration = rawDeclaration.trim();
+            String declaration = asciiTrim(rawDeclaration);
             if (declaration.isEmpty()) {
                 continue;
             }
             index++;
             String name = declaration.replaceAll("\\[[^]]*\\]\\s*$", "");
             int lastSpace = name.lastIndexOf(' ');
-            name = (lastSpace >= 0 ? name.substring(lastSpace + 1) : name).trim();
+            name = asciiTrim(lastSpace >= 0 ? name.substring(lastSpace + 1) : name);
             if (fieldNames.contains(name)) {
                 members.add(index);
             }
         }
         return members.isEmpty() ? null : new FoldTarget(binding, Set.copyOf(members));
+    }
+
+    /** Trims ASCII whitespace only; a control pad is kept, like an em-space pad. */
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000b' || c == '\f' || c == '\r';
     }
 }
