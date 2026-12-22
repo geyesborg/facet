@@ -170,7 +170,7 @@ public final class TerrainStatisticsReport {
         if (!windowDue(frameId) || perPass.isEmpty()) {
             return false;
         }
-        System.out.println("[Facet] FACET_TERRAIN_STATS frame=" + frameId + " " + formatWindow(frames, perPass));
+        FacetLogLimiter.emit("[Facet] FACET_TERRAIN_STATS frame=" + frameId + " " + formatWindow(frames, perPass));
         return true;
     }
 

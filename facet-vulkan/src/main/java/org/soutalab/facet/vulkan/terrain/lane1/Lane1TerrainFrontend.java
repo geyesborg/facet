@@ -2111,7 +2111,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             }
             String variant = axisProgramFor(kindOrdinal) == axisNoLightPrograms[kindOrdinal]
                     ? "NO_DYNLIGHT" : "lit";
-            System.out.println("[Facet] FACET_CUTOUT_STREAM_CENSUS frame=" + frameId + " "
+            org.soutalab.facet.vulkan.FacetLogLimiter.emit("[Facet] FACET_CUTOUT_STREAM_CENSUS frame=" + frameId + " "
                     + org.soutalab.facet.vulkan.CutoutStreamCensus.formatWindowAndReset(
                             variant, this.preparedLightCount, residentAxis, residentGeneral));
         }
