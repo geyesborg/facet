@@ -15,10 +15,10 @@ public final class Profile {
 	public final Map<String, String> optionValues;
 	public final List<String> disabledPrograms;
 
-	private Profile(String name, Map<String, String> optionValues, List<String> disabledPrograms) {
+	private Profile(String name, Map<String, String> optionValues, List<String> disabledPrograms, int precedence) {
 		this.name = name;
 		this.optionValues = optionValues;
-		this.precedence = optionValues.size();
+		this.precedence = precedence;
 		this.disabledPrograms = disabledPrograms;
 	}
 
@@ -78,7 +78,27 @@ public final class Profile {
 		}
 
 		public Profile build() {
-			return new Profile(name, ImmutableMap.copyOf(optionValues), ImmutableList.copyOf(disabledPrograms));
+			return new Profile(name, ImmutableMap.copyOf(optionValues), ImmutableList.copyOf(disabledPrograms),
+					optionValues.size());
+		}
+
+		/**
+		 * Builds with precedence counting only the constraints {@link Profile#matches}
+		 * actually checks. An entry naming an option the pack does not declare is
+		 * stored as written, but matches() skips it, so counting it let a profile
+		 * constraining only stale/renamed names match everything at an inflated
+		 * precedence, outrank a real profile, and apply its disabled programs.
+		 */
+		public Profile build(OptionSet options) {
+			int precedence = 0;
+			for (String option : optionValues.keySet()) {
+				if (options.getBooleanOptions().containsKey(option)
+						|| options.getStringOptions().containsKey(option)) {
+					precedence++;
+				}
+			}
+			return new Profile(name, ImmutableMap.copyOf(optionValues), ImmutableList.copyOf(disabledPrograms),
+					precedence);
 		}
 	}
 }

@@ -20,7 +20,8 @@ import org.soutalab.facet.shader.shaderpack.include.AbsolutePackPath;
  * {@code ""} program, and {@code profile.} threw and skipped the whole
  * profile. Each must warn and drop the one token, like an unknown bare
  * option; named entries, including undeclared {@code name=value} options,
- * are unchanged.
+ * are stored as written (an undeclared name no longer counts toward
+ * precedence; see ProfileMatchingContractTest).
  */
 class ProfileEmptyNameTokenContractTest {
 
@@ -69,10 +70,11 @@ class ProfileEmptyNameTokenContractTest {
     void namedEntriesAreUnchanged() {
         Profile profile = only(List.of("BLOOM", "!program.composite", "QUALITY=high", "=high"));
         assertEquals("true", profile.optionValues.get("BLOOM"));
-        // An option the pack does not declare as boolean keeps its raw value, as before.
+        // An option the pack does not declare keeps its raw value, as before,
+        // but does not count toward precedence.
         assertEquals("high", profile.optionValues.get("QUALITY"));
         assertFalse(profile.optionValues.containsKey(""));
-        assertEquals(2, profile.precedence);
+        assertEquals(1, profile.precedence);
         assertEquals(List.of("composite"), profile.disabledPrograms);
     }
 }

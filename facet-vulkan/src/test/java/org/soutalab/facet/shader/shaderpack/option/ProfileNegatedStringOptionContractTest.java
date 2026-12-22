@@ -17,7 +17,8 @@ import org.soutalab.facet.shader.shaderpack.include.AbsolutePackPath;
  * precedence counted it, {@code matches()} compared the string value against
  * "false", and applying the profile wrote false into the pending values. It
  * must warn and drop, like a bare string-option token; boolean and
- * undeclared names are unchanged.
+ * undeclared names are stored as written (an undeclared name no longer
+ * counts toward precedence; see ProfileMatchingContractTest).
  */
 class ProfileNegatedStringOptionContractTest {
 
@@ -54,6 +55,6 @@ class ProfileNegatedStringOptionContractTest {
         assertEquals("false", profile.optionValues.get("BLOOM"));
         assertEquals("false", profile.optionValues.get("UNDECLARED"));
         assertEquals("2", profile.optionValues.get("QUALITY"));
-        assertEquals(3, profile.precedence);
+        assertEquals(2, profile.precedence);
     }
 }
