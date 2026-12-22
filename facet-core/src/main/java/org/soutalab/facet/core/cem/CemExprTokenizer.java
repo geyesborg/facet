@@ -10,6 +10,7 @@ import java.util.List;
  *   <li>Numbers: leading ASCII digit, followed by ASCII digits and {@code .} (no exponent, no leading dot, no sign).</li>
  *   <li>Operators: {@code + - * / % ! && || >= <= == != > <}.</li>
  *   <li>Punctuation: {@code ( ) ,}.</li>
+ *   <li>Whitespace: ASCII space, tab, CR and LF only, as in {@link CemJson}.</li>
  * </ul>
  */
 final class CemExprTokenizer {
@@ -37,7 +38,7 @@ final class CemExprTokenizer {
         int i = 0;
         while (i < len) {
             char c = expr.charAt(i);
-            if (Character.isWhitespace(c)) {
+            if (isAsciiWhitespace(c)) {
                 i++;
                 continue;
             }
@@ -112,6 +113,10 @@ final class CemExprTokenizer {
                     "Expression exceeds max token count " + CemLimits.MAX_EXPR_TOKENS);
         }
         tokens.add(token);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n';
     }
 
     private static boolean isAsciiLetter(char c) {
