@@ -1061,7 +1061,30 @@ public class ShaderProperties {
 	// (particles.ordering). Normalise the one token the same way;
 	// garbage still warns and keeps the default.
 	private static String singleToken(String value) {
-		return value.strip().toLowerCase(Locale.ROOT);
+		return asciiStrip(value).toLowerCase(Locale.ROOT);
+	}
+
+	// Properties whitespace is ASCII: String.strip also removes
+	// em/ideographic/line-separator and other Unicode spaces, so a
+	// value padded with one landed as the canonical token/integer
+	// even though no properties file can mean that padding. Strip
+	// space/tab/CR/LF/VT/FF only (the set strip already removed
+	// among ASCII); Unicode padding stays in the token and the
+	// directive warns and keeps its default like garbage.
+	private static String asciiStrip(String value) {
+		int start = 0;
+		int end = value.length();
+		while (start < end && isAsciiWhitespace(value.charAt(start))) {
+			start++;
+		}
+		while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+			end--;
+		}
+		return value.substring(start, end);
+	}
+
+	private static boolean isAsciiWhitespace(char c) {
+		return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0x0b || c == '\f';
 	}
 
 	// One boolean token under the sibling-toggle grammar, or null (with
@@ -1118,7 +1141,7 @@ public class ShaderProperties {
 		handledKeys.add(key);
 
 		try {
-            final int result = Integer.parseInt(value.strip());
+            final int result = Integer.parseInt(asciiStrip(value));
 
 			handler.accept(result);
 		} catch (NumberFormatException nex) {
@@ -1135,7 +1158,7 @@ public class ShaderProperties {
 	private static Integer parseColumnCount(String key, String value) {
 		final int result;
 		try {
-            result = Integer.parseInt(value.strip());
+            result = Integer.parseInt(asciiStrip(value));
 		} catch (NumberFormatException nex) {
 			ShaderLogger.LOGGER.warn("Unexpected value for integer key " + key + " in shaders.properties: got " + value + ", but expected an integer");
 			return null;
