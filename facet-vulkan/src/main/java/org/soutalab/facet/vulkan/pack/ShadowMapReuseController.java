@@ -438,7 +438,7 @@ final class ShadowMapReuseController {
     }
 
     // Token whitespace is ASCII: String.trim would also strip control
-    // pads and land a control-padded switch value as canonical.
+    // pads and land a control-padded switch or numeric value as canonical.
     private static String asciiTrim(String value) {
         int start = 0;
         int end = value.length();
@@ -500,7 +500,7 @@ final class ShadowMapReuseController {
             return defaultValue;
         }
         try {
-            int parsed = Integer.parseInt(raw.trim());
+            int parsed = Integer.parseInt(asciiTrim(raw));
             return parsed > 0 ? parsed : defaultValue;
         } catch (NumberFormatException ignored) {
             return defaultValue;
@@ -521,7 +521,7 @@ final class ShadowMapReuseController {
         if (raw == null) {
             return DEFAULT_UPDATE_INTERVAL;
         }
-        String value = raw.trim();
+        String value = asciiTrim(raw);
         if (value.isEmpty()) {
             return DEFAULT_UPDATE_INTERVAL;
         }
