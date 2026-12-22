@@ -333,7 +333,8 @@ public class CompatShaderTransformer {
      * Remove OpenGL ES default precision blocks that are invalid and unnecessary in desktop core shaders.
      * Other {@code GL_ES} conditionals are preserved because they can contain declarations with desktop alternatives.
      */
-    private static String stripGlesPrecisionGuards(String source) {
+    // Package-private pure seat so the contract test judges it without a shader.
+    static String stripGlesPrecisionGuards(String source) {
         final String[] lines = source.split("\\R", -1);
         final StringBuilder result = new StringBuilder(source.length());
 
@@ -367,8 +368,17 @@ public class CompatShaderTransformer {
             final String line = lines[index];
             if (PRECISION_DECLARATION_PATTERN.matcher(line).matches()) {
                 foundPrecision = true;
-            } else if (!line.isBlank() && !line.stripLeading().startsWith("//")) {
-                return -1;
+            } else {
+                // GLSL whitespace is ASCII: String.isBlank/stripLeading also
+                // read Unicode whitespace and the FS-GS-RS-US controls as
+                // blank/leading, so a Unicode-whitespace-only line counted
+                // as blank (and a Unicode-padded comment as a comment) and
+                // the whole block was stripped, silently dropping that
+                // line, instead of the block being kept like any junk line.
+                final String trimmed = asciiTrim(line);
+                if (!trimmed.isEmpty() && !trimmed.startsWith("//")) {
+                    return -1;
+                }
             }
             index++;
         }
