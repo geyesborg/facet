@@ -44,7 +44,7 @@ public final class EarlyGpuDevicePreference {
 
     /** Seats the coremod-time preference; {@code null} (or blank) clears the seat. */
     public static void install(String preference) {
-        earlyPreference = preference == null || preference.isBlank() ? null : preference.trim();
+        earlyPreference = preference == null || isAsciiBlank(preference) ? null : asciiTrim(preference);
         if (earlyPreference == null) {
             System.clearProperty(PROPERTY);
             configFileRead = false;
@@ -60,7 +60,7 @@ public final class EarlyGpuDevicePreference {
             return seated;
         }
         String mirrored = System.getProperty(PROPERTY);
-        return mirrored == null || mirrored.isBlank() ? null : mirrored.trim();
+        return mirrored == null || isAsciiBlank(mirrored) ? null : asciiTrim(mirrored);
     }
 
     /**
@@ -152,10 +152,48 @@ public final class EarlyGpuDevicePreference {
             if (!scanner.atEnd()) {
                 return null;
             }
-            return value == null || value.isBlank() ? null : value.trim();
+            return value == null || isAsciiBlank(value) ? null : asciiTrim(value);
         } catch (Malformed malformed) {
             return null;
         }
+    }
+
+    /**
+     * Whether {@code value} is empty or all ASCII whitespace
+     * (space/tab/CR/LF/VT/FF). Config/property whitespace is ASCII, so a
+     * control-only or em-space-only value is a (non-matching) name, not
+     * blank - unlike {@code String.isBlank}, which also reads Unicode
+     * whitespace and FS-GS-RS-US as blank.
+     */
+    private static boolean isAsciiBlank(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            if (!isAsciiWhitespace(value.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * {@code value} with ASCII whitespace (space/tab/CR/LF/VT/FF) trimmed
+     * from both ends. A control pad is kept, like an em-space pad, instead
+     * of being removed by {@code String.trim} (which removes every control
+     * at or below space) and landing as the canonical spelling.
+     */
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000B' || c == '\f';
     }
 
     /** Internal control flow for malformed input; never escapes {@link #parse}. */
