@@ -79,7 +79,7 @@ public record TileRef(Kind kind, String path) {
             // CemModelParser already fold backslash onto '/', and the
             // traversal check below splits on both - do the same so
             // both spellings are one path.
-            String t = raw.trim().replace('\\', '/');
+            String t = TileRange.asciiTrim(raw).replace('\\', '/');
             if (t.isEmpty()) {
                 continue;
             }
@@ -130,7 +130,7 @@ public record TileRef(Kind kind, String path) {
     public static long expandedSlotCount(List<String> tokens) {
         long total = 0;
         for (String raw : tokens) {
-            String s = raw.trim();
+            String s = TileRange.asciiTrim(raw);
             if (s.isEmpty()) {
                 continue;
             }
@@ -185,8 +185,8 @@ public record TileRef(Kind kind, String path) {
         int dash = t.indexOf('-', 1);
         try {
             if (dash > 0) {
-                return new int[]{TileRange.parseTileIndex(t.substring(0, dash).trim()),
-                        TileRange.parseTileIndex(t.substring(dash + 1).trim())};
+                return new int[]{TileRange.parseTileIndex(TileRange.asciiTrim(t.substring(0, dash))),
+                        TileRange.parseTileIndex(TileRange.asciiTrim(t.substring(dash + 1)))};
             }
             int single = TileRange.parseTileIndex(t);
             return new int[]{single, single};
