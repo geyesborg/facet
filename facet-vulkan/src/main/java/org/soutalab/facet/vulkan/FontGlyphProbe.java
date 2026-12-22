@@ -166,12 +166,30 @@ public final class FontGlyphProbe {
             return null;
         }
         try {
-            int w = Integer.parseInt(token.substring(0, x).trim());
-            int h = Integer.parseInt(token.substring(x + 1).trim());
+            int w = Integer.parseInt(asciiTrim(token.substring(0, x)));
+            int h = Integer.parseInt(asciiTrim(token.substring(x + 1)));
             return w > 0 && h > 0 ? new int[]{w, h} : null;
         } catch (NumberFormatException ignored) {
             return null;
         }
+    }
+
+    // Token whitespace is ASCII: String.trim would also strip control
+    // pads and land a control-padded size as canonical.
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\u000b' || c == '\u000c';
     }
 
     /**
