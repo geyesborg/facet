@@ -113,7 +113,7 @@ public class ComputeDirectiveParser {
 		if (depth > 4 || !value.startsWith(outerName)) {
 			return null;
 		}
-		String args = value.substring(outerName.length()).trim();
+		String args = trimAscii(value.substring(outerName.length()));
 		if (!args.startsWith("(") || !args.endsWith(")")) {
 			return null;
 		}
@@ -121,7 +121,7 @@ public class ComputeDirectiveParser {
 
 		List<String> components = new ArrayList<>();
 		for (String argument : splitTopLevel(args)) {
-			String trimmed = argument.trim();
+			String trimmed = trimAscii(argument);
 			if (trimmed.isEmpty()) {
 				// Empty argument, including a trailing comma: refuse
 				// whole instead of aliasing the genuine dispatch.
@@ -135,7 +135,8 @@ public class ComputeDirectiveParser {
 				}
 			}
 			if (nestedName == null) {
-				if (trimmed.indexOf('(') >= 0 || trimmed.indexOf(')') >= 0) {
+				if (trimmed.indexOf('(') >= 0 || trimmed.indexOf(')') >= 0
+						|| isPadded(trimmed)) {
 					return null;
 				}
 				components.add(trimmed);
@@ -156,6 +157,36 @@ public class ComputeDirectiveParser {
 			}
 		}
 		return components;
+	}
+
+	// GLSL whitespace is ASCII. String.trim also strips the
+	// FS-GS-RS-US controls (and every control at or below space),
+	// and Float.parseFloat trims controls itself, so a
+	// control-padded constructor or argument landed as the
+	// genuine dispatch even though no pack can mean it.
+	private static boolean isAsciiWhitespace(char c) {
+		return c == ' ' || c == '\t' || c == '\r' || c == '\n'
+				|| c == '\u000b' || c == '\f';
+	}
+
+	private static String trimAscii(String text) {
+		int start = 0;
+		int end = text.length();
+		while (start < end && isAsciiWhitespace(text.charAt(start))) {
+			start++;
+		}
+		while (end > start && isAsciiWhitespace(text.charAt(end - 1))) {
+			end--;
+		}
+		return text.substring(start, end);
+	}
+
+	/** Still edged by a control or Unicode space after the ASCII trim. */
+	private static boolean isPadded(String text) {
+		char first = text.charAt(0);
+		char last = text.charAt(text.length() - 1);
+		return first <= ' ' || last <= ' '
+				|| Character.isWhitespace(first) || Character.isWhitespace(last);
 	}
 
 	/** Split on commas that are not inside nested parentheses. */
