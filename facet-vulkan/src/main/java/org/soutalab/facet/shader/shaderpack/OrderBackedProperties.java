@@ -23,6 +23,19 @@ public class OrderBackedProperties extends Properties {
 	}
 
 	@Override
+	public synchronized Object remove(Object key) {
+		this.backing.remove(key);
+
+		return super.remove(key);
+	}
+
+	@Override
+	public synchronized void clear() {
+		this.backing.clear();
+		super.clear();
+	}
+
+	@Override
 	public synchronized void forEach(BiConsumer<? super Object, ? super Object> action) {
 		this.backing.forEach(action);
 	}
