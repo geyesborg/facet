@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -92,5 +93,35 @@ class BorrowAcquireBeginRenderingEntrancesContractTest {
                 "Lane2ImmediateRecorder splice fallback resume");
         assertAcquireAheadOfBegin(source, "VK13.vkCmdBeginRendering(next, resume)",
                 "Lane2ImmediateRecorder splice auxiliary resume");
+    }
+
+    /**
+     * Issue #3973: the worker records its buffer at any time after the hand-off, also after the render thread has
+     * folded the present transition into a buffer that is submitted later. The tracked layout then reads
+     * PRESENT_SRC_KHR while the worker's buffer still runs ahead of the fold (VUID-vkCmdDraw-None-09600), so the
+     * worker must not decide from it.
+     */
+    @Test
+    void pipelinedWorkerLeavesTheBorrowAcquireToTheRenderThread() throws IOException {
+        String source = source("PipelinedRenderThread.java");
+        int start = source.indexOf("private void recordPacketVulkan(");
+        int begin = source.indexOf("VK13.vkCmdBeginRendering(cmd, rendering)", start);
+        assertTrue(start > 0 && begin > start, "the worker's begin site not found");
+        assertFalse(source.contains("FrameCoordinator.recordBorrowAcquireAtBeginRenderingAny("),
+                "the worker reads and advances a layout the render thread has already moved on");
+    }
+
+    /** Issue #3973: the hand-off records the acquire the worker's begin needs, into the buffer submitted before it. */
+    @Test
+    void lane2SpliceRecordsTheBorrowAcquireAheadOfTheWorkerBuffer() throws IOException {
+        String source = source("Lane2ImmediateRecorder.java");
+        int splice = source.indexOf("this.frame.spliceExternalPrimary(p.cmd)");
+        assertTrue(splice > 0, "the hand-off's splice not found");
+        int passEnd = source.lastIndexOf("VulkanDynamicRendering.endRendering(this.frame.commandBuffer)", splice);
+        int acquire = source.lastIndexOf("FrameCoordinator.recordBorrowAcquireAtBeginRenderingAny(", splice);
+        assertTrue(passEnd > 0 && acquire > passEnd,
+                "the acquire has to follow the pass end and precede the splice that queues the worker's buffer");
+        assertTrue(source.substring(acquire, splice).contains("this.frame.commandBuffer, colorView)"),
+                "the acquire belongs in the buffer the splice submits ahead of the worker's");
     }
 }
