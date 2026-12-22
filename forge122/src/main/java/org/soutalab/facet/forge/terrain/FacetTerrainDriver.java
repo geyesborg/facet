@@ -2838,12 +2838,7 @@ public final class FacetTerrainDriver {
             }
             if (statsActive) setupStats.noteSnapshotAttempt(deferred);
             if (deferred) {
-                // Keep the cold section out of the picker's window for a few
-                // frames (see COLD_DEFER_COOLDOWN_FRAMES): re-pricing it next
-                // frame cannot succeed before the background warmer finishes,
-                // and its slot and warm scan are worth more to a warm section.
-                // A throwing warm scan is not a deferral and takes no cooldown,
-                // exactly as the fill-failure path below takes none.
+                // Cold deferral only: see COLD_DEFER_COOLDOWN_FRAMES.
                 noteColdDeferral(starvedUntil, k, frameCounter);
                 continue;
             }
