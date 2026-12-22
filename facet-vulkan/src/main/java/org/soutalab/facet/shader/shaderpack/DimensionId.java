@@ -65,11 +65,27 @@ public enum DimensionId {
      * key so distinct custom dimensions never collapse onto each other.
      */
     public static String canonicalize(String dimensionName, int numericId) {
-        if (dimensionName != null && !dimensionName.isBlank()) {
+        // ASCII blank only: String.isBlank also reads Unicode
+        // whitespace and the FS-GS-RS-US controls as blank, so a
+        // control-only or em-space-only custom dimension name
+        // collapsed onto the numeric fallback key (distinct such
+        // names onto each other) instead of passing through
+        // untouched like every other custom name.
+        if (dimensionName != null && !isAsciiBlank(dimensionName)) {
             return canonicalize(dimensionName);
         }
         DimensionId match = BY_NUMERIC_ID.get(numericId);
         return match == null ? LEGACY_DIMENSION_PREFIX + numericId : match.canonicalId;
+    }
+
+    private static boolean isAsciiBlank(String name) {
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != 0x0b && c != '\f') {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** The vanilla dimension a name refers to, or empty for a custom one. */

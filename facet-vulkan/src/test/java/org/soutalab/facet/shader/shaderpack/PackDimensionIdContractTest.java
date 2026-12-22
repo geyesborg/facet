@@ -56,6 +56,23 @@ class PackDimensionIdContractTest {
     }
 
     @Test
+    void controlBlankNamesDoNotCollapseOntoTheNumericFallback() {
+        // String.isBlank reads Unicode whitespace and FS-GS-RS-US as
+        // blank, so these custom names used to collapse onto the
+        // numeric key instead of passing through untouched.
+        assertEquals("\u001c", DimensionId.canonicalize("\u001c", -1));
+        assertEquals("\u2003", DimensionId.canonicalize("\u2003", 1));
+        assertEquals("\u0001", DimensionId.canonicalize("\u0001", 7));
+        // Null and ASCII-blank names still take the numeric fallback,
+        // and vanilla aliases still fold.
+        assertEquals("minecraft:the_nether", DimensionId.canonicalize(null, -1));
+        assertEquals("minecraft:overworld", DimensionId.canonicalize("  \t", 0));
+        assertEquals("legacy:dimension_7", DimensionId.canonicalize("", 7));
+        assertEquals("minecraft:the_end", DimensionId.canonicalize("The End", 0));
+        assertEquals("twilight_forest", DimensionId.canonicalize("twilight_forest", -1));
+    }
+
+    @Test
     void legacyPackSubstringNamesDoNotStealVanillaFolders(@TempDir Path shaders) throws IOException {
         writeProgram(shaders, null);
         writeProgram(shaders, "world0");
