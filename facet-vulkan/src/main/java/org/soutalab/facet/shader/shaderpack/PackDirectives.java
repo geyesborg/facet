@@ -441,8 +441,11 @@ public class PackDirectives {
 				// the blend-directive rule: colortex01 or colortex+1 would
 				// otherwise be stored verbatim, never match the colortex1
 				// lookup, and silently no-op instead of warning as unknown;
-				// colortex16 and beyond have no buffer at all.
-				boolean inRange = !"colortex".equals(prefix) || index < IrisLimits.MAX_COLOR_BUFFERS;
+				// colortex16 and beyond have no buffer at all, and neither
+				// do shadowcolor8 and beyond (only shadowcolor0..7 exist).
+				boolean inRange = "colortex".equals(prefix)
+						? index < IrisLimits.MAX_COLOR_BUFFERS
+						: index < PackShadowDirectives.MAX_SHADOW_COLOR_BUFFERS_IRIS;
 
 				return index >= 0 && inRange && buffer.equals(prefix + index) ? buffer : null;
 			}
