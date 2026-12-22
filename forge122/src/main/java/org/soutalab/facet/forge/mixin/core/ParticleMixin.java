@@ -108,9 +108,8 @@ public abstract class ParticleMixin {
             org.soutalab.facet.forge.mixin.core.BufferBuilderAccessor access =
                     (org.soutalab.facet.forge.mixin.core.BufferBuilderAccessor) buffer;
             double ox = access.facet$xOffset(), oy = access.facet$yOffset(), oz = access.facet$zOffset();
-            int colour = ((int) (this.particleRed * 255.0F) & 0xFF) | (((int) (this.particleGreen * 255.0F) & 0xFF) << 8)
-                    | (((int) (this.particleBlue * 255.0F) & 0xFF) << 16)
-                    | (((int) (this.particleAlpha * 255.0F) & 0xFF) << 24);
+            int colour = facet$packColour(this.particleRed, this.particleGreen,
+                    this.particleBlue, this.particleAlpha);
             int light = (k & 0xFFFF) | (j << 16);
             int[] v = facet$quad;
             // Rounded as BufferBuilder.pos rounds: the float sum first, then (float) (sum + offset) in double.
@@ -139,6 +138,31 @@ public abstract class ParticleMixin {
                 .color(this.particleRed, this.particleGreen, this.particleBlue, this.particleAlpha)
                 .lightmap(j, k).endVertex();
         info.cancel();
+    }
+
+    /**
+     * Packs the particle colour the way {@code BufferBuilder.color} (the slow path
+     * below) does: each channel clamps to 0..255. Masking with {@code & 0xFF}
+     * instead wrapped out-of-range channels - a mod particle at red 1.5 packed
+     * 126 where the slow path packs 255, and -0.5 packed 129 where it packs 0 -
+     * so the same particle changed colour with the vertex format.
+     */
+    @org.spongepowered.asm.mixin.Unique
+    static int facet$packColour(float red, float green, float blue, float alpha) {
+        return facet$channel(red) | (facet$channel(green) << 8)
+                | (facet$channel(blue) << 16) | (facet$channel(alpha) << 24);
+    }
+
+    @org.spongepowered.asm.mixin.Unique
+    private static int facet$channel(float value) {
+        int channel = (int) (value * 255.0F);
+        if (channel > 255) {
+            return 255;
+        }
+        if (channel < 0) {
+            return 0;
+        }
+        return channel;
     }
 
     /** One quad in the particle layout, reused: addVertexData copies it into the buffer. */
