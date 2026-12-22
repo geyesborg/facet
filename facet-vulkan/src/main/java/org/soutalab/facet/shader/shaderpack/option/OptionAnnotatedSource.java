@@ -223,7 +223,7 @@ public final class OptionAnnotatedSource {
 			while (index < line.length() && line.charAt(index) == '/') {
 				index++;
 			}
-			while (index < line.length() && Character.isWhitespace(line.charAt(index))) {
+			while (index < line.length() && isAsciiWhitespace(line.charAt(index))) {
 				index++;
 			}
 		}
@@ -231,7 +231,7 @@ public final class OptionAnnotatedSource {
 			return line;
 		}
 		int nameStart = index + 1;
-		while (nameStart < line.length() && Character.isWhitespace(line.charAt(nameStart))) {
+		while (nameStart < line.length() && isAsciiWhitespace(line.charAt(nameStart))) {
 			nameStart++;
 		}
 		if (nameStart == index + 1) {
@@ -241,12 +241,27 @@ public final class OptionAnnotatedSource {
 		for (String name : new String[]{"define", "ifdef", "ifndef"}) {
 			if (line.startsWith(name, nameStart)) {
 				int after = nameStart + name.length();
-				if (after == line.length() || Character.isWhitespace(line.charAt(after))) {
+				if (after == line.length() || isAsciiWhitespace(line.charAt(after))) {
 					return line.substring(0, index) + "#" + line.substring(nameStart);
 				}
 			}
 		}
 		return line;
+	}
+
+	// GLSL whitespace is ASCII (space/tab/CR/LF/VT/FF).
+	// Character.isWhitespace also accepts Unicode spaces and the
+	// FS-GS-RS-US controls, so a spaced directive head no shader
+	// line can write ("#<em-space>define", "//<ideographic># define")
+	// collapsed to the glued spelling and landed as a genuine
+	// option or reference.
+	private static boolean isAsciiWhitespace(char character) {
+		return character == ' '
+				|| character == '\t'
+				|| character == '\r'
+				|| character == '\n'
+				|| character == '\u000b'
+				|| character == '\f';
 	}
 
 	private static void parseIfdef(AnnotationsBuilder builder, int index, ParsedString line) {
