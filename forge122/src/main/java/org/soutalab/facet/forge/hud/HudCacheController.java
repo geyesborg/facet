@@ -264,8 +264,9 @@ public final class HudCacheController {
         Set<String> next = new HashSet<>();
         if (exclusions != null) {
             for (String name : exclusions) {
-                if (name != null && !name.isBlank()) {
-                    next.add(name.trim().toUpperCase(java.util.Locale.ROOT));
+                String normalized = normalizeLiveExclusion(name);
+                if (normalized != null) {
+                    next.add(normalized);
                 }
             }
         }
@@ -294,6 +295,38 @@ public final class HudCacheController {
         if (classificationChanged && (this.bridge.presentable() || this.bridge.cycleActive())) {
             this.bridge.invalidateStructural();
         }
+    }
+
+    /**
+     * One configured live-exclusion name in its canonical spelling, or
+     * {@code null} when the entry names nothing. Token whitespace is
+     * ASCII: {@code String.trim} would also strip control pads and land
+     * a control-padded {@code POST_ALL} as the canonical exclusion,
+     * even though an em-space pad already keeps its pad and misses
+     * every element.
+     */
+    static String normalizeLiveExclusion(String name) {
+        if (name == null) {
+            return null;
+        }
+        String trimmed = asciiTrim(name);
+        return trimmed.isEmpty() ? null : trimmed.toUpperCase(java.util.Locale.ROOT);
+    }
+
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000b' || c == '\f' || c == '\r';
     }
 
     /**
