@@ -914,6 +914,13 @@ public class IrisFunctions {
 				// dropped, unlike the clamp/smoothstep mixed mirrors.
 				IrisFunctions.addVecScalarScalarTernary("mix", (x, y, a) -> x + (y - x) * a);
 				IrisFunctions.addMixScalarVecScalar();
+				// Remaining broadcast mirrors mix(genType, float,
+				// genType) and mix(float, genType, genType): blending
+				// toward or away from a scalar with a per-component
+				// factor dropped while every other endpoint/selector
+				// combination resolved.
+				IrisFunctions.addVecScalarVecTernary("mix", (x, y, a) -> x + (y - x) * a);
+				IrisFunctions.addMixScalarVecVec();
 				// GLSL mix(genType, genType, bool/genBType) selects
 				// per component; without it mix(a, b, flag) and
 				// mix(vec3, vec3, bvec3) dropped the custom uniform.
@@ -3326,6 +3333,33 @@ public class IrisFunctions {
 					float[] out = new float[y.length];
 					for (int i = 0; i < y.length; i++) {
 						out[i] = x + (y[i] - x) * a;
+					}
+					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+		}
+	}
+
+	// Scalar-first mix(float, genType, genType) beside the
+	// vec-first addVecScalarVecTernary form: components are copied
+	// out before the next parameter is evaluated; fresh result per
+	// evaluation.
+	static void addMixScalarVecVec() {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = floatVecType(size);
+			add("mix", new AbstractTypedFunction(type,
+					new Type[]{Type.Float, type, type}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float x = functionReturn.floatReturn;
+					params[1].evaluateTo(context, functionReturn);
+					float[] y = floatVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					float[] a = floatVecComponents(functionReturn.objectReturn);
+					float[] out = new float[y.length];
+					for (int i = 0; i < y.length; i++) {
+						out[i] = x + (y[i] - x) * a[i];
 					}
 					functionReturn.objectReturn = buildFloatVec(out);
 				}
