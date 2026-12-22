@@ -112,8 +112,21 @@ public final class DynamicLightPolicy {
      * entry wins over the item-wide one.
      */
     public int itemOverride(String itemKey, int meta) {
-        if (this.itemOverrides.isEmpty() && this.itemMetaOverrides.isEmpty()) {
+        if (itemKey == null
+                || (this.itemOverrides.isEmpty() && this.itemMetaOverrides.isEmpty())) {
             return -1;
+        }
+        // Names are case-insensitive and parse stored them lowercased, so
+        // the lookup lowercases too - but only when the key actually
+        // carries an uppercase letter: registry names arrive lowercase
+        // and the gather asks this per carried stack per frame, so the
+        // common path must stay allocation-free.
+        for (int i = 0; i < itemKey.length(); i++) {
+            char c = itemKey.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                itemKey = itemKey.toLowerCase(Locale.ROOT);
+                break;
+            }
         }
         Map<Integer, Integer> byMeta = this.itemMetaOverrides.get(itemKey);
         if (byMeta != null) {
@@ -170,12 +183,11 @@ public final class DynamicLightPolicy {
         }
         String key = trimmed.substring(0, equals).trim().toLowerCase(Locale.ROOT);
         String levelText = trimmed.substring(equals + 1).trim();
-        int level;
-        try {
-            level = Integer.parseInt(levelText);
-        } catch (NumberFormatException notANumber) {
+        Integer parsedLevel = parseCanonicalInt(levelText);
+        if (parsedLevel == null) {
             return;
         }
+        int level = parsedLevel;
         if (key.isEmpty() || key.indexOf(':') < 0) {
             return;
         }
@@ -183,9 +195,7 @@ public final class DynamicLightPolicy {
             int at = key.lastIndexOf('@');
             if (at >= 0) {
                 String metaText = key.substring(at + 1);
-                try {
-                    Integer.parseInt(metaText);
-                } catch (NumberFormatException notAMeta) {
+                if (parseCanonicalInt(metaText) == null) {
                     return;
                 }
                 if (at == 0) {
@@ -196,6 +206,43 @@ public final class DynamicLightPolicy {
             return;
         }
         out.put(key, Math.max(0, Math.min(MAX_LEVEL, level)));
+    }
+
+    /**
+     * The canonical decimal integer of a level/meta, or null. Only the
+     * plain spelling lands: Integer.parseInt also accepts plus-signed,
+     * leading-zero and Unicode/fullwidth-digit forms, so
+     * {@code minecraft:torch@01=+5} silently aliased the canonical
+     * {@code @1} entry and overwrote it by list order - a garbled entry
+     * must be ignored like any other malformed one, never land as a
+     * different entry. A leading minus stays (levels clamp, metas may be
+     * negative), but signed zero is not a canonical spelling either.
+     */
+    private static Integer parseCanonicalInt(String text) {
+        if (text.isEmpty()) {
+            return null;
+        }
+        int start = text.charAt(0) == '-' ? 1 : 0;
+        if (start == text.length()) {
+            return null;
+        }
+        for (int i = start; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c < '0' || c > '9') {
+                return null;
+            }
+        }
+        if (text.length() - start > 1 && text.charAt(start) == '0') {
+            return null;
+        }
+        if (start == 1 && text.charAt(1) == '0') {
+            return null;
+        }
+        try {
+            return Integer.parseInt(text);
+        } catch (NumberFormatException overflow) {
+            return null;
+        }
     }
 
     /**
