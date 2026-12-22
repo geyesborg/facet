@@ -34,7 +34,7 @@ public final class PropertiesTokenizer {
 			}
 		} else {
 			for (String part : input.split(java.util.regex.Pattern.quote(String.valueOf(delimiter)))) {
-				String trimmed = part.trim();
+				String trimmed = asciiTrim(part);
 				if (!trimmed.isEmpty()) {
 					result.add(trimmed);
 				}
@@ -53,9 +53,9 @@ public final class PropertiesTokenizer {
 	/**
 	 * Trim ASCII whitespace only (the {@code \s} set). {@code String.trim}
 	 * also removes every control at or below space, so a control-padded
-	 * block entry or NBT name/value landed as canonical even though
-	 * properties whitespace is ASCII; an em-space pad already stayed in
-	 * the id/name.
+	 * block entry, NBT name/value or delimited token landed as canonical
+	 * even though properties whitespace is ASCII; an em-space pad
+	 * already stayed in the id/name/token.
 	 */
 	private static String asciiTrim(String text) {
 		int start = 0;
