@@ -470,6 +470,11 @@ public class PackShadowDirectives {
 	private static void acceptDepthFilteringSettings(DirectiveHolder directives, ImmutableList<DepthSamplingSettings> samplers) {
 		if (samplers.size() >= 1) {
 			directives.acceptConstBooleanDirective("shadowtexNearest", samplers.get(0)::setNearest);
+			// The singular MinMagNearest alias of the same sampler, like
+			// shadowtexNearest beside shadowtex0Nearest: the indexed
+			// shadow<i>MinMagNearest form had no singular counterpart, so
+			// shadowMinMagNearest was silently ignored.
+			directives.acceptConstBooleanDirective("shadowMinMagNearest", samplers.get(0)::setNearest);
 		}
 
 		for (int i = 0; i < samplers.size(); i++) {
@@ -489,6 +494,10 @@ public class PackShadowDirectives {
 		if (samplers.size() >= 1) {
 			directives.acceptConstBooleanDirective("shadowcolorNearest", samplers.get(0)::setNearest);
 			directives.acceptConstBooleanDirective("shadowColorNearest", samplers.get(0)::setNearest);
+			// The singular MinMagNearest aliases, mirroring the singular
+			// Nearest aliases above beside the indexed forms.
+			directives.acceptConstBooleanDirective("shadowcolorMinMagNearest", samplers.get(0)::setNearest);
+			directives.acceptConstBooleanDirective("shadowColorMinMagNearest", samplers.get(0)::setNearest);
 		}
 
 		for (int i = 0; i < samplers.size(); i++) {
