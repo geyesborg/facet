@@ -16,21 +16,24 @@ public abstract class OptionMenuElement {
 
 	public static OptionMenuElement create(String elementString, OptionMenuContainer container, ShaderProperties shaderProperties, ShaderPackOptions shaderPackOptions) throws IllegalArgumentException {
 		// The special screen tokens are fixed known words, recognised in
-		// any case like the profile./screen. keys and boolean values
+		// any ASCII case like the profile./screen. keys and boolean values
 		// around them: <PROFILE> / <Empty> used to fall through to the
 		// option lookup, warn as unresolved and leave an empty row.
+		// ASCII case only: equalsIgnoreCase also folds Unicode case, so a
+		// dotless-i spelling of <profile> landed as the profile selector
+		// instead of warn-and-empty-row as an unresolved element.
 		// Empty element
-		if (ELEMENT_EMPTY.equalsIgnoreCase(elementString)) {
+		if (asciiEqualsIgnoreCase(ELEMENT_EMPTY, elementString)) {
 			return EMPTY;
 		}
 		// Profile element
 		// NB: We don't want to add a profile element if there aren't profiles, even if it's requested. TODO: add this to diagnostics? (lp)
-		if (ELEMENT_PROFILE.equalsIgnoreCase(elementString)) {
+		if (asciiEqualsIgnoreCase(ELEMENT_PROFILE, elementString)) {
 			// null indicates that the element should be forgotten (not treated as empty)
 			return container.getProfiles().size() > 0 ? new OptionMenuProfileElement(container.getProfiles(), shaderPackOptions.getOptionSet(), shaderPackOptions.getOptionValues()) : null;
 		}
         // Second profile element
-        if (ELEMENT_PROFILE2.equalsIgnoreCase(elementString)) {
+        if (asciiEqualsIgnoreCase(ELEMENT_PROFILE2, elementString)) {
             // null indicates that the element should be forgotten (not treated as empty)
             return container.getProfiles2().size() > 0
                 ? ProfileElementTracker.markSecondProfileSet(new OptionMenuProfileElement(container.getProfiles2(), shaderPackOptions.getOptionSet(), shaderPackOptions.getOptionValues()))
@@ -53,5 +56,21 @@ public abstract class OptionMenuElement {
 
 		// Handled and ignored with log warning
 		throw new IllegalArgumentException("Unable to resolve shader pack option menu element \"" + elementString + "\" defined in shaders.properties");
+	}
+
+	private static boolean asciiEqualsIgnoreCase(String expected, String actual) {
+		if (expected.length() != actual.length()) {
+			return false;
+		}
+		for (int i = 0; i < expected.length(); i++) {
+			if (asciiLower(expected.charAt(i)) != asciiLower(actual.charAt(i))) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static char asciiLower(char c) {
+		return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
 	}
 }
