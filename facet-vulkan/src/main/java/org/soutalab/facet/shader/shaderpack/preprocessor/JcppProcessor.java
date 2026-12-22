@@ -50,6 +50,16 @@ public class JcppProcessor {
 		//
 		// TODO: This allows #version to not appear as the first non-comment non-whitespace thing in the file.
 		//       That's not the behavior we want. If you're reading this, don't rely on this behavior.
+		// Whitespace between '#' and the directive name is legal GLSL
+		// preprocessor spelling ("# version 330") and jcpp accepts it
+		// for the directives it knows, but the marker rewrite below
+		// only matches the glued spelling, so a spaced #version or
+		// #extension reached jcpp raw and failed the whole source as
+		// an unknown directive. Normalise the spaced form at line
+		// start (where a directive must sit) to the glued form first;
+		// the word boundary keeps "# versionX" refused, and hoisting,
+		// inactive-branch and comment behaviour stay as they were.
+		source = source.replaceAll("(?m)^([ \\t]*)#[ \\t]+(version|extension)(?=[ \\t]|$)", "$1#$2");
 		source = source.replace("#version", GlslCollectingListener.VERSION_MARKER);
 		source = source.replace("#extension", GlslCollectingListener.EXTENSION_MARKER);
 		source = source.replace("\u0000", "");
