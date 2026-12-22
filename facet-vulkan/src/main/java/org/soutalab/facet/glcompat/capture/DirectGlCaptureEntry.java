@@ -3095,36 +3095,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
 
     /** Writes into the storage {@code glBufferData} allocated, which is what the mirrored meshes are read from. */
     private void bufferSubDataFor(int name, long offset, long size, long data) {
-        // The one funnel every sub-data door passes (target dispatch, named
-        // and transformer routes alike): the capture-span census copies the
-        // payload here, at call time, ahead of the mirror and executor reads.
-        if (CaptureSpanDump.enabled()) {
-            CaptureSpanDump.noteBufferSubData(name, offset, size, data);
-        }
-        NativeGeometryBuffer nativeBuffer = NativeGeometryBuffer.find(name);
-        if (nativeBuffer != null) {
-            if (data != 0L && size > 0 && offset >= 0 && size <= nativeBuffer.byteSize()
-                    && offset <= nativeBuffer.byteSize() - size) {
-                nativeBuffer.write(offset, MemoryUtil.memByteBuffer(data, (int) size));
-            }
-            return;
-        }
-        ByteBuffer storage = GlsmBufferState.current().storage(name);
-        int logicalSize = BufferStorageRecord.current().logicalSizeOf(name, storage == null ? 0 : storage.capacity());
-        if (storage == null || data == 0L || BufferStorageRecord.mapRangeOffset(offset, size, logicalSize) < 0L) {
-            return;
-        }
-        ByteBuffer source = MemoryUtil.memByteBuffer(data, (int) size);
-        int position = storage.position();
-        storage.position((int) offset);
-        storage.put(source);
-        storage.position(position);
-        // The write lands in the mirror only (this route never forwards to the resource
-        // store), so it is recorded on the mirror's generation: an adopted copy of this
-        // buffer reads as stale from here and is re-adopted at the next point of need.
-        // The range is named, so the adoption's repair copies only this range instead
-        // of re-adopting the whole buffer (shadow-diff-sync ruling, 2026-12-01).
-        GlsmBufferState.current().noteStorageWrite(name, offset, size);
+        DirectGlCaptureBufferRoutes.bufferSubData(name, offset, size, data);
     }
 
     private long mapBuffer(GlFn fn, long[] c) {
