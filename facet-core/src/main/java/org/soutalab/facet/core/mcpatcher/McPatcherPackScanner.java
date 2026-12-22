@@ -304,7 +304,7 @@ public final class McPatcherPackScanner {
                 // seat, not an undrawn overlay.
                 String layerValue = CtmRule.value(props, "layer");
                 String layerName = layerValue == null ? null
-                        : layerValue.trim().toLowerCase(java.util.Locale.ROOT);
+                        : asciiTrim(layerValue).toLowerCase(java.util.Locale.ROOT);
                 boolean cutoutLayer = layerName == null
                         || layerName.equals("cutout_mipped") || layerName.equals("cutout");
                 boolean cutoutOverlay = CtmRule.intValue(props, "tintIndex", -1) == -1
@@ -741,8 +741,8 @@ public final class McPatcherPackScanner {
                     }
                 }
             }
-            String suffix = value != null && EmissiveTextures.validSuffix(value.trim())
-                    ? value.trim() : null;
+            String suffix = value != null && EmissiveTextures.validSuffix(asciiTrim(value))
+                    ? asciiTrim(value) : null;
             boolean clean = props.asMap().keySet().stream()
                     .allMatch(key -> key.equalsIgnoreCase("suffix.emissive"));
             return new DeclaredSuffix(suffix, clean, value != null);
@@ -986,5 +986,31 @@ public final class McPatcherPackScanner {
         // is the global config and root twins shadow across spellings;
         // the scanned path itself keeps the pack's actual spelling.
         return new Layout(seg[1], root, kind, canonicalPropertiesPath(sub.toString()));
+    }
+
+    /**
+     * Trims ASCII whitespace only (space/tab/CR/LF/VT/FF), the
+     * properties grammar's whitespace. {@link String#trim} also
+     * strips every control at or below space, so a control-padded
+     * value ({@code layer=<FS>cutout},
+     * {@code suffix.emissive=<FS>_glow}) landed as the canonical
+     * form even though {@link McPatcherProperties} keeps that pad
+     * in the value and an em-space pad already misses; it now
+     * degrades like any other garbled value.
+     */
+    private static String asciiTrim(String s) {
+        int start = 0;
+        int end = s.length();
+        while (start < end && isAsciiWhitespace(s.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(s.charAt(end - 1))) {
+            end--;
+        }
+        return s.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0x0B || c == '\f';
     }
 }
