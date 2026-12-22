@@ -202,6 +202,24 @@ public final class FlatteningMap {
             meta(color + "_stained_hardened_clay", "stained_hardened_clay", i);
             rename(color + "_bed", "bed");
         }
+
+        // Blocks that are two runtime blocks in 1.12.2, split by their
+        // lit/powered/inverted state: a plain modern entry covers both
+        // halves, while a state predicate still narrows through BY_STATE.
+        // Without the name-level entry only the half whose runtime name
+        // matches the modern name was registered, so the lit/powered
+        // block reported no material id.
+        multi("repeater", entry("unpowered_repeater"), entry("powered_repeater"));
+        multi("comparator", entry("unpowered_comparator"), entry("powered_comparator"));
+        multi("furnace", entry("furnace"), entry("lit_furnace"));
+        multi("redstone_torch", entry("redstone_torch"), entry("unlit_redstone_torch"));
+        multi("redstone_wall_torch",
+                entryMetas("redstone_torch", 1, 2, 3, 4),
+                entryMetas("unlit_redstone_torch", 1, 2, 3, 4));
+        multi("redstone_ore", entry("redstone_ore"), entry("lit_redstone_ore"));
+        multi("redstone_lamp", entry("redstone_lamp"), entry("lit_redstone_lamp"));
+        multi("daylight_detector",
+                entry("daylight_detector"), entry("daylight_detector_inverted"));
     }
 
     /** State-property mappings: one property value selects the metadata. */

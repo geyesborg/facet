@@ -124,7 +124,7 @@ public final class SkyLayer {
             if (raw == null || raw.isBlank()) {
                 return of(BlendMode.ADD);
             }
-            String trimmed = raw.trim();
+            String trimmed = asciiTrim(raw);
             String lower = trimmed.toLowerCase(Locale.ROOT);
             switch (lower) {
                 case "alpha" -> { return of(BlendMode.ALPHA); }
@@ -435,7 +435,7 @@ public final class SkyLayer {
         if (v == null || v.isBlank()) {
             return List.of();
         }
-        return List.of(v.trim().split("\\s+"));
+        return List.of(asciiTrim(v).split("\\s+"));
     }
 
     /** The canonical spelling of a known key in any case, or {@code null} when unknown. */
@@ -524,13 +524,30 @@ public final class SkyLayer {
         String rawDaysLoop = value(props, "daysLoop");
         if (rawDaysLoop != null && !rawDaysLoop.isBlank()) {
             try {
-                daysLoop = parsePlainInt(rawDaysLoop.trim());
+                daysLoop = parsePlainInt(asciiTrim(rawDaysLoop));
             } catch (NumberFormatException e) {
                 return ParseResult.rejected("invalid daysLoop: " + rawDaysLoop, warnings);
             }
         }
         if (daysLoop <= 0) {
             return ParseResult.rejected("daysLoop must be > 0 (got " + daysLoop + ")", warnings);
+        }
+        // The day index the evaluator computes is in [0, daysLoop), so a
+        // days= list no range of which intersects that interval (days=8-9
+        // at the default loop of 8, days=-1) can never match: the layer
+        // silently never drew, with no warning. That is the present-but-
+        // no-valid form heights=/weather= already reject whole; a range
+        // that partly overlaps the loop still narrows the layer.
+        boolean anyDayInLoop = days.isEmpty();
+        for (IntRange range : days) {
+            if (range.max() >= 0 && range.min() < daysLoop) {
+                anyDayInLoop = true;
+                break;
+            }
+        }
+        if (!anyDayInLoop) {
+            return ParseResult.rejected(
+                    "days has no day inside daysLoop=" + daysLoop, warnings);
         }
 
         float transition = parseFloat(value(props, "transition"), DEFAULT_TRANSITION_SECONDS, "transition", warnings);
@@ -654,7 +671,7 @@ public final class SkyLayer {
         // Limit -1 keeps the trailing empty field: without it "12:30:"
         // splits to the genuine hh:mm time, even though neighbouring
         // malformed forms ("12:", "12::30") are invalid.
-        String[] parts = raw.trim().split(":", -1);
+        String[] parts = asciiTrim(raw).split(":", -1);
         if (parts.length != 2) {
             return -1;
         }
@@ -682,7 +699,7 @@ public final class SkyLayer {
         // Limit -1 keeps the trailing empty field: without it "12:30:" and
         // "12:30:45:" split to genuine times, even though neighbouring
         // malformed forms ("12:", "12::30", "12:30:45:00") are invalid.
-        String[] parts = raw.trim().split(":", -1);
+        String[] parts = asciiTrim(raw).split(":", -1);
         if (parts.length < 2 || parts.length > 3) {
             return -1;
         }
@@ -706,7 +723,7 @@ public final class SkyLayer {
      * @return the field value, or {@code -1} if not plain digits.
      */
     private static int parseTimeField(String raw) {
-        String t = raw.trim();
+        String t = asciiTrim(raw);
         if (t.isEmpty() || !t.chars().allMatch(c -> c >= '0' && c <= '9')) {
             return -1;
         }
@@ -786,7 +803,7 @@ public final class SkyLayer {
                 return null;
             }
         } else {
-            String s = rawSource.trim().replace('\\', '/');
+            String s = asciiTrim(rawSource).replace('\\', '/');
             if (s.startsWith("./")) {
                 resolved = dir.isEmpty() ? s.substring(2) : dir + "/" + s.substring(2);
             } else if (s.startsWith("~/")) {
@@ -848,7 +865,7 @@ public final class SkyLayer {
         if (raw == null || raw.isBlank()) {
             return DEFAULT_AXIS;
         }
-        String[] parts = raw.trim().split("\\s+");
+        String[] parts = asciiTrim(raw).split("\\s+");
         if (parts.length != 3) {
             warnings.add("invalid axis '" + raw + "'; using default");
             return DEFAULT_AXIS;
@@ -960,7 +977,7 @@ public final class SkyLayer {
                 warnings.add(key + " list truncated at " + MAX_LIST_ENTRIES);
                 return null;
             }
-            IntRange range = parseRange(token.trim(), parenthesisedEnds);
+            IntRange range = parseRange(asciiTrim(token), parenthesisedEnds);
             if (range == null) {
                 warnings.add("invalid " + key + " range token '" + token + "' ignored");
             } else {
@@ -1000,7 +1017,7 @@ public final class SkyLayer {
     }
 
     private static Integer parseRangeEnd(String text, boolean parenthesised) {
-        String t = text.trim();
+        String t = asciiTrim(text);
         boolean wrapped = parenthesised && t.startsWith("(") && t.endsWith(")") && t.length() > 2;
         if (wrapped) {
             t = t.substring(1, t.length() - 1);
@@ -1042,11 +1059,11 @@ public final class SkyLayer {
         if (raw == null || raw.isBlank()) {
             return true;
         }
-        return switch (raw.trim().toLowerCase(Locale.ROOT)) {
+        return switch (asciiTrim(raw).toLowerCase(Locale.ROOT)) {
             case "true", "1", "on", "yes" -> true;
             case "false", "0", "off", "no" -> false;
             default -> {
-                warnings.add("invalid " + key + " '" + raw.trim() + "'; using default true");
+                warnings.add("invalid " + key + " '" + asciiTrim(raw) + "'; using default true");
                 yield true;
             }
         };
@@ -1080,10 +1097,41 @@ public final class SkyLayer {
      * existing invalid/default warnings.
      */
     private static float parsePlainFloat(String text) {
+        // Float.parseFloat trims controls itself, so a control-padded
+        // value the asciiTrim above deliberately left in place would
+        // still land through it; refuse any remaining padded edge.
+        if (!text.isEmpty() && (text.charAt(0) <= ' '
+                || Character.isWhitespace(text.charAt(0))
+                || text.charAt(text.length() - 1) <= ' '
+                || Character.isWhitespace(text.charAt(text.length() - 1)))) {
+            throw new NumberFormatException("padded float: " + text);
+        }
         if (text.startsWith("+")) {
             throw new NumberFormatException("plus-signed float: " + text);
         }
         return Float.parseFloat(text);
+    }
+
+    // Properties whitespace is ASCII: String.trim also strips the
+    // FS-GS-RS-US controls and every control at or below space, so a
+    // blend, weather token, fade time, axis or speed padded with one
+    // (a properties unicode escape decodes to it) landed as the
+    // genuine value. Strip space/tab/CR/LF/VT/FF only; control
+    // padding stays in the token and warns/rejects like garbage.
+    private static String asciiTrim(String text) {
+        int start = 0;
+        int end = text.length();
+        while (start < end && isAsciiWhitespace(text.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(text.charAt(end - 1))) {
+            end--;
+        }
+        return text.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0x0b || c == '\f';
     }
 
     private static float parseFloat(String raw, float fallback, String key, List<String> warnings) {
@@ -1091,7 +1139,7 @@ public final class SkyLayer {
             return fallback;
         }
         try {
-            return parsePlainFloat(raw.trim());
+            return parsePlainFloat(asciiTrim(raw));
         } catch (NumberFormatException e) {
             warnings.add("invalid float for " + key + ": '" + raw + "'; using default " + fallback);
             return fallback;

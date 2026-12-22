@@ -127,6 +127,13 @@ public final class PackImageNames {
                 return null;
             }
         }
+        // Canonical index only: colorimg01 is not a defined spelling, and
+        // mapping it onto colortex1 steals a distinct pack name for the
+        // target (the canonical-name rules elsewhere refuse colortex01
+        // the same way). It passes through like any other non-spelling.
+        if (digits.length() > 1 && digits.charAt(0) == '0') {
+            return null;
+        }
         int index = Integer.parseInt(digits);
         return index <= maxIndex ? targetPrefix + index : null;
     }

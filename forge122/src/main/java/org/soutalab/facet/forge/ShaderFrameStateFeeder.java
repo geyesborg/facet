@@ -646,8 +646,12 @@ public final class ShaderFrameStateFeeder {
                 + shadowRotation.m20() * cz;
         double vy = shadowRotation.m01() * cx + shadowRotation.m11() * cy
                 + shadowRotation.m21() * cz;
-        double dx = Math.round(vx / intervalSize) * (double) intervalSize - vx;
-        double dy = Math.round(vy / intervalSize) * (double) intervalSize - vy;
+        // -IEEEremainder is the same round-to-nearest grid snap, bounded by
+        // half an interval by construction: the Math.round(v / interval)
+        // form saturates the long for a tiny accepted interval (v / 1e-30
+        // is ~1e31) and shifted the centre by ~-v toward the origin.
+        double dx = -Math.IEEEremainder(vx, intervalSize);
+        double dy = -Math.IEEEremainder(vy, intervalSize);
         return out.set(
                 shadowRotation.m00() * dx + shadowRotation.m01() * dy,
                 shadowRotation.m10() * dx + shadowRotation.m11() * dy,
