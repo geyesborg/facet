@@ -480,6 +480,14 @@ public class PackShadowDirectives {
 			name = "shadow" + i + "MinMagNearest";
 
 			directives.acceptConstBooleanDirective(name, samplers.get(i)::setNearest);
+
+			// The shadowtex spelling of the same alias, beside
+			// shadowtex<i>Nearest above and shadowColor<i>MinMagNearest
+			// on the colour side: it was the one combination of the
+			// three name families with no consumer.
+			name = "shadowtex" + i + "MinMagNearest";
+
+			directives.acceptConstBooleanDirective(name, samplers.get(i)::setNearest);
 		}
 	}
 
