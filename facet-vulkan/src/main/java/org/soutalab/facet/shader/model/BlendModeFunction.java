@@ -7,7 +7,6 @@ import org.lwjgl.opengl.GL11;
 import org.soutalab.facet.core.shader.BlendFactor;
 import org.soutalab.facet.shader.ShaderLogger;
 
-import java.util.Locale;
 import java.util.Optional;
 
 public enum BlendModeFunction {
@@ -54,19 +53,24 @@ public enum BlendModeFunction {
     }
 
     private static String toEnumSpelling(String name) {
+        // Blend factor names are ASCII, so the camel boundary and the
+        // upper-casing are ASCII-only too: String.toUpperCase also folds
+        // Unicode case, so a long-s camelCase spelling of SRC_ALPHA
+        // landed as the canonical factor instead of refusing as unknown
+        // like any mistyped blend factor.
         final StringBuilder builder = new StringBuilder(name.length() + 4);
 
         for (int i = 0; i < name.length(); i++) {
             final char c = name.charAt(i);
 
-            if (Character.isUpperCase(c) && i > 0) {
+            if (c >= 'A' && c <= 'Z' && i > 0) {
                 builder.append('_');
             }
 
-            builder.append(c);
+            builder.append(c >= 'a' && c <= 'z' ? (char) (c - ('a' - 'A')) : c);
         }
 
-        return builder.toString().toUpperCase(Locale.ROOT);
+        return builder.toString();
     }
 
     public int getGlId() {
