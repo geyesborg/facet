@@ -34,7 +34,7 @@ class FileNodeIncludeUnicodeWhitespaceContractTest {
                 "\u001c#include \"lib.glsl\"",
                 "\u0001#include \"lib.glsl\"",
                 "#\u2003include \"lib.glsl\"",
-                "#\u001cinclude \"lib.glsl\"",
+                "#\u001cinclude \"lib.glsl\""}) {
             FileNode node = node(line);
             assertTrue(node.getIncludes().isEmpty(), line);
             assertEquals(0, node.getMalformedIncludeLines(), line);
