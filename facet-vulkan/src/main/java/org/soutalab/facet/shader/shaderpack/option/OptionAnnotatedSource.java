@@ -180,16 +180,20 @@ public final class OptionAnnotatedSource {
 
 	private static void parseLine(AnnotationsBuilder builder, int index, String lineText) {
 		// Check to see if this line contains anything of interest before we try to parse it.
-		if (!lineText.contains("#define")
-				&& !lineText.contains("const")
-				&& !lineText.contains("#ifdef")
-				&& !lineText.contains("#ifndef")) {
+		if (!lineText.contains("#") && !lineText.contains("const")) {
 			// Nothing of interest.
 			return;
 		}
 
 		// Parse the trimmed form of the line to ignore indentation and trailing whitespace.
-		ParsedString line = new ParsedString(lineText.trim());
+		// Whitespace between '#' and the directive name is legal GLSL
+		// preprocessor spelling ("# define BLOOM", "# ifdef BLOOM",
+		// "//# define FOG"): collapse it to the glued spelling for
+		// discovery only, so every check below (and the diagnostics)
+		// runs exactly as for the glued form. The stored line keeps
+		// its original spelling, so toggling a spaced boolean define
+		// only adds or removes the leading comment.
+		ParsedString line = new ParsedString(normalizeSpacedDirective(lineText.trim()));
 
 		if (line.takeLiteral("#ifdef") || line.takeLiteral("#ifndef")) {
 			// The presence of #ifdef and #ifndef directives is used to determine whether a given
@@ -203,6 +207,46 @@ public final class OptionAnnotatedSource {
 		} else if (line.currentlyContains("#define")) {
 			parseDefineOption(builder, index, line);
 		}
+	}
+
+	/**
+	 * The line with a spaced directive head collapsed to the glued
+	 * spelling: an optional leading {@code //} comment, optional
+	 * whitespace, {@code #}, whitespace, then {@code define},
+	 * {@code ifdef} or {@code ifndef} at a word boundary. Anything
+	 * else (including lookalikes such as {@code # defineX}) is
+	 * returned unchanged.
+	 */
+	private static String normalizeSpacedDirective(String line) {
+		int index = 0;
+		if (line.startsWith("//")) {
+			while (index < line.length() && line.charAt(index) == '/') {
+				index++;
+			}
+			while (index < line.length() && Character.isWhitespace(line.charAt(index))) {
+				index++;
+			}
+		}
+		if (index >= line.length() || line.charAt(index) != '#') {
+			return line;
+		}
+		int nameStart = index + 1;
+		while (nameStart < line.length() && Character.isWhitespace(line.charAt(nameStart))) {
+			nameStart++;
+		}
+		if (nameStart == index + 1) {
+			// Already glued (or a bare '#'): nothing to collapse.
+			return line;
+		}
+		for (String name : new String[]{"define", "ifdef", "ifndef"}) {
+			if (line.startsWith(name, nameStart)) {
+				int after = nameStart + name.length();
+				if (after == line.length() || Character.isWhitespace(line.charAt(after))) {
+					return line.substring(0, index) + "#" + line.substring(nameStart);
+				}
+			}
+		}
+		return line;
 	}
 
 	private static void parseIfdef(AnnotationsBuilder builder, int index, ParsedString line) {
