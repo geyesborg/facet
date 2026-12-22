@@ -277,15 +277,26 @@ public final class PropertiesTokenizer {
 			String segment = splitStates[index];
 
 			if (segment.contains("=")) {
+				String lastKey = null;
 				for (String property : segment.split(",", -1)) {
 					int separator = property.indexOf('=');
+					if (separator < 0 && lastKey != null && !property.isEmpty()) {
+						// Iris alternate values: facing=north,south selects
+						// either value for the same property, so a bare
+						// comma token continues the previous value list
+						// instead of refusing the whole entry.
+						stateProperties.merge(lastKey, property,
+								(values, alternate) -> values + "," + alternate);
+						continue;
+					}
 					if (separator <= 0 || separator >= property.length() - 1) {
 						// Skipping it would map every state of the block, not the one the
 						// author meant to narrow to, so the whole entry is refused.
 						throw new IllegalArgumentException("Malformed state property '" + property
 							+ "' in block entry '" + entry + "'. Expected key=value.");
 					}
-					stateProperties.put(property.substring(0, separator), property.substring(separator + 1));
+					lastKey = property.substring(0, separator);
+					stateProperties.put(lastKey, property.substring(separator + 1));
 				}
 			} else {
 				for (String metaPart : segment.split(",", -1)) {

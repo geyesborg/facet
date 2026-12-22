@@ -1,5 +1,6 @@
 package org.soutalab.facet.shader.shaderpack.materialmap;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -546,14 +547,34 @@ public final class FlatteningMap {
             return stateProperties;
         }
         Map<String, String> remaining = stateProperties.entrySet().stream()
-                .filter(property -> !BY_STATE.containsKey(
-                        stateKey(modernName, property.getKey(), property.getValue())))
+                .filter(property -> stateCandidates(modernName, property.getKey(), property.getValue()) == null)
                 .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue,
                         (first, second) -> first, LinkedHashMap::new));
         if (remaining.size() == stateProperties.size()) {
             return stateProperties;
         }
         return remaining.isEmpty() ? Collections.emptyMap() : remaining;
+    }
+
+    /**
+     * Candidate entries for one property, or null when no value maps. A
+     * comma lists alternate values (Iris {@code facing=north,south}), so
+     * the candidates are the union over the values; intersection across
+     * properties happens in {@link #toLegacy(String, Map)}.
+     */
+    private static List<BlockEntry> stateCandidates(String modernName, String property, String value) {
+        List<BlockEntry> union = null;
+        for (String alternate : value.split(",", -1)) {
+            List<BlockEntry> candidates = BY_STATE.get(stateKey(modernName, property, alternate));
+            if (candidates != null) {
+                if (union == null) {
+                    union = new ArrayList<>(candidates);
+                } else {
+                    union.addAll(candidates);
+                }
+            }
+        }
+        return union;
     }
 
     /**
@@ -566,8 +587,7 @@ public final class FlatteningMap {
     public static List<BlockEntry> toLegacy(String modernName, Map<String, String> stateProperties) {
         if (stateProperties != null && !stateProperties.isEmpty()) {
             List<List<BlockEntry>> propertyResults = stateProperties.entrySet().stream()
-                    .map(property -> BY_STATE.get(
-                            stateKey(modernName, property.getKey(), property.getValue())))
+                    .map(property -> stateCandidates(modernName, property.getKey(), property.getValue()))
                     .filter(Objects::nonNull)
                     .toList();
             if (propertyResults.size() == 1) {
