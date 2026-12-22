@@ -211,7 +211,15 @@ public class IdMap {
             NoSuchFileException missing = null;
             for (String candidate : propertiesSpellings(name)) {
                 try {
-                    return Files.readString(shaderPath.resolve(candidate),
+                    byte[] bytes = Files.readAllBytes(shaderPath.resolve(candidate));
+                    // An editor that saves UTF-8 with a signature puts EF BB BF
+                    // first; read as ISO_8859_1 those are three stray characters
+                    // glued to the first key, so BOM+block.100 set a dead key
+                    // and BOM+#ifdef was no longer a directive. Strip it like
+                    // ShaderPack.readProperties does for the sibling files.
+                    int skip = bytes.length >= 3 && (bytes[0] & 0xFF) == 0xEF
+                            && (bytes[1] & 0xFF) == 0xBB && (bytes[2] & 0xFF) == 0xBF ? 3 : 0;
+                    return new String(bytes, skip, bytes.length - skip,
                             StandardCharsets.ISO_8859_1);
                 } catch (NoSuchFileException e) {
                     missing = e;
