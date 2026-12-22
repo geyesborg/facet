@@ -42,7 +42,7 @@ public final class DebugProps {
         if (raw == null) {
             return defaultValue;
         }
-        String value = raw.trim();
+        String value = asciiTrim(raw);
         if (value.equals("1") || value.equalsIgnoreCase("true")) {
             return true;
         }
@@ -50,5 +50,22 @@ public final class DebugProps {
             return false;
         }
         return defaultValue;
+    }
+
+    /** Trims ASCII whitespace only; a control pad is not switch whitespace. */
+    private static String asciiTrim(String s) {
+        int start = 0;
+        int end = s.length();
+        while (start < end && isAsciiWhitespace(s.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(s.charAt(end - 1))) {
+            end--;
+        }
+        return s.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\u000b' || c == '\f';
     }
 }
