@@ -520,12 +520,44 @@ public final class ShaderFrameStateFeeder {
     public static void fillFog(ShaderFrameState state) {
         COLOR_BUFFER.clear();
         GL11.glGetFloat(GL11.GL_FOG_COLOR, COLOR_BUFFER);
-        state.fogColor.set(COLOR_BUFFER.get(0), COLOR_BUFFER.get(1), COLOR_BUFFER.get(2));
-        state.fogColorAlpha = COLOR_BUFFER.get(3);
-        state.fogDensity = glGetFloat(GL11.GL_FOG_DENSITY);
-        state.fogStart = glGetFloat(GL11.GL_FOG_START);
-        state.fogEnd = glGetFloat(GL11.GL_FOG_END);
-        state.fogMode = GL11.glGetInteger(GL11.GL_FOG_MODE);
+        applyFogSupply(state,
+                COLOR_BUFFER.get(0), COLOR_BUFFER.get(1), COLOR_BUFFER.get(2), COLOR_BUFFER.get(3),
+                glGetFloat(GL11.GL_FOG_DENSITY),
+                glGetFloat(GL11.GL_FOG_START),
+                glGetFloat(GL11.GL_FOG_END),
+                GL11.glGetInteger(GL11.GL_FOG_MODE));
+    }
+
+    /**
+     * Stores the frame's fog supply field by field, keeping the previous
+     * value for any field the readback cannot make usable: this seat reads
+     * the live GL state directly, bypassing the fog stores' own refusals
+     * (non-finite colour, negative/non-finite density, unknown mode), so a
+     * host that pushed such a value through a raw route handed the packs a
+     * NaN {@code fogColor} / {@code iris_FogColor}, a NaN span whose
+     * {@code end - start} scale poisons the fog struct, or a mode no GL
+     * state holds. Finite values land as given, a negative start included;
+     * the colour tuple lands whole or not at all.
+     */
+    static void applyFogSupply(ShaderFrameState state, float red, float green, float blue,
+                               float alpha, float density, float start, float end, int mode) {
+        if (Float.isFinite(red) && Float.isFinite(green) && Float.isFinite(blue)
+                && Float.isFinite(alpha)) {
+            state.fogColor.set(red, green, blue);
+            state.fogColorAlpha = alpha;
+        }
+        if (Float.isFinite(density) && density >= 0.0f) {
+            state.fogDensity = density;
+        }
+        if (Float.isFinite(start)) {
+            state.fogStart = start;
+        }
+        if (Float.isFinite(end)) {
+            state.fogEnd = end;
+        }
+        if (mode == GL11.GL_LINEAR || mode == GL11.GL_EXP || mode == GL11.GL_EXP2) {
+            state.fogMode = mode;
+        }
     }
 
     /** Marks that {@code setupFog}'s return hook has run so {@link #fill} can skip pre-setup fog readbacks. */
