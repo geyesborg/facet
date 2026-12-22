@@ -323,23 +323,49 @@ final class ClsScreen {
         return c == ' ' || c == '\t' || c == '\n' || c == '\u000b' || c == '\f' || c == '\r';
     }
 
+    /**
+     * Parses a function signature's parameter list, keeping the last
+     * ASCII-whitespace-separated word of each parameter as its name. Only
+     * ASCII whitespace is stripped around a parameter: {@code String.strip}
+     * and {@code String.isBlank} also treat Unicode whitespace and the
+     * U+001C-U+001F separators as blank, so an em-space or separator-padded
+     * parameter name was accepted canonical and a Unicode-only parameter
+     * list was accepted as zero parameters, instead of refusing.
+     */
+    static List<String> parseFunctionParams(String declaration) {
+        List<String> params = new ArrayList<>();
+        if (!asciiStrip(declaration).isEmpty()) {
+            for (String param : declaration.split(",")) {
+                String[] parts = asciiStrip(param).split("\\s+");
+                String name = parts[parts.length - 1];
+                if (!name.matches("[a-zA-Z_]\\w*") || params.contains(name) || params.size() == 32) {
+                    throw invalid("invalid function parameter");
+                }
+                params.add(name);
+            }
+        }
+        return params;
+    }
+
+    static String asciiStrip(String text) {
+        int start = 0;
+        int end = text.length();
+        while (start < end && isAsciiWhitespace(text.charAt(start))) start++;
+        while (end > start && isAsciiWhitespace(text.charAt(end - 1))) end--;
+        return text.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000b' || c == '\f' || c == '\r';
+    }
+
     private void readFunctions(JsonElement definition) {
         if (definition == null || !definition.isJsonObject()) return;
         for (var entry : definition.getAsJsonObject().entrySet()) {
             try {
                 var match = SIGNATURE.matcher(entry.getKey());
                 if (!match.matches()) throw invalid("invalid function declaration");
-                List<String> params = new ArrayList<>();
-                if (!match.group(2).isBlank()) {
-                    for (String param : match.group(2).split(",")) {
-                        String[] parts = param.strip().split("\\s+");
-                        String name = parts[parts.length - 1];
-                        if (!name.matches("[a-zA-Z_]\\w*") || params.contains(name) || params.size() == 32) {
-                            throw invalid("invalid function parameter");
-                        }
-                        params.add(name);
-                    }
-                }
+                List<String> params = parseFunctionParams(match.group(2));
                 functions.computeIfAbsent(match.group(1), name -> new HashMap<>())
                         .put(params.size(), new ClsExpression.Function(List.copyOf(params), expression(entry.getValue())));
             } catch (IllegalArgumentException error) {
