@@ -2110,7 +2110,41 @@ public class IrisFunctions {
 			}
 
 			{
-				// matrix access
+				// matrix access: a column of a mat2/mat3/mat4, in
+				// bounds only. Only the mat4 form was registered, so
+				// reading a column of a declared mat2/mat3 variable
+				// dropped the custom uniform. Every evaluation
+				// returns a fresh column vector.
+				for (int i = 0; i < 2; i++) {
+					for (String access : accessNames[i]) {
+						int finalI = i;
+						IrisFunctions.add("<access$" + access + ">", new AbstractTypedFunction(
+							VectorType.VEC2,
+							new Type[]{MatrixType.MAT2}
+						) {
+							@Override
+							public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+								params[0].evaluateTo(context, functionReturn);
+								functionReturn.objectReturn = ((Matrix2f) functionReturn.objectReturn).getColumn(finalI, new Vector2f());
+							}
+						});
+					}
+				}
+				for (int i = 0; i < 3; i++) {
+					for (String access : accessNames[i]) {
+						int finalI = i;
+						IrisFunctions.add("<access$" + access + ">", new AbstractTypedFunction(
+							VectorType.VEC3,
+							new Type[]{MatrixType.MAT3}
+						) {
+							@Override
+							public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+								params[0].evaluateTo(context, functionReturn);
+								functionReturn.objectReturn = ((Matrix3f) functionReturn.objectReturn).getColumn(finalI, new Vector3f());
+							}
+						});
+					}
+				}
 				for (int i = 0; i < 4; i++) {
 					for (String access : accessNames[i]) {
 						int finalI = i;
