@@ -110,6 +110,93 @@ class SpirvRelaxedPrecisionPassTest {
         }
     }
 
+    /** Opcode of every instruction that carries a RelaxedPrecision decoration; ext-inst as 1000 + number. */
+    private static java.util.List<Integer> relaxedOps(int[] words) {
+        java.util.Set<Integer> relaxed = new java.util.HashSet<>();
+        java.util.List<Integer> ops = new java.util.ArrayList<>();
+        for (int i = 5; i < words.length; i += words[i] >>> 16) {
+            int op = words[i] & 0xFFFF;
+            if (op == 71 && words[i + 2] == 0) {
+                relaxed.add(words[i + 1]);
+            } else if ((words[i] >>> 16) >= 4 && op != 71 && relaxed.contains(words[i + 2])) {
+                ops.add(op == 12 ? 1000 + words[i + 4] : op);
+            }
+        }
+        return ops;
+    }
+
+    @Test
+    void distanceMathStaysFp32BecauseItsSquareOverflowsFp16() {
+        int[] rewritten = SpirvRelaxedPrecisionPass.rewrite(toWords(ModShaderCompiler.compile("""
+                #version 450
+                layout(set = 0, binding = 0) uniform Ubo { mat4 modelView; vec3 cameraPosition; } ubo;
+                layout(set = 1, binding = 0) uniform sampler2D albedoTex;
+                layout(location = 0) in vec3 playerPos;
+                layout(location = 1) in vec2 uv;
+                layout(location = 0) out vec4 fragColor;
+                void main() {
+                    vec3 viewPos = (ubo.modelView * vec4(playerPos, 1.0)).xyz;
+                    float squared = dot(viewPos, viewPos);
+                    float distance = length(playerPos + ubo.cameraPosition);
+                    vec3 toLight = normalize(viewPos);
+                    vec3 albedo = texture(albedoTex, uv).rgb;
+                    float fog = clamp(squared * 0.00001 + distance * 0.001, 0.0, 1.0);
+                    fragColor = vec4(albedo * albedo * (0.5 + 0.5 * toLight.y) * (1.0 - fog), 1.0);
+                }
+                """, false)), 1);
+        java.util.List<Integer> ops = relaxedOps(rewritten);
+        assertTrue(!ops.contains(148), "dot(viewPos, viewPos) must stay FP32, relaxed ops " + ops);
+        assertTrue(!ops.contains(1066), "length() of a position must stay FP32, relaxed ops " + ops);
+        assertTrue(!ops.contains(1069), "normalize() of a position must stay FP32, relaxed ops " + ops);
+        assertTrue(!ops.contains(1043), "clamp() of a distance must stay FP32, relaxed ops " + ops);
+        assertTrue(ops.contains(133), "Texture colour math must still relax, relaxed ops " + ops);
+    }
+
+    @Test
+    void rayMarchPositionStaysFp32AcrossTheLoop() {
+        int[] compiled = toWords(ModShaderCompiler.compile("""
+                #version 450
+                layout(set = 1, binding = 0) uniform sampler2D noiseTex;
+                layout(set = 1, binding = 1) uniform sampler2D stepTex;
+                layout(location = 0) in vec2 uv;
+                layout(location = 0) out vec4 fragColor;
+                void main() {
+                    vec2 stride = texture(stepTex, uv).xy;
+                    vec2 position = stride;
+                    float density = 0.0;
+                    for (int i = 0; i < 64; i++) {
+                        density += texture(noiseTex, position).r;
+                        position += stride;
+                    }
+                    fragColor = vec4(density);
+                }
+                """, false));
+        int[] rewritten = SpirvRelaxedPrecisionPass.rewrite(compiled, 1);
+        java.util.Set<Integer> relaxed = new java.util.HashSet<>();
+        java.util.Set<Integer> phiInputs = new java.util.HashSet<>();
+        java.util.Set<Integer> coordinates = new java.util.HashSet<>();
+        java.util.Map<Integer, int[]> phis = new java.util.HashMap<>();
+        for (int i = 5; i < rewritten.length; i += rewritten[i] >>> 16) {
+            int op = rewritten[i] & 0xFFFF;
+            if (op == 71 && rewritten[i + 2] == 0) {
+                relaxed.add(rewritten[i + 1]);
+            } else if (op == 245) {
+                phis.put(rewritten[i + 2], new int[]{rewritten[i + 3], rewritten[i + 5]});
+            } else if (op == 87 || op == 88) {
+                coordinates.add(rewritten[i + 4]);
+            }
+        }
+        for (java.util.Map.Entry<Integer, int[]> phi : phis.entrySet()) {
+            if (coordinates.contains(phi.getKey())) {
+                phiInputs.add(phi.getValue()[0]);
+                phiInputs.add(phi.getValue()[1]);
+            }
+        }
+        assertTrue(!phiInputs.isEmpty(), "The loop must carry the sampled position through a phi.");
+        phiInputs.retainAll(relaxed);
+        assertTrue(phiInputs.isEmpty(), "Loop-carried position is relaxed: " + phiInputs);
+    }
+
     @Test
     void leavesVertexShadersUntouched() {
         String vertGlsl = """
