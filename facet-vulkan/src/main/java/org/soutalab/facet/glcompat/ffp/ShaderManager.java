@@ -14,6 +14,7 @@ import org.soutalab.facet.glcompat.gtnh.client.renderer.vertex.VertexFormat;
 import org.soutalab.facet.glcompat.CompatUniformManager;
 import org.soutalab.facet.glcompat.CoverageDiscard;
 import org.soutalab.facet.glcompat.DepthPeel;
+import org.soutalab.facet.glcompat.GLSMTextureLifetime;
 import org.soutalab.facet.glcompat.GLStateManager;
 import org.soutalab.facet.glcompat.QuadConverter;
 import org.soutalab.facet.glcompat.RenderSystem;
@@ -470,6 +471,13 @@ public final class ShaderManager {
     public static void endFrame() {
         FfpExtendedAttribs.endFrame();
         FfpMatrixDump.noteFrameEnd();
+        // The deferred texture release clock advances here (#3472): this method is the
+        // production frame boundary (EntityRendererMixin calls it once per rendered frame,
+        // after the frame's draws, on the render thread with the GL context current), which
+        // is the point where the release pass's bind through the executor is safe. Without
+        // this call the pass never runs and deleted texture storage is held until the next
+        // glGenTextures flush.
+        GLSMTextureLifetime.onFrameEnd();
     }
 
     public void destroy() {
