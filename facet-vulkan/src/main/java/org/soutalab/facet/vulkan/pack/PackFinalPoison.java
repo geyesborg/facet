@@ -68,10 +68,15 @@ public final class PackFinalPoison {
         if (trimmed.length() != 8) {
             return Spec.DISABLED;
         }
-        // Every character must be a hex digit: Long.parseLong alone would also
-        // accept a leading '-' (a sign is not part of the AARRGGBB grammar).
+        // Every character must be an ASCII hex digit: Long.parseLong alone
+        // would also accept a leading '-' (a sign is not part of the AARRGGBB
+        // grammar), and Character.digit would accept Unicode decimal and
+        // fullwidth digits and fullwidth A-F, which the grammar does not write.
         for (int i = 0; i < trimmed.length(); i++) {
-            if (Character.digit(trimmed.charAt(i), 16) < 0) {
+            char c = trimmed.charAt(i);
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+                    || (c >= 'A' && c <= 'F');
+            if (!hex) {
                 return Spec.DISABLED;
             }
         }
