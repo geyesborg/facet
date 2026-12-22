@@ -41,12 +41,19 @@ public class FacetShaderPackScreen extends GuiScreen {
     private static final int TEXT_MUTED = 0xFFB0BCCF;
     private static final int TEXT_CHANGED = 0xFF7CC4FF;
     private static final int TEXT_ERROR = 0xFFFF7C7C;
+    // The description field's fill, matching the video settings field.
+    private static final int BG_DESCRIPTION = 0xB00B0F16;
 
     private static final int ROW_HEIGHT = 20;
     // Title line plus the pack state line (ruling Q-A section 7: the activation
     // state and, for FAILED / COMPILE_FAILED, its reason are shown on this screen).
     private static final int HEADER_HEIGHT = 44;
     private static final int FOOTER_HEIGHT = 30;
+    // The fixed description field's band above the footer, mirroring
+    // FacetVideoSettingsScreen's DESCRIPTION_HEIGHT: the hovered row's pack
+    // description (.comment lang text, source trailing comment fallback)
+    // shows here instead of a floating tooltip (#4055).
+    private static final int DESCRIPTION_HEIGHT = 42;
 
     private final GuiScreen parent;
     private final Deque<OptionMenuElementScreen> screenStack = new ArrayDeque<>();
@@ -55,7 +62,12 @@ public class FacetShaderPackScreen extends GuiScreen {
     private final ShaderPackFiles shaderPackFiles = new ShaderPackFiles();
 
     private record Row(int x, int y, int w, int h, String label, String value, boolean selected,
-                       boolean changed, Runnable action) {
+                       boolean changed, String description, Runnable action) {
+        Row(int x, int y, int w, int h, String label, String value, boolean selected,
+            boolean changed, Runnable action) {
+            this(x, y, w, h, label, value, selected, changed, "", action);
+        }
+
         boolean contains(int mx, int my) {
             return action != null && mx >= x && mx < x + w && my >= y && my < y + h;
         }
@@ -151,7 +163,11 @@ public class FacetShaderPackScreen extends GuiScreen {
 
         rows.clear();
         int y = top + HEADER_HEIGHT - scrollOffset;
-        int contentBottom = bottom - FOOTER_HEIGHT;
+        // The description band sits between the scrolling rows and the
+        // footer; the footer geometry below is unchanged, and the scroll
+        // range follows contentBottom, so rows can never slide under the
+        // field or the buttons.
+        int contentBottom = bottom - FOOTER_HEIGHT - DESCRIPTION_HEIGHT;
 
         y = addRow(px, pw, y, contentBottom, mouseX, mouseY,
                 I18n.format("facet.options.shaders.files.open"), "",
@@ -218,6 +234,48 @@ public class FacetShaderPackScreen extends GuiScreen {
         if (!screenStack.isEmpty()) {
             rows.add(new Row(px + 12, footerY, buttonW, 18, "", "", false, false, screenStack::pop));
         }
+
+        drawDescription(px, pw, top, contentBottom, mouseX, mouseY);
+    }
+
+    /**
+     * The fixed description field at the pane foot, mirroring
+     * FacetVideoSettingsScreen.drawDescription: the hovered row's pack
+     * description, wrapped and capped to the field, or the hint when
+     * nothing hovered carries one. Skipped only on a screen too short for
+     * the field to sit below the header; the footer stays usable either way.
+     */
+    private void drawDescription(int px, int pw, int top, int contentBottom,
+                                 int mouseX, int mouseY) {
+        if (contentBottom < top + HEADER_HEIGHT) {
+            return;
+        }
+        int x = px + 8;
+        int w = pw - 16;
+        int y = contentBottom + 3;
+        int h = DESCRIPTION_HEIGHT - 6;
+        drawRect(x, y, x + w, y + h, BG_DESCRIPTION);
+        drawRect(x, y, x + w, y + 1, BORDER);
+
+        String description = "";
+        for (Row row : rows) {
+            if (row.contains(mouseX, mouseY)) {
+                description = row.description();
+                break;
+            }
+        }
+        boolean hasDescription = !description.isBlank();
+        String text = hasDescription
+                ? description
+                : I18n.format("facet.options.shaders.option_description_hint");
+        List<String> lines = ShaderPackDescriptionText.descriptionLines(text,
+                paragraph -> fontRenderer.listFormattedStringToWidth(paragraph, w - 12), 3);
+        int ty = y + 5;
+        for (String line : lines) {
+            drawString(fontRenderer, line, x + 6, ty,
+                    hasDescription ? TEXT_PRIMARY : TEXT_MUTED);
+            ty += 10;
+        }
     }
 
     private int addElementRow(int px, int pw, int y, int contentBottom, int mouseX, int mouseY,
@@ -234,6 +292,8 @@ public class FacetShaderPackScreen extends GuiScreen {
                     packText("option." + bool.optionId, bool.option.getName()),
                     I18n.format(on ? "options.on" : "options.off"),
                     false, changed,
+                    ShaderPackDescriptionText.optionDescription(this::packText, bool.optionId,
+                            bool.option.getComment().orElse(null)),
                     () -> pending.put(bool.optionId, Boolean.toString(!on)));
         }
         if (element instanceof OptionMenuStringOptionElement str) {
@@ -242,7 +302,10 @@ public class FacetShaderPackScreen extends GuiScreen {
             boolean changed = pending.containsKey(str.optionId);
             return addRow(px, pw, y, contentBottom, mouseX, mouseY,
                     packText("option." + str.optionId, str.option.getName()),
-                    current, false, changed,
+                    ShaderPackDescriptionText.valueLabel(this::packText, str.optionId, current),
+                    false, changed,
+                    ShaderPackDescriptionText.optionDescription(this::packText, str.optionId,
+                            str.option.getComment().orElse(null)),
                     () -> {
                         // A sliders= option steps through its [min max step] range;
                         // cycling the bracket tokens themselves (the previous
@@ -273,6 +336,8 @@ public class FacetShaderPackScreen extends GuiScreen {
                     I18n.format(ProfileElementTracker.isSecondProfileSet(profile)
                             ? "facet.options.shaders.profile2"
                             : "facet.options.shaders.profile"), currentName, false, false,
+                    ShaderPackDescriptionText.profileDescription(this::packText,
+                            result.current.map(p -> p.name).orElse(null)),
                     () -> {
                         if (result.next != null) {
                             profile.applyProfile(result.next, pending);
@@ -284,6 +349,8 @@ public class FacetShaderPackScreen extends GuiScreen {
             if (target != null) {
                 return addRow(px, pw, y, contentBottom, mouseX, mouseY,
                         packText("screen." + link.targetScreenId, link.targetScreenId), ">", false, false,
+                        ShaderPackDescriptionText.screenDescription(this::packText,
+                                link.targetScreenId),
                         () -> screenStack.push(target));
             }
             return y;
@@ -309,6 +376,12 @@ public class FacetShaderPackScreen extends GuiScreen {
     private int addRow(int px, int pw, int y, int contentBottom, int mouseX, int mouseY,
                        String label, String value,
                        boolean selected, boolean changed, Runnable action) {
+        return addRow(px, pw, y, contentBottom, mouseX, mouseY, label, value, selected, changed, "", action);
+    }
+
+    private int addRow(int px, int pw, int y, int contentBottom, int mouseX, int mouseY,
+                       String label, String value,
+                       boolean selected, boolean changed, String description, Runnable action) {
         if (y >= HEADER_HEIGHT + 12 && y + ROW_HEIGHT <= contentBottom) {
             int x = px + 8;
             int w = pw - 16;
@@ -322,7 +395,8 @@ public class FacetShaderPackScreen extends GuiScreen {
             if (!value.isEmpty()) {
                 drawString(fontRenderer, value, x + w - 8 - valueW, y + 5, TEXT_MUTED);
             }
-            rows.add(new Row(x, y, w, ROW_HEIGHT - 2, label, value, selected, changed, action));
+            rows.add(new Row(x, y, w, ROW_HEIGHT - 2, label, value, selected, changed,
+                    description, action));
         }
         return y + ROW_HEIGHT;
     }
