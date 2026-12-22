@@ -119,7 +119,7 @@ public final class GuiDrawCensus {
     private GuiDrawCensus() {
     }
 
-    private static int[] parseRect(String raw) {
+    static int[] parseRect(String raw) {
         int[] rect = {520, 5, 585, 205};
         if (raw != null) {
             // 'x' as well as ',': a probe value cannot carry commas (the probes
@@ -128,7 +128,7 @@ public final class GuiDrawCensus {
             if (parts.length == 4) {
                 try {
                     for (int i = 0; i < 4; i++) {
-                        rect[i] = Integer.parseInt(parts[i].trim());
+                        rect[i] = Integer.parseInt(asciiTrim(parts[i]));
                     }
                 } catch (NumberFormatException ignored) {
                     rect = new int[] {520, 5, 585, 205};
@@ -137,6 +137,24 @@ public final class GuiDrawCensus {
         }
         return new int[] {Math.min(rect[0], rect[2]), Math.min(rect[1], rect[3]),
                 Math.max(rect[0], rect[2]), Math.max(rect[1], rect[3])};
+    }
+
+    // Token whitespace is ASCII: String.trim would also strip control
+    // pads and land a control-padded rect coordinate as canonical.
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000b' || c == '\f' || c == '\r';
     }
 
     /**
