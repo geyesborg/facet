@@ -482,7 +482,7 @@ public interface PackSpirvCompiler {
                 depth--;
             }
             if (c == ',' && depth == 0) {
-                String part = listText.substring(partStart, i).trim();
+                String part = asciiTrim(listText.substring(partStart, i));
                 partStart = i + 1;
                 if (part.isEmpty()) {
                     continue;
@@ -491,8 +491,8 @@ public interface PackSpirvCompiler {
                 String initializer = null;
                 int equals = head.indexOf('=');
                 if (equals >= 0) {
-                    initializer = head.substring(equals + 1).trim();
-                    head = head.substring(0, equals).trim();
+                    initializer = asciiTrim(head.substring(equals + 1));
+                    head = asciiTrim(head.substring(0, equals));
                 }
                 java.util.regex.Matcher nameMatcher = java.util.regex.Pattern
                         .compile("^(\\w+)\\s*(?:\\[\\s*(\\d+|\\w+)\\s*\\])?$").matcher(head);
@@ -503,6 +503,23 @@ public interface PackSpirvCompiler {
             }
         }
         return declarators;
+    }
+
+    /** Trims ASCII whitespace only; GLSL whitespace is ASCII, so a control pad stays attached. */
+    private static String asciiTrim(String s) {
+        int start = 0;
+        int end = s.length();
+        while (start < end && isAsciiWhitespace(s.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(s.charAt(end - 1))) {
+            end--;
+        }
+        return s.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\u000b' || c == '\f';
     }
 
     /** Integer array sizes a source spells symbolically: {@code #define} and {@code const int}. */
