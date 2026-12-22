@@ -343,7 +343,14 @@ public final class McPatcherPackScanner {
                 Integer filenameId = filenameNumericId(path);
                 if (parsed.matchBlocks().isEmpty() && filenameId != null) {
                     String resolved = numericIds == null ? null : numericIds.blockName(filenameId);
-                    if (resolved == null || resolved.isBlank()) {
+                    // ASCII blank only, matching LegacyNumericIdResolver:
+                    // String.isBlank also reads Unicode whitespace and the
+                    // FS-GS-RS-US controls as blank, so a registry name made
+                    // only of those refused the filename form by name instead
+                    // of passing its literal name through (which then misses
+                    // like any other differing name), while the matchBlocks
+                    // token form already passed it through.
+                    if (resolved == null || asciiTrim(resolved).isEmpty()) {
                         skipped.add(path);
                         refusals.put(path, "block" + filenameId
                                 + ".properties is a legacy numeric id that does not resolve");
