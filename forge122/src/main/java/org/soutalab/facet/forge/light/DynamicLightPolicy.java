@@ -257,7 +257,10 @@ public final class DynamicLightPolicy {
      * from the source.
      */
     public static float encodeTintedRed(float red) {
-        float clamped = Math.max(0.0f, Math.min(1.0f, red));
+        // NaN survives both clamps and would encode as NaN - not a tinted
+        // marker at all, so the grid drops the whole source for one bad
+        // channel. A non-finite red reads as 0, like a negative one.
+        float clamped = Float.isNaN(red) ? 0.0f : Math.max(0.0f, Math.min(1.0f, red));
         return -2.0f - clamped;
     }
 
@@ -268,6 +271,11 @@ public final class DynamicLightPolicy {
 
     /** The level a tinted source of the given Lux radius carries: its radius, capped to the scale. */
     public static float tintedLevel(float radius) {
+        // A NaN radius is no radius: level 0, not a NaN level the grid's
+        // non-finite filter has to drop downstream.
+        if (Float.isNaN(radius)) {
+            return 0.0f;
+        }
         return Math.max(0.0f, Math.min((float) MAX_LEVEL, radius));
     }
 }
