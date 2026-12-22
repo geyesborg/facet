@@ -78,19 +78,29 @@ final class AtlasWriteJournal {
     private static int armedId() {
         int id = armedId;
         if (id == Integer.MIN_VALUE) {
-            String raw = System.getProperty(PROPERTY);
-            int parsed = -1;
-            if (raw != null) {
-                try {
-                    parsed = Integer.parseInt(raw.trim());
-                } catch (NumberFormatException notANumber) {
-                    parsed = -1;
-                }
-            }
+            int parsed = parseArmedId(System.getProperty(PROPERTY));
             armedId = parsed;
             id = parsed;
         }
         return id;
+    }
+
+    /**
+     * Parses the arming property: the GL texture id for a canonical or ASCII-padded
+     * value, and {@code -1} (unarmed) for an unset or malformed one. The trim is ASCII
+     * whitespace only, like {@link #parsePoisonCells}: {@code String.trim} would remove
+     * every control at or below space and land a control-padded id as canonical, even
+     * though token whitespace is ASCII and an em-space pad already refuses.
+     */
+    static int parseArmedId(String raw) {
+        if (raw == null) {
+            return -1;
+        }
+        try {
+            return Integer.parseInt(asciiTrim(raw));
+        } catch (NumberFormatException notANumber) {
+            return -1;
+        }
     }
 
     /** Whether the journal is armed for the given GL texture id. */
