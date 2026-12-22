@@ -717,6 +717,17 @@ public class FacetConfig {
                     String text = Files.readString(path, StandardCharsets.UTF_8);
                     config = GSON.fromJson(migrateLegacyOptionOverrides(text), FacetConfig.class);
                 }
+            } catch (java.nio.charset.CharacterCodingException e) {
+                // Not valid UTF-8 (a legacy-encoding save with a non-ASCII
+                // pack or font name) is unusable content like malformed
+                // JSON, not a read failure: quarantine it instead of
+                // crashing the launch on the IOException catch.
+                LOGGER.error("Could not parse Facet config at {}: not valid UTF-8", path, e);
+                config = new FacetConfig();
+                if (!quarantineUnusableFile(path)) {
+                    resaveConfig = false;
+                    protectOriginal = true;
+                }
             } catch (IOException e) {
                 throw new RuntimeException("Could not read Facet config: " + path, e);
             } catch (JsonSyntaxException e) {
