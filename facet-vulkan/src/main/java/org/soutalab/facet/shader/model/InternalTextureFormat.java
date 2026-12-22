@@ -106,15 +106,29 @@ public enum InternalTextureFormat {
         }
 
         try {
-            // Format tokens are fixed known names, recognised in any case:
-            // GAUX4FORMAT and the shaders.properties texture entries already
-            // upper-case before lookup, so a const directive written
+            // Format tokens are fixed known names, recognised in any ASCII
+            // case: GAUX4FORMAT and the shaders.properties texture entries
+            // already upper-case before lookup, so a const directive written
             // colortex0Format = rgba16f names the same format, not an
-            // unknown one to warn about and ignore.
-            return Optional.of(InternalTextureFormat.valueOf(name.toUpperCase(java.util.Locale.ROOT)));
+            // unknown one to warn about and ignore. The upper-casing is
+            // ASCII-only, because String.toUpperCase also folds Unicode
+            // case: a long-s or dotless-i spelling landed as the canonical
+            // format instead of refusing as unknown like any mistyped one.
+            return Optional.of(InternalTextureFormat.valueOf(asciiUpperCase(name)));
         } catch (IllegalArgumentException e) {
             return Optional.empty();
         }
+    }
+
+    private static String asciiUpperCase(String name) {
+        final StringBuilder builder = new StringBuilder(name.length());
+
+        for (int i = 0; i < name.length(); i++) {
+            final char c = name.charAt(i);
+            builder.append(c >= 'a' && c <= 'z' ? (char) (c - ('a' - 'A')) : c);
+        }
+
+        return builder.toString();
     }
 
     public int getGlFormat() {
