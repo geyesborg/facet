@@ -59,8 +59,8 @@ final class VulkanGlTexturePoison {
                 continue;
             }
             try {
-                colours.put(Integer.parseInt(part.substring(0, equals).trim()),
-                        (int) Long.parseLong(part.substring(equals + 1).trim(), 16));
+                colours.put(Integer.parseInt(asciiTrim(part.substring(0, equals))),
+                        (int) Long.parseLong(asciiTrim(part.substring(equals + 1)), 16));
             } catch (NumberFormatException ignored) {
                 // A malformed entry names no texture; the real pixels are written.
             }
@@ -75,11 +75,32 @@ final class VulkanGlTexturePoison {
         }
         for (String part : spec.split(",")) {
             try {
-                ids.add(Integer.parseInt(part.trim()));
+                ids.add(Integer.parseInt(asciiTrim(part)));
             } catch (NumberFormatException ignored) {
                 // A malformed entry names no texture.
             }
         }
         return ids;
+    }
+
+    /**
+     * Trims ASCII whitespace (space/tab/CR/LF/VT/FF) only, unlike
+     * {@code String.trim} removing every control at or below space and
+     * landing a control-padded entry as canonical.
+     */
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000b' || c == '\f' || c == '\r';
     }
 }
