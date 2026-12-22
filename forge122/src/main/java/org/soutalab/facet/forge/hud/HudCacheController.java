@@ -10,6 +10,7 @@ import net.minecraft.scoreboard.Score;
 import net.minecraft.scoreboard.ScoreObjective;
 import net.minecraft.scoreboard.Scoreboard;
 import net.minecraft.world.World;
+import net.minecraftforge.client.GuiIngameForge;
 import net.minecraftforge.client.event.RenderGameOverlayEvent;
 import net.minecraftforge.fml.common.eventhandler.EventPriority;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
@@ -78,6 +79,22 @@ public final class HudCacheController {
         void notePostAllCaptured();
         void notePostAllLiveDraw();
         void noteHotbarLiveState(boolean liveAnimated, Boolean transitionPending);
+
+        /** Forge's running offset for the bars stacked on the left (hearts, armour). */
+        default int leftBarOffset() {
+            return GuiIngameForge.left_height;
+        }
+
+        /** Forge's running offset for the bars stacked on the right (food, mount, air). */
+        default int rightBarOffset() {
+            return GuiIngameForge.right_height;
+        }
+
+        /** Advances both running offsets by what a suppressed element would have added. */
+        default void advanceBarOffsets(int left, int right) {
+            GuiIngameForge.left_height += left;
+            GuiIngameForge.right_height += right;
+        }
     }
 
     private static final RuntimeBridge PRODUCTION_BRIDGE = new RuntimeBridge() {
@@ -351,6 +368,7 @@ public final class HudCacheController {
 
     private static final Set<String> LIVE_BY_NAME = new HashSet<>();
 
+    private final HudBarOffsets barOffsets = new HudBarOffsets();
     private final VanillaHudFingerprint fingerprint = new VanillaHudFingerprint();
     private final VanillaHudFingerprint.Fields fields = new VanillaHudFingerprint.Fields();
 
@@ -686,6 +704,10 @@ public final class HudCacheController {
     }
 
     public boolean shouldSkipPostAll() {
+        if (this.active) {
+            // Every element is done here; Post(ALL) rows belong to no element.
+            this.barOffsets.close(this.bridge.leftBarOffset(), this.bridge.rightBarOffset());
+        }
         // Post(ALL) was reached, so the overlay proceeded past Pre(ALL) after all
         // (a still-later listener un-cancelled it): no abort to honour at frame end.
         this.frameAborted = false;
@@ -754,6 +776,27 @@ public final class HudCacheController {
         // An element event proves the overlay proceeded past Pre(ALL), so any abort
         // mark from a cancellation a still-later listener undid no longer applies.
         this.frameAborted = false;
+        decideElement(event);
+        // Forge's bars stack on running offsets that a cancelled bar never advances:
+        // measure what a drawn element adds, and add it back for a suppressed one so
+        // the bars after it keep their row.
+        RenderGameOverlayEvent.ElementType type = event.getType();
+        int left = this.bridge.leftBarOffset();
+        int right = this.bridge.rightBarOffset();
+        this.barOffsets.close(left, right);
+        if (event.isCanceled()) {
+            int leftAdded = this.barOffsets.leftAdded(type);
+            int rightAdded = this.barOffsets.rightAdded(type);
+            if (leftAdded != 0 || rightAdded != 0) {
+                this.bridge.advanceBarOffsets(leftAdded, rightAdded);
+            }
+        } else {
+            this.barOffsets.open(type, left, right);
+        }
+    }
+
+    /** The draw, capture or suppress decision for one element (see {@link #onOverlayPre}). */
+    private void decideElement(RenderGameOverlayEvent.Pre event) {
         boolean hotbar = event.getType() == RenderGameOverlayEvent.ElementType.HOTBAR;
         boolean classifiedLive = isLiveElement(event.getType(), LIVE_BY_NAME);
         if (hotbar && !classifiedLive && this.pendingHotbarLive != null) {
@@ -882,6 +925,7 @@ public final class HudCacheController {
         // bypass early return (disabled / riding / screen) so a bypass frame
         // cannot perpetuate the leak into later draws. On a clean frame all three
         // are already clear and setRedirectToBackFace(false) no-ops in the runtime.
+        this.barOffsets.discard();
         this.hotbarDrawDepth = 0;
         this.hotbarDrawAnimated = false;
         this.bridge.setRedirectToBackFace(false);
@@ -1012,6 +1056,7 @@ public final class HudCacheController {
             // draw depth, the animated flag, the abort mark, or active leak
             // into the next frame.
             this.frameAborted = false;
+            this.barOffsets.discard();
             this.hotbarDrawDepth = 0;
             this.hotbarDrawAnimated = false;
             this.active = false;
