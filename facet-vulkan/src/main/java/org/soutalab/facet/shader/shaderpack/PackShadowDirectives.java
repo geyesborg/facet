@@ -132,8 +132,19 @@ public class PackShadowDirectives {
 		this.shouldRenderBlockEntities = shadowDirectives.shouldRenderBlockEntities;
 		this.shouldRenderLightBlockEntities = shadowDirectives.shouldRenderLightBlockEntities;
 		this.safeZoneRequested = shadowDirectives.safeZoneRequested;
-		this.depthSamplingSettings = shadowDirectives.depthSamplingSettings;
-		this.colorSamplingSettings = shadowDirectives.colorSamplingSettings;
+		// Deep-copied like the render-target settings: the settings objects
+		// are mutable, so sharing them would let directive acceptance on
+		// either instance leak into the other.
+		ImmutableList.Builder<DepthSamplingSettings> depthCopy = ImmutableList.builder();
+		for (DepthSamplingSettings setting : shadowDirectives.depthSamplingSettings) {
+			depthCopy.add(new DepthSamplingSettings(setting));
+		}
+		this.depthSamplingSettings = depthCopy.build();
+		ImmutableList.Builder<SamplingSettings> colorCopy = ImmutableList.builder();
+		for (SamplingSettings setting : shadowDirectives.colorSamplingSettings) {
+			colorCopy.add(new SamplingSettings(setting));
+		}
+		this.colorSamplingSettings = colorCopy.build();
 		this.shadowEnabled = shadowDirectives.shadowEnabled;
 		this.dhShadowEnabled = shadowDirectives.dhShadowEnabled;
 		this.warnedInvalidDirectives.addAll(shadowDirectives.warnedInvalidDirectives);
@@ -492,6 +503,7 @@ public class PackShadowDirectives {
 			name = "shadowColor" + i + "MinMagNearest";
 
 			directives.acceptConstBooleanDirective(name, samplers.get(i)::setNearest);
+
 		}
 	}
 
@@ -582,6 +594,15 @@ public class PackShadowDirectives {
 			format = InternalTextureFormat.RGBA;
 		}
 
+		SamplingSettings(SamplingSettings other) {
+			this.mipmap = other.mipmap;
+			this.mipmapOverridden = other.mipmapOverridden;
+			this.nearest = other.nearest;
+			this.clear = other.clear;
+			this.clearColor = new Vector4f(other.clearColor);
+			this.format = other.format;
+		}
+
 		/** Per-sampler override ({@code shadowtex<i>Mipmap} / {@code shadowcolor<i>Mipmap}). */
 		protected void setMipmap(boolean mipmap) {
 			this.mipmap = mipmap;
@@ -654,6 +675,13 @@ public class PackShadowDirectives {
 
 		public DepthSamplingSettings() {
 			hardwareFiltering = false;
+		}
+
+		DepthSamplingSettings(DepthSamplingSettings other) {
+			super(other);
+			this.hardwareFiltering = other.hardwareFiltering;
+			this.hardwareFilteringSpecified = other.hardwareFilteringSpecified;
+			this.hardwareFilteringOverridden = other.hardwareFilteringOverridden;
 		}
 
 		/** Per-sampler override ({@code shadowHardwareFiltering<i>}). */
