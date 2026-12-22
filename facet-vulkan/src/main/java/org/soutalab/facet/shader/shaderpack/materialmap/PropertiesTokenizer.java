@@ -44,6 +44,11 @@ public final class PropertiesTokenizer {
 		return result;
 	}
 
+	/** The ASCII whitespace set the simple {@code \s+} split already uses. */
+	private static boolean isAsciiWhitespace(char c) {
+		return c == ' ' || c == '\t' || c == '\n' || c == '\u000B' || c == '\f' || c == '\r';
+	}
+
 	private static List<String> tokenizeFull(String input, char delimiter) {
 		boolean whitespaceDelimiter = Character.isWhitespace(delimiter);
 		List<String> result = new ArrayList<>();
@@ -77,7 +82,7 @@ public final class PropertiesTokenizer {
 				bracketDepth = 1;
 			} else if (c == '"') {
 				inQuotes = !inQuotes;
-			} else if (!inQuotes && (whitespaceDelimiter ? Character.isWhitespace(c) : c == delimiter)) {
+			} else if (!inQuotes && (whitespaceDelimiter ? isAsciiWhitespace(c) : c == delimiter)) {
 				if (current.length() > 0) {
 					result.add(current.toString());
 					current.setLength(0);
