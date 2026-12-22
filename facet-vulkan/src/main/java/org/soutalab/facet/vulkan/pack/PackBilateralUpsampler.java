@@ -355,17 +355,18 @@ final class PackBilateralUpsampler implements AutoCloseable {
                     bool skyFull = dFull >= 0.99999;
 
                     vec2 scale = pc.halfSize / pc.fullSize;
-                    vec2 invScale = pc.fullSize / pc.halfSize;
                     vec2 halfCoord = (vec2(p) + 0.5) * scale - 0.5;
                     ivec2 q0 = ivec2(floor(halfCoord));
                     int q0x = clamp(q0.x, 0, halfMax.x);
                     int q1x = clamp(q0.x + 1, 0, halfMax.x);
                     int q0y = clamp(q0.y, 0, halfMax.y);
                     int q1y = clamp(q0.y + 1, 0, halfMax.y);
-                    int fx0 = min(int((float(q0x) + 0.5) * invScale.x), fullMax.x);
-                    int fx1 = min(int((float(q1x) + 0.5) * invScale.x), fullMax.x);
-                    int fy0 = min(int((float(q0y) + 0.5) * invScale.y), fullMax.y);
-                    int fy1 = min(int((float(q1y) + 0.5) * invScale.y), fullMax.y);
+                    // Integer, like the half-res draw: on the Radeon iGPU fullSize / halfSize fell
+                    // below 2 and truncated to the neighbouring texel.
+                    int fx0 = min(2 * q0x + 1, fullMax.x);
+                    int fx1 = min(2 * q1x + 1, fullMax.x);
+                    int fy0 = min(2 * q0y + 1, fullMax.y);
+                    int fy1 = min(2 * q1y + 1, fullMax.y);
                     float d00 = texelFetch(uFullDepth, ivec2(fx0, fy0), 0).r;
                     float d10 = texelFetch(uFullDepth, ivec2(fx1, fy0), 0).r;
                     float d01 = texelFetch(uFullDepth, ivec2(fx0, fy1), 0).r;
@@ -481,17 +482,18 @@ final class PackBilateralUpsampler implements AutoCloseable {
                     bool skyFull = dFull >= 0.99999;
 
                     vec2 scale = pc.halfSize / pc.fullSize;
-                    vec2 invScale = pc.fullSize / pc.halfSize;
                     vec2 halfCoord = (vec2(p) + 0.5) * scale - 0.5;
                     ivec2 q0 = ivec2(floor(halfCoord));
                     int q0x = clamp(q0.x, 0, halfMax.x);
                     int q1x = clamp(q0.x + 1, 0, halfMax.x);
                     int q0y = clamp(q0.y, 0, halfMax.y);
                     int q1y = clamp(q0.y + 1, 0, halfMax.y);
-                    int fx0 = min(int((float(q0x) + 0.5) * invScale.x), fullMax.x);
-                    int fx1 = min(int((float(q1x) + 0.5) * invScale.x), fullMax.x);
-                    int fy0 = min(int((float(q0y) + 0.5) * invScale.y), fullMax.y);
-                    int fy1 = min(int((float(q1y) + 0.5) * invScale.y), fullMax.y);
+                    // Integer, like the half-res draw: on the Radeon iGPU fullSize / halfSize fell
+                    // below 2 and truncated to the neighbouring texel.
+                    int fx0 = min(2 * q0x + 1, fullMax.x);
+                    int fx1 = min(2 * q1x + 1, fullMax.x);
+                    int fy0 = min(2 * q0y + 1, fullMax.y);
+                    int fy1 = min(2 * q1y + 1, fullMax.y);
                     float d00 = texelFetch(uFullDepth, ivec2(fx0, fy0), 0).r;
                     float d10 = texelFetch(uFullDepth, ivec2(fx1, fy0), 0).r;
                     float d01 = texelFetch(uFullDepth, ivec2(fx0, fy1), 0).r;
