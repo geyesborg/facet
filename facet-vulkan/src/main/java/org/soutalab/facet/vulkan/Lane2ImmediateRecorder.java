@@ -10762,6 +10762,38 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // them, so the size is asked for here rather than assumed to be there. The chain pair's own size is the
             // framebuffer's attachment extent, not the frame's - a mod's 256x256 target keeps its 256x256 image.
             if ("chain-pair".equals(route)) {
+                // #1494 K37-B (door adoption): the name may already be published from a chain pair
+                // created under a different identity - the measured case is the format-class ensure
+                // (ensure-fmt) publishing guest 568 under a composite identity on one frame, while
+                // this door resolves the same name to a second identity with no pair on the next.
+                // Ensuring a fresh pair for the resolved identity here published a black-cleared
+                // image and orphaned the content the side draws had just produced into the previous
+                // incarnation (the single black frame at pause open). When the resolved identity
+                // has no pair yet and the name's currently published image is the slot-0 colour
+                // image of another identity's live chain pair, adopt that pair's identity for this
+                // publication instead of creating an empty pair.
+                if (this.textureRegistry == null) {
+                    this.textureRegistry = this.owner.facet$registry();
+                }
+                VulkanGlTexture published = this.textureRegistry == null ? null
+                        : this.textureRegistry.existingExternal(glTextureName);
+                long publishedImage = published == null ? 0L : published.image();
+                long publishedOwner = offTarget.chainPairIdentityForImage(publishedImage);
+                long adopted = facet$doorAdoptionIdentity(identity,
+                        offTarget.chainPairColorImage(identity), publishedOwner, publishedImage,
+                        publishedOwner == Long.MIN_VALUE ? 0L
+                                : offTarget.chainPairColorImage(publishedOwner));
+                if (adopted != identity) {
+                    if (this.framebufferColorTextureLogs < 8) {
+                        System.out.println("[Facet] FACET_FBO_DOOR_ADOPTION name=" + glTextureName
+                                + " resolvedIdentity=0x" + Long.toHexString(identity)
+                                + " adoptedIdentity=0x" + Long.toHexString(adopted)
+                                + " image=0x" + Long.toHexString(publishedImage)
+                                + " (#1494 K37-B: adopting the pair already published under this"
+                                + " name instead of creating a black-cleared pair)");
+                    }
+                    identity = adopted;
+                }
                 offTarget.ensureChainPair(identity, width > 0 ? width : this.targetWidth,
                         height > 0 ? height : this.targetHeight);
                 offTarget.initializeChainPairForSampling(identity);
@@ -10838,6 +10870,26 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * refusal in a leg's log. The publication decision is unchanged: both reasons refuse, and the next prepare
      * retries. Static and pure so the split is pinned without a device.
      */
+    /**
+     * {@return the identity the publish door should publish for} (#1494 K37-B door adoption):
+     * the owner of the name's currently published chain-pair image when the resolved identity
+     * has no pair image yet ({@code resolvedPairImage == 0}), the published image is non-zero
+     * and is exactly the slot-0 colour image of that owner's pair
+     * ({@code publishedOwnerPairImage == publishedImage}), and the owner differs from the
+     * resolved identity; the resolved identity in every other case. Static and pure so the
+     * adoption rule is pinned without a device.
+     */
+    static long facet$doorAdoptionIdentity(long resolvedIdentity, long resolvedPairImage,
+            long publishedOwner, long publishedImage, long publishedOwnerPairImage) {
+        boolean adopt = resolvedPairImage == 0L
+                && publishedOwner != Long.MIN_VALUE
+                && publishedOwner != resolvedIdentity
+                && publishedImage != 0L
+                && publishedOwnerPairImage == publishedImage;
+        return adopt ? publishedOwner : resolvedIdentity;
+    }
+
+
     static String facet$depthPublishRefusalReason(long image, long view, int[] extent, int layout) {
         return facet$depthPublishRefusalReason(image, view, extent != null, layout);
     }
