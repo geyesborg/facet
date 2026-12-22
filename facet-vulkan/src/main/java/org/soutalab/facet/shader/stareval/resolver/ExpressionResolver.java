@@ -304,24 +304,45 @@ public class ExpressionResolver {
 		return this.numbers.computeIfAbsent(s, str -> {
 			NumberFormatException p;
 			boolean radixLiteral = false;
+			// GLSL unsigned suffix (1u, 0xFFu): Facet has no uint
+			// type, so the unsigned 32-bit value's bits are carried
+			// in the signed int, as pack/unpack already do. A
+			// suffixed literal must parse as an unsigned integer in
+			// its radix or be refused; it never falls through to
+			// the float form. Bare literals are unchanged.
+			boolean unsignedLiteral = str.length() >= 2
+					&& (str.charAt(str.length() - 1) == 'u' || str.charAt(str.length() - 1) == 'U');
+			String digits = unsignedLiteral ? str.substring(0, str.length() - 1) : str;
 			try {
 				final int val;
-				if (str.length() >= 2 && str.charAt(0) == '0') {
-					final char prefix = str.charAt(1);
+				if (digits.length() >= 2 && digits.charAt(0) == '0') {
+					final char prefix = digits.charAt(1);
 					if (prefix == 'b' || prefix == 'B') {
 						radixLiteral = true;
-						val = Integer.parseInt(str.substring(2), 2);
+						val = unsignedLiteral
+								? Integer.parseUnsignedInt(digits.substring(2), 2)
+								: Integer.parseInt(digits.substring(2), 2);
 					} else if (prefix == 'x' || prefix == 'X') {
 						radixLiteral = true;
-						val = Integer.parseInt(str.substring(2), 16);
-					} else if (isAllDigits(str, 1)) {
+						val = unsignedLiteral
+								? Integer.parseUnsignedInt(digits.substring(2), 16)
+								: Integer.parseInt(digits.substring(2), 16);
+					} else if (isAllDigits(digits, 1)) {
 						radixLiteral = true;
-						val = Integer.parseInt(str.substring(1), 8);
+						val = unsignedLiteral
+								? Integer.parseUnsignedInt(digits.substring(1), 8)
+								: Integer.parseInt(digits.substring(1), 8);
+					} else if (unsignedLiteral) {
+						radixLiteral = true;
+						val = Integer.parseUnsignedInt(digits);
 					} else {
-						val = Integer.parseInt(str);
+						val = Integer.parseInt(digits);
 					}
+				} else if (unsignedLiteral) {
+					radixLiteral = true;
+					val = Integer.parseUnsignedInt(digits);
 				} else
-					val = Integer.parseInt(str);
+					val = Integer.parseInt(digits);
 
 				return new ConstantExpression(Type.Int) {
 					@Override
