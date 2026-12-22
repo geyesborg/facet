@@ -410,7 +410,7 @@ public final class OptionAnnotatedSource {
 		String comment;
 
 		if (line.takeComments()) {
-			comment = line.takeRest().trim();
+			comment = trimAsciiLineWhitespace(line.takeRest());
 		} else if (!line.isEnd()) {
 			builder.diagnostics.put(index, "Unexpected non-whitespace characters outside of comment after semicolon");
 			return;
@@ -512,7 +512,7 @@ public final class OptionAnnotatedSource {
 			// Note that this is a bare comment, we don't need to look for the allowed values part.
 			// Obviously that part isn't necessary since boolean options only have two possible
 			// values (true and false)
-			String comment = line.takeRest().trim();
+			String comment = trimAsciiLineWhitespace(line.takeRest());
 
 			builder.booleanOptions.put(index, new BooleanOption(OptionType.DEFINE, name, comment, !hasLeadingComment));
 			return;
@@ -560,7 +560,7 @@ public final class OptionAnnotatedSource {
 			return;
 		}
 
-		String comment = line.takeRest().trim();
+		String comment = trimAsciiLineWhitespace(line.takeRest());
 
 		StringOption option = StringOption.create(OptionType.DEFINE, name, comment, value);
 
@@ -697,8 +697,10 @@ public final class OptionAnnotatedSource {
 	// "#define BLOOM<US>", "#ifdef BLOOM <FS>// toggle") landed as a
 	// genuine option or reference no shader line can write. The
 	// line-level trims (whole line, trailing-comment rest, leading
-	// comment check) therefore strip ASCII whitespace only; comment
-	// description text keeps its existing trim. The helper name is
+	// comment check) therefore strip ASCII whitespace only, and so
+	// do the comment-description trims beside them: String.trim
+	// there stripped a control pad off a description so it landed
+	// as the canonical text. The helper name is
 	// distinct from the spaced-directive seat's (#3651) so the two
 	// changes do not clash when both land.
 	private static String trimAsciiLineWhitespace(String value) {
