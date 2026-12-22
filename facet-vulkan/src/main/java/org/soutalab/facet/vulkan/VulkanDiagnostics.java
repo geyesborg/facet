@@ -33,7 +33,24 @@ public final class VulkanDiagnostics {
 
     /** The launch-time resolution: an explicit property value decides; absent means off. */
     static boolean facet$resolveEnabled(String explicit) {
-        return explicit != null && Boolean.parseBoolean(explicit.trim());
+        return explicit != null && Boolean.parseBoolean(asciiTrim(explicit));
+    }
+
+    /** Trims ASCII whitespace only; a control pad is kept, like an em-space pad. */
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000b' || c == '\f' || c == '\r';
     }
 
     /**
