@@ -135,12 +135,20 @@ final class ClsAssets {
         }
     }
 
-    private static boolean safe(String path) {
+    static boolean safe(String path) {
         if (path.length() > 512 || path.indexOf('\\') >= 0 || path.indexOf(':') >= 0) return false;
         for (String part : path.split("/", -1)) {
-            if (part.isBlank() || part.equals(".") || part.equals("..") || part.chars().anyMatch(Character::isISOControl)) {
+            if (asciiBlank(part) || part.equals(".") || part.equals("..") || part.chars().anyMatch(Character::isISOControl)) {
                 return false;
             }
+        }
+        return true;
+    }
+
+    private static boolean asciiBlank(String part) {
+        for (int i = 0; i < part.length(); i++) {
+            char c = part.charAt(i);
+            if (c != ' ' && c != '\t' && c != '\n' && c != '\u000b' && c != '\f' && c != '\r') return false;
         }
         return true;
     }
