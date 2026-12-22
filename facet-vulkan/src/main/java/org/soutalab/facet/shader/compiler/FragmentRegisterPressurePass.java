@@ -126,7 +126,7 @@ public final class FragmentRegisterPressurePass {
 
         int depth = 0;
         for (int i = 0; i < lines.length; i++) {
-            String trimmed = codeLines[i].trim();
+            String trimmed = asciiTrim(codeLines[i]);
             if (depth == 0 && !trimmed.isEmpty() && !startsWithAny(trimmed, SKIP_PREFIXES)) {
                 if (trimmed.endsWith(";") && !trimmed.contains("{") && !trimmed.contains("}")) {
                     Matcher anyM = TOP_LEVEL_ANY_DECL.matcher(trimmed);
@@ -136,7 +136,7 @@ public final class FragmentRegisterPressurePass {
                         if (parts.size() > 1) {
                             // Record all names from multi-declarator as top-level globals (not candidates).
                             for (int p = 0; p < parts.size(); p++) {
-                                String part = parts.get(p).trim();
+                                String part = asciiTrim(parts.get(p));
                                 String nm = p == 0 ? anyM.group(3) : leadingIdentifier(part);
                                 if (nm != null) {
                                     topLevelGlobalDeclLine.putIfAbsent(nm, i);
@@ -149,7 +149,7 @@ public final class FragmentRegisterPressurePass {
                                 String qual = initM.group(1) != null ? initM.group(1) : "";
                                 String type = initM.group(2);
                                 String name = initM.group(3);
-                                String expr = initM.group(4).trim();
+                                String expr = asciiTrim(initM.group(4));
                                 if (SUPPORTED_TYPES.contains(type) && !expr.isEmpty()) {
                                     rawCandidates.add(new CandidateGlobal(i, qual + type, name, expr));
                                 }
@@ -247,7 +247,7 @@ public final class FragmentRegisterPressurePass {
 
         int depth = 0;
         for (int i = 0; i < lines.length; i++) {
-            String trimmed = codeLines[i].trim();
+            String trimmed = asciiTrim(codeLines[i]);
             if (depth >= 2 && LOOP_START.matcher(codeLines[i]).find()
                     && !trimmed.contains("dont_unroll") && !trimmed.contains("unroll")) {
                 int bdepth = 0;
@@ -297,7 +297,7 @@ public final class FragmentRegisterPressurePass {
             if (i + 1 < lines.length) {
                 sb.append('\n');
             }
-            if (!inserted && lines[i].trim().startsWith("#version")) {
+            if (!inserted && asciiTrim(lines[i]).startsWith("#version")) {
                 sb.append(CFA_EXTENSION).append('\n');
                 inserted = true;
             }
@@ -476,7 +476,7 @@ public final class FragmentRegisterPressurePass {
     }
 
     private static String replaceIdentifiersPreservingComments(String line, Map<String, String> replacements) {
-        String trimmed = line.trim();
+        String trimmed = asciiTrim(line);
         if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("//")) {
             return line;
         }
@@ -543,6 +543,23 @@ public final class FragmentRegisterPressurePass {
     private static String leadingIdentifier(String s) {
         Matcher m = IDENTIFIER.matcher(s);
         return m.find() && m.start() == 0 ? m.group() : null;
+    }
+
+    /** Trims ASCII whitespace only; control pads stay, so a padded line misses like an em-space pad. */
+    private static String asciiTrim(String s) {
+        int start = 0;
+        int end = s.length();
+        while (start < end && isAsciiWhitespace(s.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(s.charAt(end - 1))) {
+            end--;
+        }
+        return s.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000b' || c == '\f';
     }
 
     private static boolean startsWithAny(String s, String[] prefixes) {
