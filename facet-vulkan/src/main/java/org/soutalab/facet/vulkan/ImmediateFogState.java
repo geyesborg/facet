@@ -235,9 +235,30 @@ public final class ImmediateFogState {
      * game code does on a driver that has the extension. Radial is also what the terrain path already uses for its own
      * fog (sodium's {@code getFragDistance} is the camera distance) and that path is accepted against the GL bridge.
      */
-    static final String DISTANCE =
-            org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.immediateFogDistance", "radial").trim()
-                    .toLowerCase(java.util.Locale.ROOT);
+    static final String DISTANCE = parseDistance(
+            org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.immediateFogDistance", "radial"));
+
+    static String parseDistance(String raw) {
+        return asciiTrim(raw).toLowerCase(java.util.Locale.ROOT);
+    }
+
+    // Token whitespace is ASCII: String.trim would also strip control
+    // pads and land a control-padded distance as canonical.
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\u000B' || c == '\f';
+    }
     /** {@link #DISTANCE} resolved once: the selector ran two String equals per fog-enabled group. */
     private static final boolean DISTANCE_PLANAR = "planar".equals(DISTANCE);
     private static final boolean DISTANCE_AUTO = "auto".equals(DISTANCE);
