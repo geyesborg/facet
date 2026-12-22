@@ -142,8 +142,16 @@ public final class SkyEvaluator {
         if (rain > 0.0f) {
             thunder = thunder / rain;
         }
+        // The three weights partition the sky: clear + rain + thunder = 1
+        // with each in [0, 1]. A thunder strength past the rain strength
+        // (a modded weather provider; vanilla caps thunder at rain)
+        // normalizes past 1 and drove the rain weight negative, so a
+        // clear+rain layer summed below zero and a rain+thunder layer
+        // read as the rain strength instead of full thunder. Clamp the
+        // normalized thunder and floor the rain weight at zero.
+        thunder = clamp01(thunder);
         float clearWeight = 1.0f - rain;
-        float rainWeight = rain - thunder;
+        float rainWeight = Math.max(0.0f, rain - thunder);
         float thunderWeight = thunder;
 
         float total = 0.0f;
