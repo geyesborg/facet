@@ -2,7 +2,6 @@ package org.soutalab.facet.shader.model;
 
 import org.lwjgl.opengl.GL11;
 
-import java.util.Locale;
 import java.util.Optional;
 
 public enum AlphaTestFunction {
@@ -41,8 +40,12 @@ public enum AlphaTestFunction {
 		// Blend factors accept camelCase and the neighbouring format /
 		// ordering enums are uppercased by their callers, so a pack
 		// spelling the function greater / Greater / gl_always means
-		// that function, not an unknown-function drop.
-		String token = asciiStrip(name).toUpperCase(Locale.ROOT);
+		// that function, not an unknown-function drop. Function names
+		// are ASCII, so the upper-casing is ASCII-only too:
+		// String.toUpperCase also folds Unicode case, so a long-s
+		// spelling of LESS or GL_ALWAYS landed as the canonical function
+		// instead of refusing as unknown like any mistyped name.
+		String token = asciiUpper(asciiStrip(name));
 		if ("GL_ALWAYS".equals(token)) {
 			// shaders.properties states that GL_ALWAYS is the name to use, but I haven't verified that this actually
 			// matches the implementation... All of the other names do not have the GL_ prefix.
@@ -76,6 +79,24 @@ public enum AlphaTestFunction {
 			end--;
 		}
 		return text.substring(start, end);
+	}
+
+	/** Upper-cases ASCII letters only; every other character is literal. */
+	private static String asciiUpper(String text) {
+		StringBuilder builder = null;
+		for (int i = 0; i < text.length(); i++) {
+			char c = text.charAt(i);
+			if (c >= 'a' && c <= 'z') {
+				if (builder == null) {
+					builder = new StringBuilder(text.length());
+					builder.append(text, 0, i);
+				}
+				builder.append((char) (c - ('a' - 'A')));
+			} else if (builder != null) {
+				builder.append(c);
+			}
+		}
+		return builder == null ? text : builder.toString();
 	}
 
 	private static boolean isAsciiWhitespace(char c) {
