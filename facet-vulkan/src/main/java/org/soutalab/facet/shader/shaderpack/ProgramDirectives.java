@@ -207,7 +207,10 @@ public class ProgramDirectives {
 				continue;
 			}
 
-			int digit = Character.digit(buffer, 10);
+			// ASCII digits only: Character.digit also reads Unicode decimal
+			// digits (Arabic-Indic, fullwidth), which would land as the plain
+			// target instead of refusing like any other unusable character.
+			int digit = buffer >= '0' && buffer <= '9' ? buffer - '0' : -1;
 
 			if (digit < 0) {
 				ShaderLogger.LOGGER.warn("Unusable character '{}' in DRAWBUFFERS directive", buffer);
@@ -238,6 +241,14 @@ public class ProgramDirectives {
 		// "0,1," landed as [0, 1] instead of refusing like ",0" and "0,,1".
 		for (String token : digitListString.split(",", -1)) {
 			String trimmed = token.trim();
+
+			// Plain ASCII digits only: Integer.parseInt also accepts a sign
+			// (+1, and -0 which slips past the negative check below) and
+			// Unicode decimal digits, landing them as the plain target.
+			if (!trimmed.chars().allMatch(c -> c >= '0' && c <= '9')) {
+				ShaderLogger.LOGGER.warn("Unusable render target '{}' in RENDERTARGETS directive", trimmed);
+				return null;
+			}
 
 			try {
 				int index = Integer.parseInt(trimmed);
