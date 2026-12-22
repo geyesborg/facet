@@ -28,7 +28,7 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -540,7 +540,10 @@ public class IdMap {
     }
 
     private static Map<NamespacedId, BlockRenderType> parseRenderTypeMap(Properties properties, String keyPrefix, String fileName) {
-        Map<NamespacedId, BlockRenderType> overrides = new HashMap<>();
+        // Declaration order is the duplicate rule (later layer wins), so
+        // keep it: two modern names flattening to one legacy block must
+        // resolve by the order the pack wrote, not hash iteration order.
+        Map<NamespacedId, BlockRenderType> overrides = new LinkedHashMap<>();
 
         properties.forEach((keyObject, valueObject) -> {
             String key = (String) keyObject;
