@@ -17,6 +17,7 @@ import org.soutalab.facet.glcompat.DisplayListManager.RecordMode;
 import org.soutalab.facet.glcompat.hooks.GLSMHooks;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
+import org.soutalab.facet.vulkan.ImmediateFogState;
 
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
@@ -82,8 +83,27 @@ public final class GLSMFog {
         }
     }
 
+    /**
+     * Whether a scalar fog parameter is one this seat stores, with a value
+     * GL accepts: the shared {@link ImmediateFogState#validParameter} rule
+     * (mode one of GL_LINEAR/GL_EXP/GL_EXP2, density finite and
+     * non-negative, start/end as given), restricted to the four scalar
+     * pnames this seat owns. An invalid call is dropped before recording,
+     * so a compiling display list never replays it either.
+     */
+    private static boolean validScalar(int pname, float param) {
+        return switch (pname) {
+            case GL11.GL_FOG_MODE, GL11.GL_FOG_DENSITY, GL11.GL_FOG_START, GL11.GL_FOG_END ->
+                    ImmediateFogState.validParameter(pname, param);
+            default -> false;
+        };
+    }
+
     public static void glFogf(int pname, float param) {
         rejectExitCapture();
+        if (!validScalar(pname, param)) {
+            return;
+        }
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.recordFogf(pname, param);
@@ -129,6 +149,12 @@ public final class GLSMFog {
 
     public static void glFogi(int pname, int param) {
         rejectExitCapture();
+        // The integer form accepts the same scalar pnames as glFogf, with
+        // the integer converted to float; only the mode used to land, so
+        // glFogi(GL_FOG_DENSITY, 2) was silently dropped.
+        if (!validScalar(pname, param)) {
+            return;
+        }
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.recordFogi(pname, param);
@@ -136,10 +162,39 @@ public final class GLSMFog {
                 return;
             }
         }
-        if (isCachingEnabled() && pname == GL11.GL_FOG_MODE) {
-            beforeUncapturedStateChange();
-            mod(ctx().fogState).setFogMode(param);
-            ctx().fragmentGeneration++;
+        if (isCachingEnabled()) {
+            boolean changed = true;
+            switch (pname) {
+                case GL11.GL_FOG_MODE -> {
+                    if (ctx().fogState.getFogMode() != param) {
+                        beforeUncapturedStateChange();
+                        mod(ctx().fogState).setFogMode(param);
+                        ctx().fragmentGeneration++;
+                    }
+                }
+                case GL11.GL_FOG_DENSITY -> {
+                    if (ctx().fogState.getDensity() != param) {
+                        beforeUncapturedStateChange();
+                        mod(ctx().fogState).setDensity(param);
+                        ctx().fragmentGeneration++;
+                    }
+                }
+                case GL11.GL_FOG_START -> {
+                    if (ctx().fogState.getStart() != param) {
+                        beforeUncapturedStateChange();
+                        mod(ctx().fogState).setStart(param);
+                        ctx().fragmentGeneration++;
+                    }
+                }
+                case GL11.GL_FOG_END -> {
+                    if (ctx().fogState.getEnd() != param) {
+                        beforeUncapturedStateChange();
+                        mod(ctx().fogState).setEnd(param);
+                        ctx().fragmentGeneration++;
+                    }
+                }
+                default -> changed = false;
+            }
         }
     }
 
