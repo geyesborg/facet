@@ -282,6 +282,46 @@ final class PackBilateralUpsampler implements AutoCloseable {
         };
     }
     /**
+     * Rebuilds one full-res pixel of a depth-uniform block (all sky, or one flat surface) of a
+     * half-res pass that reads {@code colortex0} with {@code texelFetch}.
+     *
+     * <p>Each half-res texel {@code q} is the pass run on exactly one full-res guide texel,
+     * {@code f = 2q+1}, so the four (guide, output) pairs around the pixel are samples of the
+     * pass' own colour response. The response is fitted as {@code output = guide^g} (a
+     * least-squares fit in log space, {@code g = 1} for a pass-through, {@code 2.2} for the
+     * linearising {@code pow} of Complementary's {@code composite1}) and applied to the
+     * full-res guide pixel; what the fit does not explain (added volumetric light, fog) is the
+     * interpolated remainder. Interpolating the half-res colour alone instead kept one guide
+     * pixel in four and stretched it: per-pixel cloud dither became blobs and rings around the
+     * camera, and stars doubled in size.
+     */
+    private static final String TRANSFER_GUIDE_DETAIL = """
+            vec4 facet_transferGuideDetail(ivec2 q[4], ivec2 f[4], float w[4], vec3 guideCenter) {
+                const vec3 lo = vec3(1e-3);
+                vec3 guide[4];
+                vec4 meanO = vec4(0.0);
+                // Equal terms on both sides pull an uninformative block (guide near 1) to g = 1.
+                float num = 0.01;
+                float den = 0.01;
+                for (int k = 0; k < 4; k++) {
+                    vec4 o = texelFetch(uHalfColor, q[k], 0);
+                    guide[k] = max(texelFetch(uFullGuide, f[k], 0).rgb, lo);
+                    vec3 logI = log(guide[k]);
+                    num += w[k] * dot(logI, log(max(o.rgb, lo)));
+                    den += w[k] * dot(logI, logI);
+                    meanO += w[k] * o;
+                }
+                vec3 g = vec3(clamp(num / den, 0.25, 4.0));
+                vec3 explained = vec3(0.0);
+                for (int k = 0; k < 4; k++) {
+                    explained += w[k] * pow(guide[k], g);
+                }
+                vec3 detail = pow(max(guideCenter, lo), g) - explained;
+                return vec4(max(vec3(0.0), meanO.rgb + detail), meanO.a);
+            }
+            """;
+
+    /**
      * Fused 2-MRT fragment shader for Tier 2 half-res passes that write both a
      * {@link UpsampleMode#DEPTH_COLOR_GUIDED} primary target ({@code oColor}) and a
      * {@link UpsampleMode#DEPTH_BILATERAL} auxiliary target ({@code oAux}). Shares the
@@ -304,6 +344,7 @@ final class PackBilateralUpsampler implements AutoCloseable {
                     float nearPlane;
                     float farPlane;
                 } pc;
+                """ + TRANSFER_GUIDE_DETAIL + """
                 void main() {
                     ivec2 fullMax = ivec2(pc.fullSize) - ivec2(1);
                     ivec2 halfMax = ivec2(pc.halfSize) - ivec2(1);
@@ -314,27 +355,23 @@ final class PackBilateralUpsampler implements AutoCloseable {
                     bool skyFull = dFull >= 0.99999;
 
                     vec2 scale = pc.halfSize / pc.fullSize;
-                    vec2 invScale = pc.fullSize / pc.halfSize;
                     vec2 halfCoord = (vec2(p) + 0.5) * scale - 0.5;
                     ivec2 q0 = ivec2(floor(halfCoord));
                     int q0x = clamp(q0.x, 0, halfMax.x);
                     int q1x = clamp(q0.x + 1, 0, halfMax.x);
                     int q0y = clamp(q0.y, 0, halfMax.y);
                     int q1y = clamp(q0.y + 1, 0, halfMax.y);
-                    int fx0 = min(int((float(q0x) + 0.5) * invScale.x), fullMax.x);
-                    int fx1 = min(int((float(q1x) + 0.5) * invScale.x), fullMax.x);
-                    int fy0 = min(int((float(q0y) + 0.5) * invScale.y), fullMax.y);
-                    int fy1 = min(int((float(q1y) + 0.5) * invScale.y), fullMax.y);
+                    // Integer, like the half-res draw: on the Radeon iGPU fullSize / halfSize fell
+                    // below 2 and truncated to the neighbouring texel.
+                    int fx0 = min(2 * q0x + 1, fullMax.x);
+                    int fx1 = min(2 * q1x + 1, fullMax.x);
+                    int fy0 = min(2 * q0y + 1, fullMax.y);
+                    int fy1 = min(2 * q1y + 1, fullMax.y);
                     float d00 = texelFetch(uFullDepth, ivec2(fx0, fy0), 0).r;
                     float d10 = texelFetch(uFullDepth, ivec2(fx1, fy0), 0).r;
                     float d01 = texelFetch(uFullDepth, ivec2(fx0, fy1), 0).r;
                     float d11 = texelFetch(uFullDepth, ivec2(fx1, fy1), 0).r;
                     float minD = min(min(d00, d10), min(d01, d11));
-                    if (skyFull && minD >= 0.99999) {
-                        oColor = texture(uHalfColor, vUv);
-                        oAux = texture(uHalfAux, vUv);
-                        return;
-                    }
                     float maxD = max(max(d00, d10), max(d01, d11));
                     float d0 = max(nearPlusFar - dFull * farMinusNear, 1e-4);
                     vec3 guideCenter = texelFetch(uFullGuide, p, 0).rgb;
@@ -344,13 +381,10 @@ final class PackBilateralUpsampler implements AutoCloseable {
                     float wArr[4] = float[4]((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y),
                                              (1.0 - f.x) * f.y, f.x * f.y);
 
-                    if (!skyFull && maxD < 0.99999
-                            && (max(maxD, dFull) - min(minD, dFull)) * farMinusNear <= 0.015 * d0) {
-                        vec4 meanO = texture(uHalfColor, vUv);
-                        vec2 boxUv = (floor(vUv * pc.halfSize) + 0.5) / pc.halfSize;
-                        vec3 guideLow = texture(uFullGuide, boxUv).rgb;
-                        vec3 gain = clamp(meanO.rgb / max(guideLow, vec3(0.05)), vec3(0.0), vec3(2.0));
-                        oColor = vec4(max(vec3(0.0), meanO.rgb + gain * (guideCenter - guideLow)), meanO.a);
+                    bool allSky = skyFull && minD >= 0.99999;
+                    if (allSky || (!skyFull && maxD < 0.99999
+                            && (max(maxD, dFull) - min(minD, dFull)) * farMinusNear <= 0.015 * d0)) {
+                        oColor = facet_transferGuideDetail(qArr, fArr, wArr, guideCenter);
                         oAux = texture(uHalfAux, vUv);
                         return;
                     }
@@ -437,6 +471,7 @@ final class PackBilateralUpsampler implements AutoCloseable {
                     float nearPlane;
                     float farPlane;
                 } pc;
+                """ + TRANSFER_GUIDE_DETAIL + """
                 void main() {
                     ivec2 fullMax = ivec2(pc.fullSize) - ivec2(1);
                     ivec2 halfMax = ivec2(pc.halfSize) - ivec2(1);
@@ -447,28 +482,23 @@ final class PackBilateralUpsampler implements AutoCloseable {
                     bool skyFull = dFull >= 0.99999;
 
                     vec2 scale = pc.halfSize / pc.fullSize;
-                    vec2 invScale = pc.fullSize / pc.halfSize;
                     vec2 halfCoord = (vec2(p) + 0.5) * scale - 0.5;
                     ivec2 q0 = ivec2(floor(halfCoord));
                     int q0x = clamp(q0.x, 0, halfMax.x);
                     int q1x = clamp(q0.x + 1, 0, halfMax.x);
                     int q0y = clamp(q0.y, 0, halfMax.y);
                     int q1y = clamp(q0.y + 1, 0, halfMax.y);
-                    int fx0 = min(int((float(q0x) + 0.5) * invScale.x), fullMax.x);
-                    int fx1 = min(int((float(q1x) + 0.5) * invScale.x), fullMax.x);
-                    int fy0 = min(int((float(q0y) + 0.5) * invScale.y), fullMax.y);
-                    int fy1 = min(int((float(q1y) + 0.5) * invScale.y), fullMax.y);
+                    // Integer, like the half-res draw: on the Radeon iGPU fullSize / halfSize fell
+                    // below 2 and truncated to the neighbouring texel.
+                    int fx0 = min(2 * q0x + 1, fullMax.x);
+                    int fx1 = min(2 * q1x + 1, fullMax.x);
+                    int fy0 = min(2 * q0y + 1, fullMax.y);
+                    int fy1 = min(2 * q1y + 1, fullMax.y);
                     float d00 = texelFetch(uFullDepth, ivec2(fx0, fy0), 0).r;
                     float d10 = texelFetch(uFullDepth, ivec2(fx1, fy0), 0).r;
                     float d01 = texelFetch(uFullDepth, ivec2(fx0, fy1), 0).r;
                     float d11 = texelFetch(uFullDepth, ivec2(fx1, fy1), 0).r;
                     float minD = min(min(d00, d10), min(d01, d11));
-                    if (skyFull && minD >= 0.99999) {
-                        oColor = texture(uHalfColor, vUv);
-                        oAux0 = texture(uHalfAux0, vUv);
-                        oAux1 = texture(uHalfAux1, vUv);
-                        return;
-                    }
                     float maxD = max(max(d00, d10), max(d01, d11));
                     float d0 = max(nearPlusFar - dFull * farMinusNear, 1e-4);
                     vec3 guideCenter = texelFetch(uFullGuide, p, 0).rgb;
@@ -478,13 +508,10 @@ final class PackBilateralUpsampler implements AutoCloseable {
                     float wArr[4] = float[4]((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y),
                                              (1.0 - f.x) * f.y, f.x * f.y);
 
-                    if (!skyFull && maxD < 0.99999
-                            && (max(maxD, dFull) - min(minD, dFull)) * farMinusNear <= 0.015 * d0) {
-                        vec4 meanO = texture(uHalfColor, vUv);
-                        vec2 boxUv = (floor(vUv * pc.halfSize) + 0.5) / pc.halfSize;
-                        vec3 guideLow = texture(uFullGuide, boxUv).rgb;
-                        vec3 gain = clamp(meanO.rgb / max(guideLow, vec3(0.05)), vec3(0.0), vec3(2.0));
-                        oColor = vec4(max(vec3(0.0), meanO.rgb + gain * (guideCenter - guideLow)), meanO.a);
+                    bool allSky = skyFull && minD >= 0.99999;
+                    if (allSky || (!skyFull && maxD < 0.99999
+                            && (max(maxD, dFull) - min(minD, dFull)) * farMinusNear <= 0.015 * d0)) {
+                        oColor = facet_transferGuideDetail(qArr, fArr, wArr, guideCenter);
                         oAux0 = texture(uHalfAux0, vUv);
                         oAux1 = texture(uHalfAux1, vUv);
                         return;
