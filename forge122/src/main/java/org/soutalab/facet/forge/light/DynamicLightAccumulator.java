@@ -61,6 +61,10 @@ public final class DynamicLightAccumulator {
         if (!(level > 0.0F) || !Float.isFinite(level)) {
             return;
         }
+        // Levels live on vanilla's 0..15 scale, the clamp every other seat
+        // applies (policy overrides, stackLight): an offered 100 finished at
+        // 100 and lit terrain far past a level-15 source's reach.
+        level = Math.min(level, (float) DynamicLightPolicy.MAX_LEVEL);
         double dx = x - this.cameraX;
         double dy = y - this.cameraY;
         double dz = z - this.cameraZ;

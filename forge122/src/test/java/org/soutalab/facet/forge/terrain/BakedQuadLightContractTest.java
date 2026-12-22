@@ -67,6 +67,20 @@ class BakedQuadLightContractTest {
     }
 
     @Test
+    void outOfRangeBakedLevelsClampInsteadOfWrapping() {
+        // The CTM seat feeds raw mod ints into packBakedLight; masking them
+        // wrapped 16 to dark and -1 to full bright.
+        int packed = BlockFaceData.packBakedLight(16, -1);
+        assertEquals(15, BlockFaceData.bakedBlockLight(packed),
+                "a block level above 15 clamps to 15, not wraps to 0");
+        assertEquals(0, BlockFaceData.bakedSkyLight(packed),
+                "a negative sky level clamps to 0, not wraps to 15");
+        int packed2 = BlockFaceData.packBakedLight(-3, 255);
+        assertEquals(0, BlockFaceData.bakedBlockLight(packed2));
+        assertEquals(15, BlockFaceData.bakedSkyLight(packed2));
+    }
+
+    @Test
     void aQuadWithoutALightElementOrLightCarriesNone() {
         int[] itemData = new int[28];
         TextureAtlasSprite sprite = new TextureAtlasSprite("minecraft:blocks/stone") {

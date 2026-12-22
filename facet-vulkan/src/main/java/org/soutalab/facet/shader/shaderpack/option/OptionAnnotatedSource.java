@@ -114,6 +114,8 @@ public final class OptionAnnotatedSource {
 				"shadowHardwareFiltering",
 				"shadowtexMipmap",
 				"shadowtexNearest",
+				"shadowtex0MinMagNearest",
+				"shadowtex1MinMagNearest",
 				"shadowtexClear",
 				"shadowtex0Clear",
 				"shadowtex1Clear",

@@ -383,6 +383,24 @@ public class PackShadowDirectives {
 			}
 			return;
 		}
+		// The pair must also keep the float projection depth row finite in
+		// either projection form (a fov may be declared by a later
+		// program): 2 / (far - near) overflows for a tiny pair and
+		// 2 * far * near / (far - near) for a huge one, either of which
+		// would install Infinity in the shadow projection.
+		float depthSpan = candidateFar - candidateNear;
+		if (!Float.isFinite(2.0f / depthSpan)
+				|| !Float.isFinite((candidateFar + candidateNear) / depthSpan)
+				|| !Float.isFinite(2.0f * candidateFar * candidateNear / depthSpan)) {
+			if (rejectionWarnOnce(name)) {
+				ShaderLogger.LOGGER.warn(
+						"Dropping shadow directive '{}': {} would make the shadow projection"
+								+ " depth row non-finite for the pair ({}, {}),"
+								+ " keeping the current pair ({}, {})",
+						name, value, candidateNear, candidateFar, this.nearPlane, this.farPlane);
+			}
+			return;
+		}
 		if (near) {
 			this.nearPlane = value;
 		} else {
@@ -526,6 +544,14 @@ public class PackShadowDirectives {
 			directives.acceptConstBooleanDirective(name, samplers.get(i)::setNearest);
 
 			name = "shadow" + i + "MinMagNearest";
+
+			directives.acceptConstBooleanDirective(name, samplers.get(i)::setNearest);
+
+			// The shadowtex spelling of the same alias, beside
+			// shadowtex<i>Nearest above and shadowColor<i>MinMagNearest
+			// on the colour side: it was the one combination of the
+			// three name families with no consumer.
+			name = "shadowtex" + i + "MinMagNearest";
 
 			directives.acceptConstBooleanDirective(name, samplers.get(i)::setNearest);
 		}
