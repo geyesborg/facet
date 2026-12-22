@@ -451,7 +451,7 @@ public final class ShaderFrameStateFeeder {
         fillLightning(state, world);
 
         Vec3d sky = world.getSkyColor(view, partialTicks);
-        state.skyColor.set((float) sky.x, (float) sky.y, (float) sky.z);
+        applySkyColor(state, (float) sky.x, (float) sky.y, (float) sky.z);
         // The frame's fog facts off the live GL fog state (fillFog): sampled
         // here only until onFogSetupComplete() has been observed in this session;
         // once setupFog() is confirmed active, onFogSetupComplete() unconditionally
@@ -502,6 +502,21 @@ public final class ShaderFrameStateFeeder {
      * before anything in the pass renders, so what the pack executor consumes
      * later in the same pass is this frame's fog.
      */
+    /**
+     * Stores the frame's sky colour when the whole tuple is finite: a
+     * modded provider or biome returning a NaN/Infinity component fed the
+     * packs a poisoned {@code skyColor} (and every sky/fog blend derived
+     * from it) for that frame. The previous colour stands instead, the
+     * same keep-previous rule the near-plane seat applies to a projection
+     * that yields no usable value. Finite components land as given, past
+     * 1 included.
+     */
+    static void applySkyColor(ShaderFrameState state, float red, float green, float blue) {
+        if (Float.isFinite(red) && Float.isFinite(green) && Float.isFinite(blue)) {
+            state.skyColor.set(red, green, blue);
+        }
+    }
+
     public static void fillFog(ShaderFrameState state) {
         COLOR_BUFFER.clear();
         GL11.glGetFloat(GL11.GL_FOG_COLOR, COLOR_BUFFER);
