@@ -105,7 +105,7 @@ public final class CemProgram {
         if (raw == null || raw.isBlank()) {
             return null;
         }
-        String value = raw.trim().replace('\\', '/');
+        String value = asciiTrim(raw).replace('\\', '/');
         if (value.contains("..")) {
             return null;
         }
@@ -126,6 +126,27 @@ public final class CemProgram {
             resolved += ".png";
         }
         return resolved;
+    }
+
+    /**
+     * Trims ASCII whitespace (space/tab/CR/LF/VT/FF) only. {@code String.trim} also removes
+     * every control at or below space, which would let a control-padded texture name land
+     * as the canonical sheet even though an em-space pad already misses.
+     */
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\u000b' || c == '\f';
     }
 
     public int textureWidth() { return textureWidth; }
