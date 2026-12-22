@@ -91,7 +91,7 @@ public class CommentDirectiveParser {
 			return Optional.empty();
 		}
 		int indexOfSuffix = haystack.indexOf("*/", best + prefix.length());
-		String value = haystack.substring(best + prefix.length(), indexOfSuffix).trim();
+		String value = trimAsciiWhitespace(haystack.substring(best + prefix.length(), indexOfSuffix));
 		return Optional.of(new CommentScan(value, best));
 	}
 
@@ -107,7 +107,7 @@ public class CommentDirectiveParser {
 	 */
 	private static int openerStart(String haystack, int indexOfPrefix) {
 		int index = indexOfPrefix;
-		while (index > 0 && Character.isWhitespace(haystack.charAt(index - 1))) {
+		while (index > 0 && isAsciiWhitespace(haystack.charAt(index - 1))) {
 			index--;
 		}
 		int stars = 0;
@@ -119,6 +119,28 @@ public class CommentDirectiveParser {
 			return -1;
 		}
 		return index - 1;
+	}
+
+	// GLSL whitespace is ASCII. Character.isWhitespace also accepts
+	// Unicode spaces (em/ideographic/line-separator, ...) and the
+	// FS-GS-RS-US controls, and String.trim strips every control at
+	// or below space, so a directive padded with either landed as
+	// live even though no shader line can write that separator.
+	private static boolean isAsciiWhitespace(char character) {
+		return character == ' ' || character == '\t' || character == '\n'
+				|| character == '\r' || character == '\u000B' || character == '\f';
+	}
+
+	private static String trimAsciiWhitespace(String value) {
+		int start = 0;
+		int end = value.length();
+		while (start < end && isAsciiWhitespace(value.charAt(start))) {
+			start++;
+		}
+		while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+			end--;
+		}
+		return value.substring(start, end);
 	}
 
 	/**
