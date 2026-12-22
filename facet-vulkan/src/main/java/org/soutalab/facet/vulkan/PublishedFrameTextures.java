@@ -818,11 +818,25 @@ final class PublishedFrameTextures {
     private final Map<String, NamedTargetTexture> namedPublished = new ConcurrentHashMap<>();
 
     void putNamedPublished(NamedTargetTexture texture) {
-        if (texture == null || texture.name() == null || texture.name().isBlank()) {
+        // ASCII blank only: String.isBlank also reads Unicode whitespace
+        // and the FS-GS-RS-US controls as blank, so a Unicode-whitespace-only
+        // named-target name was refused here even though syncNamedTargets
+        // publishes spec names verbatim and such a name is a literal key.
+        if (texture == null || texture.name() == null || isAsciiBlank(texture.name())) {
             throw new IllegalArgumentException("named published texture requires a valid name");
         }
         this.publishedVersion++;
         this.namedPublished.put(texture.name(), texture);
+    }
+
+    private static boolean isAsciiBlank(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != 0x0b && c != '\f') {
+                return false;
+            }
+        }
+        return true;
     }
 
     NamedTargetTexture publishedNamed(String name) {
