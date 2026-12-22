@@ -106,8 +106,18 @@ public class FacetConfig {
          */
         public boolean useHudCache = true;
 
-        /** Bounded HUD cache refresh rate in Hz [10..60]; default 20 = one Minecraft tick. */
-        public int hudCacheRefreshHz = 20;
+        /**
+         * Bounded HUD cache refresh rate in Hz [10..60]; default 10. The periodic refresh is
+         * only the safety net for mod HUD elements the vanilla fingerprint cannot see: vanilla
+         * state changes invalidate immediately through the fingerprint, so the net does not
+         * need to run at the 20 Hz tick rate. Measured on the E2EE Fly20 leg at tip 631e7aea51
+         * (RX 6400, passSplit window of 512 frames): refresh requests drove essentially all of
+         * the cache's 490 completed cycles (vanilla invalidations: 2), and 1,957 of 2,745 headed
+         * frames were rebuild passes, which is where the gui bracket's p50 of 1.6 ms sits.
+         * Halving the refresh rate halves that recurring capture work; users who need a
+         * faster net for a specific mod HUD can still raise it up to 60.
+         */
+        public int hudCacheRefreshHz = 10;
 
         /**
          * Overlay element names (RenderGameOverlayEvent.ElementType) the user forces to draw

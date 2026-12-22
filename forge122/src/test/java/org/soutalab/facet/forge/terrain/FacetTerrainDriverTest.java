@@ -915,6 +915,36 @@ class FacetTerrainDriverTest {
     }
 
     @Test
+    void coldDeferralCooldownKeepsTheSectionOutOfTheWindowUntilItExpires() {
+        // q-facet-v040-2492: a section deferred for cold neighbourhood rows is
+        // the nearest dirty section, so without a cooldown the picker would
+        // hand it a pick slot - and scheduleBuilds a full warm re-price - on
+        // every frame until the background warmer finishes. The deferral seat
+        // records the cooldown in the same starvedUntil map the slab-refusal
+        // path uses, and the picker reaches past the cooled section to the
+        // warm one behind it until the cooldown frame arrives.
+        LongOpenHashSet dirty = new LongOpenHashSet();
+        dirty.add(sectionKey(0, 0, 0));
+        dirty.add(sectionKey(1, 0, 0));
+        Long2LongOpenHashMap starved = new Long2LongOpenHashMap();
+        long until = FacetTerrainDriver.noteColdDeferral(starved, sectionKey(0, 0, 0), 100L);
+        assertEquals(100L + FacetTerrainDriver.COLD_DEFER_COOLDOWN_FRAMES, until);
+        assertEquals(until, starved.get(sectionKey(0, 0, 0)));
+        long[] keys = new long[12];
+        double[] distances = new double[12];
+        int picks = FacetTerrainDriver.pickNearestBuilds(dirty, starved,
+                new LongOpenHashSet(), 100L, 8, 8, 8, 1, keys, distances);
+        assertEquals(1, picks);
+        assertEquals(sectionKey(1, 0, 0), keys[0],
+                "the cooled cold section must not consume the frame's only pick slot");
+        picks = FacetTerrainDriver.pickNearestBuilds(dirty, starved,
+                new LongOpenHashSet(), until, 8, 8, 8, 1, keys, distances);
+        assertEquals(1, picks);
+        assertEquals(sectionKey(0, 0, 0), keys[0],
+                "once the cooldown frame arrives the section is schedulable again");
+    }
+
+    @Test
     void pickNearestBuildsNeverGivesASlotToAnInFlightSection() {
         // Merge composition pin (bundle M x R2-7): a section re-dirtied while its
         // build is in flight stays in dirty but must not be re-issued, and it must

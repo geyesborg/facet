@@ -55,6 +55,9 @@ class FacetConfigPerformanceBoundsContractTest {
         assertEquals(30, config.performance.hudCacheRefreshHz);
         assertEquals(List.of("HOTBAR"), config.performance.hudCacheLiveExclusions);
         assertEquals(0, new FacetConfig().performance.chunkBuilderThreads, "0 = automatic stays the default");
+        assertEquals(10, new FacetConfig().performance.hudCacheRefreshHz,
+                "the periodic HUD cache refresh defaults to 10 Hz: vanilla changes invalidate "
+                        + "through the fingerprint, so the refresh is only the mod-HUD safety net");
     }
 
     @Test
