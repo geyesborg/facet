@@ -922,8 +922,14 @@ public record CitRule(
             if (parsed == null) {
                 return List.of(new IntRange(fallbackMin, Integer.MAX_VALUE));
             }
-            out.add(new IntRange(parsed[0],
-                    parsed[1] == Integer.MIN_VALUE ? Integer.MAX_VALUE : parsed[1]));
+            // A reversed closed range (20-10) names the same interval as
+            // 10-20, as overspan enchantment ranges and Mob heights
+            // already read it; storing the ends as written made the
+            // interval empty and the rule silently never matched.
+            out.add(parsed[1] == Integer.MIN_VALUE
+                    ? new IntRange(parsed[0], Integer.MAX_VALUE)
+                    : new IntRange(Math.min(parsed[0], parsed[1]),
+                            Math.max(parsed[0], parsed[1])));
         }
         return List.copyOf(out);
     }
