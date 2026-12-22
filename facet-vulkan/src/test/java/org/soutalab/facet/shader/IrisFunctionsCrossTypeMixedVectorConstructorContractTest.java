@@ -105,7 +105,7 @@ class IrisFunctionsCrossTypeMixedVectorConstructorContractTest {
     void bvecFromIvecAndScalarResolves() throws Exception {
         assertArrayEquals(new boolean[]{true, true, true},
                 (boolean[]) evaluate(VectorType.B_VEC3, "bvec3(cell, true)"));
-        assertArrayEquals(new boolean[]{false, true, false},
+        assertArrayEquals(new boolean[]{false, false, true},
                 (boolean[]) evaluate(VectorType.B_VEC3, "bvec3(false, vec2(0.0, 1.0))"));
     }
 
