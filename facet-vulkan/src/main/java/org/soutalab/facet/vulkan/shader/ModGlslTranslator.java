@@ -2567,7 +2567,8 @@ public final class ModGlslTranslator {
         return m.find() && Integer.parseInt(m.group(1)) >= 300;
     }
 
-    private static String renameReserved(String source, boolean modernDialect) {
+    // Package-private pure seat so the contract test judges it without a shader.
+    static String renameReserved(String source, boolean modernDialect) {
         Matcher m = (modernDialect ? RESERVED_WORDS_MODERN_PATTERN : RESERVED_WORDS_PATTERN).matcher(source);
         if (!m.find()) {
             return source;
@@ -2618,7 +2619,10 @@ public final class ModGlslTranslator {
     /** The word (letters/digits/underscore run) immediately before {@code at}, skipping whitespace. */
     private static String precedingWord(String source, int at) {
         int end = at;
-        while (end > 0 && Character.isWhitespace(source.charAt(end - 1))) {
+        // GLSL whitespace is ASCII: Character.isWhitespace also skips Unicode
+        // whitespace and the FS-GS-RS-US controls, so a Unicode pad still
+        // seated the following reserved word in keyword position.
+        while (end > 0 && isAsciiWhitespace(source.charAt(end - 1))) {
             end--;
         }
         int start = end;
@@ -2682,7 +2686,7 @@ public final class ModGlslTranslator {
      */
     private static boolean declarationHead(String source, int start) {
         int before = start;
-        while (before > 0 && Character.isWhitespace(source.charAt(before - 1))) {
+        while (before > 0 && isAsciiWhitespace(source.charAt(before - 1))) {
             before--;
         }
         if (before == 0) {
@@ -2695,13 +2699,13 @@ public final class ModGlslTranslator {
         // First token on its line, with a preprocessor line above it: the
         // directive's own last word is not a type qualifying this one.
         int lineStart = source.lastIndexOf('\n', start - 1) + 1;
-        if (!source.substring(lineStart, start).isBlank()) {
+        if (!asciiTrim(source.substring(lineStart, start)).isEmpty()) {
             return false;
         }
         int prevLineEnd = lineStart - 1;
         while (prevLineEnd > 0) {
             int prevLineStart = source.lastIndexOf('\n', prevLineEnd - 1) + 1;
-            String prevLine = source.substring(prevLineStart, prevLineEnd).strip();
+            String prevLine = asciiTrim(source.substring(prevLineStart, prevLineEnd));
             if (!prevLine.isEmpty()) {
                 return prevLine.startsWith("#");
             }
@@ -2712,7 +2716,7 @@ public final class ModGlslTranslator {
 
     /** The index of the first non-whitespace character at or after {@code at}. */
     private static int skipWhitespace(String source, int at) {
-        while (at < source.length() && Character.isWhitespace(source.charAt(at))) {
+        while (at < source.length() && isAsciiWhitespace(source.charAt(at))) {
             at++;
         }
         return at;
