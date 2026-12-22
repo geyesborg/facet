@@ -1349,6 +1349,8 @@ public final class ShaderFrameStateFeeder {
      */
     /** The last epoch second the date/time uniforms were composed for. */
     private static long lastDateTimeEpochSecond = Long.MIN_VALUE;
+    /** The frame state the date/time uniforms were last composed for. */
+    private static ShaderFrameState lastDateTimeState;
 
     /**
      * Per-frame seat for the date/time uniforms: composes them from
@@ -1363,10 +1365,11 @@ public final class ShaderFrameStateFeeder {
      * in this class.
      */
     static boolean fillDateTimeUniformsIfSecondChanged(ShaderFrameState state, long epochSecond) {
-        if (epochSecond == lastDateTimeEpochSecond) {
+        if (epochSecond == lastDateTimeEpochSecond && state == lastDateTimeState) {
             return false;
         }
         lastDateTimeEpochSecond = epochSecond;
+        lastDateTimeState = state;
         fillDateTimeUniforms(state, java.time.LocalDateTime.ofInstant(
                 java.time.Instant.ofEpochSecond(epochSecond), java.time.ZoneId.systemDefault()));
         return true;
