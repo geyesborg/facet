@@ -113,6 +113,21 @@ public class ParsedString {
 			return null;
 		}
 
+		// An exponent part (1e3, 1.5e-2, 2E+1) is part of the number:
+		// without it the value stopped at the mantissa and the option
+		// line was rejected for the trailing e3. Only consumed when
+		// digits actually follow the optional sign, so a word-like
+		// suffix (1e, 1else) still ends the number at the mantissa.
+		int exponentEnd = exponentEnd(position);
+		if (exponentEnd > position) {
+			position = exponentEnd;
+			if (position < text.length()
+					&& (text.charAt(position) == 'f' || text.charAt(position) == 'F')) {
+				position += 1;
+			}
+			return takeCharacters(position);
+		}
+
 		if (position < text.length()) {
 			char next = text.charAt(position);
 
@@ -130,6 +145,11 @@ public class ParsedString {
 					return null;
 				}
 
+				int fractionExponentEnd = exponentEnd(position);
+				if (fractionExponentEnd > position) {
+					position = fractionExponentEnd;
+				}
+
 				if (position < text.length()) {
 					next = text.charAt(position);
 
@@ -143,6 +163,23 @@ public class ParsedString {
 		}
 
 		return takeCharacters(position);
+	}
+
+	/** End index of an exponent part starting at {@code position}, or {@code position} if there is none. */
+	private int exponentEnd(int position) {
+		if (position >= text.length()
+				|| (text.charAt(position) != 'e' && text.charAt(position) != 'E')) {
+			return position;
+		}
+		int end = position + 1;
+		if (end < text.length() && (text.charAt(end) == '+' || text.charAt(end) == '-')) {
+			end += 1;
+		}
+		int digitsStart = end;
+		while (end < text.length() && Character.isDigit(text.charAt(end))) {
+			end += 1;
+		}
+		return end > digitsStart ? end : position;
 	}
 
 	@Nullable
