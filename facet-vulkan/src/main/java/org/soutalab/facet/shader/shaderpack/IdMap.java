@@ -464,8 +464,16 @@ public class IdMap {
      */
     private static boolean mentionsVanillaLeaves(List<String> parts) {
         for (String part : parts) {
-            if (part.equals("minecraft:leaves") || part.startsWith("minecraft:leaves:")
-                    || part.startsWith("minecraft:leaves[")) {
+            // NamespacedId normalises Minecraft:Leaves, bare leaves and
+            // :leaves to the same block, so the expansion must recognise
+            // those spellings too; the suffix check still keeps
+            // leaves2/leaves_fence out.
+            String token = part.toLowerCase(Locale.ROOT);
+            if (token.equals("leaves") || token.startsWith("leaves:") || token.startsWith("leaves[")
+                    || token.equals(":leaves") || token.startsWith(":leaves:")
+                    || token.startsWith(":leaves[")
+                    || token.equals("minecraft:leaves") || token.startsWith("minecraft:leaves:")
+                    || token.startsWith("minecraft:leaves[")) {
                 return true;
             }
         }
