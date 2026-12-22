@@ -38,8 +38,9 @@ public final class TextureCaptureStore {
      * LRU access order and incremental byte total for {@link #texCaptures}, bounded by
      * {@link #MAX_TOTAL_CAPTURE_BYTES}. Previously {@code MAX_CAPTURE_BYTES} (64 MiB) was enforced
      * only per texture level, allowing thousands of mod textures to accumulate unbounded off-heap
-     * memory. On overflow, oldest settled non-FBO captures are evicted first, then oldest non-FBO
-     * captures, keeping total off-heap capture memory structurally bounded.
+     * memory. On overflow, the blanks of framebuffer attachments are evicted first, then oldest settled
+     * non-FBO captures, then oldest non-FBO captures, keeping total off-heap capture memory structurally
+     * bounded.
      */
     static final long MAX_TOTAL_CAPTURE_BYTES = 128L * 1024L * 1024L;
     private final it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet captureLru =
@@ -186,7 +187,37 @@ public final class TextureCaptureStore {
         }
     }
 
+    /**
+     * Drops the zero surfaces of framebuffer colour attachments the game never uploaded into, oldest first.
+     * <p>
+     * Such a surface holds no pixel: the framebuffer renders the content, every reader answers a blank and an absent
+     * record alike, and a later patch lays the surface again. Skipping it with the other attachments let four
+     * 3840x2160 framebuffers keep the store over its cap for good, so each upload evicted every other texture's only
+     * copy (#3517). It is not marked dropped, because no mirror holds an image that a patch would have to land on.
+     */
+    private void evictFramebufferBlanksToBudget(long protectKey) {
+        it.unimi.dsi.fastutil.longs.LongListIterator it = this.captureLru.iterator();
+        while (this.residentCaptureBytes > MAX_TOTAL_CAPTURE_BYTES && it.hasNext()) {
+            long candidateKey = it.nextLong();
+            TexCapture capture = this.texCaptures.get(candidateKey);
+            if (candidateKey == protectKey || capture == null || capture.gamePixels) {
+                continue;
+            }
+            int textureName = (int) (candidateKey >> 16);
+            if (FramebufferAttachmentTable.current().framebufferForColorTexture(textureName) == 0) {
+                continue;
+            }
+            it.remove();
+            this.texCaptures.remove(candidateKey);
+            long cap = capture.data.capacity();
+            this.residentCaptureBytes -= cap;
+            this.evictedCaptures++;
+            this.evictedCaptureBytes += cap;
+        }
+    }
+
     private void evictCapturesToBudget(long protectKey) {
+        evictFramebufferBlanksToBudget(protectKey);
         // Pass 1: evict oldest settled non-FBO captures first (already uploaded to a mirror).
         synchronized (this.suppliedSerials) {
             it.unimi.dsi.fastutil.longs.LongListIterator it = this.captureLru.iterator();
