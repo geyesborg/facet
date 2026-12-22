@@ -193,7 +193,7 @@ public final class OptionAnnotatedSource {
 		// runs exactly as for the glued form. The stored line keeps
 		// its original spelling, so toggling a spaced boolean define
 		// only adds or removes the leading comment.
-		ParsedString line = new ParsedString(normalizeSpacedDirective(lineText.trim()));
+		ParsedString line = new ParsedString(normalizeSpacedDirective(trimAsciiLineWhitespace(lineText)));
 
 		if (line.takeLiteral("#ifdef") || line.takeLiteral("#ifndef")) {
 			// The presence of #ifdef and #ifndef directives is used to determine whether a given
@@ -291,7 +291,7 @@ public final class OptionAnnotatedSource {
 
 	/** Whether {@code rest} is empty or only {@code //} and {@code /* *}{@code /} comments. */
 	private static boolean onlyComments(String rest) {
-		String text = rest.trim();
+		String text = trimAsciiLineWhitespace(rest);
 
 		while (!text.isEmpty()) {
 			if (text.startsWith("//")) {
@@ -304,7 +304,7 @@ public final class OptionAnnotatedSource {
 			if (close < 0) {
 				return false;
 			}
-			text = text.substring(close + 2).trim();
+			text = trimAsciiLineWhitespace(text.substring(close + 2));
 		}
 
 		return true;
@@ -653,8 +653,39 @@ public final class OptionAnnotatedSource {
 		return firstPart + secondPart;
 	}
 
+	// GLSL whitespace is ASCII (space/tab/CR/LF/VT/FF). String.trim
+	// also strips the FS-GS-RS-US controls and every other control at
+	// or below space, so a control-padded line ("<FS>#define BLOOM",
+	// "#define BLOOM<US>", "#ifdef BLOOM <FS>// toggle") landed as a
+	// genuine option or reference no shader line can write. The
+	// line-level trims (whole line, trailing-comment rest, leading
+	// comment check) therefore strip ASCII whitespace only; comment
+	// description text keeps its existing trim. The helper name is
+	// distinct from the spaced-directive seat's (#3651) so the two
+	// changes do not clash when both land.
+	private static String trimAsciiLineWhitespace(String value) {
+		int start = 0;
+		int end = value.length();
+		while (start < end && isAsciiLineWhitespace(value.charAt(start))) {
+			start += 1;
+		}
+		while (end > start && isAsciiLineWhitespace(value.charAt(end - 1))) {
+			end -= 1;
+		}
+		return value.substring(start, end);
+	}
+
+	private static boolean isAsciiLineWhitespace(char character) {
+		return character == ' '
+				|| character == '\t'
+				|| character == '\r'
+				|| character == '\n'
+				|| character == '\u000b'
+				|| character == '\f';
+	}
+
 	private static boolean hasLeadingComment(String line) {
-		return line.trim().startsWith("//");
+		return trimAsciiLineWhitespace(line).startsWith("//");
 	}
 
 	private static String removeLeadingComment(String line) {
