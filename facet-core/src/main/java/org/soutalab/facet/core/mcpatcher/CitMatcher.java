@@ -553,10 +553,30 @@ public final class CitMatcher {
         return value != null && pos[0] == body.length() ? value : null;
     }
 
+    // ASCII whitespace only: Character.isWhitespace also skips
+    // Unicode spaces and FS-GS-RS-US controls, which are not SNBT
+    // whitespace, and String.trim also strips those controls.
+    private static boolean isRawSpace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n'
+                || c == '\u000B' || c == '\f';
+    }
+
     private static void skipRawSpace(String body, int[] pos) {
-        while (pos[0] < body.length() && Character.isWhitespace(body.charAt(pos[0]))) {
+        while (pos[0] < body.length() && isRawSpace(body.charAt(pos[0]))) {
             pos[0]++;
         }
+    }
+
+    private static String trimRawSpace(String text) {
+        int start = 0;
+        int end = text.length();
+        while (start < end && isRawSpace(text.charAt(start))) {
+            start++;
+        }
+        while (end > start && isRawSpace(text.charAt(end - 1))) {
+            end--;
+        }
+        return text.substring(start, end);
     }
 
     private static String parseRawElement(String body, int[] pos) {
@@ -588,7 +608,7 @@ public final class CitMatcher {
         while (pos[0] < body.length() && ",}]".indexOf(body.charAt(pos[0])) < 0) {
             pos[0]++;
         }
-        return parseRawScalar(body.substring(start, pos[0]).trim());
+        return parseRawScalar(trimRawSpace(body.substring(start, pos[0])));
     }
 
     private static String parseRawCompound(String body, int[] pos) {
@@ -647,7 +667,7 @@ public final class CitMatcher {
         }
         int start = pos[0];
         while (pos[0] < body.length() && body.charAt(pos[0]) != ':'
-                && !Character.isWhitespace(body.charAt(pos[0]))
+                && !isRawSpace(body.charAt(pos[0]))
                 && ",}]".indexOf(body.charAt(pos[0])) < 0) {
             pos[0]++;
         }
@@ -683,7 +703,7 @@ public final class CitMatcher {
                     pos[0]++;
                 }
                 String element = parseRawTypedElement(
-                        body.substring(start, pos[0]).trim(), kind);
+                        trimRawSpace(body.substring(start, pos[0])), kind);
                 if (element == null) {
                     return null;
                 }
