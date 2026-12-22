@@ -5364,9 +5364,14 @@ public final class ValidationClient {
                     facet$resizeTrace("FACET_RESOURCE_RELOAD tick=" + worldTicks
                             + " millis=" + facet$resourceReloadElapsedMillis);
                 } catch (Throwable error) {
-                    report.addProperty("resourceReloadFailed",
-                            error.getClass().getName() + ": " + error.getMessage());
+                    java.io.StringWriter sw = new java.io.StringWriter();
+                    error.printStackTrace(new java.io.PrintWriter(sw));
+                    String stack = sw.toString().trim();
+                    report.addProperty("resourceReloadRequestedAtTick", Integer.valueOf(worldTicks));
+                    report.addProperty("resourceReloadFailed", stack);
                     facet$resizeTrace("FACET_RESOURCE_RELOAD_FAILED " + error);
+                    System.err.println("[Facet] FACET_RESOURCE_RELOAD_FAILED tick=" + worldTicks);
+                    error.printStackTrace(System.err);
                 }
             }
             // Harness key injection: see the pressKey field note. Press at the fixed tick,
