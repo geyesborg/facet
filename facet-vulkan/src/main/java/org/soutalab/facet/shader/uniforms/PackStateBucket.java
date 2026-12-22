@@ -40,28 +40,35 @@ public final class PackStateBucket {
     /** The bucket of one frame's state snapshot. */
     public static int of(ShaderFrameState state) {
         int bucket = CLEAR;
-        if (state.rainStrength > 0.0f) {
+        if (isLive(state.rainStrength)) {
             bucket |= RAIN;
         }
-        if (state.wetness > 0.0f) {
+        if (isLive(state.wetness)) {
             bucket |= WETNESS;
         }
-        if (state.thunderStrength > 0.0f) {
+        if (isLive(state.thunderStrength)) {
             bucket |= THUNDER;
         }
         if (state.isEyeInWater != 0) {
             bucket |= EYE_IN_WATER;
         }
-        if (state.nightVision > 0.0f) {
+        if (isLive(state.nightVision)) {
             bucket |= NIGHT_VISION;
         }
-        if (state.blindness > 0.0f) {
+        if (isLive(state.blindness)) {
             bucket |= BLINDNESS;
         }
-        if (state.darknessFactor > 0.0f || state.darknessLightFactor > 0.0f) {
+        if (isLive(state.darknessFactor) || isLive(state.darknessLightFactor)) {
             bucket |= DARKNESS;
         }
         return bucket;
+    }
+
+    // A field is foldable only when it is exactly zero: a negative or NaN
+    // value (a modded weather/effect provider) is not zero, so folding it
+    // to zero would change the frame the variant was compiled for.
+    private static boolean isLive(float value) {
+        return value != 0.0f || Float.isNaN(value);
     }
 
     /**
