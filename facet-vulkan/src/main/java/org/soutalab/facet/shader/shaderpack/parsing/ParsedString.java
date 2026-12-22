@@ -75,9 +75,12 @@ public class ParsedString {
 		int position = 0;
 
 		for (char character : text.toCharArray()) {
-			if (!Character.isDigit(character)
-				&& !Character.isAlphabetic(character)
-				&& character != '_') {
+			// GLSL identifiers and option words write ASCII letters,
+			// digits and underscores. Character.isDigit/isAlphabetic
+			// also accept Unicode decimal digits and letters (for
+			// example fullwidth forms), which would mint a phantom
+			// option no shader line can reference.
+			if (!isAsciiWordCharacter(character)) {
 				break;
 			}
 
@@ -191,5 +194,12 @@ public class ParsedString {
 		}
 
 		return number;
+	}
+
+	private static boolean isAsciiWordCharacter(char character) {
+		return character == '_'
+			|| (character >= '0' && character <= '9')
+			|| (character >= 'a' && character <= 'z')
+			|| (character >= 'A' && character <= 'Z');
 	}
 }
