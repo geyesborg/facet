@@ -66,9 +66,9 @@ class ShaderPropertiesUnicodeWhitespaceTextureDirectivesContractTest {
                 "ideographic-space padded custom texture stores nothing");
 
         ShaderProperties raw = properties(tempDir,
-                "customTexture.bar=lut.png TEXTURE_2D RGBA8 256 256 RGBA UNSIGNED_BYTE\u2028\n");
+                "customTexture.bar=lut.png TEXTURE_2D RGBA8 256 256 RGBA UNSIGNED_BYTE\u2003\n");
         assertTrue(raw.getIrisCustomTextures().isEmpty(),
-                "line-separator padded raw definition stores nothing");
+                "em-space padded raw definition stores nothing");
     }
 
     @Test
