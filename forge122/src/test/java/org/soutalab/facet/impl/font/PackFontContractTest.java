@@ -1,6 +1,7 @@
 package org.soutalab.facet.impl.font;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -195,5 +196,34 @@ class PackFontContractTest {
         files.put("textures/font/ascii.png", "not a png".getBytes(StandardCharsets.UTF_8));
         assertNull(PackFont.load("textures/font/ascii.png", resources(files)));
         assertNull(PackFont.load("textures/font/not-a-sheet.txt", resources(files)));
+    }
+
+    @Test
+    void controlPaddedSidecarValuesAreNotCanonical() throws IOException {
+        // Properties whitespace is ASCII: an escaped control or em-space
+        // pad surviving the properties layer must not land as the
+        // canonical width override or blur flag.
+        Map<String, byte[]> files = new HashMap<>();
+        files.put("optifine/font/ascii.png", png(sheet(128, 5)));
+        files.put("optifine/font/ascii.properties",
+                "width.65=\\u001c3\nwidth.66=3\\u2003\nblur=\\u001ctrue\n"
+                        .getBytes(StandardCharsets.UTF_8));
+        PackFont.Page page = PackFont.load("textures/font/ascii.png", resources(files));
+        assertNotNull(page);
+        assertNotNull(page.metrics());
+        int[] widths = new int[256];
+        page.metrics().install(widths);
+        // Measured advance (ink 5 + gap), not the padded override.
+        assertEquals(6, widths[65]);
+        assertFalse(page.metrics().linear());
+
+        // ASCII padding still lands as canonical.
+        files.put("optifine/font/ascii.properties",
+                "width.65=3 \nblur=true\t\n".getBytes(StandardCharsets.UTF_8));
+        page = PackFont.load("textures/font/ascii.png", resources(files));
+        assertNotNull(page);
+        page.metrics().install(widths);
+        assertEquals(3, widths[65]);
+        assertTrue(page.metrics().linear());
     }
 }
