@@ -133,22 +133,33 @@ public final class OptionAnnotatedSource {
 				"noiseTextureResolution"
 		);
 		// The per-buffer names are generated for every buffer the directive layer
-		// reads (PackShadowDirectives walks MAX_SHADOW_COLOR_BUFFERS_IRIS buffers
-		// and builds exactly these names). This list used to be written out by hand
-		// and stopped at index 1, so a pack declaring e.g. shadowcolor2Mipmap as a
+		// reads, from the same bounds it walks: the shadowcolor names for
+		// MAX_SHADOW_COLOR_BUFFERS_IRIS buffers, the depth names only for the two
+		// depth samplers that exist. This list used to be written out by hand and
+		// stopped at index 1, so a pack declaring e.g. shadowcolor2Mipmap as a
 		// configurable const was rejected here while the directive layer read the
-		// name - the option could never take effect (BH8-4). Generating the names
-		// from the same bound keeps the two layers from drifting apart again.
+		// name - the option could never take effect (BH8-4); generating every name
+		// to the colour bound then overshot the other way, accepting dead depth
+		// options (shadowtex2Mipmap, shadowHardwareFiltering2) no consumer reads,
+		// while the shadowcolor Clear/Format names the directive layer reads were
+		// missing and rejected. Generating the names from the directive layer's
+		// own bounds keeps the two layers from drifting apart again.
 		for (int i = 0; i < PackShadowDirectives.MAX_SHADOW_COLOR_BUFFERS_IRIS; i++) {
-			names.add("shadowHardwareFiltering" + i);
-			names.add("shadowtex" + i + "Mipmap");
 			names.add("shadowcolor" + i + "Mipmap");
 			names.add("shadowColor" + i + "Mipmap");
-			names.add("shadowtex" + i + "Nearest");
-			names.add("shadow" + i + "MinMagNearest");
 			names.add("shadowcolor" + i + "Nearest");
 			names.add("shadowColor" + i + "Nearest");
 			names.add("shadowColor" + i + "MinMagNearest");
+			names.add("shadowcolor" + i + "Clear");
+			names.add("shadowColor" + i + "Clear");
+			names.add("shadowcolor" + i + "Format");
+			names.add("shadowColor" + i + "Format");
+		}
+		for (int i = 0; i < 2; i++) {
+			names.add("shadowHardwareFiltering" + i);
+			names.add("shadowtex" + i + "Mipmap");
+			names.add("shadowtex" + i + "Nearest");
+			names.add("shadow" + i + "MinMagNearest");
 		}
 		return names.build();
 	}
