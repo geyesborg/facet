@@ -161,10 +161,15 @@ public final class CustomColors {
         if (t.length() != 6) {
             return null;
         }
-        // Digits only: parseInt would otherwise accept a leading
-        // sign ("-12345") as a signed colour instead of garbled.
+        // ASCII hex digits only: parseInt would otherwise accept a
+        // leading sign ("-12345") as a signed colour, and
+        // Character.digit also accepts Unicode digits and fullwidth
+        // A-F, decoding a garbled colour the grammar never wrote.
         for (int i = 0; i < t.length(); i++) {
-            if (Character.digit(t.charAt(i), 16) < 0) {
+            char c = t.charAt(i);
+            boolean hex = c >= '0' && c <= '9' || c >= 'a' && c <= 'f'
+                    || c >= 'A' && c <= 'F';
+            if (!hex) {
                 return null;
             }
         }
