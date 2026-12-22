@@ -39,7 +39,7 @@ public final class ProgramEnablement {
 		if (expression == null) {
 			return true;
 		}
-		String trimmed = expression.trim();
+		String trimmed = asciiTrim(expression);
 		if (trimmed.isEmpty() || "true".equalsIgnoreCase(trimmed)) {
 			return true;
 		}
@@ -69,6 +69,26 @@ public final class ProgramEnablement {
 		}
 		int slash = qualifiedProgramName.lastIndexOf('/');
 		return slash >= 0 && disabledPrograms.contains(qualifiedProgramName.substring(slash + 1));
+	}
+
+	// The gate grammar separates on ASCII whitespace only: a Unicode
+	// space or an FS-GS-RS-US control is not a separator, so a gate
+	// written with one is malformed and keeps its program off instead
+	// of opening on a spelling no properties file can mean.
+	private static boolean isAsciiWhitespace(char c) {
+		return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0x0b || c == '\f';
+	}
+
+	private static String asciiTrim(String text) {
+		int start = 0;
+		int end = text.length();
+		while (start < end && isAsciiWhitespace(text.charAt(start))) {
+			start++;
+		}
+		while (end > start && isAsciiWhitespace(text.charAt(end - 1))) {
+			end--;
+		}
+		return text.substring(start, end);
 	}
 
 	private static final class Parser {
@@ -357,7 +377,14 @@ public final class ProgramEnablement {
 			}
 			if (string.isPresent()) {
 				try {
-					return Double.parseDouble(string.get().trim());
+					String value = asciiTrim(string.get());
+					// parseDouble trims controls itself, so a value still
+					// padded after the ASCII trim is not a number here.
+					if (value.isEmpty() || value.charAt(0) <= ' '
+							|| value.charAt(value.length() - 1) <= ' ') {
+						return null;
+					}
+					return Double.parseDouble(value);
 				} catch (NumberFormatException ignored) {
 					return null;
 				}
@@ -461,7 +488,7 @@ public final class ProgramEnablement {
 		}
 
 		private void skipWhitespace() {
-			while (pos < input.length() && Character.isWhitespace(input.charAt(pos))) {
+			while (pos < input.length() && isAsciiWhitespace(input.charAt(pos))) {
 				pos++;
 			}
 		}
