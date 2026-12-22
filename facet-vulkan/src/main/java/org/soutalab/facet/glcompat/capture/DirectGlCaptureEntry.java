@@ -3101,7 +3101,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     private long mapBuffer(GlFn fn, long[] c) {
         boolean range = fn.args.length == 4;
         return DirectGlCaptureBufferRoutes.mapBuffer(bufferFor(fn, c), range,
-                range ? c[1] : 0L, range ? c[2] : 0L, range ? c[3] : 0L);
+                range ? c[1] : 0L, range ? c[2] : 0L, (int) (range ? c[3] : 0L));
     }
 
     private long unmapBuffer(GlFn fn, long[] c) {
