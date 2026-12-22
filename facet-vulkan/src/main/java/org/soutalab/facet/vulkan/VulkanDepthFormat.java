@@ -248,7 +248,7 @@ public final class VulkanDepthFormat {
     private static int choose(VkPhysicalDevice device) {
         String override = OVERRIDE;
         if (override != null && !override.isEmpty()) {
-            int wanted = formatNamed(override.trim());
+            int wanted = overrideNamed(override);
             if (wanted == VK_FORMAT_UNDEFINED) {
                 throw new IllegalStateException("facet.vulkan.depthFormat=" + override
                         + " names no format this renderer knows; the candidates are " + String.join(", ", NAMES));
@@ -318,6 +318,8 @@ public final class VulkanDepthFormat {
         return name == null ? "" : " on " + name;
     }
 
+    // Exact, apart from case: whitespace-padded names refuse here. The
+    // property override trims first, in overrideNamed below.
     static int formatNamed(String name) {
         for (int i = 0; i < NAMES.length; i++) {
             if (NAMES[i].equalsIgnoreCase(name)) {
@@ -325,5 +327,28 @@ public final class VulkanDepthFormat {
             }
         }
         return VK_FORMAT_UNDEFINED;
+    }
+
+    static int overrideNamed(String override) {
+        return override == null ? VK_FORMAT_UNDEFINED : formatNamed(asciiTrim(override));
+    }
+
+    // Property whitespace is ASCII: String.trim would also strip control
+    // characters at or below space, landing a control-padded override as
+    // canonical while an em-space pad already refuses.
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0x0b || c == '\f';
     }
 }
