@@ -572,6 +572,8 @@ def make_plan(leg: str, jar_dir: Path, mode: str, gpu: str, duration: int,
     # measured on 0.7.11 with the plain and world modes on 2026-10-31 - a launch failure, not a gate failure.
     command.extend(["--run", "--validate", "--fetch-missing-libraries", "--duration", str(duration), "--headless",
                     "--render-node", render_node, "--require-gpu", required_gpu])
+    if reference_renderer:
+        command.append("--reference-renderer")
     artifacts = {name: {"source": str(path), "sha256": sha256(path)} for name, path in
                  (("renderer", renderer), ("fixture", fixture), ("harness", harness), ("headless", headless))}
     if seeded_options is not None:

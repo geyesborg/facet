@@ -58,6 +58,13 @@ class GlRefScreenshotEvidenceContractTest(unittest.TestCase):
         occurrences = self.source.count('if (facet$glLessInstalled() && HarnessConfig.bool("dumpPresentedImage", true))')
         self.assertGreaterEqual(occurrences, 2, "GUI stages must only request presented dumps when GL-less is installed")
 
+    def test_gv_leg_and_prism_validation_wire_reference_renderer_flag(self) -> None:
+        gv_leg = (ROOT / "scripts/gv_leg.py").read_text(encoding="utf-8")
+        prism = (ROOT / "scripts/prism_validation.py").read_text(encoding="utf-8")
+        self.assertIn('if reference_renderer:\n        command.append("--reference-renderer")', gv_leg)
+        self.assertIn('parser.add_argument("--reference-renderer"', prism)
+        self.assertIn("if gate_text and not getattr(args, \"reference_renderer\", False):", prism)
+
 
 if __name__ == "__main__":
     unittest.main()

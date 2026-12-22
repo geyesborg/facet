@@ -623,6 +623,8 @@ def main():
     parser.add_argument("--window-size", default="1280x720",
                         help="Window size the game is asked for (WxH, default 1280x720 = the headless output)")
     parser.add_argument("--require-gpu", help="Require this substring in the fixture's actual GL renderer")
+    parser.add_argument("--reference-renderer", action="store_true",
+                        help="OpenGL reference leg (no Facet Vulkan renderer; skips FACET_VERIFY loss-counter gate)")
     args = parser.parse_args()
     if sys.platform != "linux" or platform.machine() != "x86_64":
         parser.error("Only Linux x86_64 has been implemented for this validation launcher")
@@ -1051,7 +1053,7 @@ def run_locked(args, game, cp, main_class, tweakers, jvm_args, java, assets, ass
     for gate_candidate in (game / "validation-console.log", game / "logs" / "latest.log"):
         if gate_candidate.is_file():
             gate_text += gate_candidate.read_text(errors="ignore") + "\n"
-    if gate_text:
+    if gate_text and not getattr(args, "reference_renderer", False):
         loss_problems, loss_breakdown = loss_counter_gate.check(gate_text)
         outcome["lossCounters"] = loss_breakdown
         if loss_problems:
