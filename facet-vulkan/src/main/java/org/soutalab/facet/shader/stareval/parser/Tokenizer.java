@@ -47,7 +47,7 @@ class Tokenizer {
 				}
 			} else if (tokenRules.isNumberStart(c)) {
 				// start parsing a number
-				final String numberString = readWhile(input, tokenRules::isNumberPart);
+				final String numberString = readNumber(input, tokenRules);
 				stack.visitNumber(numberString);
 			} else if (c == '(') {
 				stack.visitOpeningParenthesis();
@@ -79,6 +79,41 @@ class Tokenizer {
 		}
 
 		return stack.getFinal(input.getCurrentIndex());
+	}
+
+	/**
+	 * Reads one number token. A sign directly after the exponent marker
+	 * of a decimal literal belongs to the literal ({@code 1e+2},
+	 * {@code 1e-2}); without it those spellings tokenised as the number
+	 * {@code 1e} plus an operator and the custom uniform using them
+	 * dropped as an illegal number. A radix literal keeps its operator
+	 * ({@code 0x1e+2} is {@code 0x1e + 2}), and a dangling exponent
+	 * ({@code 1e+}) is taken whole so the resolver refuses it instead
+	 * of reading a value out of it.
+	 */
+	private static String readNumber(StringReader input, ParserOptions.TokenRules tokenRules) {
+		input.mark();
+
+		while (input.canRead() && tokenRules.isNumberPart(input.peek())) {
+			input.skipOneCharacter();
+		}
+
+		String soFar = input.substring();
+		char last = soFar.charAt(soFar.length() - 1);
+		boolean radix = soFar.length() >= 2 && soFar.charAt(0) == '0'
+				&& (soFar.charAt(1) == 'x' || soFar.charAt(1) == 'X'
+						|| soFar.charAt(1) == 'b' || soFar.charAt(1) == 'B');
+
+		if (!radix && (last == 'e' || last == 'E') && input.canRead()
+				&& (input.peek() == '+' || input.peek() == '-')) {
+			input.skipOneCharacter();
+
+			while (input.canRead() && tokenRules.isNumberPart(input.peek())) {
+				input.skipOneCharacter();
+			}
+		}
+
+		return input.substring();
 	}
 
 	/**
