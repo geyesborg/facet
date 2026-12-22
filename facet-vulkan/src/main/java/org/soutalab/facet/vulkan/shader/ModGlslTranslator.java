@@ -2487,7 +2487,7 @@ public final class ModGlslTranslator {
             boolean hasStandard = false;
             if (decl.layoutText != null) {
                 for (String token : decl.layoutText.split(",")) {
-                    String trimmed = token.trim();
+                    String trimmed = layoutToken(token);
                     if (trimmed.isEmpty() || LAYOUT_PAIR_TOKEN.matcher(trimmed).matches()) {
                         continue;
                     }
@@ -2510,6 +2510,34 @@ public final class ModGlslTranslator {
             }
         }
         return out.toString();
+    }
+
+    /**
+     * {@return one layout token with its token whitespace removed}.
+     * Token whitespace is ASCII: {@code String.trim} would also strip
+     * control pads, recognising a control-padded {@code std140} or
+     * set/binding pair as canonical, even though an em-space pad already
+     * keeps its pad and is carried unrecognised into the rewritten layout.
+     * Pure, so the contract test judges it without a shader.
+     */
+    static String layoutToken(String token) {
+        return asciiTrim(token);
+    }
+
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000b' || c == '\f' || c == '\r';
     }
 
     /**
