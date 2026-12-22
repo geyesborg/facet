@@ -629,6 +629,7 @@ public final class ShaderFrameStateFeeder {
         }
         double angle = celestialAngle;
         return (float) (angle - Math.floor(angle));
+    }
 
     static float packScalarAngle(float celestialAngle) {
         float shifted = normalizedCelestialAngle(celestialAngle) + 0.25f;
