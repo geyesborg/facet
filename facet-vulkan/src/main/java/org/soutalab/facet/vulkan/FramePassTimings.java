@@ -445,8 +445,17 @@ public final class FramePassTimings {
     // in-frame blocked time; together they attribute the previously unmeasured difference.
     private static final long[] interFrameWalls = new long[CAPACITY];
     private static final long[] frameWalls = new long[CAPACITY];
+    // q-facet-v040-2499: begin-to-begin wall interval filed into the same ring slot as the
+    // frame it closes, so the split's own window carries a frameInterval measured over the
+    // identical frame set as frameWall/interFrameWall. Per frame the identity
+    // interval(i) == frameWall(i-1) + interFrameWall(i) holds exactly (same timestamps);
+    // only percentile non-additivity separates p50(interval) from p50(frameWall)+p50(inter).
+    // Means are additive, so the printed wall means must close to within one frame's edge.
+    private static final long[] frameIntervalWalls = new long[CAPACITY];
     private static long lastEndWallNanos;
+    private static long lastBeginWallNanos;
     private static long pendingInterFrameWall;
+    private static long pendingFrameIntervalWall;
     private static long frameStartWallNanos;
     /** Whether each ring slot's frame was a tick frame (a client tick ended since the previous frame). */
     private static final boolean[] tickFrameRing = new boolean[CAPACITY];
@@ -904,6 +913,8 @@ public final class FramePassTimings {
         frameStart = clockNanos();
         frameStartWallNanos = System.nanoTime();
         pendingInterFrameWall = lastEndWallNanos == 0L ? 0L : Math.max(0L, frameStartWallNanos - lastEndWallNanos);
+        pendingFrameIntervalWall = lastBeginWallNanos == 0L ? 0L : Math.max(0L, frameStartWallNanos - lastBeginWallNanos);
+        lastBeginWallNanos = frameStartWallNanos;
     }
 
     /** Closes the frame bracket and files the frame's record. */
@@ -920,9 +931,11 @@ public final class FramePassTimings {
         long endWallNanos = System.nanoTime();
         frameWalls[slot] = frameStartWallNanos == 0L ? 0L : Math.max(0L, endWallNanos - frameStartWallNanos);
         interFrameWalls[slot] = pendingInterFrameWall;
+        frameIntervalWalls[slot] = pendingFrameIntervalWall;
         lastEndWallNanos = endWallNanos;
         frameStartWallNanos = 0L;
         pendingInterFrameWall = 0L;
+        pendingFrameIntervalWall = 0L;
         for (int i = 0; i < TOP_LEVEL.length; i++) topLevel[i][slot] = currentTopLevel[i];
         for (int i = 0; i < INSIDE.length; i++) inside[i][slot] = currentInside[i];
         tickFrameRing[slot] = tickSinceLastFrame;
@@ -1820,6 +1833,12 @@ public final class FramePassTimings {
         text.append(" interFrameWall[p50=").append(ms(percentile(interFrameWalls, n, 0.50)))
                 .append(" p95=").append(ms(percentile(interFrameWalls, n, 0.95)))
                 .append(" worst=").append(ms(worst(interFrameWalls, n))).append(']');
+        text.append(" frameIntervalWall[p50=").append(ms(percentile(frameIntervalWalls, n, 0.50)))
+                .append(" p95=").append(ms(percentile(frameIntervalWalls, n, 0.95)))
+                .append(" worst=").append(ms(worst(frameIntervalWalls, n))).append(']');
+        text.append(" wallMean[frameWall=").append(ms(mean(frameWalls, n)))
+                .append(" interFrameWall=").append(ms(mean(interFrameWalls, n)))
+                .append(" frameIntervalWall=").append(ms(mean(frameIntervalWalls, n))).append(']');
         return text.toString();
     }
 
@@ -1932,6 +1951,13 @@ public final class FramePassTimings {
         Arrays.sort(percentileScratch, 0, n);
         int index = (int) Math.round(q * (n - 1));
         return percentileScratch[Math.max(0, Math.min(n - 1, index))];
+    }
+
+    private static long mean(long[] values, int n) {
+        if (n == 0) return 0L;
+        long sum = 0L;
+        for (int i = 0; i < n; i++) sum += values[i];
+        return sum / n;
     }
 
     private static long worst(long[] values, int n) {
