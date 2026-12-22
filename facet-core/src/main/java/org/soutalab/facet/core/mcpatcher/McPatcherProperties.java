@@ -100,7 +100,7 @@ public final class McPatcherProperties {
                 sep = i;
                 break;
             }
-            if (Character.isWhitespace(c)) {
+            if (isAsciiWhitespace(c)) {
                 // "key value" spelling: whitespace is the separator.
                 sep = i;
                 break;
@@ -119,12 +119,12 @@ public final class McPatcherProperties {
             // (standard .properties "key = value" / "key : value" form).
             key = s.substring(0, sep).trim();
             int j = sep;
-            while (j < s.length() && Character.isWhitespace(s.charAt(j))) {
+            while (j < s.length() && isAsciiWhitespace(s.charAt(j))) {
                 j++;
             }
             if (j < s.length() && (s.charAt(j) == '=' || s.charAt(j) == ':')) {
                 j++;
-                while (j < s.length() && Character.isWhitespace(s.charAt(j))) {
+                while (j < s.length() && isAsciiWhitespace(s.charAt(j))) {
                     j++;
                 }
             }
@@ -138,10 +138,18 @@ public final class McPatcherProperties {
 
     private static String stripLeading(String s) {
         int i = 0;
-        while (i < s.length() && Character.isWhitespace(s.charAt(i))) {
+        while (i < s.length() && isAsciiWhitespace(s.charAt(i))) {
             i++;
         }
         return s.substring(i);
+    }
+
+    // ASCII whitespace only (the \s set tokens() splits on):
+    // Character.isWhitespace also separates on Unicode spaces and
+    // FS-GS-RS-US controls, so a key separated by an em space would
+    // land while the same character inside a value stays put.
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000B' || c == '\f' || c == '\r';
     }
 
     private static boolean endsWithOddBackslashes(String s) {
