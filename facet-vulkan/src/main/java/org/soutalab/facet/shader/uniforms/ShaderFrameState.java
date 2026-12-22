@@ -74,7 +74,7 @@ public final class ShaderFrameState {
 
     /** The day time the {@code worldTimeSmooth} writer supplies: the eased value, or the raw day time while unfilled. */
     public float worldTimeSmoothOrRaw() {
-        return Float.isNaN(worldTimeSmooth) ? (float) (worldTime % 24000L) : worldTimeSmooth;
+        return Float.isNaN(worldTimeSmooth) ? (float) Math.floorMod(worldTime, 24000L) : worldTimeSmooth;
     }
 
     /** The world age the {@code worldAgeSmooth} writer supplies: the eased value, or the raw total time while unfilled. */
