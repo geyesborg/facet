@@ -90,7 +90,7 @@ final class ModelRecordCapacity {
         if (value == null) {
             return DEFAULT;
         }
-        String trimmed = value.trim();
+        String trimmed = asciiTrim(value);
         if (trimmed.isEmpty()) {
             return DEFAULT;
         }
@@ -107,6 +107,23 @@ final class ModelRecordCapacity {
             return MAX;
         }
         return requested;
+    }
+
+    /** Trims ASCII whitespace only, so a control pad stays attached and the value misses like an em-space pad. */
+    private static String asciiTrim(String s) {
+        int start = 0;
+        int end = s.length();
+        while (start < end && isAsciiWhitespace(s.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(s.charAt(end - 1))) {
+            end--;
+        }
+        return s.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\u000b' || c == '\f';
     }
 
     /** {@return the bytes a records or commands buffer needs for every segment at this capacity}. */
