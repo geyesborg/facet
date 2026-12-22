@@ -705,10 +705,6 @@ public class CompatShaderTransformer {
         return value.substring(start, end);
     }
 
-    private static boolean isAsciiWhitespace(char c) {
-        return c == ' ' || c == '\t' || c == '\n' || c == '\u000b' || c == '\f' || c == '\r';
-    }
-
     /**
      * Integer evaluator for the subset of C preprocessor expression syntax mod shaders use:
      * {@code defined(X)}, macro references (recursively expanded, undefined = 0),
