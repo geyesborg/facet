@@ -2910,12 +2910,19 @@ public class GLStateManager {
         }
         if (target != GL11.GL_TEXTURE_ENV) return;
 
-        final var envState = ctx().textures.getTexEnvState(ctx().activeTextureUnit.getValue());
+        final int unit = ctx().activeTextureUnit.getValue();
+        final var envState = ctx().textures.getTexEnvState(unit);
         envState.beforeModify();
         final int iparam = (int) param;
 
         if (applyTexEnvScalar(envState, pname, iparam, param)) {
             ctx().fragmentGeneration++;
+            // Mirror into the store model replay reads (#3655): the deobfuscated texEnv mixin
+            // hooks never fire in production, so vanilla setBrightness writes landed only in
+            // this stub state and combinedColor() stayed null. Unit-explicit: the stub's
+            // active unit, not the bindings unit. Rounded like the direct-GL SEM route.
+            org.soutalab.facet.vulkan.NativeTextureEnvironment.current()
+                    .parameter(unit, target, pname, Math.round(param));
         }
     }
 
