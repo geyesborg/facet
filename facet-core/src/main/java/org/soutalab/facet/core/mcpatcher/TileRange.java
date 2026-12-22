@@ -35,13 +35,13 @@ public final class TileRange {
     public static long expandedSlotCount(List<String> tokens) {
         long total = 0;
         for (String token : tokens) {
-            String s = token.trim();
+            String s = asciiTrim(token);
             int dash = s.indexOf('-', 1);
             long contribution = 1;
             if (dash > 0) {
                 try {
-                    int a = parseTileIndex(s.substring(0, dash).trim());
-                    int b = parseTileIndex(s.substring(dash + 1).trim());
+                    int a = parseTileIndex(asciiTrim(s.substring(0, dash)));
+                    int b = parseTileIndex(asciiTrim(s.substring(dash + 1)));
                     long span = Math.abs((long) b - (long) a);
                     contribution = span > MAX_RANGE_SPAN ? 1 : span + 1;
                 } catch (NumberFormatException ignored) {
@@ -81,7 +81,7 @@ public final class TileRange {
         }
         List<Integer> out = new ArrayList<>();
         for (String token : tokens) {
-            String t = token.trim();
+            String t = asciiTrim(token);
             // Any case, matching TileRef: <SKIP> is the slot marker, not
             // an unparseable token that merely happens to degrade to SKIP.
             if (t.equalsIgnoreCase("<skip>") || t.equalsIgnoreCase("<null>")
@@ -92,8 +92,8 @@ public final class TileRange {
             int dash = t.indexOf('-', 1);
             if (dash > 0) {
                 try {
-                    int a = parseTileIndex(t.substring(0, dash).trim());
-                    int b = parseTileIndex(t.substring(dash + 1).trim());
+                    int a = parseTileIndex(asciiTrim(t.substring(0, dash)));
+                    int b = parseTileIndex(asciiTrim(t.substring(dash + 1)));
                     long span = Math.abs((long) b - (long) a);
                     if (span > MAX_RANGE_SPAN) {
                         out.add(SKIP);
@@ -165,7 +165,7 @@ public final class TileRange {
         long sum = 0;
         for (int i = 0; i < defined; i++) {
             try {
-                w[i] = Math.max(0, Integer.parseInt(tokens.get(i).trim()));
+                w[i] = Math.max(0, Integer.parseInt(asciiTrim(tokens.get(i))));
             } catch (NumberFormatException e) {
                 w[i] = 1;
             }
@@ -175,5 +175,31 @@ public final class TileRange {
             java.util.Arrays.fill(w, defined, w.length, (int) (sum / defined));
         }
         return w;
+    }
+
+    /**
+     * Trims ASCII whitespace only (space/tab/CR/LF/VT/FF), the
+     * properties grammar's whitespace. {@link String#trim} also
+     * strips every control at or below space, so a control-padded
+     * token ({@code tiles=<FS>5}, {@code 0-<GS>3},
+     * {@code weights=<FS>5}) landed as the canonical form even
+     * though the padding is garbled; it now degrades like any
+     * other unparseable token. Shared with {@link TileRef} so both
+     * expansion sites agree.
+     */
+    static String asciiTrim(String s) {
+        int start = 0;
+        int end = s.length();
+        while (start < end && isAsciiWhitespace(s.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(s.charAt(end - 1))) {
+            end--;
+        }
+        return s.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0x0B || c == '\f';
     }
 }
