@@ -51,9 +51,17 @@ public class StringReader {
 	 * Skips all whitespace characters until a non-whitespace character is encountered.
 	 */
 	public void skipWhitespace() {
-		while (this.nextIndex < this.string.length() && Character.isWhitespace(this.string.charAt(this.nextIndex))) {
+		while (this.nextIndex < this.string.length() && isAsciiWhitespace(this.string.charAt(this.nextIndex))) {
 			this.nextIndex++;
 		}
+	}
+
+
+	// TokenRules identifiers and numbers are ASCII-only, so whitespace is
+	// too: Character.isWhitespace also skips Unicode spaces and FS-GS-RS-US
+	// controls. VT/FF stay, as the ASCII subset previously accepted.
+	private static boolean isAsciiWhitespace(char c) {
+		return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 0x0B || c == '\f';
 	}
 
 	/**
