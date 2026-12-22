@@ -89,6 +89,14 @@ public class LanguageMap {
 					properties.load(isr);
 				} catch (IOException e) {
 					ShaderLogger.LOGGER.error("Failed to parse shader pack language file " + path, e);
+				} catch (IllegalArgumentException e) {
+					// Properties.load throws IllegalArgumentException, not IOException, for a
+					// malformed \\uXXXX escape (a literal \\u in a label, a Windows-style path).
+					// Every other properties file in the pack guards it and keeps the entries
+					// read before the bad line; unguarded here it escaped the constructor and
+					// aborted the whole pack load over one bad translation line.
+					ShaderLogger.LOGGER.error("Malformed escape in shader pack language file " + path
+							+ ", using the entries before it", e);
 				}
 
 				final ImmutableMap.Builder<String, String> builder = ImmutableMap.builder();
