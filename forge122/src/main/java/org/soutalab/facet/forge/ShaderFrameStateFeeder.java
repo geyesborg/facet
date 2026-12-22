@@ -540,8 +540,27 @@ public final class ShaderFrameStateFeeder {
      * convention the time derivations are written against reads 0.25 at noon
      * and 0.75 at midnight.
      */
+    /**
+     * The celestial angle wrapped into [0, 1), in double precision: the
+     * scalar seat wrapped in float (losing the fraction past 2^24 cycles),
+     * and the direction and shadow-rotation seats fed the raw angle to
+     * float rotations, so a large finite angle from a modded provider
+     * (16777216 cycles, say) read as sunrise in {@code sunAngle} while
+     * the sun vector pointed near the zenith, tilted wherever the float
+     * radians landed. A non-finite angle reads as 0, the noon default the
+     * state starts from, instead of poisoning every celestial uniform and
+     * shadow matrix with NaN.
+     */
+    static float normalizedCelestialAngle(float celestialAngle) {
+        if (!Float.isFinite(celestialAngle)) {
+            return 0.0f;
+        }
+        double angle = celestialAngle;
+        return (float) (angle - Math.floor(angle));
+    }
+
     static float packScalarAngle(float celestialAngle) {
-        float shifted = celestialAngle + 0.25f;
+        float shifted = normalizedCelestialAngle(celestialAngle) + 0.25f;
         return shifted - (float) Math.floor(shifted);
     }
 
@@ -587,7 +606,7 @@ public final class ShaderFrameStateFeeder {
         scratchRot.identity()
                 .rotateY((float) Math.toRadians(-90.0))
                 .rotateZ((float) Math.toRadians(reducedSunPathRotation(sunPathRotationDegrees)))
-                .rotateX(celestialAngle * (float) (Math.PI * 2.0));
+                .rotateX(normalizedCelestialAngle(celestialAngle) * (float) (Math.PI * 2.0));
         return scratchRot.transformDirection(out.set(0.0f, 1.0f, 0.0f));
     }
 
@@ -622,7 +641,8 @@ public final class ShaderFrameStateFeeder {
     /** Zero-allocation variant of {@link #shadowViewRotation} taking the precomputed day/night flag. */
     static Matrix4f shadowViewRotationInto(float celestialAngle, float sunPathRotationDegrees,
                                            boolean sunCaster, Matrix4f out) {
-        float lightCelestial = sunCaster ? celestialAngle : celestialAngle - 0.5f;
+        float normalized = normalizedCelestialAngle(celestialAngle);
+        float lightCelestial = sunCaster ? normalized : normalized - 0.5f;
         return out.identity()
                 .rotateX((float) Math.toRadians(90.0))
                 .rotateZ(-lightCelestial * (float) (Math.PI * 2.0))
