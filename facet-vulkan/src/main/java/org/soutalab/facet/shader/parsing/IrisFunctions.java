@@ -1868,7 +1868,9 @@ public class IrisFunctions {
 		// mat4 with sixteen scalars, in column-major order. Only
 		// the diagonal and matN(matM) forms above existed, so these
 		// calls dropped the whole custom uniform. Mixed
-		// scalar/vector shapes stay unregistered and fail closed.
+		// scalar/vector shapes (mat2(vec2(1.0, 2.0), 3.0, 4.0))
+		// are registered beside them by addMixedMatrixConstructors;
+		// wrong component totals stay unregistered and fail closed.
 		{
 			MatrixType<?>[] matrixTypes = {null, null, MatrixType.MAT2, MatrixType.MAT3, MatrixType.MAT4};
 			for (int size = 2; size <= 4; size++) {
@@ -1878,6 +1880,7 @@ public class IrisFunctions {
 				Type[] columns = new Type[size];
 				Arrays.fill(columns, floatVecType(size));
 				add("mat" + size, new MatrixColumnConstructor(matrixTypes[size], size, columns));
+				addMixedMatrixConstructors(size, matrixTypes[size], new int[size * size], 0, 0);
 			}
 		}
 
@@ -2938,6 +2941,40 @@ public class IrisFunctions {
 			}
 			if (!allScalars) {
 				add("vec" + size, new MixedVectorConstructor(size, parameterTypes));
+			}
+		}
+	}
+
+	// Mixed scalar/vector matrix constructor shapes: every
+	// float/vec2/vec3/vec4 argument sequence whose components total
+	// exactly size*size, consumed column-major by
+	// MatrixColumnConstructor. The all-scalar and all-column shapes
+	// are registered in the static block and skipped here (a second
+	// same-signature overload would trip the resolver's ambiguity
+	// check), as are single-argument shapes.
+	static void addMixedMatrixConstructors(int size, MatrixType<?> matrixType, int[] shape, int depth, int supplied) {
+		for (int components = 1; components <= 4; components++) {
+			if (supplied + components > size * size) {
+				continue;
+			}
+			shape[depth] = components;
+			if (supplied + components < size * size) {
+				addMixedMatrixConstructors(size, matrixType, shape, depth + 1, supplied + components);
+				continue;
+			}
+			if (depth == 0) {
+				continue;
+			}
+			Type[] parameterTypes = new Type[depth + 1];
+			boolean allScalars = true;
+			boolean allColumns = depth + 1 == size;
+			for (int i = 0; i <= depth; i++) {
+				parameterTypes[i] = shape[i] == 1 ? Type.Float : floatVecType(shape[i]);
+				allScalars &= shape[i] == 1;
+				allColumns &= shape[i] == size;
+			}
+			if (!allScalars && !allColumns) {
+				add("mat" + size, new MatrixColumnConstructor(matrixType, size, parameterTypes));
 			}
 		}
 	}
