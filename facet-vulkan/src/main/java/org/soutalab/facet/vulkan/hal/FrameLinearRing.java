@@ -270,6 +270,19 @@ public final class FrameLinearRing implements FrameLinearRingAccess {
             }
     }
 
+    /**
+     * Gives back the unwritten tail of the records window's newest slice in {@code slot}. See
+     * {@link LinearRingAllocator#trimTail}.
+     */
+    public void trimRecordsTail(int slot, long end, long newEnd) {
+        synchronized (this) {
+            requireSlot(slot);
+            if (!this.deleted && this.windowAllocators != null && this.windowActive[slot]) {
+                this.windowAllocators[slot].trimTail(end, newEnd);
+            }
+        }
+    }
+
     /** {@return the bytes handed out of {@code slot}'s records window since its last reset}. */
     public long recordsUsed(int slot) {
         requireSlot(slot);
