@@ -8,7 +8,6 @@ import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -41,7 +40,7 @@ public final class NativePassRegistry {
                 throw new IllegalArgumentException("pass stage must not be blank");
             }
             try {
-                return valueOf(asciiTrim(name).toUpperCase(Locale.ROOT));
+                return valueOf(asciiUpper(asciiTrim(name)));
             } catch (IllegalArgumentException unknown) {
                 throw new IllegalArgumentException("invalid pass stage: " + name, unknown);
             }
@@ -59,6 +58,25 @@ public final class NativePassRegistry {
                 end--;
             }
             return value.substring(start, end);
+        }
+
+        // Stage names are ASCII: String.toUpperCase also folds Unicode
+        // case (long s to S, dotless i to I), which would canonicalise a
+        // mistyped stage spelling instead of refusing it.
+        private static String asciiUpper(String value) {
+            StringBuilder out = null;
+            for (int i = 0; i < value.length(); i++) {
+                char c = value.charAt(i);
+                if (c >= 'a' && c <= 'z') {
+                    if (out == null) {
+                        out = new StringBuilder(value.length()).append(value, 0, i);
+                    }
+                    out.append((char) (c - ('a' - 'A')));
+                } else if (out != null) {
+                    out.append(c);
+                }
+            }
+            return out == null ? value : out.toString();
         }
 
         private static boolean isAsciiWhitespace(char c) {
