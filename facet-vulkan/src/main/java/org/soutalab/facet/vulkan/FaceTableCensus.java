@@ -80,6 +80,22 @@ public final class FaceTableCensus {
         return out.toArray(new String[0]);
     }
 
+    /**
+     * {@return the block name and meta text of one watch spec}, split at the last
+     * colon and ASCII-trimmed, or null when there is no block name before a colon.
+     * The inner fields trim ASCII-only like the whole spec: a control pad around
+     * the colon keeps its pad, so the spec stays unresolved like an em-space pad
+     * instead of landing as canonical. Pure, so the contract test judges it
+     * without a world.
+     */
+    public static String[] splitWatchSpec(String spec) {
+        int cut = spec.lastIndexOf(':');
+        if (cut <= 0) {
+            return null;
+        }
+        return new String[] {asciiTrim(spec.substring(0, cut)), asciiTrim(spec.substring(cut + 1))};
+    }
+
     // Token whitespace is ASCII: String.trim would also strip control
     // pads and land a control-padded watch spec as canonical.
     private static String asciiTrim(String value) {
