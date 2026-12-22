@@ -62,7 +62,7 @@ final class DeviceSelection {
         if (preference == null) {
             return false;
         }
-        String wanted = preference.trim().toLowerCase(Locale.ROOT);
+        String wanted = asciiTrim(preference).toLowerCase(Locale.ROOT);
         if (wanted.isEmpty() || wanted.equals("auto")) {
             return false;
         }
@@ -99,5 +99,28 @@ final class DeviceSelection {
                 .thenComparing(Candidate::name)
                 .thenComparing(Candidate::uuid));
         return ordered;
+    }
+
+    /**
+     * {@code value} with ASCII whitespace (space/tab/CR/LF/VT/FF) trimmed
+     * from both ends. Config whitespace is ASCII, so a control pad is kept,
+     * like an em-space pad, instead of being removed by {@code String.trim}
+     * (which removes every control at or below space) and matching as the
+     * canonical preference.
+     */
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000B' || c == '\f';
     }
 }
