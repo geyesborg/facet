@@ -203,7 +203,12 @@ public class ProgramDirectives {
 		java.util.LinkedHashSet<Integer> buffers = new java.util.LinkedHashSet<>();
 
 		for (char buffer : directiveChars) {
-			if (Character.isWhitespace(buffer)) {
+			// ASCII whitespace only: Character.isWhitespace also skips
+			// Unicode spaces (em, ideographic, line separator) and the
+			// FS-GS-RS-US controls, which would land as plain spacing
+			// instead of refusing like any other unusable character.
+			if (buffer == ' ' || buffer == '\t' || buffer == '\r' || buffer == '\n'
+					|| buffer == 0x0B || buffer == '\f') {
 				continue;
 			}
 
