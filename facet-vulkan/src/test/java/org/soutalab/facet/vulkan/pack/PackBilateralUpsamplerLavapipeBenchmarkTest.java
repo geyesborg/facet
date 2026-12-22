@@ -27,10 +27,10 @@ import static org.lwjgl.vulkan.VK13.*;
  */
 class PackBilateralUpsamplerLavapipeBenchmarkTest {
 
-    private static final int FULL_W = 1280;
-    private static final int FULL_H = 720;
-    private static final int HALF_W = FULL_W / 2;
-    private static final int HALF_H = FULL_H / 2;
+    static final int FULL_W = 1280;
+    static final int FULL_H = 720;
+    static final int HALF_W = FULL_W / 2;
+    static final int HALF_H = FULL_H / 2;
     private static final int WARMUP_ROUNDS = 10;
     private static final int MEASURE_ROUNDS = 61;
 
@@ -498,7 +498,7 @@ class PackBilateralUpsamplerLavapipeBenchmarkTest {
         }
     }
 
-    private static byte[] drawAndReadback(VkDevice device, VkQueue queue, VkCommandBuffer cmd,
+    static byte[] drawAndReadback(VkDevice device, VkQueue queue, VkCommandBuffer cmd,
                                           long pl, long descSet, long pipeline, long outImg, long outView,
                                           long stagingBuf, long stagingMem, int fullBytes) {
         drawOnly(queue, cmd, pl, descSet, pipeline, outImg, outView);
@@ -534,7 +534,7 @@ class PackBilateralUpsamplerLavapipeBenchmarkTest {
         }
     }
 
-    private static long[] createImage2D(VkDevice device, MemoryStack stack,
+    static long[] createImage2D(VkDevice device, MemoryStack stack,
                                         VkPhysicalDeviceMemoryProperties memProps,
                                         int w, int h, int format, int usage) {
         LongBuffer handle = stack.mallocLong(1);
@@ -610,7 +610,7 @@ class PackBilateralUpsamplerLavapipeBenchmarkTest {
         }
     }
 
-    private static void copyStagingToSampled(VkCommandBuffer cmd, VkQueue queue,
+    static void copyStagingToSampled(VkCommandBuffer cmd, VkQueue queue,
                                              long stagingBuf, long img, int w, int h) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             vkResetCommandBuffer(cmd, 0);
@@ -643,7 +643,7 @@ class PackBilateralUpsamplerLavapipeBenchmarkTest {
         }
     }
 
-    private static long createPipeline(VkDevice device, MemoryStack stack, long layout,
+    static long createPipeline(VkDevice device, MemoryStack stack, long layout,
                                        byte[] vertSpv, byte[] fragSpv) {
         LongBuffer handle = stack.mallocLong(1);
         ByteBuffer vBuf = MemoryUtil.memAlloc(vertSpv.length).put(vertSpv).flip();
@@ -689,7 +689,7 @@ class PackBilateralUpsamplerLavapipeBenchmarkTest {
         }
     }
 
-    private static int findMemType(VkPhysicalDeviceMemoryProperties props, int typeBits, int flags) {
+    static int findMemType(VkPhysicalDeviceMemoryProperties props, int typeBits, int flags) {
         for (int i = 0; i < props.memoryTypeCount(); i++) {
             if ((typeBits & (1 << i)) != 0 && (props.memoryTypes(i).propertyFlags() & flags) == flags) {
                 return i;
