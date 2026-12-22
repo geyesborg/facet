@@ -285,7 +285,12 @@ public final class PropertiesTokenizer {
 						throw new IllegalArgumentException("Malformed state property '" + property
 							+ "' in block entry '" + entry + "'. Expected key=value.");
 					}
-					stateProperties.put(property.substring(0, separator), property.substring(separator + 1));
+					// Registry state names and values are lowercase, like the
+					// id beside them; storing the pack spelling verbatim
+					// (Persistent=False) misses the flattening table and
+					// widens the entry to every state.
+					stateProperties.put(property.substring(0, separator).toLowerCase(java.util.Locale.ROOT),
+							property.substring(separator + 1).toLowerCase(java.util.Locale.ROOT));
 				}
 			} else {
 				for (String metaPart : segment.split(",", -1)) {
