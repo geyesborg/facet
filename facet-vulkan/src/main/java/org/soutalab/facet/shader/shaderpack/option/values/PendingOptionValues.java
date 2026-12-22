@@ -43,7 +43,7 @@ public final class PendingOptionValues implements OptionValues {
 			// Match addAll: a boolean spelling in any case (TRUE/False,
 			// padded) is that boolean, so the pending view cannot read
 			// as the default what materialize() applies as the value.
-			String token = value.trim();
+			String token = asciiTrim(value);
 			if (token.equalsIgnoreCase("true") || token.equals("1")) {
 				actualValue = true;
 			} else if (token.equalsIgnoreCase("false") || token.equals("0")) {
@@ -97,5 +97,23 @@ public final class PendingOptionValues implements OptionValues {
 		MutableOptionValues values = applied.mutableCopy();
 		values.addAll(pending);
 		return values;
+	}
+
+	/** Trims ASCII whitespace only; control pads stay part of the token. */
+	private static String asciiTrim(String value) {
+		int start = 0;
+		int end = value.length();
+		while (start < end && isAsciiWhitespace(value.charAt(start))) {
+			start++;
+		}
+		while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+			end--;
+		}
+		return value.substring(start, end);
+	}
+
+	private static boolean isAsciiWhitespace(char c) {
+		return c == ' ' || c == '\t' || c == '\n' || c == '\u000b'
+				|| c == '\f' || c == '\r';
 	}
 }
