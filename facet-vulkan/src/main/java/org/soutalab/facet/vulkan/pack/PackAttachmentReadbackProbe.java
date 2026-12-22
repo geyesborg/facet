@@ -244,7 +244,7 @@ final class PackAttachmentReadbackProbe implements AutoCloseable {
         List<String> targets = new ArrayList<>();
         if (targetsRaw != null) {
             for (String name : targetsRaw.split(",")) {
-                String trimmed = name.trim();
+                String trimmed = asciiTrim(name);
                 if (!trimmed.isEmpty() && !targets.contains(trimmed)) {
                     targets.add(trimmed);
                 }
@@ -257,7 +257,7 @@ final class PackAttachmentReadbackProbe implements AutoCloseable {
         List<Region> regions = new ArrayList<>();
         if (regionsRaw != null) {
             for (String entry : regionsRaw.split(";")) {
-                Region region = parseRegion(entry.trim());
+                Region region = parseRegion(asciiTrim(entry));
                 if (region != null) {
                     regions.add(region);
                 }
@@ -270,7 +270,7 @@ final class PackAttachmentReadbackProbe implements AutoCloseable {
         EnumSet<Point> points = EnumSet.noneOf(Point.class);
         if (pointsRaw != null) {
             for (String name : pointsRaw.split(",")) {
-                Point point = Point.fromPropertyName(name.trim());
+                Point point = Point.fromPropertyName(asciiTrim(name));
                 if (point != null) {
                     points.add(point);
                 }
@@ -289,16 +289,16 @@ final class PackAttachmentReadbackProbe implements AutoCloseable {
         if (equals <= 0) {
             return null;
         }
-        String label = entry.substring(0, equals).trim();
+        String label = asciiTrim(entry.substring(0, equals));
         String[] coords = entry.substring(equals + 1).split(",");
         if (label.isEmpty() || coords.length != 4) {
             return null;
         }
         try {
-            float x0 = clamp01(Float.parseFloat(coords[0].trim()));
-            float y0 = clamp01(Float.parseFloat(coords[1].trim()));
-            float x1 = clamp01(Float.parseFloat(coords[2].trim()));
-            float y1 = clamp01(Float.parseFloat(coords[3].trim()));
+            float x0 = clamp01(parseCoord(coords[0]));
+            float y0 = clamp01(parseCoord(coords[1]));
+            float x1 = clamp01(parseCoord(coords[2]));
+            float y1 = clamp01(parseCoord(coords[3]));
             if (x1 <= x0 || y1 <= y0) {
                 return null;
             }
@@ -306,6 +306,39 @@ final class PackAttachmentReadbackProbe implements AutoCloseable {
         } catch (NumberFormatException malformed) {
             return null;
         }
+    }
+
+    /**
+     * Parses one region coordinate. Token whitespace is ASCII, so a
+     * control pad is malformed rather than trimmed away - {@code
+     * Float.parseFloat} would otherwise strip it like {@code
+     * String.trim} does.
+     */
+    private static float parseCoord(String raw) {
+        String value = asciiTrim(raw);
+        if (value.isEmpty() || value.charAt(0) <= ' '
+                || value.charAt(value.length() - 1) <= ' ') {
+            throw new NumberFormatException("control-padded coordinate");
+        }
+        return Float.parseFloat(value);
+    }
+
+    /** Trims ASCII whitespace only; control pads stay part of the token. */
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000b'
+                || c == '\f' || c == '\r';
     }
 
     private static float clamp01(float value) {
