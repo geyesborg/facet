@@ -256,6 +256,11 @@ public class IdMap {
         return Object2IntMaps.unmodifiable(augmented);
     }
 
+    /** The ASCII whitespace set the unquoted {@code \s+} split already uses. */
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000B' || c == '\f' || c == '\r';
+    }
+
     static List<String> parseIdentifierList(String value, String fileName, String key) {
         if (value.indexOf('"') == -1) {
             String[] parts = value.split("\\s+");
@@ -283,7 +288,7 @@ public class IdMap {
                 escaped = true;
             } else if (c == '"') {
                 inQuotes = !inQuotes;
-            } else if (Character.isWhitespace(c) && !inQuotes) {
+            } else if (isAsciiWhitespace(c) && !inQuotes) {
                 if (current.length() > 0) {
                     result.add(current.toString());
                     current.setLength(0);
