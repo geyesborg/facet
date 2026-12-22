@@ -2,6 +2,7 @@ package org.soutalab.facet.shader.shaderpack.include;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import java.util.concurrent.ForkJoinWorkerThread;
 import org.soutalab.facet.shader.ShaderLogger;
 import org.soutalab.facet.shader.shaderpack.error.RusticError;
@@ -133,7 +134,10 @@ public class IncludeGraph {
 		this(root, startingPaths, LoadBudget.DEFAULT);
 	}
 
-	IncludeGraph(Path root, ImmutableList<AbsolutePackPath> startingPaths, LoadBudget budget) {
+	IncludeGraph(Path root, ImmutableList<AbsolutePackPath> requestedPaths, LoadBudget budget) {
+		// A dimension folder that normalises to the pack base lists the base sources twice. Each file
+		// is read once, so a repeated start would join a read that is already gone.
+		ImmutableList<AbsolutePackPath> startingPaths = ImmutableSet.copyOf(requestedPaths).asList();
 		Map<AbsolutePackPath, AbsolutePackPath> cameFrom = new HashMap<>();
 		Map<AbsolutePackPath, Integer> lineNumberInclude = new HashMap<>();
 
