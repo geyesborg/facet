@@ -15,18 +15,22 @@ public abstract class OptionMenuElement {
     private static final String ELEMENT_PROFILE2 = "<profile2>";
 
 	public static OptionMenuElement create(String elementString, OptionMenuContainer container, ShaderProperties shaderProperties, ShaderPackOptions shaderPackOptions) throws IllegalArgumentException {
+		// The special screen tokens are fixed known words, recognised in
+		// any case like the profile./screen. keys and boolean values
+		// around them: <PROFILE> / <Empty> used to fall through to the
+		// option lookup, warn as unresolved and leave an empty row.
 		// Empty element
-		if (ELEMENT_EMPTY.equals(elementString)) {
+		if (ELEMENT_EMPTY.equalsIgnoreCase(elementString)) {
 			return EMPTY;
 		}
 		// Profile element
 		// NB: We don't want to add a profile element if there aren't profiles, even if it's requested. TODO: add this to diagnostics? (lp)
-		if (ELEMENT_PROFILE.equals(elementString)) {
+		if (ELEMENT_PROFILE.equalsIgnoreCase(elementString)) {
 			// null indicates that the element should be forgotten (not treated as empty)
 			return container.getProfiles().size() > 0 ? new OptionMenuProfileElement(container.getProfiles(), shaderPackOptions.getOptionSet(), shaderPackOptions.getOptionValues()) : null;
 		}
         // Second profile element
-        if (ELEMENT_PROFILE2.equals(elementString)) {
+        if (ELEMENT_PROFILE2.equalsIgnoreCase(elementString)) {
             // null indicates that the element should be forgotten (not treated as empty)
             return container.getProfiles2().size() > 0
                 ? ProfileElementTracker.markSecondProfileSet(new OptionMenuProfileElement(container.getProfiles2(), shaderPackOptions.getOptionSet(), shaderPackOptions.getOptionValues()))
