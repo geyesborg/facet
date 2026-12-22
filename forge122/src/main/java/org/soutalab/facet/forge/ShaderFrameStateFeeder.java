@@ -610,9 +610,9 @@ public final class ShaderFrameStateFeeder {
             return 0.0f;
         }
         return Math.min(strength, 1.0f);
-
     }
 
+    /**
      * The celestial angle wrapped into [0, 1), in double precision: the
      * scalar seat wrapped in float (losing the fraction past 2^24 cycles),
      * and the direction and shadow-rotation seats fed the raw angle to
