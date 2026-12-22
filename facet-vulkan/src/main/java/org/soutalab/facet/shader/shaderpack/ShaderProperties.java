@@ -306,7 +306,7 @@ public class ShaderProperties {
 				// garbled token warns and leaves that toggle at its
 				// default instead of silently turning the weather (or
 				// its particles) off.
-				String[] parts = value.strip().split("\\s+");
+				String[] parts = asciiStrip(value).split("\\s+");
 				// Exactly "<weather> [weatherParticles]", like the
 				// neighbouring alphaTest./scale./blend. handlers refuse
 				// any other token count. Extra tokens used to warn and
@@ -330,7 +330,7 @@ public class ShaderProperties {
 
 			if (isKnownKey(key, "particles.ordering")) {
 				handledKeys.add(key);
-				Optional<ParticleRenderingSettings> settings = ParticleRenderingSettings.fromString(value.trim().toUpperCase(Locale.ROOT));
+				Optional<ParticleRenderingSettings> settings = ParticleRenderingSettings.fromString(asciiStrip(value).toUpperCase(Locale.ROOT));
 				if (settings.isPresent()) {
 					particleRenderingSettings = settings;
 				} else {
@@ -1057,17 +1057,18 @@ public class ShaderProperties {
 	// the boolean toggles) compared against the raw properties value,
 	// so a trailing space or a capitalised spelling (clouds=OFF,
 	// sun=TRUE ) logged unrecognized and kept the default, while the
-	// neighbouring directives strip/split or trim and case-fold
-	// (particles.ordering). Normalise the one token the same way;
+	// neighbouring directives strip/split and case-fold
+	// (weather, particles.ordering). Normalise the one token the same way;
 	// garbage still warns and keeps the default.
 	private static String singleToken(String value) {
 		return asciiStrip(value).toLowerCase(Locale.ROOT);
 	}
 
 	// Properties whitespace is ASCII: String.strip also removes
-	// em/ideographic/line-separator and other Unicode spaces, so a
-	// value padded with one landed as the canonical token/integer
-	// even though no properties file can mean that padding. Strip
+	// em/ideographic/line-separator and other Unicode spaces (and
+	// String.trim removes FS-GS-RS-US controls), so a value padded
+	// with one landed as the canonical token/integer/weather pair/
+	// particle ordering even though no properties file can mean that padding. Strip
 	// space/tab/CR/LF/VT/FF only (the set strip already removed
 	// among ASCII); Unicode padding stays in the token and the
 	// directive warns and keeps its default like garbage.
