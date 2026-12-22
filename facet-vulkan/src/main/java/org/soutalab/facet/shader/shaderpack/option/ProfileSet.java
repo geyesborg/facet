@@ -183,7 +183,18 @@ public class ProfileSet {
 				parents.add(dependency);
 				stack.add(new Frame(dependency, tree));
 			} else if (option.startsWith("!")) {
-				frame.builder.option(option.substring(1), "false");
+				// The ! form negates a boolean option. Applied to a
+				// declared string option (!QUALITY) it stored
+				// QUALITY=false: precedence counted it, matches()
+				// compared the string value against "false", and
+				// applying the profile wrote false into the pending
+				// values. Warn and drop it, like a bare string-option
+				// token; boolean and undeclared names are unchanged.
+				if (optionSet.getStringOptions().containsKey(option.substring(1))) {
+					ShaderLogger.LOGGER.warn("Invalid pack option: " + option);
+				} else {
+					frame.builder.option(option.substring(1), "false");
+				}
 			} else if (option.contains("=")) {
 				int splitPoint = option.indexOf("=");
 				addValue(frame.builder, optionSet, option.substring(0, splitPoint), option.substring(splitPoint + 1));
