@@ -446,6 +446,23 @@ class ShaderFrameStateFeederCelestialTest {
         }
     }
 
+    @Test
+    void shadowFrustumPlanesSurviveATinyShadowDistance() {
+        // A tiny accepted shadowDistance makes the ortho scale huge (1e25);
+        // normalising the extracted planes must not square that scale in
+        // float, overflow to Infinity and collapse the side planes to zero
+        // planes that cull nothing.
+        Matrix4f ortho = new Matrix4f().ortho(-1.0e-25f, 1.0e-25f,
+                -1.0e-25f, 1.0e-25f, 0.05f, 256.0f);
+        FrustumPlanes frustum = ShaderFrameStateFeeder.frustumFromMatrix(ortho);
+        assertEquals(1.0f, frustum.coefficient(FrustumPlanes.LEFT, 0), 1.0e-6f);
+        assertEquals(-1.0f, frustum.coefficient(FrustumPlanes.RIGHT, 0), 1.0e-6f);
+        assertTrue(frustum.signedDistance(FrustumPlanes.RIGHT, 1.0, 0.0, -100.0) < 0.0f,
+                "a point far outside the tiny shadow box reads inside its right plane");
+        assertTrue(frustum.signedDistance(FrustumPlanes.TOP, 0.0, 1.0, -100.0) < 0.0f,
+                "a point far outside the tiny shadow box reads inside its top plane");
+    }
+
     /** The environment's composition: projection * the view rotation only (T0-4c). */
     private static FrustumPlanes environmentShadowFrustum(ShaderFrameState state, float celestialAngle,
                                                           float sunPathRotation) {
