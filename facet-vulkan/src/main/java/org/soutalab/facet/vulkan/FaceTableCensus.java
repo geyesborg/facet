@@ -63,10 +63,13 @@ public final class FaceTableCensus {
 
     /** The watch specs from the property, split and trimmed; never empty. */
     public static String[] watchSpecs() {
-        String spec = System.getProperty("facet.debug.faceTableWatch", "minecraft:concrete:0");
+        return parseWatchSpecs(System.getProperty("facet.debug.faceTableWatch", "minecraft:concrete:0"));
+    }
+
+    static String[] parseWatchSpecs(String spec) {
         java.util.ArrayList<String> out = new java.util.ArrayList<>();
         for (String part : spec.split(";")) {
-            String trimmed = part.trim();
+            String trimmed = asciiTrim(part);
             if (!trimmed.isEmpty()) {
                 out.add(trimmed);
             }
@@ -75,6 +78,24 @@ public final class FaceTableCensus {
             out.add("minecraft:concrete:0");
         }
         return out.toArray(new String[0]);
+    }
+
+    // Token whitespace is ASCII: String.trim would also strip control
+    // pads and land a control-padded watch spec as canonical.
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000b' || c == '\f' || c == '\r';
     }
 
     /**
