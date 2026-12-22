@@ -64,8 +64,11 @@ public final class NativeTextureEnvironment {
         return target == TARGET ? unitParameter(this.bindings.activeUnit(), pname) : 0;
     }
     public void parameter(int target, int pname, int value) {
-        if (target != TARGET) return;
-        int unit = this.bindings.activeUnit();
+        parameter(this.bindings.activeUnit(), target, pname, value);
+    }
+    /** Unit-explicit form for writers whose active unit is not the bindings unit (the GLSM stub). */
+    public void parameter(int unit, int target, int pname, int value) {
+        if (target != TARGET || unit < 0 || unit >= this.parameters.length) return;
         if (unitParameter(unit, pname) == value) return;
         this.boundaries.flushBeforeChange();
         this.parameters[unit].put(pname, value);
@@ -77,8 +80,12 @@ public final class NativeTextureEnvironment {
         this.version++;
     }
     public void color(int target, int pname, float r, float g, float b, float a) {
-        if (target != TARGET || pname != COLOR) return;
-        float[] old = this.colors[this.bindings.activeUnit()];
+        color(this.bindings.activeUnit(), target, pname, r, g, b, a);
+    }
+    /** Unit-explicit form for writers whose active unit is not the bindings unit (the GLSM stub). */
+    public void color(int unit, int target, int pname, float r, float g, float b, float a) {
+        if (target != TARGET || pname != COLOR || unit < 0 || unit >= this.colors.length) return;
+        float[] old = this.colors[unit];
         if (old[0] == r && old[1] == g && old[2] == b && old[3] == a) return;
         this.boundaries.flushBeforeChange();
         old[0] = r; old[1] = g; old[2] = b; old[3] = a;

@@ -41,13 +41,17 @@ public final class GLSMTexEnvGen {
             if (target == GL11.GL_TEXTURE_ENV && pname == GL11.GL_TEXTURE_ENV_COLOR && params.remaining() >= 4) {
                 beforeUncapturedStateChange();
                 final int pos = params.position();
-                final var envState = ctx().textures.getTexEnvState(ctx().activeTextureUnit.getValue());
+                final int unit = ctx().activeTextureUnit.getValue();
+                final var envState = ctx().textures.getTexEnvState(unit);
                 envState.beforeModify();
                 envState.envColorR = params.get(pos);
                 envState.envColorG = params.get(pos + 1);
                 envState.envColorB = params.get(pos + 2);
                 envState.envColorA = params.get(pos + 3);
                 ctx().fragmentGeneration++;
+                // Mirror into the store model replay reads (#3655), on the stub's active unit.
+                org.soutalab.facet.vulkan.NativeTextureEnvironment.current().color(unit, target, pname,
+                        envState.envColorR, envState.envColorG, envState.envColorB, envState.envColorA);
                 return;
             }
             if (target == GL14.GL_TEXTURE_FILTER_CONTROL) {
