@@ -166,7 +166,12 @@ public final class CemPackScanner {
      */
     private static String numberedVariantBase(String modelName) {
         int i = modelName.length();
-        while (i > 0 && Character.isDigit(modelName.charAt(i - 1))) {
+        // ASCII digits only: Character.isDigit also accepts Unicode
+        // decimal/fullwidth digits, and every such digit passes the
+        // single-char >= '2' test below, so wolf<fullwidth 1> would be
+        // recorded as a never-selected variant even though suffix 0/1
+        // is not variant grammar and the model stem stays exact.
+        while (i > 0 && modelName.charAt(i - 1) >= '0' && modelName.charAt(i - 1) <= '9') {
             i--;
         }
         if (i == 0 || i == modelName.length() || !Character.isLetter(modelName.charAt(i - 1))) {
