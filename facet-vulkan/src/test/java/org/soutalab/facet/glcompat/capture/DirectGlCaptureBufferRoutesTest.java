@@ -52,4 +52,14 @@ final class DirectGlCaptureBufferRoutesTest {
         assertTrue(DirectGlCaptureBufferRoutes.unmapBuffer(0));
         assertTrue(DirectGlCaptureEntry.unmapNamedBufferRoute(0));
     }
+
+    @Test
+    void unmapOfMirrorOnlyNameAnswersTrue() {
+        // A non-zero name with no native buffer is the mirror flush seat the
+        // entry's GlFn dispatch delegates to the same owner body: the unmap is
+        // recorded as a write and answers true, on the owner and on the
+        // entry's named wrapper alike.
+        assertTrue(DirectGlCaptureBufferRoutes.unmapBuffer(7));
+        assertTrue(DirectGlCaptureEntry.unmapNamedBufferRoute(7));
+    }
 }

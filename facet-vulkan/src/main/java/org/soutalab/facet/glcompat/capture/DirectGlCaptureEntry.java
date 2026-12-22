@@ -3100,23 +3100,17 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
 
     private long mapBuffer(GlFn fn, long[] c) {
         boolean range = fn.args.length == 4;
-        return BufferStorageRecord.current().mapBufferFor(bufferFor(fn, c), range,
-                range ? c[1] : 0L, range ? c[2] : 0L, range ? c[3] : 0L);
+        return DirectGlCaptureBufferRoutes.mapBuffer(bufferFor(fn, c), range,
+                range ? c[1] : 0L, range ? c[2] : 0L, (int) (range ? c[3] : 0L));
     }
 
     private long unmapBuffer(GlFn fn, long[] c) {
-        int name = bufferFor(fn, c);
-        NativeGeometryBuffer mapped = NativeGeometryBuffer.find(name);
-        if (mapped == null) {
-            // A mirror name's map writes land in the storage itself, so the unmap is
-            // their only observable flush point. Route it through the same record the
-            // static route uses, so the write is recorded (generation + full-range
-            // dirty) identically on both doors; this dispatch used to answer the
-            // unmap with no record at all, leaving adopted copies stale-blind to
-            // everything a mapping wrote (shadow-diff-sync ruling, 2026-12-01).
-            return BufferStorageRecord.unmap(name) ? 1L : 0L;
-        }
-        return mapped.unmap() ? 1L : 0L;
+        // The owner's unmap is BufferStorageRecord.unmap, whose own branch is the
+        // one this dispatch used to duplicate: a mirror name (no native buffer)
+        // records the unmap as its only observable flush point (generation +
+        // full-range dirty, shadow-diff-sync ruling, 2026-12-01), and a native
+        // buffer unmaps directly. Both doors therefore answer identically.
+        return DirectGlCaptureBufferRoutes.unmapBuffer(bufferFor(fn, c)) ? 1L : 0L;
     }
 
     private void bufferData(GlFn fn, long[] c) {
