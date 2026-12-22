@@ -164,8 +164,15 @@ public final class EarlyGpuDevicePreference {
 
     /** A minimal JSON scanner: objects, arrays, strings, and literals, nothing more. */
     private static final class Scanner {
+        // Real configs nest a handful of levels; anything past this is
+        // malformed for this reader, and refusing it here keeps a deeply
+        // nested value in another section from overflowing the recursion
+        // instead of resolving to no preference.
+        private static final int MAX_NESTING_DEPTH = 512;
+
         private final String text;
         private int index;
+        private int depth;
 
         Scanner(String text) {
             this.text = text;
@@ -257,10 +264,19 @@ public final class EarlyGpuDevicePreference {
             char c = this.text.charAt(this.index);
             if (c == '"') {
                 readString();
-            } else if (c == '{') {
-                skipObject();
-            } else if (c == '[') {
-                skipArray();
+            } else if (c == '{' || c == '[') {
+                if (++this.depth > MAX_NESTING_DEPTH) {
+                    throw new Malformed();
+                }
+                try {
+                    if (c == '{') {
+                        skipObject();
+                    } else {
+                        skipArray();
+                    }
+                } finally {
+                    this.depth--;
+                }
             } else {
                 skipLiteral();
             }
