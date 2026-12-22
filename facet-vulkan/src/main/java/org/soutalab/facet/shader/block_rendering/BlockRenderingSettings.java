@@ -193,7 +193,9 @@ public final class BlockRenderingSettings {
                     : null;
             if (legacyEntries != null && !legacyEntries.isEmpty()) {
                 for (BlockEntry legacy : legacyEntries) {
-                    passOverrides.putIfAbsent(legacy.getId(), kind);
+                    // Later declaration wins, matching the duplicate
+                    // warning in IdMap and the non-flattened path below.
+                    passOverrides.put(legacy.getId(), kind);
                 }
             } else {
                 passOverrides.put(id, kind);

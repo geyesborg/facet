@@ -92,6 +92,16 @@ final class PackTextures implements AutoCloseable {
      * lightmap answers these names at resolve time.
      */
     private final java.util.Set<String> lightmapMarkerNames = new java.util.HashSet<>();
+    /**
+     * Stage-scoped lightmap markers, kept beside the stage-less set for the
+     * same reason stage custom textures have their own tables: a marker
+     * declared under {@code texture.<stage>.<name>} answers that stage only.
+     * Recording it in the flat set leaked the lightmap into every other
+     * stage using the name, and a stage-less same-name texture (consulted
+     * first through customForStage) shadowed the stage marker entirely.
+     */
+    private final Map<org.soutalab.facet.shader.shaderpack.texture.TextureStage,
+            java.util.Set<String>> stageLightmapMarkerNames = new LinkedHashMap<>();
     private TextureImage fallback;
 
     /**
@@ -448,7 +458,7 @@ final class PackTextures implements AutoCloseable {
 
     /** Uploads every stage-less pack custom texture. Names resolve through {@link #custom(String)}. */
     void loadCustomTextures(Map<String, CustomTextureData> textures) {
-        loadCustomTexturesInto(customTextures, textures);
+        loadCustomTexturesInto(customTextures, lightmapMarkerNames, textures);
     }
 
     /**
@@ -461,10 +471,12 @@ final class PackTextures implements AutoCloseable {
                             Map<String, CustomTextureData> textures) {
         loadCustomTexturesInto(
                 stageCustomTextures.computeIfAbsent(stage, key -> new LinkedHashMap<>()),
+                stageLightmapMarkerNames.computeIfAbsent(stage, key -> new java.util.HashSet<>()),
                 textures);
     }
 
     private void loadCustomTexturesInto(Map<String, TextureImage> target,
+                                        java.util.Set<String> markerNames,
                                         Map<String, CustomTextureData> textures) {
         for (Map.Entry<String, CustomTextureData> entry : textures.entrySet()) {
             CustomTextureData data = entry.getValue();
@@ -475,7 +487,7 @@ final class PackTextures implements AutoCloseable {
             } else if (data instanceof CustomTextureData.LightmapMarker) {
                 // No pixels to upload: the name is recorded so the executor can
                 // answer it with the frame environment's lightmap.
-                lightmapMarkerNames.add(entry.getKey());
+                markerNames.add(entry.getKey());
             }
             // A ResourceData that reaches this seat was not resolvable through
             // the host bridge at parse time; the name stays unregistered and
@@ -504,9 +516,32 @@ final class PackTextures implements AutoCloseable {
         return customTextures.get(name);
     }
 
-    /** Whether {@code name} was declared as the vanilla lightmap marker. */
+    /** The stage's own custom texture for {@code name}, or null. */
+    TextureImage stageCustom(org.soutalab.facet.shader.shaderpack.texture.TextureStage stage,
+                             String name) {
+        Map<String, TextureImage> stageTable = stageCustomTextures.get(stage);
+        return stageTable == null ? null : stageTable.get(name);
+    }
+
+    /** Whether {@code name} was declared stage-less as the vanilla lightmap marker. */
     boolean isLightmapMarker(String name) {
         return lightmapMarkerNames.contains(name);
+    }
+
+    /** Whether {@code name} was declared for {@code stage} as the vanilla lightmap marker. */
+    boolean isStageLightmapMarker(org.soutalab.facet.shader.shaderpack.texture.TextureStage stage,
+                                  String name) {
+        java.util.Set<String> stageMarkers = stageLightmapMarkerNames.get(stage);
+        return stageMarkers != null && stageMarkers.contains(name);
+    }
+
+    /**
+     * Whether a lightmap marker declaration answers {@code name} in
+     * {@code stage}: the stage's own marker, or the stage-less one.
+     */
+    boolean isLightmapMarker(org.soutalab.facet.shader.shaderpack.texture.TextureStage stage,
+                             String name) {
+        return isStageLightmapMarker(stage, name) || isLightmapMarker(name);
     }
 
     /** The side length of the generated noise texture (the Iris convention). */

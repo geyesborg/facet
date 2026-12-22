@@ -79,7 +79,7 @@ public final class CustomColors {
             }
             String palette = value(props, channel.key + ".palette");
             if (palette != null && !palette.isBlank()) {
-                String declared = palette.trim();
+                String declared = asciiTrim(palette);
                 if (!hasTraversalSegment(declared)) {
                     out.palettePaths.put(channel, declared);
                 }
@@ -98,7 +98,7 @@ public final class CustomColors {
                     continue;
                 }
                 Integer biomeColour = parseHex(e.getValue().get(e.getValue().size() - 1));
-                String biome = e.getKey().substring(prefix.length()).trim().toLowerCase(Locale.ROOT);
+                String biome = asciiTrim(e.getKey().substring(prefix.length())).toLowerCase(Locale.ROOT);
                 // An empty biome segment (grass.=RRGGBB) can never match
                 // the name resolve() looks up; storing it under "" would
                 // count the key honoured while the colour stays dead.
@@ -145,8 +145,30 @@ public final class CustomColors {
         if (s == null) {
             return null;
         }
-        String t = s.trim().toLowerCase(Locale.ROOT);
+        String t = asciiTrim(s).toLowerCase(Locale.ROOT);
         return t.equals("vanilla") || t.equals("grid") ? t : null;
+    }
+
+    // Properties whitespace is ASCII: String.trim also strips the
+    // FS-GS-RS-US controls and every control at or below space, so a
+    // colour, palette path or biome segment padded with one (a
+    // properties unicode escape decodes to it) landed as the genuine
+    // value. Strip space/tab/CR/LF/VT/FF only; control padding stays
+    // in the token and the value is garbled like any other.
+    private static String asciiTrim(String text) {
+        int start = 0;
+        int end = text.length();
+        while (start < end && isAsciiWhitespace(text.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(text.charAt(end - 1))) {
+            end--;
+        }
+        return text.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0x0b || c == '\f';
     }
 
     /** Hex colour: {@code RRGGBB} or {@code #RRGGBB}; null when absent or garbled. */
@@ -154,7 +176,7 @@ public final class CustomColors {
         if (s == null) {
             return null;
         }
-        String t = s.trim();
+        String t = asciiTrim(s);
         if (t.startsWith("#")) {
             t = t.substring(1);
         }
@@ -281,7 +303,7 @@ public final class CustomColors {
                 return parseHex(value) != null;
             }
             if (key.equalsIgnoreCase(channel.key + ".palette")) {
-                return value != null && !value.isBlank() && !hasTraversalSegment(value.trim());
+                return value != null && !value.isBlank() && !hasTraversalSegment(asciiTrim(value));
             }
             String prefix = channel.key + ".";
             if (key.regionMatches(true, 0, prefix, 0, prefix.length())) {

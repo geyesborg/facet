@@ -727,7 +727,12 @@ public class ShaderPack {
 				ShaderLogger.LOGGER.warn("Resource location " + path + " contained more than two parts?");
 			}
 
-			if (parts[0].equals("minecraft") && (parts[1].equals("dynamic/lightmap_1") || parts[1].equals("dynamic/light_map_1"))) {
+			// Resource locations are case-insensitive identifiers (the game
+			// normalises them to lowercase), so the lightmap spelling is
+			// recognised in any case; exact matching sent a case variant
+			// to the resource bridge / white fallback instead of the
+			// vanilla lightmap.
+			if (parts[0].equalsIgnoreCase("minecraft") && (parts[1].equalsIgnoreCase("dynamic/lightmap_1") || parts[1].equalsIgnoreCase("dynamic/light_map_1"))) {
 				customTextureData = new CustomTextureData.LightmapMarker();
 			} else {
 				// A resource location the game side can answer is read here, at
