@@ -69,6 +69,11 @@ public class PackDirectives {
 	// same garbage declaration rides every program that repeats it, so
 	// the rejection warning is bounded to once per name per pack.
 	private final Set<String> warnedInvalidScalarDirectives = new HashSet<>();
+	// Pass+buffer pairs already warned about in getExplicitFlips: that
+	// lookup runs per program source (bare and dimension-qualified) and
+	// per compile, so one unknown flip buffer would otherwise repeat
+	// its warning every time instead of once per pack.
+	private final Set<String> warnedUnknownFlipBuffers = new HashSet<>();
 
 	private PackDirectives(Set<Integer> supportedRenderTargets, PackShadowDirectives packShadowDirectives) {
 		this(new PackRenderTargetDirectives(supportedRenderTargets), packShadowDirectives);
@@ -178,6 +183,7 @@ public class PackDirectives {
 		textureMap = directives.textureMap;
 		bufferObjects = directives.bufferObjects;
 		warnedInvalidScalarDirectives.addAll(directives.warnedInvalidScalarDirectives);
+		warnedUnknownFlipBuffers.addAll(directives.warnedUnknownFlipBuffers);
 	}
 
     public boolean underwaterOverlay() {
@@ -403,7 +409,9 @@ public class PackDirectives {
 				if (target != null) {
 					explicitFlips.put(target, shouldFlip);
 				} else {
-					ShaderLogger.LOGGER.warn("Unknown buffer with ID " + buffer + " specified in flip directive for pass " + pass);
+					if (warnedUnknownFlipBuffers.add(pass + "\0" + buffer)) {
+						ShaderLogger.LOGGER.warn("Unknown buffer with ID " + buffer + " specified in flip directive for pass " + pass);
+					}
 				}
 			});
 		}
