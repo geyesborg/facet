@@ -318,15 +318,38 @@ public final class VulkanDepthFormat {
         return name == null ? "" : " on " + name;
     }
 
-    // Exact, apart from case: whitespace-padded names refuse here. The
-    // property override trims first, in overrideNamed below.
+    // Exact, apart from ASCII case: whitespace-padded names refuse here.
+    // The property override trims first, in overrideNamed below. Format
+    // names are ASCII, so String.equalsIgnoreCase is too wide: it also
+    // folds Unicode case (a long-s or dotless-i spelling landed as the
+    // canonical format instead of refusing like any mistyped override).
     static int formatNamed(String name) {
         for (int i = 0; i < NAMES.length; i++) {
-            if (NAMES[i].equalsIgnoreCase(name)) {
+            if (asciiEqualsIgnoreCase(NAMES[i], name)) {
                 return CANDIDATES[i];
             }
         }
         return VK_FORMAT_UNDEFINED;
+    }
+
+    private static boolean asciiEqualsIgnoreCase(String expected, String name) {
+        if (name == null || expected.length() != name.length()) {
+            return false;
+        }
+        for (int i = 0; i < expected.length(); i++) {
+            char a = expected.charAt(i);
+            char b = name.charAt(i);
+            if (a >= 'A' && a <= 'Z') {
+                a = (char) (a + ('a' - 'A'));
+            }
+            if (b >= 'A' && b <= 'Z') {
+                b = (char) (b + ('a' - 'A'));
+            }
+            if (a != b) {
+                return false;
+            }
+        }
+        return true;
     }
 
     static int overrideNamed(String override) {
