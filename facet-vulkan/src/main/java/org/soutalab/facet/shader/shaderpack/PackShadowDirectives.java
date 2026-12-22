@@ -251,9 +251,9 @@ public class PackShadowDirectives {
 		directives.acceptConstFloatDirective("shadowMapFov", fov -> acceptFov("shadowMapFov", fov));
 
 		directives.acceptCommentFloatDirective("SHADOWHPL",
-				distance -> acceptPositiveFinite("SHADOWHPL", distance, value -> this.distance = value));
+				distance -> acceptShadowDistance("SHADOWHPL", distance));
 		directives.acceptConstFloatDirective("shadowDistance",
-				distance -> acceptPositiveFinite("shadowDistance", distance, value -> this.distance = value));
+				distance -> acceptShadowDistance("shadowDistance", distance));
 		directives.acceptConstFloatDirective("shadowNearPlane",
 				nearPlane -> acceptPositiveFinite("shadowNearPlane", nearPlane,
 						value -> acceptShadowPlane("shadowNearPlane", value, true)));
@@ -320,6 +320,24 @@ public class PackShadowDirectives {
 			return;
 		}
 		this.fov = value;
+	}
+
+	/**
+	 * The ortho shadow projection's scale is {@code 1 / distance}: a
+	 * positive finite distance below ~2.9e-39 makes that scale Infinity,
+	 * so it is refused like the other unusable scalars, keeping the
+	 * current distance and warning once per directive name.
+	 */
+	private void acceptShadowDistance(String name, float value) {
+		if (!Float.isFinite(value) || value <= 0.0f || !Float.isFinite(1.0f / value)) {
+			if (rejectionWarnOnce(name)) {
+				ShaderLogger.LOGGER.warn(
+						"Dropping shadow directive '{}': {} has no finite ortho scale, keeping {}",
+						name, value, this.distance);
+			}
+			return;
+		}
+		this.distance = value;
 	}
 
 	private void acceptPositiveFinite(String name, float value, FloatConsumer setter) {
