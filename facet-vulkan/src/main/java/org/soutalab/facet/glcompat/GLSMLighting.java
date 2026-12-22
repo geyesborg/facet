@@ -480,7 +480,14 @@ public final class GLSMLighting {
         }
     }
 
-    public static float i2f(int i) {return ((i - Integer.MIN_VALUE) & 0xFFFFFFFFL) / 4294967295.0F;}
+    /**
+     * Integer lighting colour component to float: GL maps the most positive
+     * representable value to 1.0 and the most negative to -1.0, so 0 stays 0.
+     * This is not the shifted vertex-colour rule ((v - MIN) / MAX_UNSIGNED)
+     * glColor3i uses; the integer getter (value * Integer.MAX_VALUE) is the
+     * inverse of this mapping.
+     */
+    public static float i2f(int i) { return (float) Math.max(-1.0, i / 2147483647.0); }
 
     public static void enableLighting() {
             final RecordMode mode = DisplayListManager.getRecordMode();
