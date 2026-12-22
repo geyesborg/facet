@@ -103,7 +103,7 @@ public final class CitMatcher {
         if (id == null) {
             return "";
         }
-        String s = id.trim().toLowerCase(Locale.ROOT);
+        String s = trimRawSpace(id).toLowerCase(Locale.ROOT);
         int props = s.indexOf(":props");
         if (props > 0 && s.indexOf(':', props + 1) < 0) {
             // only strip when it is the CIT file-name suffix form name:props
@@ -544,7 +544,7 @@ public final class CitMatcher {
      * or a typed-array element of the wrong type/range all refuse).
      */
     private static String parseRawValue(String body) {
-        if (body == null || body.isBlank()) {
+        if (body == null || isAsciiBlank(body)) {
             return null;
         }
         int[] pos = {0};
@@ -565,6 +565,18 @@ public final class CitMatcher {
         while (pos[0] < body.length() && isRawSpace(body.charAt(pos[0]))) {
             pos[0]++;
         }
+    }
+
+    // ASCII blank only: String.isBlank also reads Unicode spaces
+    // and FS-GS-RS-US controls as absent, which are not properties
+    // or SNBT whitespace.
+    private static boolean isAsciiBlank(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            if (!isRawSpace(text.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static String trimRawSpace(String text) {
@@ -864,11 +876,11 @@ public final class CitMatcher {
      * parse instead of matching nothing silently.
      */
     static List<long[]> parseRange(String spec) {
-        if (spec == null || spec.isBlank()) {
+        if (spec == null || isAsciiBlank(spec)) {
             return null;
         }
         List<long[]> ranges = new ArrayList<>();
-        for (String token : spec.trim().split("\\s+")) {
+        for (String token : trimRawSpace(spec).split("\\s+")) {
             try {
                 if (token.matches("-?\\d+")) {
                     if (isSignedZero(token)) {
