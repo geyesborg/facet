@@ -301,6 +301,23 @@ public final class FacetTerrainDriver {
      * starving it indefinitely.
      */
     static final int MAX_SLAB_EVICTIONS_PER_FRAME = 8;
+    /**
+     * Frames a section whose neighbourhood rows are still cold stays out of the
+     * build picker's window after a deferral (q-facet-v040-2492). A deferred
+     * section used to stay immediately schedulable: it is by construction among
+     * the nearest dirty sections, so the picker handed it one of the frame's few
+     * pick slots (four in flight) on every following frame and
+     * {@code warmNeighbourhoodStates} re-priced its whole 3x3x3 neighbourhood on
+     * the render thread each time, while the background row warmer - the only
+     * thing that can change the answer - works asynchronously over many frames.
+     * A window full of cold sections issued no snapshot at all that frame even
+     * when warm sections stood ready farther out. Fifteen frames is far below
+     * the warmer's cold-row latency (a single cold row measured ~90 ms of
+     * warmer work) and far below the slab-refusal cooldown, so the section is
+     * re-priced promptly once its rows can plausibly be warm, and its dirty age
+     * is untouched: the deferral never un-dirtied it.
+     */
+    static final long COLD_DEFER_COOLDOWN_FRAMES = 15L;
     static final long SLAB_EVICTED_COOLDOWN_FRAMES = 120L;
     static final long SLAB_REFUSED_RETRY_AFTER_EVICT_FRAMES = 4L;
     private final long[] evictKeysScratch = new long[MAX_SLAB_EVICTIONS_PER_FRAME];
@@ -2821,6 +2838,8 @@ public final class FacetTerrainDriver {
             }
             if (statsActive) setupStats.noteSnapshotAttempt(deferred);
             if (deferred) {
+                // Cold deferral only: see COLD_DEFER_COOLDOWN_FRAMES.
+                noteColdDeferral(starvedUntil, k, frameCounter);
                 continue;
             }
             if (!filled) {
@@ -2894,6 +2913,20 @@ public final class FacetTerrainDriver {
             pendingBuildGenerations.put(k, faceDataGeneration);
         }
         frameSnapshots = snapshots;
+    }
+
+    /**
+     * Records a cold-row deferral's picker cooldown for {@code k}: the section
+     * stays dirty (the deferral never un-dirtied it) but
+     * {@link #pickNearestBuilds} skips it while {@code frameCounter} is below
+     * the returned frame, the same skip a slab-refused section gets.
+     *
+     * @return the first frame counter at which the section is schedulable again
+     */
+    static long noteColdDeferral(Long2LongOpenHashMap starvedUntil, long k, long frameCounter) {
+        long until = frameCounter + COLD_DEFER_COOLDOWN_FRAMES;
+        starvedUntil.put(k, until);
+        return until;
     }
 
     static boolean snapshotAttemptAllowed(int attempt, long elapsedNanos, int residents) {
