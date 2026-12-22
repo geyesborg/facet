@@ -938,7 +938,11 @@ public final class CitMatcher {
                 default -> regex.append(Pattern.quote(String.valueOf(c)));
             }
         }
-        int flags = caseInsensitive ? Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE : 0;
+        // DOTALL: * and ? stand for any characters, including the
+        // newline a lore/name string can carry; regex . alone stops
+        // at line terminators and left multi-line values unmatchable.
+        int flags = Pattern.DOTALL
+                | (caseInsensitive ? Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE : 0);
         return Pattern.compile(regex.toString(), flags).matcher(value).matches();
     }
 }
