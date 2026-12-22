@@ -56,7 +56,13 @@ public interface LegacyNumericIdResolver {
             }
             String name = resolver == null ? null
                     : item ? resolver.itemName(id) : resolver.blockName(id);
-            if (name == null || name.isBlank()) {
+            // ASCII blank only: String.isBlank also reads Unicode
+            // whitespace and the FS-GS-RS-US controls as blank, so a
+            // registry name made only of those refused the token by
+            // name instead of passing its literal name through (which
+            // then misses like any other differing name), matching the
+            // ASCII token trim below.
+            if (name == null || asciiTrim(name).isEmpty()) {
                 return new Resolution(List.of(), token);
             }
             out.add(name);
