@@ -416,13 +416,24 @@ public final class VulkanImmediateTextureRecordsPipeline {
 
     /** The extent the bind trace selects: the tile-dump extent probe, or 512x512. */
     private static int[] jmBindTraceExtent() {
-        String value = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.jm.tileDumpExtent");
+        return parseJmBindTraceExtent(
+                org.soutalab.facet.core.FacetDebugFlags.probeString("facet.jm.tileDumpExtent"));
+    }
+
+    /**
+     * {@return the tile-dump extent a probe value names}, or 512x512 for
+     * anything malformed. Token whitespace is ASCII: {@code String.trim}
+     * would also strip control pads and select a control-padded extent,
+     * even though an em-space pad already fails the parse and selects
+     * the default. Pure, so the contract test judges it without a device.
+     */
+    static int[] parseJmBindTraceExtent(String value) {
         if (value != null) {
             int split = value.indexOf('x');
             if (split > 0 && split < value.length() - 1) {
                 try {
-                    int width = Integer.parseInt(value.substring(0, split).trim());
-                    int height = Integer.parseInt(value.substring(split + 1).trim());
+                    int width = Integer.parseInt(asciiTrim(value.substring(0, split)));
+                    int height = Integer.parseInt(asciiTrim(value.substring(split + 1)));
                     if (width > 0 && height > 0) {
                         return new int[] {width, height};
                     }
@@ -432,6 +443,22 @@ public final class VulkanImmediateTextureRecordsPipeline {
             }
         }
         return new int[] {512, 512};
+    }
+
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000b' || c == '\f' || c == '\r';
     }
 
     /** {@code POSITION_TEX_COLOR}: 3 floats position, 2 floats texture coordinates, 4 unsigned bytes colour. */
