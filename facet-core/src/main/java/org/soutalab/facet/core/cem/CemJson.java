@@ -223,7 +223,7 @@ public sealed interface CemJson
                             }
                             int code = 0;
                             for (int i = 0; i < 4; i++) {
-                                int d = Character.digit(src.charAt(pos + i), 16);
+                                int d = asciiHexDigit(src.charAt(pos + i));
                                 if (d < 0) {
                                     throw new CemParseException("Invalid hex digit in unicode escape at offset " + (pos + i));
                                 }
@@ -239,6 +239,19 @@ public sealed interface CemJson
                 }
             }
             throw new CemParseException("Unterminated JSON string");
+        }
+
+        private static int asciiHexDigit(char c) {
+            if (c >= '0' && c <= '9') {
+                return c - '0';
+            }
+            if (c >= 'a' && c <= 'f') {
+                return c - 'a' + 10;
+            }
+            if (c >= 'A' && c <= 'F') {
+                return c - 'A' + 10;
+            }
+            return -1;
         }
 
         private CemJson parseLiteral(String literal, CemJson value) {
