@@ -376,10 +376,11 @@ public class FacetShaderPackScreen extends GuiScreen {
     private int addRow(int px, int pw, int y, int contentBottom, int mouseX, int mouseY,
                        String label, String value,
                        boolean selected, boolean changed, Runnable action) {
-        return addRow(px, pw, y, contentBottom, label, value, selected, changed, "", action);
+        return addRow(px, pw, y, contentBottom, mouseX, mouseY, label, value, selected, changed, "", action);
     }
 
-    private int addRow(int px, int pw, int y, int contentBottom, String label, String value,
+    private int addRow(int px, int pw, int y, int contentBottom, int mouseX, int mouseY,
+                       String label, String value,
                        boolean selected, boolean changed, String description, Runnable action) {
         if (y >= HEADER_HEIGHT + 12 && y + ROW_HEIGHT <= contentBottom) {
             int x = px + 8;
