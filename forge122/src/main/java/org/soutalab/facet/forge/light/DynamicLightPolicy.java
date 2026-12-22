@@ -176,13 +176,13 @@ public final class DynamicLightPolicy {
         if (entry == null) {
             return;
         }
-        String trimmed = entry.trim();
+        String trimmed = asciiTrim(entry);
         int equals = trimmed.lastIndexOf('=');
         if (equals <= 0 || equals == trimmed.length() - 1) {
             return;
         }
-        String key = trimmed.substring(0, equals).trim().toLowerCase(Locale.ROOT);
-        String levelText = trimmed.substring(equals + 1).trim();
+        String key = asciiTrim(trimmed.substring(0, equals)).toLowerCase(Locale.ROOT);
+        String levelText = asciiTrim(trimmed.substring(equals + 1));
         Integer parsedLevel = parseCanonicalInt(levelText);
         if (parsedLevel == null) {
             return;
@@ -206,6 +206,29 @@ public final class DynamicLightPolicy {
             return;
         }
         out.put(key, Math.max(0, Math.min(MAX_LEVEL, level)));
+    }
+
+    /**
+     * Trims ASCII whitespace only (space/tab/CR/LF/VT/FF), the whitespace a
+     * config entry can carry. {@code String.trim} also removes every
+     * control at or below space, so a control-padded entry, key or level
+     * would land as the canonical override; with the pad kept, the entry
+     * is ignored like any other malformed one.
+     */
+    private static String asciiTrim(String text) {
+        int start = 0;
+        int end = text.length();
+        while (start < end && isAsciiWhitespace(text.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(text.charAt(end - 1))) {
+            end--;
+        }
+        return text.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000b' || c == '\f';
     }
 
     /**
