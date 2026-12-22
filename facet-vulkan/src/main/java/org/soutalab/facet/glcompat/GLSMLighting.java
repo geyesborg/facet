@@ -149,6 +149,26 @@ public final class GLSMLighting {
         putLightingInts(scratch, pname, false, params);
     }
 
+
+    /**
+     * Integer lighting parameters as the float values the recorded command
+     * must replay: colour components are normalized signed integers, every
+     * other parameter (shininess, colour indexes, position, spot direction,
+     * attenuation, flags, colour control) is its plain float value. Running
+     * all of them through {@link #i2f} recorded a shininess of 64 as ~0.5.
+     * Reads from the buffer position and restores it.
+     */
+    private static float[] intParamsToFloats(IntBuffer params, boolean colour) {
+        final float[] floatParams = new float[params.remaining()];
+        params.mark();
+        for (int i = 0; i < floatParams.length; i++) {
+            final int value = params.get();
+            floatParams[i] = colour ? i2f(value) : (float) value;
+        }
+        params.reset();
+        return floatParams;
+    }
+
     public static void glMaterial(int face, int pname, FloatBuffer params) {
         // Consumers below read params relatively and more than one may run
         // (record + front + back); rewind to the entry position before each
@@ -191,12 +211,8 @@ public final class GLSMLighting {
         ctx().exitCapture.material(face, pname);
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
-            final float[] floatParams = new float[params.remaining()];
-            params.mark();
-            for (int i = 0; i < floatParams.length; i++) {
-                floatParams[i] = GLStateManager.i2f(params.get());
-            }
-            params.reset();
+            final float[] floatParams = intParamsToFloats(params, pname == GL11.GL_AMBIENT || pname == GL11.GL_DIFFUSE || pname == GL11.GL_SPECULAR
+                    || pname == GL11.GL_EMISSION || pname == GL11.GL_AMBIENT_AND_DIFFUSE);
             DisplayListManager.recordMaterial(face, pname, FloatBuffer.wrap(floatParams));
             if (mode == RecordMode.COMPILE) {
                 return;
@@ -287,12 +303,7 @@ public final class GLSMLighting {
         }
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
-            final float[] floatParams = new float[params.remaining()];
-            params.mark();
-            for (int i = 0; i < floatParams.length; i++) {
-                floatParams[i] = GLStateManager.i2f(params.get());
-            }
-            params.reset();
+            final float[] floatParams = intParamsToFloats(params, pname == GL11.GL_AMBIENT || pname == GL11.GL_DIFFUSE || pname == GL11.GL_SPECULAR);
             DisplayListManager.recordLight(light, pname, FloatBuffer.wrap(floatParams));
             if (mode == RecordMode.COMPILE) {
                 return;
@@ -392,12 +403,7 @@ public final class GLSMLighting {
         rejectExitCapture();
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
-            final float[] floatParams = new float[params.remaining()];
-            params.mark();
-            for (int i = 0; i < floatParams.length; i++) {
-                floatParams[i] = GLStateManager.i2f(params.get());
-            }
-            params.reset();
+            final float[] floatParams = intParamsToFloats(params, pname == GL11.GL_LIGHT_MODEL_AMBIENT);
             DisplayListManager.recordLightModel(pname, FloatBuffer.wrap(floatParams));
             if (mode == RecordMode.COMPILE) {
                 return;
