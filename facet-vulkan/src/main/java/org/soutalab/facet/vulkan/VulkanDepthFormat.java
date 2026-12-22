@@ -248,7 +248,7 @@ public final class VulkanDepthFormat {
     private static int choose(VkPhysicalDevice device) {
         String override = OVERRIDE;
         if (override != null && !override.isEmpty()) {
-            int wanted = formatNamed(override);
+            int wanted = overrideNamed(override);
             if (wanted == VK_FORMAT_UNDEFINED) {
                 throw new IllegalStateException("facet.vulkan.depthFormat=" + override
                         + " names no format this renderer knows; the candidates are " + String.join(", ", NAMES));
@@ -318,17 +318,19 @@ public final class VulkanDepthFormat {
         return name == null ? "" : " on " + name;
     }
 
+    // Exact, apart from case: whitespace-padded names refuse here. The
+    // property override trims first, in overrideNamed below.
     static int formatNamed(String name) {
-        if (name == null) {
-            return VK_FORMAT_UNDEFINED;
-        }
-        String trimmed = asciiTrim(name);
         for (int i = 0; i < NAMES.length; i++) {
-            if (NAMES[i].equalsIgnoreCase(trimmed)) {
+            if (NAMES[i].equalsIgnoreCase(name)) {
                 return CANDIDATES[i];
             }
         }
         return VK_FORMAT_UNDEFINED;
+    }
+
+    static int overrideNamed(String override) {
+        return override == null ? VK_FORMAT_UNDEFINED : formatNamed(asciiTrim(override));
     }
 
     // Property whitespace is ASCII: String.trim would also strip control
