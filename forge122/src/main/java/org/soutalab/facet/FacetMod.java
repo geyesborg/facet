@@ -58,6 +58,10 @@ public class FacetMod {
         // that read it reflectively. Construction is the earliest Facet-owned hook, so
         // the registration is in place before any converted bind can be observed.
         org.soutalab.facet.forge.VanillaTextureMirrorSync.install();
+        // Modded leaves join the pack's minecraft:leaves material entry: the
+        // supplier enumerates the registry lazily at pack parse, so installing
+        // it here, before any modded block is registered, is safe.
+        org.soutalab.facet.forge.ModdedLeaves.install();
         MinecraftForge.EVENT_BUS.register(new FacetF3Overlay());
         MinecraftForge.EVENT_BUS.register(org.soutalab.facet.forge.hud.HudCacheController.INSTANCE);
         // #429 section 2 producer (PERF-BUG-HUNT C-3): the baked block-entity shapes
