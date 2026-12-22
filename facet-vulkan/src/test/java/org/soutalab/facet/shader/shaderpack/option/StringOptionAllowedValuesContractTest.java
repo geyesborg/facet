@@ -2,6 +2,7 @@ package org.soutalab.facet.shader.shaderpack.option;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import java.util.List;
 
@@ -109,5 +110,25 @@ class StringOptionAllowedValuesContractTest {
         assertEquals(1.0, slider.sliderRange().get().min());
         assertEquals(3.0, slider.sliderRange().get().max());
         assertEquals(1.0, slider.sliderRange().get().step());
+    }
+
+    @Test
+    void controlPaddedSliderBracketIsNotCanonical() {
+        // Double.parseDouble trims controls itself, so a control pad the
+        // bracket's ASCII split left on a token landed as the canonical
+        // slider range; an em-space pad already refused.
+        assertFalse(StringOption.create(OptionType.DEFINE, "EXPOSURE",
+                "[\u001C0 10 1]", "5").sliderRange().isPresent());
+        assertFalse(StringOption.create(OptionType.DEFINE, "EXPOSURE",
+                "[0 10\u001D 1]", "5").sliderRange().isPresent());
+        assertFalse(StringOption.create(OptionType.DEFINE, "EXPOSURE",
+                "[0 10 \u00011]", "5").sliderRange().isPresent());
+        assertFalse(StringOption.create(OptionType.DEFINE, "EXPOSURE",
+                "[0 10 1\u001F]", "5").sliderRange().isPresent());
+        assertFalse(StringOption.create(OptionType.DEFINE, "EXPOSURE",
+                "[\u20030 10 1]", "5").sliderRange().isPresent());
+        assertTrue(StringOption.create(OptionType.DEFINE, "EXPOSURE",
+                "[ 0\t10  1 ]", "5").sliderRange().isPresent(),
+                "ASCII spacing around the bracket is unchanged");
     }
 }

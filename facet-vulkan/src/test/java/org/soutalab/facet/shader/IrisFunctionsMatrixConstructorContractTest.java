@@ -205,11 +205,12 @@ class IrisFunctionsMatrixConstructorContractTest {
     }
 
     @Test
-    void mixedMatrixConstructorsStillDrop() throws Exception {
-        // Mixed scalar/vector shapes and the empty form stay
-        // unregistered and fail closed.
-        assertThrows(RuntimeException.class,
-                () -> evaluate(MatrixType.MAT2, "mat2(vec2(1.0, 2.0), 3.0, 4.0)"));
+    void mixedMatrixConstructorsResolveAndEmptyStillDrops() throws Exception {
+        // Mixed scalar/vector shapes resolve component-wise in
+        // column-major order; the empty form stays unregistered
+        // and fails closed.
+        assertEquals(new Matrix2f().m00(1.0f).m01(2.0f).m10(3.0f).m11(4.0f),
+                evaluate(MatrixType.MAT2, "mat2(vec2(1.0, 2.0), 3.0, 4.0)").objectReturn);
         assertThrows(RuntimeException.class,
                 () -> evaluate(MatrixType.MAT2, "mat2()"));
     }

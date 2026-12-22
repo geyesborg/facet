@@ -592,7 +592,7 @@ public final class FacetPackCompiler {
                         caps);
 
                 BlendStateSpec blendSpec = buildBlendSpec(src.getDirectives(),
-                        effectiveDrawBuffers(src.getDirectives()), kind, null).scattered(remap, union.size());
+                        effectiveDrawBuffers(src.getDirectives(), isShadowKind), kind, null).scattered(remap, union.size());
                 float alphaThreshold = resolveAlphaTest(src.getDirectives().getAlphaTestOverride(), kind)
                         .getReference();
                 boolean depthWrite = resolveDepthWrite(kind);
@@ -683,7 +683,7 @@ public final class FacetPackCompiler {
             // declared defaults are the only seat it can land in. A pack
             // declaration always wins over the built-in.
             BlendStateSpec blendSpec = buildBlendSpec(src.getDirectives(),
-                    effectiveDrawBuffers(src.getDirectives()), defaultBlendOf(id),
+                    effectiveDrawBuffers(src.getDirectives(), patch.shadow()), defaultBlendOf(id),
                     id.getBlendModeOverride()).scattered(remap, union.size());
             float alphaThreshold = resolveAlphaTest(src.getDirectives().getAlphaTestOverride()
                     .or(() -> Optional.ofNullable(id.getDefaultAlphaTestOverride())))
@@ -3744,8 +3744,33 @@ public final class FacetPackCompiler {
      * consumer of the list applies).
      */
     private static int[] effectiveDrawBuffers(ProgramDirectives directives) {
+        return effectiveDrawBuffers(directives, false);
+    }
+
+    /**
+     * The shadow-route form: a shadow program's draw buffers index the
+     * shadow colour targets, of which only shadowcolor0..7 exist, so a
+     * DRAWBUFFERS/RENDERTARGETS index of 8 or more names no target.
+     * Keeping it composed a phantom shadowcolor8 attachment into the
+     * stage union (with a fallback format and no render-target spec
+     * behind it) instead of dropping the unusable output the way the
+     * flip seat drops shadowcolor8. A list left empty by the drop
+     * falls back to buffer 0, the undeclared default. The colour route
+     * is unchanged: colortex8..15 are real targets.
+     */
+    private static int[] effectiveDrawBuffers(ProgramDirectives directives, boolean shadow) {
         int[] buffers = directives.getDrawBuffers();
-        return (buffers == null || buffers.length == 0) ? new int[]{0} : buffers;
+        if (buffers == null || buffers.length == 0) {
+            return new int[]{0};
+        }
+        if (!shadow) {
+            return buffers;
+        }
+        int[] kept = java.util.Arrays.stream(buffers)
+                .filter(buffer -> buffer >= 0
+                        && buffer < PackShadowDirectives.MAX_SHADOW_COLOR_BUFFERS_IRIS)
+                .toArray();
+        return kept.length == 0 ? new int[]{0} : kept;
     }
 
     /**
@@ -3754,7 +3779,7 @@ public final class FacetPackCompiler {
      * buffers index the shadow colour targets).
      */
     private static List<String> drawTargetNames(ProgramDirectives directives, boolean shadow) {
-        int[] buffers = effectiveDrawBuffers(directives);
+        int[] buffers = effectiveDrawBuffers(directives, shadow);
         List<String> out = new ArrayList<>(buffers.length);
         for (int b : buffers) {
             out.add((shadow ? "shadowcolor" : "colortex") + b);

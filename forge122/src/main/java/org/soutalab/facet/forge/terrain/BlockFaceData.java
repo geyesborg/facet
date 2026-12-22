@@ -455,9 +455,14 @@ public interface BlockFaceData {
         public int bakedLight;
     }
 
-    /** Packs a baked block/sky light pair (0..15 each) as {@code block | sky << 4}. */
+    /**
+     * Packs a baked block/sky light pair as {@code block | sky << 4}, each
+     * level clamped to vanilla's 0..15 scale: the CTM seat feeds raw mod
+     * ints in, and masking wrapped 16 to dark and -1 to full bright.
+     */
     static int packBakedLight(int block, int sky) {
-        return (block & 0xF) | ((sky & 0xF) << 4);
+        return Math.max(0, Math.min(15, block))
+                | (Math.max(0, Math.min(15, sky)) << 4);
     }
 
     /** The block-light level of a {@link #packBakedLight} pair. */

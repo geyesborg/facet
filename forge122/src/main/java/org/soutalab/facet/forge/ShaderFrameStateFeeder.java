@@ -249,8 +249,8 @@ public final class ShaderFrameStateFeeder {
         // wrapped, so long sessions drifted past the packs' [0, 3600) range.
         state.frameTimeCounter = SystemTimeUniforms.TIMER.getFrameTimeCounter();
         state.frameCounter = SystemTimeUniforms.COUNTER.getAsInt();
-        state.rainStrength = world.getRainStrength(partialTicks);
-        state.thunderStrength = world.getThunderStrength(partialTicks);
+        state.rainStrength = clampWeatherStrength(world.getRainStrength(partialTicks));
+        state.thunderStrength = clampWeatherStrength(world.getThunderStrength(partialTicks));
         // Wetness approaches the rain strength on the pack's halflife pair:
         // wetnessHalflife while it rises, drynessHalflife while it dries. The
         // fixed per-frame decay this replaces ignored both directives, so a
@@ -594,6 +594,22 @@ public final class ShaderFrameStateFeeder {
      */
     static int worldDayOf(long worldTime) {
         return (int) Math.floorDiv(worldTime, 24000L);
+    }
+
+    /**
+     * A weather strength in the [0, 1] range the packs' derivations are
+     * written against: vanilla caps both strengths there, but a modded
+     * weather provider past the cap (or a NaN) fed the raw value to
+     * {@code rainStrength} / {@code thunderStrength}, the weather params
+     * and the wetness target, so clear-sky weights went negative and the
+     * wetness eased past full. The Custom Sky evaluator already clamps
+     * its own read of the same strengths; the uniform seat now agrees.
+     */
+    static float clampWeatherStrength(float strength) {
+        if (!(strength > 0.0f)) {
+            return 0.0f;
+        }
+        return Math.min(strength, 1.0f);
     }
 
     /**

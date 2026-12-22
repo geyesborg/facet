@@ -61,9 +61,9 @@ public class MutableOptionValues implements OptionValues {
 			// recognise the spelling stripped any-case instead of
 			// reading it as invalid and keeping the default.
 			String token = value.trim();
-			if (token.equalsIgnoreCase("false")) {
+			if (token.equalsIgnoreCase("false") || token.equals("0")) {
 				booleanValue = OptionalBoolean.FALSE;
-			} else if (token.equalsIgnoreCase("true")) {
+			} else if (token.equalsIgnoreCase("true") || token.equals("1")) {
 				booleanValue = OptionalBoolean.TRUE;
 			} else {
 				// Invalid value specified, ignore it

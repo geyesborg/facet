@@ -168,4 +168,34 @@ class DynamicLightPolicyTest {
         assertEquals(9.0f, DynamicLightPolicy.tintedLevel(9.0f));
         assertEquals(0.0f, DynamicLightPolicy.tintedLevel(-2.0f));
     }
+
+    @Test
+    void controlPaddedEntriesAreNotCanonical() {
+        // Config whitespace is ASCII. String.trim also removes every
+        // control at or below space, so a control-padded entry, key or
+        // level landed as the canonical override; the pad must keep the
+        // entry malformed, while ASCII padding still parses.
+        DynamicLightPolicy policy = DynamicLightPolicy.of(true, true, true, true, true,
+                List.of("\u001cminecraft:torch=5", "minecraft:glowstone\u001d=9",
+                        "minecraft:lantern=\u00017", "examplemod:gem@3=12\u001f",
+                        "  minecraft:stone_brick = 4\t"),
+                List.of("\u001cminecraft:blaze=14", "minecraft:zombie=3\u001d",
+                        " minecraft:creeper = 6 "));
+        assertEquals(-1, policy.itemOverride("minecraft:torch", 0),
+                "a control-padded entry does not land");
+        assertEquals(-1, policy.itemOverride("minecraft:glowstone", 0),
+                "a control-padded key does not land");
+        assertEquals(-1, policy.itemOverride("minecraft:lantern", 0),
+                "a control-padded level does not land");
+        assertEquals(-1, policy.itemOverride("examplemod:gem", 3),
+                "a trailing control pad does not land the meta entry");
+        assertEquals(4, policy.itemOverride("minecraft:stone_brick", 0),
+                "ASCII-padded entries still parse");
+        assertEquals(-1, policy.entityOverride("minecraft:blaze"),
+                "a control-padded entity entry does not land");
+        assertEquals(-1, policy.entityOverride("minecraft:zombie"),
+                "a trailing control pad does not land the entity entry");
+        assertEquals(6, policy.entityOverride("minecraft:creeper"),
+                "ASCII-padded entity entries still parse");
+    }
 }

@@ -1048,6 +1048,9 @@ public class ShaderProperties {
 			inert("dhShadow.enabled=true",
 					"no Distant Horizons shadow consumer exists");
 		}
+		if (voxelizeLightBlocks == OptionalBoolean.TRUE) {
+			inert("voxelizeLightBlocks=true", "no light-block voxelization consumer exists");
+		}
 		if (fallbackTex != 0) {
 			inert("fallbackTex=" + fallbackTex, "no fallback-texture binding exists");
 		}

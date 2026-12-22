@@ -1249,12 +1249,26 @@ public class ShaderPack {
 	 * legacy folder.)
 	 */
 	private static int inferDimensionId(String dimensionName) {
-		if (dimensionName == null || dimensionName.isBlank()) {
+		// ASCII blank only: String.isBlank also reads Unicode whitespace and
+		// FS-GS-RS-US as blank, so a control-only or em-space-only custom
+		// dimension name would claim the overworld id (and its world0 legacy
+		// folder) instead of UNKNOWN_DIMENSION_ID like every other custom name.
+		if (dimensionName == null || isAsciiBlank(dimensionName)) {
 			return 0;
 		}
 		return DimensionId.fromName(dimensionName)
 			.map(DimensionId::getNumericId)
 			.orElse(UNKNOWN_DIMENSION_ID);
+	}
+
+	private static boolean isAsciiBlank(String value) {
+		for (int i = 0; i < value.length(); i++) {
+			char c = value.charAt(i);
+			if (c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != 0x0B && c != '\f') {
+				return false;
+			}
+		}
+		return true;
 	}
 
     private static <T> List<T> invokeAllTasks(List<Supplier<T>> tasks) {

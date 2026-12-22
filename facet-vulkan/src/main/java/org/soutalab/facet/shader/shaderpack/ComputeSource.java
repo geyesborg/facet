@@ -23,7 +23,24 @@ public class ComputeSource {
 		this.name = name;
 		this.source = source;
 		this.parent = parent;
-		this.indirectPointer = properties != null ? properties.getIndirectPointers().get(name) : null;
+		this.indirectPointer = properties != null ? lookupIndirectPointer(properties, parent, name) : null;
+	}
+
+	/**
+	 * The {@code indirect.<pass>} pointer for this compute program: the
+	 * dimension-qualified key ({@code world0/composite}) wins over the bare
+	 * program name, the same spelling rule the per-program directives in
+	 * ProgramDirectives follow.
+	 */
+	private static IndirectPointer lookupIndirectPointer(ShaderProperties properties, ProgramSet parent, String name) {
+		String folder = parent != null ? parent.getFolderName() : null;
+		if (folder != null && !folder.isEmpty()) {
+			IndirectPointer qualified = properties.getIndirectPointers().get(folder + "/" + name);
+			if (qualified != null) {
+				return qualified;
+			}
+		}
+		return properties.getIndirectPointers().get(name);
 	}
 
     public Optional<String> getSource() {

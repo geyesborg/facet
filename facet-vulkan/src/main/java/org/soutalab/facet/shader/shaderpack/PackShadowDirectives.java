@@ -312,7 +312,14 @@ public class PackShadowDirectives {
 	}
 
 	private void acceptFov(String name, float value) {
-		if (!Float.isFinite(value) || value <= 0.0f || value >= 180.0f) {
+		// A positive fov can still be too small to project with: the
+		// feeder builds the perspective scale as 1/tan(fov/2) in float,
+		// and below ~3e-37 degrees that reciprocal overflows to
+		// Infinity, installing a non-finite shadow projection from a
+		// declaration this check used to accept as in range.
+		boolean finiteScale = Float.isFinite(value) && value > 0.0f && value < 180.0f
+				&& Float.isFinite((float) (1.0 / Math.tan(Math.toRadians(value) / 2.0)));
+		if (!finiteScale) {
 			if (rejectionWarnOnce(name)) {
 				ShaderLogger.LOGGER.warn(
 						"Dropping shadow directive '{}': {} is not a finite fov in (0, 180), keeping {}",
@@ -529,6 +536,11 @@ public class PackShadowDirectives {
 	private static void acceptDepthFilteringSettings(DirectiveHolder directives, ImmutableList<DepthSamplingSettings> samplers) {
 		if (samplers.size() >= 1) {
 			directives.acceptConstBooleanDirective("shadowtexNearest", samplers.get(0)::setNearest);
+			// The singular MinMagNearest alias of the same sampler, like
+			// shadowtexNearest beside shadowtex0Nearest: the indexed
+			// shadow<i>MinMagNearest form had no singular counterpart, so
+			// shadowMinMagNearest was silently ignored.
+			directives.acceptConstBooleanDirective("shadowMinMagNearest", samplers.get(0)::setNearest);
 		}
 
 		for (int i = 0; i < samplers.size(); i++) {
@@ -556,6 +568,10 @@ public class PackShadowDirectives {
 		if (samplers.size() >= 1) {
 			directives.acceptConstBooleanDirective("shadowcolorNearest", samplers.get(0)::setNearest);
 			directives.acceptConstBooleanDirective("shadowColorNearest", samplers.get(0)::setNearest);
+			// The singular MinMagNearest aliases, mirroring the singular
+			// Nearest aliases above beside the indexed forms.
+			directives.acceptConstBooleanDirective("shadowcolorMinMagNearest", samplers.get(0)::setNearest);
+			directives.acceptConstBooleanDirective("shadowColorMinMagNearest", samplers.get(0)::setNearest);
 		}
 
 		for (int i = 0; i < samplers.size(); i++) {
