@@ -64,7 +64,7 @@ public final class PackFinalPoison {
         if (raw == null) {
             return Spec.DISABLED;
         }
-        String trimmed = raw.trim();
+        String trimmed = asciiTrim(raw);
         if (trimmed.length() != 8) {
             return Spec.DISABLED;
         }
@@ -81,6 +81,29 @@ public final class PackFinalPoison {
             }
         }
         return new Spec(true, (int) Long.parseLong(trimmed, 16));
+    }
+
+    /**
+     * Trims ASCII whitespace only (space, tab, CR, LF, VT, FF). Property
+     * whitespace is ASCII, so a control-padded colour is malformed and
+     * disables the poison like an em-space pad, instead of
+     * {@code String.trim} removing every control at or below space and
+     * enabling the canonical colour.
+     */
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000b' || c == '\f';
     }
 
     /** The poison in force right now, read from the system property. */
