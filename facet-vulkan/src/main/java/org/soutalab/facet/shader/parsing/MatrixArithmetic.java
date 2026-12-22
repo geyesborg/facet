@@ -17,7 +17,8 @@ import org.soutalab.facet.shader.stareval.function.Type;
  * matN + matN and matN - matN component-wise, matN * matN, matN * vecN
  * and vecN * matN linear-algebraic in operand order, matN * float,
  * float * matN and matN / float scaling every component, and unary
- * -matN, for N = 2, 3, 4. Only the matrix constructors/conversions were
+ * -matN and matN == matN / matN != matN, for N = 2, 3, 4. Only the
+ * matrix constructors/conversions were
  * registered, so a custom uniform written gbufferModelView * vec4(...)
  * or mat4(...) * 2.0 failed to resolve and was dropped. Sources are only
  * read, never mutated (they may be shared uniforms), and every result is
@@ -49,6 +50,13 @@ final class MatrixArithmetic {
 		IrisFunctions.add("multiply", matrixScalar(matrix, size, false));
 		IrisFunctions.add("multiply", scalarMatrix(matrix, size));
 		IrisFunctions.add("divide", matrixScalar(matrix, size, true));
+		// GLSL matrix equality: == is true only when every
+		// component matches, != is its negation. Only the
+		// arithmetic operators were registered, so a bool custom
+		// uniform written gbufferModelView == mat4(1.0) dropped
+		// while vec/ivec/bvec equality resolves.
+		IrisFunctions.add("equals", equality(matrix, size, false));
+		IrisFunctions.add("notEquals", equality(matrix, size, true));
 		IrisFunctions.add("negate", new AbstractTypedFunction(matrix, new Type[]{matrix}) {
 			@Override
 			public void evaluateTo(Expression[] params, FunctionContext context,
@@ -82,6 +90,31 @@ final class MatrixArithmetic {
 				Object a = functionReturn.objectReturn;
 				params[1].evaluateTo(context, functionReturn);
 				functionReturn.objectReturn = op.apply(a, functionReturn.objectReturn);
+			}
+		};
+	}
+
+	private static AbstractTypedFunction equality(MatrixType<?> matrix, int size, boolean inverted) {
+		return new AbstractTypedFunction(Type.Boolean, new Type[]{matrix, matrix}) {
+			@Override
+			public void evaluateTo(Expression[] params, FunctionContext context,
+								   FunctionReturn functionReturn) {
+				params[0].evaluateTo(context, functionReturn);
+				// Copy the components out before evaluating the second
+				// operand: both may be the same shared instance.
+				float[][] a = components(functionReturn.objectReturn, size);
+				params[1].evaluateTo(context, functionReturn);
+				float[][] b = components(functionReturn.objectReturn, size);
+				boolean equal = true;
+				for (int col = 0; col < size && equal; col++) {
+					for (int row = 0; row < size; row++) {
+						if (a[col][row] != b[col][row]) {
+							equal = false;
+							break;
+						}
+					}
+				}
+				functionReturn.booleanReturn = equal != inverted;
 			}
 		};
 	}
