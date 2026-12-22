@@ -272,6 +272,27 @@ class HudCacheRuntimeContractTest {
     }
 
     @Test
+    void depthGroupsSplitByRouteSoLiveAndCaptureSharesAreReadable() {
+        HudCacheRuntime.configure(true, 20);
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, false);
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, true);
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, true);
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.OVER, true);
+        assertEquals(3L, HudCacheRuntime.groupsInClass(HudGroupClass.Category.DEPTH));
+        assertEquals(1L, HudCacheRuntime.groupsDepthLive());
+        assertEquals(2L, HudCacheRuntime.groupsDepthCaptured());
+        assertEquals(HudCacheRuntime.groupsInClass(HudGroupClass.Category.DEPTH),
+                HudCacheRuntime.groupsDepthLive() + HudCacheRuntime.groupsDepthCaptured());
+        String line = HudCacheRuntime.hudCacheLine();
+        assertTrue(line.contains("groupsDepthLive=1"), line);
+        assertTrue(line.contains("groupsDepthCaptured=2"), line);
+        // The route split is part of the census population: while disabled nothing moves.
+        HudCacheRuntime.configure(false, 20);
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, true);
+        assertEquals(2L, HudCacheRuntime.groupsDepthCaptured());
+    }
+
+    @Test
     void perGroupClassCounterIsExactAndDoesNotAllocate() {
         // The recorder calls noteGuiGroupClass once per gui group, every frame. The counts are
         // cumulative, so they leave the Long.valueOf cache (-128..127) within a few frames; past that

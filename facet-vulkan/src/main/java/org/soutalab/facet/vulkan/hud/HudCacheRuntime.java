@@ -307,6 +307,8 @@ public final class HudCacheRuntime {
 
     private static long groupsClassified;
     private static long groupsCacheable;
+    private static long groupsDepthLive;
+    private static long groupsDepthCaptured;
     /**
      * Per-category counts indexed by {@link HudGroupClass.Category#ordinal()}. Incremented once per gui
      * group, so it is a primitive array: an EnumMap merge boxed a fresh {@code Long} per group once a
@@ -424,6 +426,20 @@ public final class HudCacheRuntime {
      * deliberately not gated, so the scheduler still has a current hint at enable.
      */
     public static synchronized void noteGuiGroupClass(HudGroupClass.Category category) {
+        noteGuiGroupClass(category, false);
+    }
+
+    /**
+     * Route-aware form of {@link #noteGuiGroupClass(HudGroupClass.Category)}: a DEPTH group
+     * closed while the back-face redirect is active is a capture-cycle redraw of a cached
+     * element, while one closed on the main target is a live element's per-frame draw. The
+     * q-2502 seat analysis showed DEPTH is ~71% of all classified groups, but the aggregate
+     * counter could not separate those two populations, so no live-element reduction could
+     * be sized from the census line. Only DEPTH is split: it is the only live-by-class
+     * category whose population mixes both routes at scale.
+     */
+    public static synchronized void noteGuiGroupClass(HudGroupClass.Category category,
+                                                      boolean capturedRoute) {
         if (!enabled) {
             return;
         }
@@ -433,7 +449,24 @@ public final class HudCacheRuntime {
             if (category.cacheable()) {
                 groupsCacheable++;
             }
+            if (category == HudGroupClass.Category.DEPTH) {
+                if (capturedRoute) {
+                    groupsDepthCaptured++;
+                } else {
+                    groupsDepthLive++;
+                }
+            }
         }
+    }
+
+    /** {@return how many DEPTH groups closed on the main target (live element draws)}. */
+    public static synchronized long groupsDepthLive() {
+        return groupsDepthLive;
+    }
+
+    /** {@return how many DEPTH groups closed under the back-face redirect (capture redraws)}. */
+    public static synchronized long groupsDepthCaptured() {
+        return groupsDepthCaptured;
     }
 
     /** {@return how many classified gui groups landed in {@code category}}. */
@@ -891,6 +924,8 @@ public final class HudCacheRuntime {
                 + " groupsOver=" + GROUP_CLASSES[HudGroupClass.Category.OVER.ordinal()]
                 + " groupsReplace=" + GROUP_CLASSES[HudGroupClass.Category.REPLACE.ordinal()]
                 + " groupsDepth=" + GROUP_CLASSES[HudGroupClass.Category.DEPTH.ordinal()]
+                + " groupsDepthLive=" + groupsDepthLive
+                + " groupsDepthCaptured=" + groupsDepthCaptured
                 + " groupsMask=" + GROUP_CLASSES[HudGroupClass.Category.MASK.ordinal()]
                 + " groupsTarget=" + GROUP_CLASSES[HudGroupClass.Category.TARGET.ordinal()]
                 + " groupsBlend=" + GROUP_CLASSES[HudGroupClass.Category.BLEND.ordinal()]
@@ -949,6 +984,8 @@ public final class HudCacheRuntime {
         screenBypassFrames = 0L;
         groupsClassified = 0L;
         groupsCacheable = 0L;
+        groupsDepthLive = 0L;
+        groupsDepthCaptured = 0L;
         java.util.Arrays.fill(GROUP_CLASSES, 0L);
         postAllSkipped = 0L;
         postAllCaptured = 0L;

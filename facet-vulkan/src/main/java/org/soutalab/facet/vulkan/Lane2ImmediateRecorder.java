@@ -10235,7 +10235,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 && this.publishedTextures.identityForColorTexture(this.currentGroupTexture) != Long.MIN_VALUE;
         org.soutalab.facet.vulkan.hud.HudCacheRuntime.noteGuiGroupClass(
                 org.soutalab.facet.vulkan.hud.HudGroupClass.classify(
-                        this.currentGroupState, isMain, samplesTarget));
+                        this.currentGroupState, isMain, samplesTarget),
+                this.hudCacheRedirectActive);
     }
 
     /** Prints the accumulated frame's census line and folds it into the running totals. */
