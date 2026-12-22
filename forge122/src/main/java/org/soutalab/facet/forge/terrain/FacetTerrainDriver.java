@@ -1513,14 +1513,14 @@ public final class FacetTerrainDriver {
         var watched = new ArrayList<org.soutalab.facet.vulkan.FaceTableCensus.WatchedFace>();
         var watchedStateIds = new java.util.ArrayList<Integer>();
         for (String spec : org.soutalab.facet.vulkan.FaceTableCensus.watchSpecs()) {
-            int cut = spec.lastIndexOf(':');
+            String[] fields = org.soutalab.facet.vulkan.FaceTableCensus.splitWatchSpec(spec);
             net.minecraft.block.Block block = null;
             int meta = -1;
-            if (cut > 0) {
+            if (fields != null) {
                 try {
-                    meta = Integer.parseInt(spec.substring(cut + 1).trim());
+                    meta = Integer.parseInt(fields[1]);
                     block = net.minecraft.block.Block.REGISTRY.getObject(
-                            new net.minecraft.util.ResourceLocation(spec.substring(0, cut).trim()));
+                            new net.minecraft.util.ResourceLocation(fields[0]));
                 } catch (RuntimeException ignored) {
                     // Unparseable spec: reported unresolved below, like an unknown block.
                 }
