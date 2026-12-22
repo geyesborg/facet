@@ -14,8 +14,9 @@ import org.junit.jupiter.api.Test;
  * The capture-span census's wiring pins (DIAG-R287-B-LEG section 6): the
  * call-time copy is taken at the capture entry's three funnels - the
  * {@code glBufferData} dispatch, the transformer {@code glBufferData}
- * route, and {@code bufferSubDataFor}, the one funnel every sub-data door
- * passes - ahead of the mirror and executor reads of the same payload; the
+ * route, and the sub-data funnel (the entry's {@code bufferSubDataFor} doors
+ * all pass through {@code DirectGlCaptureBufferRoutes.bufferSubData} since the
+ * #449 split) - ahead of the mirror and executor reads of the same payload; the
  * comparison runs at the LightLevelDump seat in the assembler on the same
  * span; and the arming follows the R-352 probes-switch form rather than
  * adding a direct {@code -Dfacet.*} property.
@@ -28,6 +29,8 @@ final class CaptureSpanWiringContractTest {
 
     private static final String CAPTURE_ENTRY =
             "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/capture/DirectGlCaptureEntry.java";
+    private static final String BUFFER_ROUTES =
+            "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/capture/DirectGlCaptureBufferRoutes.java";
     private static final String ASSEMBLER =
             "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/backend/DirectGlDrawAssembler.java";
     private static final String DUMP =
@@ -40,16 +43,17 @@ final class CaptureSpanWiringContractTest {
                 "the glBufferData dispatch snapshots the payload at call time");
         assertTrue(source.contains("CaptureSpanDump.noteBufferData(entry.boundBuffer(target), size, data)"),
                 "the transformer glBufferData route snapshots the payload at call time");
-        assertTrue(source.contains("CaptureSpanDump.noteBufferSubData(name, offset, size, data)"),
+        String routes = Files.readString(findRepoFile(BUFFER_ROUTES)).replace("\r\n", "\n");
+        assertTrue(routes.contains("CaptureSpanDump.noteBufferSubData(name, offset, size, data)"),
                 "the sub-data funnel snapshots the payload at call time");
     }
 
     @Test
     void theSubDataSnapshotPrecedesTheMirrorWrite() throws IOException {
-        String source = Files.readString(findRepoFile(CAPTURE_ENTRY)).replace("\r\n", "\n");
-        int funnel = source.indexOf("private void bufferSubDataFor(int name, long offset, long size, long data)");
+        String source = Files.readString(findRepoFile(BUFFER_ROUTES)).replace("\r\n", "\n");
+        int funnel = source.indexOf("static void bufferSubData(int name, long offset, long size, long data)");
         assertTrue(funnel >= 0, "the sub-data funnel exists");
-        String body = source.substring(funnel, source.indexOf("private long mapBuffer", funnel));
+        String body = source.substring(funnel, source.indexOf("static boolean unmapBuffer", funnel));
         int hook = body.indexOf("CaptureSpanDump.noteBufferSubData(name, offset, size, data)");
         int mirrorWrite = body.indexOf("storage.put(source)");
         assertTrue(hook >= 0 && mirrorWrite > hook,
