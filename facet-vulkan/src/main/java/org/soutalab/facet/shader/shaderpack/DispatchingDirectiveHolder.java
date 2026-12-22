@@ -25,6 +25,17 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 	private final Map<String, Consumer<String>> stringCommentVariables;
 	private final Map<String, IntConsumer> intCommentVariables;
 	private final Map<String, FloatConsumer> floatCommentVariables;
+	// Comment-directive keys whose malformed value already logged its one
+	// rejection: every program source is fed through this one holder, so
+	// an unbounded error repeats per program (~100x per pack load),
+	// mirroring the const scalar warn-once seats.
+	private final java.util.Set<String> warnedCommentRejections = new java.util.HashSet<>();
+	// Const-directive keys whose rejection already logged its one error:
+	// every program source is fed through this one holder, so a malformed
+	// or wrong-typed declaration repeated across programs (~100 sources
+	// per pack load) logged an error per source, the unbounded shape the
+	// comment-directive warn-once above already bounds.
+	private final java.util.Set<String> warnedConstRejections = new java.util.HashSet<>();
 
 	public DispatchingDirectiveHolder() {
 		booleanConstVariables = new HashMap<>();
@@ -60,8 +71,10 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 				try {
 					entry.getValue().accept(Integer.parseInt(value));
 				} catch (NumberFormatException e) {
-					ShaderLogger.LOGGER.error("Failed to process comment directive "
-							+ entry.getKey() + ": " + value + " is not a valid int value", e);
+					if (commentRejectionWarnOnce(entry.getKey())) {
+						ShaderLogger.LOGGER.error("Failed to process comment directive "
+								+ entry.getKey() + ": " + value + " is not a valid int value", e);
+					}
 				}
 			});
 		}
@@ -71,10 +84,34 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 				try {
 					entry.getValue().accept(Float.parseFloat(value));
 				} catch (NumberFormatException e) {
-					ShaderLogger.LOGGER.error("Failed to process comment directive "
-							+ entry.getKey() + ": " + value + " is not a valid float value", e);
+					if (commentRejectionWarnOnce(entry.getKey())) {
+						ShaderLogger.LOGGER.error("Failed to process comment directive "
+								+ entry.getKey() + ": " + value + " is not a valid float value", e);
+					}
 				}
 			});
+		}
+	}
+
+	/** Whether this key's malformed comment value still owes its one warning; marks it warned. */
+	boolean commentRejectionWarnOnce(String key) {
+		return warnedCommentRejections.add(key);
+	}
+
+	/** Whether this key's const rejection still owes its one error; marks it warned. */
+	boolean constRejectionWarnOnce(String key) {
+		return warnedConstRejections.add(key);
+	}
+
+	private void errorConstRejection(String key, String message) {
+		if (constRejectionWarnOnce(key)) {
+			ShaderLogger.LOGGER.error(message);
+		}
+	}
+
+	private void errorConstRejection(String key, String message, Throwable cause) {
+		if (constRejectionWarnOnce(key)) {
+			ShaderLogger.LOGGER.error(message, cause);
 		}
 	}
 
@@ -92,7 +129,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 				} else if ("false".equals(value)) {
 					consumer.accept(false);
 				} else {
-					ShaderLogger.LOGGER.error("Failed to process " + directive + ": " + value + " is not a valid boolean value");
+					errorConstRejection(key, "Failed to process " + directive + ": " + value + " is not a valid boolean value");
 				}
 
 				return;
@@ -123,7 +160,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 				try {
 					intConsumer.accept(ConstDirectiveParser.parseGlslInt(value));
 				} catch (NumberFormatException e) {
-					ShaderLogger.LOGGER.error("Failed to process " + directive, e);
+					errorConstRejection(key, "Failed to process " + directive, e);
 				}
 
 				return;
@@ -144,7 +181,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 				try {
 					consumer.accept(Float.parseFloat(value));
 				} catch (NumberFormatException e) {
-					ShaderLogger.LOGGER.error("Failed to process " + directive, e);
+					errorConstRejection(key, "Failed to process " + directive, e);
 				}
 
 				return;
@@ -164,14 +201,14 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 
 			if (consumer != null) {
 				if (!value.startsWith("vec2")) {
-					ShaderLogger.LOGGER.error("Failed to process " + directive + ": value was not a valid vec2 constructor");
+					errorConstRejection(key, "Failed to process " + directive + ": value was not a valid vec2 constructor");
 					return;
 				}
 
 				String vec2Args = trimAscii(value.substring("vec2".length()));
 
 				if (!vec2Args.startsWith("(") || !vec2Args.endsWith(")")) {
-					ShaderLogger.LOGGER.error("Failed to process " + directive + ": value was not a valid vec2 constructor");
+					errorConstRejection(key, "Failed to process " + directive + ": value was not a valid vec2 constructor");
 					return;
 				}
 
@@ -191,7 +228,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 				}
 
 				if (parts.length != 2) {
-					ShaderLogger.LOGGER.error("Failed to process " + directive +
+					errorConstRejection(key, "Failed to process " + directive +
 						": expected 2 arguments to a vec2 constructor, got " + parts.length);
 					return;
 				}
@@ -202,7 +239,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 						parseComponentOrThrow(parts[1])
 					));
 				} catch (NumberFormatException e) {
-					ShaderLogger.LOGGER.error("Failed to process " + directive, e);
+					errorConstRejection(key, "Failed to process " + directive, e);
 				}
 
 				return;
@@ -217,14 +254,14 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 
 			if (consumer != null) {
 				if (!value.startsWith("ivec3")) {
-					ShaderLogger.LOGGER.error("Failed to process " + directive + ": value was not a valid ivec3 constructor");
+					errorConstRejection(key, "Failed to process " + directive + ": value was not a valid ivec3 constructor");
 					return;
 				}
 
 				String ivec3Args = trimAscii(value.substring("ivec3".length()));
 
 				if (!ivec3Args.startsWith("(") || !ivec3Args.endsWith(")")) {
-					ShaderLogger.LOGGER.error("Failed to process " + directive + ": value was not a valid ivec3 constructor");
+					errorConstRejection(key, "Failed to process " + directive + ": value was not a valid ivec3 constructor");
 					return;
 				}
 
@@ -244,7 +281,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 				}
 
 				if (parts.length != 3) {
-					ShaderLogger.LOGGER.error("Failed to process " + directive +
+					errorConstRejection(key, "Failed to process " + directive +
 						": expected 3 arguments to a ivec3 constructor, got " + parts.length);
 					return;
 				}
@@ -256,7 +293,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 						ConstDirectiveParser.parseGlslInt(parts[2])
 					));
 				} catch (NumberFormatException e) {
-					ShaderLogger.LOGGER.error("Failed to process " + directive, e);
+					errorConstRejection(key, "Failed to process " + directive, e);
 				}
 
 				return;
@@ -271,14 +308,14 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 
 			if (consumer != null) {
 				if (!value.startsWith("vec4")) {
-					ShaderLogger.LOGGER.error("Failed to process " + directive + ": value was not a valid vec4 constructor");
+					errorConstRejection(key, "Failed to process " + directive + ": value was not a valid vec4 constructor");
 					return;
 				}
 
 				String vec4Args = trimAscii(value.substring("vec4".length()));
 
 				if (!vec4Args.startsWith("(") || !vec4Args.endsWith(")")) {
-					ShaderLogger.LOGGER.error("Failed to process " + directive + ": value was not a valid vec4 constructor");
+					errorConstRejection(key, "Failed to process " + directive + ": value was not a valid vec4 constructor");
 					return;
 				}
 
@@ -295,7 +332,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 				List<Float> components = flattenVecComponents(vec4Args, 4);
 
 				if (components == null) {
-					ShaderLogger.LOGGER.error("Failed to process " + directive +
+					errorConstRejection(key, "Failed to process " + directive +
 						": expected 4 components in a vec4 constructor");
 					return;
 				}
@@ -319,14 +356,14 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 					// legitimate.
 					if (!Float.isFinite(parsed.x) || !Float.isFinite(parsed.y)
 							|| !Float.isFinite(parsed.z) || !Float.isFinite(parsed.w)) {
-						ShaderLogger.LOGGER.error("Failed to process " + directive +
+						errorConstRejection(key, "Failed to process " + directive +
 							": vec4 components must be finite, keeping the current value");
 						return;
 					}
 
 					consumer.accept(parsed);
 				} catch (NumberFormatException e) {
-					ShaderLogger.LOGGER.error("Failed to process " + directive, e);
+					errorConstRejection(key, "Failed to process " + directive, e);
 				}
 
 				return;
@@ -508,7 +545,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 	}
 
 	private void typeCheckHelper(String expected, Map<String, ? extends Object> candidates, ConstDirectiveParser.ConstDirective directive) {
-		if (candidates.containsKey(directive.getKey())) {
+		if (candidates.containsKey(directive.getKey()) && constRejectionWarnOnce(directive.getKey())) {
 			ShaderLogger.LOGGER.warn("Ignoring " + directive + " because it is of the wrong type, a type of " + expected + " is expected.");
 		}
 	}

@@ -38,10 +38,10 @@ record BufferBlendDirective(String key, String value, String program, BufferBlen
 		}
 
 		GlBlendState blend = null;
-		// The off spelling is stripped and recognised in any case, like
-		// the neighbouring single-token directives: OFF is the same
+		// The off spelling is ASCII-stripped and recognised in any case,
+		// like the neighbouring single-token directives: OFF is the same
 		// disabled blend, not a one-factor list to warn about and drop.
-		if (!value.strip().equalsIgnoreCase("off")) {
+		if (!asciiStrip(value).equalsIgnoreCase("off")) {
 			blend = parseFactors(key, value);
 			if (blend == null) {
 				return null;
@@ -94,7 +94,7 @@ record BufferBlendDirective(String key, String value, String program, BufferBlen
 	}
 
 	private static GlBlendState parseFactors(String key, String value) {
-		String[] factors = value.strip().split("\\s+");
+		String[] factors = asciiStrip(value).split("\\s+");
 		if (factors.length != 4) {
 			ShaderLogger.LOGGER.warn("Dropping blend directive '{}': expected four factors, found {} in '{}'",
 				key, factors.length, value);
@@ -124,5 +124,29 @@ record BufferBlendDirective(String key, String value, String program, BufferBlen
 			return UNKNOWN_FACTOR;
 		}
 		return factor.getGlId();
+	}
+
+	// Properties whitespace is ASCII: String.strip also removes
+	// em/ideographic/line-separator and other Unicode spaces and
+	// FS-GS-RS-US, so a value padded with one landed as the
+	// canonical off/factor list even though no properties file can
+	// mean that padding. Strip space/tab/CR/LF/VT/FF only (the set
+	// strip already removed among ASCII); Unicode/control padding
+	// stays in the token and the directive warn-and-drops like
+	// garbage, like the neighbouring ShaderProperties directives.
+	private static String asciiStrip(String value) {
+		int start = 0;
+		int end = value.length();
+		while (start < end && isAsciiWhitespace(value.charAt(start))) {
+			start++;
+		}
+		while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+			end--;
+		}
+		return value.substring(start, end);
+	}
+
+	private static boolean isAsciiWhitespace(char c) {
+		return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0x0b || c == '\f';
 	}
 }

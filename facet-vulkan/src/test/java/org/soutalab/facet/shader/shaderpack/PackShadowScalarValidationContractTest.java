@@ -169,6 +169,21 @@ class PackShadowScalarValidationContractTest {
     }
 
     @Test
+    void tinyDistanceWithInfiniteOrthoScaleKeepsCurrent(@TempDir Path tempDir) {
+        // The ortho shadow projection's scale is 1 / shadowDistance; a
+        // positive finite distance below ~2.9e-39 makes that scale
+        // Infinity, so the declaration is refused like the other unusable
+        // scalars instead of installing a non-finite projection.
+        assertEquals(160.0f, feed(tempDir,
+                "const float shadowDistance = 1e-39;\n").getDistance());
+        assertEquals(160.0f, feed(tempDir,
+                "/* SHADOWHPL:1e-39 */\n").getDistance());
+        // A tiny distance whose scale stays finite still applies.
+        assertEquals(1.0e-30f, feed(tempDir,
+                "const float shadowDistance = 1e-30;\n").getDistance());
+    }
+
+    @Test
     void invalidIntervalAndVoxelKeepDefaultsButZeroApplies(@TempDir Path tempDir) {
         for (String value : List.of("-1.0", "NaN", "Infinity")) {
             PackShadowDirectives shadow = feed(tempDir,
@@ -371,5 +386,46 @@ class PackShadowScalarValidationContractTest {
                 "one warning per directive name, not per program");
         assertEquals(100.0f, shadow.getNearPlane());
         assertEquals(256.0f, shadow.getFarPlane());
+    }
+
+    @Test
+    void tinyFovWithNonFiniteProjectionScaleKeepsCurrent(@TempDir Path tempDir) {
+        // 1/tan(fov/2) for 1e-38 degrees overflows float: accepting it
+        // would install an infinite shadow projection scale.
+        PackShadowDirectives shadow = feed(tempDir, "const float shadowMapFov = 1e-38;\n");
+        assertNull(shadow.getFov(), "a fov whose projection scale is not finite is refused");
+
+        feedInto(shadow, "const float shadowMapFov = 90.0;\n");
+        assertEquals(90.0f, shadow.getFov());
+        feedInto(shadow, "/* SHADOWFOV:1e-38 */\n");
+        assertEquals(90.0f, shadow.getFov(),
+                "the refused tiny fov keeps the earlier valid declaration");
+
+        // A tiny fov whose scale still fits in float stays accepted.
+        feedInto(shadow, "const float shadowMapFov = 1e-30;\n");
+        assertEquals(1e-30f, shadow.getFov());
+
+    }
+
+    @Test
+    void planePairWithInfiniteDepthRowKeepsCurrentPair(@TempDir Path tempDir) {
+        // Each plane is positive and finite and far > near, yet the float
+        // projection depth row overflows: 2 / (far - near) for a tiny pair,
+        // and 2 * far * near / (far - near) for a huge pair. The
+        // declaration that would install a non-finite depth row is refused
+        // like the inverted pair, keeping the current pair.
+        PackShadowDirectives tiny = feed(tempDir,
+                "const float shadowNearPlane = 1e-40;\n",
+                "const float shadowFarPlane = 2e-40;\n");
+        assertEquals(1.0e-40f, tiny.getNearPlane());
+        assertEquals(256.0f, tiny.getFarPlane(),
+                "far completing a tiny pair keeps the current far");
+
+        PackShadowDirectives huge = feed(tempDir,
+                "const float shadowFarPlane = 2e20;\n",
+                "const float shadowNearPlane = 1e20;\n");
+        assertEquals(0.05f, huge.getNearPlane(),
+                "near completing a huge pair keeps the current near");
+        assertEquals(2.0e20f, huge.getFarPlane());
     }
 }

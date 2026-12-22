@@ -40,8 +40,10 @@ public class LegacyIdMap {
         put(blockIdMap, 50, "torch");
         put(blockIdMap, 89, "glowstone");
 
-        // Only the lit lamp is bound; the unlit variant has no entry.
-        put(blockIdMap, 124, "redstone_lamp");
+        // Only the lit lamp is bound; the unlit variant (123) has no entry.
+        // The runtime name is lit_redstone_lamp: redstone_lamp is the unlit
+        // block, so naming it reported the emissive id for the dark lamp.
+        put(blockIdMap, 124, "lit_redstone_lamp");
 
         put(blockIdMap, 12, "sand");
         put(blockIdMap, 24, "sandstone");

@@ -56,10 +56,10 @@ public final class CitArmorTextures {
                 }
             }
         }
-        if (rule.texture() == null || rule.texture().isBlank()) {
+        if (rule.texture() == null || isAsciiBlank(rule.texture())) {
             return null;
         }
-        String base = rule.texture().trim();
+        String base = asciiTrim(rule.texture());
         String extension = pngExtension(base);
         if (extension != null) {
             base = base.substring(0, base.length() - extension.length());
@@ -124,7 +124,7 @@ public final class CitArmorTextures {
 
     /** Resolve one named sheet value verbatim (no layer suffix derived). */
     private static String resolveSheet(String value, String sourceName) {
-        String base = value.trim();
+        String base = asciiTrim(value);
         String extension = pngExtension(base);
         if (extension != null) {
             base = base.substring(0, base.length() - extension.length());
@@ -161,5 +161,40 @@ public final class CitArmorTextures {
             return seg[1] + ":" + seg[2];
         }
         return "minecraft:" + resolved;
+    }
+
+    /**
+     * Trim ASCII whitespace only (space/tab/CR/LF/VT/FF), the
+     * whitespace the properties layer recognises. {@code String.trim}
+     * also strips every control at or below space, so an escaped
+     * control pad surviving that layer ({@code texture=\\u001cdiamond})
+     * landed as the canonical sheet while an em-space pad stayed in
+     * the name and missed.
+     */
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    /** ASCII-whitespace-only blank test; see {@link #asciiTrim}. */
+    private static boolean isAsciiBlank(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            if (!isAsciiWhitespace(value.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n'
+                || c == '\u000B' || c == '\f';
     }
 }

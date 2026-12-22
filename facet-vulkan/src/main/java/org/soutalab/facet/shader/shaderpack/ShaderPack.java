@@ -727,7 +727,12 @@ public class ShaderPack {
 				ShaderLogger.LOGGER.warn("Resource location " + path + " contained more than two parts?");
 			}
 
-			if (parts[0].equals("minecraft") && (parts[1].equals("dynamic/lightmap_1") || parts[1].equals("dynamic/light_map_1"))) {
+			// Resource locations are case-insensitive identifiers (the game
+			// normalises them to lowercase), so the lightmap spelling is
+			// recognised in any case; exact matching sent a case variant
+			// to the resource bridge / white fallback instead of the
+			// vanilla lightmap.
+			if (parts[0].equalsIgnoreCase("minecraft") && (parts[1].equalsIgnoreCase("dynamic/lightmap_1") || parts[1].equalsIgnoreCase("dynamic/light_map_1"))) {
 				customTextureData = new CustomTextureData.LightmapMarker();
 			} else {
 				// A resource location the game side can answer is read here, at
@@ -1244,12 +1249,26 @@ public class ShaderPack {
 	 * legacy folder.)
 	 */
 	private static int inferDimensionId(String dimensionName) {
-		if (dimensionName == null || dimensionName.isBlank()) {
+		// ASCII blank only: String.isBlank also reads Unicode whitespace and
+		// FS-GS-RS-US as blank, so a control-only or em-space-only custom
+		// dimension name would claim the overworld id (and its world0 legacy
+		// folder) instead of UNKNOWN_DIMENSION_ID like every other custom name.
+		if (dimensionName == null || isAsciiBlank(dimensionName)) {
 			return 0;
 		}
 		return DimensionId.fromName(dimensionName)
 			.map(DimensionId::getNumericId)
 			.orElse(UNKNOWN_DIMENSION_ID);
+	}
+
+	private static boolean isAsciiBlank(String value) {
+		for (int i = 0; i < value.length(); i++) {
+			char c = value.charAt(i);
+			if (c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != 0x0B && c != '\f') {
+				return false;
+			}
+		}
+		return true;
 	}
 
     private static <T> List<T> invokeAllTasks(List<Supplier<T>> tasks) {

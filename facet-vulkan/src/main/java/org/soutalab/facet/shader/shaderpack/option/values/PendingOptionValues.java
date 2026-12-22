@@ -44,9 +44,9 @@ public final class PendingOptionValues implements OptionValues {
 			// padded) is that boolean, so the pending view cannot read
 			// as the default what materialize() applies as the value.
 			String token = value.trim();
-			if (token.equalsIgnoreCase("true")) {
+			if (token.equalsIgnoreCase("true") || token.equals("1")) {
 				actualValue = true;
-			} else if (token.equalsIgnoreCase("false")) {
+			} else if (token.equalsIgnoreCase("false") || token.equals("0")) {
 				actualValue = false;
 			} else {
 				// An unreadable pending value resets the option, like addAll.

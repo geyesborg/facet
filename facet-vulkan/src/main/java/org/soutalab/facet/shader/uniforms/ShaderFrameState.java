@@ -72,9 +72,14 @@ public final class ShaderFrameState {
      */
     public static final double SMOOTH_TIME_RATE_PER_SECOND = 3.0;
 
+    /** The day time in [0, 24000): a negative world time wraps, as the smooth step wraps its target. */
+    public int worldTimeOfDay() {
+        return (int) Math.floorMod(worldTime, 24000L);
+    }
+
     /** The day time the {@code worldTimeSmooth} writer supplies: the eased value, or the raw day time while unfilled. */
     public float worldTimeSmoothOrRaw() {
-        return Float.isNaN(worldTimeSmooth) ? (float) (worldTime % 24000L) : worldTimeSmooth;
+        return Float.isNaN(worldTimeSmooth) ? (float) worldTimeOfDay() : worldTimeSmooth;
     }
 
     /** The world age the {@code worldAgeSmooth} writer supplies: the eased value, or the raw total time while unfilled. */
@@ -90,8 +95,14 @@ public final class ShaderFrameState {
      * current value (never filled) or a non-positive dt snaps to the target.
      */
     public static float smoothDayTimeTicks(float current, double targetTicks, float dtSeconds) {
+        if (!Double.isFinite(targetTicks)) {
+            return Float.isFinite(current) ? current : 0.0f;
+        }
         double target = ((targetTicks % DAY_TICKS) + DAY_TICKS) % DAY_TICKS;
-        if (Float.isNaN(current) || dtSeconds <= 0.0f) {
+        // !(dt > 0) also catches a NaN dt, which dt <= 0 let through to a
+        // NaN smoothing alpha and a NaN result outside [0, 24000); a
+        // non-finite current (not only NaN) snaps the same way.
+        if (!Float.isFinite(current) || !(dtSeconds > 0.0f)) {
             return (float) target;
         }
         double diff = target - current;
@@ -106,7 +117,10 @@ public final class ShaderFrameState {
      * switch or a large time jump), not a passage of time, and snaps.
      */
     public static float smoothAgeTicks(float current, double targetTicks, float dtSeconds) {
-        if (Float.isNaN(current) || dtSeconds <= 0.0f) {
+        if (!Double.isFinite(targetTicks)) {
+            return Float.isFinite(current) ? current : 0.0f;
+        }
+        if (!Float.isFinite(current) || !(dtSeconds > 0.0f)) {
             return (float) targetTicks;
         }
         double diff = targetTicks - current;
@@ -127,7 +141,7 @@ public final class ShaderFrameState {
     public int dimensionId = 0;
     public float sunAngle = 0.25f;
     public float shadowAngle = 0.25f;
-    public float skyAngle = 0.0f;
+    public float skyAngle = 0.25f;
 
     /**
      * The frame's raw celestial angle exactly as the world reported it (0 at

@@ -384,7 +384,14 @@ public final class ProgramEnablement {
 							|| value.charAt(value.length() - 1) <= ' ') {
 						return null;
 					}
-					return Double.parseDouble(value);
+					double parsed = Double.parseDouble(value);
+					// A non-finite option value (NaN, Infinity, or an
+					// overflowing literal such as 1e999) is not a number
+					// a gate can compare: NaN read as truthy bare and
+					// Infinity opened every comparison it stood in.
+					// It reads as no numeric value, like a non-numeric
+					// string, so the gate stays closed.
+					return Double.isFinite(parsed) ? parsed : null;
 				} catch (NumberFormatException ignored) {
 					return null;
 				}
@@ -475,6 +482,14 @@ public final class ProgramEnablement {
 			}
 			try {
 				double value = Double.parseDouble(input.substring(start, numberEnd));
+				if (!Double.isFinite(value)) {
+					// An overflowing literal (1e999) is Infinity, which
+					// read as a truthy bare gate and won every
+					// comparison: malformed, like a missing operand,
+					// so it never opens the gate.
+					pos = start;
+					return null;
+				}
 				pos = end;
 				return value;
 			} catch (NumberFormatException e) {

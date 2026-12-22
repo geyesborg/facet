@@ -51,20 +51,26 @@ public class ProfileSet {
 			return new ProfileResult(null, null, null);
 		}
 
-		for (int i = 0; i < sortedProfiles.size(); i++) {
-			Profile current = sortedProfiles.get(i);
+		// Matching scans by precedence (most constrained first), but
+		// cycling follows declaration order - the order the pack wrote
+		// the profiles in, which orderedProfiles records. Reading
+		// next/previous off the precedence sort jumped around that
+		// order whenever constraint counts were not monotonic.
+		List<Profile> ordered = new ArrayList<>(orderedProfiles.values());
 
+		for (Profile current : sortedProfiles) {
 			if (current.matches(options, values)) {
-				Profile next = sortedProfiles.get(Math.floorMod(i + 1, sortedProfiles.size()));
-				Profile prev = sortedProfiles.get(Math.floorMod(i - 1, sortedProfiles.size()));
+				int i = ordered.indexOf(current);
+				Profile next = ordered.get(Math.floorMod(i + 1, ordered.size()));
+				Profile prev = ordered.get(Math.floorMod(i - 1, ordered.size()));
 
 				return new ProfileResult(current, next, prev);
 			}
 		}
 
 		// Default return if no profiles matched
-		Profile next = sortedProfiles.get(0);
-		Profile prev = sortedProfiles.get(sortedProfiles.size() - 1);
+		Profile next = ordered.get(0);
+		Profile prev = ordered.get(ordered.size() - 1);
 
 		return new ProfileResult(null, next, prev);
 	}

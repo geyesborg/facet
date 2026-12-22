@@ -79,6 +79,26 @@ public class StringOption extends BaseOption {
 		return new StringOption(type, name, comment.trim(), defaultValue, builder.build());
 	}
 
+	/**
+	 * Parse a slider bracket token. {@code Double.parseDouble} trims
+	 * every control at or below space itself, so a control pad the
+	 * bracket's ASCII {@code \s+} split left attached to a token
+	 * (an FS-padded {@code [0 10 1]}) landed as the canonical range even
+	 * though shaderpack whitespace is ASCII; an em-space pad already
+	 * refused. A token whose edges carry a control or Unicode pad is
+	 * not a slider token.
+	 */
+	private static double parseSliderToken(String token) {
+		if (token.isEmpty()
+				|| token.charAt(0) <= ' '
+				|| token.charAt(token.length() - 1) <= ' '
+				|| Character.isWhitespace(token.charAt(0))
+				|| Character.isWhitespace(token.charAt(token.length() - 1))) {
+			throw new NumberFormatException("padded slider token: " + token);
+		}
+		return Double.parseDouble(token);
+	}
+
 	/** Whether the bracket tokens are a valid {@code [min max step]} slider range. */
 	private static boolean isSliderBracket(String[] tokens) {
 		if (tokens.length != 3) {
@@ -86,9 +106,9 @@ public class StringOption extends BaseOption {
 		}
 
 		try {
-			double min = Double.parseDouble(tokens[0]);
-			double max = Double.parseDouble(tokens[1]);
-			double step = Double.parseDouble(tokens[2]);
+			double min = parseSliderToken(tokens[0]);
+			double max = parseSliderToken(tokens[1]);
+			double step = parseSliderToken(tokens[2]);
 
 			return min < max && step > 0 && step <= max - min && (max - min) / step <= 100_000;
 		} catch (NumberFormatException notNumeric) {
@@ -131,9 +151,9 @@ public class StringOption extends BaseOption {
 		}
 
 		try {
-			double min = Double.parseDouble(tokens.get(0));
-			double max = Double.parseDouble(tokens.get(1));
-			double step = Double.parseDouble(tokens.get(2));
+			double min = parseSliderToken(tokens.get(0));
+			double max = parseSliderToken(tokens.get(1));
+			double step = parseSliderToken(tokens.get(2));
 
 			if (!(min < max) || !(step > 0) || step > max - min || (max - min) / step > 100_000) {
 				return java.util.Optional.empty();

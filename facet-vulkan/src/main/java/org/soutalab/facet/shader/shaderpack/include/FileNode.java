@@ -104,7 +104,7 @@ public class FileNode {
 		int malformed = 0;
 
 		for (int i = 0; i < lines.size(); i++) {
-			String line = lines.get(i).trim();
+			String line = asciiTrim(lines.get(i));
 
 			if (!line.startsWith("#")) {
 				continue;
@@ -112,7 +112,7 @@ public class FileNode {
 
 			// Optional whitespace between '#' and the directive name.
 			int nameStart = 1;
-			while (nameStart < line.length() && Character.isWhitespace(line.charAt(nameStart))) {
+			while (nameStart < line.length() && isAsciiWhitespace(line.charAt(nameStart))) {
 				nameStart++;
 			}
 
@@ -125,15 +125,29 @@ public class FileNode {
 			if (line.length() > afterName) {
 				char next = line.charAt(afterName);
 
-				if (!Character.isWhitespace(next) && next != '"') {
+				if (!isAsciiWhitespace(next) && next != '"') {
+					if (isNonAsciiPadding(next)) {
+						// Control/Unicode padding after the name: malformed,
+						// not a lookalike directive and not an include.
+						malformed++;
+					}
 					// A different directive that merely starts with "#include".
 					continue;
 				}
 			}
 
-			String target = line.substring(afterName).trim();
+			String target = asciiTrim(line.substring(afterName));
 
 			if (target.isEmpty()) {
+				malformed++;
+				continue;
+			}
+
+			// GLSL whitespace is ASCII: a target still padded with a
+			// control or Unicode whitespace after the ASCII trim is
+			// malformed, not a path to resolve verbatim.
+			if (isNonAsciiPadding(target.charAt(0))
+					|| isNonAsciiPadding(target.charAt(target.length() - 1))) {
 				malformed++;
 				continue;
 			}
@@ -145,7 +159,7 @@ public class FileNode {
 					malformed++;
 					continue;
 				}
-				String trailing = target.substring(closeQuote + 1).trim();
+				String trailing = asciiTrim(target.substring(closeQuote + 1));
 				if (!trailing.isEmpty() && !trailing.startsWith("//") && !trailing.startsWith("/*")) {
 					malformed++;
 					continue;
@@ -166,5 +180,25 @@ public class FileNode {
 		}
 
 		return new IncludeParse(foundIncludes.build(), malformed);
+	}
+
+	private static boolean isAsciiWhitespace(char c) {
+		return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\u000B' || c == '\f';
+	}
+
+	private static boolean isNonAsciiPadding(char c) {
+		return c <= ' ' || Character.isWhitespace(c);
+	}
+
+	private static String asciiTrim(String value) {
+		int start = 0;
+		int end = value.length();
+		while (start < end && isAsciiWhitespace(value.charAt(start))) {
+			start++;
+		}
+		while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+			end--;
+		}
+		return value.substring(start, end);
 	}
 }

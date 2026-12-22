@@ -97,7 +97,10 @@ public class ProgramDirectives {
 			alphaTestOverride = lookupOverride(properties.getAlphaTestOverrides(), qualifiedName, programName);
 
 			final BlendModeOverride blendModeOverride = lookupOverride(properties.getBlendModeOverrides(), qualifiedName, programName);
-			final List<BufferBlendInformation> bufferBlendInformations = lookupOverride(properties.getBufferBlendOverrides(), qualifiedName, programName);
+			final List<BufferBlendInformation> bufferBlendInformations = mergeBufferBlendOverrides(
+					properties.getBufferBlendOverrides().get(programName),
+					qualifiedName.equals(programName) ? null
+							: properties.getBufferBlendOverrides().get(qualifiedName));
 			this.blendModeOverride = Optional.ofNullable(blendModeOverride != null ? blendModeOverride : defaultBlendOverride);
 			this.bufferBlendInformations = bufferBlendInformations != null ? bufferBlendInformations : Collections.emptyList();
 
@@ -187,6 +190,34 @@ public class ProgramDirectives {
 		return folderName + "/" + source.getName();
 	}
 
+	/**
+	 * The per-buffer blend overrides for one program: the bare-name entries
+	 * merged with the dimension-qualified ones, the qualified entry winning
+	 * for a buffer both name. Per-buffer entries are independent slots, so
+	 * taking the qualified list whole (as a whole-program override is taken)
+	 * silently dropped every bare entry for a buffer the qualified spelling
+	 * did not mention - the merge the explicit flips beside this already do.
+	 * Within one spelling the later entry for a buffer wins, as the blend
+	 * consumer's slot assignment already resolves duplicates.
+	 */
+	private static List<BufferBlendInformation> mergeBufferBlendOverrides(
+			List<BufferBlendInformation> bare, List<BufferBlendInformation> qualified) {
+		if (bare == null || bare.isEmpty()) {
+			return qualified;
+		}
+		if (qualified == null || qualified.isEmpty()) {
+			return bare;
+		}
+		final Map<Integer, BufferBlendInformation> merged = new LinkedHashMap<>();
+		for (BufferBlendInformation info : bare) {
+			merged.put(info.getIndex(), info);
+		}
+		for (BufferBlendInformation info : qualified) {
+			merged.put(info.getIndex(), info);
+		}
+		return new ArrayList<>(merged.values());
+	}
+
 	/** The override keyed by the qualified name if present, else the bare-name one. */
 	private static <T> T lookupOverride(Map<String, T> overrides, String qualifiedName, String programName) {
 		T override = overrides.get(qualifiedName);
@@ -236,7 +267,11 @@ public class ProgramDirectives {
 	 * the empty list.
 	 */
 	static int[] parseDigitList(String digitListString) {
-		if (digitListString.isBlank()) {
+		// ASCII whitespace only: isBlank also reads Unicode spaces as a
+		// blank directive, landing a Unicode-padded list as the empty
+		// one instead of refusing like any other unusable token.
+		if (digitListString.chars().allMatch(c -> c == ' ' || c == '\t' || c == '\r' || c == '\n'
+				|| c == 0x0B || c == '\f')) {
 			return new int[0];
 		}
 
@@ -245,7 +280,12 @@ public class ProgramDirectives {
 		// Limit -1 keeps the trailing empty token: split(",") discards it, so
 		// "0,1," landed as [0, 1] instead of refusing like ",0" and "0,,1".
 		for (String token : digitListString.split(",", -1)) {
-			String trimmed = token.trim();
+			// ASCII whitespace only: String.trim also strips the
+			// FS-GS-RS-US controls (and every control at or below
+			// space), so a control-padded token landed as the plain
+			// target instead of refusing like any other unusable
+			// character, as DRAWBUFFERS already refuses them.
+			String trimmed = trimAscii(token);
 
 			// Plain ASCII digits only: Integer.parseInt also accepts a sign
 			// (+1, and -0 which slips past the negative check below) and
@@ -277,6 +317,22 @@ public class ProgramDirectives {
 		}
 
 		return buffers.stream().mapToInt(Integer::intValue).toArray();
+	}
+
+	private static String trimAscii(String text) {
+		int start = 0;
+		int end = text.length();
+		while (start < end && isAsciiWhitespace(text.charAt(start))) {
+			start++;
+		}
+		while (end > start && isAsciiWhitespace(text.charAt(end - 1))) {
+			end--;
+		}
+		return text.substring(start, end);
+	}
+
+	private static boolean isAsciiWhitespace(char c) {
+		return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0x0B || c == '\f';
 	}
 
 	private static Optional<CommentDirective> getAppliedDirective(Optional<CommentDirective> optionalDrawbuffersDirective, Optional<CommentDirective> optionalRendertargetsDirective) {

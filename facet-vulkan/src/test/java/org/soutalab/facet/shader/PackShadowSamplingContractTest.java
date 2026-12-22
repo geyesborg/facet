@@ -13,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -313,6 +314,23 @@ class PackShadowSamplingContractTest {
     }
 
     @Test
+    void lowercaseShadowcolorMinMagNearestMarksItsTarget(@TempDir Path tempDir) throws IOException {
+        Path shaders = writePack(tempDir, shadowFsh("""
+                const bool shadowcolor0MinMagNearest = true;
+                const bool shadowcolor1MinMagNearest = true;
+                """));
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            assertTrue(target(compiled, "shadowcolor0").nearestFilter(),
+                    "shadowcolor0MinMagNearest is shadowcolor0's nearest alias,"
+                            + " like shadowColor0MinMagNearest");
+            assertTrue(target(compiled, "shadowcolor1").nearestFilter());
+            assertFalse(target(compiled, "shadowtex0").nearestFilter());
+        }
+    }
+
+    @Test
     void camelCaseShadowColorNearestMarksItsTarget(@TempDir Path tempDir) throws IOException {
         Path shaders = writePack(tempDir, shadowFsh("""
                 const bool shadowColor1Nearest = true;
@@ -356,6 +374,67 @@ class PackShadowSamplingContractTest {
             assertFalse(target(compiled, "shadowtex0").hardwareFiltering());
             assertTrue(target(compiled, "shadowtex1").hardwareFiltering(),
                     "a per-sampler override without a base directive leaves the other sampler filtered");
+        }
+    }
+
+    @Test
+    void singularMinMagNearestAliasesMarkTheFirstTargets(@TempDir Path tempDir) throws IOException {
+        Path shaders = writePack(tempDir, shadowFsh("""
+                const bool shadowMinMagNearest = true;
+                const bool shadowcolorMinMagNearest = true;
+                """));
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            assertTrue(target(compiled, "shadowtex0").nearestFilter(),
+                    "shadowMinMagNearest is the singular alias for shadowtex0 nearest");
+            assertFalse(target(compiled, "shadowtex1").nearestFilter());
+            assertTrue(target(compiled, "shadowcolor0").nearestFilter(),
+                    "shadowcolorMinMagNearest is the singular alias for shadowcolor0 nearest");
+            assertFalse(target(compiled, "shadowcolor1").nearestFilter());
+        }
+
+        // The same names are configurable options, not rejected declarations.
+        var options = new org.soutalab.facet.shader.shaderpack.option.OptionAnnotatedSource(
+                "const bool shadowMinMagNearest = true;\n"
+                        + "const bool shadowcolorMinMagNearest = true;\n"
+                        + "const bool shadowColorMinMagNearest = false;\n");
+        var names = options.getBooleanOptions().values().stream()
+                .map(org.soutalab.facet.shader.shaderpack.option.BooleanOption::getName)
+                .collect(java.util.stream.Collectors.toSet());
+        assertEquals(java.util.Set.of("shadowMinMagNearest", "shadowcolorMinMagNearest",
+                "shadowColorMinMagNearest"), names);
+
+    }
+
+    @Test
+    void shadowDrawBuffersPastShadowcolor7NameNoPhantomTarget(@TempDir Path tempDir) throws IOException {
+        // Only shadowcolor0..7 exist: DRAWBUFFERS:8 on the shadow route
+        // must not compose a shadowcolor8 attachment into the stage.
+        Path shaders = writePack(tempDir, """
+                #version 120
+                /* DRAWBUFFERS:8 */
+                uniform sampler2D gtexture;
+                varying vec2 texcoord;
+                varying vec4 tint;
+                void main() {
+                    gl_FragData[0] = texture2D(gtexture, texcoord) * tint;
+                }
+                """);
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            var shadowPass = compiled.executionPlan().passes().stream()
+                    .filter(pass -> pass instanceof PackExecutionPlan.OrderedPass.ShadowPass)
+                    .map(pass -> (PackExecutionPlan.OrderedPass.ShadowPass) pass)
+                    .findFirst()
+                    .orElseThrow(() -> new AssertionError("plan has no shadow pass"));
+            assertTrue(shadowPass.outputTargets().contains("shadowcolor0"),
+                    "the unusable list falls back to shadowcolor0: " + shadowPass.outputTargets());
+            assertFalse(shadowPass.outputTargets().contains("shadowcolor8"),
+                    "shadowcolor8 does not exist and must not be attached: "
+                            + shadowPass.outputTargets());
+            assertTrue(compiled.executionPlan().targetNamed("shadowcolor8").isEmpty());
         }
     }
 }

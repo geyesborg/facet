@@ -65,6 +65,17 @@ public final class EntityFlatteningMap {
         simple("XPOrb", "xp_orb");
         simple("xp_orb", "experience_orb");
 
+        // Modern renames of entities whose 1.12.2 registry name differs:
+        // a pack naming the modern form must land on the runtime entity.
+        simple("snowman", "snow_golem");
+        simple("villager_golem", "iron_golem");
+        simple("zombie_pigman", "zombified_piglin");
+        simple("commandblock_minecart", "command_block_minecart");
+        simple("evocation_illager", "evoker");
+        simple("vindication_illager", "vindicator");
+        simple("illusion_illager", "illusioner");
+        simple("evocation_fangs", "evoker_fangs");
+
         simple("MinecartRideable", "minecart");
         simple("MinecartChest", "chest_minecart");
         simple("MinecartCommandBlock", "commandblock_minecart");

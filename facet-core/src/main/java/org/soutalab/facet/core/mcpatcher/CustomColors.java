@@ -78,8 +78,8 @@ public final class CustomColors {
                 out.fixed.put(channel, colour);
             }
             String palette = value(props, channel.key + ".palette");
-            if (palette != null && !palette.isBlank()) {
-                String declared = palette.trim();
+            if (palette != null && !isAsciiBlank(palette)) {
+                String declared = asciiTrim(palette);
                 if (!hasTraversalSegment(declared)) {
                     out.palettePaths.put(channel, declared);
                 }
@@ -98,7 +98,7 @@ public final class CustomColors {
                     continue;
                 }
                 Integer biomeColour = parseHex(e.getValue().get(e.getValue().size() - 1));
-                String biome = e.getKey().substring(prefix.length()).trim().toLowerCase(Locale.ROOT);
+                String biome = asciiTrim(e.getKey().substring(prefix.length())).toLowerCase(Locale.ROOT);
                 // An empty biome segment (grass.=RRGGBB) can never match
                 // the name resolve() looks up; storing it under "" would
                 // count the key honoured while the colour stays dead.
@@ -145,8 +145,47 @@ public final class CustomColors {
         if (s == null) {
             return null;
         }
-        String t = s.trim().toLowerCase(Locale.ROOT);
+        String t = asciiTrim(s).toLowerCase(Locale.ROOT);
         return t.equals("vanilla") || t.equals("grid") ? t : null;
+    }
+
+    // Properties whitespace is ASCII: String.trim also strips the
+    // FS-GS-RS-US controls and every control at or below space, so a
+    // colour, palette path or biome segment padded with one (a
+    // properties unicode escape decodes to it) landed as the genuine
+    // value. Strip space/tab/CR/LF/VT/FF only; control padding stays
+    // in the token and the value is garbled like any other.
+    private static String asciiTrim(String text) {
+        int start = 0;
+        int end = text.length();
+        while (start < end && isAsciiWhitespace(text.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(text.charAt(end - 1))) {
+            end--;
+        }
+        return text.substring(start, end);
+    }
+
+
+    // Blank means ASCII-blank only: String.isBlank also reads Unicode
+    // whitespace and the FS-GS-RS-US controls as blank, so a palette
+    // path or biome segment that is only an escaped control/em-space
+    // pad read as absent (no declared palette stored, the fixed-name
+    // fallback silently winning) while the same key was recorded
+    // unsupported. A control-only value is garbled like any other
+    // non-blank token and takes the ordinary stored/refused path.
+    private static boolean isAsciiBlank(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            if (!isAsciiWhitespace(text.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0x0b || c == '\f';
     }
 
     /** Hex colour: {@code RRGGBB} or {@code #RRGGBB}; null when absent or garbled. */
@@ -154,7 +193,7 @@ public final class CustomColors {
         if (s == null) {
             return null;
         }
-        String t = s.trim();
+        String t = asciiTrim(s);
         if (t.startsWith("#")) {
             t = t.substring(1);
         }
@@ -190,7 +229,7 @@ public final class CustomColors {
      */
     public void installFixedNamePalettes(Map<Channel, String> paths) {
         paths.forEach((channel, path) -> {
-            if (path != null && !path.isBlank()) {
+            if (path != null && !isAsciiBlank(path)) {
                 fixedNamePalettePaths.putIfAbsent(channel, path);
             }
         });
@@ -281,11 +320,11 @@ public final class CustomColors {
                 return parseHex(value) != null;
             }
             if (key.equalsIgnoreCase(channel.key + ".palette")) {
-                return value != null && !value.isBlank() && !hasTraversalSegment(value.trim());
+                return value != null && !isAsciiBlank(value) && !hasTraversalSegment(asciiTrim(value));
             }
             String prefix = channel.key + ".";
             if (key.regionMatches(true, 0, prefix, 0, prefix.length())) {
-                return !key.substring(channel.key.length() + 1).isBlank()
+                return !isAsciiBlank(key.substring(channel.key.length() + 1))
                         && parseHex(value) != null;
             }
         }

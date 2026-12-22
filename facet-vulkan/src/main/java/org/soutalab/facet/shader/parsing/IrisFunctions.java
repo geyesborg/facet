@@ -330,6 +330,14 @@ public class IrisFunctions {
 			IrisFunctions.addRelationalVecBinary("greaterThan", (a, b) -> a > b, (a, b) -> a > b);
 			IrisFunctions.addRelationalVecBinary("lessThanEqual", (a, b) -> a <= b, (a, b) -> a <= b);
 			IrisFunctions.addRelationalVecBinary("greaterThanEqual", (a, b) -> a >= b, (a, b) -> a >= b);
+			// The non-GLSL alias spellings above (moreThan,
+			// lessThanOrEquals, moreThanOrEquals) were scalar-only, so
+			// lessThanOrEquals(eyeBrightness, ivec2(0, 240)) or
+			// moreThan(sunPosition, vec3(0.0)) dropped the custom
+			// uniform while the GLSL spellings resolve componentwise.
+			IrisFunctions.addRelationalVecBinary("moreThan", (a, b) -> a > b, (a, b) -> a > b);
+			IrisFunctions.addRelationalVecBinary("lessThanOrEquals", (a, b) -> a <= b, (a, b) -> a <= b);
+			IrisFunctions.addRelationalVecBinary("moreThanOrEquals", (a, b) -> a >= b, (a, b) -> a >= b);
 			// Scalar-broadcast mirrors of the relational forms
 			// above, as step/min/max already broadcast:
 			// lessThan(sunVec, 0.5), lessThan(0.5, sunVec) and
@@ -339,6 +347,9 @@ public class IrisFunctions {
 			IrisFunctions.addRelationalScalarBroadcast("greaterThan", (a, b) -> a > b, (a, b) -> a > b);
 			IrisFunctions.addRelationalScalarBroadcast("lessThanEqual", (a, b) -> a <= b, (a, b) -> a <= b);
 			IrisFunctions.addRelationalScalarBroadcast("greaterThanEqual", (a, b) -> a >= b, (a, b) -> a >= b);
+			IrisFunctions.addRelationalScalarBroadcast("moreThan", (a, b) -> a > b, (a, b) -> a > b);
+			IrisFunctions.addRelationalScalarBroadcast("lessThanOrEquals", (a, b) -> a <= b, (a, b) -> a <= b);
+			IrisFunctions.addRelationalScalarBroadcast("moreThanOrEquals", (a, b) -> a >= b, (a, b) -> a >= b);
 		}
 		{
 
@@ -881,6 +892,15 @@ public class IrisFunctions {
 					(val, min, max) -> Math.max(min, Math.min(max, val)));
 				IrisFunctions.addVecScalarVecTernary("clamp",
 					(val, min, max) -> Math.max(min, Math.min(max, val)));
+				// Scalar-first clamp mirrors: clamp(float, float, vecN),
+				// clamp(float, vecN, float) and clamp(float, vecN, vecN)
+				// were unregistered, so a scalar value clamped against
+				// per-component bounds dropped, unlike the mix/fma
+				// broadcast families. Same component formula as above.
+				IrisFunctions.addScalarScalarVecTernary("clamp",
+					(val, min, max) -> Math.max(min, Math.min(max, val)));
+				IrisFunctions.addClampScalarFirstTernary(
+					(val, min, max) -> Math.max(min, Math.min(max, val)));
 				IrisFunctions.<III2IFunction>addVectorizable("clamp",
 					(val, min, max) -> Math.max(min, Math.min(max, val)));
 				IrisFunctions.addIntVecTernary("clamp",
@@ -894,6 +914,11 @@ public class IrisFunctions {
 				IrisFunctions.addIntVecVecScalarTernary("clamp",
 					(val, min, max) -> Math.max(min, Math.min(max, val)));
 				IrisFunctions.addIntVecScalarVecTernary("clamp",
+					(val, min, max) -> Math.max(min, Math.min(max, val)));
+				// Scalar-first int mirror of the float clamp forms:
+				// clamp(int, int, ivecN), clamp(int, ivecN, int) and
+				// clamp(int, ivecN, ivecN) were unregistered.
+				IrisFunctions.addIntClampScalarFirstTernary(
 					(val, min, max) -> Math.max(min, Math.min(max, val)));
 				IrisFunctions.<FFF2FFunction>add("clamp",
 					(val, min, max) -> Math.max(min, Math.min(max, val)));
@@ -1748,6 +1773,13 @@ public class IrisFunctions {
 			// Under-filled forms (vec4(ivec2)) stay unregistered.
 			addVectorConversionConstructors();
 
+			// Cross-type mixed vector constructors: one cross-type
+			// vector argument beside target-type scalars, e.g.
+			// vec4(ivec2(1, 2), 3.0, 4.0). Only same-type mixed
+			// shapes and the single-argument conversions above were
+			// registered, so these dropped the custom uniform.
+			addCrossTypeMixedVectorConstructors();
+
 			// GLSL splat, mixed and truncating boolean-vector
 			// constructors: bvec2(true), bvec3(flags, true),
 			// bvec4(bvec2, bvec2), bvec2(flags3). Only the
@@ -1857,7 +1889,9 @@ public class IrisFunctions {
 		// mat4 with sixteen scalars, in column-major order. Only
 		// the diagonal and matN(matM) forms above existed, so these
 		// calls dropped the whole custom uniform. Mixed
-		// scalar/vector shapes stay unregistered and fail closed.
+		// scalar/vector shapes (mat2(vec2(1.0, 2.0), 3.0, 4.0))
+		// are registered beside them by addMixedMatrixConstructors;
+		// wrong component totals stay unregistered and fail closed.
 		{
 			MatrixType<?>[] matrixTypes = {null, null, MatrixType.MAT2, MatrixType.MAT3, MatrixType.MAT4};
 			for (int size = 2; size <= 4; size++) {
@@ -1867,6 +1901,7 @@ public class IrisFunctions {
 				Type[] columns = new Type[size];
 				Arrays.fill(columns, floatVecType(size));
 				add("mat" + size, new MatrixColumnConstructor(matrixTypes[size], size, columns));
+				addMixedMatrixConstructors(size, matrixTypes[size], new int[size * size], 0, 0);
 			}
 		}
 
@@ -2099,7 +2134,41 @@ public class IrisFunctions {
 			}
 
 			{
-				// matrix access
+				// matrix access: a column of a mat2/mat3/mat4, in
+				// bounds only. Only the mat4 form was registered, so
+				// reading a column of a declared mat2/mat3 variable
+				// dropped the custom uniform. Every evaluation
+				// returns a fresh column vector.
+				for (int i = 0; i < 2; i++) {
+					for (String access : accessNames[i]) {
+						int finalI = i;
+						IrisFunctions.add("<access$" + access + ">", new AbstractTypedFunction(
+							VectorType.VEC2,
+							new Type[]{MatrixType.MAT2}
+						) {
+							@Override
+							public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+								params[0].evaluateTo(context, functionReturn);
+								functionReturn.objectReturn = ((Matrix2f) functionReturn.objectReturn).getColumn(finalI, new Vector2f());
+							}
+						});
+					}
+				}
+				for (int i = 0; i < 3; i++) {
+					for (String access : accessNames[i]) {
+						int finalI = i;
+						IrisFunctions.add("<access$" + access + ">", new AbstractTypedFunction(
+							VectorType.VEC3,
+							new Type[]{MatrixType.MAT3}
+						) {
+							@Override
+							public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+								params[0].evaluateTo(context, functionReturn);
+								functionReturn.objectReturn = ((Matrix3f) functionReturn.objectReturn).getColumn(finalI, new Vector3f());
+							}
+						});
+					}
+				}
 				for (int i = 0; i < 4; i++) {
 					for (String access : accessNames[i]) {
 						int finalI = i;
@@ -2897,6 +2966,40 @@ public class IrisFunctions {
 		}
 	}
 
+	// Mixed scalar/vector matrix constructor shapes: every
+	// float/vec2/vec3/vec4 argument sequence whose components total
+	// exactly size*size, consumed column-major by
+	// MatrixColumnConstructor. The all-scalar and all-column shapes
+	// are registered in the static block and skipped here (a second
+	// same-signature overload would trip the resolver's ambiguity
+	// check), as are single-argument shapes.
+	static void addMixedMatrixConstructors(int size, MatrixType<?> matrixType, int[] shape, int depth, int supplied) {
+		for (int components = 1; components <= 4; components++) {
+			if (supplied + components > size * size) {
+				continue;
+			}
+			shape[depth] = components;
+			if (supplied + components < size * size) {
+				addMixedMatrixConstructors(size, matrixType, shape, depth + 1, supplied + components);
+				continue;
+			}
+			if (depth == 0) {
+				continue;
+			}
+			Type[] parameterTypes = new Type[depth + 1];
+			boolean allScalars = true;
+			boolean allColumns = depth + 1 == size;
+			for (int i = 0; i <= depth; i++) {
+				parameterTypes[i] = shape[i] == 1 ? Type.Float : floatVecType(shape[i]);
+				allScalars &= shape[i] == 1;
+				allColumns &= shape[i] == size;
+			}
+			if (!allScalars && !allColumns) {
+				add("mat" + size, new MatrixColumnConstructor(matrixType, size, parameterTypes));
+			}
+		}
+	}
+
 	// Cross-type vector conversion constructors, one ordered pair of
 	// distinct component types at a time. Kinds: 0 = float (vec),
 	// 1 = int (ivec), 2 = bool (bvec). A form is registered exactly
@@ -2935,6 +3038,132 @@ public class IrisFunctions {
 				}
 			}
 		}
+	}
+
+	// Cross-type mixed vector constructors: exactly one cross-type
+	// vector argument, the remaining arguments target-type scalars,
+	// first reaching the result size at the last argument (excess
+	// in a trailing cross-type vector truncates, as in the
+	// same-type mixed shapes). Kinds: 0 = float (vec), 1 = int
+	// (ivec), 2 = bool (bvec); conversion semantics match
+	// convertVector. Under-filled shapes stay unregistered.
+	static void addCrossTypeMixedVectorConstructors() {
+		String[] names = {"vec", "ivec", "bvec"};
+		for (int target = 0; target < 3; target++) {
+			for (int source = 0; source < 3; source++) {
+				if (source == target) {
+					continue;
+				}
+				for (int targetSize = 2; targetSize <= 4; targetSize++) {
+					for (int sourceSize = 2; sourceSize <= 4; sourceSize++) {
+						for (int before = 0; before < targetSize; before++) {
+							int after = targetSize - before - sourceSize;
+							boolean trailing = after <= 0;
+							if (!trailing && before + sourceSize >= targetSize) {
+								continue;
+							}
+							if (trailing) {
+								after = 0;
+							}
+							if (before == 0 && after == 0) {
+								// The single-argument conversion form.
+								continue;
+							}
+							Type[] parameterTypes = new Type[before + 1 + after];
+							Type scalarType = switch (target) {
+								case 0 -> Type.Float;
+								case 1 -> Type.Int;
+								default -> Type.Boolean;
+							};
+							Arrays.fill(parameterTypes, scalarType);
+							parameterTypes[before] = vectorTypeOfKind(source, sourceSize);
+							int targetKind = target;
+							int sourceKind = source;
+							int resultSize = targetSize;
+							int crossIndex = before;
+						int crossSize = sourceSize;
+							add(names[target] + targetSize, new AbstractTypedFunction(
+									vectorTypeOfKind(target, targetSize), parameterTypes) {
+								@Override
+								public void evaluateTo(Expression[] params, FunctionContext context,
+										FunctionReturn functionReturn) {
+									Object[] converted = new Object[params.length];
+									for (int i = 0; i < params.length; i++) {
+										params[i].evaluateTo(context, functionReturn);
+										if (i == crossIndex) {
+											converted[i] = convertVector(functionReturn.objectReturn,
+													sourceKind, targetKind,
+													Math.min(crossSize, resultSize));
+										} else if (targetKind == 0) {
+											converted[i] = functionReturn.floatReturn;
+										} else if (targetKind == 1) {
+											converted[i] = functionReturn.intReturn;
+										} else {
+											converted[i] = functionReturn.booleanReturn;
+										}
+									}
+									functionReturn.objectReturn = assembleMixedVector(
+											converted, crossIndex, targetKind, resultSize);
+								}
+
+							});
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Assembles a cross-type mixed constructor result: scalar
+	// arguments in order, the converted cross-type vector's
+	// components at its position, truncated to the result size.
+	private static Object assembleMixedVector(Object[] converted, int crossIndex, int targetKind, int size) {
+		if (targetKind == 0) {
+			float[] out = new float[size];
+			int cursor = 0;
+			for (int i = 0; i < converted.length && cursor < size; i++) {
+				if (i == crossIndex) {
+					for (float component : floatVecComponents(converted[i])) {
+						if (cursor < size) {
+							out[cursor++] = component;
+						}
+					}
+				} else {
+					out[cursor++] = (Float) converted[i];
+				}
+			}
+			return buildFloatVec(out);
+		}
+		if (targetKind == 1) {
+			int[] out = new int[size];
+			int cursor = 0;
+			for (int i = 0; i < converted.length && cursor < size; i++) {
+				if (i == crossIndex) {
+					for (int component : intVecComponents(converted[i])) {
+						if (cursor < size) {
+							out[cursor++] = component;
+						}
+					}
+				} else {
+					out[cursor++] = (Integer) converted[i];
+				}
+			}
+			return buildIntVec(out);
+		}
+		boolean[] out = new boolean[size];
+		int cursor = 0;
+		for (int i = 0; i < converted.length && cursor < size; i++) {
+			if (i == crossIndex) {
+				for (boolean component : (boolean[]) converted[i]) {
+					if (cursor < size) {
+						out[cursor++] = component;
+					}
+				}
+			} else {
+				out[cursor++] = (Boolean) converted[i];
+			}
+		}
+		return out;
 	}
 
 	private static VectorType vectorTypeOfKind(int kind, int size) {
@@ -3634,6 +3863,110 @@ public class IrisFunctions {
 						out[i] = op.apply(a, b, c[i]);
 					}
 					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+		}
+	}
+
+	// Scalar-first clamp forms (float, vecN, float) and
+	// (float, vecN, vecN) beside addScalarScalarVecTernary.
+	// Components are copied out before the next parameter is
+	// evaluated; fresh result per evaluation.
+	static void addClampScalarFirstTernary(FloatTernaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = floatVecType(size);
+			add("clamp", new AbstractTypedFunction(type, new Type[]{Type.Float, type, Type.Float}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float a = functionReturn.floatReturn;
+					params[1].evaluateTo(context, functionReturn);
+					float[] b = floatVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					float c = functionReturn.floatReturn;
+					float[] out = new float[b.length];
+					for (int i = 0; i < b.length; i++) {
+						out[i] = op.apply(a, b[i], c);
+					}
+					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+			add("clamp", new AbstractTypedFunction(type, new Type[]{Type.Float, type, type}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float a = functionReturn.floatReturn;
+					params[1].evaluateTo(context, functionReturn);
+					float[] b = floatVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					float[] c = floatVecComponents(functionReturn.objectReturn);
+					float[] out = new float[b.length];
+					for (int i = 0; i < b.length; i++) {
+						out[i] = op.apply(a, b[i], c[i]);
+					}
+					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+		}
+	}
+
+	// Scalar-first int clamp forms (int, int, ivecN),
+	// (int, ivecN, int) and (int, ivecN, ivecN), at priority 1
+	// like the other ivec helpers so constructor operands do not
+	// go ambiguous. Components are copied out before the next
+	// parameter is evaluated; fresh result per evaluation.
+	static void addIntClampScalarFirstTernary(IntTernaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = intVecType(size);
+			add("clamp", new AbstractTypedFunction(type,
+					new Parameter[]{new Parameter(Type.Int), new Parameter(Type.Int), new Parameter(type)}, 1, true) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					int a = functionReturn.intReturn;
+					params[1].evaluateTo(context, functionReturn);
+					int b = functionReturn.intReturn;
+					params[2].evaluateTo(context, functionReturn);
+					int[] c = intVecComponents(functionReturn.objectReturn);
+					int[] out = new int[c.length];
+					for (int i = 0; i < c.length; i++) {
+						out[i] = op.apply(a, b, c[i]);
+					}
+					functionReturn.objectReturn = buildIntVec(out);
+				}
+			});
+			add("clamp", new AbstractTypedFunction(type,
+					new Parameter[]{new Parameter(Type.Int), new Parameter(type), new Parameter(Type.Int)}, 1, true) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					int a = functionReturn.intReturn;
+					params[1].evaluateTo(context, functionReturn);
+					int[] b = intVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					int c = functionReturn.intReturn;
+					int[] out = new int[b.length];
+					for (int i = 0; i < b.length; i++) {
+						out[i] = op.apply(a, b[i], c);
+					}
+					functionReturn.objectReturn = buildIntVec(out);
+				}
+			});
+			add("clamp", new AbstractTypedFunction(type,
+					new Parameter[]{new Parameter(Type.Int), new Parameter(type), new Parameter(type)}, 1, true) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					int a = functionReturn.intReturn;
+					params[1].evaluateTo(context, functionReturn);
+					int[] b = intVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					int[] c = intVecComponents(functionReturn.objectReturn);
+					int[] out = new int[b.length];
+					for (int i = 0; i < b.length; i++) {
+						out[i] = op.apply(a, b[i], c[i]);
+					}
+					functionReturn.objectReturn = buildIntVec(out);
 				}
 			});
 		}

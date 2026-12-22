@@ -69,6 +69,11 @@ public class PackDirectives {
 	// same garbage declaration rides every program that repeats it, so
 	// the rejection warning is bounded to once per name per pack.
 	private final Set<String> warnedInvalidScalarDirectives = new HashSet<>();
+	// Pass+buffer pairs already warned about in getExplicitFlips: that
+	// lookup runs per program source (bare and dimension-qualified) and
+	// per compile, so one unknown flip buffer would otherwise repeat
+	// its warning every time instead of once per pack.
+	private final Set<String> warnedUnknownFlipBuffers = new HashSet<>();
 
 	private PackDirectives(Set<Integer> supportedRenderTargets, PackShadowDirectives packShadowDirectives) {
 		this(new PackRenderTargetDirectives(supportedRenderTargets), packShadowDirectives);
@@ -178,6 +183,7 @@ public class PackDirectives {
 		textureMap = directives.textureMap;
 		bufferObjects = directives.bufferObjects;
 		warnedInvalidScalarDirectives.addAll(directives.warnedInvalidScalarDirectives);
+		warnedUnknownFlipBuffers.addAll(directives.warnedUnknownFlipBuffers);
 	}
 
     public boolean underwaterOverlay() {
@@ -387,14 +393,20 @@ public class PackDirectives {
 		// entry instead of throwing on the duplicate key an ImmutableMap
 		// builder rejects. The legacy spelling wins on conflict, matching
 		// getTextureScaleOverride and render-target directive acceptance,
-		// where the legacy name is applied after the modern one.
+		// where the legacy name is applied after the modern one. The
+		// capital-C shadowColor alias is applied before the canonical
+		// shadowcolor spelling for the same reason: the raw map's
+		// iteration order is not declaration order, so without the pass
+		// split a conflicting pair would resolve by hash order.
 		final Map<String, Boolean> explicitFlips = new LinkedHashMap<>();
 
-		for (boolean legacyPass : new boolean[]{false, true}) {
+		for (int spellingPass = 0; spellingPass < 3; spellingPass++) {
+			final int currentPass = spellingPass;
 			explicitFlipsStr.forEach((buffer, shouldFlip) -> {
-				boolean legacy = PackRenderTargetDirectives.LEGACY_RENDER_TARGETS.contains(buffer);
+				int category = PackRenderTargetDirectives.LEGACY_RENDER_TARGETS.contains(buffer) ? 2
+						: buffer.startsWith("shadowColor") ? 0 : 1;
 
-				if (legacy != legacyPass) {
+				if (category != currentPass) {
 					return;
 				}
 
@@ -403,7 +415,9 @@ public class PackDirectives {
 				if (target != null) {
 					explicitFlips.put(target, shouldFlip);
 				} else {
-					ShaderLogger.LOGGER.warn("Unknown buffer with ID " + buffer + " specified in flip directive for pass " + pass);
+					if (warnedUnknownFlipBuffers.add(pass + "\0" + buffer)) {
+						ShaderLogger.LOGGER.warn("Unknown buffer with ID " + buffer + " specified in flip directive for pass " + pass);
+					}
 				}
 			});
 		}
@@ -427,7 +441,10 @@ public class PackDirectives {
 			return "colortex" + legacy;
 		}
 
-		for (String prefix : new String[]{"colortex", "shadowcolor"}) {
+		// The capital-C shadowColor spelling is the same buffer as
+		// shadowcolor, as every shadowcolor directive already accepts;
+		// it canonicalises to the lowercase name the flip lookup uses.
+		for (String prefix : new String[]{"colortex", "shadowcolor", "shadowColor"}) {
 			if (buffer.startsWith(prefix)) {
 				int index;
 
@@ -442,12 +459,15 @@ public class PackDirectives {
 				// otherwise be stored verbatim, never match the colortex1
 				// lookup, and silently no-op instead of warning as unknown;
 				// colortex16 and beyond have no buffer at all, and neither
-				// do shadowcolor8 and beyond (only shadowcolor0..7 exist).
+				// do shadowcolor8 and beyond under either spelling.
 				boolean inRange = "colortex".equals(prefix)
 						? index < IrisLimits.MAX_COLOR_BUFFERS
 						: index < PackShadowDirectives.MAX_SHADOW_COLOR_BUFFERS_IRIS;
 
-				return index >= 0 && inRange && buffer.equals(prefix + index) ? buffer : null;
+				if (index < 0 || !inRange || !buffer.equals(prefix + index)) {
+					return null;
+				}
+				return "colortex".equals(prefix) ? buffer : "shadowcolor" + index;
 			}
 		}
 
