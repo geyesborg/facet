@@ -284,6 +284,7 @@ public class PackShadowDirectives {
 						value -> this.voxelDistance = value));
 
 		acceptHardwareFilteringSettings(directives, depthSamplingSettings);
+		acceptDepthClearSettings(directives, depthSamplingSettings);
 		acceptDepthMipmapSettings(directives, depthSamplingSettings);
 		acceptColorMipmapSettings(directives, colorSamplingSettings);
 		acceptDepthFilteringSettings(directives, depthSamplingSettings);
@@ -432,6 +433,28 @@ public class PackShadowDirectives {
 			String name = "shadowHardwareFiltering" + i;
 
 			directives.acceptConstBooleanDirective(name, samplers.get(i)::setHardwareFiltering);
+		}
+	}
+
+	/**
+	 * The depth counterparts of the shadowcolor clear directives: the
+	 * settings carry a clear flag and clear colour and the compiler reads
+	 * both into the shadowtex target specs, but no directive registered
+	 * them, so a declared shadowtex0Clear / ClearColor was silently
+	 * ignored. The singular spellings name sampler 0, mirroring
+	 * shadowtexMipmap / shadowtexNearest.
+	 */
+	private static void acceptDepthClearSettings(DirectiveHolder directives,
+			ImmutableList<DepthSamplingSettings> samplers) {
+		if (samplers.size() >= 1) {
+			directives.acceptConstBooleanDirective("shadowtexClear", samplers.get(0)::setClear);
+			directives.acceptConstVec4Directive("shadowtexClearColor", samplers.get(0)::setClearColor);
+		}
+
+		for (int i = 0; i < samplers.size(); i++) {
+			directives.acceptConstBooleanDirective("shadowtex" + i + "Clear", samplers.get(i)::setClear);
+			directives.acceptConstVec4Directive("shadowtex" + i + "ClearColor",
+					samplers.get(i)::setClearColor);
 		}
 	}
 
