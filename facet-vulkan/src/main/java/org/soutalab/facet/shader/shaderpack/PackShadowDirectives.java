@@ -251,9 +251,9 @@ public class PackShadowDirectives {
 		directives.acceptConstFloatDirective("shadowMapFov", fov -> acceptFov("shadowMapFov", fov));
 
 		directives.acceptCommentFloatDirective("SHADOWHPL",
-				distance -> acceptPositiveFinite("SHADOWHPL", distance, value -> this.distance = value));
+				distance -> acceptShadowDistance("SHADOWHPL", distance));
 		directives.acceptConstFloatDirective("shadowDistance",
-				distance -> acceptPositiveFinite("shadowDistance", distance, value -> this.distance = value));
+				distance -> acceptShadowDistance("shadowDistance", distance));
 		directives.acceptConstFloatDirective("shadowNearPlane",
 				nearPlane -> acceptPositiveFinite("shadowNearPlane", nearPlane,
 						value -> acceptShadowPlane("shadowNearPlane", value, true)));
@@ -284,6 +284,7 @@ public class PackShadowDirectives {
 						value -> this.voxelDistance = value));
 
 		acceptHardwareFilteringSettings(directives, depthSamplingSettings);
+		acceptDepthClearSettings(directives, depthSamplingSettings);
 		acceptDepthMipmapSettings(directives, depthSamplingSettings);
 		acceptColorMipmapSettings(directives, colorSamplingSettings);
 		acceptDepthFilteringSettings(directives, depthSamplingSettings);
@@ -322,6 +323,24 @@ public class PackShadowDirectives {
 		this.fov = value;
 	}
 
+	/**
+	 * The ortho shadow projection's scale is {@code 1 / distance}: a
+	 * positive finite distance below ~2.9e-39 makes that scale Infinity,
+	 * so it is refused like the other unusable scalars, keeping the
+	 * current distance and warning once per directive name.
+	 */
+	private void acceptShadowDistance(String name, float value) {
+		if (!Float.isFinite(value) || value <= 0.0f || !Float.isFinite(1.0f / value)) {
+			if (rejectionWarnOnce(name)) {
+				ShaderLogger.LOGGER.warn(
+						"Dropping shadow directive '{}': {} has no finite ortho scale, keeping {}",
+						name, value, this.distance);
+			}
+			return;
+		}
+		this.distance = value;
+	}
+
 	private void acceptPositiveFinite(String name, float value, FloatConsumer setter) {
 		if (!Float.isFinite(value) || value <= 0.0f) {
 			if (rejectionWarnOnce(name)) {
@@ -354,6 +373,24 @@ public class PackShadowDirectives {
 						"Dropping shadow directive '{}': {} would make shadowFarPlane ({})"
 								+ " <= shadowNearPlane ({}), keeping the current pair ({}, {})",
 						name, value, candidateFar, candidateNear, this.nearPlane, this.farPlane);
+			}
+			return;
+		}
+		// The pair must also keep the float projection depth row finite in
+		// either projection form (a fov may be declared by a later
+		// program): 2 / (far - near) overflows for a tiny pair and
+		// 2 * far * near / (far - near) for a huge one, either of which
+		// would install Infinity in the shadow projection.
+		float depthSpan = candidateFar - candidateNear;
+		if (!Float.isFinite(2.0f / depthSpan)
+				|| !Float.isFinite((candidateFar + candidateNear) / depthSpan)
+				|| !Float.isFinite(2.0f * candidateFar * candidateNear / depthSpan)) {
+			if (rejectionWarnOnce(name)) {
+				ShaderLogger.LOGGER.warn(
+						"Dropping shadow directive '{}': {} would make the shadow projection"
+								+ " depth row non-finite for the pair ({}, {}),"
+								+ " keeping the current pair ({}, {})",
+						name, value, candidateNear, candidateFar, this.nearPlane, this.farPlane);
 			}
 			return;
 		}
@@ -414,6 +451,28 @@ public class PackShadowDirectives {
 			String name = "shadowHardwareFiltering" + i;
 
 			directives.acceptConstBooleanDirective(name, samplers.get(i)::setHardwareFiltering);
+		}
+	}
+
+	/**
+	 * The depth counterparts of the shadowcolor clear directives: the
+	 * settings carry a clear flag and clear colour and the compiler reads
+	 * both into the shadowtex target specs, but no directive registered
+	 * them, so a declared shadowtex0Clear / ClearColor was silently
+	 * ignored. The singular spellings name sampler 0, mirroring
+	 * shadowtexMipmap / shadowtexNearest.
+	 */
+	private static void acceptDepthClearSettings(DirectiveHolder directives,
+			ImmutableList<DepthSamplingSettings> samplers) {
+		if (samplers.size() >= 1) {
+			directives.acceptConstBooleanDirective("shadowtexClear", samplers.get(0)::setClear);
+			directives.acceptConstVec4Directive("shadowtexClearColor", samplers.get(0)::setClearColor);
+		}
+
+		for (int i = 0; i < samplers.size(); i++) {
+			directives.acceptConstBooleanDirective("shadowtex" + i + "Clear", samplers.get(i)::setClear);
+			directives.acceptConstVec4Directive("shadowtex" + i + "ClearColor",
+					samplers.get(i)::setClearColor);
 		}
 	}
 
@@ -478,6 +537,14 @@ public class PackShadowDirectives {
 			directives.acceptConstBooleanDirective(name, samplers.get(i)::setNearest);
 
 			name = "shadow" + i + "MinMagNearest";
+
+			directives.acceptConstBooleanDirective(name, samplers.get(i)::setNearest);
+
+			// The shadowtex spelling of the same alias, beside
+			// shadowtex<i>Nearest above and shadowColor<i>MinMagNearest
+			// on the colour side: it was the one combination of the
+			// three name families with no consumer.
+			name = "shadowtex" + i + "MinMagNearest";
 
 			directives.acceptConstBooleanDirective(name, samplers.get(i)::setNearest);
 		}
