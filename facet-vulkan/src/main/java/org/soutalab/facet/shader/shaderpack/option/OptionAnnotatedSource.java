@@ -159,6 +159,15 @@ public final class OptionAnnotatedSource {
 			names.add("shadowcolor" + i + "Nearest");
 			names.add("shadowColor" + i + "Nearest");
 			names.add("shadowColor" + i + "MinMagNearest");
+			// The Clear/Format names the directive layer reads for the same
+			// buffers (PackShadowDirectives.acceptBufferDirectives, both
+			// spellings): without them those declarations were rejected as
+			// unrecognized options while their Mipmap/Nearest neighbours
+			// were configurable.
+			names.add("shadowcolor" + i + "Clear");
+			names.add("shadowColor" + i + "Clear");
+			names.add("shadowcolor" + i + "Format");
+			names.add("shadowColor" + i + "Format");
 			names.add("shadowcolor" + i + "MinMagNearest");
 		}
 		// The colour-buffer names the directive layer reads the same way:
