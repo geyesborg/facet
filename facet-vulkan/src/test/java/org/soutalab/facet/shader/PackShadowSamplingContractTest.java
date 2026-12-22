@@ -13,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -374,5 +375,34 @@ class PackShadowSamplingContractTest {
             assertTrue(target(compiled, "shadowtex1").hardwareFiltering(),
                     "a per-sampler override without a base directive leaves the other sampler filtered");
         }
+    }
+
+    @Test
+    void singularMinMagNearestAliasesMarkTheFirstTargets(@TempDir Path tempDir) throws IOException {
+        Path shaders = writePack(tempDir, shadowFsh("""
+                const bool shadowMinMagNearest = true;
+                const bool shadowcolorMinMagNearest = true;
+                """));
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            assertTrue(target(compiled, "shadowtex0").nearestFilter(),
+                    "shadowMinMagNearest is the singular alias for shadowtex0 nearest");
+            assertFalse(target(compiled, "shadowtex1").nearestFilter());
+            assertTrue(target(compiled, "shadowcolor0").nearestFilter(),
+                    "shadowcolorMinMagNearest is the singular alias for shadowcolor0 nearest");
+            assertFalse(target(compiled, "shadowcolor1").nearestFilter());
+        }
+
+        // The same names are configurable options, not rejected declarations.
+        var options = new org.soutalab.facet.shader.shaderpack.option.OptionAnnotatedSource(
+                "const bool shadowMinMagNearest = true;\n"
+                        + "const bool shadowcolorMinMagNearest = true;\n"
+                        + "const bool shadowColorMinMagNearest = false;\n");
+        var names = options.getBooleanOptions().values().stream()
+                .map(org.soutalab.facet.shader.shaderpack.option.BooleanOption::getName)
+                .collect(java.util.stream.Collectors.toSet());
+        assertEquals(java.util.Set.of("shadowMinMagNearest", "shadowcolorMinMagNearest",
+                "shadowColorMinMagNearest"), names);
     }
 }
