@@ -214,8 +214,7 @@ final class ClsScreen {
             warn("optional file customloadingscreen_tips.txt ignored: " + error.getMessage());
             tipFile = null;
         }
-        this.tips = tipFile == null ? List.of() : tipFile.lines().map(String::strip)
-                .filter(line -> !line.isEmpty() && !line.startsWith("#")).limit(2048).toList();
+        this.tips = tipFile == null ? List.of() : parseTips(tipFile);
         readLanguage("en_us");
         if (language != null && !language.equals("en_us") && language.matches("[a-zA-Z0-9_]+")) readLanguage(language);
 
@@ -293,6 +292,31 @@ final class ClsScreen {
         int start = 0;
         while (start < text.length() && isAsciiWhitespace(text.charAt(start))) start++;
         return text.substring(start);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000b' || c == '\f' || c == '\r';
+    }
+
+    /**
+     * Parses {@code customloadingscreen_tips.txt} lines, skipping blank and
+     * {@code #} comment lines. Only ASCII whitespace is stripped around a
+     * tip: {@code String.strip} also removes Unicode whitespace and the
+     * U+001C-U+001F separators, so an em-space or separator-padded tip was
+     * shown canonical and a padded comment line was dropped as a comment,
+     * instead of the pad being kept.
+     */
+    static List<String> parseTips(String tipFile) {
+        return tipFile.lines().map(ClsScreen::asciiStrip)
+                .filter(line -> !line.isEmpty() && !line.startsWith("#")).limit(2048).toList();
+    }
+
+    static String asciiStrip(String text) {
+        int start = 0;
+        int end = text.length();
+        while (start < end && isAsciiWhitespace(text.charAt(start))) start++;
+        while (end > start && isAsciiWhitespace(text.charAt(end - 1))) end--;
+        return text.substring(start, end);
     }
 
     private static boolean isAsciiWhitespace(char c) {
