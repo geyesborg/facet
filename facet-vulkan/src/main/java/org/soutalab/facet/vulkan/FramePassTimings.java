@@ -437,6 +437,17 @@ public final class FramePassTimings {
     private static final long[][] topLevel = new long[TOP_LEVEL.length][CAPACITY];
     private static final long[][] inside = new long[INSIDE.length][CAPACITY];
     private static final long[] residuals = new long[CAPACITY];
+    // q-facet-v040-2494 (seat C): the pass split's clock is thread CPU time, so time the client
+    // thread spends blocked (present/acquire/fence waits, the frame limiter, tick work between
+    // frames) never appears in any bracket above. These two wall-clock rings close that gap:
+    // interFrameWall is beginFrame-to-previous-endFrame, frameWall is this bracket's wall span.
+    // frameInterval(wall) ~= frameWall + interFrameWall, and frameWall - frame(CPU) is the
+    // in-frame blocked time; together they attribute the previously unmeasured difference.
+    private static final long[] interFrameWalls = new long[CAPACITY];
+    private static final long[] frameWalls = new long[CAPACITY];
+    private static long lastEndWallNanos;
+    private static long pendingInterFrameWall;
+    private static long frameStartWallNanos;
     /** Whether each ring slot's frame was a tick frame (a client tick ended since the previous frame). */
     private static final boolean[] tickFrameRing = new boolean[CAPACITY];
     private static int written;
@@ -891,6 +902,8 @@ public final class FramePassTimings {
         Arrays.fill(currentTopLevel, 0L);
         Arrays.fill(currentInside, 0L);
         frameStart = clockNanos();
+        frameStartWallNanos = System.nanoTime();
+        pendingInterFrameWall = lastEndWallNanos == 0L ? 0L : Math.max(0L, frameStartWallNanos - lastEndWallNanos);
     }
 
     /** Closes the frame bracket and files the frame's record. */
@@ -904,6 +917,12 @@ public final class FramePassTimings {
         int slot = written % CAPACITY;
         frameTotals[slot] = currentFrameTotal;
         residuals[slot] = residual;
+        long endWallNanos = System.nanoTime();
+        frameWalls[slot] = frameStartWallNanos == 0L ? 0L : Math.max(0L, endWallNanos - frameStartWallNanos);
+        interFrameWalls[slot] = pendingInterFrameWall;
+        lastEndWallNanos = endWallNanos;
+        frameStartWallNanos = 0L;
+        pendingInterFrameWall = 0L;
         for (int i = 0; i < TOP_LEVEL.length; i++) topLevel[i][slot] = currentTopLevel[i];
         for (int i = 0; i < INSIDE.length; i++) inside[i][slot] = currentInside[i];
         tickFrameRing[slot] = tickSinceLastFrame;
@@ -1795,6 +1814,12 @@ public final class FramePassTimings {
         text.append(" residual[p50=").append(ms(percentile(residuals, n, 0.50)))
                 .append(" p95=").append(ms(percentile(residuals, n, 0.95)))
                 .append(" worst=").append(ms(worst(residuals, n))).append(']');
+        text.append(" frameWall[p50=").append(ms(percentile(frameWalls, n, 0.50)))
+                .append(" p95=").append(ms(percentile(frameWalls, n, 0.95)))
+                .append(" worst=").append(ms(worst(frameWalls, n))).append(']');
+        text.append(" interFrameWall[p50=").append(ms(percentile(interFrameWalls, n, 0.50)))
+                .append(" p95=").append(ms(percentile(interFrameWalls, n, 0.95)))
+                .append(" worst=").append(ms(worst(interFrameWalls, n))).append(']');
         return text.toString();
     }
 
