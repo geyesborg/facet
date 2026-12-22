@@ -730,7 +730,7 @@ public final class RenderTargetRegistry {
             float clearAlpha,
             float clearDepth) {
         public NamedTargetSpec {
-            if (name == null || name.isBlank()) {
+            if (name == null || isAsciiBlank(name)) {
                 throw new IllegalArgumentException("named target name must not be blank");
             }
             if (kind == null || formatClass == null || sizing == null || clearPolicy == null) {
@@ -754,6 +754,19 @@ public final class RenderTargetRegistry {
                     || clearDepth < 0.0f || clearDepth > 1.0f) {
                 throw new IllegalArgumentException("named target clear values must be finite and depth in [0, 1]");
             }
+        }
+
+        // Name whitespace is ASCII: a Unicode-whitespace/FS-GS-RS-US-only name is a literal
+        // name (it then misses lookup like any differing name), not a blank one. String.isBlank
+        // also reads those forms as blank.
+        private static boolean isAsciiBlank(String value) {
+            for (int i = 0; i < value.length(); i++) {
+                char c = value.charAt(i);
+                if (c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != '\u000b' && c != '\u000c') {
+                    return false;
+                }
+            }
+            return true;
         }
 
         public static NamedTargetSpec color(String name, TargetFormatClass formatClass, TargetSizing sizing,
