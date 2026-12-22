@@ -114,7 +114,7 @@ public final class PackFont {
         boolean[] canonicalWidth = new boolean[overrides.length];
         for (int pass = 0; pass < 2; pass++) {
             for (String key : keys) {
-                if (!key.regionMatches(true, 0, "width.", 0, "width.".length())) continue;
+                if (!asciiStartsWithIgnoreCase(key, "width.")) continue;
                 boolean canonical = key.startsWith("width.");
                 if ((pass == 0) != canonical) continue;
                 try {
@@ -148,15 +148,15 @@ public final class PackFont {
         String blur = properties.getProperty("blur");
         if (blur == null) {
             for (String key : keys) {
-                if (key.equalsIgnoreCase("blur")) {
+                if (asciiEqualsIgnoreCase(key, "blur")) {
                     blur = properties.getProperty(key);
                     break;
                 }
             }
         }
         blur = blur == null ? "" : asciiTrim(blur);
-        boolean blurOn = blur.equalsIgnoreCase("true") || blur.equalsIgnoreCase("on");
-        boolean blurOff = blur.equalsIgnoreCase("false") || blur.equalsIgnoreCase("off");
+        boolean blurOn = asciiEqualsIgnoreCase(blur, "true") || asciiEqualsIgnoreCase(blur, "on");
+        boolean blurOff = asciiEqualsIgnoreCase(blur, "false") || asciiEqualsIgnoreCase(blur, "off");
         if (!alternate && !hd && !hasOverrides && !blurOn) return null;
         boolean linear = !blurOff && (hd || blurOn);
         int cell = image.getWidth() / GRID;
@@ -176,6 +176,26 @@ public final class PackFont {
             advances[index] = overrides[index] >= 0 ? overrides[index] : index == 32 ? 4 : Math.round(measured) + 1;
         }
         return new Metrics(ink, advances, linear);
+    }
+
+    // Sidecar keys/values are ASCII: regionMatches(true)/equalsIgnoreCase
+    // also fold Unicode lookalikes (dotless ı -> I, long ſ -> S), so a
+    // a dotless-i width key or a long-s false value would land as the
+    // canonical spelling. Match ASCII case only.
+    private static boolean asciiEqualsIgnoreCase(String value, String canonical) {
+        return value.length() == canonical.length()
+                && asciiStartsWithIgnoreCase(value, canonical);
+    }
+
+    private static boolean asciiStartsWithIgnoreCase(String value, String prefix) {
+        if (value.length() < prefix.length()) return false;
+        for (int i = 0; i < prefix.length(); i++) {
+            char c = value.charAt(i);
+            char want = prefix.charAt(i);
+            if (c >= 'A' && c <= 'Z') c = (char) (c + ('a' - 'A'));
+            if (c != want) return false;
+        }
+        return true;
     }
 
     // Properties whitespace is ASCII: String.strip also removes Unicode
