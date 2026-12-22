@@ -141,7 +141,32 @@ public class LanguageMap {
 	}
 
 	private static String normaliseLanguage(String language) {
-		return language.trim().toLowerCase(Locale.ROOT).replace('-', '_');
+		return asciiTrim(language).toLowerCase(Locale.ROOT).replace('-', '_');
+	}
+
+	/**
+	 * Trim ASCII whitespace only: {@code String.trim} also removes every
+	 * control at or below space, so a control-padded {@code .lang} filename
+	 * or language request landed as the canonical code instead of missing
+	 * like an em-space pad.
+	 */
+	private static String asciiTrim(String value) {
+		int start = 0;
+		int end = value.length();
+
+		while (start < end && isAsciiWhitespace(value.charAt(start))) {
+			start++;
+		}
+
+		while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+			end--;
+		}
+
+		return value.substring(start, end);
+	}
+
+	private static boolean isAsciiWhitespace(char c) {
+		return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0x0B || c == '\f';
 	}
 
 	public Map<String, String> getTranslations(String language) {
