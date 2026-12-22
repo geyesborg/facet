@@ -147,7 +147,7 @@ final class AtlasWriteJournal {
         if (raw == null) {
             return null;
         }
-        String value = raw.trim();
+        String value = asciiTrim(raw);
         if (value.isEmpty()) {
             return null;
         }
@@ -160,13 +160,13 @@ final class AtlasWriteJournal {
         }
         int[][] cells = new int[parts.length][];
         for (int i = 0; i < parts.length; i++) {
-            String[] coords = parts[i].trim().split(",");
+            String[] coords = asciiTrim(parts[i]).split(",");
             if (coords.length != 2) {
                 return null;
             }
             try {
-                int u = Integer.parseInt(coords[0].trim());
-                int v = Integer.parseInt(coords[1].trim());
+                int u = Integer.parseInt(asciiTrim(coords[0]));
+                int v = Integer.parseInt(asciiTrim(coords[1]));
                 if (u < 0 || v < 0) {
                     return null;
                 }
@@ -176,6 +176,27 @@ final class AtlasWriteJournal {
             }
         }
         return cells;
+    }
+
+    /**
+     * Trims ASCII whitespace (space/tab/CR/LF/VT/FF) only, unlike
+     * {@code String.trim} removing every control at or below space and
+     * landing a control-padded poison value as canonical.
+     */
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000b' || c == '\f' || c == '\r';
     }
 
     /**
