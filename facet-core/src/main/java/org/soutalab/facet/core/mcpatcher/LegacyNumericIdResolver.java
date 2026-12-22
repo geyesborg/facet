@@ -66,7 +66,7 @@ public interface LegacyNumericIdResolver {
 
     /** The numeric id a bare or {@code minecraft:}-prefixed token names, else null. */
     static Integer numericId(String token) {
-        String t = token.trim().toLowerCase(Locale.ROOT);
+        String t = asciiTrim(token).toLowerCase(Locale.ROOT);
         if (t.startsWith("minecraft:")) {
             t = t.substring("minecraft:".length());
         }
@@ -87,7 +87,7 @@ public interface LegacyNumericIdResolver {
      * as written, so it refuses by name rather than installing dead.
      */
     static boolean isNumericForm(String token) {
-        String t = token.trim().toLowerCase(Locale.ROOT);
+        String t = asciiTrim(token).toLowerCase(Locale.ROOT);
         if (t.startsWith("minecraft:")) {
             t = t.substring("minecraft:".length());
         }
@@ -108,5 +108,31 @@ public interface LegacyNumericIdResolver {
 
     private static String stripSign(String s) {
         return s.startsWith("-") || s.startsWith("+") ? s.substring(1) : s;
+    }
+
+    // Properties whitespace is ASCII: String.trim also strips the
+    // FS-GS-RS-US controls and every control at or below space, so a
+    // numeric token padded with one (a properties unicode escape
+    // decodes to it, and the token layers above now leave it in
+    // place) resolved to the registry name as if canonical, and a
+    // control-padded signed/metadata form refused by name as if
+    // canonical. Strip space/tab/CR/LF/VT/FF only; control padding
+    // stays in the token and it passes through as a named token,
+    // like an em-space pad already does.
+    private static String asciiTrim(String text) {
+        int start = 0;
+        int end = text.length();
+        while (start < end && isAsciiWhitespace(text.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(text.charAt(end - 1))) {
+            end--;
+        }
+        return text.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r'
+                || c == '\u000B' || c == '\f';
     }
 }
