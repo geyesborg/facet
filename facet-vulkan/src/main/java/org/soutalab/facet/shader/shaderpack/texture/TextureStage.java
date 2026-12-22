@@ -49,8 +49,12 @@ public enum TextureStage {
 		// raw-definition tokens in the same directive are
 		// case-normalised, so recognise it stripped any-case
 		// instead of warning unknown stage and dropping the
-		// custom texture.
-		return switch (name.trim().toLowerCase(java.util.Locale.ROOT)) {
+		// custom texture. Properties whitespace is ASCII:
+		// String.trim also removes every control at or below
+		// space, so a control-padded stage landed as canonical
+		// even though an em-space pad already misses and warns
+		// unknown stage. Trim ASCII whitespace only.
+		return switch (asciiTrim(name).toLowerCase(java.util.Locale.ROOT)) {
 			case "setup" -> Optional.of(SETUP);
 			case "begin" -> Optional.of(BEGIN);
 			case "shadowcomp" -> Optional.of(SHADOWCOMP);
@@ -60,5 +64,21 @@ public enum TextureStage {
 			case "composite" -> Optional.of(COMPOSITE_AND_FINAL);
 			default -> Optional.empty();
 		};
+	}
+
+	private static String asciiTrim(String value) {
+		int start = 0;
+		int end = value.length();
+		while (start < end && isAsciiWhitespace(value.charAt(start))) {
+			start++;
+		}
+		while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+			end--;
+		}
+		return value.substring(start, end);
+	}
+
+	private static boolean isAsciiWhitespace(char c) {
+		return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0x0b || c == '\f';
 	}
 }
