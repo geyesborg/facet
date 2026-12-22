@@ -115,7 +115,7 @@ final class QueueFamilySelection {
         if (probeValue == null) {
             return true;
         }
-        String trimmed = probeValue.trim();
+        String trimmed = asciiTrim(probeValue);
         if (trimmed.isEmpty()) {
             return true;
         }
@@ -148,5 +148,22 @@ final class QueueFamilySelection {
             return "no-timeline-semaphore";
         }
         return "dedicated";
+    }
+
+    /** Trims ASCII whitespace only, so a control pad stays attached and the value misses like an em-space pad. */
+    private static String asciiTrim(String s) {
+        int start = 0;
+        int end = s.length();
+        while (start < end && isAsciiWhitespace(s.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(s.charAt(end - 1))) {
+            end--;
+        }
+        return s.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\u000b' || c == '\f';
     }
 }
