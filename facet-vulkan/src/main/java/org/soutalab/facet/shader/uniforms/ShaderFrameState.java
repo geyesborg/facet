@@ -127,7 +127,7 @@ public final class ShaderFrameState {
     public int dimensionId = 0;
     public float sunAngle = 0.25f;
     public float shadowAngle = 0.25f;
-    public float skyAngle = 0.0f;
+    public float skyAngle = 0.25f;
 
     /**
      * The frame's raw celestial angle exactly as the world reported it (0 at
