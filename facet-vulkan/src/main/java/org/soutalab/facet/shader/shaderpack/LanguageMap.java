@@ -137,7 +137,11 @@ public class LanguageMap {
 
 	private String lookup(String language, String key) {
 		Map<String, String> map = translationMaps.get(language);
-		return map == null ? null : map.get(key);
+		String value = map == null ? null : map.get(key);
+		// A blank entry is an untranslated stub, not a label: returning it
+		// blanked the option instead of falling back to en_us (or, in
+		// en_us itself, to the caller's raw label).
+		return value == null || value.isBlank() ? null : value;
 	}
 
 	private static String normaliseLanguage(String language) {
