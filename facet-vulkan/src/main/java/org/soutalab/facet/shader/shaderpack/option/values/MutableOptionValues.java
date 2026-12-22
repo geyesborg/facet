@@ -60,7 +60,7 @@ public class MutableOptionValues implements OptionValues {
 			// profile booleans already canonicalise any case, so
 			// recognise the spelling stripped any-case instead of
 			// reading it as invalid and keeping the default.
-			String token = value.trim();
+			String token = asciiTrim(value);
 			if (token.equalsIgnoreCase("false") || token.equals("0")) {
 				booleanValue = OptionalBoolean.FALSE;
 			} else if (token.equalsIgnoreCase("true") || token.equals("1")) {
@@ -136,5 +136,23 @@ public class MutableOptionValues implements OptionValues {
 	@Override
 	public OptionSet getOptionSet() {
 		return options;
+	}
+
+	/** Trims ASCII whitespace only; control pads stay part of the token. */
+	private static String asciiTrim(String value) {
+		int start = 0;
+		int end = value.length();
+		while (start < end && isAsciiWhitespace(value.charAt(start))) {
+			start++;
+		}
+		while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+			end--;
+		}
+		return value.substring(start, end);
+	}
+
+	private static boolean isAsciiWhitespace(char c) {
+		return c == ' ' || c == '\t' || c == '\n' || c == '\u000b'
+				|| c == '\f' || c == '\r';
 	}
 }
