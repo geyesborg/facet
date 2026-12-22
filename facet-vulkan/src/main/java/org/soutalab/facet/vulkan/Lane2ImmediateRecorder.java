@@ -133,7 +133,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (propertyValue == null) {
             return null;
         }
-        String name = propertyValue.trim();
+        // Property whitespace is ASCII: String.trim also removes every
+        // control at or below space, so a U+001C/U+0000-padded name
+        // canonicalised and forced the class instead of reading as an
+        // unrecognised name ignored like any mistyped A/B arm.
+        String name = facet$asciiTrim(propertyValue);
         if (name.isEmpty() || name.equalsIgnoreCase("default")) {
             return null;
         }
@@ -143,6 +147,23 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             }
         }
         return null;
+    }
+
+    /** {@code value} with ASCII whitespace (space/tab/CR/LF/VT/FF) trimmed from both ends. */
+    private static String facet$asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && facet$isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && facet$isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean facet$isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000B' || c == '\f';
     }
 
 
