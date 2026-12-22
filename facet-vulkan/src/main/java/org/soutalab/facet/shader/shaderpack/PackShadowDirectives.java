@@ -312,7 +312,14 @@ public class PackShadowDirectives {
 	}
 
 	private void acceptFov(String name, float value) {
-		if (!Float.isFinite(value) || value <= 0.0f || value >= 180.0f) {
+		// A positive fov can still be too small to project with: the
+		// feeder builds the perspective scale as 1/tan(fov/2) in float,
+		// and below ~3e-37 degrees that reciprocal overflows to
+		// Infinity, installing a non-finite shadow projection from a
+		// declaration this check used to accept as in range.
+		boolean finiteScale = Float.isFinite(value) && value > 0.0f && value < 180.0f
+				&& Float.isFinite((float) (1.0 / Math.tan(Math.toRadians(value) / 2.0)));
+		if (!finiteScale) {
 			if (rejectionWarnOnce(name)) {
 				ShaderLogger.LOGGER.warn(
 						"Dropping shadow directive '{}': {} is not a finite fov in (0, 180), keeping {}",
