@@ -1674,20 +1674,26 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      * fall back to the raw registry id while a pack is active (design ruling:
      * NEON-MCENTITY-RULING-2026-12-02, form B; the pack's logical id space and the
      * Forge registry id space must never share one scalar). The raw registry id is
-     * used only when there are no pack settings at all - or for a block with no
-     * registry name - exactly what the column held before the connection existed.
+     * used only when there are no pack settings at all - exactly what the column
+     * held before the connection existed. A block with no registry name under a
+     * pack cannot be looked up, so it resolves to the packed unmapped id like any
+     * other unmapped block; the raw registry id there is not in packed form and
+     * the shader would decode it as an arbitrary material.
      */
     private static short packMcEntity(Block block, IBlockState state, boolean liquid,
             @org.jetbrains.annotations.Nullable
             org.soutalab.facet.shader.block_rendering.BlockRenderingSettings packSettings) {
         if (packSettings != null) {
             net.minecraft.util.ResourceLocation name = block.getRegistryName();
-            if (name != null) {
-                return packSettings.packMcEntityShort(
-                        new org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId(
-                                name.getNamespace(), name.getPath()),
-                        block.getMetaFromState(state), liquid);
+            if (name == null) {
+                // Packed UNMAPPED_ID (-1): ((id + 1) << 1) | fluid, so only
+                // the fluid bit survives.
+                return (short) (liquid ? 1 : 0);
             }
+            return packSettings.packMcEntityShort(
+                    new org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId(
+                            name.getNamespace(), name.getPath()),
+                    block.getMetaFromState(state), liquid);
         }
         return (short) Block.getIdFromBlock(block);
     }
