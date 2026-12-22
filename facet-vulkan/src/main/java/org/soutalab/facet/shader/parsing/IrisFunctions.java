@@ -1759,6 +1759,13 @@ public class IrisFunctions {
 			// Under-filled forms (vec4(ivec2)) stay unregistered.
 			addVectorConversionConstructors();
 
+			// Cross-type mixed vector constructors: one cross-type
+			// vector argument beside target-type scalars, e.g.
+			// vec4(ivec2(1, 2), 3.0, 4.0). Only same-type mixed
+			// shapes and the single-argument conversions above were
+			// registered, so these dropped the custom uniform.
+			addCrossTypeMixedVectorConstructors();
+
 			// GLSL splat, mixed and truncating boolean-vector
 			// constructors: bvec2(true), bvec3(flags, true),
 			// bvec4(bvec2, bvec2), bvec2(flags3). Only the
@@ -2946,6 +2953,132 @@ public class IrisFunctions {
 				}
 			}
 		}
+	}
+
+	// Cross-type mixed vector constructors: exactly one cross-type
+	// vector argument, the remaining arguments target-type scalars,
+	// first reaching the result size at the last argument (excess
+	// in a trailing cross-type vector truncates, as in the
+	// same-type mixed shapes). Kinds: 0 = float (vec), 1 = int
+	// (ivec), 2 = bool (bvec); conversion semantics match
+	// convertVector. Under-filled shapes stay unregistered.
+	static void addCrossTypeMixedVectorConstructors() {
+		String[] names = {"vec", "ivec", "bvec"};
+		for (int target = 0; target < 3; target++) {
+			for (int source = 0; source < 3; source++) {
+				if (source == target) {
+					continue;
+				}
+				for (int targetSize = 2; targetSize <= 4; targetSize++) {
+					for (int sourceSize = 2; sourceSize <= 4; sourceSize++) {
+						for (int before = 0; before < targetSize; before++) {
+							int after = targetSize - before - sourceSize;
+							boolean trailing = after <= 0;
+							if (!trailing && before + sourceSize >= targetSize) {
+								continue;
+							}
+							if (trailing) {
+								after = 0;
+							}
+							if (before == 0 && after == 0) {
+								// The single-argument conversion form.
+								continue;
+							}
+							Type[] parameterTypes = new Type[before + 1 + after];
+							Type scalarType = switch (target) {
+								case 0 -> Type.Float;
+								case 1 -> Type.Int;
+								default -> Type.Boolean;
+							};
+							Arrays.fill(parameterTypes, scalarType);
+							parameterTypes[before] = vectorTypeOfKind(source, sourceSize);
+							int targetKind = target;
+							int sourceKind = source;
+							int resultSize = targetSize;
+							int crossIndex = before;
+						int crossSize = sourceSize;
+							add(names[target] + targetSize, new AbstractTypedFunction(
+									vectorTypeOfKind(target, targetSize), parameterTypes) {
+								@Override
+								public void evaluateTo(Expression[] params, FunctionContext context,
+										FunctionReturn functionReturn) {
+									Object[] converted = new Object[params.length];
+									for (int i = 0; i < params.length; i++) {
+										params[i].evaluateTo(context, functionReturn);
+										if (i == crossIndex) {
+											converted[i] = convertVector(functionReturn.objectReturn,
+													sourceKind, targetKind,
+													Math.min(crossSize, resultSize));
+										} else if (targetKind == 0) {
+											converted[i] = functionReturn.floatReturn;
+										} else if (targetKind == 1) {
+											converted[i] = functionReturn.intReturn;
+										} else {
+											converted[i] = functionReturn.booleanReturn;
+										}
+									}
+									functionReturn.objectReturn = assembleMixedVector(
+											converted, crossIndex, targetKind, resultSize);
+								}
+
+							});
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Assembles a cross-type mixed constructor result: scalar
+	// arguments in order, the converted cross-type vector's
+	// components at its position, truncated to the result size.
+	private static Object assembleMixedVector(Object[] converted, int crossIndex, int targetKind, int size) {
+		if (targetKind == 0) {
+			float[] out = new float[size];
+			int cursor = 0;
+			for (int i = 0; i < converted.length && cursor < size; i++) {
+				if (i == crossIndex) {
+					for (float component : floatVecComponents(converted[i])) {
+						if (cursor < size) {
+							out[cursor++] = component;
+						}
+					}
+				} else {
+					out[cursor++] = (Float) converted[i];
+				}
+			}
+			return buildFloatVec(out);
+		}
+		if (targetKind == 1) {
+			int[] out = new int[size];
+			int cursor = 0;
+			for (int i = 0; i < converted.length && cursor < size; i++) {
+				if (i == crossIndex) {
+					for (int component : intVecComponents(converted[i])) {
+						if (cursor < size) {
+							out[cursor++] = component;
+						}
+					}
+				} else {
+					out[cursor++] = (Integer) converted[i];
+				}
+			}
+			return buildIntVec(out);
+		}
+		boolean[] out = new boolean[size];
+		int cursor = 0;
+		for (int i = 0; i < converted.length && cursor < size; i++) {
+			if (i == crossIndex) {
+				for (boolean component : (boolean[]) converted[i]) {
+					if (cursor < size) {
+						out[cursor++] = component;
+					}
+				}
+			} else {
+				out[cursor++] = (Boolean) converted[i];
+			}
+		}
+		return out;
 	}
 
 	private static VectorType vectorTypeOfKind(int kind, int size) {
