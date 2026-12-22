@@ -4,51 +4,35 @@ import org.soutalab.facet.shader.ShaderLogger;
 import org.joml.Vector2f;
 import org.joml.Vector3i;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
 public class ComputeDirectiveParser {
 	public static void setComputeWorkGroups(ComputeSource source, ConstDirectiveParser.ConstDirective directive) {
-		if (!directive.getValue().startsWith("ivec3")) {
+		List<String> parts = flattenConstructor(directive.getValue(), "ivec3",
+				Map.of("ivec2", 2, "ivec3", 3));
+		if (parts == null) {
 			ShaderLogger.LOGGER.error("Failed to process " + directive + ": value was not a valid ivec3 constructor");
 			return;
 		}
 
-		String ivec3Args = directive.getValue().substring("ivec3".length()).trim();
-
-		if (!ivec3Args.startsWith("(") || !ivec3Args.endsWith(")")) {
-			ShaderLogger.LOGGER.error("Failed to process " + directive + ": value was not a valid ivec3 constructor");
-			return;
-		}
-
-		ivec3Args = ivec3Args.substring(1, ivec3Args.length() - 1);
-
-		// Limit -1 keeps the trailing empty segment: without it
-		// ivec3(2, 2, 2,) splits to three arguments and lands as
-		// the genuine dispatch (and ivec3(4,) as the splat),
-		// silently overwriting an earlier valid declaration - the
-		// trailing alias shape the variable./uniform. handlers
-		// refuse. The empty argument then fails arity below.
-		String[] parts = ivec3Args.split(",", -1);
-
-		for (int i = 0; i < parts.length; i++) {
-			parts[i] = parts[i].trim();
-		}
-
-		if (parts.length == 1) {
+		if (parts.size() == 1) {
 			// GLSL splat: ivec3(1) repeats the one scalar in every component.
-			String only = parts[0];
-			parts = new String[3];
-			java.util.Arrays.fill(parts, only);
+			String only = parts.get(0);
+			parts = List.of(only, only, only);
 		}
 
-		if (parts.length != 3) {
+		if (parts.size() != 3) {
 			ShaderLogger.LOGGER.error("Failed to process " + directive +
-				": expected 3 arguments to a ivec3 constructor, got " + parts.length);
+					": expected 3 arguments to a ivec3 constructor, got " + parts.size());
 			return;
 		}
 
 		try {
-			int groupsX = ConstDirectiveParser.parseGlslInt(parts[0]);
-			int groupsY = ConstDirectiveParser.parseGlslInt(parts[1]);
-			int groupsZ = ConstDirectiveParser.parseGlslInt(parts[2]);
+			int groupsX = ConstDirectiveParser.parseGlslInt(parts.get(0));
+			int groupsY = ConstDirectiveParser.parseGlslInt(parts.get(1));
+			int groupsZ = ConstDirectiveParser.parseGlslInt(parts.get(2));
 			// A zero axis is not a legal Vulkan dispatch and a negative
 			// one is not a group count at all: the executor used to clamp
 			// zero to one group silently, and a negative count threw out
@@ -68,45 +52,28 @@ public class ComputeDirectiveParser {
 	}
 
 	public static void setComputeWorkGroupsRelative(ComputeSource source, ConstDirectiveParser.ConstDirective directive) {
-		if (!directive.getValue().startsWith("vec2")) {
+		List<String> parts = flattenConstructor(directive.getValue(), "vec2",
+				Map.of("vec2", 2));
+		if (parts == null) {
 			ShaderLogger.LOGGER.error("Failed to process " + directive + ": value was not a valid vec2 constructor");
 			return;
 		}
 
-		String vec2Args = directive.getValue().substring("vec2".length()).trim();
-
-		if (!vec2Args.startsWith("(") || !vec2Args.endsWith(")")) {
-			ShaderLogger.LOGGER.error("Failed to process " + directive + ": value was not a valid vec2 constructor");
-			return;
-		}
-
-		vec2Args = vec2Args.substring(1, vec2Args.length() - 1);
-
-		// Trailing-comma sibling of the ivec3 form above: split
-		// with limit -1 so vec2(0.5, 0.5,) and vec2(0.5,) refuse
-		// by arity instead of aliasing the genuine dispatch.
-		String[] parts = vec2Args.split(",", -1);
-
-		for (int i = 0; i < parts.length; i++) {
-			parts[i] = parts[i].trim();
-		}
-
-		if (parts.length == 1) {
+		if (parts.size() == 1) {
 			// GLSL splat: vec2(1) repeats the one scalar in every component.
-			String only = parts[0];
-			parts = new String[2];
-			java.util.Arrays.fill(parts, only);
+			String only = parts.get(0);
+			parts = List.of(only, only);
 		}
 
-		if (parts.length != 2) {
+		if (parts.size() != 2) {
 			ShaderLogger.LOGGER.error("Failed to process " + directive +
-				": expected 2 arguments to a vec2 constructor, got " + parts.length);
+					": expected 2 arguments to a vec2 constructor, got " + parts.size());
 			return;
 		}
 
 		try {
-			float scaleX = Float.parseFloat(parts[0]);
-			float scaleY = Float.parseFloat(parts[1]);
+			float scaleX = Float.parseFloat(parts.get(0));
+			float scaleY = Float.parseFloat(parts.get(1));
 			// Float.parseFloat also accepts Infinity/NaN spellings and
 			// overflowing literals (1e40) yield Infinity. A non-finite or
 			// non-positive fraction of the extent is not a dispatch shape:
@@ -122,5 +89,92 @@ public class ComputeDirectiveParser {
 		} catch (NumberFormatException e) {
 			ShaderLogger.LOGGER.error("Failed to process " + directive, e);
 		}
+	}
+
+	/**
+	 * The scalar components of a constructor value, flattening nested
+	 * constructors: GLSL builds an ivec3 from smaller vectors
+	 * ({@code ivec3(ivec2(8, 4), 2)}, {@code ivec3(8, ivec2(4, 2))},
+	 * {@code ivec3(ivec3(8, 4, 2))}, nested splat included), but
+	 * splitting on every comma counted a composed constructor as two
+	 * parts and refused it, keeping the default dispatch. Each
+	 * argument is a scalar or a nested constructor named in
+	 * {@code nestedSizes}; anything else - a wrong nested type, an
+	 * empty or trailing-comma argument, unbalanced parentheses -
+	 * returns null and the caller refuses the directive whole.
+	 */
+	private static List<String> flattenConstructor(String value, String outerName,
+												  Map<String, Integer> nestedSizes) {
+		return flattenConstructor(value, outerName, nestedSizes, 0);
+	}
+
+	private static List<String> flattenConstructor(String value, String outerName,
+												  Map<String, Integer> nestedSizes, int depth) {
+		if (depth > 4 || !value.startsWith(outerName)) {
+			return null;
+		}
+		String args = value.substring(outerName.length()).trim();
+		if (!args.startsWith("(") || !args.endsWith(")")) {
+			return null;
+		}
+		args = args.substring(1, args.length() - 1);
+
+		List<String> components = new ArrayList<>();
+		for (String argument : splitTopLevel(args)) {
+			String trimmed = argument.trim();
+			if (trimmed.isEmpty()) {
+				// Empty argument, including a trailing comma: refuse
+				// whole instead of aliasing the genuine dispatch.
+				return null;
+			}
+			String nestedName = null;
+			for (String candidate : nestedSizes.keySet()) {
+				if (trimmed.startsWith(candidate)) {
+					nestedName = candidate;
+					break;
+				}
+			}
+			if (nestedName == null) {
+				if (trimmed.indexOf('(') >= 0 || trimmed.indexOf(')') >= 0) {
+					return null;
+				}
+				components.add(trimmed);
+				continue;
+			}
+			List<String> nested = flattenConstructor(trimmed, nestedName, nestedSizes, depth + 1);
+			if (nested == null) {
+				return null;
+			}
+			if (nested.size() == 1) {
+				// Nested splat: ivec2(8) repeats in every component.
+				String only = nested.get(0);
+				for (int i = 0; i < nestedSizes.get(nestedName); i++) {
+					components.add(only);
+				}
+			} else {
+				components.addAll(nested);
+			}
+		}
+		return components;
+	}
+
+	/** Split on commas that are not inside nested parentheses. */
+	private static List<String> splitTopLevel(String args) {
+		List<String> parts = new ArrayList<>();
+		int depth = 0;
+		int start = 0;
+		for (int i = 0; i < args.length(); i++) {
+			char c = args.charAt(i);
+			if (c == '(') {
+				depth++;
+			} else if (c == ')') {
+				depth--;
+			} else if (c == ',' && depth == 0) {
+				parts.add(args.substring(start, i));
+				start = i + 1;
+			}
+		}
+		parts.add(args.substring(start));
+		return parts;
 	}
 }
