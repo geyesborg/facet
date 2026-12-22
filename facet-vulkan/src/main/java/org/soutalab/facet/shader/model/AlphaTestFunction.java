@@ -42,7 +42,7 @@ public enum AlphaTestFunction {
 		// ordering enums are uppercased by their callers, so a pack
 		// spelling the function greater / Greater / gl_always means
 		// that function, not an unknown-function drop.
-		String token = name.strip().toUpperCase(Locale.ROOT);
+		String token = asciiStrip(name).toUpperCase(Locale.ROOT);
 		if ("GL_ALWAYS".equals(token)) {
 			// shaders.properties states that GL_ALWAYS is the name to use, but I haven't verified that this actually
 			// matches the implementation... All of the other names do not have the GL_ prefix.
@@ -57,6 +57,29 @@ public enum AlphaTestFunction {
 		} catch (IllegalArgumentException e) {
 			return Optional.empty();
 		}
+	}
+
+	/**
+	 * Strips ASCII whitespace only (space/tab/CR/LF/VT/FF).
+	 * {@code String.strip} also removes Unicode whitespace and the
+	 * U+001C-U+001F separators, so an em-space or separator-padded
+	 * {@code GREATER} / {@code GL_ALWAYS} was recognised as canonical
+	 * instead of missing as an unknown function.
+	 */
+	static String asciiStrip(String text) {
+		int start = 0;
+		int end = text.length();
+		while (start < end && isAsciiWhitespace(text.charAt(start))) {
+			start++;
+		}
+		while (end > start && isAsciiWhitespace(text.charAt(end - 1))) {
+			end--;
+		}
+		return text.substring(start, end);
+	}
+
+	private static boolean isAsciiWhitespace(char c) {
+		return c == ' ' || c == '\t' || c == '\n' || c == '\u000b' || c == '\f' || c == '\r';
 	}
 
 	public int getGlId() {
