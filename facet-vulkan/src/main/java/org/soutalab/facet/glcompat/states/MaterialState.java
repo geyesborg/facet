@@ -140,7 +140,12 @@ public class MaterialState implements ISettableState<MaterialState> {
     }
 
     public void setColorIndexes(IntBuffer newBuffer) {
-        vector3i.set(newBuffer.get(0), newBuffer.get(2), newBuffer.get(1));
+        // Same vendor rule as the float form above: only NVIDIA flips y/z.
+        if (GLStateManager.vendorIsNVIDIA()) {
+            vector3i.set(newBuffer.get(0), newBuffer.get(2), newBuffer.get(1));
+        } else {
+            vector3i.set(newBuffer.get(0), newBuffer.get(1), newBuffer.get(2));
+        }
         vector3f.set((float) vector3i.x, (float) vector3i.y, (float) vector3i.z);
         if (GLStateManager.shouldBypassCache() || !this.colorIndexes.equals(vector3f)) {
             this.colorIndexes.set(vector3f);
