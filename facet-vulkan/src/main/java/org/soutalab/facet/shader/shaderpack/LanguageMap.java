@@ -138,10 +138,30 @@ public class LanguageMap {
 	private String lookup(String language, String key) {
 		Map<String, String> map = translationMaps.get(language);
 		String value = map == null ? null : map.get(key);
-		// A blank entry is an untranslated stub, not a label: returning it
-		// blanked the option instead of falling back to en_us (or, in
-		// en_us itself, to the caller's raw label).
-		return value == null || value.isBlank() ? null : value;
+		return labelOrNull(value);
+	}
+
+	/**
+	 * A blank entry is an untranslated stub, not a label: returning it
+	 * blanked the option instead of falling back to en_us (or, in
+	 * en_us itself, to the caller's raw label). Blank means ASCII
+	 * whitespace only: {@code String.isBlank} also reads a
+	 * Unicode-whitespace-only entry (em space, ideographic space,
+	 * U+001C-U+001F) as blank, so the literal label the pack wrote
+	 * fell back instead of being kept, unlike the ASCII-only
+	 * language-code trim below.
+	 */
+	static String labelOrNull(String value) {
+		return value == null || asciiBlank(value) ? null : value;
+	}
+
+	private static boolean asciiBlank(String value) {
+		for (int i = 0; i < value.length(); i++) {
+			if (!isAsciiWhitespace(value.charAt(i))) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	private static String normaliseLanguage(String language) {
