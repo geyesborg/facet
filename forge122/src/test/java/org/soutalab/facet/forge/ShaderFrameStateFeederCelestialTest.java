@@ -453,4 +453,19 @@ class ShaderFrameStateFeederCelestialTest {
                 .mul(ShaderFrameStateFeeder.shadowViewRotation(celestialAngle, sunPathRotation));
         return ShaderFrameStateFeeder.frustumFromMatrix(combined);
     }
+
+    @Test
+    void worldDayDecomposesNegativeWorldTimeByFloor() {
+        // The feeder's worldDay beside the pack's worldTime day tick: the
+        // pair must reconstruct the total (worldDay * 24000 + day tick ==
+        // worldTime) for negative totals too, so the division floors
+        // instead of truncating toward zero.
+        assertEquals(0, ShaderFrameStateFeeder.worldDayOf(0L));
+        assertEquals(0, ShaderFrameStateFeeder.worldDayOf(23999L));
+        assertEquals(1, ShaderFrameStateFeeder.worldDayOf(24000L));
+        assertEquals(-1, ShaderFrameStateFeeder.worldDayOf(-1L));
+        assertEquals(-1, ShaderFrameStateFeeder.worldDayOf(-24000L));
+        assertEquals(-2, ShaderFrameStateFeeder.worldDayOf(-24001L));
+    }
+
 }
