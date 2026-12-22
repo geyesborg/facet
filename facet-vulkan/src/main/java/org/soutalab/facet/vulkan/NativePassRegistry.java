@@ -37,10 +37,28 @@ public final class NativePassRegistry {
                 throw new IllegalArgumentException("pass stage must not be blank");
             }
             try {
-                return valueOf(name.trim().toUpperCase(Locale.ROOT));
+                return valueOf(asciiTrim(name).toUpperCase(Locale.ROOT));
             } catch (IllegalArgumentException unknown) {
                 throw new IllegalArgumentException("invalid pass stage: " + name, unknown);
             }
+        }
+
+        // Name whitespace is ASCII: String.trim would also strip control
+        // pads and land a control-padded stage as canonical.
+        private static String asciiTrim(String value) {
+            int start = 0;
+            int end = value.length();
+            while (start < end && isAsciiWhitespace(value.charAt(start))) {
+                start++;
+            }
+            while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+                end--;
+            }
+            return value.substring(start, end);
+        }
+
+        private static boolean isAsciiWhitespace(char c) {
+            return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\u000b' || c == '\u000c';
         }
     }
 
