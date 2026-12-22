@@ -5,6 +5,7 @@ import org.soutalab.facet.shader.ShaderLogger;
 
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.io.PushbackReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -58,12 +59,14 @@ public class LanguageMap {
 		// Basically, we want the immediate files nested in the path for the langFolder
 		// There is also Files.list which can be used for similar behavior
 		try (Stream<Path> stream = Files.list(root)) {
-			// Sorted so that when both en-us.lang and en_us.lang ship, the canonical
-			// underscore spelling wins deterministically ('-' sorts before '_').
+			// Sorted so that when both en-us.lang and en_us.lang ship, they merge
+			// per key below and the canonical underscore spelling wins shared
+			// keys deterministically ('-' sorts before '_', so it loads last).
 			// The exact-name tie-break does the same for case spellings of one
 			// file (en_us.lang vs en_US.LANG tie on the lowercased key, and
 			// uppercase sorts before lowercase), so the canonical lowercase
-			// filename loads last and wins instead of Files.list order deciding.
+			// filename loads last and wins conflicts instead of Files.list
+			// order deciding; keys unique to any spelling survive the merge.
 			stream.filter(path -> !Files.isDirectory(path))
 					.sorted(java.util.Comparator
 							.comparing((Path path) -> path.getFileName().toString().toLowerCase(Locale.ROOT))
@@ -85,8 +88,18 @@ public class LanguageMap {
 
 				// Use InputStreamReader to avoid the default charset of ISO-8859-1.
 				// This is needed since shader language files are specified to be in UTF-8.
-				try (InputStreamReader isr = new InputStreamReader(Files.newInputStream(path), StandardCharsets.UTF_8)) {
-					properties.load(isr);
+				try (PushbackReader reader = new PushbackReader(
+						new InputStreamReader(Files.newInputStream(path), StandardCharsets.UTF_8))) {
+					// A UTF-8 signature (Windows editors write one) decodes to
+					// U+FEFF glued to the first key, so that translation was dead
+					// and a BOM before a leading comment stopped it being one.
+					// Strip one leading BOM like the sibling properties readers
+					// (ShaderPack.readProperties, IdMap) do.
+					int first = reader.read();
+					if (first != -1 && first != '\uFEFF') {
+						reader.unread(first);
+					}
+					properties.load(reader);
 				} catch (IOException e) {
 					ShaderLogger.LOGGER.error("Failed to parse shader pack language file " + path, e);
 				} catch (IllegalArgumentException e) {
@@ -99,11 +112,18 @@ public class LanguageMap {
 							+ ", using the entries before it", e);
 				}
 
-				final ImmutableMap.Builder<String, String> builder = ImmutableMap.builder();
-
-				properties.forEach((key, value) -> builder.put(key.toString(), value.toString()));
-
-				translationMaps.put(currentLangCode, builder.build());
+				// Duplicate spellings of one locale (en-us.lang + en_us.lang, case
+				// spellings) normalise to one code: merge per key instead of
+				// replacing the whole map, so keys present only in the earlier
+				// spelling survive and an empty canonical file cannot wipe it.
+				// Sorted order above keeps conflict precedence deterministic:
+				// the canonical spelling loads last and wins shared keys. A
+				// partial file (malformed escape) likewise only overlays the
+				// entries read before the bad line.
+				final Map<String, String> merged = new HashMap<>(
+						translationMaps.getOrDefault(currentLangCode, Map.of()));
+				properties.forEach((key, value) -> merged.put(key.toString(), value.toString()));
+				translationMaps.put(currentLangCode, ImmutableMap.copyOf(merged));
 			});
 		}
 	}
