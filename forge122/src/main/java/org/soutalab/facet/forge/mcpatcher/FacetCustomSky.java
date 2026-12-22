@@ -375,7 +375,7 @@ public final class FacetCustomSky {
 
     /** Converts a pack-relative path ({@code assets/<ns>/<path>}) to a {@link ResourceLocation}. */
     static ResourceLocation toResourceLocation(String packPath) {
-        if (packPath == null || packPath.isBlank()) {
+        if (packPath == null || isAsciiBlank(packPath)) {
             return null;
         }
         String normalized = packPath.replace('\\', '/');
@@ -389,5 +389,23 @@ public final class FacetCustomSky {
             return null;
         }
         return new ResourceLocation("minecraft", normalized);
+    }
+
+    /**
+     * Whether {@code value} is empty or all ASCII whitespace
+     * (space/tab/CR/LF/VT/FF). Pack paths are ASCII, so a
+     * Unicode-whitespace or FS-GS-RS-US-only path is a literal
+     * (non-matching) path, not a blank one - unlike
+     * {@code String.isBlank}, which also reads those forms as blank
+     * (an NBSP-only path already was literal).
+     */
+    private static boolean isAsciiBlank(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != '\u000b' && c != '\f') {
+                return false;
+            }
+        }
+        return true;
     }
 }
