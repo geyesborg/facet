@@ -1453,19 +1453,24 @@ public class ShaderProperties {
 					+ "\" in shaders.properties: bad program name \"" + program + "\"");
 			return;
 		}
-		// An empty/blank gate expression names no condition:
-		// stored verbatim it evaluates as true downstream
-		// (ProgramEnablement reads a blank expression as an
-		// open gate), so an any-case duplicate key
-		// (PROGRAM.composite.enabled= after
+		// An empty/ASCII-blank gate expression names no
+		// condition: stored verbatim it evaluates as true
+		// downstream (ProgramEnablement reads an ASCII-blank
+		// expression as an open gate), so an any-case
+		// duplicate key (PROGRAM.composite.enabled= after
 		// program.composite.enabled=false, a distinct
 		// Properties key) silently overwrote the genuine
 		// gate and ran the program unconditionally. Refuse
 		// log-and-drop like the empty texture.noise and
-		// texture./customTexture. values; a named,
-		// dimension-qualified or compound expression is
-		// stored verbatim, unchanged.
-		if (value.isBlank()) {
+		// texture./customTexture. values. ASCII blank only:
+		// String.isBlank also reads Unicode spaces as blank,
+		// so a Unicode-whitespace-only value was dropped
+		// here even though properties whitespace is ASCII
+		// and ProgramEnablement already asciiTrims - that
+		// value is a literal malformed gate downstream and
+		// evaluates false, so it is stored verbatim like a
+		// named, dimension-qualified or compound expression.
+		if (asciiStrip(value).isEmpty()) {
 			ShaderLogger.LOGGER.warn("Ignoring malformed program directive \"" + key
 					+ "\" in shaders.properties: expected program.<program>.enabled=<expression>");
 			return;
