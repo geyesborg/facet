@@ -8577,79 +8577,93 @@ public final class ValidationClient {
                 finish(mc);
                 return;
             }
-            Class<?> rendererClass = facet$worldRendererClass();
-            Object renderer = rendererClass.getMethod("instanceNullable").invoke(null);
-            if (renderer == null) throw new IllegalStateException("world renderer was not active");
-            report.addProperty("worldRendererClass", renderer.getClass().getName());
-            report.add("rendererDebug", new GsonBuilder().create().toJsonTree(rendererClass.getMethod("getDebugStrings").invoke(renderer)));
+            Class<?> rendererClass = null;
             try {
-                Object terrainBackend = rendererClass.getMethod("getTerrainBackendDescription").invoke(renderer);
-                report.addProperty("terrainBackendDescription", String.valueOf(terrainBackend));
-            } catch (NoSuchMethodException absent) {
-                // The pinned upstream renderer has no backend selection to report.
-                report.addProperty("terrainBackendDescription", "unavailable: renderer has no terrain backend selection");
+                rendererClass = facet$worldRendererClass();
+            } catch (ClassNotFoundException | LinkageError absent) {
+                if (HarnessConfig.bool("expectVulkanTerrain", false)) {
+                    throw absent;
+                }
+                // OpenGL reference legs (e.g. Celeritas without the Facet jar) have no FacetTerrainDriver on the
+                // classpath; record the absence and proceed to the GL screenshot capture and scene verdict.
+                report.addProperty("worldRendererClass", "unavailable: " + absent);
+                report.addProperty("terrainBackendDescription",
+                        "unavailable: no Facet world renderer on classpath");
             }
-            // The device bootstrap can succeed while the *terrain* backend still falls back to OpenGL (for example
-            // when the validation layer is requested but not installed), so a run that claims to exercise Vulkan
-            // terrain checks the live backend here, where it has been recorded.
-            if (HarnessConfig.bool("expectVulkanTerrain", false)) {
-                String live = report.get("terrainBackendDescription").getAsString();
-                if (!live.startsWith("vulkan")) {
-                    throw new IllegalStateException("Vulkan terrain was expected but the live backend is: " + live);
+            if (rendererClass != null) {
+                Object renderer = rendererClass.getMethod("instanceNullable").invoke(null);
+                if (renderer == null) throw new IllegalStateException("world renderer was not active");
+                report.addProperty("worldRendererClass", renderer.getClass().getName());
+                report.add("rendererDebug", new GsonBuilder().create().toJsonTree(rendererClass.getMethod("getDebugStrings").invoke(renderer)));
+                try {
+                    Object terrainBackend = rendererClass.getMethod("getTerrainBackendDescription").invoke(renderer);
+                    report.addProperty("terrainBackendDescription", String.valueOf(terrainBackend));
+                } catch (NoSuchMethodException absent) {
+                    // The pinned upstream renderer has no backend selection to report.
+                    report.addProperty("terrainBackendDescription", "unavailable: renderer has no terrain backend selection");
                 }
-                // The backend can be selected and still draw nothing: a missing frame target, a failed pipeline, an
-                // unmirrored texture or a failed submission each make render() return early. The counters that the
-                // backend publishes are therefore what decides, not its name.
-                java.util.regex.Matcher counters = java.util.regex.Pattern
-                        .compile("facet/vulkan-check passes=(\\d+) skipped=(\\d+) errors=(\\d+) lastDraw=(\\d+) lastSections=(\\d+) skipReason=(\\S+)")
-                        .matcher(report.get("rendererDebug").toString());
-                if (!counters.find()) {
-                    throw new IllegalStateException("the Vulkan backend published no draw counters");
-                }
-                int passes = Integer.parseInt(counters.group(1));
-                int skipped = Integer.parseInt(counters.group(2));
-                int errors = Integer.parseInt(counters.group(3));
-                int lastDraw = Integer.parseInt(counters.group(4));
-                // Real-path evidence rather than a counter alone (audit S24): the terrain must have been drawn by the
-                // Vulkan terrain path, and batches must actually have had their original GL draw cancelled - which is the
-                // claim this whole exercise rests on. Reading them out of the same debug block keeps the evidence in the
-                // record beside the verdict.
-                java.util.regex.Matcher terrain = java.util.regex.Pattern
-                        .compile("terrainPasses=(\\d+)").matcher(report.get("rendererDebug").toString());
-                java.util.regex.Matcher taken = java.util.regex.Pattern
-                        .compile("immediateTaken=(\\d+)").matcher(report.get("rendererDebug").toString());
-                int terrainPasses = terrain.find() ? Integer.parseInt(terrain.group(1)) : -1;
-                int glDrawsCancelled = taken.find() ? Integer.parseInt(taken.group(1)) : -1;
-                report.addProperty("vulkanTerrainPasses", terrainPasses);
-                report.addProperty("glDrawsCancelled", glDrawsCancelled);
-                // The loss aggregate (drawpath audit X-1): the counters that count lost geometry sat
-                // on the summary unread, so a run could drop groups, stall the device and still
-                // verify. The aggregate rides the same debug block; its absence means the jar
-                // predates the reader wiring, which is a failure to prove, not a pass.
-                java.util.regex.Matcher loss = java.util.regex.Pattern
-                        .compile("lossAggregate=\\[[^\\]]*total=(\\d+)\\]").matcher(report.get("rendererDebug").toString());
-                java.util.regex.Matcher stalled = java.util.regex.Pattern
-                        .compile("gpuStalled=(\\w+)").matcher(report.get("rendererDebug").toString());
-                if (!loss.find()) {
-                    throw new IllegalStateException("the Vulkan backend published no loss aggregate");
-                }
-                long lossAggregateTotal = Long.parseLong(loss.group(1));
-                boolean gpuStalled = stalled.find() && Boolean.parseBoolean(stalled.group(1));
-                report.addProperty("lossAggregateTotal", lossAggregateTotal);
-                report.addProperty("gpuStalled", gpuStalled);
-                report.addProperty("nativeTerrainVerified", passes > 0 && skipped == 0 && errors == 0 && lastDraw > 0
-                        && terrainPasses > 0 && glDrawsCancelled > 0
-                        && lossAggregateTotal == 0 && !gpuStalled);
-                report.addProperty("modDrawTestFrames", testQuadFrames);
-                report.addProperty("modDrawBlockFrames", blockQuadFrames);
-                report.addProperty("vulkanPasses", passes);
-                report.addProperty("vulkanSkippedPasses", skipped);
-                report.addProperty("vulkanErrors", errors);
-                if (passes == 0 || skipped > 0 || errors > 0 || lastDraw == 0
-                        || lossAggregateTotal > 0 || gpuStalled) {
-                    throw new IllegalStateException("the Vulkan terrain backend did not render cleanly: passes="
-                            + passes + " skipped=" + skipped + " errors=" + errors + " lastDraw=" + lastDraw
-                            + " lossAggregateTotal=" + lossAggregateTotal + " gpuStalled=" + gpuStalled);
+                // The device bootstrap can succeed while the *terrain* backend still falls back to OpenGL (for example
+                // when the validation layer is requested but not installed), so a run that claims to exercise Vulkan
+                // terrain checks the live backend here, where it has been recorded.
+                if (HarnessConfig.bool("expectVulkanTerrain", false)) {
+                    String live = report.get("terrainBackendDescription").getAsString();
+                    if (!live.startsWith("vulkan")) {
+                        throw new IllegalStateException("Vulkan terrain was expected but the live backend is: " + live);
+                    }
+                    // The backend can be selected and still draw nothing: a missing frame target, a failed pipeline, an
+                    // unmirrored texture or a failed submission each make render() return early. The counters that the
+                    // backend publishes are therefore what decides, not its name.
+                    java.util.regex.Matcher counters = java.util.regex.Pattern
+                            .compile("facet/vulkan-check passes=(\\d+) skipped=(\\d+) errors=(\\d+) lastDraw=(\\d+) lastSections=(\\d+) skipReason=(\\S+)")
+                            .matcher(report.get("rendererDebug").toString());
+                    if (!counters.find()) {
+                        throw new IllegalStateException("the Vulkan backend published no draw counters");
+                    }
+                    int passes = Integer.parseInt(counters.group(1));
+                    int skipped = Integer.parseInt(counters.group(2));
+                    int errors = Integer.parseInt(counters.group(3));
+                    int lastDraw = Integer.parseInt(counters.group(4));
+                    // Real-path evidence rather than a counter alone (audit S24): the terrain must have been drawn by the
+                    // Vulkan terrain path, and batches must actually have had their original GL draw cancelled - which is the
+                    // claim this whole exercise rests on. Reading them out of the same debug block keeps the evidence in the
+                    // record beside the verdict.
+                    java.util.regex.Matcher terrain = java.util.regex.Pattern
+                            .compile("terrainPasses=(\\d+)").matcher(report.get("rendererDebug").toString());
+                    java.util.regex.Matcher taken = java.util.regex.Pattern
+                            .compile("immediateTaken=(\\d+)").matcher(report.get("rendererDebug").toString());
+                    int terrainPasses = terrain.find() ? Integer.parseInt(terrain.group(1)) : -1;
+                    int glDrawsCancelled = taken.find() ? Integer.parseInt(taken.group(1)) : -1;
+                    report.addProperty("vulkanTerrainPasses", terrainPasses);
+                    report.addProperty("glDrawsCancelled", glDrawsCancelled);
+                    // The loss aggregate (drawpath audit X-1): the counters that count lost geometry sat
+                    // on the summary unread, so a run could drop groups, stall the device and still
+                    // verify. The aggregate rides the same debug block; its absence means the jar
+                    // predates the reader wiring, which is a failure to prove, not a pass.
+                    java.util.regex.Matcher loss = java.util.regex.Pattern
+                            .compile("lossAggregate=\\[[^\\]]*total=(\\d+)\\]").matcher(report.get("rendererDebug").toString());
+                    java.util.regex.Matcher stalled = java.util.regex.Pattern
+                            .compile("gpuStalled=(\\w+)").matcher(report.get("rendererDebug").toString());
+                    if (!loss.find()) {
+                        throw new IllegalStateException("the Vulkan backend published no loss aggregate");
+                    }
+                    long lossAggregateTotal = Long.parseLong(loss.group(1));
+                    boolean gpuStalled = stalled.find() && Boolean.parseBoolean(stalled.group(1));
+                    report.addProperty("lossAggregateTotal", lossAggregateTotal);
+                    report.addProperty("gpuStalled", gpuStalled);
+                    report.addProperty("nativeTerrainVerified", passes > 0 && skipped == 0 && errors == 0 && lastDraw > 0
+                            && terrainPasses > 0 && glDrawsCancelled > 0
+                            && lossAggregateTotal == 0 && !gpuStalled);
+                    report.addProperty("modDrawTestFrames", testQuadFrames);
+                    report.addProperty("modDrawBlockFrames", blockQuadFrames);
+                    report.addProperty("vulkanPasses", passes);
+                    report.addProperty("vulkanSkippedPasses", skipped);
+                    report.addProperty("vulkanErrors", errors);
+                    if (passes == 0 || skipped > 0 || errors > 0 || lastDraw == 0
+                            || lossAggregateTotal > 0 || gpuStalled) {
+                        throw new IllegalStateException("the Vulkan terrain backend did not render cleanly: passes="
+                                + passes + " skipped=" + skipped + " errors=" + errors + " lastDraw=" + lastDraw
+                                + " lossAggregateTotal=" + lossAggregateTotal + " gpuStalled=" + gpuStalled);
+                    }
                 }
             }
             JsonObject camera = new JsonObject();
@@ -8705,14 +8719,18 @@ public final class ValidationClient {
             // and the completion flag when it sees the file. Judging here would read an evidence record that is still
             // incomplete and call a written dump unrequested, which is what the world stage did for several rounds.
             // So the judgement waits, bounded, for the observation; the watchdog and the hold are untouched.
-            PictureEvidence worldNow = facet$evidence.get("world");
-            if (worldNow != null && !worldNow.completed && facet$presentedVerdictPendingAtTick > 0
-                    && worldTicks - facet$presentedVerdictPendingAtTick < 40) {
-                return;
-            }
-            if (facet$presentedVerdictPendingAtTick <= 0) {
-                facet$presentedVerdictPendingAtTick = worldTicks;
-                return;
+            // In a GL-bridge / OpenGL reference run, the GL screenshot above was written synchronously and no presented
+            // dump will ever arrive, so the verdict is taken immediately at the capture.
+            if (facet$glLessInstalled()) {
+                PictureEvidence worldNow = facet$evidence.get("world");
+                if (worldNow != null && !worldNow.completed && facet$presentedVerdictPendingAtTick > 0
+                        && worldTicks - facet$presentedVerdictPendingAtTick < 40) {
+                    return;
+                }
+                if (facet$presentedVerdictPendingAtTick <= 0) {
+                    facet$presentedVerdictPendingAtTick = worldTicks;
+                    return;
+                }
             }
             facet$judgePictures(mc, "at the capture");
             facet$setStatusFromPictures();
@@ -10684,12 +10702,17 @@ public final class ValidationClient {
         // Recorded at the capture, beside the frame it describes: see facet$recordDarkRegionProbe.
         facet$recordDarkRegionProbe(mc);
         facet$captureGameScreenshot(mc);
+        if (!facet$glLessInstalled()) {
+            // In a GL-bridge / OpenGL reference run there is no Vulkan backend to dump a presented image; requesting
+            // one would seed facet$evidence["world"] with an uncompleted presented-dump record naming a non-existent
+            // facet-presented-world-*.png file. The synchronous GL screenshot taken later in the capture handler is
+            // the world stage's evidence in this configuration.
+            return;
+        }
         if (!HarnessConfig.bool("dumpPresentedImage", true)) {
-            if (facet$glLessInstalled()) {
-                report.addProperty("pictureEvidenceProblem", "GL-less without -Dfacet.vulkan.presentReadback and"
-                        + " -Dfacet.validation.dumpPresentedImage: the game's own screenshot is black by construction"
-                        + " and no presented image was requested, so this run has no picture of the window at all");
-            }
+            report.addProperty("pictureEvidenceProblem", "GL-less without -Dfacet.vulkan.presentReadback and"
+                    + " -Dfacet.validation.dumpPresentedImage: the game's own screenshot is black by construction"
+                    + " and no presented image was requested, so this run has no picture of the window at all");
             return;
         }
         // The request builds the evidence for this stage; without putting it in the map the judge reads null for
@@ -11084,7 +11107,7 @@ public final class ValidationClient {
         report.addProperty("guiLayoutFrames", Integer.valueOf(layoutFrames));
         report.addProperty("machineGuiResult", facet$machineGuiResult);
         facet$captureGlScreenshot(mc, "facet-validation.png", "gui");
-        if (HarnessConfig.bool("dumpPresentedImage", true)) {
+        if (facet$glLessInstalled() && HarnessConfig.bool("dumpPresentedImage", true)) {
             facet$requestPresentedDump(mc, "gui");
         }
         if (facet$glLessInstalled()) {
@@ -12921,7 +12944,7 @@ public final class ValidationClient {
         // (the screen is already drawn); under GL-less it is the black-by-construction file and the presented dump is
         // the picture.
         facet$captureGlScreenshot(mc, "facet-validation.png", "gui");
-        if (HarnessConfig.bool("dumpPresentedImage", true)) {
+        if (facet$glLessInstalled() && HarnessConfig.bool("dumpPresentedImage", true)) {
             facet$requestPresentedDump(mc, "gui");
         }
         if (facet$glLessInstalled()) {
