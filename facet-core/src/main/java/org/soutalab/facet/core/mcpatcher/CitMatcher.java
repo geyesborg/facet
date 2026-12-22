@@ -851,6 +851,9 @@ public final class CitMatcher {
         for (String token : spec.trim().split("\\s+")) {
             try {
                 if (token.matches("-?\\d+")) {
+                    if (isSignedZero(token)) {
+                        return null;
+                    }
                     long value = Long.parseLong(token);
                     ranges.add(new long[]{value, value});
                     continue;
@@ -859,6 +862,10 @@ public final class CitMatcher {
                         .compile("(\\(-\\d+\\)|\\d+)-(\\(-\\d+\\)|\\d+)?")
                         .matcher(token);
                 if (!m.matches()) {
+                    return null;
+                }
+                if (isSignedZero(m.group(1))
+                        || (m.group(2) != null && isSignedZero(m.group(2)))) {
                     return null;
                 }
                 long lo = rangeBound(m.group(1));
@@ -872,6 +879,19 @@ public final class CitMatcher {
             }
         }
         return ranges.isEmpty() ? null : ranges;
+    }
+
+    /**
+     * A signed-zero bound ({@code -0} plain, {@code (-0)} parenthesised):
+     * {@code Long.parseLong} would land it as plain {@code 0}, even though
+     * the grammar writes neither and other garbled bounds already refuse
+     * the rule whole, mirroring the signed-zero damage/weight/height
+     * spellings.
+     */
+    private static boolean isSignedZero(String bound) {
+        String t = bound.startsWith("(") ? bound.substring(1, bound.length() - 1) : bound;
+        return t.startsWith("-") && t.length() > 1
+                && t.substring(1).chars().allMatch(c -> c == '0');
     }
 
     private static long rangeBound(String bound) {
