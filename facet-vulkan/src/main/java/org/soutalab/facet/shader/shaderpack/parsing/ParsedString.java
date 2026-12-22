@@ -20,12 +20,12 @@ public class ParsedString {
 	}
 
 	public boolean takeSomeWhitespace() {
-		if (text.isEmpty() || !Character.isWhitespace(text.charAt(0))) {
+		if (text.isEmpty() || !isAsciiWhitespace(text.charAt(0))) {
 			return false;
 		}
 
 		// TODO: We do a double sided trim
-		text = text.trim();
+		text = trimAsciiWhitespace(text);
 
 		return true;
 	}
@@ -202,6 +202,32 @@ public class ParsedString {
 	// number token.
 	private static boolean isAsciiDigit(char character) {
 		return character >= '0' && character <= '9';
+	}
+
+	// GLSL whitespace is ASCII (space/tab/CR/LF/VT/FF).
+	// Character.isWhitespace also accepts the FS-GS-RS-US controls
+	// and Unicode spaces, and String.trim strips those controls, so
+	// a separator no shader line can write landed as the genuine
+	// one between a directive and its option name.
+	private static boolean isAsciiWhitespace(char character) {
+		return character == ' '
+			|| character == '\t'
+			|| character == '\r'
+			|| character == '\n'
+			|| character == '\u000b'
+			|| character == '\f';
+	}
+
+	private static String trimAsciiWhitespace(String value) {
+		int start = 0;
+		int end = value.length();
+		while (start < end && isAsciiWhitespace(value.charAt(start))) {
+			start += 1;
+		}
+		while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+			end -= 1;
+		}
+		return value.substring(start, end);
 	}
 
 	private static boolean isAsciiWordCharacter(char character) {
