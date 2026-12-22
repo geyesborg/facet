@@ -71,6 +71,10 @@ public final class EntityFlatteningMap {
         simple("villager_golem", "iron_golem");
         simple("zombie_pigman", "zombified_piglin");
         simple("commandblock_minecart", "command_block_minecart");
+        simple("evocation_illager", "evoker");
+        simple("vindication_illager", "vindicator");
+        simple("illusion_illager", "illusioner");
+        simple("evocation_fangs", "evoker_fangs");
 
         simple("MinecartRideable", "minecart");
         simple("MinecartChest", "chest_minecart");
