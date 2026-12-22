@@ -125,14 +125,14 @@ class HuntLnResourceTextureContractTest {
         int imageWriteStart = executor.indexOf("private PackDescriptorManager.Write imageWrite(");
         assertTrue(imageWriteStart >= 0);
         String imageWrite = executor.substring(imageWriteStart);
-        assertTrue(imageWrite.contains("textures.isLightmapMarker(name)"),
+        assertTrue(imageWrite.contains("textures.isStageLightmapMarker(textureStage, name)"),
                 "lightmap marker names must be answered with the environment lightmap");
         // In the sampled branch, the custom texture consultation must come
         // before the attachment consultation (O-7).
         int sampledAt = imageWrite.indexOf("DescriptorBindingPlan.Kind.SAMPLED_IMAGE");
         assertTrue(sampledAt >= 0);
         String sampledBranch = imageWrite.substring(sampledAt);
-        int customAt = sampledBranch.indexOf("textures.customForStage(textureStage, name)");
+        int customAt = sampledBranch.indexOf("textures.stageCustom(textureStage, name)");
         int attachmentsAt = sampledBranch.indexOf("attachments.has(name)");
         assertTrue(customAt >= 0, "imageWrite must resolve custom textures stage-aware");
         assertTrue(attachmentsAt >= 0);

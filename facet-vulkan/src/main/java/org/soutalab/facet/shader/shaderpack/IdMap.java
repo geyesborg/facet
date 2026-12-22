@@ -28,7 +28,7 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -270,7 +270,7 @@ public class IdMap {
     }
 
     static List<String> parseIdentifierList(String value, String fileName, String key) {
-        if (value.indexOf('"') == -1) {
+        if (value.indexOf('"') == -1 && value.indexOf('[') == -1) {
             String[] parts = value.split("\\s+");
             List<String> result = new ArrayList<>(parts.length);
             for (String part : parts) {
@@ -281,28 +281,56 @@ public class IdMap {
             return result;
         }
 
+        // Whitespace separates identifiers, not the inside of an NBT
+        // bracket: [nbt.display.Name='My Stick'] and [nbt.a=1, nbt.b=2]
+        // are one identifier each. Bracket depth and single-quoted
+        // literals inside brackets therefore hold the token together;
+        // the bracket text itself is kept verbatim for BlockEntry.
         List<String> result = new ArrayList<>();
         StringBuilder current = new StringBuilder();
         boolean inQuotes = false;
+        boolean inSingleQuotes = false;
         boolean escaped = false;
+        int bracketDepth = 0;
+        char previousNonSpace = 0;
 
         for (int i = 0; i < value.length(); i++) {
             char c = value.charAt(i);
 
             if (escaped) {
+                if (bracketDepth > 0) {
+                    current.append('\\');
+                }
                 current.append(c);
                 escaped = false;
             } else if (c == '\\') {
                 escaped = true;
-            } else if (c == '"') {
+            } else if (inSingleQuotes) {
+                current.append(c);
+                if (c == '\'') {
+                    inSingleQuotes = false;
+                }
+            } else if (bracketDepth > 0 && c == '\'' && previousNonSpace == '=') {
+                current.append(c);
+                inSingleQuotes = true;
+            } else if (c == '"' && bracketDepth == 0) {
                 inQuotes = !inQuotes;
-            } else if (isAsciiWhitespace(c) && !inQuotes) {
+            } else if (c == '[' && !inQuotes) {
+                current.append(c);
+                bracketDepth++;
+            } else if (c == ']' && bracketDepth > 0) {
+                current.append(c);
+                bracketDepth--;
+            } else if (isAsciiWhitespace(c) && !inQuotes && bracketDepth == 0) {
                 if (current.length() > 0) {
                     result.add(current.toString());
                     current.setLength(0);
                 }
             } else {
                 current.append(c);
+            }
+            if (!isAsciiWhitespace(c)) {
+                previousNonSpace = c;
             }
         }
 
@@ -512,7 +540,10 @@ public class IdMap {
     }
 
     private static Map<NamespacedId, BlockRenderType> parseRenderTypeMap(Properties properties, String keyPrefix, String fileName) {
-        Map<NamespacedId, BlockRenderType> overrides = new HashMap<>();
+        // Declaration order is the duplicate rule (later layer wins), so
+        // keep it: two modern names flattening to one legacy block must
+        // resolve by the order the pack wrote, not hash iteration order.
+        Map<NamespacedId, BlockRenderType> overrides = new LinkedHashMap<>();
 
         properties.forEach((keyObject, valueObject) -> {
             String key = (String) keyObject;

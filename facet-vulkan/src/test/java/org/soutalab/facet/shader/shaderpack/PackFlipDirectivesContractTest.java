@@ -111,6 +111,9 @@ class PackFlipDirectivesContractTest {
                 flip.composite.colortex15 = true
                 flip.shadowcomp.shadowcolor01 = true
                 flip.shadowcomp.shadowcolor-1 = true
+                flip.shadowcomp.shadowcolor8 = true
+                flip.shadowcomp.shadowcolor99 = true
+                flip.shadowcomp.shadowcolor7 = true
                 flip.shadowcomp.shadowcolor1 = false
                 """);
 
@@ -119,8 +122,11 @@ class PackFlipDirectivesContractTest {
                 "leading-zero, signed and out-of-range colortex spellings denote "
                         + "no target and are dropped instead of stored verbatim "
                         + "where no lookup ever matches them");
-        assertEquals(ImmutableMap.of("shadowcolor1", false),
+        assertEquals(ImmutableMap.of("shadowcolor7", true, "shadowcolor1", false),
                 directives.getExplicitFlips("shadowcomp"),
-                "the canonical-spelling rule applies to shadowcolor too");
+                "the canonical-spelling rule applies to shadowcolor too, and"
+                        + " shadowcolor8 and beyond denote no target (only"
+                        + " shadowcolor0..7 exist) instead of being stored"
+                        + " verbatim where no lookup ever matches them");
     }
 }

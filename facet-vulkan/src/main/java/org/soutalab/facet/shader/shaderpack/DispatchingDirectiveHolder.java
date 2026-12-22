@@ -25,6 +25,11 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 	private final Map<String, Consumer<String>> stringCommentVariables;
 	private final Map<String, IntConsumer> intCommentVariables;
 	private final Map<String, FloatConsumer> floatCommentVariables;
+	// Comment-directive keys whose malformed value already logged its one
+	// rejection: every program source is fed through this one holder, so
+	// an unbounded error repeats per program (~100x per pack load),
+	// mirroring the const scalar warn-once seats.
+	private final java.util.Set<String> warnedCommentRejections = new java.util.HashSet<>();
 
 	public DispatchingDirectiveHolder() {
 		booleanConstVariables = new HashMap<>();
@@ -60,8 +65,10 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 				try {
 					entry.getValue().accept(Integer.parseInt(value));
 				} catch (NumberFormatException e) {
-					ShaderLogger.LOGGER.error("Failed to process comment directive "
-							+ entry.getKey() + ": " + value + " is not a valid int value", e);
+					if (commentRejectionWarnOnce(entry.getKey())) {
+						ShaderLogger.LOGGER.error("Failed to process comment directive "
+								+ entry.getKey() + ": " + value + " is not a valid int value", e);
+					}
 				}
 			});
 		}
@@ -71,11 +78,18 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 				try {
 					entry.getValue().accept(Float.parseFloat(value));
 				} catch (NumberFormatException e) {
-					ShaderLogger.LOGGER.error("Failed to process comment directive "
-							+ entry.getKey() + ": " + value + " is not a valid float value", e);
+					if (commentRejectionWarnOnce(entry.getKey())) {
+						ShaderLogger.LOGGER.error("Failed to process comment directive "
+								+ entry.getKey() + ": " + value + " is not a valid float value", e);
+					}
 				}
 			});
 		}
+	}
+
+	/** Whether this key's malformed comment value still owes its one warning; marks it warned. */
+	boolean commentRejectionWarnOnce(String key) {
+		return warnedCommentRejections.add(key);
 	}
 
 	public void processDirective(ConstDirectiveParser.ConstDirective directive) {

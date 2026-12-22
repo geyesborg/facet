@@ -158,4 +158,50 @@ class PackDirectivesCopyContractTest {
                 copyOf(directives(tempDir, "particles.ordering = before\n"))
                         .getParticleRenderingSettings());
     }
+
+    @Test
+    void copyCarriesShadowSamplingSettingsDeepCopied(@TempDir Path tempDir) throws IOException {
+        PackDirectives source = directives(tempDir, "");
+        accept(source, """
+                const bool shadowtex0Mipmap = true;
+                const bool shadowHardwareFiltering1 = false;
+                const int shadowcolor0Format = RGBA16F;
+                const bool shadowcolor0Clear = false;
+                const vec4 shadowcolor0ClearColor = vec4(0.25, 0.5, 0.75, 1.0);
+                const bool shadowcolor1Nearest = true;
+                """);
+
+        PackDirectives copy = copyOf(source);
+        var copiedShadow = copy.getShadowDirectives();
+        assertTrue(copiedShadow.getDepthSamplingSettings().get(0).getMipmap());
+        assertFalse(copiedShadow.getDepthSamplingSettings().get(1).getHardwareFiltering());
+        assertTrue(copiedShadow.getDepthSamplingSettings().get(1).isHardwareFilteringSpecified());
+        assertEquals(InternalTextureFormat.RGBA16F,
+                copiedShadow.getColorSamplingSettings().get(0).getFormat());
+        assertFalse(copiedShadow.getColorSamplingSettings().get(0).getClear());
+        assertEquals(0.25f, copiedShadow.getColorSamplingSettings().get(0).getClearColor().x, 0.0f);
+        assertTrue(copiedShadow.getColorSamplingSettings().get(1).getNearest());
+
+        // Deep copy: later directive acceptance on the copy must not leak
+        // back into the source, as with the render-target settings above.
+        accept(copy, """
+                const bool shadowtex0Mipmap = false;
+                const bool shadowHardwareFiltering1 = true;
+                const int shadowcolor0Format = RGBA32F;
+                const bool shadowcolor0Clear = true;
+                const vec4 shadowcolor0ClearColor = vec4(1.0, 0.0, 0.0, 1.0);
+                const bool shadowcolor1Nearest = false;
+                """);
+        var sourceShadow = source.getShadowDirectives();
+        assertTrue(sourceShadow.getDepthSamplingSettings().get(0).getMipmap(),
+                "copy acceptance leaked into the source depth settings");
+        assertFalse(sourceShadow.getDepthSamplingSettings().get(1).getHardwareFiltering(),
+                "copy acceptance leaked into the source hardware filtering");
+        assertEquals(InternalTextureFormat.RGBA16F,
+                sourceShadow.getColorSamplingSettings().get(0).getFormat(),
+                "copy acceptance leaked into the source shadowcolor format");
+        assertFalse(sourceShadow.getColorSamplingSettings().get(0).getClear());
+        assertEquals(0.25f, sourceShadow.getColorSamplingSettings().get(0).getClearColor().x, 0.0f);
+        assertTrue(sourceShadow.getColorSamplingSettings().get(1).getNearest());
+    }
 }

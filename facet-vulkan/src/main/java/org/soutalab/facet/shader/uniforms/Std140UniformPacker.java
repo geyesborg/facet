@@ -303,7 +303,7 @@ public final class Std140UniformPacker {
         h.uniform1f(perFrame, "viewWidth", () -> (float) s.viewWidth);
         h.uniform1f(perFrame, "viewHeight", () -> (float) s.viewHeight);
         h.uniform1f(perFrame, "aspectRatio", s::aspectRatio);
-        h.uniform1i(perFrame, "worldTime", () -> (int) Math.floorMod(s.worldTime, 24000L));
+        h.uniform1i(perFrame, "worldTime", s::worldTimeOfDay);
         h.uniform1f(perFrame, "worldTimeSmooth", s::worldTimeSmoothOrRaw);
         h.uniform1f(perFrame, "worldAgeSmooth", s::worldAgeSmoothOrRaw);
         h.uniform1i(perFrame, "worldDay", () -> s.worldDay);
@@ -317,6 +317,7 @@ public final class Std140UniformPacker {
         h.uniform1i(perFrame, "moonPhase", () -> s.moonPhase);
         h.uniform1f(perFrame, "sunAngle", () -> s.sunAngle);
         h.uniform1f(perFrame, "shadowAngle", () -> s.shadowAngle);
+        h.uniform1f(perFrame, "skyAngle", () -> s.skyAngle);
         h.uniform1f(perFrame, "frameTime", () -> s.frameTime);
         h.uniform1f(perFrame, "frameTimeCounter", () -> s.frameTimeCounter);
         h.uniform1i(perFrame, "frameCounter", () -> s.frameCounter);
@@ -542,7 +543,7 @@ public final class Std140UniformPacker {
         b.addFloat("currentPlayerHealth", (c, s) -> s.currentPlayerHealth);
         b.addFloat("maxPlayerHealth", (c, s) -> s.maxPlayerHealth);
 
-        b.addInt("worldTime", (c, s) -> (int) Math.floorMod(s.worldTime, 24000L));
+        b.addInt("worldTime", (c, s) -> s.worldTimeOfDay());
         b.addInt("worldDay", (c, s) -> s.worldDay);
         // The wall-clock set (see the stareval seat above): ivec3 date and
         // time, ivec2 (seconds into year, seconds remaining in year).
@@ -745,6 +746,12 @@ public final class Std140UniformPacker {
         b.addVec3("eyePosition", (c, s) -> new org.joml.Vector3f(
                 (float) s.cameraPosition.x, (float) s.cameraPosition.y, (float) s.cameraPosition.z));
         b.addVec3("relativeEyePosition", (c, s) -> fractOf(s.cameraPosition));
+        // The sky angle the feeder stores beside sunAngle/shadowAngle:
+        // fed and copied with the frame state but registered in neither
+        // seat, so a declaring pack read the harvest's zero and a custom
+        // uniform naming it dropped. Appended last so every pre-existing
+        // field keeps its offset.
+        b.addFloat("skyAngle", (c, s) -> s.skyAngle);
     }
 
     /** The GLSL fract() of a double-precision position: x - floor(x), in [0, 1) per component. */

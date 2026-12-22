@@ -6660,7 +6660,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 return slot.setStorageImage(binding.binding(),
                         customImages.view(name));
             }
-            noteImageFallback(name, true);
+            noteImageFallback(name, true, textureStage);
             return slot.setStorageImage(binding.binding(),
                     textures.storagePlaceholder(declaredType).imageView());
         }
@@ -6671,7 +6671,24 @@ public final class PackFrameExecutor implements AutoCloseable {
                         drawImageView);
             }
             if (name != null) {
-                PackTextures.TextureImage custom = textures.customForStage(textureStage, name);
+                // Declaration precedence, narrowest first: the stage's own
+                // texture, the stage's lightmap marker, the stage-less
+                // texture, the stage-less marker. Flattening the marker
+                // into one set let a stage marker leak to other stages and
+                // lose to a stage-less same-name texture in its own stage.
+                PackTextures.TextureImage custom = textures.stageCustom(textureStage, name);
+                if (custom != null) {
+                    return slot.setSampledImage(binding.binding(),
+                            custom.imageView());
+                }
+                if (textures.isStageLightmapMarker(textureStage, name)) {
+                    var lightmap = env.textureOrNull("lightmap");
+                    if (lightmap != null) {
+                        return slot.setSampledImage(binding.binding(),
+                                lightmap.imageView());
+                    }
+                }
+                custom = textures.custom(name);
                 if (custom != null) {
                     return slot.setSampledImage(binding.binding(),
                             custom.imageView());
@@ -6710,7 +6727,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                             textures.zeroSpecular().imageView());
                 }
             }
-            noteImageFallback(name, false);
+            noteImageFallback(name, false, textureStage);
             return slot.setSampledImage(binding.binding(),
                     textures.fallback(declaredType).imageView());
         }
@@ -6720,7 +6737,22 @@ public final class PackFrameExecutor implements AutoCloseable {
                     drawImageView, drawSampler);
         }
         if (name != null) {
-            PackTextures.TextureImage custom = textures.customForStage(textureStage, name);
+            // Same narrowest-first declaration precedence as the sampled
+            // branch above: stage texture, stage lightmap marker,
+            // stage-less texture, stage-less marker.
+            PackTextures.TextureImage custom = textures.stageCustom(textureStage, name);
+            if (custom != null) {
+                return slot.setCombinedImage(binding.binding(),
+                        custom.imageView(), custom.sampler());
+            }
+            if (textures.isStageLightmapMarker(textureStage, name)) {
+                var lightmap = env.textureOrNull("lightmap");
+                if (lightmap != null) {
+                    return slot.setCombinedImage(binding.binding(),
+                            lightmap.imageView(), lightmap.sampler());
+                }
+            }
+            custom = textures.custom(name);
             if (custom != null) {
                 return slot.setCombinedImage(binding.binding(),
                         custom.imageView(), custom.sampler());
@@ -6784,7 +6816,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                         specular.imageView(), specular.sampler());
             }
         }
-        noteImageFallback(name, false);
+        noteImageFallback(name, false, textureStage);
         PackTextures.TextureImage fallback = textures.fallback(declaredType);
         long fallbackSampler = shadowSampler
                 ? textures.sampler(false, true, true, false)
@@ -6802,13 +6834,14 @@ public final class PackFrameExecutor implements AutoCloseable {
      * is neither. A storage binding never consults the environment, so its
      * falls are never a null supply.
      */
-    private void noteImageFallback(String name, boolean storageBinding) {
+    private void noteImageFallback(String name, boolean storageBinding,
+            org.soutalab.facet.shader.shaderpack.texture.TextureStage textureStage) {
         PackTextures.FallbackReason reason;
         if (name == null) {
             reason = PackTextures.FallbackReason.OTHER;
         } else if (!storageBinding && (PackFrameEnvironment.isAtlasTextureName(name)
                 || PackFrameEnvironment.isLightmapTextureName(name)
-                || textures.isLightmapMarker(name))) {
+                || textures.isLightmapMarker(textureStage, name))) {
             reason = PackTextures.FallbackReason.NULL_SUPPLY;
         } else {
             reason = PackTextures.FallbackReason.NAME_UNRESOLVED;

@@ -271,6 +271,20 @@ class ShaderFrameStateFeederCelestialTest {
     }
 
     @Test
+    void shadowSnapDeltaStaysWithinHalfIntervalForTinyIntervals() {
+        // A tiny positive interval is accepted by the directive layer, but
+        // Math.round(v / interval) saturates the long for v ~ 10 and
+        // interval ~ 1e-30, so the old form shifted the centre by ~-v
+        // (toward the origin) instead of at most half an interval.
+        org.joml.Matrix3f identity = new org.joml.Matrix3f();
+        org.joml.Vector3d delta = ShaderFrameStateFeeder.shadowSnapDeltaWorld(
+                identity, new org.joml.Vector3d(10.3, 64.7, -5.2), 1.0e-30f);
+        assertTrue(Math.abs(delta.x) <= 1.0e-30, "snap x within half interval: " + delta.x);
+        assertTrue(Math.abs(delta.y) <= 1.0e-30, "snap y within half interval: " + delta.y);
+        assertEquals(0.0, delta.z, 0.0);
+    }
+
+    @Test
     void shadowProjectionUsesThePacksFovAndPlanes() {
         // EXE-07: a declared shadow fov switches the orthographic box to a
         // perspective frustum of square aspect on the pack's own planes.

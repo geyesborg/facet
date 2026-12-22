@@ -60,6 +60,10 @@ public class ShaderProperties {
 	@Getter private final CustomUniforms.Builder customUniforms = new CustomUniforms.Builder();
 	@Getter private CloudSetting cloudSetting = CloudSetting.DEFAULT;
 	@Getter private CloudSetting dhCloudSetting = CloudSetting.DEFAULT;
+	// Whether a valid dhClouds= declaration itself landed, as opposed to
+	// the setting clouds= derived into dhCloudSetting: only the explicit
+	// declaration is judged by the inert-directive warning below.
+	private boolean dhCloudsDeclared;
 	@Getter private OptionalBoolean oldHandLight = OptionalBoolean.DEFAULT;
 	@Getter private OptionalBoolean dynamicHandLight = OptionalBoolean.DEFAULT;
 	@Getter private OptionalBoolean supportsColorCorrection = OptionalBoolean.DEFAULT;
@@ -227,8 +231,10 @@ public class ShaderProperties {
 				String token = singleToken(value);
 				if ("off".equals(token)) {
 					dhCloudSetting = CloudSetting.OFF;
+					dhCloudsDeclared = true;
 				} else if ("on".equals(token) || "fancy".equals(token)) {
 					dhCloudSetting = CloudSetting.FANCY;
+					dhCloudsDeclared = true;
 				} else {
 					ShaderLogger.LOGGER.error("Unrecognized DH clouds setting (need off, on): " + value);
 				}
@@ -355,7 +361,7 @@ public class ShaderProperties {
 					return;
 				}
 				float scale, offsetX = 0.0f, offsetY = 0.0f;
-				String[] parts = value.strip().split("\\s+");
+				String[] parts = asciiSplit(value);
 
 				// The grammar is "scale" or "scale offsetX offsetY", each 0.0 to 1.0.
 				// Any other token count used to apply the first three and ignore the
@@ -400,7 +406,7 @@ public class ShaderProperties {
 				if (refuseWhitespacePassName(key, pass)) {
 					return;
 				}
-                final String[] parts = value.strip().split("\\s+");
+                final String[] parts = asciiSplit(value);
 
 				if (parts.length != 2) {
 					ShaderLogger.LOGGER.error("Unable to parse size.buffer directive for " + pass + ": " + value);
@@ -433,7 +439,7 @@ public class ShaderProperties {
 					return;
 				}
 
-                final String[] parts = value.strip().split("\\s+");
+                final String[] parts = asciiSplit(value);
 
 				// Exactly "<function> <reference>", like the neighbouring
 				// scale./size.buffer./blend. handlers refuse any other token
@@ -534,7 +540,7 @@ public class ShaderProperties {
 					return;
 				}
 
-                final String[] modeArray = value.strip().split("\\s+");
+                final String[] modeArray = asciiSplit(value);
 
 				if (modeArray.length != 4) {
 					ShaderLogger.LOGGER.error("Unable to parse blend directive for " + pass + ", expected 4 blend functions but got " + modeArray.length + ": " + value);
@@ -585,7 +591,7 @@ public class ShaderProperties {
 				// 4-byte aligned). Anything else log-and-drops like the
 				// neighbouring size.buffer/blend handlers - one line per
 				// directive, at parse time only.
-				final String[] locations = value.strip().split("\\s+");
+				final String[] locations = asciiSplit(value);
 
 				if (locations.length != 2) {
 					ShaderLogger.LOGGER.error("Unable to parse indirect directive for " + pass
@@ -1008,6 +1014,15 @@ public class ShaderProperties {
 			inert("supportsColorCorrection=false",
 					"no engine-side color-correction pass exists");
 		}
+		if (dhCloudsDeclared) {
+			// Parsed and carried on PackDirectives, but no consumer reads
+			// it: there is no Distant Horizons cloud seat, so an explicit
+			// dhClouds= read as applied while doing nothing. The setting
+			// clouds= derives into dhCloudSetting is not a declaration
+			// and stays silent.
+			inert("dhClouds=" + (dhCloudSetting == CloudSetting.OFF ? "off" : "on"),
+					"no Distant Horizons cloud consumer exists");
+		}
 		if (fallbackTex != 0) {
 			inert("fallbackTex=" + fallbackTex, "no fallback-texture binding exists");
 		}
@@ -1067,8 +1082,9 @@ public class ShaderProperties {
 	// Properties whitespace is ASCII: String.strip also removes
 	// em/ideographic/line-separator and other Unicode spaces (and
 	// String.trim removes FS-GS-RS-US controls), so a value padded
-	// with one landed as the canonical token/integer/weather pair/
-	// particle ordering even though no properties file can mean that padding. Strip
+	// with one landed as the canonical token/integer/pass override/
+	// weather pair/particle ordering even though no properties file
+	// can mean that padding. Strip
 	// space/tab/CR/LF/VT/FF only (the set strip already removed
 	// among ASCII); Unicode padding stays in the token and the
 	// directive warns and keeps its default like garbage.
@@ -1086,6 +1102,31 @@ public class ShaderProperties {
 
 	private static boolean isAsciiWhitespace(char c) {
 		return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0x0b || c == '\f';
+	}
+
+	// The multi-token directives (the pass directives scale,
+	// size.buffer, alphaTest, blend and indirect, and image./
+	// bufferObject.) split their value on whitespace: String.strip
+	// before the split removed Unicode whitespace and the
+	// FS-GS-RS-US controls at the edges, and a token still padded
+	// with one landed anyway downstream (Float.parseFloat trims
+	// controls itself, AlphaTestFunction.fromString strips), so
+	// a padded value stored the canonical override even though
+	// properties whitespace is ASCII. Split on ASCII whitespace
+	// only and refuse a value whose tokens still carry Unicode
+	// or control padding whole, through each handler's existing
+	// arity log-and-drop; canonical tokens are unchanged.
+	private static String[] asciiSplit(String value) {
+		String[] parts = asciiStrip(value).split("\\s+");
+		for (String part : parts) {
+			for (int i = 0; i < part.length(); i++) {
+				char c = part.charAt(i);
+				if (c <= ' ' || Character.isWhitespace(c)) {
+					return new String[0];
+				}
+			}
+		}
+		return parts;
 	}
 
 	// One boolean token under the sibling-toggle grammar, or null (with
@@ -1563,8 +1604,12 @@ public class ShaderProperties {
 		// handler (scale./blend./indirect. and the raw texture form):
 		// an escaped leading space otherwise yields a leading empty
 		// token that shifts every field - the sampler reads as absent
-		// and the format tokens land one slot late.
-		final String[] parts = value.strip().split("\\s+");
+		// and the format tokens land one slot late. ASCII whitespace
+		// only (asciiSplit): String.strip also removed Unicode
+		// whitespace and FS-GS-RS-US, and Float.parseFloat trims a
+		// control-padded dimension token itself, so a padded value
+		// landed as the canonical image, spending a cap slot.
+		final String[] parts = asciiSplit(value);
 
 		if (parts.length < 6 || parts.length > 9) {
 			ShaderLogger.LOGGER.error("Invalid custom image directive for " + imageName + ": expected 6 to 9 parts, got " + parts.length);
@@ -1746,8 +1791,13 @@ public class ShaderProperties {
 
 			// Strip before splitting, like parseCustomImage above: an
 			// escaped leading space otherwise makes the size token the
-			// empty string and the whole directive drops.
-			final String[] parts = value.strip().split("\\s+");
+			// empty string and the whole directive drops. ASCII
+			// whitespace only (asciiSplit): String.strip also removed
+			// Unicode whitespace and FS-GS-RS-US, and Float.parseFloat
+			// trims a control-padded scale token itself, so a padded
+			// value landed as the canonical buffer - and a padded
+			// zero removed an earlier canonical entry.
+			final String[] parts = asciiSplit(value);
 
 			if (parts.length < 1) {
 				ShaderLogger.LOGGER.error("Invalid buffer object directive for index " + index + ": expected size");

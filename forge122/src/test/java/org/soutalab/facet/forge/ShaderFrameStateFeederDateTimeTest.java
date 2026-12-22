@@ -65,4 +65,32 @@ class ShaderFrameStateFeederDateTimeTest {
         assertEquals(0, state.currentYearTime.x);
         assertEquals(366 * 86400, state.currentYearTime.y);
     }
+
+    @Test
+    void secondGateFillsAFreshStateInTheSameSecond() {
+        // The gate is keyed by epoch second alone: after a pack switch the
+        // new compiled pack's fresh frame state, fed inside the same
+        // wall-clock second as the old pack's last frame, kept the zero
+        // defaults for currentDate/currentTime/currentYearTime until the
+        // second rolled over.
+        long epochSecond = 1_924_992_000L;
+        ShaderFrameState first = new ShaderFrameState();
+        assertTrue(ShaderFrameStateFeeder.fillDateTimeUniformsIfSecondChanged(first, epochSecond));
+        ShaderFrameState fresh = new ShaderFrameState();
+        assertTrue(ShaderFrameStateFeeder.fillDateTimeUniformsIfSecondChanged(fresh, epochSecond),
+                "a fresh state must fill even inside the gated second");
+        assertEquals(first.currentDate.x, fresh.currentDate.x);
+        assertEquals(first.currentDate.y, fresh.currentDate.y);
+        assertEquals(first.currentDate.z, fresh.currentDate.z);
+        assertEquals(first.currentTime.x, fresh.currentTime.x);
+        assertEquals(first.currentTime.y, fresh.currentTime.y);
+        assertEquals(first.currentTime.z, fresh.currentTime.z);
+        assertEquals(first.currentYearTime.x, fresh.currentYearTime.x);
+        assertEquals(first.currentYearTime.y, fresh.currentYearTime.y);
+        // The same state inside the same second still gates.
+        fresh.currentTime.z = -777;
+        assertFalse(ShaderFrameStateFeeder.fillDateTimeUniformsIfSecondChanged(fresh, epochSecond));
+        assertEquals(-777, fresh.currentTime.z);
+    }
+
 }
