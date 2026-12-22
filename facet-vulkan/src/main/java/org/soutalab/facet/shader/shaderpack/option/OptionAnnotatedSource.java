@@ -5,7 +5,9 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.ints.IntList;
+import org.soutalab.facet.shader.shaderpack.IrisLimits;
 import org.soutalab.facet.shader.shaderpack.OptionalBoolean;
+import org.soutalab.facet.shader.shaderpack.PackRenderTargetDirectives;
 import org.soutalab.facet.shader.shaderpack.PackShadowDirectives;
 import org.soutalab.facet.shader.shaderpack.include.AbsolutePackPath;
 import org.soutalab.facet.shader.shaderpack.option.values.OptionValues;
@@ -155,6 +157,24 @@ public final class OptionAnnotatedSource {
 			names.add("shadowColor" + i + "Nearest");
 			names.add("shadowColor" + i + "MinMagNearest");
 			names.add("shadowcolor" + i + "MinMagNearest");
+		}
+		// The colour-buffer names the directive layer reads the same way:
+		// PackRenderTargetDirectives registers colortex<i>Format/Clear and
+		// the legacy gcolor/gdepth/... spellings, and ProgramDirectives
+		// registers colortex<i>MipmapEnabled and its legacy spellings.
+		// None of them were listed, so a pack declaring e.g.
+		// const int colortex0Format as a configurable const was rejected
+		// here while the directive layer read the name. ClearColor is a
+		// vec4 and cannot be a configurable option, so it stays unlisted.
+		for (int i = 0; i < IrisLimits.MAX_COLOR_BUFFERS; i++) {
+			names.add("colortex" + i + "Format");
+			names.add("colortex" + i + "Clear");
+			names.add("colortex" + i + "MipmapEnabled");
+		}
+		for (String legacy : PackRenderTargetDirectives.LEGACY_RENDER_TARGETS) {
+			names.add(legacy + "Format");
+			names.add(legacy + "Clear");
+			names.add(legacy + "MipmapEnabled");
 		}
 		return names.build();
 	}
