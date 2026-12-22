@@ -93,9 +93,19 @@ public final class OptionAnnotatedSource {
 
 	private static ImmutableSet<String> validConstOptionNames() {
 		ImmutableSet.Builder<String> names = ImmutableSet.builder();
+		// Every name the directive layer reads as a const must be listed
+		// here or the option layer rejects the declaration as unrecognized
+		// and it can never be configured: the HalfLife spellings beside
+		// Halflife (PackDirectives reads both), shadowMapFov and the shadow
+		// planes beside shadowDistance (PackShadowDirectives), and the
+		// singular shadowcolor/shadowColor mipmap/nearest aliases beside
+		// shadowtexMipmap/shadowtexNearest were all missing.
 		names.add(
 				"shadowMapResolution",
+				"shadowMapFov",
 				"shadowDistance",
+				"shadowNearPlane",
+				"shadowFarPlane",
 				"shadowDistanceRenderMul",
 				"entityShadowDistanceMul",
 				"shadowIntervalSize",
@@ -104,11 +114,19 @@ public final class OptionAnnotatedSource {
 				"shadowHardwareFiltering",
 				"shadowtexMipmap",
 				"shadowtexNearest",
+				"shadowcolorMipmap",
+				"shadowColorMipmap",
+				"shadowcolorNearest",
+				"shadowColorNearest",
 				"voxelDistance",
 				"wetnessHalflife",
+				"wetnessHalfLife",
 				"drynessHalflife",
+				"drynessHalfLife",
 				"eyeBrightnessHalflife",
+				"eyeBrightnessHalfLife",
 				"centerDepthHalflife",
+				"centerDepthHalfLife",
 				"sunPathRotation",
 				"ambientOcclusionLevel",
 				"superSamplingLevel",
