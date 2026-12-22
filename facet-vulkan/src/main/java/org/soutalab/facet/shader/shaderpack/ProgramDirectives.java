@@ -236,7 +236,11 @@ public class ProgramDirectives {
 	 * the empty list.
 	 */
 	static int[] parseDigitList(String digitListString) {
-		if (digitListString.isBlank()) {
+		// ASCII whitespace only: isBlank also reads Unicode spaces as a
+		// blank directive, landing a Unicode-padded list as the empty
+		// one instead of refusing like any other unusable token.
+		if (digitListString.chars().allMatch(c -> c == ' ' || c == '\t' || c == '\r' || c == '\n'
+				|| c == 0x0B || c == '\f')) {
 			return new int[0];
 		}
 
@@ -245,7 +249,12 @@ public class ProgramDirectives {
 		// Limit -1 keeps the trailing empty token: split(",") discards it, so
 		// "0,1," landed as [0, 1] instead of refusing like ",0" and "0,,1".
 		for (String token : digitListString.split(",", -1)) {
-			String trimmed = token.trim();
+			// ASCII whitespace only: String.trim also strips the
+			// FS-GS-RS-US controls (and every control at or below
+			// space), so a control-padded token landed as the plain
+			// target instead of refusing like any other unusable
+			// character, as DRAWBUFFERS already refuses them.
+			String trimmed = trimAscii(token);
 
 			// Plain ASCII digits only: Integer.parseInt also accepts a sign
 			// (+1, and -0 which slips past the negative check below) and
@@ -277,6 +286,22 @@ public class ProgramDirectives {
 		}
 
 		return buffers.stream().mapToInt(Integer::intValue).toArray();
+	}
+
+	private static String trimAscii(String text) {
+		int start = 0;
+		int end = text.length();
+		while (start < end && isAsciiWhitespace(text.charAt(start))) {
+			start++;
+		}
+		while (end > start && isAsciiWhitespace(text.charAt(end - 1))) {
+			end--;
+		}
+		return text.substring(start, end);
+	}
+
+	private static boolean isAsciiWhitespace(char c) {
+		return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0x0B || c == '\f';
 	}
 
 	private static Optional<CommentDirective> getAppliedDirective(Optional<CommentDirective> optionalDrawbuffersDirective, Optional<CommentDirective> optionalRendertargetsDirective) {
