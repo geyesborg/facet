@@ -118,7 +118,12 @@ public final class PackImageNames {
             return null;
         }
         for (int i = 0; i < digits.length(); i++) {
-            if (!Character.isDigit(digits.charAt(i))) {
+            char c = digits.charAt(i);
+            // ASCII digits only: Character.isDigit and Integer.parseInt
+            // also accept Unicode decimal and fullwidth digits, so a
+            // garbled index would land as a genuine target spelling
+            // instead of passing through like any other non-spelling.
+            if (c < '0' || c > '9') {
                 return null;
             }
         }
