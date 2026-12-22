@@ -29,10 +29,12 @@ class OptionConstDirectiveNamesContractTest {
                 "const bool shadowcolorMipmap = true;",
                 "const bool shadowColorMipmap = false;",
                 "const bool shadowcolorNearest = true;",
-                "const bool shadowColorNearest = false;"));
+                "const bool shadowColorNearest = false;",
+                "const bool shadowcolor0MinMagNearest = true;",
+                "const bool shadowcolor7MinMagNearest = false;"));
 
         assertEquals(7, source.getStringOptions().size());
-        assertEquals(4, source.getBooleanOptions().size());
+        assertEquals(6, source.getBooleanOptions().size());
         assertTrue(source.getDiagnostics().isEmpty(), source.getDiagnostics().toString());
     }
 

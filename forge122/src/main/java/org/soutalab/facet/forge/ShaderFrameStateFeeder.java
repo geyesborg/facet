@@ -566,6 +566,17 @@ public final class ShaderFrameStateFeeder {
      * noon, the sun at the zenith; 0.25 sets it in the west, 0.75 raises it in the
      * east.
      */
+    /**
+     * The sun path rotation reduced modulo one turn, in double precision:
+     * the directive accepts any finite value, and converting a large one
+     * straight to float radians loses the angle (360030 degrees tilted
+     * measurably off 30, 1e20 arbitrarily), disagreeing with the
+     * double-precision rotation paths carrying the same directive.
+     */
+    private static double reducedSunPathRotation(float sunPathRotationDegrees) {
+        return sunPathRotationDegrees % 360.0;
+    }
+
     static Vector3f sunDirectionWorld(float celestialAngle, float sunPathRotationDegrees) {
         return sunDirectionWorldInto(celestialAngle, sunPathRotationDegrees, new Matrix4f(), new Vector3f());
     }
@@ -575,7 +586,7 @@ public final class ShaderFrameStateFeeder {
                                           Matrix4f scratchRot, Vector3f out) {
         scratchRot.identity()
                 .rotateY((float) Math.toRadians(-90.0))
-                .rotateZ((float) Math.toRadians(sunPathRotationDegrees))
+                .rotateZ((float) Math.toRadians(reducedSunPathRotation(sunPathRotationDegrees)))
                 .rotateX(celestialAngle * (float) (Math.PI * 2.0));
         return scratchRot.transformDirection(out.set(0.0f, 1.0f, 0.0f));
     }
@@ -615,7 +626,7 @@ public final class ShaderFrameStateFeeder {
         return out.identity()
                 .rotateX((float) Math.toRadians(90.0))
                 .rotateZ(-lightCelestial * (float) (Math.PI * 2.0))
-                .rotateX((float) Math.toRadians(sunPathRotationDegrees));
+                .rotateX((float) Math.toRadians(reducedSunPathRotation(sunPathRotationDegrees)));
     }
 
     /**
@@ -1338,6 +1349,8 @@ public final class ShaderFrameStateFeeder {
      */
     /** The last epoch second the date/time uniforms were composed for. */
     private static long lastDateTimeEpochSecond = Long.MIN_VALUE;
+    /** The frame state the date/time uniforms were last composed for. */
+    private static ShaderFrameState lastDateTimeState;
 
     /**
      * Per-frame seat for the date/time uniforms: composes them from
@@ -1352,10 +1365,11 @@ public final class ShaderFrameStateFeeder {
      * in this class.
      */
     static boolean fillDateTimeUniformsIfSecondChanged(ShaderFrameState state, long epochSecond) {
-        if (epochSecond == lastDateTimeEpochSecond) {
+        if (epochSecond == lastDateTimeEpochSecond && state == lastDateTimeState) {
             return false;
         }
         lastDateTimeEpochSecond = epochSecond;
+        lastDateTimeState = state;
         fillDateTimeUniforms(state, java.time.LocalDateTime.ofInstant(
                 java.time.Instant.ofEpochSecond(epochSecond), java.time.ZoneId.systemDefault()));
         return true;

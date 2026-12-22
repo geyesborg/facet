@@ -313,6 +313,23 @@ class PackShadowSamplingContractTest {
     }
 
     @Test
+    void lowercaseShadowcolorMinMagNearestMarksItsTarget(@TempDir Path tempDir) throws IOException {
+        Path shaders = writePack(tempDir, shadowFsh("""
+                const bool shadowcolor0MinMagNearest = true;
+                const bool shadowcolor1MinMagNearest = true;
+                """));
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            assertTrue(target(compiled, "shadowcolor0").nearestFilter(),
+                    "shadowcolor0MinMagNearest is shadowcolor0's nearest alias,"
+                            + " like shadowColor0MinMagNearest");
+            assertTrue(target(compiled, "shadowcolor1").nearestFilter());
+            assertFalse(target(compiled, "shadowtex0").nearestFilter());
+        }
+    }
+
+    @Test
     void camelCaseShadowColorNearestMarksItsTarget(@TempDir Path tempDir) throws IOException {
         Path shaders = writePack(tempDir, shadowFsh("""
                 const bool shadowColor1Nearest = true;
