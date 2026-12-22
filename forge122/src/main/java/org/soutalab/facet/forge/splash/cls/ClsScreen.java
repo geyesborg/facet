@@ -106,8 +106,7 @@ final class ClsScreen {
             this.wrapperCondition = wrapperCondition;
             condition = expression(data, "should_render", ALWAYS);
             colour = expression(data, "colour", WHITE);
-            explicitAlpha = property(data, "colour", "").strip().replace("_", "")
-                    .matches("0[xX][0-9a-fA-F]{8}");
+            explicitAlpha = explicitAlpha(property(data, "colour", ""));
             text = isText ? expression(data, "text", ClsExpression.literal("")) : null;
             shadow = expression(data, "shadow", ALWAYS);
             String id = property(data, "image", isText ? ClsAssets.DEFAULT_FONT : "");
@@ -345,6 +344,22 @@ final class ClsScreen {
             }
         }
         return params;
+    }
+
+    static String asciiStrip(String text) {
+        int start = 0;
+        int end = text.length();
+        while (start < end && isAsciiWhitespace(text.charAt(start))) start++;
+        while (end > start && isAsciiWhitespace(text.charAt(end - 1))) end--;
+        return text.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000b' || c == '\f' || c == '\r';
+    }
+
+    static boolean explicitAlpha(String colour) {
+        return asciiStrip(colour).replace("_", "").matches("0[xX][0-9a-fA-F]{8}");
     }
 
     static String asciiStrip(String text) {
