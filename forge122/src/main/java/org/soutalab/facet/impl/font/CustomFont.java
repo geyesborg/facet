@@ -68,7 +68,7 @@ public final class CustomFont {
         if (configured == null || configured.isBlank()) {
             return null;
         }
-        Path path = Path.of(configured.strip());
+        Path path = Path.of(asciiStrip(configured));
         if (!path.isAbsolute()) {
             if (gameDir == null) {
                 return null;
@@ -85,6 +85,28 @@ public final class CustomFont {
             }
         }
         return null;
+    }
+
+    /**
+     * Strips ASCII whitespace only (space/tab/CR/LF/VT/FF).
+     * {@code String.strip} also removes Unicode whitespace and the
+     * U+001C-U+001F separators, so an em-space or separator-padded
+     * bare font name resolved to the real file instead of missing.
+     */
+    static String asciiStrip(String text) {
+        int start = 0;
+        int end = text.length();
+        while (start < end && isAsciiWhitespace(text.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(text.charAt(end - 1))) {
+            end--;
+        }
+        return text.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000b' || c == '\f' || c == '\r';
     }
 
     /**
