@@ -137,7 +137,7 @@ public final class FontGlyphProbe {
      * probe class's load time keeps two JVM runs apart.
      */
     static String outputFileName(String runId, long loadMillis) {
-        String id = runId == null || runId.trim().isEmpty() ? Long.toString(loadMillis) : runId.trim();
+        String id = runId == null || asciiTrim(runId).isEmpty() ? Long.toString(loadMillis) : asciiTrim(runId);
         return "font-glyph-probe-" + id + ".tsv";
     }
 
@@ -175,7 +175,7 @@ public final class FontGlyphProbe {
     }
 
     // Token whitespace is ASCII: String.trim would also strip control
-    // pads and land a control-padded size as canonical.
+    // pads and land a control-padded size or runId as canonical.
     private static String asciiTrim(String value) {
         int start = 0;
         int end = value.length();
