@@ -110,6 +110,14 @@ public class SmoothFloat {
 		// 𝚫t (capped: see MAX_DT_SECONDS)
 		float lastFrameTime = Math.min(SystemTimeUniforms.TIMER.getLastFrameTime(), MAX_DT_SECONDS);
 
+		if (!(lastFrameTime > 0.0f)) {
+			// No time passed (or a garbled dt): hold. Stepping anyway made
+			// the smoothing factor NaN for a tiny half-life, whose decay
+			// overflows to Infinity (exp(-Infinity * 0) is NaN), poisoning
+			// the accumulator for every later frame.
+			return accumulator;
+		}
+
 		float decay = value > this.accumulator ? cachedDecayUp : cachedDecayDown;
 
 		if (decay == 0.0f) {
