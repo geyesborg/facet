@@ -1103,6 +1103,29 @@ public class ShaderProperties {
 		return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0x0b || c == '\f';
 	}
 
+	// The multi-token directives (image., bufferObject.) split
+	// their value on whitespace: String.strip before the split
+	// removed Unicode whitespace and the FS-GS-RS-US controls at
+	// the edges, and a token still padded with a control landed
+	// anyway downstream (Float.parseFloat trims controls itself),
+	// so a padded value stored the canonical image/buffer even
+	// though properties whitespace is ASCII. Split on ASCII
+	// whitespace only and refuse a value whose tokens still carry
+	// Unicode or control padding whole, through each handler's
+	// existing arity log-and-drop; canonical tokens are unchanged.
+	private static String[] asciiSplit(String value) {
+		String[] parts = asciiStrip(value).split("\\s+");
+		for (String part : parts) {
+			for (int i = 0; i < part.length(); i++) {
+				char c = part.charAt(i);
+				if (c <= ' ' || Character.isWhitespace(c)) {
+					return new String[0];
+				}
+			}
+		}
+		return parts;
+	}
+
 	// One boolean token under the sibling-toggle grammar, or null (with
 	// the sibling warning) when the token is neither true/1 nor false/0.
 	private static OptionalBoolean parseBooleanToken(String key, String token) {
@@ -1578,8 +1601,12 @@ public class ShaderProperties {
 		// handler (scale./blend./indirect. and the raw texture form):
 		// an escaped leading space otherwise yields a leading empty
 		// token that shifts every field - the sampler reads as absent
-		// and the format tokens land one slot late.
-		final String[] parts = value.strip().split("\\s+");
+		// and the format tokens land one slot late. ASCII whitespace
+		// only (asciiSplit): String.strip also removed Unicode
+		// whitespace and FS-GS-RS-US, and Float.parseFloat trims a
+		// control-padded dimension token itself, so a padded value
+		// landed as the canonical image, spending a cap slot.
+		final String[] parts = asciiSplit(value);
 
 		if (parts.length < 6 || parts.length > 9) {
 			ShaderLogger.LOGGER.error("Invalid custom image directive for " + imageName + ": expected 6 to 9 parts, got " + parts.length);
@@ -1761,8 +1788,13 @@ public class ShaderProperties {
 
 			// Strip before splitting, like parseCustomImage above: an
 			// escaped leading space otherwise makes the size token the
-			// empty string and the whole directive drops.
-			final String[] parts = value.strip().split("\\s+");
+			// empty string and the whole directive drops. ASCII
+			// whitespace only (asciiSplit): String.strip also removed
+			// Unicode whitespace and FS-GS-RS-US, and Float.parseFloat
+			// trims a control-padded scale token itself, so a padded
+			// value landed as the canonical buffer - and a padded
+			// zero removed an earlier canonical entry.
+			final String[] parts = asciiSplit(value);
 
 			if (parts.length < 1) {
 				ShaderLogger.LOGGER.error("Invalid buffer object directive for index " + index + ": expected size");
