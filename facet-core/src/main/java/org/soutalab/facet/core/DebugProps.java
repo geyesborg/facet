@@ -43,13 +43,34 @@ public final class DebugProps {
             return defaultValue;
         }
         String value = asciiTrim(raw);
-        if (value.equals("1") || value.equalsIgnoreCase("true")) {
+        if (value.equals("1") || asciiEqualsIgnoreCase(value, "true")) {
             return true;
         }
-        if (value.equals("0") || value.equalsIgnoreCase("false")) {
+        if (value.equals("0") || asciiEqualsIgnoreCase(value, "false")) {
             return false;
         }
         return defaultValue;
+    }
+
+    /**
+     * ASCII-only case-insensitive match: the true/false spellings are fixed
+     * ASCII words, so a Unicode fold (long-s {@code fal\\u017fe}) is an
+     * unrecognised value resolving to the default, not a disarm.
+     */
+    private static boolean asciiEqualsIgnoreCase(String value, String ascii) {
+        if (value.length() != ascii.length()) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                c = (char) (c + ('a' - 'A'));
+            }
+            if (c != ascii.charAt(i)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Trims ASCII whitespace only; a control pad is not switch whitespace. */
