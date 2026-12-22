@@ -187,18 +187,42 @@ public final class SectionQuadCensus {
             return out;
         }
         for (String part : spec.split(";")) {
-            String[] coords = part.trim().split(",");
+            String[] coords = asciiTrim(part).split(",");
             if (coords.length != 3) {
                 continue;
             }
             try {
-                out.add(key(Integer.parseInt(coords[0].trim()), Integer.parseInt(coords[1].trim()),
-                        Integer.parseInt(coords[2].trim())));
+                out.add(key(Integer.parseInt(asciiTrim(coords[0])),
+                        Integer.parseInt(asciiTrim(coords[1])),
+                        Integer.parseInt(asciiTrim(coords[2]))));
             } catch (NumberFormatException ignored) {
                 // A malformed entry watches nothing; the rest of the list still applies.
             }
         }
         return out;
+    }
+
+    /**
+     * Trims ASCII whitespace only (space, tab, CR, LF, VT, FF). Property
+     * whitespace is ASCII, so a control-padded entry or coordinate is
+     * malformed and skipped like an em-space pad, instead of
+     * {@code String.trim} removing every control at or below space and
+     * landing it as the canonical section.
+     */
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0x0b || c == '\f';
     }
 
     public static boolean hasWatchedSections() {
