@@ -126,7 +126,7 @@ public final class FacetRenderSettings {
                 // Registry ids are namespace:path and case-insensitive in configuration; a
                 // class simple-name fallback keeps its case so distinct mod classes are not
                 // folded together.
-                String key = entry.getKey().trim();
+                String key = asciiTrim(entry.getKey());
                 if (key.indexOf(':') >= 0) {
                     key = key.toLowerCase(Locale.ROOT);
                 }
@@ -145,7 +145,7 @@ public final class FacetRenderSettings {
                     continue;
                 }
                 try {
-                    rates.put(Integer.parseInt(entry.getKey().trim()), entry.getValue());
+                    rates.put(Integer.parseInt(asciiTrim(entry.getKey())), entry.getValue());
                 } catch (NumberFormatException ignored) {
                     // A key that is not a particle id is a config typo; the default rate still applies to it.
                 }
@@ -159,5 +159,26 @@ public final class FacetRenderSettings {
     /** {@return one line for the F3 overlay and the diagnostics dump}. */
     public static String summary() {
         return DISTANCE.summary() + " " + PARTICLES.summary();
+    }
+
+    /**
+     * Trims ASCII whitespace only. {@code String.trim} also removes every control at or below space, so a
+     * control-padded config key would land as the canonical entity rule or particle rate even though key
+     * whitespace is ASCII; keeping the pad makes it miss like an em-space pad.
+     */
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000b' || c == '\f';
     }
 }
