@@ -41,7 +41,7 @@ public class ConstDirectiveParser {
 			int pos = 0;
 
 			while (true) {
-				while (pos < line.length() && Character.isWhitespace(line.charAt(pos))) {
+				while (pos < line.length() && isAsciiWhitespace(line.charAt(pos))) {
 					pos++;
 				}
 
@@ -53,7 +53,7 @@ public class ConstDirectiveParser {
 				}
 
 				if (!rest.startsWith("const") || rest.length() == "const".length()
-						|| !Character.isWhitespace(rest.charAt("const".length()))) {
+						|| !isAsciiWhitespace(rest.charAt("const".length()))) {
 					break;
 				}
 
@@ -99,7 +99,7 @@ public class ConstDirectiveParser {
 			return Optional.empty();
 		}
 
-		line = line.trim();
+		line = trimAscii(line);
 
 		if (!line.startsWith("const")) {
 			return Optional.empty();
@@ -111,7 +111,7 @@ public class ConstDirectiveParser {
 			return Optional.empty();
 		}
 
-		line = line.trim();
+		line = trimAscii(line);
 
 		Type type;
 
@@ -147,7 +147,7 @@ public class ConstDirectiveParser {
 			return Optional.empty();
 		}
 
-		String key = line.substring(0, equalsIndex).trim();
+		String key = trimAscii(line.substring(0, equalsIndex));
 
 		if (!isWord(key)) {
 			return Optional.empty();
@@ -161,7 +161,11 @@ public class ConstDirectiveParser {
 			return Optional.empty();
 		}
 
-		String value = remaining.substring(0, semicolonIndex).trim();
+		String value = trimAscii(remaining.substring(0, semicolonIndex));
+
+		if (hasNonAsciiWhitespaceEdge(value)) {
+			return Optional.empty();
+		}
 
 		// We make no attempt to properly parse / verify the value here, that responsibility lies with whatever code
 		// is working with the directives.
@@ -180,7 +184,7 @@ public class ConstDirectiveParser {
 	 * {@link NumberFormatException}.
 	 */
 	public static int parseGlslInt(String text) {
-		String digits = text.trim();
+		String digits = trimAscii(text);
 		boolean negative = false;
 
 		if (digits.startsWith("+") || digits.startsWith("-")) {
@@ -228,7 +232,38 @@ public class ConstDirectiveParser {
 	}
 
 	private static boolean startsWithWhitespace(String text) {
-		return !text.isEmpty() && Character.isWhitespace(text.charAt(0));
+		return !text.isEmpty() && isAsciiWhitespace(text.charAt(0));
+	}
+
+	// ASCII whitespace only: Character.isWhitespace also accepts em,
+	// ideographic and other Unicode spaces plus FS-GS-RS-US controls,
+	// and String.trim also strips those controls, so a directive
+	// separated by one landed even though GLSL whitespace is ASCII
+	// (space/tab/CR/LF/VT/FF). LS/PS/NEL stay line breaks above.
+	private static boolean isAsciiWhitespace(char c) {
+		return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\u000B' || c == '\f';
+	}
+
+	// A value still edged by a Unicode space or FS-GS-RS-US control
+	// after the ASCII trim was separated by one; refuse it instead
+	// of minting a directive with a garbled value.
+	private static boolean hasNonAsciiWhitespaceEdge(String text) {
+		return !text.isEmpty()
+				&& (Character.isWhitespace(text.charAt(0)) && !isAsciiWhitespace(text.charAt(0))
+						|| Character.isWhitespace(text.charAt(text.length() - 1))
+								&& !isAsciiWhitespace(text.charAt(text.length() - 1)));
+	}
+
+	private static String trimAscii(String text) {
+		int start = 0;
+		int end = text.length();
+		while (start < end && isAsciiWhitespace(text.charAt(start))) {
+			start++;
+		}
+		while (end > start && isAsciiWhitespace(text.charAt(end - 1))) {
+			end--;
+		}
+		return text.substring(start, end);
 	}
 
 	private static boolean isWord(String text) {
