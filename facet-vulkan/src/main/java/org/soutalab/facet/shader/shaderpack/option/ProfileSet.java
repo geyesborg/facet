@@ -5,6 +5,7 @@ import org.soutalab.facet.shader.ShaderLogger;
 import org.soutalab.facet.shader.shaderpack.option.values.OptionValues;
 import org.jetbrains.annotations.Nullable;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -124,7 +125,7 @@ public class ProfileSet {
 				if (!stack.isEmpty()) {
 					parents.remove(parents.size() - 1);
 				}
-				completed = frame.builder.build();
+				completed = frame.builder.build(optionSet);
 				parsed.put(frame.name, completed);
 				continue;
 			}
@@ -240,6 +241,13 @@ public class ProfileSet {
 	 * "true") and never applied (the value reads as invalid, so the default). A boolean option
 	 * accepts the spellings the {@code shaders.properties} boolean directives do (true/1,
 	 * false/0) and any other value is dropped with a warning instead of being stored.
+	 * A string option value is likewise canonicalised when it is numeric and exactly
+	 * one allowed spelling has the same numeric value: {@code QUALITY=1} against an
+	 * allowed {@code 1.0} never matched (the matcher compares spelling-exact), so the
+	 * selector showed Custom forever. The stored value becomes the pack's own allowed
+	 * spelling, so applying the profile and matching it agree; exact spellings, values
+	 * outside the allowed list, and ambiguous lists holding both spellings are stored
+	 * as written.
 	 */
 	private static void addValue(Profile.Builder builder, OptionSet optionSet, String name, String value) {
 		if (name.isEmpty()) {
@@ -264,8 +272,41 @@ public class ProfileSet {
 						+ ", but expected true, false, 1 or 0; ignoring it");
 				return;
 			}
+		} else if (optionSet.getStringOptions().containsKey(name)) {
+			value = canonicalNumericSpelling(optionSet.getStringOptions().get(name).getOption(), value);
 		}
 		builder.option(name, value);
+	}
+
+	private static String canonicalNumericSpelling(StringOption option, String value) {
+		if (option.getAllowedValues().contains(value)) {
+			return value;
+		}
+		BigDecimal numeric;
+		try {
+			numeric = new BigDecimal(value);
+		} catch (NumberFormatException notNumeric) {
+			return value;
+		}
+		String match = null;
+		for (String allowed : option.getAllowedValues()) {
+			BigDecimal allowedNumeric;
+			try {
+				allowedNumeric = new BigDecimal(allowed);
+			} catch (NumberFormatException notNumeric) {
+				continue;
+			}
+			// BigDecimal reads -0 as 0; the sign of a zero define is the
+			// pack's to spell, so only same-signed spellings canonicalise.
+			if (numeric.compareTo(allowedNumeric) == 0
+					&& value.startsWith("-") == allowed.startsWith("-")) {
+				if (match != null && !match.equals(allowed)) {
+					return value;
+				}
+				match = allowed;
+			}
+		}
+		return match != null ? match : value;
 	}
 
 	private static String stripAsciiWhitespace(String value) {
