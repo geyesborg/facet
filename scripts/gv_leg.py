@@ -189,6 +189,10 @@ HARNESS_KEYS = {
     "facet.vulkan.legacyProbeDir": "legacyProbeDir",
     "facet.vulkan.legacyProbeLong": "legacyProbeLong",
     "facet.vulkan.legacyProbeText": "legacyProbeText",
+    "facet.vulkan.controlProbeBool": "controlProbeBool",
+    "facet.vulkan.controlProbeCount": "controlProbeCount",
+    "facet.vulkan.controlProbeDir": "controlProbeDir",
+    "facet.vulkan.controlProbeLong": "controlProbeLong",
     "facet.debug.markTrace": "markTrace",
 }
 
