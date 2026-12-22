@@ -826,13 +826,29 @@ public final class MobRuleList {
         };
     }
 
+    /**
+     * One {@code skins.N} token/range end, {@code professions.N} id or
+     * {@code .N} entry index: plain digits only. {@code parseInt} would
+     * also accept a leading {@code +} ({@code skins.1=+5},
+     * {@code professions.1=+1}, {@code skins.+1=5}) and signed zero
+     * ({@code professions.1=-0}), landing them as the plain form,
+     * mirroring {@code weights.N=} / {@code heights.N=} values in this
+     * file; garbled tokens and indices already refuse the entry.
+     */
+    private static Integer parsePlainDigits(String s) {
+        String t = s.trim();
+        if (t.isEmpty() || !t.chars().allMatch(c -> c >= '0' && c <= '9')) {
+            return null;
+        }
+        return parseSignedInt(t);
+    }
+
     private static Integer parseNonNegativeInt(String s) {
-        Integer v = parseSignedInt(s);
-        return v != null && v >= 0 ? v : null;
+        return parsePlainDigits(s);
     }
 
     private static Integer parsePositiveInt(String s) {
-        Integer v = parseSignedInt(s);
+        Integer v = parsePlainDigits(s);
         return v != null && v >= 1 ? v : null;
     }
 
