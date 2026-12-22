@@ -70,15 +70,41 @@ public final class FacetFrameRelease {
     }
 
     private static String[] parseExcluded() {
-        String raw = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.releaseTextureCpuData.exclude", "");
+        return parseExcluded(
+                org.soutalab.facet.core.FacetDebugFlags.probeString("facet.releaseTextureCpuData.exclude", ""));
+    }
+
+    /** The exclusion tokens in one raw property value; pure, so the contract test judges it directly. */
+    static String[] parseExcluded(String raw) {
         List<String> out = new ArrayList<>();
         for (String part : raw.split(",")) {
-            String trimmed = part.trim();
+            String trimmed = asciiTrim(part);
             if (!trimmed.isEmpty()) {
                 out.add(trimmed);
             }
         }
         return out.toArray(new String[0]);
+    }
+
+    /**
+     * Trims ASCII whitespace only. {@code String.trim} also removes every control at or below space, so a
+     * control-padded exclusion token would land as the canonical icon-name substring even though token
+     * whitespace is ASCII; keeping the pad makes it match nothing, like an em-space pad.
+     */
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000b' || c == '\f';
     }
 
     /** Registers a sprite the atlas load path just handled. Called on the render thread from the load redirect. */
