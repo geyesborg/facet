@@ -84,7 +84,7 @@ public final class McPatcherProperties {
     }
 
     private static void emit(Map<String, List<String>> map, String logicalLine) {
-        String s = logicalLine.trim();
+        String s = trimUnescapedPadding(logicalLine);
         if (s.isEmpty()) {
             return;
         }
@@ -112,12 +112,12 @@ public final class McPatcherProperties {
             key = s;
             value = "";
         } else if (s.charAt(sep) == '=' || s.charAt(sep) == ':') {
-            key = s.substring(0, sep).trim();
-            value = s.substring(sep + 1).trim();
+            key = trimUnescapedPadding(s.substring(0, sep));
+            value = trimUnescapedPadding(s.substring(sep + 1));
         } else {
             // whitespace separator: skip whitespace, plus an optional '=' or ':' separator
             // (standard .properties "key = value" / "key : value" form).
-            key = s.substring(0, sep).trim();
+            key = trimUnescapedPadding(s.substring(0, sep));
             int j = sep;
             while (j < s.length() && isAsciiWhitespace(s.charAt(j))) {
                 j++;
@@ -128,12 +128,39 @@ public final class McPatcherProperties {
                     j++;
                 }
             }
-            value = s.substring(j).trim();
+            value = trimUnescapedPadding(s.substring(j));
         }
         if (key.isEmpty()) {
             return;
         }
         map.computeIfAbsent(unescape(key), k -> new ArrayList<>()).add(unescape(value));
+    }
+
+    /**
+     * Trims plain padding like {@link String#trim()}, but an escaped
+     * trailing space is part of the key or value (the standard
+     * .properties grammar preserves it), so trimming stops at a
+     * whitespace character preceded by an odd number of backslashes
+     * instead of dropping it and leaving the backslash behind.
+     */
+    private static String trimUnescapedPadding(String s) {
+        int start = 0;
+        while (start < s.length() && s.charAt(start) <= ' ') {
+            start++;
+        }
+        int end = s.length();
+        while (end > start && s.charAt(end - 1) <= ' ' && !isEscaped(s, end - 1)) {
+            end--;
+        }
+        return s.substring(start, end);
+    }
+
+    private static boolean isEscaped(String s, int index) {
+        int backslashes = 0;
+        for (int i = index - 1; i >= 0 && s.charAt(i) == '\\'; i--) {
+            backslashes++;
+        }
+        return (backslashes & 1) == 1;
     }
 
     private static String stripLeading(String s) {
