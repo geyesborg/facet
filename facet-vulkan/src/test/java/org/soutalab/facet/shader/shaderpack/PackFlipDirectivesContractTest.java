@@ -2,17 +2,24 @@ package org.soutalab.facet.shader.shaderpack;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.simple.SimpleLogger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.soutalab.facet.shader.ShaderLogger;
 import org.soutalab.facet.shader.shaderpack.include.IncludeGraph;
 import org.soutalab.facet.shader.shaderpack.option.ShaderPackOptions;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The flip-directive name contract (ledger R-200, hunt C4-05 flips part):
@@ -128,5 +135,56 @@ class PackFlipDirectivesContractTest {
                         + " shadowcolor8 and beyond denote no target (only"
                         + " shadowcolor0..7 exist) instead of being stored"
                         + " verbatim where no lookup ever matches them");
+    }
+
+    @Test
+    void unknownFlipBufferWarnsOncePerPassAndBuffer(@TempDir Path tempDir) throws IOException {
+        PackDirectives directives = directives(tempDir, """
+                flip.shadowcomp.shadowcolor8 = true
+                flip.composite.shadowcolor8 = true
+                flip.shadowcomp.shadowcolor7 = true
+                """);
+
+        // getExplicitFlips runs per program source and per compile; the
+        // unknown-buffer warning must not repeat on every lookup.
+        String warnings = captureWarnings(() -> {
+            for (int i = 0; i < 3; i++) {
+                assertEquals(ImmutableMap.of("shadowcolor7", true),
+                        directives.getExplicitFlips("shadowcomp"));
+            }
+            assertEquals(ImmutableMap.of(), directives.getExplicitFlips("composite"));
+            assertEquals(ImmutableMap.of(), directives.getExplicitFlips("composite"));
+        });
+        assertEquals(1, occurrences(warnings,
+                        "Unknown buffer with ID shadowcolor8 specified in flip directive for pass shadowcomp"),
+                "one warning per pass+buffer, not one per lookup");
+        assertEquals(1, occurrences(warnings,
+                        "Unknown buffer with ID shadowcolor8 specified in flip directive for pass composite"),
+                "a different pass naming the same unknown buffer still owes its warning");
+    }
+
+    private static String captureWarnings(Runnable action) {
+        assertTrue(ShaderLogger.LOGGER instanceof SimpleLogger,
+                "test classpath is log4j-api only, so the shader logger is a SimpleLogger");
+        SimpleLogger logger = (SimpleLogger) ShaderLogger.LOGGER;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        Level originalLevel = logger.getLevel();
+        logger.setStream(new PrintStream(captured, true, StandardCharsets.UTF_8));
+        logger.setLevel(Level.WARN);
+        try {
+            action.run();
+        } finally {
+            logger.setLevel(originalLevel);
+            logger.setStream(System.err);
+        }
+        return captured.toString(StandardCharsets.UTF_8);
+    }
+
+    private static int occurrences(String text, String needle) {
+        int count = 0;
+        for (int index = text.indexOf(needle); index >= 0; index = text.indexOf(needle, index + 1)) {
+            count++;
+        }
+        return count;
     }
 }

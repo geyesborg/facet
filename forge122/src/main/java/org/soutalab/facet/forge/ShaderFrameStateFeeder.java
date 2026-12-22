@@ -212,7 +212,7 @@ public final class ShaderFrameStateFeeder {
         state.viewWidth = mc.displayWidth;
         state.viewHeight = mc.displayHeight;
         state.worldTime = world.getWorldTime();
-        state.worldDay = (int) (state.worldTime / 24000L);
+        state.worldDay = worldDayOf(state.worldTime);
         state.moonPhase = world.provider.getMoonPhase(state.worldTime);
         // The smoothed time supplies (Euphoria S2, 2026-12-16): eased toward
         // this frame's interpolated targets - the day time along the shortest
@@ -221,7 +221,7 @@ public final class ShaderFrameStateFeeder {
         // worldAgeSmooth derivations. The easing itself is the frame state's
         // pure step; this feeder only supplies the targets and the frame dt.
         state.worldTimeSmooth = ShaderFrameState.smoothDayTimeTicks(
-                state.worldTimeSmooth, (state.worldTime % 24000L) + partialTicks, frameTime);
+                state.worldTimeSmooth, Math.floorMod(state.worldTime, 24000L) + partialTicks, frameTime);
         state.worldAgeSmooth = ShaderFrameState.smoothAgeTicks(
                 state.worldAgeSmooth, state.worldTime + partialTicks, frameTime);
         // The dimension's own cloud-plane Y, for the packs' cloudHeight:
@@ -451,7 +451,7 @@ public final class ShaderFrameStateFeeder {
         fillLightning(state, world);
 
         Vec3d sky = world.getSkyColor(view, partialTicks);
-        state.skyColor.set((float) sky.x, (float) sky.y, (float) sky.z);
+        applySkyColor(state, (float) sky.x, (float) sky.y, (float) sky.z);
         // The frame's fog facts off the live GL fog state (fillFog): sampled
         // here only until onFogSetupComplete() has been observed in this session;
         // once setupFog() is confirmed active, onFogSetupComplete() unconditionally
@@ -502,15 +502,62 @@ public final class ShaderFrameStateFeeder {
      * before anything in the pass renders, so what the pack executor consumes
      * later in the same pass is this frame's fog.
      */
+    /**
+     * Stores the frame's sky colour when the whole tuple is finite: a
+     * modded provider or biome returning a NaN/Infinity component fed the
+     * packs a poisoned {@code skyColor} (and every sky/fog blend derived
+     * from it) for that frame. The previous colour stands instead, the
+     * same keep-previous rule the near-plane seat applies to a projection
+     * that yields no usable value. Finite components land as given, past
+     * 1 included.
+     */
+    static void applySkyColor(ShaderFrameState state, float red, float green, float blue) {
+        if (Float.isFinite(red) && Float.isFinite(green) && Float.isFinite(blue)) {
+            state.skyColor.set(red, green, blue);
+        }
+    }
+
     public static void fillFog(ShaderFrameState state) {
         COLOR_BUFFER.clear();
         GL11.glGetFloat(GL11.GL_FOG_COLOR, COLOR_BUFFER);
-        state.fogColor.set(COLOR_BUFFER.get(0), COLOR_BUFFER.get(1), COLOR_BUFFER.get(2));
-        state.fogColorAlpha = COLOR_BUFFER.get(3);
-        state.fogDensity = glGetFloat(GL11.GL_FOG_DENSITY);
-        state.fogStart = glGetFloat(GL11.GL_FOG_START);
-        state.fogEnd = glGetFloat(GL11.GL_FOG_END);
-        state.fogMode = GL11.glGetInteger(GL11.GL_FOG_MODE);
+        applyFogSupply(state,
+                COLOR_BUFFER.get(0), COLOR_BUFFER.get(1), COLOR_BUFFER.get(2), COLOR_BUFFER.get(3),
+                glGetFloat(GL11.GL_FOG_DENSITY),
+                glGetFloat(GL11.GL_FOG_START),
+                glGetFloat(GL11.GL_FOG_END),
+                GL11.glGetInteger(GL11.GL_FOG_MODE));
+    }
+
+    /**
+     * Stores the frame's fog supply field by field, keeping the previous
+     * value for any field the readback cannot make usable: this seat reads
+     * the live GL state directly, bypassing the fog stores' own refusals
+     * (non-finite colour, negative/non-finite density, unknown mode), so a
+     * host that pushed such a value through a raw route handed the packs a
+     * NaN {@code fogColor} / {@code iris_FogColor}, a NaN span whose
+     * {@code end - start} scale poisons the fog struct, or a mode no GL
+     * state holds. Finite values land as given, a negative start included;
+     * the colour tuple lands whole or not at all.
+     */
+    static void applyFogSupply(ShaderFrameState state, float red, float green, float blue,
+                               float alpha, float density, float start, float end, int mode) {
+        if (Float.isFinite(red) && Float.isFinite(green) && Float.isFinite(blue)
+                && Float.isFinite(alpha)) {
+            state.fogColor.set(red, green, blue);
+            state.fogColorAlpha = alpha;
+        }
+        if (Float.isFinite(density) && density >= 0.0f) {
+            state.fogDensity = density;
+        }
+        if (Float.isFinite(start)) {
+            state.fogStart = start;
+        }
+        if (Float.isFinite(end)) {
+            state.fogEnd = end;
+        }
+        if (mode == GL11.GL_LINEAR || mode == GL11.GL_EXP || mode == GL11.GL_EXP2) {
+            state.fogMode = mode;
+        }
     }
 
     /** Marks that {@code setupFog}'s return hook has run so {@link #fill} can skip pre-setup fog readbacks. */
@@ -540,8 +587,36 @@ public final class ShaderFrameStateFeeder {
      * convention the time derivations are written against reads 0.25 at noon
      * and 0.75 at midnight.
      */
+    /**
+     * The world day of a total world time: floor division, so the pair
+     * (worldDay, day tick) reconstructs the total for negative times too
+     * (worldTime -1 is day -1 at tick 23999, not day 0 at tick -1).
+     */
+    static int worldDayOf(long worldTime) {
+        return (int) Math.floorDiv(worldTime, 24000L);
+    }
+
+    /**
+     * The celestial angle wrapped into [0, 1), in double precision: the
+     * scalar seat wrapped in float (losing the fraction past 2^24 cycles),
+     * and the direction and shadow-rotation seats fed the raw angle to
+     * float rotations, so a large finite angle from a modded provider
+     * (16777216 cycles, say) read as sunrise in {@code sunAngle} while
+     * the sun vector pointed near the zenith, tilted wherever the float
+     * radians landed. A non-finite angle reads as 0, the noon default the
+     * state starts from, instead of poisoning every celestial uniform and
+     * shadow matrix with NaN.
+     */
+    static float normalizedCelestialAngle(float celestialAngle) {
+        if (!Float.isFinite(celestialAngle)) {
+            return 0.0f;
+        }
+        double angle = celestialAngle;
+        return (float) (angle - Math.floor(angle));
+    }
+
     static float packScalarAngle(float celestialAngle) {
-        float shifted = celestialAngle + 0.25f;
+        float shifted = normalizedCelestialAngle(celestialAngle) + 0.25f;
         return shifted - (float) Math.floor(shifted);
     }
 
@@ -587,7 +662,7 @@ public final class ShaderFrameStateFeeder {
         scratchRot.identity()
                 .rotateY((float) Math.toRadians(-90.0))
                 .rotateZ((float) Math.toRadians(reducedSunPathRotation(sunPathRotationDegrees)))
-                .rotateX(celestialAngle * (float) (Math.PI * 2.0));
+                .rotateX(normalizedCelestialAngle(celestialAngle) * (float) (Math.PI * 2.0));
         return scratchRot.transformDirection(out.set(0.0f, 1.0f, 0.0f));
     }
 
@@ -622,7 +697,8 @@ public final class ShaderFrameStateFeeder {
     /** Zero-allocation variant of {@link #shadowViewRotation} taking the precomputed day/night flag. */
     static Matrix4f shadowViewRotationInto(float celestialAngle, float sunPathRotationDegrees,
                                            boolean sunCaster, Matrix4f out) {
-        float lightCelestial = sunCaster ? celestialAngle : celestialAngle - 0.5f;
+        float normalized = normalizedCelestialAngle(celestialAngle);
+        float lightCelestial = sunCaster ? normalized : normalized - 0.5f;
         return out.identity()
                 .rotateX((float) Math.toRadians(90.0))
                 .rotateZ(-lightCelestial * (float) (Math.PI * 2.0))
@@ -1633,21 +1709,24 @@ public final class ShaderFrameStateFeeder {
     }
 
     private static void writePlane(float[] out, int plane, float[] flat, int row3, int rowN, float sign) {
-        float a = flat[row3] + sign * flat[rowN];
-        float b = flat[4 + row3] + sign * flat[4 + rowN];
-        float c = flat[8 + row3] + sign * flat[8 + rowN];
-        float d = flat[12 + row3] + sign * flat[12 + rowN];
-        float length = (float) Math.sqrt(a * a + b * b + c * c);
-        if (length > 0.0f) {
+        // Normalise in double precision: a tiny shadowDistance makes the
+        // ortho scale huge, and squaring it in float overflowed to Infinity,
+        // collapsing the side planes to zero planes that cull nothing.
+        double a = flat[row3] + sign * flat[rowN];
+        double b = flat[4 + row3] + sign * flat[4 + rowN];
+        double c = flat[8 + row3] + sign * flat[8 + rowN];
+        double d = flat[12 + row3] + sign * flat[12 + rowN];
+        double length = Math.sqrt(a * a + b * b + c * c);
+        if (length > 0.0) {
             a /= length;
             b /= length;
             c /= length;
             d /= length;
         }
         int offset = plane * 4;
-        out[offset] = a;
-        out[offset + 1] = b;
-        out[offset + 2] = c;
-        out[offset + 3] = d;
+        out[offset] = (float) a;
+        out[offset + 1] = (float) b;
+        out[offset + 2] = (float) c;
+        out[offset + 3] = (float) d;
     }
 }

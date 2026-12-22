@@ -108,9 +108,8 @@ public abstract class ParticleMixin {
             org.soutalab.facet.forge.mixin.core.BufferBuilderAccessor access =
                     (org.soutalab.facet.forge.mixin.core.BufferBuilderAccessor) buffer;
             double ox = access.facet$xOffset(), oy = access.facet$yOffset(), oz = access.facet$zOffset();
-            int colour = ((int) (this.particleRed * 255.0F) & 0xFF) | (((int) (this.particleGreen * 255.0F) & 0xFF) << 8)
-                    | (((int) (this.particleBlue * 255.0F) & 0xFF) << 16)
-                    | (((int) (this.particleAlpha * 255.0F) & 0xFF) << 24);
+            int colour = org.soutalab.facet.impl.render.particle.ParticleColourPack.pack(
+                    this.particleRed, this.particleGreen, this.particleBlue, this.particleAlpha);
             int light = (k & 0xFFFF) | (j << 16);
             int[] v = facet$quad;
             // Rounded as BufferBuilder.pos rounds: the float sum first, then (float) (sum + offset) in double.

@@ -404,5 +404,37 @@ class PackShadowSamplingContractTest {
                 .collect(java.util.stream.Collectors.toSet());
         assertEquals(java.util.Set.of("shadowMinMagNearest", "shadowcolorMinMagNearest",
                 "shadowColorMinMagNearest"), names);
+
+    }
+
+    @Test
+    void shadowDrawBuffersPastShadowcolor7NameNoPhantomTarget(@TempDir Path tempDir) throws IOException {
+        // Only shadowcolor0..7 exist: DRAWBUFFERS:8 on the shadow route
+        // must not compose a shadowcolor8 attachment into the stage.
+        Path shaders = writePack(tempDir, """
+                #version 120
+                /* DRAWBUFFERS:8 */
+                uniform sampler2D gtexture;
+                varying vec2 texcoord;
+                varying vec4 tint;
+                void main() {
+                    gl_FragData[0] = texture2D(gtexture, texcoord) * tint;
+                }
+                """);
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            var shadowPass = compiled.executionPlan().passes().stream()
+                    .filter(pass -> pass instanceof PackExecutionPlan.OrderedPass.ShadowPass)
+                    .map(pass -> (PackExecutionPlan.OrderedPass.ShadowPass) pass)
+                    .findFirst()
+                    .orElseThrow(() -> new AssertionError("plan has no shadow pass"));
+            assertTrue(shadowPass.outputTargets().contains("shadowcolor0"),
+                    "the unusable list falls back to shadowcolor0: " + shadowPass.outputTargets());
+            assertFalse(shadowPass.outputTargets().contains("shadowcolor8"),
+                    "shadowcolor8 does not exist and must not be attached: "
+                            + shadowPass.outputTargets());
+            assertTrue(compiled.executionPlan().targetNamed("shadowcolor8").isEmpty());
+        }
     }
 }
