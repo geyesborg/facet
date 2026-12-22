@@ -87,16 +87,19 @@ public final class GLSMLighting {
         };
     }
 
+    /** Whether {@code face} names a material face a setter accepts (GL_FRONT, GL_BACK, GL_FRONT_AND_BACK). */
+    public static boolean validMaterialFace(int face) {
+        return face == GL11.GL_FRONT || face == GL11.GL_BACK || face == GL11.GL_FRONT_AND_BACK;
+    }
+
     public static void glGetMaterial(int face, int pname, FloatBuffer params) {
         rejectExitCapture();
-        final MaterialStateStack state;
-        if (face == GL11.GL_FRONT) {
-            state = ctx().frontMaterial;
-        } else if (face == GL11.GL_BACK) {
-            state = ctx().backMaterial;
-        } else {
-            throw new RuntimeException("Invalid face parameter specified to glGetMaterial: " + face);
+        // An invalid face (GL_FRONT_AND_BACK included: it is a setter face,
+        // not a getter face) is GL_INVALID_ENUM with the buffer untouched.
+        if (face != GL11.GL_FRONT && face != GL11.GL_BACK) {
+            return;
         }
+        final MaterialStateStack state = face == GL11.GL_FRONT ? ctx().frontMaterial : ctx().backMaterial;
 
         switch (pname) {
             case GL11.GL_AMBIENT -> state.ambient.get(params.position(), params);
@@ -111,6 +114,9 @@ public final class GLSMLighting {
     }
 
     public static void glGetMaterial(int face, int pname, IntBuffer params) {
+        if (face != GL11.GL_FRONT && face != GL11.GL_BACK) {
+            return;
+        }
         final FloatBuffer scratch = ctx().queryScratch;
         scratch.clear();
         glGetMaterial(face, pname, scratch);
@@ -150,6 +156,9 @@ public final class GLSMLighting {
     }
 
     public static void glMaterial(int face, int pname, FloatBuffer params) {
+        if (!validMaterialFace(face)) {
+            return;
+        }
         // Consumers below read params relatively and more than one may run
         // (record + front + back); rewind to the entry position before each
         // so an exact-size native buffer is never read past its end.
@@ -178,12 +187,15 @@ public final class GLSMLighting {
             params.reset();
             glMaterialBack(pname, params);
         } else {
-            throw new RuntimeException("Unsupported face value for glMaterial: " + face);
+            return;
         }
         ctx().lightingGeneration++;
     }
 
     public static void glMaterial(int face, int pname, IntBuffer params) {
+        if (!validMaterialFace(face)) {
+            return;
+        }
         // Consumers below read params relatively and more than one may run
         // (record + front + back); rewind to the entry position before each
         // so an exact-size native buffer is never read past its end.
@@ -218,13 +230,16 @@ public final class GLSMLighting {
             params.reset();
             glMaterialBack(pname, params);
         } else {
-            throw new RuntimeException("Unsupported face value for glMaterial: " + face);
+            return;
         }
         ctx().lightingGeneration++;
     }
 
     public static void glMaterialf(int face, int pname, float val) {
         rejectExitCapture();
+        if (!validMaterialFace(face)) {
+            return;
+        }
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.recordMaterialf(face, pname, val);
@@ -245,7 +260,7 @@ public final class GLSMLighting {
             mod(ctx().frontMaterial).setShininess(val);
             mod(ctx().backMaterial).setShininess(val);
         } else {
-            throw new RuntimeException("Unsupported face value for glMaterial: " + face);
+            return;
         }
         ctx().lightingGeneration++;
     }
