@@ -308,4 +308,35 @@ class ShaderFrameStateFeederShadowAngleTest {
                     "the caster is the sun or its antipode, nothing else, at " + celestial);
         }
     }
+
+    @Test
+    void hugeSunPathRotationTiltsLikeItsReducedAngle() {
+        // sunPathRotation accepts any finite value (720 degrees is pinned
+        // as legal). The feeder converted degrees to float radians before
+        // rotating, so a whole number of turns plus 30 degrees tilted
+        // measurably off the 30-degree direction and a huge value tilted
+        // arbitrarily, disagreeing with the double-precision rotation
+        // paths that carry the same directive. The tilt must be the
+        // reduced angle's tilt.
+        assertVec(ShaderFrameStateFeeder.sunDirectionWorld(0.0f, 360030.0f),
+                ShaderFrameStateFeeder.sunDirectionWorld(0.0f, 30.0f), 1e-6f,
+                "360030 degrees must tilt like 30 degrees");
+        assertVec(ShaderFrameStateFeeder.sunDirectionWorld(0.15f, -360040.0f),
+                ShaderFrameStateFeeder.sunDirectionWorld(0.15f, -40.0f), 1e-6f,
+                "-360040 degrees must tilt like -40 degrees");
+        float huge = 1.0e20f;
+        float reduced = (float) (huge % 360.0);
+        assertVec(ShaderFrameStateFeeder.sunDirectionWorld(0.0f, huge),
+                ShaderFrameStateFeeder.sunDirectionWorld(0.0f, reduced), 1e-6f,
+                "a huge finite rotation must tilt like its reduced angle");
+        float[] hugeFlat = new float[16];
+        float[] reducedFlat = new float[16];
+        ShaderFrameStateFeeder.shadowViewRotation(0.15f, 360030.0f).get(hugeFlat);
+        ShaderFrameStateFeeder.shadowViewRotation(0.15f, 30.0f).get(reducedFlat);
+        for (int i = 0; i < 16; i++) {
+            assertEquals(reducedFlat[i], hugeFlat[i], 1e-6f,
+                    "shadow view element " + i + " must match the reduced angle");
+        }
+    }
+
 }
