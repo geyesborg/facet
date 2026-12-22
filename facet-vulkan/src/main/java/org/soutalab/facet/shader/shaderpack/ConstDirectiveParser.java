@@ -236,8 +236,17 @@ public class ConstDirectiveParser {
 			return false;
 		}
 
+		// ASCII word characters only: Character.isDigit/isAlphabetic also
+		// accept Unicode decimal digits and letters (Arabic-Indic,
+		// fullwidth), which would mint a const directive key no GLSL
+		// identifier can reference instead of refusing like other
+		// invalid syntax.
 		for (char character : text.toCharArray()) {
-			if (!Character.isDigit(character) && !Character.isAlphabetic(character) && character != '_') {
+			boolean asciiWord = character >= '0' && character <= '9'
+					|| character >= 'a' && character <= 'z'
+					|| character >= 'A' && character <= 'Z'
+					|| character == '_';
+			if (!asciiWord) {
 				return false;
 			}
 		}
