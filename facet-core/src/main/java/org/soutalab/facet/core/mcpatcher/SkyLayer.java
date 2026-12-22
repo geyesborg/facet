@@ -532,6 +532,23 @@ public final class SkyLayer {
         if (daysLoop <= 0) {
             return ParseResult.rejected("daysLoop must be > 0 (got " + daysLoop + ")", warnings);
         }
+        // The day index the evaluator computes is in [0, daysLoop), so a
+        // days= list no range of which intersects that interval (days=8-9
+        // at the default loop of 8, days=-1) can never match: the layer
+        // silently never drew, with no warning. That is the present-but-
+        // no-valid form heights=/weather= already reject whole; a range
+        // that partly overlaps the loop still narrows the layer.
+        boolean anyDayInLoop = days.isEmpty();
+        for (IntRange range : days) {
+            if (range.max() >= 0 && range.min() < daysLoop) {
+                anyDayInLoop = true;
+                break;
+            }
+        }
+        if (!anyDayInLoop) {
+            return ParseResult.rejected(
+                    "days has no day inside daysLoop=" + daysLoop, warnings);
+        }
 
         float transition = parseFloat(value(props, "transition"), DEFAULT_TRANSITION_SECONDS, "transition", warnings);
         if (Float.isNaN(transition) || Float.isInfinite(transition) || transition < 0.0f) {
