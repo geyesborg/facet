@@ -155,7 +155,7 @@ public final class VulkanImmediateTextureRecordsPipeline {
         if (value == null) {
             return 0L;
         }
-        String trimmed = value.trim();
+        String trimmed = asciiTrim(value);
         if (trimmed.length() != 8) {
             return 0L;
         }
@@ -164,6 +164,27 @@ public final class VulkanImmediateTextureRecordsPipeline {
         } catch (NumberFormatException ignored) {
             return 0L;
         }
+    }
+
+    /**
+     * Trims ASCII whitespace only. {@code String.trim} also removes every control at or below space, so a
+     * control-padded tile-fill value would arm the instrument as the canonical colour even though probe
+     * whitespace is ASCII; keeping the pad makes it refuse, like an em-space pad.
+     */
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000b' || c == '\f';
     }
 
     /**
