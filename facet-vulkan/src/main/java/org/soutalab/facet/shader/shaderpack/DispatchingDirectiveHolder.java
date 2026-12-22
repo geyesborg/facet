@@ -6,7 +6,9 @@ import org.joml.Vector2f;
 import org.joml.Vector3i;
 import org.joml.Vector4f;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
@@ -282,31 +284,28 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 
 				vec4Args = vec4Args.substring(1, vec4Args.length() - 1);
 
-				String[] parts = vec4Args.split(",", -1);
+				// GLSL composes a vec4 from smaller vectors
+				// (vec4(vec3(0.0), 1.0), vec4(vec2(...), vec2(...)));
+				// splitting on every comma counted those as two or
+				// three scalar parts and dropped the clear colour.
+				// Flatten nested vec2/vec3/vec4 constructors (nested
+				// splat included) and require four components total;
+				// the single-scalar splat vec4(0.5) is the one-part
+				// case of the same rule.
+				List<Float> components = flattenVecComponents(vec4Args, 4);
 
-				for (int i = 0; i < parts.length; i++) {
-					parts[i] = parts[i].trim();
-				}
-
-				if (parts.length == 1) {
-					// GLSL splat: vec4(0.5) repeats the one scalar in every component.
-					String only = parts[0];
-					parts = new String[4];
-					java.util.Arrays.fill(parts, only);
-				}
-
-				if (parts.length != 4) {
+				if (components == null) {
 					ShaderLogger.LOGGER.error("Failed to process " + directive +
-						": expected 4 arguments to a vec4 constructor, got " + parts.length);
+						": expected 4 components in a vec4 constructor");
 					return;
 				}
 
 				try {
 					Vector4f parsed = new Vector4f(
-						Float.parseFloat(parts[0]),
-						Float.parseFloat(parts[1]),
-						Float.parseFloat(parts[2]),
-						Float.parseFloat(parts[3])
+						components.get(0),
+						components.get(1),
+						components.get(2),
+						components.get(3)
 					);
 
 					// The only vec4 consumers are the colortex/shadowcolor
@@ -338,6 +337,130 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 			typeCheckHelper("int", stringConstVariables, directive);
 			typeCheckHelper("float", floatConstVariables, directive);
 		}
+	}
+
+	/**
+	 * Flattens one float-vector constructor argument list to its
+	 * components: each top-level argument is a scalar or a nested
+	 * {@code vec2}/{@code vec3}/{@code vec4} constructor, a single
+	 * scalar splats to {@code size} components, and the total must be
+	 * exactly {@code size}. Returns null for a malformed list (empty
+	 * argument from a trailing or doubled comma, unbalanced
+	 * parentheses, a non-float nested constructor, an unparseable
+	 * scalar, or a wrong component total), so the caller refuses the
+	 * directive whole and keeps the earlier value.
+	 */
+	private static List<Float> flattenVecComponents(String args, int size) {
+		List<String> parts = splitTopLevel(args);
+
+		if (parts == null) {
+			return null;
+		}
+
+		if (parts.size() == 1 && nestedVecSize(parts.get(0)) < 0) {
+			Float only = parseComponent(parts.get(0));
+
+			if (only == null) {
+				return null;
+			}
+
+			List<Float> splat = new ArrayList<>(size);
+
+			for (int i = 0; i < size; i++) {
+				splat.add(only);
+			}
+
+			return splat;
+		}
+
+		List<Float> components = new ArrayList<>(size);
+
+		for (String part : parts) {
+			int nestedSize = nestedVecSize(part);
+
+			if (nestedSize > 0) {
+				String nestedArgs = part.substring("vecN".length()).trim();
+				List<Float> nested = flattenVecComponents(
+						nestedArgs.substring(1, nestedArgs.length() - 1), nestedSize);
+
+				if (nested == null) {
+					return null;
+				}
+
+				components.addAll(nested);
+			} else {
+				Float component = parseComponent(part);
+
+				if (component == null) {
+					return null;
+				}
+
+				components.add(component);
+			}
+		}
+
+		return components.size() == size ? components : null;
+	}
+
+	/** The size of a {@code vec2}/{@code vec3}/{@code vec4} constructor argument, or -1. */
+	private static int nestedVecSize(String part) {
+		for (int size = 2; size <= 4; size++) {
+			String name = "vec" + size;
+
+			if (part.startsWith(name)) {
+				String rest = part.substring(name.length()).trim();
+
+				if (rest.startsWith("(") && rest.endsWith(")")) {
+					return size;
+				}
+			}
+		}
+
+		return -1;
+	}
+
+	private static Float parseComponent(String part) {
+		try {
+			return Float.parseFloat(part);
+		} catch (NumberFormatException e) {
+			return null;
+		}
+	}
+
+	/** Splits on commas outside nested parentheses; null on an empty part or unbalanced parentheses. */
+	private static List<String> splitTopLevel(String args) {
+		List<String> parts = new ArrayList<>();
+		int depth = 0;
+		int start = 0;
+
+		for (int i = 0; i < args.length(); i++) {
+			char c = args.charAt(i);
+
+			if (c == '(') {
+				depth++;
+			} else if (c == ')') {
+				if (--depth < 0) {
+					return null;
+				}
+			} else if (c == ',' && depth == 0) {
+				parts.add(args.substring(start, i).trim());
+				start = i + 1;
+			}
+		}
+
+		if (depth != 0) {
+			return null;
+		}
+
+		parts.add(args.substring(start).trim());
+
+		for (String part : parts) {
+			if (part.isEmpty()) {
+				return null;
+			}
+		}
+
+		return parts;
 	}
 
 	private void typeCheckHelper(String expected, Map<String, ? extends Object> candidates, ConstDirectiveParser.ConstDirective directive) {

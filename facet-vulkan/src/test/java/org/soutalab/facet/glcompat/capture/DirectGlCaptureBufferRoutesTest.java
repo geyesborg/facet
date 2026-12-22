@@ -6,7 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Contract for the #449 split owner: the map/unmap, clear, readback and copy
+ * Contract for the #449 split owner: the map/unmap, sub-data, clear, readback and copy
  * route answers live in {@code DirectGlCaptureBufferRoutes}. An invalid map range answers GL's NULL
  * (0) rather than a clamped mapping, and unmapping a name with no native
  * buffer is the mirror flush, which answers true. The entry's named wrappers
@@ -33,6 +33,18 @@ final class DirectGlCaptureBufferRoutesTest {
         DirectGlCaptureBufferRoutes.copyBuffer(0, 7, 0L, 0L, 16L);
         DirectGlCaptureBufferRoutes.copyBuffer(7, 8, 0L, 0L, 0L);
         DirectGlCaptureEntry.copyNamedBufferRoute(0, 7, 0L, 0L, 16L);
+    }
+
+    @Test
+    void subDataOnEmptySeatsAreNoOps() {
+        // A null payload and a name with no storage refuse quietly on the owner,
+        // and the entry's transformer and named routes agree while no entry is
+        // installed (they resolve through the same owner body).
+        DirectGlCaptureBufferRoutes.bufferSubData(0, 0L, 16L, 0L);
+        DirectGlCaptureBufferRoutes.bufferSubData(7, 0L, 16L, 0L);
+        DirectGlCaptureBufferRoutes.bufferSubData(7, -1L, 16L, 0L);
+        DirectGlCaptureEntry.bufferSubDataRoute(0x8892, 0L, 16L, 0L);
+        DirectGlCaptureEntry.namedBufferSubDataRoute(7, 0L, 16L, 0L);
     }
 
     @Test

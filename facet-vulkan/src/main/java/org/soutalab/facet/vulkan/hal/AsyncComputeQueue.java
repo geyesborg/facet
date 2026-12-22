@@ -247,7 +247,7 @@ public final class AsyncComputeQueue {
         }
         this.inFlight.addLast(new InFlightSubmit(commandBuffer, signalValue));
         this.totalSubmissions++;
-        System.err.println("[Facet] " + formatSubmitCensus(
+        org.soutalab.facet.vulkan.FacetLogLimiter.emitErr("[Facet] " + formatSubmitCensus(
                 System.nanoTime(), signalValue, waitTimelineValue, guardedCompletedValue()));
         return signalValue;
     }
@@ -291,7 +291,7 @@ public final class AsyncComputeQueue {
         }
         long awaitStartNanos = System.nanoTime();
         int result = this.timeline.awaitValueResult(value, timeoutNanos);
-        System.err.println("[Facet] " + formatAwaitCensus(
+        org.soutalab.facet.vulkan.FacetLogLimiter.emitErr("[Facet] " + formatAwaitCensus(
                 System.nanoTime(), value, System.nanoTime() - awaitStartNanos, result,
                 guardedCompletedValue()));
         if (result == VK_SUCCESS) {

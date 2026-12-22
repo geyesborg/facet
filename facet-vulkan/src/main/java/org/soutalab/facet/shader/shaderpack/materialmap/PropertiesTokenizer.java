@@ -277,8 +277,18 @@ public final class PropertiesTokenizer {
 			String segment = splitStates[index];
 
 			if (segment.contains("=")) {
+				String lastKey = null;
 				for (String property : segment.split(",", -1)) {
 					int separator = property.indexOf('=');
+					if (separator < 0 && lastKey != null && !property.isEmpty()) {
+						// Iris alternate values: facing=north,south selects
+						// either value for the same property, so a bare
+						// comma token continues the previous value list
+						// instead of refusing the whole entry.
+						stateProperties.merge(lastKey, property,
+								(values, alternate) -> values + "," + alternate);
+						continue;
+					}
 					if (separator <= 0 || separator >= property.length() - 1) {
 						// Skipping it would map every state of the block, not the one the
 						// author meant to narrow to, so the whole entry is refused.
@@ -288,8 +298,11 @@ public final class PropertiesTokenizer {
 					// Registry state names and values are lowercase, like the
 					// id beside them; storing the pack spelling verbatim
 					// (Persistent=False) misses the flattening table and
-					// widens the entry to every state.
-					stateProperties.put(property.substring(0, separator).toLowerCase(java.util.Locale.ROOT),
+					// widens the entry to every state. lastKey follows the
+					// stored (lowercased) key so a bare alternate-value token
+					// continues this entry, not a differently-cased twin.
+					lastKey = property.substring(0, separator).toLowerCase(java.util.Locale.ROOT);
+					stateProperties.put(lastKey,
 							property.substring(separator + 1).toLowerCase(java.util.Locale.ROOT));
 				}
 			} else {
@@ -332,7 +345,12 @@ public final class PropertiesTokenizer {
 	                                 boolean valueLiteral, Map<String, NbtValue> nbt) {
 		String name = key.toString().trim();
 		if (name.isEmpty()) {
-			return;
+			// Dropping it would leave the bracket with no predicate, so
+			// stick[=16] / stick[] would register as the plain mapping
+			// for every stick; refuse the whole entry like the
+			// neighbouring malformed narrowings. IdMap drops only it.
+			throw new IllegalArgumentException("Malformed NBT predicate with no key. "
+					+ "Expected nbt.<path>[=value] inside the bracket.");
 		}
 
 		if (!readingValue) {

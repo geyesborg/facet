@@ -183,6 +183,34 @@ class FacetLogLimiterTest {
     }
 
     @Test
+    void measuredSubmitAndPeriodicCensusTagsAreBounded() {
+        // 2026-12-21 operator log, probe args removed: FACET_ACQ_SUBMIT still
+        // printed once per async-compute submission straight to System.err,
+        // with its FACET_ACQ_AWAIT neighbour once per await, and the two
+        // 200-frame censuses FACET_TERRAIN_STATS / FACET_CUTOUT_STREAM_CENSUS
+        // repeated for the whole session - none of the four tags was bounded
+        // and no emission point routed through this limiter. All four now
+        // earn bounded tags by measurement: the first limit() lines keep the
+        // evidence, the rest are counted as suppressed, and
+        // diagnostics/periodic-log opt-ins still admit them in full.
+        for (String tag : new String[]{"FACET_ACQ_SUBMIT", "FACET_ACQ_AWAIT",
+                "FACET_TERRAIN_STATS", "FACET_CUTOUT_STREAM_CENSUS"}) {
+            assertTrue(FacetLogLimiter.isBounded(tag), tag + " is a bounded tag");
+            int admitted = 0;
+            for (int i = 0; i < FacetLogLimiter.LIMIT + 50; i++) {
+                if (FacetLogLimiter.admit("[Facet] " + tag + " probe=" + i)) {
+                    admitted++;
+                }
+            }
+            assertEquals(FacetLogLimiter.limit(), admitted,
+                    tag + " passes its limit and no more");
+            assertTrue(FacetLogLimiter.suppressionSummary().contains(tag + "="),
+                    tag + " overrun is named in the summary: "
+                            + FacetLogLimiter.suppressionSummary());
+        }
+    }
+
+    @Test
     void emitWritesAdmittedLinesToThePlainSystemOut() {
         PrintStream original = System.out;
         ByteArrayOutputStream captured = new ByteArrayOutputStream();
@@ -202,6 +230,28 @@ class FacetLogLimiterTest {
                 "an unlisted tag's line is printed as given");
         assertTrue(out.contains("probe-0"), "a bounded tag's early lines are printed");
         assertFalse(out.contains("probe-" + (FacetLogLimiter.LIMIT + 4)),
+                "a bounded tag's lines past the limit are not printed");
+    }
+
+    @Test
+    void emitErrWritesAdmittedLinesToThePlainSystemErr() {
+        // The async-compute census seat is System.err; bounding it must not
+        // move the line to stdout. FACET_GROUP_VIEWPORT stands in as a bounded
+        // tag no other test admits: the first LIMIT lines reach the stream,
+        // the rest of this burst does not.
+        PrintStream original = System.err;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        try {
+            System.setErr(new PrintStream(captured, true, StandardCharsets.UTF_8));
+            for (int i = 0; i < FacetLogLimiter.LIMIT + 5; i++) {
+                FacetLogLimiter.emitErr("[Facet] FACET_GROUP_VIEWPORT probe-" + i);
+            }
+        } finally {
+            System.setErr(original);
+        }
+        String err = captured.toString(StandardCharsets.UTF_8);
+        assertTrue(err.contains("probe-0"), "a bounded tag's early lines are printed");
+        assertFalse(err.contains("probe-" + (FacetLogLimiter.LIMIT + 4)),
                 "a bounded tag's lines past the limit are not printed");
     }
 }

@@ -98,7 +98,9 @@ public final class FacetLogLimiter {
             "FACET_SAMPLER_FILTER", "FACET_ANIM_TICK", "FACET_LIFECYCLE", "FACET_DESC_WRITE",
             "FACET_OCCLUSION_CENSUS", "FACET_BOUNDARY_SPLIT",
             "FACET_PIPELINE_SLOW", "FACET_FREE_MEMORY_SLOW", "FACET_HAND_TRACE_DRAW",
-            "FACET_PAIR_CLEAR_AUDIT");
+            "FACET_PAIR_CLEAR_AUDIT",
+            "FACET_ACQ_SUBMIT", "FACET_ACQ_AWAIT", "FACET_TERRAIN_STATS",
+            "FACET_CUTOUT_STREAM_CENSUS");
 
     private static final Map<String, AtomicLong> COUNTS = new ConcurrentHashMap<String, AtomicLong>();
 
@@ -113,6 +115,17 @@ public final class FacetLogLimiter {
     public static void emit(String line) {
         if (admit(line)) {
             System.out.println(line);
+        }
+    }
+
+    /**
+     * The {@link #emit(String)} bound for a line whose seat is {@code System.err}
+     * (the async-compute submit/await census): same admission, same counts, the
+     * stream the line already had.
+     */
+    public static void emitErr(String line) {
+        if (admit(line)) {
+            System.err.println(line);
         }
     }
 

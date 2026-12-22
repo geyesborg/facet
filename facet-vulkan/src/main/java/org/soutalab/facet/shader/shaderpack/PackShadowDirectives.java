@@ -499,26 +499,36 @@ public class PackShadowDirectives {
 		for (int i = 0; i < settings.size(); i++) {
 			String bufferName = "shadowcolor" + i;
 			int finalI = i;
-			directives.acceptConstStringDirective(bufferName + "Format", format -> {
-				Optional<InternalTextureFormat> internalFormat = InternalTextureFormat.fromString(format);
 
-				if (internalFormat.isPresent()) {
-					settings.get(finalI).setFormat(internalFormat.get());
-				} else if (rejectionWarnOnce(bufferName + "Format")) {
-					ShaderLogger.LOGGER.warn("Unrecognized internal texture format " + format + " specified for " + bufferName + "Format, ignoring.");
-				}
-			});
+			// The capital-C spelling is the same buffer, as the mipmap and
+			// nearest seats above already accept (shadowColor<i>Mipmap /
+			// Nearest): a pack declaring shadowColor0Format / Clear /
+			// ClearColor was silently ignored while its shadowColor0Mipmap
+			// landed. Both spellings write the one settings object, last
+			// declaration wins, and the format warning stays keyed to the
+			// canonical name so the alias cannot double-warn.
+			for (String name : new String[]{bufferName, "shadowColor" + i}) {
+				directives.acceptConstStringDirective(name + "Format", format -> {
+					Optional<InternalTextureFormat> internalFormat = InternalTextureFormat.fromString(format);
 
-			// TODO: Only for composite and deferred
-			directives.acceptConstBooleanDirective(bufferName + "Clear",
-				shouldClear -> settings.get(finalI).setClear(shouldClear));
+					if (internalFormat.isPresent()) {
+						settings.get(finalI).setFormat(internalFormat.get());
+					} else if (rejectionWarnOnce(bufferName + "Format")) {
+						ShaderLogger.LOGGER.warn("Unrecognized internal texture format " + format + " specified for " + bufferName + "Format, ignoring.");
+					}
+				});
 
-			// TODO: Only for composite, deferred, and final
+				// TODO: Only for composite and deferred
+				directives.acceptConstBooleanDirective(name + "Clear",
+					shouldClear -> settings.get(finalI).setClear(shouldClear));
 
-			// Note: This is still relevant even if shouldClear is false,
-			// since this will be the initial color of the buffer.
-			directives.acceptConstVec4Directive(bufferName + "ClearColor",
-				clearColor -> settings.get(finalI).setClearColor(clearColor));
+				// TODO: Only for composite, deferred, and final
+
+				// Note: This is still relevant even if shouldClear is false,
+				// since this will be the initial color of the buffer.
+				directives.acceptConstVec4Directive(name + "ClearColor",
+					clearColor -> settings.get(finalI).setClearColor(clearColor));
+			}
 		}
 	}
 
