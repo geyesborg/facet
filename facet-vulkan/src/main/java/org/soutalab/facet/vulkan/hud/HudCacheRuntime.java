@@ -102,7 +102,7 @@ public final class HudCacheRuntime {
     // Volatile so the recorder's per-group census gate can read it without the runtime lock;
     // every write still happens under that lock (configure/resetForTest).
     private static volatile boolean enabled;
-    private static int refreshHz = 20;
+    private static int refreshHz = 10;
     private static VulkanContext context;
     private static HudCacheTarget target;
     /**
@@ -923,7 +923,7 @@ public final class HudCacheRuntime {
     /** Test/reset seat: clears every static so one test cannot leak state into the next. */
     static synchronized void resetForTest() {
         enabled = false;
-        refreshHz = 20;
+        refreshHz = 10;
         context = null;
         target = null;
         presentableGeneration = -1L;

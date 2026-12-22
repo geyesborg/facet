@@ -346,7 +346,7 @@ public final class HudCacheController {
 
     private static void pushConfig() {
         HudCacheRuntime.configure(Boolean.TRUE.equals(enabledOverride),
-                refreshHzOverride == null ? 20 : refreshHzOverride.intValue());
+                refreshHzOverride == null ? 10 : refreshHzOverride.intValue());
     }
 
     private static final Set<String> LIVE_BY_NAME = new HashSet<>();
@@ -405,8 +405,10 @@ public final class HudCacheController {
      * Layer-3 bounded refresh, judged on the configured interval alone (ruling 2026-12-07,
      * finding 2). The previous form OR-ed in world-tick advance, and since the world tick runs
      * at 20 Hz, any {@code hudCacheRefreshHz} below 20 was silently overwritten to 20 Hz.
-     * The default 20 Hz interval (50 ms) is one tick, so default behaviour is unchanged;
-     * vanilla state changes are still caught immediately by layer 2's fingerprint.
+     * The default interval is 10 Hz (100 ms): the periodic refresh is only the safety net
+     * for mod HUD elements, and vanilla state changes are still caught immediately by
+     * layer 2's fingerprint, so the net no longer needs the 20 Hz tick rate (see
+     * FacetConfig's hudCacheRefreshHz note for the measured cycle attribution).
      */
     static boolean refreshDue(long lastRefreshNanos, long now, int refreshHz) {
         long intervalNanos = 1_000_000_000L / Math.max(10, Math.min(60, refreshHz));
@@ -975,7 +977,7 @@ public final class HudCacheController {
         }
 
         long now = System.nanoTime();
-        int refreshHz = refreshHzOverride == null ? 20 : refreshHzOverride.intValue();
+        int refreshHz = refreshHzOverride == null ? 10 : refreshHzOverride.intValue();
         if (refreshDue(this.lastRefreshNanos, now, refreshHz)) {
             HudCacheRuntime.requestRefresh();
             this.lastRefreshNanos = now;

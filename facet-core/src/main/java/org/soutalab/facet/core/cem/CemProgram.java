@@ -102,7 +102,7 @@ public final class CemProgram {
      * to {@code null} (no sheet), never outside the pack.
      */
     public static String resolveTexturePath(String raw) {
-        if (raw == null || raw.isBlank()) {
+        if (raw == null || isAsciiBlank(raw)) {
             return null;
         }
         String value = asciiTrim(raw).replace('\\', '/');
@@ -126,6 +126,24 @@ public final class CemProgram {
             resolved += ".png";
         }
         return resolved;
+    }
+
+    /**
+     * Whether {@code value} is empty or all ASCII whitespace
+     * (space/tab/CR/LF/VT/FF). Texture values are ASCII, so a
+     * Unicode-whitespace or FS-GS-RS-US-only value is a literal
+     * (non-matching) sheet name, not a blank one - unlike
+     * {@code String.isBlank}, which also reads those forms as blank
+     * (an NBSP-only value already was literal).
+     */
+    private static boolean isAsciiBlank(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (!isAsciiWhitespace(c)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

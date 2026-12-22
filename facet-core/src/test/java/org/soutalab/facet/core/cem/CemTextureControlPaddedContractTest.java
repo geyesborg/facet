@@ -43,7 +43,6 @@ class CemTextureControlPaddedContractTest {
     void blankAndTraversalAreUnchanged() {
         assertNull(CemProgram.resolveTexturePath(null));
         assertNull(CemProgram.resolveTexturePath("  "));
-        assertNull(CemProgram.resolveTexturePath("\u2003"));
         assertNull(CemProgram.resolveTexturePath("../escape"));
         assertNull(CemProgram.resolveTexturePath("\u001c../escape"));
     }
