@@ -244,7 +244,7 @@ public final class FacetFontAtlas {
     /** {@return the stamp of the custom font file as it stands now, or null when there is none}. */
     private static CustomFontStamp currentCustomFontStamp(Minecraft mc) {
         String configured = customFontFile;
-        if (configured == null || configured.isBlank()) {
+        if (configured == null || CustomFont.isAsciiBlank(configured)) {
             return null;
         }
         java.nio.file.Path gameDir = mc != null && mc.gameDir != null ? mc.gameDir.toPath() : null;
@@ -723,7 +723,7 @@ public final class FacetFontAtlas {
      */
     private static LoadedCustomFont loadCustomFont(Minecraft mc) {
         String configured = customFontFile;
-        if (configured == null || configured.isBlank()) {
+        if (configured == null || CustomFont.isAsciiBlank(configured)) {
             return new LoadedCustomFont(null, null);
         }
         java.nio.file.Path gameDir = mc.gameDir != null ? mc.gameDir.toPath() : null;
