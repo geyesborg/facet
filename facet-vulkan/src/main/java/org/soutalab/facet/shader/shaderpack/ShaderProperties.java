@@ -1039,6 +1039,9 @@ public class ShaderProperties {
 			inert("dhClouds=" + (dhCloudSetting == CloudSetting.OFF ? "off" : "on"),
 					"no Distant Horizons cloud consumer exists");
 		}
+		if (voxelizeLightBlocks == OptionalBoolean.TRUE) {
+			inert("voxelizeLightBlocks=true", "no light-block voxelization consumer exists");
+		}
 		if (fallbackTex != 0) {
 			inert("fallbackTex=" + fallbackTex, "no fallback-texture binding exists");
 		}
