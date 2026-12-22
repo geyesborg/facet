@@ -157,8 +157,8 @@ public class PropertiesPreprocessor {
 		return (listener.collectLines() + source).replace(BACKSLASH_MARKER, "\\").replace(HASH_MARKER, "#");
 	}
 
-	private static final String[] DIRECTIVE_PREFIXES = Arrays.stream(PreprocessorCommand.values())
-		.map(command -> "#" + command.name().replace("PP_", "").toLowerCase(Locale.ROOT))
+	private static final String[] DIRECTIVE_NAMES = Arrays.stream(PreprocessorCommand.values())
+		.map(command -> command.name().replace("PP_", "").toLowerCase(Locale.ROOT))
 		.toArray(String[]::new);
 
 	/**
@@ -209,9 +209,30 @@ public class PropertiesPreprocessor {
 
 	private static String cleanLine(String line) {
 		if (line.startsWith("#")) {
-			for (String prefix : DIRECTIVE_PREFIXES) {
-				if (line.startsWith(prefix)) {
-					return line;
+			// Whitespace between '#' and the directive name is legal
+			// preprocessor spelling and jcpp accepts it, but only the
+			// glued spelling was recognised here: "# ifdef" was dropped
+			// as a comment while its glued "#else"/"#endif" survived
+			// and failed the load, "# define" never defined its macro,
+			// and a fully spaced "# if"/"# else"/"# endif" included
+			// both branches. Recognise '#', optional whitespace, then a
+			// known name at a word boundary; a comment whose first word
+			// merely starts with a directive name ("#defineX ...",
+			// "#important ...") stays a comment.
+			int nameStart = 1;
+
+			while (nameStart < line.length()
+					&& (line.charAt(nameStart) == ' ' || line.charAt(nameStart) == '\t')) {
+				nameStart++;
+			}
+
+			for (String name : DIRECTIVE_NAMES) {
+				if (line.startsWith(name, nameStart)) {
+					int nameEnd = nameStart + name.length();
+
+					if (nameEnd == line.length() || !isIdentifierPart(line.charAt(nameEnd))) {
+						return line;
+					}
 				}
 			}
 
@@ -223,6 +244,10 @@ public class PropertiesPreprocessor {
 		// silently corrupted such values, so swap it for the passthrough marker jcpp
 		// leaves alone and restore it after preprocessing (see process()).
 		return line.indexOf('#') < 0 ? line : line.replace("#", HASH_MARKER);
+	}
+
+	private static boolean isIdentifierPart(char c) {
+		return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_';
 	}
 
 	private static List<String> getBooleanValues(ShaderPackOptions shaderPackOptions) {
