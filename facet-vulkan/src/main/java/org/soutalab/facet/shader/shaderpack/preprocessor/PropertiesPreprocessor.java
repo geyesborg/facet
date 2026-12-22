@@ -181,7 +181,7 @@ public class PropertiesPreprocessor {
 				end++;
 			}
 
-			final String line = source.substring(start, end).trim();
+			final String line = asciiTrim(source.substring(start, end));
 
 			if (!line.isEmpty()) {
 				if (!first) {
@@ -201,6 +201,25 @@ public class PropertiesPreprocessor {
 		}
 
 		return out.append('\n').toString();
+	}
+
+	// Properties/preprocessor whitespace is ASCII: String.trim also strips
+	// every control at or below space, which would let a control-padded
+	// directive line land as canonical while an em-space pad misses.
+	private static String asciiTrim(String s) {
+		int start = 0;
+		int end = s.length();
+		while (start < end && isAsciiWhitespace(s.charAt(start))) {
+			start++;
+		}
+		while (end > start && isAsciiWhitespace(s.charAt(end - 1))) {
+			end--;
+		}
+		return s.substring(start, end);
+	}
+
+	private static boolean isAsciiWhitespace(char c) {
+		return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0x0B || c == '\f';
 	}
 
 	private static boolean isLineBreak(char c) {
