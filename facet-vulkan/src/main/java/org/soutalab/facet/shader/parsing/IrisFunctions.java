@@ -892,6 +892,15 @@ public class IrisFunctions {
 					(val, min, max) -> Math.max(min, Math.min(max, val)));
 				IrisFunctions.addVecScalarVecTernary("clamp",
 					(val, min, max) -> Math.max(min, Math.min(max, val)));
+				// Scalar-first clamp mirrors: clamp(float, float, vecN),
+				// clamp(float, vecN, float) and clamp(float, vecN, vecN)
+				// were unregistered, so a scalar value clamped against
+				// per-component bounds dropped, unlike the mix/fma
+				// broadcast families. Same component formula as above.
+				IrisFunctions.addScalarScalarVecTernary("clamp",
+					(val, min, max) -> Math.max(min, Math.min(max, val)));
+				IrisFunctions.addClampScalarFirstTernary(
+					(val, min, max) -> Math.max(min, Math.min(max, val)));
 				IrisFunctions.<III2IFunction>addVectorizable("clamp",
 					(val, min, max) -> Math.max(min, Math.min(max, val)));
 				IrisFunctions.addIntVecTernary("clamp",
@@ -905,6 +914,11 @@ public class IrisFunctions {
 				IrisFunctions.addIntVecVecScalarTernary("clamp",
 					(val, min, max) -> Math.max(min, Math.min(max, val)));
 				IrisFunctions.addIntVecScalarVecTernary("clamp",
+					(val, min, max) -> Math.max(min, Math.min(max, val)));
+				// Scalar-first int mirror of the float clamp forms:
+				// clamp(int, int, ivecN), clamp(int, ivecN, int) and
+				// clamp(int, ivecN, ivecN) were unregistered.
+				IrisFunctions.addIntClampScalarFirstTernary(
 					(val, min, max) -> Math.max(min, Math.min(max, val)));
 				IrisFunctions.<FFF2FFunction>add("clamp",
 					(val, min, max) -> Math.max(min, Math.min(max, val)));
@@ -3645,6 +3659,110 @@ public class IrisFunctions {
 						out[i] = op.apply(a, b, c[i]);
 					}
 					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+		}
+	}
+
+	// Scalar-first clamp forms (float, vecN, float) and
+	// (float, vecN, vecN) beside addScalarScalarVecTernary.
+	// Components are copied out before the next parameter is
+	// evaluated; fresh result per evaluation.
+	static void addClampScalarFirstTernary(FloatTernaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = floatVecType(size);
+			add("clamp", new AbstractTypedFunction(type, new Type[]{Type.Float, type, Type.Float}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float a = functionReturn.floatReturn;
+					params[1].evaluateTo(context, functionReturn);
+					float[] b = floatVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					float c = functionReturn.floatReturn;
+					float[] out = new float[b.length];
+					for (int i = 0; i < b.length; i++) {
+						out[i] = op.apply(a, b[i], c);
+					}
+					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+			add("clamp", new AbstractTypedFunction(type, new Type[]{Type.Float, type, type}) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					float a = functionReturn.floatReturn;
+					params[1].evaluateTo(context, functionReturn);
+					float[] b = floatVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					float[] c = floatVecComponents(functionReturn.objectReturn);
+					float[] out = new float[b.length];
+					for (int i = 0; i < b.length; i++) {
+						out[i] = op.apply(a, b[i], c[i]);
+					}
+					functionReturn.objectReturn = buildFloatVec(out);
+				}
+			});
+		}
+	}
+
+	// Scalar-first int clamp forms (int, int, ivecN),
+	// (int, ivecN, int) and (int, ivecN, ivecN), at priority 1
+	// like the other ivec helpers so constructor operands do not
+	// go ambiguous. Components are copied out before the next
+	// parameter is evaluated; fresh result per evaluation.
+	static void addIntClampScalarFirstTernary(IntTernaryOp op) {
+		for (int size = 2; size <= 4; size++) {
+			VectorType type = intVecType(size);
+			add("clamp", new AbstractTypedFunction(type,
+					new Parameter[]{new Parameter(Type.Int), new Parameter(Type.Int), new Parameter(type)}, 1, true) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					int a = functionReturn.intReturn;
+					params[1].evaluateTo(context, functionReturn);
+					int b = functionReturn.intReturn;
+					params[2].evaluateTo(context, functionReturn);
+					int[] c = intVecComponents(functionReturn.objectReturn);
+					int[] out = new int[c.length];
+					for (int i = 0; i < c.length; i++) {
+						out[i] = op.apply(a, b, c[i]);
+					}
+					functionReturn.objectReturn = buildIntVec(out);
+				}
+			});
+			add("clamp", new AbstractTypedFunction(type,
+					new Parameter[]{new Parameter(Type.Int), new Parameter(type), new Parameter(Type.Int)}, 1, true) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					int a = functionReturn.intReturn;
+					params[1].evaluateTo(context, functionReturn);
+					int[] b = intVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					int c = functionReturn.intReturn;
+					int[] out = new int[b.length];
+					for (int i = 0; i < b.length; i++) {
+						out[i] = op.apply(a, b[i], c);
+					}
+					functionReturn.objectReturn = buildIntVec(out);
+				}
+			});
+			add("clamp", new AbstractTypedFunction(type,
+					new Parameter[]{new Parameter(Type.Int), new Parameter(type), new Parameter(type)}, 1, true) {
+				@Override
+				public void evaluateTo(Expression[] params, FunctionContext context, FunctionReturn functionReturn) {
+					params[0].evaluateTo(context, functionReturn);
+					int a = functionReturn.intReturn;
+					params[1].evaluateTo(context, functionReturn);
+					int[] b = intVecComponents(functionReturn.objectReturn);
+					params[2].evaluateTo(context, functionReturn);
+					int[] c = intVecComponents(functionReturn.objectReturn);
+					int[] out = new int[b.length];
+					for (int i = 0; i < b.length; i++) {
+						out[i] = op.apply(a, b[i], c[i]);
+					}
+					functionReturn.objectReturn = buildIntVec(out);
 				}
 			});
 		}
