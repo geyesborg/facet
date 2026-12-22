@@ -81,7 +81,7 @@ final class PackRepackCache implements AutoCloseable {
             if (raw == null) {
                 return HOST_VISIBLE;
             }
-            String norm = raw.trim().toLowerCase(Locale.ROOT);
+            String norm = asciiTrim(raw).toLowerCase(Locale.ROOT);
             if (norm.isEmpty()) {
                 return HOST_VISIBLE;
             }
@@ -90,6 +90,24 @@ final class PackRepackCache implements AutoCloseable {
                 case "device_local", "device-local", "devicelocal", "device", "vram" -> DEVICE_LOCAL;
                 default -> HOST_VISIBLE;
             };
+        }
+
+        // Token whitespace is ASCII: String.trim would also strip control
+        // pads and land a control-padded mode as canonical.
+        private static String asciiTrim(String value) {
+            int start = 0;
+            int end = value.length();
+            while (start < end && isAsciiWhitespace(value.charAt(start))) {
+                start++;
+            }
+            while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+                end--;
+            }
+            return value.substring(start, end);
+        }
+
+        private static boolean isAsciiWhitespace(char c) {
+            return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\u000b' || c == '\u000c';
         }
     }
 
