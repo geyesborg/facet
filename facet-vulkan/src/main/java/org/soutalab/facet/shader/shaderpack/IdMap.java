@@ -330,6 +330,26 @@ public class IdMap {
      * the alternate id spellings ({@code block.0100}) already accepted for
      * the same id. The id/type after the prefix keeps its own parsing.
      */
+    /**
+     * One material id from a {@code block.}/{@code item.}/{@code entity.}
+     * key, or null when garbled. A signed-zero id ({@code block.-0}) is
+     * garbled like the signed-zero CIT/CTM/Mob values: parseInt lands it
+     * as id 0, so the negative-id refusal below, which reads the parsed
+     * value, never sees it. Plain {@code 0} and the deliberate
+     * {@code +100} alternate spelling keep parsing.
+     */
+    private static Integer parseMaterialId(String text) {
+        if (text.startsWith("-") && text.length() > 1
+                && text.substring(1).chars().allMatch(c -> c == '0')) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(text);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
     private static boolean hasKeyPrefix(String key, String keyPrefix) {
         return key.regionMatches(true, 0, keyPrefix, 0, keyPrefix.length());
     }
@@ -347,13 +367,12 @@ public class IdMap {
                 return;
             }
 
-            int intId;
-            try {
-                intId = Integer.parseInt(key.substring(keyPrefix.length()));
-            } catch (NumberFormatException e) {
+            Integer parsedId = parseMaterialId(key.substring(keyPrefix.length()));
+            if (parsedId == null) {
                 ShaderLogger.LOGGER.warn("Failed to parse line in " + fileName + ": invalid key " + key);
                 return;
             }
+            int intId = parsedId;
 
             if (intId < 0) {
                 // -1 is the unmapped sentinel on these maps, so a negative id can never be
@@ -402,13 +421,12 @@ public class IdMap {
                 return;
             }
 
-            int intId;
-            try {
-                intId = Integer.parseInt(key.substring(keyPrefix.length()));
-            } catch (NumberFormatException e) {
+            Integer parsedId = parseMaterialId(key.substring(keyPrefix.length()));
+            if (parsedId == null) {
                 ShaderLogger.LOGGER.warn("Failed to parse line in " + fileName + ": invalid key " + key);
                 return;
             }
+            int intId = parsedId;
 
             if (intId < 0) {
                 ShaderLogger.LOGGER.warn("Ignoring line in " + fileName + ": negative id in key " + key);
