@@ -40,10 +40,10 @@ public final class ProgramEnablement {
 			return true;
 		}
 		String trimmed = asciiTrim(expression);
-		if (trimmed.isEmpty() || "true".equalsIgnoreCase(trimmed)) {
+		if (trimmed.isEmpty() || equalsAsciiIgnoreCase("true", trimmed)) {
 			return true;
 		}
-		if ("false".equalsIgnoreCase(trimmed)) {
+		if (equalsAsciiIgnoreCase("false", trimmed)) {
 			return false;
 		}
 		Parser parser = new Parser(trimmed, values);
@@ -69,6 +69,28 @@ public final class ProgramEnablement {
 		}
 		int slash = qualifiedProgramName.lastIndexOf('/');
 		return slash >= 0 && disabledPrograms.contains(qualifiedProgramName.substring(slash + 1));
+	}
+
+	// The literals are ASCII and recognised in any ASCII case (TRUE
+	// means the boolean), but String.equalsIgnoreCase also folds
+	// Unicode case: a long-s spelling of false landed as the literal
+	// and read as numeric 0 in comparisons, opening a gate an
+	// undeclared identifier would keep closed. Match ASCII only.
+	private static boolean equalsAsciiIgnoreCase(String expected, String actual) {
+		if (actual.length() != expected.length()) {
+			return false;
+		}
+		for (int i = 0; i < expected.length(); i++) {
+			char e = expected.charAt(i);
+			char a = actual.charAt(i);
+			if (a >= 'A' && a <= 'Z') {
+				a = (char) (a + ('a' - 'A'));
+			}
+			if (a != e) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	// The gate grammar separates on ASCII whitespace only: a Unicode
@@ -299,10 +321,10 @@ public final class ProgramEnablement {
 			if (identifier == null) {
 				return null;
 			}
-			if ("true".equalsIgnoreCase(identifier)) {
+			if (equalsAsciiIgnoreCase("true", identifier)) {
 				return new Operand(1.0, true);
 			}
-			if ("false".equalsIgnoreCase(identifier)) {
+			if (equalsAsciiIgnoreCase("false", identifier)) {
 				return new Operand(0.0, false);
 			}
 			if ("defined".equals(identifier)) {
@@ -346,10 +368,10 @@ public final class ProgramEnablement {
 		}
 
 		private boolean booleanValue(String name) {
-			if ("true".equalsIgnoreCase(name)) {
+			if (equalsAsciiIgnoreCase("true", name)) {
 				return true;
 			}
-			if ("false".equalsIgnoreCase(name)) {
+			if (equalsAsciiIgnoreCase("false", name)) {
 				return false;
 			}
 			OptionalBoolean bool = values.getBooleanValue(name);
