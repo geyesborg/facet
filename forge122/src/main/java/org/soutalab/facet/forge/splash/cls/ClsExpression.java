@@ -117,6 +117,17 @@ final class ClsExpression {
         return value.toString();
     }
 
+    /**
+     * Whether {@code c} is ASCII whitespace (space/tab/CR/LF/VT/FF), the
+     * only padding skipped between expression tokens.
+     * {@code Character.isWhitespace} also skips Unicode whitespace and the
+     * U+001C-U+001F separators, so an em-space or separator-padded
+     * expression compiled as canonical instead of refusing.
+     */
+    static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000b' || c == '\f' || c == '\r';
+    }
+
     private static Node node(int depth, Operation operation) {
         return node(depth, operation, null);
     }
@@ -386,7 +397,7 @@ final class ClsExpression {
         }
 
         private boolean end() {
-            while (cursor < source.length() && Character.isWhitespace(source.charAt(cursor))) cursor++;
+            while (cursor < source.length() && isAsciiWhitespace(source.charAt(cursor))) cursor++;
             return cursor == source.length();
         }
 
