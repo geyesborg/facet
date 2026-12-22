@@ -424,7 +424,7 @@ final class ShadowMapReuseController {
         if (raw == null) {
             return defaultValue;
         }
-        String value = raw.trim();
+        String value = asciiTrim(raw);
         if (value.isEmpty()) {
             return defaultValue;
         }
@@ -435,6 +435,24 @@ final class ShadowMapReuseController {
             return true;
         }
         return defaultValue;
+    }
+
+    // Token whitespace is ASCII: String.trim would also strip control
+    // pads and land a control-padded switch value as canonical.
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000b' || c == '\f' || c == '\r';
     }
 
     /**
