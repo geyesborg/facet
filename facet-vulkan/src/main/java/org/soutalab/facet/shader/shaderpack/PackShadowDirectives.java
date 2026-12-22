@@ -504,6 +504,12 @@ public class PackShadowDirectives {
 
 			directives.acceptConstBooleanDirective(name, samplers.get(i)::setNearest);
 
+			// The lowercase-c spelling of the same alias, like every other
+			// shadowcolor directive above (Mipmap / Nearest / Format /
+			// Clear / ClearColor all accept both).
+			name = "shadowcolor" + i + "MinMagNearest";
+
+			directives.acceptConstBooleanDirective(name, samplers.get(i)::setNearest);
 		}
 	}
 

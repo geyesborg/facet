@@ -149,6 +149,7 @@ public final class OptionAnnotatedSource {
 			names.add("shadowcolor" + i + "Nearest");
 			names.add("shadowColor" + i + "Nearest");
 			names.add("shadowColor" + i + "MinMagNearest");
+			names.add("shadowcolor" + i + "MinMagNearest");
 		}
 		return names.build();
 	}
