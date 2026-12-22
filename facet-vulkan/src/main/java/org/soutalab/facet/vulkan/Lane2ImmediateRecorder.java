@@ -26269,6 +26269,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             org.soutalab.facet.vulkan.VulkanDisplayListCensus.setRenderPassOpen(false);
         }
 
+        // Issue #3973: the worker's buffer resumes rendering into the borrowed view, so the image has to be
+        // acquired by then (#1879). Settled here, in the buffer the splice submits ahead of the worker's,
+        // because only this thread knows the tracked layout at this point of the submission order. The pass
+        // just closed normally acquired it already, and then this records nothing.
+        org.soutalab.facet.vulkan.FrameCoordinator.recordBorrowAcquireAtBeginRenderingAny(
+                this.frame.commandBuffer, colorView);
         VkCommandBuffer next = this.frame.spliceExternalPrimary(p.cmd);
         if (next == null) {
             // Reopen pass on current CB and fall back to inline execution.

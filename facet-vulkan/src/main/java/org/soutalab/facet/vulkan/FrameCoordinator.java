@@ -705,6 +705,10 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
      * the frame target's current (borrowed) colour view, so passes over owned images (shadow and
      * off-target terrain) never touch the borrow. Once one buffer has recorded it, the tracked layout has
      * advanced to the render layout and every later caller in the cycle is a no-op.
+     * <p>
+     * Call it on the thread that records the frame, in submission order: the tracked layout is that thread's
+     * record-time position. A worker that records a queued buffer later must have this settled before the
+     * hand-off instead (issue #3973).
      *
      * @param buffer           the command buffer about to begin rendering (any buffer, not only the coordinator's)
      * @param colorViewHandle  the colour attachment view the caller is about to render into
