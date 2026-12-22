@@ -212,6 +212,12 @@ public final class OptionAnnotatedSource {
 
 		String name = line.takeWord();
 
+		// A digit-leading name is not a GLSL identifier, so it cannot
+		// reference a boolean define option (see parseDefineOption).
+		if (name != null && Character.isDigit(name.charAt(0))) {
+			return;
+		}
+
 		line.takeSomeWhitespace();
 
 		// A trailing comment is not a second token: "#ifdef BLOOM // toggle" still
@@ -381,6 +387,18 @@ public final class OptionAnnotatedSource {
 			builder.diagnostics.put(index,
 					"Invalid syntax after #define directive. " +
 							"No alphanumeric or underscore characters detected.");
+			return;
+		}
+
+		// A digit-leading name (123ABC) is not a GLSL identifier: the
+		// define cannot be referenced as a macro, but takeWord accepted
+		// it and a matching #ifdef 123ABC confirmed a phantom boolean
+		// menu option. Refuse it like the other invalid names; names
+		// containing digits after the first character are unchanged.
+		if (Character.isDigit(name.charAt(0))) {
+			builder.diagnostics.put(index,
+					"Invalid syntax after #define directive. " +
+							"Option names cannot start with a digit.");
 			return;
 		}
 
