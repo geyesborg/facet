@@ -33,11 +33,15 @@ class ShaderPropertiesUnicodeWhitespaceWeatherParticlesContractTest {
 
     @Test
     void unicodePaddedWeatherTokensKeepDefault(@TempDir Path tempDir) {
-        ShaderProperties em = properties(tempDir, "weather=\u2003false true\u2028\n");
+        // The padding cases sit mid-line on purpose: the preprocessor's
+        // cleanLines splits on Unicode line separators and trims line
+        // ends (its documented \R contract), so a trailing \u2028 or a
+        // trailing control char never reaches this layer as padding.
+        ShaderProperties em = properties(tempDir, "weather=\u2003false true\u2003\n");
         assertEquals(OptionalBoolean.DEFAULT, em.getWeather(),
                 "em-space padded weather keeps the default");
         assertEquals(OptionalBoolean.DEFAULT, em.getWeatherParticles(),
-                "line-separator trailing weatherParticles keeps the default");
+                "em-space trailing weatherParticles keeps the default");
         assertEquals(List.of(), em.getUnknownKeys(), "claimed key must not warn as unknown");
 
         ShaderProperties ideo = properties(tempDir, "weather=\u30000\n");
@@ -48,9 +52,9 @@ class ShaderPropertiesUnicodeWhitespaceWeatherParticlesContractTest {
         assertEquals(OptionalBoolean.DEFAULT, fs.getWeather(),
                 "FS padded weather keeps the default");
 
-        ShaderProperties us = properties(tempDir, "weather=0\u001f\n");
+        ShaderProperties us = properties(tempDir, "weather=\u001f0\n");
         assertEquals(OptionalBoolean.DEFAULT, us.getWeather(),
-                "US trailing weather keeps the default");
+                "US padded weather keeps the default");
     }
 
     @Test
@@ -60,9 +64,9 @@ class ShaderPropertiesUnicodeWhitespaceWeatherParticlesContractTest {
                 "FS padded particle ordering stores nothing");
         assertEquals(List.of(), fs.getUnknownKeys(), "claimed key must not warn as unknown");
 
-        ShaderProperties gs = properties(tempDir, "particles.ordering=after\u001d\n");
+        ShaderProperties gs = properties(tempDir, "particles.ordering=\u001dafter\n");
         assertEquals(Optional.empty(), gs.getParticleRenderingSettings(),
-                "GS trailing particle ordering stores nothing");
+                "GS padded particle ordering stores nothing");
 
         ShaderProperties soh = properties(tempDir, "particles.ordering=\u0001mixed\n");
         assertEquals(Optional.empty(), soh.getParticleRenderingSettings(),
