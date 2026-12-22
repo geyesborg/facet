@@ -9,8 +9,6 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
 
 public class FileNode {
-	private static final String INCLUDE_DIRECTIVE = "#include";
-
 	/** Total malformed #include lines rejected across all parsed files (issue #433). */
 	private static final AtomicLong MALFORMED_INCLUDE_LINES = new AtomicLong();
 
@@ -91,7 +89,9 @@ public class FileNode {
 	private record IncludeParse(ImmutableMap<Integer, AbsolutePackPath> includes, int malformedLines) {}
 
 	/**
-	 * Parses {@code #include} directives. The directive word must be followed by
+	 * Parses {@code #include} directives. Whitespace between {@code #} and
+	 * the directive name is legal preprocessor spelling ({@code # include "x"}),
+	 * as in the other directive layers. The directive word must be followed by
 	 * whitespace, a quote, or end-of-line, so lookalike lines such as {@code #included}
 	 * are not includes at all. The quoted form ({@code #include "x"}, the no-space
 	 * {@code #include"x"}, and tab-separated forms) and the legacy bare form are
@@ -106,12 +106,24 @@ public class FileNode {
 		for (int i = 0; i < lines.size(); i++) {
 			String line = lines.get(i).trim();
 
-			if (!line.startsWith(INCLUDE_DIRECTIVE)) {
+			if (!line.startsWith("#")) {
 				continue;
 			}
 
-			if (line.length() > INCLUDE_DIRECTIVE.length()) {
-				char next = line.charAt(INCLUDE_DIRECTIVE.length());
+			// Optional whitespace between '#' and the directive name.
+			int nameStart = 1;
+			while (nameStart < line.length() && Character.isWhitespace(line.charAt(nameStart))) {
+				nameStart++;
+			}
+
+			if (!line.startsWith("include", nameStart)) {
+				continue;
+			}
+
+			int afterName = nameStart + "include".length();
+
+			if (line.length() > afterName) {
+				char next = line.charAt(afterName);
 
 				if (!Character.isWhitespace(next) && next != '"') {
 					// A different directive that merely starts with "#include".
@@ -119,7 +131,7 @@ public class FileNode {
 				}
 			}
 
-			String target = line.substring(INCLUDE_DIRECTIVE.length()).trim();
+			String target = line.substring(afterName).trim();
 
 			if (target.isEmpty()) {
 				malformed++;
