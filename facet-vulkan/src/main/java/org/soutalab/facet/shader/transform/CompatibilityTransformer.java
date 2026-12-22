@@ -170,7 +170,7 @@ public class CompatibilityTransformer {
             if (lineEnd < 0) {
                 lineEnd = source.length();
             }
-            String line = source.substring(lineStart, lineEnd).trim();
+            String line = asciiTrim(source.substring(lineStart, lineEnd));
             if (!line.isEmpty() && !line.startsWith("//") && !line.startsWith("#extension")) {
                 break;
             }
@@ -178,6 +178,26 @@ public class CompatibilityTransformer {
             lineStart = lineEnd + 1;
         }
         return insertAt;
+    }
+
+    // GLSL whitespace is ASCII: String.trim also strips every control at
+    // or below space, which would let a control-padded #extension,
+    // comment or blank line extend the header block as canonical while
+    // an em-space pad ends it.
+    private static String asciiTrim(String s) {
+        int start = 0;
+        int end = s.length();
+        while (start < end && isAsciiWhitespace(s.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(s.charAt(end - 1))) {
+            end--;
+        }
+        return s.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0x0B || c == '\f';
     }
 
     public static void transformEach(Transformer transformer, Parameters parameters) {
