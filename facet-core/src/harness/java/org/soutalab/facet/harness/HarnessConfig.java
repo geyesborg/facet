@@ -107,7 +107,7 @@ public final class HarnessConfig {
     public static boolean bool(String key, boolean harnessDefault) {
         String value = value(key);
         if (value != null) {
-            return Boolean.parseBoolean(value.trim());
+            return Boolean.parseBoolean(asciiTrim(value));
         }
         return enabled() && harnessDefault;
     }
@@ -117,7 +117,7 @@ public final class HarnessConfig {
         String value = value(key);
         if (value != null) {
             try {
-                return Integer.parseInt(value.trim());
+                return Integer.parseInt(asciiTrim(value));
             } catch (NumberFormatException ignored) {
                 // A malformed file entry is a harness typo, not a reason to fail a frame over.
             }
@@ -135,7 +135,7 @@ public final class HarnessConfig {
         String value = value(key);
         if (value != null) {
             try {
-                return Long.parseLong(value.trim());
+                return Long.parseLong(asciiTrim(value));
             } catch (NumberFormatException ignored) {
                 // As above: fall back rather than fail.
             }
@@ -147,10 +147,15 @@ public final class HarnessConfig {
     public static double doubleValue(String key, double defaultValue) {
         String value = value(key);
         if (value != null) {
-            try {
-                return Double.parseDouble(value.trim());
-            } catch (NumberFormatException ignored) {
-                // As above: fall back rather than fail.
+            String trimmed = asciiTrim(value);
+            // Double.parseDouble trims every control at or below space itself, so a
+            // control/Unicode pad left on an edge must be refused before it can land.
+            if (!trimmed.isEmpty() && !hasEdgePad(trimmed)) {
+                try {
+                    return Double.parseDouble(trimmed);
+                } catch (NumberFormatException ignored) {
+                    // As above: fall back rather than fail.
+                }
             }
         }
         return defaultValue;
@@ -182,11 +187,35 @@ public final class HarnessConfig {
         if (value == null) {
             return null;
         }
-        Path parsed = Paths.get(value.trim());
+        Path parsed = Paths.get(asciiTrim(value));
         if (parsed.isAbsolute()) {
             return parsed.toString();
         }
         return Paths.get(System.getProperty("user.dir", ".")).resolve(parsed).toString();
+    }
+
+    /** Trims ASCII whitespace only: a control or Unicode pad is not file/switch whitespace. */
+    private static String asciiTrim(String s) {
+        int start = 0;
+        int end = s.length();
+        while (start < end && isAsciiWhitespace(s.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(s.charAt(end - 1))) {
+            end--;
+        }
+        return s.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000b' || c == '\f';
+    }
+
+    private static boolean hasEdgePad(String s) {
+        char first = s.charAt(0);
+        char last = s.charAt(s.length() - 1);
+        return first <= ' ' || last <= ' '
+                || Character.isWhitespace(first) || Character.isWhitespace(last);
     }
 
     /** The file's values, loaded once. Kept apart so the load order is the class-load order of this holder. */
