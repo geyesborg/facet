@@ -244,7 +244,11 @@ public class ProfileSet {
 			// The true/false spelling is stripped and recognised in any
 			// case, like the shaders.properties boolean grammar: TRUE is
 			// the same boolean, not an invalid value to warn about and drop.
-			String token = value.strip();
+			// ASCII whitespace only: String.strip also removes Unicode
+			// whitespace and the FS-GS-RS-US controls, so a profile value
+			// padded with those landed as the canonical boolean even
+			// though properties whitespace is ASCII.
+			String token = stripAsciiWhitespace(value);
 			if (token.equalsIgnoreCase("true") || token.equals("1")) {
 				value = "true";
 			} else if (token.equalsIgnoreCase("false") || token.equals("0")) {
@@ -256,6 +260,22 @@ public class ProfileSet {
 			}
 		}
 		builder.option(name, value);
+	}
+
+	private static String stripAsciiWhitespace(String value) {
+		int start = 0;
+		int end = value.length();
+		while (start < end && isAsciiWhitespace(value.charAt(start))) {
+			start++;
+		}
+		while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+			end--;
+		}
+		return value.substring(start, end);
+	}
+
+	private static boolean isAsciiWhitespace(char c) {
+		return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000b' || c == '\f';
 	}
 
 	/**
