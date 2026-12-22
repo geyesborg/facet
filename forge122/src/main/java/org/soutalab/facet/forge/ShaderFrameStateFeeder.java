@@ -212,7 +212,7 @@ public final class ShaderFrameStateFeeder {
         state.viewWidth = mc.displayWidth;
         state.viewHeight = mc.displayHeight;
         state.worldTime = world.getWorldTime();
-        state.worldDay = (int) (state.worldTime / 24000L);
+        state.worldDay = worldDayOf(state.worldTime);
         state.moonPhase = world.provider.getMoonPhase(state.worldTime);
         // The smoothed time supplies (Euphoria S2, 2026-12-16): eased toward
         // this frame's interpolated targets - the day time along the shortest
@@ -221,7 +221,7 @@ public final class ShaderFrameStateFeeder {
         // worldAgeSmooth derivations. The easing itself is the frame state's
         // pure step; this feeder only supplies the targets and the frame dt.
         state.worldTimeSmooth = ShaderFrameState.smoothDayTimeTicks(
-                state.worldTimeSmooth, (state.worldTime % 24000L) + partialTicks, frameTime);
+                state.worldTimeSmooth, Math.floorMod(state.worldTime, 24000L) + partialTicks, frameTime);
         state.worldAgeSmooth = ShaderFrameState.smoothAgeTicks(
                 state.worldAgeSmooth, state.worldTime + partialTicks, frameTime);
         // The dimension's own cloud-plane Y, for the packs' cloudHeight:
@@ -540,6 +540,15 @@ public final class ShaderFrameStateFeeder {
      * convention the time derivations are written against reads 0.25 at noon
      * and 0.75 at midnight.
      */
+    /**
+     * The world day of a total world time: floor division, so the pair
+     * (worldDay, day tick) reconstructs the total for negative times too
+     * (worldTime -1 is day -1 at tick 23999, not day 0 at tick -1).
+     */
+    static int worldDayOf(long worldTime) {
+        return (int) Math.floorDiv(worldTime, 24000L);
+    }
+
     /**
      * The celestial angle wrapped into [0, 1), in double precision: the
      * scalar seat wrapped in float (losing the fraction past 2^24 cycles),
