@@ -618,7 +618,7 @@ public class FacetConfig {
             config.presentation.presentMode = PresentMode.VSYNC;
         }
         config.presentation.swapchainImages = clamp(config.presentation.swapchainImages, 2, 4);
-        if (config.presentation.gpuDevice == null || config.presentation.gpuDevice.isBlank()) {
+        if (config.presentation.gpuDevice == null || isAsciiBlank(config.presentation.gpuDevice)) {
             config.presentation.gpuDevice = "auto";
         }
         if (config.advanced.uploadBudget == null) {
@@ -683,6 +683,25 @@ public class FacetConfig {
     /** {@return {@code rate} clamped into 0..1, never NaN (a NaN would make the spawn decision arbitrary)}. */
     private static double sanitizeRate(double rate) {
         return Double.isNaN(rate) ? 1.0 : Math.max(0.0, Math.min(1.0, rate));
+    }
+
+    /**
+     * Whether {@code value} is empty or all ASCII whitespace
+     * (space/tab/CR/LF/VT/FF). Config whitespace is ASCII, so a
+     * Unicode-whitespace/FS-GS-RS-US-only gpuDevice is a literal
+     * (non-matching) device name, not blank - unlike
+     * {@code String.isBlank}, which also reads those forms as blank.
+     * {@code EarlyGpuDevicePreference} already reads this same field
+     * that way.
+     */
+    private static boolean isAsciiBlank(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\u000B' && c != '\f') {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static int clamp(int value, int min, int max) {
