@@ -327,7 +327,12 @@ public final class PropertiesTokenizer {
 	                                 boolean valueLiteral, Map<String, NbtValue> nbt) {
 		String name = key.toString().trim();
 		if (name.isEmpty()) {
-			return;
+			// Dropping it would leave the bracket with no predicate, so
+			// stick[=16] / stick[] would register as the plain mapping
+			// for every stick; refuse the whole entry like the
+			// neighbouring malformed narrowings. IdMap drops only it.
+			throw new IllegalArgumentException("Malformed NBT predicate with no key. "
+					+ "Expected nbt.<path>[=value] inside the bracket.");
 		}
 
 		if (!readingValue) {
