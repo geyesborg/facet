@@ -60,6 +60,10 @@ public class ShaderProperties {
 	@Getter private final CustomUniforms.Builder customUniforms = new CustomUniforms.Builder();
 	@Getter private CloudSetting cloudSetting = CloudSetting.DEFAULT;
 	@Getter private CloudSetting dhCloudSetting = CloudSetting.DEFAULT;
+	// Whether a valid dhClouds= declaration itself landed, as opposed to
+	// the setting clouds= derived into dhCloudSetting: only the explicit
+	// declaration is judged by the inert-directive warning below.
+	private boolean dhCloudsDeclared;
 	@Getter private OptionalBoolean oldHandLight = OptionalBoolean.DEFAULT;
 	@Getter private OptionalBoolean dynamicHandLight = OptionalBoolean.DEFAULT;
 	@Getter private OptionalBoolean supportsColorCorrection = OptionalBoolean.DEFAULT;
@@ -227,8 +231,10 @@ public class ShaderProperties {
 				String token = singleToken(value);
 				if ("off".equals(token)) {
 					dhCloudSetting = CloudSetting.OFF;
+					dhCloudsDeclared = true;
 				} else if ("on".equals(token) || "fancy".equals(token)) {
 					dhCloudSetting = CloudSetting.FANCY;
+					dhCloudsDeclared = true;
 				} else {
 					ShaderLogger.LOGGER.error("Unrecognized DH clouds setting (need off, on): " + value);
 				}
@@ -1007,6 +1013,15 @@ public class ShaderProperties {
 		if (supportsColorCorrection == OptionalBoolean.FALSE) {
 			inert("supportsColorCorrection=false",
 					"no engine-side color-correction pass exists");
+		}
+		if (dhCloudsDeclared) {
+			// Parsed and carried on PackDirectives, but no consumer reads
+			// it: there is no Distant Horizons cloud seat, so an explicit
+			// dhClouds= read as applied while doing nothing. The setting
+			// clouds= derives into dhCloudSetting is not a declaration
+			// and stays silent.
+			inert("dhClouds=" + (dhCloudSetting == CloudSetting.OFF ? "off" : "on"),
+					"no Distant Horizons cloud consumer exists");
 		}
 		if (fallbackTex != 0) {
 			inert("fallbackTex=" + fallbackTex, "no fallback-texture binding exists");
