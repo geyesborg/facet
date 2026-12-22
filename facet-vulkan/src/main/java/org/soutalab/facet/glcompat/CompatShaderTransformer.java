@@ -1033,7 +1033,7 @@ public class CompatShaderTransformer {
                 } else if (current == '"' || current == '\'') {
                     inString = true;
                     quote = current;
-                } else if (!Character.isWhitespace(current)) {
+                } else if (!isAsciiWhitespace(current)) {
                     noteCodeCharacter(index, current);
                 }
                 index++;
@@ -1061,11 +1061,20 @@ public class CompatShaderTransformer {
 
     private static int lastNonWhitespace(String line) {
         for (int index = line.length() - 1; index >= 0; index--) {
-            if (!Character.isWhitespace(line.charAt(index))) {
+            if (!isAsciiWhitespace(line.charAt(index))) {
                 return index;
             }
         }
         return -1;
+    }
+
+    // GLSL whitespace is ASCII: Character.isWhitespace also accepts Unicode
+    // spaces and the FS-GS-RS-US controls, so an em/FS-padded directive line
+    // was relocated into the emitted header as canonical (pad verbatim) and
+    // a backslash followed only by an em space counted as a continuation,
+    // while a SOH-padded directive already was not relocated.
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\u000b' || c == '\f';
     }
 
     private record SeparatedSource(String shader, String preprocessor) {}
