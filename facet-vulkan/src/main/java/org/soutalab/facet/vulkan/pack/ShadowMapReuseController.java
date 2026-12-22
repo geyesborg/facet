@@ -413,11 +413,7 @@ final class ShadowMapReuseController {
      * to enable; falls back to {@code -Dfacet.debug.probes=facet.vulkan.shadowCache=...}.
      */
     static boolean isCacheEnabled() {
-        String raw = System.getProperty(PROPERTY_NAME);
-        if (raw == null || raw.isBlank()) {
-            raw = FacetDebugFlags.probeString(PROPERTY_NAME);
-        }
-        return parseSwitch(raw, true);
+        return parseSwitch(propertyOrProbe(PROPERTY_NAME), true);
     }
 
     static boolean parseSwitch(String raw, boolean defaultValue) {
@@ -460,20 +456,12 @@ final class ShadowMapReuseController {
      * {@link #DEFAULT_UPDATE_INTERVAL}); falls back to {@code -Dfacet.debug.probes}.
      */
     static int updateInterval() {
-        String raw = System.getProperty(UPDATE_INTERVAL_PROPERTY);
-        if (raw == null || raw.isBlank()) {
-            raw = FacetDebugFlags.probeString(UPDATE_INTERVAL_PROPERTY);
-        }
-        return parseInterval(raw);
+        return parseInterval(propertyOrProbe(UPDATE_INTERVAL_PROPERTY));
     }
 
     /** Whether the harvest B3 rebuild budget is enabled ({@code on}/{@code true}/{@code 1}). */
     static boolean isRebuildBudgetEnabled() {
-        String raw = System.getProperty(REBUILD_BUDGET_PROPERTY);
-        if (raw == null || raw.isBlank()) {
-            raw = FacetDebugFlags.probeString(REBUILD_BUDGET_PROPERTY);
-        }
-        return parseSwitch(raw, false);
+        return parseSwitch(propertyOrProbe(REBUILD_BUDGET_PROPERTY), false);
     }
 
     static int rebuildBudgetCap() {
@@ -487,9 +475,13 @@ final class ShadowMapReuseController {
         return micros * 1_000L;
     }
 
-    private static String propertyOrProbe(String name) {
+    // Blank means ASCII whitespace only, matching the parsers' asciiTrim:
+    // String.isBlank also reads a Unicode-whitespace/FS-GS-RS-US-only value
+    // as blank, so an explicitly set property of that form fell through to
+    // the probe token and the probe won, unlike any other invalid literal.
+    static String propertyOrProbe(String name) {
         String raw = System.getProperty(name);
-        if (raw == null || raw.isBlank()) {
+        if (raw == null || asciiTrim(raw).isEmpty()) {
             raw = FacetDebugFlags.probeString(name);
         }
         return raw;
