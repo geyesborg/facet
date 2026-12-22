@@ -68,8 +68,9 @@ class PackFogSeatPinTest {
                         && fillFog.contains("GL11.GL_FOG_START")
                         && fillFog.contains("GL11.GL_FOG_END"),
                 "the fog sampler no longer reads the fog span");
-        assertTrue(fillFog.contains("state.fogMode = GL11.glGetInteger(GL11.GL_FOG_MODE)"),
-                "the fog sampler does not read the host's GL fog mode (hunt H1-09)");
+        assertTrue(fillFog.contains("GL11.glGetInteger(GL11.GL_FOG_MODE)")
+                        && fillFog.contains("applyFogSupply(state,"),
+                "the fog sampler does not read the host's GL fog mode through the guarded supply (hunt H1-09)");
         String fill = bodyBetween(feeder,
                 "public static void fill(", "public static void fillFog");
         assertTrue(fill.contains("fillFog(state)"),
