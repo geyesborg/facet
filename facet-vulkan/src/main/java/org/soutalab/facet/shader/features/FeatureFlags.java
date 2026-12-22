@@ -135,13 +135,40 @@ public enum FeatureFlags {
         if (value == null) {
             return UNKNOWN;
         }
-        if (value.equalsIgnoreCase("TESSELATION_SHADERS")) {
+        // Flag names are ASCII: fold ASCII case only, so a long-s or
+        // dotless-i spelling reads unrecognised (UNKNOWN) instead of
+        // canonicalising to a usable flag.
+        if (asciiEqualsIgnoreCase(value, "TESSELATION_SHADERS")) {
             value = "TESSELLATION_SHADERS";
         }
         try {
-            return FeatureFlags.valueOf(value.toUpperCase(Locale.ROOT));
+            return FeatureFlags.valueOf(asciiUpperCase(value));
         } catch (IllegalArgumentException e) {
             return UNKNOWN;
         }
+    }
+
+    private static boolean asciiEqualsIgnoreCase(String value, String ascii) {
+        if (value.length() != ascii.length()) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            if (asciiUpperCase(value.charAt(i)) != ascii.charAt(i)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String asciiUpperCase(String value) {
+        StringBuilder out = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            out.append(asciiUpperCase(value.charAt(i)));
+        }
+        return out.toString();
+    }
+
+    private static char asciiUpperCase(char c) {
+        return c >= 'a' && c <= 'z' ? (char) (c - ('a' - 'A')) : c;
     }
 }
