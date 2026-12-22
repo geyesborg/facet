@@ -2254,9 +2254,12 @@ public final class Lane1Shaders {
                 vec4 texel;
                 if (fragTiled > 0.5) {
                     vec2 uv = fragSpriteRect.xy + fract(fragAtlasUv) * fragSpriteRect.zw;
-                    texel = textureGrad(atlas, uv,
-                            dFdx(fragAtlasUv) * fragSpriteRect.zw,
-                            dFdy(fragAtlasUv) * fragSpriteRect.zw);
+                    vec2 atlasSize = vec2(textureSize(atlas, 0));
+                    float rho = max(
+                            length(dFdx(fragAtlasUv) * fragSpriteRect.zw * atlasSize),
+                            length(dFdy(fragAtlasUv) * fragSpriteRect.zw * atlasSize));
+                    float lod = clamp(log2(max(rho, 1.0)), 0.0, 16.0);
+                    texel = textureLod(atlas, uv, lod);
                 } else {
                     texel = texture(atlas, fragAtlasUv);
                 }
@@ -2290,6 +2293,7 @@ public final class Lane1Shaders {
                 .replace("texel = texture(atlas, uv);", "texel = f16vec4(texture(atlas, uv));")
                 .replace("texel = texture(atlas, clamp(fragLocalUv,", "texel = f16vec4(texture(atlas, clamp(fragLocalUv,")
                 .replace("vec2(0.9999) * fog.invAtlasCells));", "vec2(0.9999) * fog.invAtlasCells)));")
+                .replace("texel = textureLod(atlas, uv, lod);", "texel = f16vec4(textureLod(atlas, uv, lod));")
                 .replace("texel = texture(atlas, fragAtlasUv);", "texel = f16vec4(texture(atlas, fragAtlasUv));")
                 .replace("if (texel.a < fog.alphaCutoff) discard;",
                         "if (texel.a < float16_t(fog.alphaCutoff)) discard;")
@@ -2323,9 +2327,12 @@ public final class Lane1Shaders {
             return source
                     .replace("    if (fragTiled > 0.5) {\n"
                             + "        vec2 uv = fragSpriteRect.xy + fract(fragAtlasUv) * fragSpriteRect.zw;\n"
-                            + "        texel = textureGrad(atlas, uv,\n"
-                            + "                dFdx(fragAtlasUv) * fragSpriteRect.zw,\n"
-                            + "                dFdy(fragAtlasUv) * fragSpriteRect.zw);\n"
+                            + "        vec2 atlasSize = vec2(textureSize(atlas, 0));\n"
+                            + "        float rho = max(\n"
+                            + "                length(dFdx(fragAtlasUv) * fragSpriteRect.zw * atlasSize),\n"
+                            + "                length(dFdy(fragAtlasUv) * fragSpriteRect.zw * atlasSize));\n"
+                            + "        float lod = clamp(log2(max(rho, 1.0)), 0.0, 16.0);\n"
+                            + "        texel = textureLod(atlas, uv, lod);\n"
                             + "    } else {\n"
                             + "        texel = texture(atlas, fragAtlasUv);\n"
                             + "    }\n"
