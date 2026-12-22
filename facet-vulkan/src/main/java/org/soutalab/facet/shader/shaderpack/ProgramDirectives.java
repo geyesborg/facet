@@ -97,7 +97,10 @@ public class ProgramDirectives {
 			alphaTestOverride = lookupOverride(properties.getAlphaTestOverrides(), qualifiedName, programName);
 
 			final BlendModeOverride blendModeOverride = lookupOverride(properties.getBlendModeOverrides(), qualifiedName, programName);
-			final List<BufferBlendInformation> bufferBlendInformations = lookupOverride(properties.getBufferBlendOverrides(), qualifiedName, programName);
+			final List<BufferBlendInformation> bufferBlendInformations = mergeBufferBlendOverrides(
+					properties.getBufferBlendOverrides().get(programName),
+					qualifiedName.equals(programName) ? null
+							: properties.getBufferBlendOverrides().get(qualifiedName));
 			this.blendModeOverride = Optional.ofNullable(blendModeOverride != null ? blendModeOverride : defaultBlendOverride);
 			this.bufferBlendInformations = bufferBlendInformations != null ? bufferBlendInformations : Collections.emptyList();
 
@@ -185,6 +188,34 @@ public class ProgramDirectives {
 		}
 
 		return folderName + "/" + source.getName();
+	}
+
+	/**
+	 * The per-buffer blend overrides for one program: the bare-name entries
+	 * merged with the dimension-qualified ones, the qualified entry winning
+	 * for a buffer both name. Per-buffer entries are independent slots, so
+	 * taking the qualified list whole (as a whole-program override is taken)
+	 * silently dropped every bare entry for a buffer the qualified spelling
+	 * did not mention - the merge the explicit flips beside this already do.
+	 * Within one spelling the later entry for a buffer wins, as the blend
+	 * consumer's slot assignment already resolves duplicates.
+	 */
+	private static List<BufferBlendInformation> mergeBufferBlendOverrides(
+			List<BufferBlendInformation> bare, List<BufferBlendInformation> qualified) {
+		if (bare == null || bare.isEmpty()) {
+			return qualified;
+		}
+		if (qualified == null || qualified.isEmpty()) {
+			return bare;
+		}
+		final Map<Integer, BufferBlendInformation> merged = new LinkedHashMap<>();
+		for (BufferBlendInformation info : bare) {
+			merged.put(info.getIndex(), info);
+		}
+		for (BufferBlendInformation info : qualified) {
+			merged.put(info.getIndex(), info);
+		}
+		return new ArrayList<>(merged.values());
 	}
 
 	/** The override keyed by the qualified name if present, else the bare-name one. */
