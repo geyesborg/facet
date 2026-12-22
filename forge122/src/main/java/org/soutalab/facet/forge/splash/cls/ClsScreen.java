@@ -261,10 +261,42 @@ final class ClsScreen {
             return;
         }
         if (file == null) return;
-        file.lines().filter(line -> !line.stripLeading().startsWith("#")).forEach(line -> {
+        translations.putAll(parseTranslations(file));
+    }
+
+    /**
+     * Parses {@code .lang} lines, skipping {@code #} comment lines. Only
+     * ASCII whitespace is stripped around a key: {@code String.strip} also
+     * removes Unicode whitespace and the U+001C-U+001F separators, so an
+     * em-space or separator-padded key was stored canonical and a padded
+     * comment line was treated as a comment, instead of the pad being kept
+     * so the key misses.
+     */
+    static Map<String, String> parseTranslations(String file) {
+        Map<String, String> parsed = new HashMap<>();
+        file.lines().filter(line -> !asciiStripLeading(line).startsWith("#")).forEach(line -> {
             int equals = line.indexOf('=');
-            if (equals > 0) translations.put(line.substring(0, equals).strip(), line.substring(equals + 1));
+            if (equals > 0) parsed.put(asciiStrip(line.substring(0, equals)), line.substring(equals + 1));
         });
+        return parsed;
+    }
+
+    static String asciiStrip(String text) {
+        int start = 0;
+        int end = text.length();
+        while (start < end && isAsciiWhitespace(text.charAt(start))) start++;
+        while (end > start && isAsciiWhitespace(text.charAt(end - 1))) end--;
+        return text.substring(start, end);
+    }
+
+    private static String asciiStripLeading(String text) {
+        int start = 0;
+        while (start < text.length() && isAsciiWhitespace(text.charAt(start))) start++;
+        return text.substring(start);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000b' || c == '\f' || c == '\r';
     }
 
     private void readFunctions(JsonElement definition) {
