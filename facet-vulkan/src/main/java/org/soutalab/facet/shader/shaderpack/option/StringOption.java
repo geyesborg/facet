@@ -76,7 +76,30 @@ public class StringOption extends BaseOption {
 			builder.add(defaultValue);
 		}
 
-		return new StringOption(type, name, comment.trim(), defaultValue, builder.build());
+		return new StringOption(type, name, asciiTrim(comment), defaultValue, builder.build());
+	}
+
+	// Shaderpack whitespace is ASCII: String.trim also strips the
+	// FS-GS-RS-US controls and every other control at or below space,
+	// so a comment padded with one landed as the canonical
+	// description even though the bracket split and the slider-token
+	// guard in this file leave such a pad in place (an em-space pad
+	// already stays). Strip space/tab/CR/LF/VT/FF only; control
+	// padding stays in the comment text.
+	private static String asciiTrim(String value) {
+		int start = 0;
+		int end = value.length();
+		while (start < end && isAsciiWhitespace(value.charAt(start))) {
+			start++;
+		}
+		while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+			end--;
+		}
+		return value.substring(start, end);
+	}
+
+	private static boolean isAsciiWhitespace(char c) {
+		return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0x0b || c == '\f';
 	}
 
 	/**

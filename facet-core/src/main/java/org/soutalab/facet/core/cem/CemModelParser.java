@@ -305,7 +305,7 @@ public final class CemModelParser {
             }
             String id = optionalString(obj, "id");
             String ownTexture = optionalString(obj, "texture");
-            String texture = ownTexture == null || ownTexture.isBlank() ? parentTexture : ownTexture;
+            String texture = ownTexture == null || asciiBlank(ownTexture) ? parentTexture : ownTexture;
             int[] texSize = optionalTextureSize(obj, parentTexW, parentTexH);
             String invertAxis = optionalString(obj, "invertAxis");
             if (invertAxis == null) {
@@ -820,6 +820,22 @@ public final class CemModelParser {
             }
             float[] uv = requireFloatArray(obj, key, 4);
             return new CemBox.FaceUv(uv[0], uv[1], uv[2], uv[3]);
+        }
+
+        // JSON string whitespace here is ASCII: String.isBlank also
+        // accepts Unicode whitespace and FS-GS-RS-US, so a part texture
+        // made only of those read as absent and silently inherited the
+        // parent sheet instead of keeping its literal (differing) sheet.
+        // Only an ASCII-blank texture inherits, like the neighbouring
+        // ASCII-only seats; canonical and padded names are unchanged.
+        private static boolean asciiBlank(String value) {
+            for (int i = 0; i < value.length(); i++) {
+                char c = value.charAt(i);
+                if (c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\u000b' && c != '\f') {
+                    return false;
+                }
+            }
+            return true;
         }
 
         private static float[] toFloatArray(List<Float> list) {
