@@ -310,18 +310,6 @@ final class ClsScreen {
                 .filter(line -> !line.isEmpty() && !line.startsWith("#")).limit(2048).toList();
     }
 
-    static String asciiStrip(String text) {
-        int start = 0;
-        int end = text.length();
-        while (start < end && isAsciiWhitespace(text.charAt(start))) start++;
-        while (end > start && isAsciiWhitespace(text.charAt(end - 1))) end--;
-        return text.substring(start, end);
-    }
-
-    private static boolean isAsciiWhitespace(char c) {
-        return c == ' ' || c == '\t' || c == '\n' || c == '\u000b' || c == '\f' || c == '\r';
-    }
-
     /**
      * Parses a function signature's parameter list, keeping the last
      * ASCII-whitespace-separated word of each parameter as its name. Only
@@ -346,32 +334,8 @@ final class ClsScreen {
         return params;
     }
 
-    static String asciiStrip(String text) {
-        int start = 0;
-        int end = text.length();
-        while (start < end && isAsciiWhitespace(text.charAt(start))) start++;
-        while (end > start && isAsciiWhitespace(text.charAt(end - 1))) end--;
-        return text.substring(start, end);
-    }
-
-    private static boolean isAsciiWhitespace(char c) {
-        return c == ' ' || c == '\t' || c == '\n' || c == '\u000b' || c == '\f' || c == '\r';
-    }
-
     static boolean explicitAlpha(String colour) {
         return asciiStrip(colour).replace("_", "").matches("0[xX][0-9a-fA-F]{8}");
-    }
-
-    static String asciiStrip(String text) {
-        int start = 0;
-        int end = text.length();
-        while (start < end && isAsciiWhitespace(text.charAt(start))) start++;
-        while (end > start && isAsciiWhitespace(text.charAt(end - 1))) end--;
-        return text.substring(start, end);
-    }
-
-    private static boolean isAsciiWhitespace(char c) {
-        return c == ' ' || c == '\t' || c == '\n' || c == '\u000b' || c == '\f' || c == '\r';
     }
 
     private void readFunctions(JsonElement definition) {
