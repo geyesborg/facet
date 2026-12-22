@@ -119,8 +119,8 @@ final class QueueFamilySelection {
         if (trimmed.isEmpty()) {
             return true;
         }
-        return !("false".equalsIgnoreCase(trimmed)
-                || "off".equalsIgnoreCase(trimmed)
+        return !(asciiEqualsIgnoreCase("false", trimmed)
+                || asciiEqualsIgnoreCase("off", trimmed)
                 || "0".equals(trimmed));
     }
 
@@ -148,6 +148,33 @@ final class QueueFamilySelection {
             return "no-timeline-semaphore";
         }
         return "dedicated";
+    }
+
+    /**
+     * ASCII case-insensitive comparison only: {@code String.equalsIgnoreCase}
+     * also folds Unicode case, so a long-s spelling (fal + U+017F + e) canonicalised
+     * to {@code false} and disabled async compute instead of reading
+     * unrecognised like any mistyped A/B arm, the same literal-name rule the
+     * ASCII trim below applies to pads.
+     */
+    private static boolean asciiEqualsIgnoreCase(String expected, String value) {
+        if (expected.length() != value.length()) {
+            return false;
+        }
+        for (int i = 0; i < expected.length(); i++) {
+            char a = expected.charAt(i);
+            char b = value.charAt(i);
+            if (a >= 'A' && a <= 'Z') {
+                a += 'a' - 'A';
+            }
+            if (b >= 'A' && b <= 'Z') {
+                b += 'a' - 'A';
+            }
+            if (a != b) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Trims ASCII whitespace only, so a control pad stays attached and the value misses like an em-space pad. */
