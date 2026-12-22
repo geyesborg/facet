@@ -13,7 +13,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Hunt H3-09: the pack-level comment directives ({@code /* SHADOWRES:2048 *}{@code /}
@@ -95,6 +97,31 @@ class CommentDirectiveWiringTest {
         holder.processCommentDirectives("/* SHADOWRES:two-thousand */");
 
         assertEquals(1024, shadow.getResolution());
+    }
+
+    @Test
+    void repeatedMalformedCommentValuesWarnOncePerKey(@TempDir Path tempDir) {
+        // ProgramSet feeds every program source through one holder, so a
+        // malformed SHADOWRES repeated by ~100 programs logged an error
+        // with a stack trace per program. The rejection warning is bounded
+        // to once per key per holder, like the const scalar rejections;
+        // the value still drops every time and a later valid value lands.
+        PackShadowDirectives shadow = new PackShadowDirectives(emptyProperties(tempDir));
+        DispatchingDirectiveHolder holder = new DispatchingDirectiveHolder();
+        shadow.acceptDirectives(holder);
+
+        for (int i = 0; i < 5; i++) {
+            holder.processCommentDirectives("/* SHADOWRES:two-thousand */");
+        }
+        assertEquals(1024, shadow.getResolution());
+        assertFalse(holder.commentRejectionWarnOnce("SHADOWRES"),
+                "the repeated rejection already spent its one warning");
+        assertTrue(holder.commentRejectionWarnOnce("SHADOWFOV"),
+                "a different key still gets its own first warning");
+
+        holder.processCommentDirectives("/* SHADOWRES:2048 */");
+        assertEquals(2048, shadow.getResolution(),
+                "a valid value after the malformed ones still lands");
     }
 
     @Test
