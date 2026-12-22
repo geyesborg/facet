@@ -136,4 +136,38 @@ class StarevalInputParityContractTest {
             assertEquals(0.0f, readFloat(ubo, layout, "lookY"), 1e-6f);
         }
     }
+
+    @Test
+    void skyAngleIsSuppliedToTheBlockAndStareval() {
+        // The feeder stores the pack scalar angle as skyAngle beside
+        // sunAngle/shadowAngle, but no writer or stareval input supplied
+        // the name: a declaring pack read the harvest's zero and a custom
+        // uniform reading skyAngle dropped. The unfilled default also
+        // disagreed with the noon defaults beside it (sun/shadowAngle
+        // 0.25, celestialAngle 0).
+        ShaderFrameState state = new ShaderFrameState();
+        assertEquals(0.25f, state.skyAngle, 0.0f,
+                "skyAngle default must match the noon sunAngle default");
+        state.skyAngle = 0.75f;
+        state.sunAngle = 0.75f;
+
+        CustomUniforms.Builder builder = new CustomUniforms.Builder();
+        builder.addVariable("float", "skyCopy", "skyAngle", true);
+        Std140UniformPacker packer = Std140UniformPacker.buildStandard(builder, state);
+        PackUniformLayout layout = packer.layout();
+        assertTrue(packer.customUniforms().hasVariable("skyAngle"));
+        assertTrue(packer.customUniforms().getDroppedVariableNames().isEmpty(),
+                () -> "dropped: " + packer.customUniforms().getDroppedVariableNames());
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ubo = arena.allocate(layout.blockSizeBytes());
+            packer.writeFrame(ubo, new FrameContext(1L, 1, 0.5f), state);
+            assertEquals(0.75f, readFloat(ubo, layout, "skyAngle"), 1e-6f);
+            assertEquals(0.75f, readFloat(ubo, layout, "skyCopy"), 1e-6f);
+            state.skyAngle = 0.1f;
+            packer.writeFrame(ubo, new FrameContext(2L, 1, 0.5f), state);
+            assertEquals(0.1f, readFloat(ubo, layout, "skyAngle"), 1e-6f);
+            assertEquals(0.1f, readFloat(ubo, layout, "skyCopy"), 1e-6f);
+        }
+    }
+
 }
