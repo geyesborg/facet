@@ -453,11 +453,17 @@ public final class BlockRenderingSettings {
         if (wanted.startsWith("ipattern:")) {
             return globMatch(wanted.substring("ipattern:".length()), actual, true);
         }
-        if (wanted.startsWith("regex:")) {
-            return actual.matches(wanted.substring("regex:".length()));
-        }
-        if (wanted.startsWith("iregex:")) {
-            return actual.matches("(?i)" + wanted.substring("iregex:".length()));
+        if (wanted.startsWith("regex:") || wanted.startsWith("iregex:")) {
+            boolean ignoreCase = wanted.startsWith("iregex:");
+            String regex = wanted.substring(ignoreCase ? "iregex:".length() : "regex:".length());
+            try {
+                return actual.matches(ignoreCase ? "(?i)" + regex : regex);
+            } catch (java.util.regex.PatternSyntaxException e) {
+                // A pack typo in the predicate must fail closed, not
+                // crash entity/item resolution on the render path; no
+                // log here, this runs per resolution.
+                return false;
+            }
         }
         if (wanted.indexOf('*') >= 0) {
             return globMatch(wanted, actual, false);
