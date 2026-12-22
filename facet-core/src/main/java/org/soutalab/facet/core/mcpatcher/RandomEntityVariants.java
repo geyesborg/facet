@@ -90,8 +90,11 @@ public final class RandomEntityVariants {
             }
         }
         variants.add(skin1);
-        String specSeparator = (!stem.isEmpty()
-                && Character.isDigit(stem.charAt(stem.length() - 1))) ? "." : "";
+        // ASCII digit only: Character.isDigit also accepts Unicode
+        // decimal/fullwidth digits, which would probe the dotted
+        // separator for a stem the spec spelling treats as letter-ending.
+        char stemLast = stem.isEmpty() ? '\0' : stem.charAt(stem.length() - 1);
+        String specSeparator = (stemLast >= '0' && stemLast <= '9') ? "." : "";
         String separator;
         if (slotPath(stem, specSeparator, 2, preferredExtension, alternateExtension, exists) != null) {
             separator = specSeparator;
