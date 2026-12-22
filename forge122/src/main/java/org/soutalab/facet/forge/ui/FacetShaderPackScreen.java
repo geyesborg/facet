@@ -57,6 +57,8 @@ public class FacetShaderPackScreen extends GuiScreen {
 
     private final GuiScreen parent;
     private final Deque<OptionMenuElementScreen> screenStack = new ArrayDeque<>();
+    /** The menu {@link #screenStack}'s screens belong to; null when no pack menu is held. */
+    private OptionMenuContainer stackMenu;
     private final List<Row> rows = new ArrayList<>();
     private int scrollOffset;
     private final ShaderPackFiles shaderPackFiles = new ShaderPackFiles();
@@ -95,6 +97,42 @@ public class FacetShaderPackScreen extends GuiScreen {
 
     private ShaderPackRuntime runtime() {
         return ShaderPackAccess.runtime();
+    }
+
+    /**
+     * Ties the sub-screen stack to the menu it came from and returns the current
+     * menu. Every activation/apply compiles a fresh pack with a fresh menu
+     * container, so a changed menu identity means the stack's element screens
+     * belong to a replaced compile - another pack, or this pack before Apply:
+     * rendering them would show the old options against the new pending map and
+     * clicks would write the old option ids into it, for Apply to persist under
+     * the new pack. Resetting on identity change covers pack switch, Apply, Off,
+     * a failed compile, a dimension recompile and a file-change retry alike; a
+     * redundant reselect compiles nothing, so the user's sub-screen survives it.
+     */
+    private OptionMenuContainer syncScreenStack() {
+        OptionMenuContainer menu = runtime().optionMenu();
+        if (resetStackForMenu(screenStack, stackMenu, menu)) {
+            stackMenu = menu;
+            scrollOffset = 0;
+        }
+        return menu;
+    }
+
+    /**
+     * Clears {@code stack} when it was built from a different menu identity than
+     * {@code menu} (including either side being null: Off / failed compile, then
+     * reselect). Pure seat, split out so the contract is testable without a live
+     * screen.
+     *
+     * @return whether the stack was reset
+     */
+    static <T> boolean resetStackForMenu(Deque<?> stack, T stackMenu, T menu) {
+        if (stackMenu == menu) {
+            return false;
+        }
+        stack.clear();
+        return true;
     }
 
     /** The active pack's own text for {@code key} in the game language, or {@code raw}. */
@@ -199,7 +237,7 @@ public class FacetShaderPackScreen extends GuiScreen {
         }
 
         // The active pack's option menu.
-        OptionMenuContainer menu = runtime().optionMenu();
+        OptionMenuContainer menu = syncScreenStack();
         if (menu != null) {
             y += 6;
             OptionMenuElementScreen screen = screenStack.isEmpty() ? menu.mainScreen : screenStack.peek();
@@ -410,6 +448,15 @@ public class FacetShaderPackScreen extends GuiScreen {
     @Override
     protected void mouseClicked(int mouseX, int mouseY, int mouseButton) {
         if (mouseButton == 0) {
+            // Rows were built by the last draw; if the compile was replaced
+            // since (pack switch / Apply in the same input batch), their
+            // actions still name the old menu's options - drop the click
+            // rather than write an old option id into the new pending map.
+            OptionMenuContainer menuBefore = stackMenu;
+            syncScreenStack();
+            if (stackMenu != menuBefore) {
+                return;
+            }
             for (Row row : rows) {
                 if (row.contains(mouseX, mouseY)) {
                     row.action().run();
