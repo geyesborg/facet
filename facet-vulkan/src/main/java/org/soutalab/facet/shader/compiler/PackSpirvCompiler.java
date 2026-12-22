@@ -235,6 +235,35 @@ public interface PackSpirvCompiler {
         return out.toString();
     }
 
+    java.util.regex.Pattern INVARIANT_POSITION_PATTERN = java.util.regex.Pattern.compile(
+            "\\binvariant\\s+gl_Position\\s*;");
+
+    java.util.regex.Pattern LEADING_DIRECTIVE_PATTERN = java.util.regex.Pattern.compile(
+            "(?m)^[ \\t]*#[ \\t]*(?:version|extension)\\b[^\\n]*\\n");
+
+    /**
+     * Declares {@code invariant gl_Position} in a lowered vertex source.
+     *
+     * <p>Opaque pack terrain is drawn twice, depth first and then colour with an
+     * {@code EQUAL} depth test, through two vertex modules (the depth one drops the
+     * varyings) and always through two pipelines. Without the qualifier a driver may
+     * round the same position expression differently in each, and every pixel whose
+     * depths differ loses its colour: BSL showed sky-coloured stripes across logs,
+     * grass and leaves.
+     */
+    static String declareInvariantPosition(String loweredVertex) {
+        if (INVARIANT_POSITION_PATTERN.matcher(loweredVertex).find()) {
+            return loweredVertex;
+        }
+        java.util.regex.Matcher directives = LEADING_DIRECTIVE_PATTERN.matcher(loweredVertex);
+        int insertAt = 0;
+        while (directives.find()) {
+            insertAt = directives.end();
+        }
+        return loweredVertex.substring(0, insertAt) + "invariant gl_Position;\n"
+                + loweredVertex.substring(insertAt);
+    }
+
     private static boolean spirvHasDiscardOp(int[] words) {
         if (words == null || words.length < 5 || words[0] != SpirvModuleBundle.SPIRV_MAGIC) {
             return false;
@@ -785,8 +814,10 @@ public interface PackSpirvCompiler {
             // is used, and the first failure is rethrown in the original stage
             // order, so the observable behaviour matches the serial form apart
             // from the wall clock.
+            String vertexSource = compileDepthPrepass && lowered.geometry() == null
+                    ? declareInvariantPosition(lowered.vertex()) : lowered.vertex();
             java.util.concurrent.Future<byte[]> vertFuture =
-                    STAGE_COMPILE_POOL.submit(() -> ModShaderCompiler.compile(lowered.vertex(), true));
+                    STAGE_COMPILE_POOL.submit(() -> ModShaderCompiler.compile(vertexSource, true));
             String effectiveFragBase = fragmentOverride != null ? fragmentOverride : lowered.fragment();
             java.util.concurrent.Future<byte[]> fragFuture = STAGE_COMPILE_POOL.submit(() -> {
                 String fragSource = FragmentRegisterPressurePass.apply(effectiveFragBase);
@@ -934,7 +965,7 @@ public interface PackSpirvCompiler {
                 java.util.Set<Integer> liveFragInputs =
                         org.soutalab.facet.vulkan.pack.SpirvReflection.occupiedInputLocations(refFragWords);
                 if (liveFragInputs != null) {
-                    String strippedVert = stripVertOutputsForDepthPrepass(lowered.vertex(), liveFragInputs);
+                    String strippedVert = stripVertOutputsForDepthPrepass(vertexSource, liveFragInputs);
                     if (strippedVert != null) {
                         try {
                             byte[] dceVertBytes = ModShaderCompiler.compile(strippedVert, true);
@@ -963,12 +994,16 @@ public interface PackSpirvCompiler {
                 java.util.Set<Integer> requiredVertOutputs = depthPrepassVertexLiveOutputs(
                         spirvHasDiscardOp(fragWords));
                 if (requiredVertOutputs != null) {
-                    String strippedVert = stripVertOutputsForDepthPrepass(lowered.vertex(), requiredVertOutputs);
+                    String strippedVert = stripVertOutputsForDepthPrepass(vertexSource, requiredVertOutputs);
                     if (strippedVert != null) {
                         try {
                             byte[] prepassVertBytes = ModShaderCompiler.compile(strippedVert, true);
                             if (prepassVertBytes != null && prepassVertBytes.length >= 20) {
-                                int[] candidate = bytesToWords(prepassVertBytes);
+                                // The same rewrite as the colour vertex, or a constant
+                                // pow in the position math would differ between the two.
+                                int[] candidate = constPowDisabled
+                                        ? bytesToWords(prepassVertBytes)
+                                        : SpirvConstPowPass.rewrite(bytesToWords(prepassVertBytes));
                                 if (candidate.length < vertWords.length) {
                                     depthPrepassVertWords = candidate;
                                 }
