@@ -128,9 +128,9 @@ public final class PatchLedger {
      */
     public static PatchLedger load() {
         String relocated = System.getProperty(FILE_PROPERTY);
-        Path file = relocated == null || relocated.trim().isEmpty()
+        Path file = relocated == null || asciiTrim(relocated).isEmpty()
                 ? Paths.get("config", FILE_NAME)
-                : Paths.get(relocated.trim());
+                : Paths.get(asciiTrim(relocated));
         boolean census = DebugProps.bool(CENSUS_PROPERTY);
         Map<String, String> switches = new LinkedHashMap<String, String>();
         for (String name : System.getProperties().stringPropertyNames()) {
@@ -170,7 +170,7 @@ public final class PatchLedger {
         for (String group : PatchGroups.groups()) {
             boolean killSwitch = isOffValue(this.switches.get(SWITCH_PREFIX + group));
             String offValue = this.fileProperties.getProperty("off." + group);
-            boolean offFile = offValue != null && "true".equals(offValue.trim().toLowerCase(Locale.ROOT));
+            boolean offFile = offValue != null && "true".equals(asciiTrim(offValue).toLowerCase(Locale.ROOT));
             String quarantine = this.fileProperties.getProperty("quarantine." + group);
             boolean quarantined = quarantine != null;
             if (PatchGroups.isEssential(group)) {
@@ -192,7 +192,7 @@ public final class PatchLedger {
             } else if (offFile) {
                 this.skips.put(group, new Skip(SkipKind.OFF_FILE, ""));
             } else if (quarantined) {
-                this.skips.put(group, new Skip(SkipKind.QUARANTINE, oneLine(quarantine.trim())));
+                this.skips.put(group, new Skip(SkipKind.QUARANTINE, oneLine(asciiTrim(quarantine))));
             }
         }
         for (String key : this.fileProperties.stringPropertyNames()) {
@@ -370,14 +370,31 @@ public final class PatchLedger {
     }
 
     private static String oneLine(String text) {
-        return text == null ? "" : text.replace('\n', ' ').replace('\r', ' ').trim();
+        return text == null ? "" : asciiTrim(text.replace('\n', ' ').replace('\r', ' '));
     }
 
     private static boolean isOffValue(String value) {
         if (value == null) {
             return false;
         }
-        String lowered = value.trim().toLowerCase(Locale.ROOT);
+        String lowered = asciiTrim(value).toLowerCase(Locale.ROOT);
         return "off".equals(lowered) || "false".equals(lowered);
+    }
+
+    /** Trims ASCII whitespace only: a control or Unicode pad is not switch/file whitespace. */
+    private static String asciiTrim(String s) {
+        int start = 0;
+        int end = s.length();
+        while (start < end && isAsciiWhitespace(s.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(s.charAt(end - 1))) {
+            end--;
+        }
+        return s.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000b' || c == '\f';
     }
 }
