@@ -623,7 +623,7 @@ public interface PackSpirvCompiler {
             return false;
         }
         for (String name : extra.split("\\+")) {
-            if (name.trim().equals(programName)) {
+            if (asciiTrim(name).equals(programName)) {
                 return true;
             }
         }
