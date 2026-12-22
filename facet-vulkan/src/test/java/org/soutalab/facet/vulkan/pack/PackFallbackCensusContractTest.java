@@ -143,10 +143,10 @@ class PackFallbackCensusContractTest {
         assertEquals(3, occurrences(body, "noteImageFallback(name,"),
                 "each of the three terminal fallback branches notes the census exactly once");
         int storage = body.indexOf("DescriptorBindingPlan.Kind.STORAGE_IMAGE");
-        int storageNote = body.indexOf("noteImageFallback(name, true);");
+        int storageNote = body.indexOf("noteImageFallback(name, true, textureStage);");
         int sampled = body.indexOf("DescriptorBindingPlan.Kind.SAMPLED_IMAGE");
-        int sampledNote = body.indexOf("noteImageFallback(name, false);");
-        int combinedNote = body.indexOf("noteImageFallback(name, false);", sampledNote + 1);
+        int sampledNote = body.indexOf("noteImageFallback(name, false, textureStage);");
+        int combinedNote = body.indexOf("noteImageFallback(name, false, textureStage);", sampledNote + 1);
         int combinedFallback = body.indexOf("PackTextures.TextureImage fallback = textures.fallback(declaredType);");
         assertTrue(storage >= 0 && storageNote > storage && sampled > storageNote,
                 "the storage placeholder branch notes the census as a storage fall");

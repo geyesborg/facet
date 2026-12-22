@@ -142,8 +142,16 @@ public final class SkyEvaluator {
         if (rain > 0.0f) {
             thunder = thunder / rain;
         }
+        // The three weights partition the sky: clear + rain + thunder = 1
+        // with each in [0, 1]. A thunder strength past the rain strength
+        // (a modded weather provider; vanilla caps thunder at rain)
+        // normalizes past 1 and drove the rain weight negative, so a
+        // clear+rain layer summed below zero and a rain+thunder layer
+        // read as the rain strength instead of full thunder. Clamp the
+        // normalized thunder and floor the rain weight at zero.
+        thunder = clamp01(thunder);
         float clearWeight = 1.0f - rain;
-        float rainWeight = rain - thunder;
+        float rainWeight = Math.max(0.0f, rain - thunder);
         float thunderWeight = thunder;
 
         float total = 0.0f;
@@ -217,17 +225,29 @@ public final class SkyEvaluator {
             return 0.0f;
         }
         float speed = layer.speed();
+        double degrees;
         if (layer.profile() == SkyLayer.Profile.MCPATCHER) {
-            return inputs.celestialAngle() * 360.0f * speed;
+            degrees = (double) inputs.celestialAngle() * 360.0 * (double) speed;
+        } else {
+            double f4 = 0.0;
+            if (speed != Math.rint(speed)) {
+                double dayCount = Math.floor((inputs.worldTime() + 18000.0) / (double) SkyLayer.TICKS_PER_DAY);
+                double speedFrac = frac(speed);
+                f4 = frac(dayCount * speedFrac);
+            }
+            degrees = 360.0 * (f4 + (double) inputs.celestialAngle() * (double) speed);
         }
-
-        double f4 = 0.0;
-        if (speed != Math.rint(speed)) {
-            double dayCount = Math.floor((inputs.worldTime() + 18000.0) / (double) SkyLayer.TICKS_PER_DAY);
-            double speedFrac = frac(speed);
-            f4 = frac(dayCount * speedFrac);
+        // The consumer rotates by this angle, so only its value modulo a
+        // full turn matters. Returning it unwrapped let a large finite
+        // speed (speed=1e30 parses valid) hand the rotate call 9e31
+        // degrees, whose float form has no fractional precision left and
+        // points the layer at an arbitrary angle instead of the declared
+        // one. Wrap into [0, 360); a non-finite angle does not rotate.
+        if (!Double.isFinite(degrees)) {
+            return 0.0f;
         }
-        return (float) (360.0 * (f4 + (double) inputs.celestialAngle() * (double) speed));
+        double wrapped = degrees % 360.0;
+        return (float) (wrapped < 0.0 ? wrapped + 360.0 : wrapped);
     }
 
     /**

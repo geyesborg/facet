@@ -330,6 +330,14 @@ public class IrisFunctions {
 			IrisFunctions.addRelationalVecBinary("greaterThan", (a, b) -> a > b, (a, b) -> a > b);
 			IrisFunctions.addRelationalVecBinary("lessThanEqual", (a, b) -> a <= b, (a, b) -> a <= b);
 			IrisFunctions.addRelationalVecBinary("greaterThanEqual", (a, b) -> a >= b, (a, b) -> a >= b);
+			// The non-GLSL alias spellings above (moreThan,
+			// lessThanOrEquals, moreThanOrEquals) were scalar-only, so
+			// lessThanOrEquals(eyeBrightness, ivec2(0, 240)) or
+			// moreThan(sunPosition, vec3(0.0)) dropped the custom
+			// uniform while the GLSL spellings resolve componentwise.
+			IrisFunctions.addRelationalVecBinary("moreThan", (a, b) -> a > b, (a, b) -> a > b);
+			IrisFunctions.addRelationalVecBinary("lessThanOrEquals", (a, b) -> a <= b, (a, b) -> a <= b);
+			IrisFunctions.addRelationalVecBinary("moreThanOrEquals", (a, b) -> a >= b, (a, b) -> a >= b);
 			// Scalar-broadcast mirrors of the relational forms
 			// above, as step/min/max already broadcast:
 			// lessThan(sunVec, 0.5), lessThan(0.5, sunVec) and
@@ -339,6 +347,9 @@ public class IrisFunctions {
 			IrisFunctions.addRelationalScalarBroadcast("greaterThan", (a, b) -> a > b, (a, b) -> a > b);
 			IrisFunctions.addRelationalScalarBroadcast("lessThanEqual", (a, b) -> a <= b, (a, b) -> a <= b);
 			IrisFunctions.addRelationalScalarBroadcast("greaterThanEqual", (a, b) -> a >= b, (a, b) -> a >= b);
+			IrisFunctions.addRelationalScalarBroadcast("moreThan", (a, b) -> a > b, (a, b) -> a > b);
+			IrisFunctions.addRelationalScalarBroadcast("lessThanOrEquals", (a, b) -> a <= b, (a, b) -> a <= b);
+			IrisFunctions.addRelationalScalarBroadcast("moreThanOrEquals", (a, b) -> a >= b, (a, b) -> a >= b);
 		}
 		{
 
