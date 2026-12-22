@@ -82,7 +82,10 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 		for (Map.Entry<String, FloatConsumer> entry : floatCommentVariables.entrySet()) {
 			CommentDirectiveParser.findCommentValue(source, entry.getKey()).ifPresent(value -> {
 				try {
-					entry.getValue().accept(Float.parseFloat(value));
+					// parseComponentOrThrow, not Float.parseFloat: the parser
+					// ASCII-trimmed the value, keeping any control pad, and
+					// parseFloat would trim that pad itself and land it.
+					entry.getValue().accept(parseComponentOrThrow(value));
 				} catch (NumberFormatException e) {
 					if (commentRejectionWarnOnce(entry.getKey())) {
 						ShaderLogger.LOGGER.error("Failed to process comment directive "
@@ -179,7 +182,8 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 
 			if (consumer != null) {
 				try {
-					consumer.accept(Float.parseFloat(value));
+					// Same pad guard as the comment-float seat above.
+					consumer.accept(parseComponentOrThrow(value));
 				} catch (NumberFormatException e) {
 					errorConstRejection(key, "Failed to process " + directive, e);
 				}
