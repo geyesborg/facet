@@ -1039,6 +1039,15 @@ public class ShaderProperties {
 			inert("dhClouds=" + (dhCloudSetting == CloudSetting.OFF ? "off" : "on"),
 					"no Distant Horizons cloud consumer exists");
 		}
+		if (dhShadowEnabled == OptionalBoolean.TRUE) {
+			// Parsed and carried on PackShadowDirectives, but no consumer
+			// reads it: there is no Distant Horizons shadow seat, so
+			// dhShadow.enabled=true read as applied while doing nothing.
+			// false requests exactly the fixed state (no DH shadow) and
+			// stays silent, like the other satisfied declarations above.
+			inert("dhShadow.enabled=true",
+					"no Distant Horizons shadow consumer exists");
+		}
 		if (fallbackTex != 0) {
 			inert("fallbackTex=" + fallbackTex, "no fallback-texture binding exists");
 		}
