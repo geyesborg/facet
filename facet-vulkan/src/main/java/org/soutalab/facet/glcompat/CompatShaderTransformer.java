@@ -674,11 +674,39 @@ public class CompatShaderTransformer {
         final String body = line.substring(directiveOffset + 1 + matcher.end());
         // Value-less macros exist for defined()/ifdef only; function-like macros stay opaque (their
         // use inside an #if expression will then fail evaluation and fall back, as before).
-        final String trimmed = body.trim();
+        final String trimmed = macroBody(body);
         if (trimmed.startsWith("(")) {
             return;
         }
         macros.put(matcher.group(1), trimmed.isEmpty() ? null : trimmed);
+    }
+
+    /**
+     * {@return a {@code #define} body with its token whitespace removed}.
+     * Token whitespace is ASCII: {@code String.trim} would also strip
+     * control pads, landing a control-padded value as canonical and
+     * skipping a control-padded function-like body as function-like,
+     * even though an em-space pad already keeps its pad in both cases.
+     * Pure, so the contract test judges it without a shader.
+     */
+    static String macroBody(String body) {
+        return asciiTrim(body);
+    }
+
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000b' || c == '\f' || c == '\r';
     }
 
     /**
