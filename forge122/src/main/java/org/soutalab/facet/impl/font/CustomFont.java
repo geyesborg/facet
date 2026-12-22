@@ -65,7 +65,11 @@ public final class CustomFont {
      * name alone inside {@code gameDir}/{@value #DIRECTORY_NAME}.
      */
     public static Path resolve(String configured, Path gameDir) {
-        if (configured == null || configured.isBlank()) {
+        // ASCII blank only: String.isBlank also reads Unicode whitespace
+        // and the FS-GS-RS-US controls as blank, so a font file whose
+        // literal name is such a character was refused as no setting
+        // even though asciiStrip below keeps that name intact.
+        if (configured == null || isAsciiBlank(configured)) {
             return null;
         }
         Path path = Path.of(asciiStrip(configured));
@@ -103,6 +107,20 @@ public final class CustomFont {
             end--;
         }
         return text.substring(start, end);
+    }
+
+    /**
+     * Whether {@code text} is empty or ASCII whitespace only, the blank
+     * test the font-path gates share: a Unicode-whitespace-only or
+     * FS-GS-RS-US-only value is a literal file name, not a blank setting.
+     */
+    static boolean isAsciiBlank(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            if (!isAsciiWhitespace(text.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static boolean isAsciiWhitespace(char c) {
