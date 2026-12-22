@@ -388,4 +388,21 @@ class PackShadowScalarValidationContractTest {
         assertEquals(256.0f, shadow.getFarPlane());
     }
 
+    @Test
+    void tinyFovWithNonFiniteProjectionScaleKeepsCurrent(@TempDir Path tempDir) {
+        // 1/tan(fov/2) for 1e-38 degrees overflows float: accepting it
+        // would install an infinite shadow projection scale.
+        PackShadowDirectives shadow = feed(tempDir, "const float shadowMapFov = 1e-38;\n");
+        assertNull(shadow.getFov(), "a fov whose projection scale is not finite is refused");
+
+        feedInto(shadow, "const float shadowMapFov = 90.0;\n");
+        assertEquals(90.0f, shadow.getFov());
+        feedInto(shadow, "/* SHADOWFOV:1e-38 */\n");
+        assertEquals(90.0f, shadow.getFov(),
+                "the refused tiny fov keeps the earlier valid declaration");
+
+        // A tiny fov whose scale still fits in float stays accepted.
+        feedInto(shadow, "const float shadowMapFov = 1e-30;\n");
+        assertEquals(1e-30f, shadow.getFov());
+    }
 }
