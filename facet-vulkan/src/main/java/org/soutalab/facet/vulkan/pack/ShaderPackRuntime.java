@@ -391,7 +391,32 @@ public final class ShaderPackRuntime {
         if (map == null) {
             return fallback;
         }
-        return map.translate(language, key).filter(text -> !text.isBlank()).orElse(fallback);
+        return translatedLabel(map, language, key, fallback);
+    }
+
+    /**
+     * The pack label for {@code key}, or {@code fallback} when the pack has
+     * no usable entry. Blank means ASCII whitespace only, matching
+     * {@code LanguageMap}: {@code String.isBlank} also reads a
+     * Unicode-whitespace-only entry (em space, ideographic space,
+     * U+001C-U+001F) as blank, so the literal label {@code LanguageMap}
+     * deliberately kept was filtered back out here and the screen showed
+     * the raw fallback instead.
+     */
+    static String translatedLabel(
+            org.soutalab.facet.shader.shaderpack.LanguageMap map,
+            String language, String key, String fallback) {
+        return map.translate(language, key).filter(text -> !isAsciiBlank(text)).orElse(fallback);
+    }
+
+    private static boolean isAsciiBlank(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != 0x0b && c != '\f') {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** The active pack's option menu tree, or null when no pack is active. */
