@@ -15,6 +15,7 @@ public final class PerfSampler {
     private static final long REPORT_INTERVAL_NANOS = 1_000_000_000L;
     private static final int TOP_ENTRIES = 12;
     private static final String OVERRIDE = selectOverride(
+        System.getProperty("facet.debug.perfSampler"),
         org.soutalab.facet.core.FacetDebugFlags.probeString("facet.debug.perfSampler", null),
         System.getProperty("facet.glsmPerfDebug"));
     private static volatile boolean enabled = resolveEnabled(OVERRIDE, false);
@@ -142,6 +143,44 @@ public final class PerfSampler {
 
     static String selectOverride(String primary, String legacy) {
         return primary == null ? legacy : primary;
+    }
+
+    /**
+     * Direct-or-probe selection for the explicit switch. The key is
+     * registered in {@code FacetDebugFlags.REGISTERED_PROPERTIES} as a
+     * direct property, but it was read only through
+     * {@code FacetDebugFlags.probeString}, which searches the
+     * {@code facet.debug.probes} token list and never the direct
+     * property - so {@code -Dfacet.debug.perfSampler=true} never
+     * enabled the sampler and {@code =false} could not override a
+     * legacy {@code facet.glsmPerfDebug=true}. A non-blank direct
+     * value now wins, an ASCII-blank direct value falls through to
+     * the probe token and then the legacy value (the shadow-cache
+     * {@code propertyOrProbe} precedent), and probe-only and legacy
+     * configurations select exactly as before, resolving through the
+     * same {@code DebugProps.parse} grammar. Pure and package-visible
+     * so the contract test can drive it.
+     */
+    static String selectOverride(String direct, String probe, String legacy) {
+        return direct != null && !asciiTrim(direct).isEmpty()
+            ? direct : selectOverride(probe, legacy);
+    }
+
+    /** Trims ASCII whitespace only; a control pad is not switch whitespace. */
+    private static String asciiTrim(String s) {
+        int start = 0;
+        int end = s.length();
+        while (start < end && isAsciiWhitespace(s.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(s.charAt(end - 1))) {
+            end--;
+        }
+        return s.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\u000b' || c == '\f';
     }
 
     /**
