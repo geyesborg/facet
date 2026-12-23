@@ -1,5 +1,7 @@
 package org.soutalab.facet.vulkan;
 
+import org.soutalab.facet.core.DebugProps;
+
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -254,7 +256,12 @@ final class AtlasWriteJournal {
      * repeat opt-in lifts the gate for legs that deliberately want the periodic form.
      */
     static synchronized boolean poisonFireAvailable(long instanceSerial) {
-        return Boolean.getBoolean(POISON_REPEAT_PROPERTY) || !poisonFiredSerials.contains(instanceSerial);
+        // Through DebugProps, the tree's one switch grammar: a raw
+        // Boolean.getBoolean read "=1" and a padded " true " as off, so a
+        // leg arming the periodic form that way silently got the one-fire
+        // default instead. A control or Unicode pad is not switch
+        // whitespace and stays off, as in this file's sibling parsers.
+        return DebugProps.bool(POISON_REPEAT_PROPERTY) || !poisonFiredSerials.contains(instanceSerial);
     }
 
     /** Records that {@code instanceSerial} received its establishment poison fire. */
