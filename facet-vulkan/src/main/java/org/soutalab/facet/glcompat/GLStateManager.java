@@ -9,6 +9,7 @@ package org.soutalab.facet.glcompat;
  */
 
 
+import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.glcompat.gtnh.bytebuf.MemoryUtilities;
 import org.soutalab.facet.glcompat.gtnh.bytebuf.Pointer;
 import org.soutalab.facet.glcompat.gtnh.client.renderer.stacks.IStateStack;
@@ -448,7 +449,18 @@ public class GLStateManager {
         }
     }
 
-    public static boolean BYPASS_CACHE = Boolean.parseBoolean(System.getProperty("angelica.disableGlCache", "false"));
+    /**
+     * The {@code angelica.disableGlCache} switch over its raw property value,
+     * resolved through the tree's switch grammar ({@link DebugProps}) so
+     * {@code =1} and a padded {@code " true "} bypass the GL state cache as
+     * asked instead of raw {@code Boolean.parseBoolean} silently reading them
+     * as off and leaving the cache on. Unset/unrecognised values stay off.
+     */
+    static boolean disableGlCache(String raw) {
+        return DebugProps.parse(raw, false);
+    }
+
+    public static boolean BYPASS_CACHE = disableGlCache(System.getProperty("angelica.disableGlCache"));
     // Software stack depths for FFP emulation
     public static final int MAX_ATTRIB_STACK_DEPTH = 32;
     public static final int RETAINED_SLOT = MAX_ATTRIB_STACK_DEPTH;
