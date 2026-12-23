@@ -398,9 +398,8 @@ public final class VulkanTextureRegistry {
      * 4.1-4.2 - at the old hard-coded 16 the startup fills spent the whole budget before the
      * texture a leg was aiming at was ever filled).
      */
-    private static final int MIRROR_SOURCE_LOG_LIMIT = boundedLogLimit(
-            Integer.getInteger("facet.debug.mirrorSourceLogLimit", MIRROR_SOURCE_LOG_DEFAULT),
-            MIRROR_SOURCE_LOG_DEFAULT);
+    private static final int MIRROR_SOURCE_LOG_LIMIT =
+            mirrorSourceLogLimit(System.getProperty("facet.debug.mirrorSourceLogLimit"));
     /**
      * The signature watch for the MIRROR_SOURCE readout ({@code -Dfacet.debug.mirrorSourceWatch}):
      * fills matching an entry print regardless of the bound above and of the once-per-source
@@ -2967,6 +2966,21 @@ public final class VulkanTextureRegistry {
     /** A log bound read from a property: values below 1 fall back to the bound's own default. */
     private static int boundedLogLimit(int value, int defaultValue) {
         return value >= 1 ? value : defaultValue;
+    }
+
+    /**
+     * The mirror-source log bound for a raw {@code facet.debug.mirrorSourceLogLimit}
+     * value, through the tree's numeric-knob grammar ({@code DebugProps.parseInt}:
+     * {@code Integer.getInteger}'s decode values, surrounding ASCII whitespace
+     * ignored) instead of a direct {@code getInteger} read, so a padded
+     * {@code " 64 "} is the bound asked for rather than silently resolving to
+     * the default {@value #MIRROR_SOURCE_LOG_DEFAULT} and capping the census
+     * early. Unset, unrecognised and below-1 values keep that default.
+     */
+    static int mirrorSourceLogLimit(String raw) {
+        return boundedLogLimit(
+                org.soutalab.facet.core.DebugProps.parseInt(raw, MIRROR_SOURCE_LOG_DEFAULT),
+                MIRROR_SOURCE_LOG_DEFAULT);
     }
 
     /**
