@@ -1116,12 +1116,14 @@ public final class SkyLayer {
     }
 
     /**
-     * {@code Float.parseFloat} accepts a leading {@code +}, so
-     * {@code speed=+1.5}, {@code transition=+2} and
-     * {@code axis=+1 0 0} landed as the plain form even though the
-     * grammar writes plain decimal, mirroring the sky blend /
-     * daysLoop plain-digits guard. Reject a leading {@code +} only:
-     * canonical, negative, exponent ({@code 1e+30}), signed-zero and
+     * {@code Float.parseFloat} accepts Java spellings, so
+     * {@code speed=+1.5}, {@code speed=1.5f}, {@code speed=1.5d} and
+     * the hex float {@code speed=0x1.0p1} (likewise
+     * {@code transition=} and {@code axis=} components) landed as
+     * the plain form even though the grammar writes plain decimal,
+     * mirroring the sky blend / daysLoop plain-digits guard. Only
+     * plain decimal lands: canonical, negative, exponent
+     * ({@code 1e+30}), {@code .5}/{@code 5.}, signed-zero and
      * NaN/Infinity forms keep their existing handling, and garbled
      * forms throw like {@code parseFloat} did so callers keep their
      * existing invalid/default warnings.
@@ -1139,7 +1141,53 @@ public final class SkyLayer {
         if (text.startsWith("+")) {
             throw new NumberFormatException("plus-signed float: " + text);
         }
+        if (!isPlainDecimal(text)) {
+            throw new NumberFormatException("not plain decimal: " + text);
+        }
         return Float.parseFloat(text);
+    }
+
+    // Plain decimal, or the NaN/Infinity spellings whose handling
+    // callers already own: optional '-', digits with an optional
+    // fraction (or a leading-dot fraction), optional exponent.
+    // An f/d suffix and a hex float are Java spellings, not this
+    // grammar, so they refuse here like other garbled values.
+    private static boolean isPlainDecimal(String text) {
+        String body = text.startsWith("-") ? text.substring(1) : text;
+        if (body.equals("NaN") || body.equals("Infinity")) {
+            return true;
+        }
+        int i = 0;
+        int digits = 0;
+        while (i < body.length() && body.charAt(i) >= '0' && body.charAt(i) <= '9') {
+            i++;
+            digits++;
+        }
+        if (i < body.length() && body.charAt(i) == '.') {
+            i++;
+            while (i < body.length() && body.charAt(i) >= '0' && body.charAt(i) <= '9') {
+                i++;
+                digits++;
+            }
+        }
+        if (digits == 0) {
+            return false;
+        }
+        if (i < body.length() && (body.charAt(i) == 'e' || body.charAt(i) == 'E')) {
+            i++;
+            if (i < body.length() && (body.charAt(i) == '+' || body.charAt(i) == '-')) {
+                i++;
+            }
+            int exponentDigits = 0;
+            while (i < body.length() && body.charAt(i) >= '0' && body.charAt(i) <= '9') {
+                i++;
+                exponentDigits++;
+            }
+            if (exponentDigits == 0) {
+                return false;
+            }
+        }
+        return i == body.length();
     }
 
     // Properties whitespace is ASCII: String.trim also strips the
