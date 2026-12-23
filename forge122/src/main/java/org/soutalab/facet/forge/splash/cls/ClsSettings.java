@@ -43,21 +43,24 @@ record ClsSettings(boolean enabled, String root, List<String> random, int fps) {
      * {@code Integer.parseInt} throw, so it used to fall back to the default
      * 75 even though {@code 1000} clamps to 300; such a literal now clamps by
      * sign. Anything that is not an ASCII integer literal keeps the previous
-     * value, as a malformed optional field did before.
+     * value, as a malformed optional field did before. The ASCII check runs
+     * before {@code parseInt}, which also accepts Unicode decimal digits
+     * ({@code Character.digit}), so an Arabic-Indic or fullwidth spelling
+     * used to install as the canonical limit instead of keeping the
+     * previous value like other malformed spellings.
      */
     static int fpsValue(String value, int fallback) {
-        try {
-            return Math.clamp(Integer.parseInt(value), 2, 300);
-        } catch (NumberFormatException ignored) {
-            // Fall through to the overflow check below.
-        }
         int start = value.startsWith("+") || value.startsWith("-") ? 1 : 0;
         if (start == value.length()) return fallback;
         for (int i = start; i < value.length(); i++) {
             char c = value.charAt(i);
             if (c < '0' || c > '9') return fallback;
         }
-        return value.startsWith("-") ? 2 : 300;
+        try {
+            return Math.clamp(Integer.parseInt(value), 2, 300);
+        } catch (NumberFormatException overflow) {
+            return value.startsWith("-") ? 2 : 300;
+        }
     }
 
     /**
