@@ -509,6 +509,10 @@ public final class NativeRasterState {
         if (this.scissorEnabled == enabled) return;
         changing();
         this.scissorEnabled = enabled;
+        // The group-open capture (Lane2ImmediateRecorder.facet$captureOfferClipOffsetBlend) reads
+        // this enable, so its version-keyed dedupe has to see the move like every other captured
+        // input's setter.
+        this.version++;
     }
     public boolean scissorCalled() { return this.scissorCalled; }
     /**
@@ -558,28 +562,35 @@ public final class NativeRasterState {
         this.scissorWidth = width; this.scissorHeight = height;
     }
     public void scissor(int x, int y, int width, int height) {
-        if (!this.scissorCalled || this.scissorX != x || this.scissorY != y
-                || this.scissorWidth != width || this.scissorHeight != height) changing();
+        boolean moved = !this.scissorCalled || this.scissorX != x || this.scissorY != y
+                || this.scissorWidth != width || this.scissorHeight != height;
+        if (moved) changing();
         this.scissorX = x; this.scissorY = y; this.scissorWidth = width; this.scissorHeight = height;
         this.scissorCalled = true;
+        // Same reason as scissorTest: the rectangle is a group-capture input.
+        if (moved) this.version++;
     }
     public boolean polygonOffsetFillEnabled() { return this.polygonOffsetEnabled; }
     public void polygonOffsetFillEnabled(boolean enabled) {
         if (this.polygonOffsetEnabled == enabled) return;
         changing();
         this.polygonOffsetEnabled = enabled;
+        // The polygon-offset enable is a group-capture input (through polygonOffsetEffective).
+        this.version++;
     }
     public boolean polygonOffsetLineEnabled() { return this.polygonOffsetLineEnabled; }
     public void polygonOffsetLineEnabled(boolean enabled) {
         if (this.polygonOffsetLineEnabled == enabled) return;
         changing();
         this.polygonOffsetLineEnabled = enabled;
+        this.version++;
     }
     public boolean polygonOffsetPointEnabled() { return this.polygonOffsetPointEnabled; }
     public void polygonOffsetPointEnabled(boolean enabled) {
         if (this.polygonOffsetPointEnabled == enabled) return;
         changing();
         this.polygonOffsetPointEnabled = enabled;
+        this.version++;
     }
 
     /**
@@ -612,7 +623,11 @@ public final class NativeRasterState {
     public float polygonOffsetFactor() { return this.polygonOffsetFactor; }
     public float polygonOffsetUnits() { return this.polygonOffsetUnits; }
     public void polygonOffset(float factor, float units) {
-        if (!this.polygonOffsetCalled || this.polygonOffsetFactor != factor || this.polygonOffsetUnits != units) changing();
+        boolean moved = !this.polygonOffsetCalled || this.polygonOffsetFactor != factor
+                || this.polygonOffsetUnits != units;
+        if (moved) changing();
         this.polygonOffsetFactor = factor; this.polygonOffsetUnits = units; this.polygonOffsetCalled = true;
+        // The factor/units pair and the called flag are group-capture inputs.
+        if (moved) this.version++;
     }
 }
