@@ -86,14 +86,38 @@ final class MirrorSourceWatch {
         if (cross <= 0 || cross == size.length() - 1 || source.isEmpty()) {
             return null;
         }
-        try {
-            int width = Integer.parseInt(asciiTrim(size.substring(0, cross)));
-            int height = Integer.parseInt(asciiTrim(size.substring(cross + 1)));
-            if (width <= 0 || height <= 0) {
+        Integer width = parseSize(size.substring(0, cross));
+        Integer height = parseSize(size.substring(cross + 1));
+        if (width == null || height == null) {
+            return null;
+        }
+        return new Entry(width, height, source, part);
+    }
+
+    /**
+     * One size dimension: plain ASCII digits only, value above zero.
+     * {@code Integer.parseInt} alone also accepts a leading {@code +} and
+     * non-ASCII digits through {@code Character.digit}, so {@code +64x64}
+     * and Arabic-Indic/fullwidth digit sizes aimed the watch as canonical
+     * even though a control-padded size already drops as malformed and
+     * property whitespace is ASCII. Leading zeros and ASCII pads are
+     * unchanged; overflow still drops the entry.
+     */
+    private static Integer parseSize(String text) {
+        String t = asciiTrim(text);
+        if (t.isEmpty()) {
+            return null;
+        }
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (c < '0' || c > '9') {
                 return null;
             }
-            return new Entry(width, height, source, part);
-        } catch (NumberFormatException notASize) {
+        }
+        try {
+            int value = Integer.parseInt(t);
+            return value > 0 ? value : null;
+        } catch (NumberFormatException overflow) {
             return null;
         }
     }
