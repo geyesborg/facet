@@ -1,7 +1,6 @@
 package org.soutalab.facet.core.mcpatcher;
 
 import java.util.List;
-import java.util.Locale;
 
 /**
  * A {@link CtmRule} plus the consumer-side data the grammar record does
@@ -185,17 +184,36 @@ public record ScannedCtmRule(
      * canonicalises, so a mixed-case entry names the same block or tile
      * rather than a different one. Lower-casing here covers the entry and
      * the candidate alike; state-property restrictions never pass through
-     * this method and stay verbatim. An empty namespace ({@code :stone})
+     * this method and stay verbatim. ASCII-only: {@code toLowerCase} also
+     * folds the Kelvin sign to {@code k}, so a kelvin-spelled entry named
+     * the same block or tile instead of staying a differing name like
+     * other Unicode spellings. An empty namespace ({@code :stone})
      * defaults to {@code minecraft}, as a bare name and the sibling
      * {@code NamespacedId} grammar do, instead of staying a dead
      * {@code :stone} that equals no registry name.
      */
     private static String namespaced(String name) {
-        String lower = name.toLowerCase(Locale.ROOT);
+        String lower = asciiLower(name);
         if (lower.startsWith(":")) {
             return "minecraft" + lower;
         }
         return lower.indexOf(':') < 0 ? "minecraft:" + lower : lower;
+    }
+
+    private static String asciiLower(String s) {
+        StringBuilder out = null;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                if (out == null) {
+                    out = new StringBuilder(s.length()).append(s, 0, i);
+                }
+                out.append((char) (c + ('a' - 'A')));
+            } else if (out != null) {
+                out.append(c);
+            }
+        }
+        return out == null ? s : out.toString();
     }
 
     /**
