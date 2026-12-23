@@ -231,9 +231,38 @@ public final class StageGate {
         return null;
     }
 
-    /** Kept for the switch parser's locale-stable comparisons. */
+    /**
+     * Whether a kill-switch value switches its stage off: {@code off} or
+     * {@code false}, any case, surrounding ASCII whitespace ignored - the
+     * grammar {@code PatchLedger.isOffValue} and {@code DebugProps} already
+     * read, so a padded {@code " off "} from a launcher or config value
+     * still kills the stage support named instead of failing open as an
+     * unrecognised value. A control or Unicode pad is not switch
+     * whitespace and stays unrecognised (stage on); {@code String.trim}
+     * would strip it. Locale-stable comparisons throughout.
+     */
     static boolean isOffValue(String value) {
-        return value != null && ("off".equals(value.toLowerCase(Locale.ROOT))
-                || "false".equals(value.toLowerCase(Locale.ROOT)));
+        if (value == null) {
+            return false;
+        }
+        String lowered = asciiTrim(value).toLowerCase(Locale.ROOT);
+        return "off".equals(lowered) || "false".equals(lowered);
+    }
+
+    /** Trims ASCII whitespace only: a control or Unicode pad is not switch whitespace. */
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\u000b' || c == '\f';
     }
 }
