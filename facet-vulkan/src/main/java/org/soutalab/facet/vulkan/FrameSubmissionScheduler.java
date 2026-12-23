@@ -3,6 +3,8 @@ package org.soutalab.facet.vulkan;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.soutalab.facet.core.DebugProps;
+
 /**
  * Which submission a resource is waiting for, and when a command slot may be used again (refactoring plan R6).
  * <p>
@@ -39,11 +41,22 @@ public final class FrameSubmissionScheduler {
      * The count is read from the {@code facet.vulkan.frameSlots} property (item 393's measurement knob, clamped to
      * 1..4); unset, it is exactly the shipped two, and nothing in the shipping configuration sets it.
      */
-    public static final int FRAME_SLOTS = clampSlots(Integer.getInteger("facet.vulkan.frameSlots", 4).intValue());
+    public static final int FRAME_SLOTS = resolveSlots(System.getProperty("facet.vulkan.frameSlots"));
 
     /** Item 393's measurement knob: clamps the requested slot count to 1..4 (above 4 only fences and buffers grow). */
     private static int clampSlots(int requested) {
         return Math.max(1, Math.min(4, requested));
+    }
+
+    /**
+     * The slot count for a raw {@code facet.vulkan.frameSlots} value, through the tree's numeric-knob
+     * grammar ({@link DebugProps#parseInt}): surrounding ASCII whitespace is ignored, so a padded
+     * {@code " 2 "} is the count asked for instead of {@code Integer.getInteger} silently resolving it
+     * to the default. Unset and unrecognised values keep today's default of four, the decode grammar
+     * (hex/octal/sign) is unchanged, and the 1..4 clamp still applies last.
+     */
+    static int resolveSlots(String raw) {
+        return clampSlots(DebugProps.parseInt(raw, 4));
     }
 
     /** Something that owns an allocation it can release once the submission that reads it has completed. */
