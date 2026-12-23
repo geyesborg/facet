@@ -103,7 +103,7 @@ public final class CitMatcher {
         if (id == null) {
             return "";
         }
-        String s = trimRawSpace(id).toLowerCase(Locale.ROOT);
+        String s = asciiLower(trimRawSpace(id));
         int props = s.indexOf(":props");
         if (props > 0 && s.indexOf(':', props + 1) < 0) {
             // only strip when it is the CIT file-name suffix form name:props
@@ -385,6 +385,24 @@ public final class CitMatcher {
 
     private static char asciiLower(char c) {
         return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
+    }
+
+    /** ASCII-only lower-casing: {@code String.toLowerCase} also folds the Kelvin sign to {@code k}. */
+    private static String asciiLower(String s) {
+        StringBuilder out = null;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            char lower = asciiLower(c);
+            if (lower != c) {
+                if (out == null) {
+                    out = new StringBuilder(s.length()).append(s, 0, i);
+                }
+                out.append(lower);
+            } else if (out != null) {
+                out.append(c);
+            }
+        }
+        return out == null ? s : out.toString();
     }
 
     private static boolean valueMatches(Object value, String want) {
