@@ -137,7 +137,7 @@ public record CitRule(
 
 
     /**
-     * Known CIT keys are recognised in any case: a pack writing
+     * Known CIT keys are recognised in any ASCII case: a pack writing
      * {@code TYPE=armor}, {@code ITEMS=} or {@code TEXTURE=} names the
      * same keys the canonical spellings do (the {@code type} and
      * {@code hand} values and the layer-sheet names already fold
@@ -154,7 +154,7 @@ public record CitRule(
         }
         String found = null;
         for (Map.Entry<String, List<String>> e : props.asMap().entrySet()) {
-            if (e.getKey().equalsIgnoreCase(key) && !e.getValue().isEmpty()) {
+            if (equalsAsciiIgnoreCase(e.getKey(), key) && !e.getValue().isEmpty()) {
                 found = e.getValue().get(e.getValue().size() - 1);
             }
         }
@@ -163,7 +163,7 @@ public record CitRule(
 
     private static boolean contains(McPatcherProperties props, String key) {
         for (String k : props.asMap().keySet()) {
-            if (k.equalsIgnoreCase(key)) {
+            if (equalsAsciiIgnoreCase(k, key)) {
                 return true;
             }
         }
@@ -274,16 +274,46 @@ public record CitRule(
     }
 
     private static boolean hasPrefix(String key, String prefix) {
-        return key.regionMatches(true, 0, prefix, 0, prefix.length());
+        return key.length() >= prefix.length()
+                && regionMatchesAsciiIgnoreCase(key, 0, prefix);
     }
 
     private static boolean knownKey(Set<String> keys, String key) {
         for (String k : keys) {
-            if (k.equalsIgnoreCase(key)) {
+            if (equalsAsciiIgnoreCase(k, key)) {
                 return true;
             }
         }
         return false;
+    }
+
+    // Known keys and prefixes are fixed ASCII spellings recognised in
+    // any ASCII case. equalsIgnoreCase/regionMatches(ignoreCase) also
+    // fold Unicode case, so a long-s or dotless-i spelling (\u0131tems=,
+    // \u017ftackSize=, we\u0131ght=) installed as the known key instead
+    // of refusing as unknown like any other mistyped key. Match
+    // ASCII-only; the nbt./texture./components. prefixes and hand=any
+    // have no Unicode fold and move to the same match for parity.
+    // CtmRule key folds are a separate seat.
+    private static boolean equalsAsciiIgnoreCase(String a, String b) {
+        return a.length() == b.length()
+                && regionMatchesAsciiIgnoreCase(a, 0, b);
+    }
+
+    private static boolean regionMatchesAsciiIgnoreCase(String s, int offset, String word) {
+        if (offset < 0 || offset + word.length() > s.length()) {
+            return false;
+        }
+        for (int i = 0; i < word.length(); i++) {
+            if (asciiLower(s.charAt(offset + i)) != asciiLower(word.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static char asciiLower(char c) {
+        return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
     }
 
     /**
@@ -492,7 +522,7 @@ public record CitRule(
             // honest reading for worn armor and keep refusing whole, naming
             // the value, until the item seat gives them meaning.
             String hand = value(props, "hand") == null ? "" : asciiTrim(value(props, "hand"));
-            if (!hand.equalsIgnoreCase("any")) {
+            if (!equalsAsciiIgnoreCase(hand, "any")) {
                 return "hand=" + hand + " is not supported (only hand=any is, "
                         + "until the item seat exists)";
             }
