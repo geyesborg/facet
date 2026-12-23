@@ -105,6 +105,16 @@ abstract class OpResolver<T> {
 
 		@Override
 		T resolve(StringReader input) throws ParseException {
+			// A dual-only operator (==, !=) cut off by the end of the
+			// expression (1 =, a !) has no second character to read:
+			// read() peeked past the end and escaped as
+			// StringIndexOutOfBoundsException instead of the
+			// ParseException every other incomplete form refuses
+			// with (MultiChar below already refuses this way).
+			if (!input.canRead()) {
+				throw new UnexpectedEndingException(
+						"An expression can't end with an incomplete operator");
+			}
 			input.read(this.secondChar);
 			return this.op;
 		}
