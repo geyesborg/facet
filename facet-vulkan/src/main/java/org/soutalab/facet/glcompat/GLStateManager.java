@@ -9,6 +9,7 @@ package org.soutalab.facet.glcompat;
  */
 
 
+import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.glcompat.gtnh.bytebuf.MemoryUtilities;
 import org.soutalab.facet.glcompat.gtnh.bytebuf.Pointer;
 import org.soutalab.facet.glcompat.gtnh.client.renderer.stacks.IStateStack;
@@ -2860,7 +2861,20 @@ public class GLStateManager {
     }
 
 
-    static final boolean FFP_WARN_ON_UNSUPPORTED = Boolean.parseBoolean(System.getProperty("angelica.ffp.warnOnUnsupported", "false"));
+    /**
+     * The {@code angelica.ffp.warnOnUnsupported} switch over its raw
+     * property value, resolved through the tree's switch grammar
+     * ({@link DebugProps}) so {@code =1} and a padded {@code " true "}
+     * downgrade unsupported fixed-function calls to once-per-function
+     * warnings as asked instead of raw {@code Boolean.parseBoolean}
+     * silently reading them as off and keeping the throw. Unset or
+     * unrecognised values stay off (the throw stays, as before).
+     */
+    static boolean ffpWarnOnUnsupported(String raw) {
+        return DebugProps.parse(raw, false);
+    }
+
+    static final boolean FFP_WARN_ON_UNSUPPORTED = ffpWarnOnUnsupported(System.getProperty("angelica.ffp.warnOnUnsupported"));
 
     static final Set<String> warnedFFPFunctions = new HashSet<>();
 
