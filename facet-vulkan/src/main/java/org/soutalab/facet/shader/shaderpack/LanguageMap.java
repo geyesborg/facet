@@ -74,7 +74,7 @@ public class LanguageMap {
 					.forEach(path -> {
 				// Also note that OptiFine uses a property scheme for loading language entries to keep parity with other
 				// OptiFine features
-				final String currentFileName = path.getFileName().toString().toLowerCase(Locale.ROOT);
+				final String currentFileName = asciiLowerCase(path.getFileName().toString());
 
 				if (!currentFileName.endsWith(".lang")) {
 					// This file lacks a .lang file extension and should be ignored.
@@ -185,7 +185,28 @@ public class LanguageMap {
 	}
 
 	private static String normaliseLanguage(String language) {
-		return asciiTrim(language).toLowerCase(Locale.ROOT).replace('-', '_');
+		return asciiLowerCase(asciiTrim(language)).replace('-', '_');
+	}
+
+	/**
+	 * Lowercase ASCII only: {@code String.toLowerCase} also folds the
+	 * Kelvin sign (U+212A) to ASCII {@code k}, so a kelvin-spelled
+	 * {@code u\u212A_ua} request or {@code .lang} filename resolved to
+	 * {@code uk_ua} instead of staying a differing language code like
+	 * other Unicode spellings.
+	 */
+	private static String asciiLowerCase(String value) {
+		StringBuilder lowered = null;
+		for (int i = 0; i < value.length(); i++) {
+			char c = value.charAt(i);
+			if (c >= 'A' && c <= 'Z') {
+				if (lowered == null) {
+					lowered = new StringBuilder(value);
+				}
+				lowered.setCharAt(i, (char) (c + ('a' - 'A')));
+			}
+		}
+		return lowered == null ? value : lowered.toString();
 	}
 
 	/**
