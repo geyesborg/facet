@@ -466,7 +466,7 @@ public class ShaderProperties {
                 final float reference;
 
 				try {
-					reference = Float.parseFloat(parts[1]);
+					reference = parsePlainAlphaTestFloat(parts[1]);
 				} catch (NumberFormatException e) {
 					ShaderLogger.LOGGER.error("Unable to parse alpha test directive for " + pass + ": " + value, e);
 					return;
@@ -2147,6 +2147,60 @@ public class ShaderProperties {
 			case TEXTURE_2D, TEXTURE_RECTANGLE -> parts == 7;
 			case TEXTURE_3D -> parts == 8;
 		};
+	}
+
+	// The alphaTest.<pass> reference is plain decimal, like the
+	// scale./size.buffer siblings: Float.parseFloat also accepts
+	// Java spellings - an f/d suffix (0.5f), a hex float
+	// (0x1.0p-1) and a leading + (+0.5) - so a garbled reference
+	// installed as the canonical alpha test instead of refusing
+	// log-and-drop like other garbled values. NaN/Infinity still
+	// parse here and refuse in the finite check exactly as
+	// before; plain forms (.5, 5e-1, -0.5, 1.5) are unchanged,
+	// including finite values outside 0..1.
+	private static float parsePlainAlphaTestFloat(String text) {
+		if (!isPlainAlphaTestDecimal(text)) {
+			throw new NumberFormatException("not plain decimal: " + text);
+		}
+		return Float.parseFloat(text);
+	}
+
+	private static boolean isPlainAlphaTestDecimal(String text) {
+		String body = text.startsWith("-") ? text.substring(1) : text;
+		if (body.equals("NaN") || body.equals("Infinity")) {
+			return true;
+		}
+		int i = 0;
+		int digits = 0;
+		while (i < body.length() && body.charAt(i) >= '0' && body.charAt(i) <= '9') {
+			i++;
+			digits++;
+		}
+		if (i < body.length() && body.charAt(i) == '.') {
+			i++;
+			while (i < body.length() && body.charAt(i) >= '0' && body.charAt(i) <= '9') {
+				i++;
+				digits++;
+			}
+		}
+		if (digits == 0) {
+			return false;
+		}
+		if (i < body.length() && (body.charAt(i) == 'e' || body.charAt(i) == 'E')) {
+			i++;
+			if (i < body.length() && (body.charAt(i) == '+' || body.charAt(i) == '-')) {
+				i++;
+			}
+			int exponentDigits = 0;
+			while (i < body.length() && body.charAt(i) >= '0' && body.charAt(i) <= '9') {
+				i++;
+				exponentDigits++;
+			}
+			if (exponentDigits == 0) {
+				return false;
+			}
+		}
+		return i == body.length();
 	}
 
 	private static boolean inUnitRange(float value) {
