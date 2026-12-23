@@ -539,6 +539,11 @@ public final class TextureUploadService {
         return new FlushResult(batches, requests, bytes, deferredRequests, deferredBytes, blockedOn);
     }
 
+    /** {@return whether nothing is queued any more}. Issued uploads may still be running on the GPU. */
+    public boolean allIssued() {
+        return this.queue.isEmpty();
+    }
+
     /** {@return batches submitted since creation - the {@code textureUploadSubmits} instrument}. */
     public long submits() {
         return this.submits;

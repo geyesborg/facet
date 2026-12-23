@@ -91,6 +91,31 @@ class TextureDrainCoalescedRidingTest {
         assertEquals(0, service.pendingRequests(), "blank atlas must be flushed before patch batch starts");
     }
 
+    @Test
+    void anIssuedUploadStillRunningOnTheGpuDoesNotCountAsQueued() {
+        TextureUploadService service = new TextureUploadService(1024L, 1L);
+        service.enqueue(new TextureUploadService.UploadRequest(
+                10L, 0, 7, true, TextureUploadService.Urgency.DEFERRABLE,
+                new TextureUploadService.Region(0, 0, 1, 0, 0, 0, 8, 8, 1), 0x1000L, 256L, 1));
+        assertFalse(service.allIssued(), "a queued upload has to be issued before the patches");
+
+        service.flush(0L, batch -> 5L);
+
+        assertTrue(service.stagingPool().hasOutstanding(), "the GPU has not confirmed the upload");
+        assertTrue(service.allIssued(), "the patches may be recorded behind the running upload");
+    }
+
+    @Test
+    void theAnimationPatchBatchOrdersBehindUploadsWithoutWaitingForThem() throws IOException {
+        String texture = read("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanGlTexture.java");
+        int begin = texture.indexOf("public boolean beginPatchBatch()");
+        String body = texture.substring(begin, texture.indexOf("public void endPatchBatch()", begin));
+        assertTrue(body.contains("context.facet$issueQueuedTextureUploads();"),
+                "queued uploads are issued before the tick's patches");
+        assertFalse(body.contains("facet$drainTextureUploads("),
+                "the client tick must not wait for the GPU to finish earlier uploads");
+    }
+
     private static String read(String repoRelative) throws IOException {
         Path direct = Paths.get(repoRelative);
         if (Files.exists(direct)) {
