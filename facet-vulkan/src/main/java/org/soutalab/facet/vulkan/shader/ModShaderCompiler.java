@@ -98,9 +98,59 @@ public final class ModShaderCompiler {
      * {@code FACET_PACK_STATE ... to=COMPILE_FAILED} at 08:54:41) even though the contention was transient.
      * A bounded wait degrades to a slow compile; only a wait that outlives the bound is refused, as a
      * {@link ShadercConcurrencyRefusalException} - a distinct, retryable refusal - never as a hard failure.
+     * <p>
+     * {@code -Dfacet.shaderc.maxConcurrent=<n>} overrides, like its direct-read siblings
+     * {@link #compileTimeoutMs()} and {@link #slotWaitMs()}: this cap used to be read only through
+     * {@code FacetDebugFlags.probeInt}, which searches the {@code facet.debug.probes} token list and
+     * never the direct property, so the standalone switch a low-memory run would reach for to
+     * serialise compiles was silently ignored and the cap stayed 4. The probes token still works
+     * as the fallback, and the result is clamped to at least 1: a cap of 0 or less would make every
+     * compile wait out {@link #slotWaitMs()} and then refuse, failing the whole pack.
      */
-    private static final int MAX_CONCURRENT_COMPILES =
-            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.shaderc.maxConcurrent", 4).intValue();
+    private static final int MAX_CONCURRENT_COMPILES = maxConcurrentCompiles(
+            System.getProperty("facet.shaderc.maxConcurrent"),
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.shaderc.maxConcurrent"));
+
+    /**
+     * Resolves the compile cap: the direct property first, then the probes token, then 4, clamped
+     * to at least 1. The direct value is ASCII-trimmed and decoded with the same grammar
+     * {@code probeInt} applies to the token, so a padded value from a launcher or config still
+     * takes; an unset or unrecognised direct value falls through to the token rather than pinning
+     * the default over it. Pure and package-private so the contract test can drive it.
+     */
+    static int maxConcurrentCompiles(String directValue, Integer probeValue) {
+        Integer parsed = null;
+        if (directValue != null) {
+            String trimmed = asciiTrim(directValue);
+            if (!trimmed.isEmpty()) {
+                try {
+                    parsed = Integer.decode(trimmed);
+                } catch (NumberFormatException ignored) {
+                    // An unrecognised direct value is a typo, not a reason to fail class load over.
+                }
+            }
+        }
+        int value = parsed != null ? parsed.intValue()
+                : probeValue != null ? probeValue.intValue() : 4;
+        return Math.max(1, value);
+    }
+
+    /** Trims ASCII whitespace only; a control pad is not switch whitespace. */
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\u000b' || c == '\f';
+    }
 
     /**
      * Single-flight registry for the graphics route, keyed by the disk-cache key: at most one native

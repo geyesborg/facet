@@ -21,7 +21,13 @@ public final class FacetDebugFlags {
      * {@code FacetDebugFlagsContractTest} pins this literal to that formula. Manual
      * raises are abolished: registering a key past a 16-key boundary moves the ceiling
      * mechanically, and the basis (the registered count at the time) is recorded here.
-     * Current basis: 134 registered keys -> ceil(134 / 16) * 16 + 16 = 160.
+     * Current basis: 135 registered keys -> ceil(135 / 16) * 16 + 16 = 160.
+     * (135th key: {@code facet.shaderc.maxConcurrent}: the shaderc compile cap was read only
+     * through {@link #probeInt}, which searches the {@code facet.debug.probes} token list and
+     * never the direct property, so a standalone {@code -Dfacet.shaderc.maxConcurrent=1} was
+     * silently ignored while its siblings {@code facet.shaderc.timeoutMs} /
+     * {@code facet.shaderc.slotWaitMs} read directly. It is now registered and read directly in
+     * ModShaderCompiler, following the vsync precedent below.)
      * (134th key: {@code facet.vulkan.crashBreadcrumbs}: the crash breadcrumb ring's kill
      * switch was documented as {@code -Dfacet.vulkan.crashBreadcrumbs=false} but read only
      * through {@link #probeString}, which searches the {@code facet.debug.probes} token
@@ -150,6 +156,7 @@ public final class FacetDebugFlags {
             "facet.pack.noFp16",
             "facet.terrain.greedy",
             "facet.pack.fp16TypeLevel",
+            "facet.shaderc.maxConcurrent",
             "facet.shaderc.slotWaitMs",
             "facet.shaderc.timeoutMs",
             "facet.spirvCache.dir",
