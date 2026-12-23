@@ -1505,10 +1505,14 @@ public class ShaderProperties {
 	}
 
 	// Only profile./profile2./screen. use this handler: the
-	// known prefix folds case (PROFILE.High, SCREEN.Sub), the
-	// profile/screen name after it keeps its case.
+	// known prefix folds ASCII case (PROFILE.High, SCREEN.Sub),
+	// the profile/screen name after it keeps its case. ASCII
+	// only: regionMatches(ignoreCase) also folds Unicode case,
+	// so a dotless-i prof\u0131le.High or long-s
+	// \u017fcreen.Sub installed as the known list instead of
+	// warning as an unknown key like other mistyped keys.
 	private void handlePrefixedWhitespacedListDirective(String prefix, String key, String value, BiConsumer<String, List<String>> handler) {
-		if (key.regionMatches(true, 0, prefix, 0, prefix.length())) {
+		if (asciiPrefixMatchesIgnoreCase(key, prefix)) {
 			handledKeys.add(key);
             final String prefixStrippedKey = key.substring(prefix.length());
 
@@ -1563,6 +1567,26 @@ public class ShaderProperties {
 
 			handler.accept(prefixStrippedKey, splitWhitespacedList(value));
 		}
+	}
+
+	private static boolean asciiPrefixMatchesIgnoreCase(String key, String prefix) {
+		if (key.length() < prefix.length()) {
+			return false;
+		}
+		for (int i = 0; i < prefix.length(); i++) {
+			char a = key.charAt(i);
+			char b = prefix.charAt(i);
+			if (a >= 'A' && a <= 'Z') {
+				a = (char) (a + ('a' - 'A'));
+			}
+			if (b >= 'A' && b <= 'Z') {
+				b = (char) (b + ('a' - 'A'));
+			}
+			if (a != b) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	// The two-arg families (texture./flip.) fold their known
