@@ -3331,6 +3331,11 @@ public final class PackFrameExecutor implements AutoCloseable {
     private void runHandStage(VkCommandBuffer cmd, PackExecutionPlan.OrderedPass.HandPass pass,
                               int slot, PackFrameEnvironment env) {
         applyBarrier(cmd, pass.barrier());
+        if (!env.lane2().hasMainHandInputs()) {
+            // Nothing to draw: the scene stays on the read side, so neither the
+            // snapshot nor the flip below is needed.
+            return;
+        }
         for (int inputIdx = 0; inputIdx < pass.inputTargets().size(); inputIdx++) {
             var input = pass.inputTargets().get(inputIdx);
             attachments.transitionReadToSampled(cmd, input);
@@ -3338,16 +3343,13 @@ public final class PackFrameExecutor implements AutoCloseable {
         java.util.Set<String> activeColors = handActiveColors;
         List<String> alternateOutputs = alternateOutputsOf(
                 pass.outputTargets(), pass.inputTargets(), activeColors);
-        // The hand never clears and depth-tests against the scene the
-        // translucent half produced: when depthtex0 is feedback-isolated
-        // onto its alternate image (q-facet-v040-0224), the write side must
-        // start as a snapshot of the current depth, not its stale content
-        // from two frames ago - the G-buffer stage's translucent half gets
-        // the same snapshot from its own seat. Colour feedback targets keep
-        // their existing hand behaviour.
-        if (alternateOutputs.contains("depthtex0")) {
-            attachments.copyReadToOwnWrite(cmd, "depthtex0");
-        }
+        // The hand never clears and draws over the scene the translucent half
+        // produced, so every feedback-isolated target's write side must start
+        // as a snapshot of the current image, as in the G-buffer stage's
+        // translucent half. That half's own flip leaves the opaque scene from
+        // before the water on the write side: flipping a colour target here
+        // without the snapshot removed all translucent colour (#3545).
+        attachments.copyReadsToOwnWrites(cmd, alternateOutputs);
         for (int outputIdx = 0; outputIdx < pass.outputTargets().size(); outputIdx++) {
             var output = pass.outputTargets().get(outputIdx);
             if (activeColors != null && !output.startsWith("depthtex")
@@ -3366,8 +3368,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         // and depthtex2 and hand inputs exist this frame, replay hand geometry
         // depth-only into depthtex1 so depthtex1 = opaque + hand (no translucent)
         // while depthtex2 remains opaque-only.
-        if (pass.depthEchoToDepthtex1() && attachments.hasDistinctDepthtex2()
-                && env.lane2().hasMainHandInputs()) {
+        if (pass.depthEchoToDepthtex1() && attachments.hasDistinctDepthtex2()) {
             attachments.transitionToAttachment(cmd, "depthtex1", false);
             ActiveRenderTargets depthOnly = attachments.activeTargets(
                     DEPTHTEX1_ONLY, false, List.of());

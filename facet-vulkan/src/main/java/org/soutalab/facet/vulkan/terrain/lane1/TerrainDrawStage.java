@@ -333,6 +333,16 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     long mainTranslucentPackedEpoch() {
         return mainTranslucent.cachedPackedValid ? mainTranslucent.cachedPackedEpoch : 0L;
     }
+
+    /**
+     * The epoch of {@code packed} when it is this stage's cached main translucent array, or 0.
+     * The sink reuses staged commands by epoch, and the shader-pack path hands the same sink
+     * its own arrays, whose content this stage's epoch says nothing about: with a pack active
+     * the epoch stands still while those commands change every frame.
+     */
+    long mainTranslucentPackedEpoch(int[] packed) {
+        return packed == mainTranslucent.cachedPacked ? mainTranslucentPackedEpoch() : 0L;
+    }
     // The translucent fingerprint of the current visible cache: how many visible
     // sections carry translucent quads, and a hash of their (cache index, descriptor
     // slot) sequence in cache order. The order array indexes the cache, so skipping a

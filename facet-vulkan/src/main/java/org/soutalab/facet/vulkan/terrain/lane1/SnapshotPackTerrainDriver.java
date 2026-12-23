@@ -8,6 +8,7 @@ import org.soutalab.facet.core.frame.BlockEntitySink;
 import org.soutalab.facet.core.frame.CameraPose;
 import org.soutalab.facet.core.frame.FrustumPlanes;
 import org.soutalab.facet.core.frame.VulkanCommandStream;
+import org.soutalab.facet.core.geometry.GeneralQuad;
 import org.soutalab.facet.core.geometry.SectionDesc;
 import org.soutalab.facet.core.shader.PackTerrainDriver;
 import org.soutalab.facet.core.shader.ShadowCulling;
@@ -43,6 +44,12 @@ public final class SnapshotPackTerrainDriver implements PackTerrainDriver {
     private final double[] shadowPlaneSweepScratch =
             new double[TerrainCullStage.SHADOW_SWEEP_TABLE_LENGTH];
     private int[] packedScratch = new int[256];
+    // Back-to-front order of the main translucent pass: section slots and their squared
+    // distances, reused across frames like the packed scratch.
+    private int[] translucentOrder = new int[64];
+    private double[] translucentDistances = new double[64];
+    private int[] translucentOrderScratch = new int[64];
+    private double[] translucentDistanceScratch = new double[64];
     private int lastEmittedDrawCount;
 
     public SnapshotPackTerrainDriver(PackTerrainSnapshot snapshot, TerrainDrawStage.DrawSink drawSink) {
@@ -204,6 +211,10 @@ public final class SnapshotPackTerrainDriver implements PackTerrainDriver {
         float gate = shadowPass ? snapshot.shadowGateDistance() : -1.0f;
         ShadowCulling culling = shadowPass ? snapshot.shadowCulling() : null;
 
+        // Blending needs the main translucent sections back to front; the shadow pass keeps
+        // slot order, its result does not depend on it.
+        boolean backToFront = translucent && !shadowPass;
+        int orderedCount = 0;
         int drawCount = 0;
         for (int i = 0; i < candidateCount; i++) {
             int slot = candidates[i];
@@ -235,11 +246,18 @@ public final class SnapshotPackTerrainDriver implements PackTerrainDriver {
             if (!visible) {
                 continue;
             }
-            if (axisQuads > 0) {
-                drawCount = appendPacked(drawCount, axisQuads * 6, range.axisQuadOffset(), slot, 0);
+            if (backToFront) {
+                orderedCount = appendOrdered(orderedCount, slot, desc, view.pose());
+                continue;
             }
-            if (generalQuads > 0) {
-                drawCount = appendPacked(drawCount, generalQuads * 6, range.generalQuadOffset(), slot, 1);
+            drawCount = appendSection(drawCount, desc, range, slot);
+        }
+        if (backToFront) {
+            TerrainDrawStage.mergeSortDescendingStable(translucentOrder, translucentDistances,
+                    translucentOrderScratch, translucentDistanceScratch, 0, orderedCount);
+            for (int i = 0; i < orderedCount; i++) {
+                int slot = translucentOrder[i];
+                drawCount = appendSection(drawCount, descs[slot], layers[slot][layer], slot);
             }
         }
         this.lastEmittedDrawCount = drawCount;
@@ -290,6 +308,41 @@ public final class SnapshotPackTerrainDriver implements PackTerrainDriver {
                 + ",active=" + t.activeCount()
                 + ",translucent=" + t.translucentCount()
                 + ",lastDraws=" + lastEmittedDrawCount + "]";
+    }
+
+    private int appendOrdered(int count, int slot, SectionDesc desc, CameraPose pose) {
+        if (count == translucentOrder.length) {
+            int capacity = count * 2;
+            translucentOrder = Arrays.copyOf(translucentOrder, capacity);
+            translucentDistances = Arrays.copyOf(translucentDistances, capacity);
+            translucentOrderScratch = new int[capacity];
+            translucentDistanceScratch = new double[capacity];
+        }
+        double dx = desc.sectionX() * 16.0 + 8.0 - pose.x();
+        double dy = desc.sectionY() * 16.0 + 8.0 - pose.y();
+        double dz = desc.sectionZ() * 16.0 + 8.0 - pose.z();
+        translucentOrder[count] = slot;
+        translucentDistances[count] = dx * dx + dy * dy + dz * dz;
+        return count + 1;
+    }
+
+    /**
+     * Appends one section's axis and general commands. A layer range counts quads from the
+     * start of the section's slab allocation while the draw addresses the whole slab, so the
+     * descriptor's slab base is added here exactly as {@link TerrainDrawStage} adds it.
+     */
+    private int appendSection(int drawCount, SectionDesc desc,
+                              TerrainSectionStore.LayerRange range, int slot) {
+        if (range.axisQuadCount() > 0) {
+            int firstQuad = (int) (desc.axisSlabOffset() / 16L) + range.axisQuadOffset();
+            drawCount = appendPacked(drawCount, range.axisQuadCount() * 6, firstQuad, slot, 0);
+        }
+        if (range.generalQuadCount() > 0) {
+            int firstQuad = (int) (desc.generalSlabOffset() / GeneralQuad.BYTE_SIZE)
+                    + range.generalQuadOffset();
+            drawCount = appendPacked(drawCount, range.generalQuadCount() * 6, firstQuad, slot, 1);
+        }
+        return drawCount;
     }
 
     private int appendPacked(int drawCount, int indexCount, int firstQuad, int slot, int stream) {

@@ -383,4 +383,34 @@ class TranslucentInSectionOrderContractTest {
         assertTrue(stage.mainTranslucentPackedEpoch() > initialEpoch,
                 "changed draw order must invalidate packed cache and advance epoch");
     }
+
+    @Test
+    void packedEpochCoversOnlyTheStagesOwnArray() {
+        TerrainWorld world = oneSectionWorld(List.of(xPlane(2), xPlane(6), xPlane(12)), List.of());
+        int[][] handed = new int[1][];
+        TerrainDrawStage stage = new TerrainDrawStage(world, new TerrainCullStage(world),
+                (cmd, kind, packed, offset, count) -> handed[0] = packed);
+        // The first pass builds the cache, the second one draws from it.
+        for (long frame = 1L; frame <= 2L; frame++) {
+            stage.prepareMainView(new CameraPose(20.0, 4.5, 4.5, 90f, 0f), allInside(), frame);
+            stage.recordTerrainPass(new FakeStream(), TerrainPassKind.MAIN_TRANSLUCENT, program(), targets());
+        }
+        assertTrue(stage.mainTranslucentPackedEpoch() > 0L);
+        assertEquals(stage.mainTranslucentPackedEpoch(), stage.mainTranslucentPackedEpoch(handed[0]));
+        assertEquals(0L, stage.mainTranslucentPackedEpoch(handed[0].clone()),
+                "another producer's commands must never match this stage's epoch (#3545)");
+    }
+
+    @Test
+    void overwritingTheStagedRunDropsItsEpoch() throws java.io.IOException {
+        String sink = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java"))
+                .replaceAll("\\s+", " ");
+        assertTrue(sink.contains("stagedTranslucentIndirectAddr[slot] = mappedAddr; } else if (base == 0) {"
+                + " // This run overwrote the commands the epoch vouches for. stagedTranslucentEpoch[slot] = 0L;"),
+                "a sorted run without an epoch must not leave the old one valid");
+        assertTrue(sink.contains("if (staged > 0) { if (base == 0) {"
+                + " // This run overwrites the commands the epoch vouches for. stagedTranslucentEpoch[slot] = 0L;"),
+                "an unsorted run at the buffer start must not leave the old epoch valid");
+    }
 }
