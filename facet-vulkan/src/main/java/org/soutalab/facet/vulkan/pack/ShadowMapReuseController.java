@@ -513,12 +513,33 @@ final class ShadowMapReuseController {
         return raw;
     }
 
+    // Numeric digits are ASCII: Integer.parseInt alone also accepts
+    // Unicode digits (Character.digit: fullwidth, Arabic-Indic,
+    // Devanagari), so a garbled interval/budget value landed as
+    // canonical instead of falling back to the default like a
+    // control-padded value. The optional ASCII sign and leading
+    // zeros parse as before, and overflow still throws into the
+    // malformed catches.
+    private static int parseAsciiInt(String value) {
+        int start = value.startsWith("+") || value.startsWith("-") ? 1 : 0;
+        if (start == value.length()) {
+            throw new NumberFormatException(value);
+        }
+        for (int i = start; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < '0' || c > '9') {
+                throw new NumberFormatException(value);
+            }
+        }
+        return Integer.parseInt(value);
+    }
+
     static int parsePositiveInt(String raw, int defaultValue) {
         if (raw == null) {
             return defaultValue;
         }
         try {
-            int parsed = Integer.parseInt(asciiTrim(raw));
+            int parsed = parseAsciiInt(asciiTrim(raw));
             return parsed > 0 ? parsed : defaultValue;
         } catch (NumberFormatException ignored) {
             return defaultValue;
@@ -545,7 +566,7 @@ final class ShadowMapReuseController {
         }
         final int parsed;
         try {
-            parsed = Integer.parseInt(value);
+            parsed = parseAsciiInt(value);
         } catch (NumberFormatException ignored) {
             return DEFAULT_UPDATE_INTERVAL;
         }
