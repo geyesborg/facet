@@ -26,6 +26,7 @@ public final class DrawDiagnostics {
         "TRIANGLE_FAN", "QUADS", "QUAD_STRIP", "POLYGON"
     };
     private static volatile boolean enabled = resolveEnabled(
+        System.getProperty("facet.debug.drawDiagnostics"),
         org.soutalab.facet.core.FacetDebugFlags.probeString("facet.debug.drawDiagnostics", null),
         org.soutalab.facet.core.DebugProps.bool("facet.glsm.verboseDrawLogs"), org.soutalab.facet.core.DebugProps.bool("facet.glDebug"));
     private static volatile BooleanSupplier worldLoaded = () -> true;
@@ -47,6 +48,45 @@ public final class DrawDiagnostics {
      */
     static boolean resolveEnabled(String primary, boolean legacyVerbose, boolean legacyDebug) {
         return org.soutalab.facet.core.DebugProps.parse(primary, legacyVerbose || legacyDebug);
+    }
+
+    /**
+     * Direct-or-probe selection for the explicit switch. The key is
+     * registered in {@code FacetDebugFlags.REGISTERED_PROPERTIES} as a
+     * direct property, but it was read only through
+     * {@code FacetDebugFlags.probeString}, which searches the
+     * {@code facet.debug.probes} token list and never the direct
+     * property - so {@code -Dfacet.debug.drawDiagnostics=true} never
+     * enabled the bounded draw logs and {@code =false} could not
+     * override a legacy-on, the explicit-false-wins behaviour above
+     * only working as a probe token. A non-blank direct value now
+     * wins, an ASCII-blank direct value falls through to the probe
+     * token (the shadow-cache {@code propertyOrProbe} precedent), and
+     * probe-only and legacy configurations resolve exactly as before
+     * through the same {@code DebugProps.parse} grammar. Pure and
+     * package-visible so the contract test can drive it.
+     */
+    static boolean resolveEnabled(String direct, String probe, boolean legacyVerbose,
+            boolean legacyDebug) {
+        String selected = direct != null && !asciiTrim(direct).isEmpty() ? direct : probe;
+        return resolveEnabled(selected, legacyVerbose, legacyDebug);
+    }
+
+    /** Trims ASCII whitespace only; a control pad is not switch whitespace. */
+    private static String asciiTrim(String s) {
+        int start = 0;
+        int end = s.length();
+        while (start < end && isAsciiWhitespace(s.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(s.charAt(end - 1))) {
+            end--;
+        }
+        return s.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\u000b' || c == '\f';
     }
 
     public static boolean isEnabled() {
