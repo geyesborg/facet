@@ -83,15 +83,18 @@ public record TileRef(Kind kind, String path) {
             if (t.isEmpty()) {
                 continue;
             }
-            // The special tokens are recognised in any case, like the
-            // .PNG extension below: tiles=<SKIP> is the same slot marker
-            // a Windows-authored pack writes, not a tile named <SKIP>.png.
-            if (t.equalsIgnoreCase("<skip>") || t.equalsIgnoreCase("skip")
-                    || t.equalsIgnoreCase("<null>") || t.equalsIgnoreCase("null")) {
+            // The special tokens are recognised in any ASCII case, like
+            // the .PNG extension below: tiles=<SKIP> is the same slot
+            // marker a Windows-authored pack writes, not a tile named
+            // <SKIP>.png. ASCII-only: equalsIgnoreCase also folds Unicode
+            // case, so a long-s or dotless-i spelling of skip became a
+            // SKIP slot instead of the named tile it is.
+            if (asciiEqualsIgnoreCase("<skip>", t) || asciiEqualsIgnoreCase("skip", t)
+                    || asciiEqualsIgnoreCase("<null>", t) || asciiEqualsIgnoreCase("null", t)) {
                 out.add(SKIP_REF);
                 continue;
             }
-            if (t.equalsIgnoreCase("<default>") || t.equalsIgnoreCase("default")) {
+            if (asciiEqualsIgnoreCase("<default>", t) || asciiEqualsIgnoreCase("default", t)) {
                 out.add(DEFAULT_REF);
                 continue;
             }
@@ -193,5 +196,32 @@ public record TileRef(Kind kind, String path) {
         } catch (NumberFormatException e) {
             return null;
         }
+    }
+
+    /**
+     * ASCII case-insensitive comparison only: {@code String.equalsIgnoreCase}
+     * also folds Unicode case, so a long-s, dotless-i or Kelvin-sign
+     * spelling of {@code skip} canonicalised to the SKIP slot marker
+     * instead of resolving as the named tile it is, the same literal-name
+     * rule {@link TileRange#asciiTrim} applies to pads.
+     */
+    private static boolean asciiEqualsIgnoreCase(String expected, String value) {
+        if (expected.length() != value.length()) {
+            return false;
+        }
+        for (int i = 0; i < expected.length(); i++) {
+            char a = expected.charAt(i);
+            char b = value.charAt(i);
+            if (a >= 'A' && a <= 'Z') {
+                a += 'a' - 'A';
+            }
+            if (b >= 'A' && b <= 'Z') {
+                b += 'a' - 'A';
+            }
+            if (a != b) {
+                return false;
+            }
+        }
+        return true;
     }
 }
