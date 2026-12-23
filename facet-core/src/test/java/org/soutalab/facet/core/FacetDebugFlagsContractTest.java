@@ -117,6 +117,20 @@ final class FacetDebugFlagsContractTest {
     }
 
     @Test
+    void releaseTextureCpuDataExcludeKeyIsARegisteredDirectProperty() {
+        // The texture CPU-data release's exclusion list is documented as
+        // -Dfacet.releaseTextureCpuData.exclude=name,name and read directly with
+        // System.getProperty in FacetFrameRelease.parseExcluded. It was
+        // previously read only through probeString, which searches the
+        // -Dfacet.debug.probes token list, so a standalone direct exclusion list
+        // never took effect and the named sprites were released anyway.
+        // Registration is what keeps the direct read inside the minimal set
+        // this contract enforces.
+        assertTrue(FacetDebugFlags.REGISTERED_PROPERTIES.contains("facet.releaseTextureCpuData.exclude"),
+                "facet.releaseTextureCpuData.exclude must be registered");
+    }
+
+    @Test
     void crashBreadcrumbsKeyIsARegisteredDirectProperty() {
         // The crash breadcrumb ring's kill switch is documented as
         // -Dfacet.vulkan.crashBreadcrumbs=false and read directly with System.getProperty

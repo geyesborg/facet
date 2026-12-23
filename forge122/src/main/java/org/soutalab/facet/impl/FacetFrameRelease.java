@@ -118,8 +118,27 @@ public final class FacetFrameRelease {
     }
 
     private static String[] parseExcluded() {
-        return parseExcluded(
-                org.soutalab.facet.core.FacetDebugFlags.probeString("facet.releaseTextureCpuData.exclude", ""));
+        return parseExcluded(selectExcludeProp(
+                System.getProperty("facet.releaseTextureCpuData.exclude"),
+                org.soutalab.facet.core.FacetDebugFlags.probeString("facet.releaseTextureCpuData.exclude", "")));
+    }
+
+    /**
+     * Which written form of the exclusion list counts: the documented
+     * direct {@code -Dfacet.releaseTextureCpuData.exclude} property wins,
+     * and the {@code facet.debug.probes} token is only the fallback.
+     * Reading the probe token alone searched just the token list, so the
+     * documented direct form was silently ignored - no icon name was ever
+     * excluded by it and the named sprites' CPU data was released anyway
+     * (the parent switch's repair in {@link #selectReleaseProp}, one key
+     * down). Selection follows that seam exactly: an ASCII-blank direct
+     * value is no written list and falls through to the probe token,
+     * while a present direct value wins even when it parses to no tokens
+     * (an explicit empty list). Pure and package-private so the contract
+     * test can drive it composed with {@link #parseExcluded(String)}.
+     */
+    static String selectExcludeProp(String direct, String probe) {
+        return selectReleaseProp(direct, probe);
     }
 
     /** The exclusion tokens in one raw property value; pure, so the contract test judges it directly. */
