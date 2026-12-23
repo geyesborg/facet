@@ -92,12 +92,14 @@ public final class VulkanSwapchain {
 
     /**
      * ASCII-only case-insensitive equality for the written switch values
-     * above. {@code String.equalsIgnoreCase} also folds Unicode case, so a
-     * long-s spelling (fal\u017fe) of the opt-out forced the direct shape
-     * instead of reading as an unrecognised value and leaving the automatic
-     * driver rule in charge like any other mistyped value.
+     * above and the SDL compositor names below. {@code String.equalsIgnoreCase}
+     * also folds Unicode case, so a long-s spelling (fal\u017fe) of the
+     * opt-out forced the direct shape instead of reading as an unrecognised
+     * value, and a long-s/dotless-i compositor spelling folded onto the
+     * WINDOWS/WIN32/ANDROID surface branches instead of missing like any
+     * other unrecognised name.
      */
-    private static boolean asciiEqualsIgnoreCase(String expected, String value) {
+    static boolean asciiEqualsIgnoreCase(String expected, String value) {
         if (value == null || value.length() != expected.length()) {
             return false;
         }
@@ -1456,8 +1458,8 @@ public final class VulkanSwapchain {
             // from here: after its surface-creation failures the reporter crashed in
             // SDL3.dll (Windows / Cleanroom 0.7.14 / Facet 0.1.2-alpha). A Win32
             // Vulkan surface only needs the existing HWND and its window-class HINSTANCE.
-            if (compositor != null && (compositor.equalsIgnoreCase("WIN32")
-                    || compositor.equalsIgnoreCase("WINDOWS"))) {
+            if (asciiEqualsIgnoreCase("WIN32", compositor)
+                    || asciiEqualsIgnoreCase("WINDOWS", compositor)) {
                 if (!context.hasInstanceExtension("VK_KHR_surface")
                         || !context.hasInstanceExtension("VK_KHR_win32_surface")) {
                     reasons.add("Windows presentation requires enabled VK_KHR_surface and "
@@ -1501,7 +1503,7 @@ public final class VulkanSwapchain {
                     return new SurfaceAttempt(handle.get(0), "win32-raw");
                 }
             }
-            if (compositor != null && compositor.equalsIgnoreCase("X11")) {
+            if (asciiEqualsIgnoreCase("X11", compositor)) {
                 if (nativeWindow == 0L) {
                     reasons.add("SDL reported X11 but no window id was available");
                     return null;
@@ -1590,7 +1592,7 @@ public final class VulkanSwapchain {
                     surface = handle.get(0);
                     return new SurfaceAttempt(surface, where + "-wayland-raw");
                 }
-                if (compositor != null && compositor.equalsIgnoreCase("COCOA")) {
+                if (asciiEqualsIgnoreCase("COCOA", compositor)) {
                     // macOS: SDL builds the surface from the window's CAMetalLayer through
                     // VK_EXT_metal_surface, which is an instance extension. Without it enabled at
                     // instance creation SDL can only fail, and its error does not name the missing
@@ -1602,7 +1604,7 @@ public final class VulkanSwapchain {
                         return null;
                     }
                 }
-                if (compositor != null && compositor.equalsIgnoreCase("ANDROID")) {
+                if (asciiEqualsIgnoreCase("ANDROID", compositor)) {
                     // Android: the surface wraps the window's ANativeWindow, which SDL exposes as a
                     // window property. Build it directly from that pointer, the way the Wayland path
                     // above takes SDL's two pointers and leaves the surface to Vulkan alone, instead
