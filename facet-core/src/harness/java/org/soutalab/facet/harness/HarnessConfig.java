@@ -107,7 +107,16 @@ public final class HarnessConfig {
     public static boolean bool(String key, boolean harnessDefault) {
         String value = value(key);
         if (value != null) {
-            return Boolean.parseBoolean(asciiTrim(value));
+            String trimmed = asciiTrim(value);
+            // The DebugProps switch grammar, spelled locally because the
+            // harness source set ships as its own artifact and cannot reach
+            // that class: "1"/"true" on, "0"/"false" off, and an
+            // unrecognised value forces off over the harness default.
+            // Boolean.parseBoolean alone read "1" as off, so a leg arming
+            // a harness boolean with =1 got silence with no sign the
+            // instrument never woke. A control or Unicode pad is not
+            // switch whitespace and stays unrecognised.
+            return trimmed.equals("1") || Boolean.parseBoolean(trimmed);
         }
         return enabled() && harnessDefault;
     }
