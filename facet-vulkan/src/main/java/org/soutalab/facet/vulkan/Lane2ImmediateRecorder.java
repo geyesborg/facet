@@ -4540,6 +4540,39 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     final float[] secondSlotBatchRect = new float[4];
 
+    /**
+     * The previous park (q-facet-v040-2587): the group closed before the newest park, kept
+     * with its own reopen sidecars. The A-B-A census definition compares an opening against
+     * the group before the one just closed, so a single park slot - overwritten by the
+     * intervening B close - could never hold A at reopen time. Two parks make A survive
+     * B's close; {@code GuiAbaMergeGate.selectReopenPark} picks which park an offer takes.
+     */
+    ImmediateGroup prevSecondSlotGroup;
+
+    final float[] prevSecondSlotProjection = new float[16];
+
+    int prevSecondSlotClipDepthMode;
+
+    long prevSecondSlotLightGeneration;
+
+    long prevSecondSlotRasterVersion;
+
+    long prevSecondSlotTextureSerial;
+
+    long prevSecondSlotViewportKey;
+
+    org.soutalab.facet.vulkan.VulkanGlTexture prevSecondSlotLightmapImage;
+
+    String prevSecondSlotCensusStack;
+
+    int prevSecondSlotElement;
+
+    int prevSecondSlotSiteTag;
+
+    String prevSecondSlotCallerKey;
+
+    final float[] prevSecondSlotInterveningRect = {Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE};
+
     /** The key of the group before the current one, kept only for the merge census's A-B-A count. */
     int censusPrevGroupFormatId = -1;
 
@@ -25221,6 +25254,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             facet$censusBatchRect(vertexAddress, vertexStride, vertexCount, this.secondSlotBatchRect);
             facet$rectUnion(this.secondSlotInterveningRect, this.secondSlotBatchRect);
         }
+        if (this.prevSecondSlotGroup != null) {
+            // The previous park's intervening union likewise grows with every batch appended
+            // since its park (q-facet-v040-2587): it is the B side for that park's gate.
+            facet$censusBatchRect(vertexAddress, vertexStride, vertexCount, this.secondSlotBatchRect);
+            facet$rectUnion(this.prevSecondSlotInterveningRect, this.secondSlotBatchRect);
+        }
         if (MERGE_CENSUS && retained == null) {
             // The open group's screen rectangle, the union of every batch it took (fast merge or not): what an
             // A-B-A opening has to stay clear of to be merged back into A without changing the picture.
@@ -25240,6 +25279,22 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 || group.geometryLease != null || group.modelRun != null) {
             return;
         }
+        // Shift the current park into the previous park before overwriting it, so the
+        // group before the just-closed one (the A of A-B-A) survives this close
+        // (q-facet-v040-2587; the single-slot overwrite was the 2586 split's root cause).
+        this.prevSecondSlotGroup = this.secondSlotGroup;
+        System.arraycopy(this.secondSlotProjection, 0, this.prevSecondSlotProjection, 0, 16);
+        this.prevSecondSlotClipDepthMode = this.secondSlotClipDepthMode;
+        this.prevSecondSlotLightGeneration = this.secondSlotLightGeneration;
+        this.prevSecondSlotRasterVersion = this.secondSlotRasterVersion;
+        this.prevSecondSlotTextureSerial = this.secondSlotTextureSerial;
+        this.prevSecondSlotViewportKey = this.secondSlotViewportKey;
+        this.prevSecondSlotLightmapImage = this.secondSlotLightmapImage;
+        this.prevSecondSlotCensusStack = this.secondSlotCensusStack;
+        this.prevSecondSlotElement = this.secondSlotElement;
+        this.prevSecondSlotSiteTag = this.secondSlotSiteTag;
+        this.prevSecondSlotCallerKey = this.secondSlotCallerKey;
+        System.arraycopy(this.secondSlotInterveningRect, 0, this.prevSecondSlotInterveningRect, 0, 4);
         this.secondSlotGroup = group;
         System.arraycopy(this.currentGroupProjection, 0, this.secondSlotProjection, 0, 16);
         this.secondSlotClipDepthMode = this.currentGroupClipDepthMode;
@@ -25267,14 +25322,109 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     boolean facet$tryReopenSecondSlot(int formatId, int boundTexture, long stateKey, int drawMode,
             float offerPointSize, float drawnLineWidth, PreparedImmediate prepared, int[] state,
             Object retained, long vertexAddress, int vertexStride, int vertexCount, float[] offerUnit1Tint) {
+        if (this.secondSlotGroup == null && this.prevSecondSlotGroup == null) {
+            facet$noteAbaReopenFailure("xtab-aba-reopen-fail-slot-null");
+            return false;
+        }
+        // The A-B-A seat (q-facet-v040-2587): the offer's key is compared against both parks
+        // and GuiAbaMergeGate.selectReopenPark fixes the attempt order - the previous park
+        // is the A that the single-slot wiring could never reach. A failed first attempt
+        // still leaves the other park its chance; the census reason recorded is the most
+        // specific one (a key-matching park's refusal outranks a plain key mismatch).
+        boolean newestKey = this.secondSlotGroup != null && GuiAbaMergeGate.keyMatches(
+                this.secondSlotGroup.formatId, this.secondSlotGroup.texture,
+                this.secondSlotGroup.stateKey, formatId, boundTexture, stateKey);
+        boolean prevKey = this.prevSecondSlotGroup != null && GuiAbaMergeGate.keyMatches(
+                this.prevSecondSlotGroup.formatId, this.prevSecondSlotGroup.texture,
+                this.prevSecondSlotGroup.stateKey, formatId, boundTexture, stateKey);
+        int first = GuiAbaMergeGate.selectReopenPark(newestKey, prevKey);
+        int reason = -1;
+        for (int step = 0; step < 2; step++) {
+            int park = step == 0 ? Math.max(first, 0) : 1 - Math.max(first, 0);
+            if (park == 0 && this.secondSlotGroup == null) continue;
+            if (park == 1 && this.prevSecondSlotGroup == null) continue;
+            if (park == 1) facet$swapSecondSlotParks();
+            int attempt = facet$attemptReopenSecondSlot(formatId, boundTexture, stateKey, drawMode,
+                    offerPointSize, drawnLineWidth, prepared, state, retained, vertexAddress,
+                    vertexStride, vertexCount, offerUnit1Tint);
+            if (park == 1) facet$swapSecondSlotParks();
+            if (attempt == 0) return true;
+            if (reason < 0 || (reason == 1 && attempt != 1)) reason = attempt;
+        }
+        facet$noteAbaReopenFailure(reason == 2 ? "xtab-aba-reopen-fail-state-mismatch"
+                : reason == 3 ? "xtab-aba-reopen-fail-gate-fail"
+                : reason == 4 ? "xtab-aba-reopen-fail-drained"
+                : reason == 5 ? "xtab-aba-reopen-fail-unavailable"
+                : "xtab-aba-reopen-fail-key-mismatch");
+        return false;
+    }
+
+    /** One reopen failure, counted by reason under the merge census (q-facet-v040-2587). */
+    void facet$noteAbaReopenFailure(String term) {
+        if (MERGE_CENSUS) this.mergeRefusal(term);
+    }
+
+    /** Exchanges the newest and previous parks, sidecars included (q-facet-v040-2587). */
+    void facet$swapSecondSlotParks() {
+        ImmediateGroup group = this.secondSlotGroup;
+        this.secondSlotGroup = this.prevSecondSlotGroup;
+        this.prevSecondSlotGroup = group;
+        float[] projection = this.secondSlotProjection.clone();
+        System.arraycopy(this.prevSecondSlotProjection, 0, this.secondSlotProjection, 0, 16);
+        System.arraycopy(projection, 0, this.prevSecondSlotProjection, 0, 16);
+        int clip = this.secondSlotClipDepthMode;
+        this.secondSlotClipDepthMode = this.prevSecondSlotClipDepthMode;
+        this.prevSecondSlotClipDepthMode = clip;
+        long light = this.secondSlotLightGeneration;
+        this.secondSlotLightGeneration = this.prevSecondSlotLightGeneration;
+        this.prevSecondSlotLightGeneration = light;
+        long raster = this.secondSlotRasterVersion;
+        this.secondSlotRasterVersion = this.prevSecondSlotRasterVersion;
+        this.prevSecondSlotRasterVersion = raster;
+        long serial = this.secondSlotTextureSerial;
+        this.secondSlotTextureSerial = this.prevSecondSlotTextureSerial;
+        this.prevSecondSlotTextureSerial = serial;
+        long viewport = this.secondSlotViewportKey;
+        this.secondSlotViewportKey = this.prevSecondSlotViewportKey;
+        this.prevSecondSlotViewportKey = viewport;
+        org.soutalab.facet.vulkan.VulkanGlTexture image = this.secondSlotLightmapImage;
+        this.secondSlotLightmapImage = this.prevSecondSlotLightmapImage;
+        this.prevSecondSlotLightmapImage = image;
+        String stack = this.secondSlotCensusStack;
+        this.secondSlotCensusStack = this.prevSecondSlotCensusStack;
+        this.prevSecondSlotCensusStack = stack;
+        int element = this.secondSlotElement;
+        this.secondSlotElement = this.prevSecondSlotElement;
+        this.prevSecondSlotElement = element;
+        int tag = this.secondSlotSiteTag;
+        this.secondSlotSiteTag = this.prevSecondSlotSiteTag;
+        this.prevSecondSlotSiteTag = tag;
+        String caller = this.secondSlotCallerKey;
+        this.secondSlotCallerKey = this.prevSecondSlotCallerKey;
+        this.prevSecondSlotCallerKey = caller;
+        float[] rect = this.secondSlotInterveningRect.clone();
+        System.arraycopy(this.prevSecondSlotInterveningRect, 0, this.secondSlotInterveningRect, 0, 4);
+        System.arraycopy(rect, 0, this.prevSecondSlotInterveningRect, 0, 4);
+    }
+
+    /**
+     * One reopen attempt against the newest park. Returns 0 on success, otherwise the
+     * refusal reason: 1 key mismatch, 2 state mismatch, 3 gate fail, 4 drained by a flush,
+     * 5 unavailable (the offer or the park lacks the state a reopen keys on).
+     */
+    int facet$attemptReopenSecondSlot(int formatId, int boundTexture, long stateKey, int drawMode,
+            float offerPointSize, float drawnLineWidth, PreparedImmediate prepared, int[] state,
+            Object retained, long vertexAddress, int vertexStride, int vertexCount, float[] offerUnit1Tint) {
         ImmediateGroup slot = this.secondSlotGroup;
         if (slot == null || retained != null || prepared == null || state == null || slot.state == null
                 || slot.prepared == null) {
-            return false;
+            return 5;
         }
         if (!GuiAbaMergeGate.keyMatches(slot.formatId, slot.texture, slot.stateKey,
-                formatId, boundTexture, stateKey)
-                || slot.drawMode != drawMode
+                formatId, boundTexture, stateKey)) {
+            return 1;
+        }
+        if (slot.drawMode != drawMode
                 || facet$pointSizesDiffer(slot.pointSize, offerPointSize)
                 || slot.lineWidth != drawnLineWidth
                 || slot.target != this.targetRegistry.currentIdentity()
@@ -25290,7 +25440,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 || (VulkanImmediateFormats.samplesTexture(formatId)
                         && this.secondSlotTextureSerial != (boundTexture == 0 ? Long.MIN_VALUE
                                 : VulkanTextureRegistry.captureStore().textureUploadSerial(boundTexture, 0)))) {
-            return false;
+            return 2;
         }
         facet$censusBatchRect(vertexAddress, vertexStride, vertexCount, this.secondSlotBatchRect);
         boolean orderFree = GuiAbaMergeGate.orderFree(this.immediateState.blendEnabled(),
@@ -25300,18 +25450,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (!GuiAbaMergeGate.canMergeIntoSecondSlot(
                 org.soutalab.facet.vulkan.FramePassTimings.guiSectionActive(),
                 GUI_ABA_SECOND_SLOT, true, orderFree, disjoint)) {
-            return false;
+            return 3;
         }
         if (!this.immediateGroups.remove(slot)) {
             // The flush drained the parked group first: it may already be recorded or
             // submitted, so it is gone for reopen purposes.
             this.secondSlotGroup = null;
-            return false;
+            return 4;
         }
         facet$restoreSecondSlot(slot);
         this.secondSlotGroup = null;
         if (MERGE_CENSUS) this.mergeRefusal("xtab-aba-reopened");
-        return true;
+        return 0;
     }
 
     /** Restores the parked group's open-group state; the counterpart of the creation block. */
