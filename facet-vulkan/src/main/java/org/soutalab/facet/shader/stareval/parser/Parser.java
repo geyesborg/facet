@@ -225,6 +225,17 @@ public class Parser {
 		if (top instanceof IdToken) {
 			this.pop();
 			this.push(new FunctionCall(((IdToken) top).getId(), args.tokens));
+		} else if (top instanceof ExpressionElement) {
+			// A complete expression directly before '(' is juxtaposition,
+			// not a call or a bracketed subexpression: 1(2), a.b(1),
+			// (1)(2) and f(1)(2) used to push only the bracket contents
+			// and silently drop the left side, so the custom uniform
+			// evaluated the argument instead of refusing like a b does.
+			// Only an identifier (call, above), an operator awaiting its
+			// operand, an enclosing argument list, or nothing may precede
+			// a bracketed expression.
+			throw new UnexpectedTokenException(
+					"Expected an operator before '(' after a complete expression", index);
 		} else {
 			if (args.tokens.isEmpty()) {
 				throw new MissingTokenException("Encountered empty brackets that aren't a call", index);
