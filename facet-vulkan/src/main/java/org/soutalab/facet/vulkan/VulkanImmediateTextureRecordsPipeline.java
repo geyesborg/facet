@@ -148,9 +148,35 @@ public final class VulkanImmediateTextureRecordsPipeline {
 
     /**
      * {@return the probe colour as an ARGB long} for a {@code facet.jm.tileFill} value of
-     * exactly eight hex digits, or 0 (instrument off) for anything else. Pure, so the
-     * contract test judges it without a device.
+     * exactly eight hex digits, or 0 (instrument off) for anything else. Token whitespace
+     * and digits are ASCII: {@code Long.parseLong} alone would accept Unicode decimal
+     * digits and arm the instrument on a Unicode-digit colour, even though a control- or
+     * em-space-padded colour already refuses. Pure, so the contract test judges it
+     * without a device.
      */
+    // Colour digits are ASCII hex: Long.parseLong alone also accepts
+    // Unicode decimal digits (Character.digit: fullwidth, Arabic-Indic,
+    // Devanagari), so a garbled tile-fill colour armed the instrument
+    // as the canonical colour instead of refusing like a control-padded
+    // colour. The optional ASCII sign and lowercase hex parse as
+    // before, and malformed values still throw into the catch below.
+    private static long parseAsciiLongHex(String value) {
+        int start = value.startsWith("+") || value.startsWith("-") ? 1 : 0;
+        if (start == value.length()) {
+            throw new NumberFormatException(value);
+        }
+        for (int i = start; i < value.length(); i++) {
+            char c = value.charAt(i);
+            boolean digit = (c >= '0' && c <= '9')
+                    || (c >= 'a' && c <= 'f')
+                    || (c >= 'A' && c <= 'F');
+            if (!digit) {
+                throw new NumberFormatException(value);
+            }
+        }
+        return Long.parseLong(value, 16);
+    }
+
     static long parseTileFillArgb(String value) {
         if (value == null) {
             return 0L;
@@ -160,7 +186,7 @@ public final class VulkanImmediateTextureRecordsPipeline {
             return 0L;
         }
         try {
-            return Long.parseLong(trimmed, 16) & 0xFFFFFFFFL;
+            return parseAsciiLongHex(trimmed) & 0xFFFFFFFFL;
         } catch (NumberFormatException ignored) {
             return 0L;
         }
