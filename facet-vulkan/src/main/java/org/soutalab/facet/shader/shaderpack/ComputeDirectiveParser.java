@@ -72,10 +72,9 @@ public class ComputeDirectiveParser {
 		}
 
 		try {
-			float scaleX = Float.parseFloat(parts.get(0));
-			float scaleY = Float.parseFloat(parts.get(1));
-			// Float.parseFloat also accepts Infinity/NaN spellings and
-			// overflowing literals (1e40) yield Infinity. A non-finite or
+			float scaleX = ConstDirectiveParser.parseGlslFloat(parts.get(0));
+			float scaleY = ConstDirectiveParser.parseGlslFloat(parts.get(1));
+			// Overflowing literals (1e40) yield Infinity. A non-finite or
 			// non-positive fraction of the extent is not a dispatch shape:
 			// Infinity would cast to Integer.MAX_VALUE workgroups at
 			// dispatch. Refuse it like a malformed directive, leaving the
