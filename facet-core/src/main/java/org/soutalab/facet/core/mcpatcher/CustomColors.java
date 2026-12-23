@@ -98,7 +98,7 @@ public final class CustomColors {
                     continue;
                 }
                 Integer biomeColour = parseHex(e.getValue().get(e.getValue().size() - 1));
-                String biome = asciiTrim(e.getKey().substring(prefix.length())).toLowerCase(Locale.ROOT);
+                String biome = asciiLowerCase(asciiTrim(e.getKey().substring(prefix.length())));
                 // An empty biome segment (grass.=RRGGBB) can never match
                 // the name resolve() looks up; storing it under "" would
                 // count the key honoured while the colour stays dead.
@@ -224,8 +224,11 @@ public final class CustomColors {
     // equalsIgnoreCase/regionMatches(ignoreCase) also fold Unicode
     // case, so a long-s or dotless-i spelling of grass/lilypad landed as
     // the known key instead of staying unsupported like any other
-    // mistyped key. Match ASCII-only; the biome segment after a
-    // channel prefix is still lowercased as before.
+    // mistyped key. Match ASCII-only. The biome segment after a
+    // channel prefix and the lookup name are lowercased ASCII-only
+    // too: String.toLowerCase also folds the Kelvin sign (U+212A)
+    // to k, so a kelvin-spelled biome key matched the real biome
+    // instead of staying a differing name.
     private static boolean equalsAsciiIgnoreCase(String a, String b) {
         return a.length() == b.length() && startsWithAsciiIgnoreCase(a, b);
     }
@@ -244,6 +247,14 @@ public final class CustomColors {
 
     private static char asciiLower(char c) {
         return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
+    }
+
+    private static String asciiLowerCase(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            out.append(asciiLower(text.charAt(i)));
+        }
+        return out.toString();
     }
 
     /**
@@ -283,7 +294,7 @@ public final class CustomColors {
                        int vanillaFallback) {
         Map<String, Integer> perBiome = biomeFixed.get(channel);
         if (perBiome != null && biomeName != null) {
-            String name = biomeName.toLowerCase(Locale.ROOT);
+            String name = asciiLowerCase(biomeName);
             int colon = name.indexOf(':');
             if (colon >= 0) {
                 name = name.substring(colon + 1);
