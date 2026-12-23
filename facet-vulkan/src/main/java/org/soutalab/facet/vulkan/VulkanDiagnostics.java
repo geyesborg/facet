@@ -31,26 +31,20 @@ public final class VulkanDiagnostics {
      */
     private static final boolean ENABLED = facet$resolveEnabled(System.getProperty(PROPERTY));
 
-    /** The launch-time resolution: an explicit property value decides; absent means off. */
+    /**
+     * The launch-time resolution: an explicit property value decides; absent
+     * means off. Resolved through the {@code DebugProps} switch grammar -
+     * {@code 1}/{@code true} on, {@code 0}/{@code false} off, surrounding
+     * ASCII whitespace ignored, unset or unrecognised off.
+     * {@code Boolean.parseBoolean} read {@code "1"} as off, so a leg arming
+     * the repeating diagnostic lines with
+     * {@code -Dfacet.vulkan.diagnostics=1} got silence with no sign the
+     * instrument never woke, the silent shape {@code DebugProps} exists to
+     * repair. A control or Unicode pad is not switch whitespace and stays
+     * unrecognised.
+     */
     static boolean facet$resolveEnabled(String explicit) {
-        return explicit != null && Boolean.parseBoolean(asciiTrim(explicit));
-    }
-
-    /** Trims ASCII whitespace only; a control pad is kept, like an em-space pad. */
-    private static String asciiTrim(String value) {
-        int start = 0;
-        int end = value.length();
-        while (start < end && isAsciiWhitespace(value.charAt(start))) {
-            start++;
-        }
-        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
-            end--;
-        }
-        return value.substring(start, end);
-    }
-
-    private static boolean isAsciiWhitespace(char c) {
-        return c == ' ' || c == '\t' || c == '\n' || c == '\u000b' || c == '\f' || c == '\r';
+        return org.soutalab.facet.core.DebugProps.parse(explicit, false);
     }
 
     /**
