@@ -555,35 +555,18 @@ final class PackGpuVertexRepack implements AutoCloseable {
     }
 
     /**
-     * Whether a written switch value leaves GPU vertex repack enabled: only
-     * an ASCII any-case {@code false} disables it. {@code String.equalsIgnoreCase}
-     * also folds Unicode case, so a long-s spelling (fal\u017fe) disabled
-     * GPU vertex repack instead of reading as an unrecognised value and
-     * staying enabled like any other mistyped opt-out. Pure and
+     * Whether a written switch value leaves GPU vertex repack enabled,
+     * resolved through {@link DebugProps}, the tree's one boolean
+     * {@code -D} parse, with an on default: {@code "0"} and {@code "false"}
+     * (any ASCII case, ASCII pad ignored) disable it, while unset,
+     * unrecognised, long-s ({@code fal\u017fe}) and control/Unicode-padded
+     * values stay enabled. The previous local read only recognised an exact
+     * ASCII any-case {@code false}, so {@code =0} and a padded
+     * {@code " false "} silently left the repacker on. Pure and
      * package-private so the contract test can drive it.
      */
     static boolean gpuVertexRepackPropertyEnabled(String prop) {
-        return !asciiEqualsIgnoreCase("false", prop);
-    }
-
-    private static boolean asciiEqualsIgnoreCase(String expected, String value) {
-        if (value == null || value.length() != expected.length()) {
-            return false;
-        }
-        for (int i = 0; i < expected.length(); i++) {
-            char a = expected.charAt(i);
-            char b = value.charAt(i);
-            if (a >= 'A' && a <= 'Z') {
-                a = (char) (a + ('a' - 'A'));
-            }
-            if (b >= 'A' && b <= 'Z') {
-                b = (char) (b + ('a' - 'A'));
-            }
-            if (a != b) {
-                return false;
-            }
-        }
-        return true;
+        return DebugProps.parse(prop, true);
     }
 
     static boolean isGrowthLogEnabledByProperty() {
