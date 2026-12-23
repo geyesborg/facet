@@ -90,8 +90,8 @@ public final class CustomColors {
                 // The channel segment is a known key, recognised in any
                 // case like the bare channel key; the biome segment
                 // after it is lowercased below either way.
-                if (!e.getKey().regionMatches(true, 0, prefix, 0, prefix.length())
-                        || e.getKey().equalsIgnoreCase(channel.key + ".palette")) {
+                if (!startsWithAsciiIgnoreCase(e.getKey(), prefix)
+                        || equalsAsciiIgnoreCase(e.getKey(), channel.key + ".palette")) {
                     continue;
                 }
                 if (e.getValue().isEmpty()) {
@@ -133,7 +133,7 @@ public final class CustomColors {
         }
         String found = null;
         for (Map.Entry<String, List<String>> e : props.asMap().entrySet()) {
-            if (e.getKey().equalsIgnoreCase(key) && !e.getValue().isEmpty()) {
+            if (equalsAsciiIgnoreCase(e.getKey(), key) && !e.getValue().isEmpty()) {
                 found = e.getValue().get(e.getValue().size() - 1);
             }
         }
@@ -218,6 +218,32 @@ public final class CustomColors {
     /** The colormap path a pack declared for a channel, or null. */
     public String palettePath(Channel channel) {
         return palettePaths.get(channel);
+    }
+
+    // Known keys are fixed ASCII words recognised in any ASCII case.
+    // equalsIgnoreCase/regionMatches(ignoreCase) also fold Unicode
+    // case, so a long-s or dotless-i spelling of grass/lilypad landed as
+    // the known key instead of staying unsupported like any other
+    // mistyped key. Match ASCII-only; the biome segment after a
+    // channel prefix is still lowercased as before.
+    private static boolean equalsAsciiIgnoreCase(String a, String b) {
+        return a.length() == b.length() && startsWithAsciiIgnoreCase(a, b);
+    }
+
+    private static boolean startsWithAsciiIgnoreCase(String text, String prefix) {
+        if (text.length() < prefix.length()) {
+            return false;
+        }
+        for (int i = 0; i < prefix.length(); i++) {
+            if (asciiLower(text.charAt(i)) != asciiLower(prefix.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static char asciiLower(char c) {
+        return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
     }
 
     /**
@@ -316,22 +342,22 @@ public final class CustomColors {
 
     private boolean isHonoured(String key, String value) {
         for (Channel channel : Channel.values()) {
-            if (key.equalsIgnoreCase(channel.key)) {
+            if (equalsAsciiIgnoreCase(key, channel.key)) {
                 return parseHex(value) != null;
             }
-            if (key.equalsIgnoreCase(channel.key + ".palette")) {
+            if (equalsAsciiIgnoreCase(key, channel.key + ".palette")) {
                 return value != null && !isAsciiBlank(value) && !hasTraversalSegment(asciiTrim(value));
             }
             String prefix = channel.key + ".";
-            if (key.regionMatches(true, 0, prefix, 0, prefix.length())) {
+            if (startsWithAsciiIgnoreCase(key, prefix)) {
                 return !isAsciiBlank(key.substring(channel.key.length() + 1))
                         && parseHex(value) != null;
             }
         }
-        if (key.equalsIgnoreCase("lilypad")) {
+        if (equalsAsciiIgnoreCase(key, "lilypad")) {
             return parseHex(value) != null;
         }
-        if (key.equalsIgnoreCase("palette.format")) {
+        if (equalsAsciiIgnoreCase(key, "palette.format")) {
             // vanilla is the sampling resolve() already performs;
             // grid stays unsupported until its consumer seat lands.
             return "vanilla".equals(parsePaletteFormat(value));
