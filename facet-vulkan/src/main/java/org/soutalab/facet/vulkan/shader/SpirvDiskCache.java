@@ -10,6 +10,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
+import org.soutalab.facet.core.DebugProps;
 
 /**
  * Disk cache for compiled SPIR-V, keyed by the SHA-256 of the lowered GLSL source (A-to-B plan,
@@ -59,32 +60,12 @@ public final class SpirvDiskCache {
     }
 
     static boolean enabled() {
-        // ASCII case only: String.equalsIgnoreCase also folds Unicode
-        // case, so a long-s spelling (fal\u017fe) disabled the cache
-        // instead of reading as an unrecognised value and staying
-        // enabled like any other mistyped opt-out.
-        return !asciiEqualsIgnoreCase("false",
-                System.getProperty("facet.spirvCache.enabled", "true"));
-    }
-
-    private static boolean asciiEqualsIgnoreCase(String expected, String value) {
-        if (value == null || value.length() != expected.length()) {
-            return false;
-        }
-        for (int i = 0; i < expected.length(); i++) {
-            char a = expected.charAt(i);
-            char b = value.charAt(i);
-            if (a >= 'A' && a <= 'Z') {
-                a = (char) (a + ('a' - 'A'));
-            }
-            if (b >= 'A' && b <= 'Z') {
-                b = (char) (b + ('a' - 'A'));
-            }
-            if (a != b) {
-                return false;
-            }
-        }
-        return true;
+        // Through DebugProps, the tree's one boolean -D parse: "1"/"true"
+        // (any ASCII case) on, "0"/"false" off, ASCII pad ignored, and an
+        // unset or unrecognised value (a long-s spelling included) resolves
+        // to the default - enabled. Reading only exact "false" here left
+        // =0 and a padded " false " silently keeping the cache on.
+        return DebugProps.bool("facet.spirvCache.enabled", true);
     }
 
     /** The cache directory, resolved per call so the property can redirect it (tests do). */
