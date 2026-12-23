@@ -11,7 +11,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * as asked instead of raw {@code Boolean.parseBoolean} silently reading
  * them as off at both dump sites ({@code compat_shaders} here and
  * {@code ffp_shaders} in {@code ShaderManager}, which resolves through
- * this same seam). Drives the pure production seam;
+ * the same {@code DebugProps} grammar directly). Drives the pure
+ * production seam;
  * unset/unrecognised values and control/Unicode pads stay off.
  */
 class CompatShaderTransformerDumpShadersGrammarContractTest {

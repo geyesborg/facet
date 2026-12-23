@@ -110,8 +110,12 @@ public class CompatShaderTransformer {
      * {@code =1} and a padded {@code " true "} dump shaders as asked
      * instead of raw {@code Boolean.parseBoolean} silently reading them
      * as off. Both dump sites (this class's {@code compat_shaders} and
-     * {@code ShaderManager}'s {@code ffp_shaders}) resolve through here,
-     * so the two dumps cannot disagree. Unset/unrecognised stays off.
+     * {@code ShaderManager}'s {@code ffp_shaders}) resolve through the
+     * same {@link DebugProps} grammar, so the two dumps cannot disagree.
+     * {@code ShaderManager} calls {@code DebugProps} directly rather than
+     * this seam, because loading this class requires its ANTLR-based
+     * parser, which is absent on the forge122 test classpath.
+     * Unset/unrecognised stays off.
      */
     public static boolean dumpShaders(String raw) {
         return DebugProps.parse(raw, false);

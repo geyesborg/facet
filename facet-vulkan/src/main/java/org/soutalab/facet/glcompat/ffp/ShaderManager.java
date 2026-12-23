@@ -11,7 +11,7 @@ package org.soutalab.facet.glcompat.ffp;
 
 import org.soutalab.facet.glcompat.gtnh.client.renderer.vertex.VertexFlags;
 import org.soutalab.facet.glcompat.gtnh.client.renderer.vertex.VertexFormat;
-import org.soutalab.facet.glcompat.CompatShaderTransformer;
+import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.glcompat.CompatUniformManager;
 import org.soutalab.facet.glcompat.CoverageDiscard;
 import org.soutalab.facet.glcompat.DepthPeel;
@@ -69,7 +69,14 @@ public final class ShaderManager {
     }
 
     private void configureCacheDump() {
-        if (CompatShaderTransformer.dumpShaders(System.getProperty("angelica.dumpShaders"))) {
+        // Resolve through DebugProps directly, not through
+        // CompatShaderTransformer.dumpShaders: loading that class pulls in
+        // its ANTLR-based shader parser, which is absent on the forge122
+        // test classpath, so routing this constructor through it made every
+        // GL-context test fail with NoClassDefFoundError
+        // (org/antlr/v4/runtime/tree/ParseTree). The grammar is the same
+        // one seam (DebugProps) either way.
+        if (DebugProps.parse(System.getProperty("angelica.dumpShaders"), false)) {
             cache.setDumpDir(Paths.get("ffp_shaders"));
         }
     }
