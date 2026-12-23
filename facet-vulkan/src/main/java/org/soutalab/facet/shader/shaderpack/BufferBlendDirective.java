@@ -70,8 +70,11 @@ record BufferBlendDirective(String key, String value, String program, BufferBlen
 		// Target names are fixed known tokens too: COLORTEX0 and
 		// GCOLOR name the same buffers as their canonical spellings,
 		// like the off value and factor names already fold case.
+		// ASCII case only: equalsIgnoreCase also folds Unicode case,
+		// so a long-s or dotless-i spelling of composite landed as
+		// that buffer instead of warn-and-drop as an unknown target.
 		for (int i = 0; i < PackRenderTargetDirectives.LEGACY_RENDER_TARGETS.size(); i++) {
-			if (PackRenderTargetDirectives.LEGACY_RENDER_TARGETS.get(i).equalsIgnoreCase(target)) {
+			if (asciiEqualsIgnoreCase(PackRenderTargetDirectives.LEGACY_RENDER_TARGETS.get(i), target)) {
 				return i;
 			}
 		}
@@ -91,6 +94,22 @@ record BufferBlendDirective(String key, String value, String program, BufferBlen
 		}
 		ShaderLogger.LOGGER.warn("Dropping blend directive '{}': unknown buffer target '{}'", key, target);
 		return -1;
+	}
+
+	private static boolean asciiEqualsIgnoreCase(String expected, String actual) {
+		if (expected.length() != actual.length()) {
+			return false;
+		}
+		for (int i = 0; i < expected.length(); i++) {
+			if (asciiLower(expected.charAt(i)) != asciiLower(actual.charAt(i))) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static char asciiLower(char c) {
+		return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
 	}
 
 	private static GlBlendState parseFactors(String key, String value) {
