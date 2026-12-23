@@ -25503,6 +25503,17 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     boolean debugAtlasQuadDone;
 
+    /** {@return the announce-large extent} as width/height; unreadable values throw as before. */
+    static int[] facet$parseAnnounceLarge(String large) {
+        String[] parts = large.toLowerCase(java.util.Locale.ROOT).split("x");
+        // Property whitespace is ASCII: String.trim also removes every
+        // control at or below space, so a control-padded extent
+        // canonicalised and announced the atlas-sized image instead of
+        // reading as unreadable and being refused.
+        return new int[] {Integer.parseInt(facet$asciiTrim(parts[0])),
+                Integer.parseInt(facet$asciiTrim(parts[1]))};
+    }
+
     public static void facet$requestDebugMirror(int glTextureId) {
         DEBUG_MIRROR_GL_ID = glTextureId;
     }
@@ -25569,9 +25580,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // the atlas. -Dfacet.debug.announceLarge=4096x4224
             this.debugAnnounceDone = true;
             try {
-                String[] parts = large.toLowerCase(java.util.Locale.ROOT).split("x");
-                int width = Integer.parseInt(parts[0].trim());
-                int height = Integer.parseInt(parts[1].trim());
+                int[] extent = facet$parseAnnounceLarge(large);
+                int width = extent[0];
+                int height = extent[1];
                 java.awt.image.BufferedImage image =
                         new java.awt.image.BufferedImage(width, height, java.awt.image.BufferedImage.TYPE_INT_ARGB);
                 System.out.println("[Facet] FACET_DEBUG_ANNOUNCE id=9999 size=" + width + "x" + height);
