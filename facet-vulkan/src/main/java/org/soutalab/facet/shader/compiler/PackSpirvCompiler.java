@@ -661,6 +661,26 @@ public interface PackSpirvCompiler {
         return org.soutalab.facet.core.DebugProps.parse(selected, false);
     }
 
+    /**
+     * Whether the {@code facet.pack.fp16TypeLevel} type-level FP16 rewrite
+     * (#643) is selected. The key is registered in
+     * {@code FacetDebugFlags.REGISTERED_PROPERTIES} as a direct property, but
+     * it was read only through {@code FacetDebugFlags.probeBool}, which
+     * searches the {@code facet.debug.probes} token list and never the direct
+     * property - so {@code -Dfacet.pack.fp16TypeLevel=true} was silently
+     * ignored and the value-level pass ran instead of the type-level rewrite
+     * the leg asked for, with nothing distinguishing the two in the FP16
+     * readout. A non-blank direct value now wins, an ASCII-blank direct value
+     * falls through to the probe token (the {@link #noFp16} precedent), and
+     * probe-only configurations resolve exactly as before, through the same
+     * {@code DebugProps.parse} grammar {@code probeBool} used. Pure and
+     * package-visible so the contract test can drive it.
+     */
+    static boolean fp16TypeLevel(String direct, String probe) {
+        String selected = direct != null && !asciiTrim(direct).isEmpty() ? direct : probe;
+        return org.soutalab.facet.core.DebugProps.parse(selected, false);
+    }
+
     private static boolean isFp16Excluded(String programName) {
         if (FP16_EXCLUDED_PROGRAMS.contains(programName)) {
             return true;
@@ -923,7 +943,8 @@ public interface PackSpirvCompiler {
                         depthBindings.add(binding.binding());
                     }
                 }
-                if (org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.fp16TypeLevel")
+                if (fp16TypeLevel(System.getProperty("facet.pack.fp16TypeLevel"),
+                        org.soutalab.facet.core.FacetDebugFlags.probeString("facet.pack.fp16TypeLevel"))
                         && org.soutalab.facet.shader.features.Fp16DeviceCap.shaderFloat16Enabled()) {
                     fragWords = SpirvFp16Convert.convertFragment(fragWords, depthBindings).words();
                 } else if (fp16Caps.shaderFloat16Supported() && fp16SizeEligible) {
