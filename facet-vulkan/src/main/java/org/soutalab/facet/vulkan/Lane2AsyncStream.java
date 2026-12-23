@@ -24,6 +24,7 @@ final class Lane2AsyncStream {
 
     private static final int RING_CAPACITY = 1024;
     private static final int RING_MASK = RING_CAPACITY - 1;
+    static final long DRAIN_BACKSTOP_NANOS = 10_000_000L;
 
     private final ImmediateGroup[] ringGroups = new ImmediateGroup[RING_CAPACITY];
     private final Object[] ringArrayPipelines = new Object[RING_CAPACITY];
@@ -32,6 +33,10 @@ final class Lane2AsyncStream {
     private final AtomicLong head = new AtomicLong(0L);
     private final AtomicLong tail = new AtomicLong(0L);
     private final AtomicInteger waiter = new AtomicInteger(0);
+    /** The thread parked in {@link #drain()}, or null; the worker unparks it at {@link #drainTarget}. */
+    private volatile Thread drainWaiter;
+    /** The tail position {@link #drainWaiter} waits for; written before the waiter is published. */
+    private volatile long drainTarget;
     private volatile boolean shutdown;
     private volatile ImmediateRecordsPipelines recordsPipelines;
 
@@ -42,6 +47,8 @@ final class Lane2AsyncStream {
     long enqueuedArrayPrewarm;
     long distanceHits;
     long distanceFallbacks;
+    /** Times a drain parked; one per drain that outlasts its spins, unless a wake was spurious. */
+    long drainParks;
 
     Lane2AsyncStream(ImmediateRecordsPipelines recordsPipelines) {
         this.recordsPipelines = recordsPipelines;
@@ -91,7 +98,9 @@ final class Lane2AsyncStream {
         this.ringGroups[slot] = wantDistance ? group : null;
         this.ringArrayPipelines[slot] = arrayCandidate;
         this.ringArrayLayouts[slot] = arrayLayout;
-        this.head.lazySet(h + 1L);
+        // A full volatile store, not lazySet: the read of the waiter flag below must not pass it, or the
+        // worker parks on an empty ring while this side still reads it as awake and skips the unpark.
+        this.head.set(h + 1L);
         if (wantDistance) {
             this.enqueuedDistance++;
         }
@@ -106,6 +115,10 @@ final class Lane2AsyncStream {
     /**
      * Waits until all previously offered packets have been processed by the worker thread.
      * Must be called before retiring/freeing meshes or tearing down Vulkan pipelines.
+     *
+     * <p>The worker unparks this thread when it reaches the target. The park's timeout is only a backstop:
+     * polling with a short timeout instead overslept, because Windows rounds a 50 us park up to its timer
+     * period, 0.5 to 2 ms here, long after the worker had finished.
      */
     void drain() {
         long target = this.head.get();
@@ -115,14 +128,21 @@ final class Lane2AsyncStream {
         if (this.waiter.get() != 0) {
             LockSupport.unpark(this.worker);
         }
-        int spins = 0;
-        while (this.tail.get() < target && !this.shutdown) {
-            if (spins < 64) {
-                Thread.onSpinWait();
-                spins++;
-            } else {
-                LockSupport.parkNanos(50_000L);
+        for (int spin = 0; spin < 64; spin++) {
+            Thread.onSpinWait();
+            if (this.tail.get() >= target) {
+                return;
             }
+        }
+        this.drainTarget = target;
+        this.drainWaiter = Thread.currentThread();
+        try {
+            while (this.tail.get() < target && !this.shutdown) {
+                this.drainParks++;
+                LockSupport.parkNanos(DRAIN_BACKSTOP_NANOS);
+            }
+        } finally {
+            this.drainWaiter = null;
         }
     }
 
@@ -201,7 +221,13 @@ final class Lane2AsyncStream {
                     // Fail-safe: synchronous draw path will compute distance / pipeline if worker failed.
                 }
                 t++;
-                this.tail.lazySet(t);
+                // A full volatile store, so the waiter read below cannot pass it: either this side sees the
+                // drainer, or the drainer's re-check after publishing itself sees this tail.
+                this.tail.set(t);
+                Thread drainer = this.drainWaiter;
+                if (drainer != null && t >= this.drainTarget) {
+                    LockSupport.unpark(drainer);
+                }
             }
         }
     }
