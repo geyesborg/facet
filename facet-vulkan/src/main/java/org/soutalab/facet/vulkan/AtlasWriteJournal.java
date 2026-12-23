@@ -139,7 +139,7 @@ final class AtlasWriteJournal {
     // and neither means the bound image is not this image at all.
     // ------------------------------------------------------------------
 
-    /** Arms the poison control: {@code -Dfacet.debug.atlasPoisonCells=true} for the default pair, or {@code u,v:u,v}. */
+    /** Arms the poison control: {@code -Dfacet.debug.atlasPoisonCells=true} (or {@code =1}, the {@code DebugProps} arming spelling) for the default pair, or {@code u,v:u,v}. */
     static final String POISON_PROPERTY = "facet.debug.atlasPoisonCells";
     /** The default poison cells: the concrete cell and the missingno cell of the R-125 symptom. */
     private static final int[][] DEFAULT_POISON_CELLS = {{11, 6}, {26, 25}};
@@ -150,7 +150,8 @@ final class AtlasWriteJournal {
 
     /**
      * Parses the poison property: {@code null} (unarmed) for an unset, empty or malformed
-     * value, the default pair for {@code "true"}, and the parsed cells for
+     * value, the default pair for {@code "true"} / {@code "1"} (the arming spellings every
+     * {@code facet.*} switch accepts through {@code DebugProps}), and the parsed cells for
      * {@code "u,v"} / {@code "u,v:u,v"} (at most two cells - there are two colours).
      */
     static int[][] parsePoisonCells(String raw) {
@@ -161,7 +162,7 @@ final class AtlasWriteJournal {
         if (value.isEmpty()) {
             return null;
         }
-        if (value.equalsIgnoreCase("true")) {
+        if (value.equals("1") || value.equalsIgnoreCase("true")) {
             return new int[][]{DEFAULT_POISON_CELLS[0].clone(), DEFAULT_POISON_CELLS[1].clone()};
         }
         String[] parts = value.split(":");
