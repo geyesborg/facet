@@ -792,12 +792,19 @@ public final class McPatcherPackScanner {
         return false;
     }
 
-    /** Whether {@code fileName} ends in a {@code .properties} extension, any case. */
+    /** Whether {@code fileName} ends in a {@code .properties} extension, any ASCII case. */
     private static boolean hasPropertiesExtension(String fileName) {
+        // ASCII-only extension match: regionMatches(ignoreCase) also
+        // folds Unicode case, so a dotless-i emissive.propert\u0131es or
+        // long-s emissive.propertie\u017f declared the emissive suffix
+        // (honoured, silent), a cit.propert\u0131es installed as the CIT
+        // global config and a CTM rule file with a Unicode-fold
+        // extension scanned as a rule, instead of staying dead like any
+        // other mistyped extension.
         return fileName.length() >= ".properties".length()
-                && fileName.regionMatches(true,
-                        fileName.length() - ".properties".length(), ".properties", 0,
-                        ".properties".length());
+                && asciiEqualsIgnoreCase(
+                        fileName.substring(fileName.length() - ".properties".length()),
+                        ".properties");
     }
 
     /**
