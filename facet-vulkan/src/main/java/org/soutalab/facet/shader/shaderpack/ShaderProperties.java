@@ -1933,7 +1933,7 @@ public class ShaderProperties {
 				return;
 			}
 
-			final int size = Integer.parseInt(parts[0]);
+			final int size = parsePlainInt(parts[0]);
 
 			// Size < 1 means the shader dev intended to disable the buffer.
 			// Remove any earlier entry for this index instead of only
