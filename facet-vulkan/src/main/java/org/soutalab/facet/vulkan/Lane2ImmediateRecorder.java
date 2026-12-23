@@ -3933,8 +3933,32 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     static final boolean IMMEDIATE_BLEND_ALPHA = !"false".equalsIgnoreCase(
             org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.immediateBlendAlpha", "true"));
 
-    static final boolean IMMEDIATE_BLEND_EQUATION = !"false".equalsIgnoreCase(
-            org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.immediateBlendEquation", "true"));
+    static final boolean IMMEDIATE_BLEND_EQUATION =
+            facet$immediateBlendEquationEnabled(
+                    org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.immediateBlendEquation", "true"));
+
+    /**
+     * Pure parse for {@link #IMMEDIATE_BLEND_EQUATION}: on unless the value is an ASCII
+     * any-case {@code false}. {@code String.equalsIgnoreCase} also folds Unicode
+     * case, so a long-s spelling (fal\u017fe) turned immediate
+     * blend-equation handling off instead of reading as an unrecognised value and
+     * staying on like any other non-{@code false} value.
+     */
+    static boolean facet$immediateBlendEquationEnabled(String value) {
+        if (value == null || value.length() != "false".length()) {
+            return true;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                c = (char) (c + ('a' - 'A'));
+            }
+            if (c != "false".charAt(i)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     static final boolean IMMEDIATE_COLOR_MASK = !"false".equalsIgnoreCase(
             org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.immediateColorMask", "true"));
