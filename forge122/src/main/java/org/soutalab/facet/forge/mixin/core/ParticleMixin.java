@@ -8,6 +8,7 @@ import net.minecraft.world.World;
 import org.soutalab.facet.impl.render.FacetRenderSettings;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -54,8 +55,30 @@ public abstract class ParticleMixin {
     @Shadow public static double interpPosX, interpPosY, interpPosZ;
     @Shadow protected World world;
 
-    private static final boolean FACET_PARTICLE =
-            !"false".equals(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.particleCache", "true"));
+    private static final boolean FACET_PARTICLE = facet$particleCacheEnabled(
+            System.getProperty("facet.particleCache"),
+            org.soutalab.facet.core.FacetDebugFlags.probeString("facet.particleCache"));
+
+    /**
+     * Pure parse for {@link #FACET_PARTICLE}: the direct {@code -Dfacet.particleCache}
+     * property wins over the {@code -Dfacet.debug.probes} token. This key was previously
+     * read only through {@code FacetDebugFlags.probeString}, which searches the probes
+     * token list and never the direct property, so the documented
+     * {@code -Dfacet.particleCache=false} kill switch was silently ignored and the
+     * particle render fast path could not be turned off. The key is now registered in
+     * {@code FacetDebugFlags.REGISTERED_PROPERTIES} and read directly here, following
+     * the droppedItemRange precedent; the probes-token spelling stays as a fallback so
+     * existing leg args keep working. The value resolves through the shared
+     * {@code DebugProps} grammar with an on default: {@code false} (any case,
+     * ASCII-padded) and {@code 0} disable, while absent, {@code true}/{@code 1} and
+     * unrecognised values leave the fast path on exactly as before. Pure;
+     * {@code @Unique} and private per the mixin visibility contract, so the contract
+     * test drives it by reflection.
+     */
+    @Unique
+    private static boolean facet$particleCacheEnabled(String directValue, String probeValue) {
+        return org.soutalab.facet.core.DebugProps.parse(directValue != null ? directValue : probeValue, true);
+    }
 
     /** The twelve basis coefficients, without the per-particle scale: offsets = coeff * (0.1 * particleScale). */
     private static final float[] facet$basis = new float[12];
