@@ -109,15 +109,23 @@ public class StringOption extends BaseOption {
 	 * (an FS-padded {@code [0 10 1]}) landed as the canonical range even
 	 * though shaderpack whitespace is ASCII; an em-space pad already
 	 * refused. A token whose edges carry a control or Unicode pad is
-	 * not a slider token.
+	 * not a slider token. Bare {@code Double.parseDouble} also accepts
+	 * the Java-only hex float ({@code 0x1p3} = 8) and {@code f}/{@code F}/
+	 * {@code d}/{@code D} suffixes ({@code 1.0f}) as canonical, so a
+	 * bracket no pack writes as a slider range read as one instead of
+	 * staying a plain value list like other garbled tokens. Only a
+	 * plain decimal spelling (optional sign, ASCII digits with an
+	 * optional fraction or leading-dot fraction, optional exponent)
+	 * is a slider token.
 	 */
 	private static double parseSliderToken(String token) {
 		if (token.isEmpty()
 				|| token.charAt(0) <= ' '
 				|| token.charAt(token.length() - 1) <= ' '
 				|| Character.isWhitespace(token.charAt(0))
-				|| Character.isWhitespace(token.charAt(token.length() - 1))) {
-			throw new NumberFormatException("padded slider token: " + token);
+				|| Character.isWhitespace(token.charAt(token.length() - 1))
+				|| !isDecimalSpelling(token)) {
+			throw new NumberFormatException("not a slider token: " + token);
 		}
 		return Double.parseDouble(token);
 	}
