@@ -9,6 +9,7 @@ package org.soutalab.facet.glcompat;
  */
 
 
+import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 import org.soutalab.facet.glcompat.dsa.DSAARB;
 import org.soutalab.facet.glcompat.dsa.DSAAccess;
@@ -464,11 +465,23 @@ public class RenderSystem {
         return isLTW;
     }
 
+    /**
+     * The {@code angelica.disableLtwWorkaround} switch over its raw property
+     * value, resolved through the tree's switch grammar ({@link DebugProps})
+     * so {@code =1} and a padded {@code " true "} disable the workaround as
+     * asked instead of raw {@code Boolean.getBoolean} silently reading them
+     * as off and letting version-string detection turn it back on.
+     * Unset/unrecognised values stay off (detection runs as today).
+     */
+    static boolean disableLtwWorkaround(String raw) {
+        return DebugProps.parse(raw, false);
+    }
+
     private static synchronized void detectLTW() {
         if (ltwDetected) return;
         // Ported strip: Angelica holds this flag in its config.SystemProperties class, which
         // the converted tree does not carry; the property is read inline here instead.
-        if (Boolean.getBoolean("angelica.disableLtwWorkaround")) {
+        if (disableLtwWorkaround(System.getProperty("angelica.disableLtwWorkaround"))) {
             ltwDetected = true;
             return;
         }
