@@ -754,8 +754,15 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 		return i;
 	}
 
+	// GLSL identifiers are ASCII letters, digits and underscores.
+	// Character.isLetter/isLetterOrDigit also accept Unicode letters
+	// and decimal digits, so a declarator with one glued to the name
+	// (gdepth\u00e9, \u00e9gdepth, gdepth\u0662) scanned as one longer
+	// token, never matched the registered name, and its consumer
+	// (the gdepth format upgrade) never fired; the same declarator
+	// ending at ASCII punctuation already counted.
 	private static boolean isIdentifierStart(char c) {
-		return Character.isLetter(c) || c == '_';
+		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
 	}
 
 	private static int identifierEnd(String source, int start) {
@@ -764,7 +771,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 		while (i < source.length()) {
 			char c = source.charAt(i);
 
-			if (!Character.isLetterOrDigit(c) && c != '_') {
+			if (!isIdentifierStart(c) && !(c >= '0' && c <= '9')) {
 				break;
 			}
 
