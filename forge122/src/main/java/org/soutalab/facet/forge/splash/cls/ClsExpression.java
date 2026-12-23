@@ -293,7 +293,7 @@ final class ClsExpression {
             if (end()) throw invalid("missing operand");
             char first = source.charAt(cursor);
             if (first == '\'' || first == '"') return literal(readString(first)).root;
-            if (Character.isDigit(first) || first == '.') return literal(readNumber()).root;
+            if (isAsciiDigit(first) || first == '.') return literal(readNumber()).root;
             String name = identifier();
             if (name.equals("true") || name.equals("false")) return literal(Boolean.valueOf(name)).root;
             if (peek("(")) return call(name, null, depth);
@@ -351,12 +351,12 @@ final class ClsExpression {
             if (source.startsWith("0x", cursor) || source.startsWith("0X", cursor)) {
                 cursor += 2;
                 while (cursor < source.length()
-                        && (Character.digit(source.charAt(cursor), 16) >= 0 || source.charAt(cursor) == '_')) cursor++;
+                        && (isAsciiHexDigit(source.charAt(cursor)) || source.charAt(cursor) == '_')) cursor++;
                 return Long.parseUnsignedLong(source.substring(start + 2, cursor).replace("_", ""), 16);
             }
             digits();
             if (cursor + 1 < source.length() && source.charAt(cursor) == '.'
-                    && Character.isDigit(source.charAt(cursor + 1))) {
+                    && isAsciiDigit(source.charAt(cursor + 1))) {
                 cursor++;
                 digits();
             }
@@ -374,7 +374,23 @@ final class ClsExpression {
 
         private void digits() {
             while (cursor < source.length()
-                    && (Character.isDigit(source.charAt(cursor)) || source.charAt(cursor) == '_')) cursor++;
+                    && (isAsciiDigit(source.charAt(cursor)) || source.charAt(cursor) == '_')) cursor++;
+        }
+
+        // Numeric literals write ASCII digits only, like the ASCII
+        // whitespace between tokens above. Character.isDigit and
+        // Character.digit also accept Arabic-Indic, fullwidth and
+        // other Unicode digits, and Long.parseLong/parseUnsignedLong
+        // decode them through Character.digit, so a Unicode-digit
+        // integer or hex literal compiled as the canonical value
+        // instead of refusing like other non-grammar input. The
+        // identifier grammar beside this stays Java's.
+        private static boolean isAsciiDigit(char c) {
+            return c >= '0' && c <= '9';
+        }
+
+        private static boolean isAsciiHexDigit(char c) {
+            return isAsciiDigit(c) || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F';
         }
 
         private String readString(char quote) {
