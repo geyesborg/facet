@@ -29,9 +29,11 @@ import org.soutalab.facet.core.DebugProps;
  * config class or a logging framework.
  * <p>
  * Decision order for one group (the design's section 4.3): an essential group is always applied; then the kill
- * switch {@code -Dfacet.patch.<group>=off}; then {@code off.<group>=true} in the file; then
- * {@code quarantine.<group>=<reason>} in the file; otherwise the group is applied. A switch aimed at an
- * essential group, and a key naming no group, are not silently swallowed: they are reported through
+ * switch {@code -Dfacet.patch.<group>=off}; then {@code off.<group>=true} (or {@code =1}, the sibling
+ * boolean grammar) in the file; then {@code quarantine.<group>=<reason>} in the file; otherwise the group
+ * is applied. {@code off.<group>=false}/{@code =0} is a deliberate not-off and stays silent. A switch aimed
+ * at an essential group, a key naming no group, and an {@code off.} value that is none of
+ * {@code true}/{@code 1}/{@code false}/{@code 0} are not silently swallowed: they are reported through
  * {@link #ignoredLines()} so a typo or a misunderstood switch is visible in the log.
  * <p>
  * Small decisions recorded here, because the file is the user's repair surface (they delete one line to retry
@@ -72,7 +74,7 @@ public final class PatchLedger {
     public enum SkipKind {
         /** The user passed {@code -Dfacet.patch.<group>=off} for this launch only. */
         KILL_SWITCH,
-        /** The file carries {@code off.<group>=true}. */
+        /** The file carries {@code off.<group>=true} (or {@code =1}). */
         OFF_FILE,
         /** The file carries {@code quarantine.<group>=<reason>} from an earlier failed launch. */
         QUARANTINE
@@ -170,7 +172,8 @@ public final class PatchLedger {
         for (String group : PatchGroups.groups()) {
             boolean killSwitch = isOffValue(this.switches.get(SWITCH_PREFIX + group));
             String offValue = this.fileProperties.getProperty("off." + group);
-            boolean offFile = offValue != null && "true".equals(asciiTrim(offValue).toLowerCase(Locale.ROOT));
+            boolean offFile = isOffFileValue(offValue);
+            boolean offUnrecognised = offValue != null && !offFile && !isOffFileFalseValue(offValue);
             String quarantine = this.fileProperties.getProperty("quarantine." + group);
             boolean quarantined = quarantine != null;
             if (PatchGroups.isEssential(group)) {
@@ -181,11 +184,17 @@ public final class PatchLedger {
                 if (offFile) {
                     this.ignored.add("FACET_PATCH_IGNORED group=" + group + " why=essential key=off." + group);
                 }
+                if (offUnrecognised) {
+                    this.ignored.add(unrecognisedOffLine(group));
+                }
                 if (quarantined) {
                     this.ignored.add("FACET_PATCH_IGNORED group=" + group
                             + " why=essential key=quarantine." + group);
                 }
                 continue;
+            }
+            if (offUnrecognised) {
+                this.ignored.add(unrecognisedOffLine(group));
             }
             if (killSwitch) {
                 this.skips.put(group, new Skip(SkipKind.KILL_SWITCH, ""));
@@ -278,7 +287,7 @@ public final class PatchLedger {
         }
     }
 
-    /** {@return the lines for switches that named an essential group or no group at all, sorted for stability}. */
+    /** {@return the lines for switches that named an essential group, no group at all, or an unrecognised {@code off.} value, sorted for stability}. */
     public List<String> ignoredLines() {
         return Collections.unmodifiableList(new ArrayList<String>(this.ignored));
     }
@@ -371,6 +380,33 @@ public final class PatchLedger {
 
     private static String oneLine(String text) {
         return text == null ? "" : asciiTrim(text.replace('\n', ' ').replace('\r', ' '));
+    }
+
+    /**
+     * The {@code off.<group>} file grammar: {@code true}/{@code 1} skip the group, any case, surrounding
+     * ASCII whitespace ignored - the sibling boolean grammar the other file readers use. Reading only
+     * {@code true} left {@code off.<group>=1} silently applied with no ignored line, the misunderstood
+     * switch this class promises to report. A control or Unicode pad is not file whitespace and misses,
+     * as the control-padded contract pins.
+     */
+    private static boolean isOffFileValue(String value) {
+        if (value == null) {
+            return false;
+        }
+        String lowered = asciiTrim(value).toLowerCase(Locale.ROOT);
+        return "true".equals(lowered) || "1".equals(lowered);
+    }
+
+    /** The deliberate not-off spellings: {@code false}/{@code 0}, same trim and case rules, stay silent. */
+    private static boolean isOffFileFalseValue(String value) {
+        String lowered = asciiTrim(value).toLowerCase(Locale.ROOT);
+        return "false".equals(lowered) || "0".equals(lowered);
+    }
+
+    /** One bounded line per group; the raw value is not echoed, so a garbled value cannot garble the log. */
+    private static String unrecognisedOffLine(String group) {
+        return "FACET_PATCH_IGNORED group=" + group
+                + " why=unrecognised-off-value key=off." + group + " expected=true/1/false/0";
     }
 
     private static boolean isOffValue(String value) {
