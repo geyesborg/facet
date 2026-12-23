@@ -355,8 +355,8 @@ final class ClsExpression {
                 return Long.parseUnsignedLong(source.substring(start + 2, cursor).replace("_", ""), 16);
             }
             digits();
-            if (cursor + 1 < source.length() && source.charAt(cursor) == '.'
-                    && isAsciiDigit(source.charAt(cursor + 1))) {
+            if (cursor < source.length() && source.charAt(cursor) == '.'
+                    && fractionDot(start)) {
                 cursor++;
                 digits();
             }
@@ -370,6 +370,40 @@ final class ClsExpression {
                 return number(Double.valueOf(value));
             }
             return Long.valueOf(value);
+        }
+
+        /**
+         * Whether the {@code .} at the cursor is this literal's fraction
+         * dot. A digit after it always is ({@code 5.5}, {@code .5}). An
+         * integer part before it also makes a trailing dot one
+         * ({@code 5.}, {@code 5.e2}, {@code 5. + 1}): the leading-dot
+         * form already lands, and the CEM number grammar beside this
+         * one accepts the trailing form, so refusing it dropped the
+         * whole splash expression over a spelling every neighbouring
+         * grammar reads. A dot before a name stays the method-call dot
+         * ({@code 5.min(3)}, {@code 5. min(3)}), so only an exponent
+         * marker or a non-name character after the dot (past any
+         * padding) counts as trailing.
+         */
+        private boolean fractionDot(int start) {
+            int next = cursor + 1;
+            if (next < source.length() && isAsciiDigit(source.charAt(next))) {
+                return true;
+            }
+            if (start >= cursor || !isAsciiDigit(source.charAt(start))) {
+                // No integer part: the literal opened with this dot, so
+                // a bare or doubled dot is not a number.
+                return false;
+            }
+            if (next < source.length()
+                    && (source.charAt(next) == 'e' || source.charAt(next) == 'E')) {
+                return true;
+            }
+            while (next < source.length() && isAsciiWhitespace(source.charAt(next))) {
+                next++;
+            }
+            return next >= source.length()
+                    || !Character.isJavaIdentifierStart(source.charAt(next));
         }
 
         private void digits() {
