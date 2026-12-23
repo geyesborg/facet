@@ -669,7 +669,7 @@ class PackVertexRepackTest {
     @Test
     void tangentWithoutVertexNormalsSharesTheGeometricFrame() {
         // POSITION_TEX (format 6) carries no normal field: every vertex of the
-        // triangle falls back to the frame's geometric normal (0,0,1), so all
+        // triangle reads the default normal (0,0,1), here also the face normal, so all
         // three tangents are the one frame value (1,0,0,-1).
         ByteBuffer buffer = ByteBuffer.allocate(20 * 3).order(ByteOrder.LITTLE_ENDIAN);
         float[][] pos = {{0f, 0f, 0f}, {1f, 0f, 0f}, {0f, 1f, 0f}};
@@ -683,6 +683,43 @@ class PackVertexRepackTest {
         assertNotNull(result);
         for (int v = 0; v < 3; v++) {
             assertTangent(result, v, 1f, 0f, 0f, -1f);
+        }
+    }
+
+    @Test
+    void layoutsWithoutNormalsReadTheGlDefaultNormal() {
+        // A burning entity's flames are POSITION_TEX. A zero normal is NaN once the
+        // pack normalises it; GL supplies its current normal, initially (0,0,1).
+        List<PackVertexRepack.Attribute> attributes = List.of(
+                new PackVertexRepack.Attribute("iris_Normal", 3, PackVertexRepack.Scalar.FLOAT), TANGENT4);
+        // A wall in the YZ plane whose U runs along Z, parallel to the default normal.
+        float[][] pos = {{0f, 0f, 0f}, {0f, 0f, 1f}, {0f, 1f, 1f}, {0f, 1f, 0f}};
+        float[][] uv = {{0f, 0f}, {1f, 0f}, {1f, 1f}, {0f, 1f}};
+        ByteBuffer buffer = ByteBuffer.allocate(20 * 4).order(ByteOrder.LITTLE_ENDIAN);
+        for (int i = 0; i < 4; i++) {
+            buffer.putFloat(pos[i][0]).putFloat(pos[i][1]).putFloat(pos[i][2]);
+            buffer.putFloat(uv[i][0]).putFloat(uv[i][1]);
+        }
+        byte[] fast = PackVertexRepack.repackExpanded(buffer.array(), 6, 4,
+                PackVertexRepack.GL_QUADS, attributes, 0, NONE).vertices();
+        ByteBuffer direct = ByteBuffer.allocateDirect(buffer.capacity()).order(ByteOrder.LITTLE_ENDIAN);
+        direct.put(buffer.array()).flip();
+        byte[] slow = new byte[fast.length];
+        assertEquals(6, PackVertexRepack.repackExpandedInto(MemorySegment.ofBuffer(direct), 6, 4,
+                PackVertexRepack.GL_QUADS, attributes, 0, -1, NONE, MemorySegment.ofArray(slow), 0L));
+        for (byte[] bytes : List.of(fast, slow)) {
+            ByteBuffer out = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+            for (int v = 0; v < 6; v++) {
+                int base = v * 28;
+                assertEquals(0f, out.getFloat(base), "nx of vertex " + v);
+                assertEquals(0f, out.getFloat(base + 4), "ny of vertex " + v);
+                assertEquals(1f, out.getFloat(base + 8), "nz of vertex " + v);
+                float x = out.getFloat(base + 12);
+                float y = out.getFloat(base + 16);
+                float z = out.getFloat(base + 20);
+                assertEquals(1f, x * x + y * y + z * z, 1.0e-5f, "tangent length of vertex " + v);
+                assertEquals(0f, z, 1.0e-5f, "tangent orthogonal to the normal of vertex " + v);
+            }
         }
     }
 
