@@ -1258,7 +1258,7 @@ public class ShaderProperties {
 		handledKeys.add(key);
 
 		try {
-            final int result = Integer.parseInt(asciiStrip(value));
+            final int result = parsePlainInt(asciiStrip(value));
 
 			handler.accept(result);
 		} catch (NumberFormatException nex) {
@@ -1268,6 +1268,28 @@ public class ShaderProperties {
 		return true;
 	}
 
+	// The integer directives (fallbackTex, screen columns) write plain
+	// integers, like the size.buffer/PackFont-width siblings:
+	// Integer.parseInt alone also accepts a leading + (+3) and
+	// non-ASCII digits (Arabic-Indic, fullwidth), installing each as
+	// the canonical value instead of refusing log-and-drop like other
+	// garbled integers. Optional - then ASCII digits only; plain
+	// forms (3, 03, -1) and overflow refusal are unchanged, and the
+	// column-count range check below still judges the value.
+	private static int parsePlainInt(String text) {
+		String body = text.startsWith("-") ? text.substring(1) : text;
+		if (body.isEmpty()) {
+			throw new NumberFormatException("not a plain integer: " + text);
+		}
+		for (int i = 0; i < body.length(); i++) {
+			char c = body.charAt(i);
+			if (c < '0' || c > '9') {
+				throw new NumberFormatException("not a plain integer: " + text);
+			}
+		}
+		return Integer.parseInt(text);
+	}
+
 	// One screen column count, or null (with the sibling integer warning)
 	// when the value is non-numeric, non-positive, or absurd; see
 	// MAX_SCREEN_COLUMNS. A refused count stores nothing, so the screen
@@ -1275,7 +1297,7 @@ public class ShaderProperties {
 	private static Integer parseColumnCount(String key, String value) {
 		final int result;
 		try {
-            result = Integer.parseInt(asciiStrip(value));
+            result = parsePlainInt(asciiStrip(value));
 		} catch (NumberFormatException nex) {
 			ShaderLogger.LOGGER.warn("Unexpected value for integer key " + key + " in shaders.properties: got " + value + ", but expected an integer");
 			return null;
