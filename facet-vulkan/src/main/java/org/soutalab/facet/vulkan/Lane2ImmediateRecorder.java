@@ -25693,6 +25693,17 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
     }
 
+    /** {@return the announce-growth step extent} as width/height; unreadable values throw as before. */
+    static int[] facet$parseAnnounceGrowth(String step) {
+        String[] parts = step.toLowerCase(java.util.Locale.ROOT).split("x");
+        // Property whitespace is ASCII: String.trim also removes every
+        // control at or below space, so a control-padded step
+        // canonicalised and announced the grown image instead of
+        // reading as unreadable and being refused.
+        return new int[] {Integer.parseInt(facet$asciiTrim(parts[0])),
+                Integer.parseInt(facet$asciiTrim(parts[1]))};
+    }
+
     void facet$debugMirrorRequest() {
         if (!DEBUG_ANNOUNCE_ANY && DEBUG_MIRROR_GL_ID <= 0) {
             return;
@@ -25727,11 +25738,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             //   -Dfacet.debug.announceGrowth=512x512,4096x4224
             String[] steps = growth.toLowerCase(java.util.Locale.ROOT).split(",");
             if (this.debugGrowthStep < steps.length) {
-                String[] parts = steps[this.debugGrowthStep].trim().split("x");
+                String step = steps[this.debugGrowthStep];
                 this.debugGrowthStep++;
                 try {
-                    int width = Integer.parseInt(parts[0].trim());
-                    int height = Integer.parseInt(parts[1].trim());
+                    int[] extent = facet$parseAnnounceGrowth(step);
+                    int width = extent[0];
+                    int height = extent[1];
                     java.awt.image.BufferedImage image = new java.awt.image.BufferedImage(width, height,
                             java.awt.image.BufferedImage.TYPE_INT_ARGB);
                     System.out.println("[Facet] FACET_DEBUG_GROWTH step=" + this.debugGrowthStep + " size=" + width
