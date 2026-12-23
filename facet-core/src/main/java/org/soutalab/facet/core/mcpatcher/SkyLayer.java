@@ -807,7 +807,11 @@ public final class SkyLayer {
                 return null;
             }
             if (!isAsciiWhitespace(c) && c != '_' && c != '-') {
-                sb.append(Character.toLowerCase(c));
+                // ASCII-only lowercasing: Character.toLowerCase also
+                // folds the Kelvin sign (U+212A) to 'k', so a biomes=
+                // token spelled with it matched the real biome instead
+                // of staying a differing name.
+                sb.append(c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c);
             }
         }
         String normalized = sb.toString();
