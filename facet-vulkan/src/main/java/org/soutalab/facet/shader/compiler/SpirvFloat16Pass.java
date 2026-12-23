@@ -397,6 +397,7 @@ public final class SpirvFloat16Pass {
         }
 
         // Pass 2: Precision classification.
+        Set<Integer> matrixElementPointers = SpirvMatrixAccess.elementPointers(words);
         boolean[] fp32Protected = new boolean[bound];
         ArrayDeque<Integer> bwdQueue = new ArrayDeque<>();
         ArrayDeque<Integer> fwdQueue = new ArrayDeque<>();
@@ -417,7 +418,7 @@ public final class SpirvFloat16Pass {
                     int rid = ins[2];
                     int rty = ins[1];
                     if (depthVars.contains(ptr) || fragCoordVars.contains(ptr) || posVars.contains(ptr)
-                            || typeOp[rty] == OP_TYPE_MATRIX) {
+                            || typeOp[rty] == OP_TYPE_MATRIX || matrixElementPointers.contains(ptr)) {
                         markQueue(rid, fp32Protected, fwdQueue);
                     }
                 }
