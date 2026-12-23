@@ -79,19 +79,37 @@ public final class CompiledTerrainProgramSet implements TerrainPackProgramSet {
     @Override
     public void updateFrameUniforms(MemorySegment packUniformUbo, FrameContext ctx,
                                     PackStageSlice slice) {
+        updateFrameUniforms(packUniformUbo, ctx, slice, frameState);
+    }
+
+    /**
+     * As {@link #updateFrameUniforms(MemorySegment, FrameContext, PackStageSlice)}, reading the
+     * built-in uniforms from {@code state} instead of the pack's live frame state. A recording
+     * that runs beside the main thread passes its frozen copy: the live state already belongs
+     * to the next frame, and values the recording substitutes for its own frame (the rebased
+     * shadow matrices, the smoothed centre depth) exist only in that copy.
+     */
+    public void updateFrameUniforms(MemorySegment packUniformUbo, FrameContext ctx,
+                                    PackStageSlice slice, ShaderFrameState state) {
         if (closed) {
             throw new IllegalStateException("TerrainPackProgramSet has been closed");
         }
-        uniformPacker.writeFrame(packUniformUbo, ctx, frameState, slice);
+        uniformPacker.writeFrame(packUniformUbo, ctx, state, slice);
     }
 
     @Override
     public void patchStageUniforms(MemorySegment targetSliceUbo, MemorySegment baseGbufferUbo,
                                    FrameContext ctx, PackStageSlice slice) {
+        patchStageUniforms(targetSliceUbo, baseGbufferUbo, ctx, slice, frameState);
+    }
+
+    /** The {@code state}-reading form; {@code state} must be the one the base slice was written from. */
+    public void patchStageUniforms(MemorySegment targetSliceUbo, MemorySegment baseGbufferUbo,
+                                   FrameContext ctx, PackStageSlice slice, ShaderFrameState state) {
         if (closed) {
             throw new IllegalStateException("TerrainPackProgramSet has been closed");
         }
-        uniformPacker.patchStageSlice(targetSliceUbo, baseGbufferUbo, ctx, frameState, slice);
+        uniformPacker.patchStageSlice(targetSliceUbo, baseGbufferUbo, ctx, state, slice);
     }
 
     @Override

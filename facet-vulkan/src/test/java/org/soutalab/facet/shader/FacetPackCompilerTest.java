@@ -9,6 +9,7 @@ import org.soutalab.facet.core.shader.PackExecutionPlan;
 import org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass;
 import org.soutalab.facet.core.shader.ShadowCulling;
 import org.soutalab.facet.core.shader.SpirvModuleBundle;
+import org.soutalab.facet.core.shader.PackStageSlice;
 import org.soutalab.facet.core.shader.TerrainPackProgramSet;
 import org.soutalab.facet.core.shader.TerrainPassKind;
 import org.soutalab.facet.core.shader.TerrainStageProgram;
@@ -653,6 +654,37 @@ class FacetPackCompilerTest {
                 assertEquals(424242, ubo.get(ValueLayout.JAVA_INT_UNALIGNED,
                         plan.uniformLayout().fieldNamed("frameCounter").orElseThrow()
                                 .offsetBytes()));
+            }
+
+            // A recording on the pack worker hands over its frozen copy: every slice is
+            // written from that copy, and nothing leaks in from the live state, which
+            // already belongs to the next frame.
+            var frozen = new org.soutalab.facet.shader.uniforms.ShaderFrameState();
+            compiled.frameState().copyInto(frozen);
+            frozen.fogStart = 11.0f;
+            frozen.frameCounter = 7;
+            frozen.gbufferModelView.translation(3.0f, 0.0f, 0.0f);
+            frozen.shadowModelView.translation(5.0f, 0.0f, 0.0f);
+            compiled.frameState().shadowModelView.translation(-9.0f, 0.0f, 0.0f);
+            try (Arena arena = Arena.ofConfined()) {
+                long size = plan.uniformLayout().blockSizeBytes();
+                MemorySegment gbuffer = arena.allocate(size);
+                MemorySegment shadow = arena.allocate(size);
+                FrameContext ctx = new FrameContext(1_000_000_000L, 120, 0.5f);
+                compiled.terrainPrograms().updateFrameUniforms(
+                        gbuffer, ctx, PackStageSlice.GBUFFER, frozen);
+                compiled.terrainPrograms().patchStageUniforms(
+                        shadow, gbuffer, ctx, PackStageSlice.SHADOW, frozen);
+                long fogStart = plan.uniformLayout().fieldNamed("iris_FogStart").orElseThrow().offsetBytes();
+                long counter = plan.uniformLayout().fieldNamed("frameCounter").orElseThrow().offsetBytes();
+                for (MemorySegment block : List.of(gbuffer, shadow)) {
+                    assertEquals(11.0f, block.get(ValueLayout.JAVA_FLOAT_UNALIGNED, fogStart), 1e-6f);
+                    assertEquals(7, block.get(ValueLayout.JAVA_INT_UNALIGNED, counter));
+                }
+                long modelView = plan.uniformLayout().fieldNamed("iris_ModelViewMatrix").orElseThrow().offsetBytes();
+                assertEquals(3.0f, gbuffer.get(ValueLayout.JAVA_FLOAT_UNALIGNED, modelView + 48), 1e-6f);
+                assertEquals(5.0f, shadow.get(ValueLayout.JAVA_FLOAT_UNALIGNED, modelView + 48), 1e-6f,
+                        "the shadow slice takes the frozen shadow view, not the live one");
             }
         }
 

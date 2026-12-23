@@ -2029,7 +2029,10 @@ public final class PackFrameExecutor implements AutoCloseable {
             // stage-relative matrix/vector fields for SHADOW and FULLSCREEN slices.
             java.lang.foreign.MemorySegment gbufferCpuSegment =
                     uniforms.stageSegment(slot, PackStageSlice.GBUFFER);
-            pack.terrainPrograms().updateFrameUniforms(gbufferCpuSegment, ctx, PackStageSlice.GBUFFER);
+            // The state must be this recording's own: on the pack worker the live state
+            // carries neither the rebased shadow matrices nor this frame's values.
+            pack.terrainPrograms().updateFrameUniforms(
+                    gbufferCpuSegment, ctx, PackStageSlice.GBUFFER, frameState());
             PackWeatherFeed.writeInto(pack.executionPlan().uniformLayout(), gbufferCpuSegment,
                     env.weather());
             uniforms.commitStageSlice(slot, PackStageSlice.GBUFFER);
@@ -2044,7 +2047,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                     continue;
                 }
                 java.lang.foreign.MemorySegment sliceCpuSegment = uniforms.stageSegment(slot, slice);
-                pack.terrainPrograms().patchStageUniforms(sliceCpuSegment, gbufferCpuSegment, ctx, slice);
+                pack.terrainPrograms().patchStageUniforms(
+                        sliceCpuSegment, gbufferCpuSegment, ctx, slice, frameState());
                 uniforms.commitStageSlice(slot, slice);
             }
         } finally {

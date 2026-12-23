@@ -4,7 +4,6 @@
 package org.soutalab.facet.shader.compiler;
 
 import org.soutalab.facet.core.shader.PackExecutionPlan;
-import org.soutalab.facet.core.shader.TerrainPackProgramSet;
 import org.soutalab.facet.shader.block_rendering.BlockRenderingSettings;
 import org.soutalab.facet.shader.shaderpack.ShaderPack;
 import org.soutalab.facet.shader.uniforms.ShaderFrameState;
@@ -13,7 +12,7 @@ import java.util.Objects;
 
 /**
  * Complete native output of {@link FacetPackCompiler}: the immutable {@link PackExecutionPlan},
- * the {@link TerrainPackProgramSet}, the {@link NonTerrainProgramCatalog}, resolved
+ * the {@link CompiledTerrainProgramSet}, the {@link NonTerrainProgramCatalog}, resolved
  * {@link BlockRenderingSettings}, the mutable {@link ShaderFrameState} fed each frame, and the
  * parsed {@link ShaderPack} metadata (option tree / profiles / language map).
  * {@code unsuppliedUniformCount} is the compiled pack's diagnostic summary of its uniform
@@ -23,7 +22,7 @@ import java.util.Objects;
  */
 public record CompiledShaderPack(
         PackExecutionPlan executionPlan,
-        TerrainPackProgramSet terrainPrograms,
+        CompiledTerrainProgramSet terrainPrograms,
         NonTerrainProgramCatalog nonTerrainPrograms,
         BlockRenderingSettings blockSettings,
         ShaderFrameState frameState,
@@ -40,7 +39,7 @@ public record CompiledShaderPack(
 
     public CompiledShaderPack(
             PackExecutionPlan executionPlan,
-            TerrainPackProgramSet terrainPrograms,
+            CompiledTerrainProgramSet terrainPrograms,
             NonTerrainProgramCatalog nonTerrainPrograms,
             BlockRenderingSettings blockSettings,
             ShaderFrameState frameState,
@@ -60,7 +59,7 @@ public record CompiledShaderPack(
 
     public CompiledShaderPack(
             PackExecutionPlan executionPlan,
-            TerrainPackProgramSet terrainPrograms,
+            CompiledTerrainProgramSet terrainPrograms,
             NonTerrainProgramCatalog nonTerrainPrograms,
             BlockRenderingSettings blockSettings,
             ShaderFrameState frameState,
