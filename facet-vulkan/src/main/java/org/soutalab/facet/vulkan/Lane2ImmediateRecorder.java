@@ -680,13 +680,28 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     static final String C03_MAIN_TARGET_DUMP_DIR = System.getProperty("facet.debug.c03MainTargetDump");
 
     static final int C03_MAIN_TARGET_DUMP_START =
-            Integer.getInteger("facet.debug.c03MainTargetDumpStart", 10).intValue();
+            c03DumpSizing(System.getProperty("facet.debug.c03MainTargetDumpStart"), 10);
 
     static final int C03_MAIN_TARGET_DUMP_EVERY =
-            Integer.getInteger("facet.debug.c03MainTargetDumpEvery", 5).intValue();
+            c03DumpSizing(System.getProperty("facet.debug.c03MainTargetDumpEvery"), 5);
 
     static final int C03_MAIN_TARGET_DUMP_COUNT =
-            Integer.getInteger("facet.debug.c03MainTargetDumpCount", 8).intValue();
+            c03DumpSizing(System.getProperty("facet.debug.c03MainTargetDumpCount"), 8);
+
+    /**
+     * One C-03 dump sizing key ({@code c03MainTargetDumpStart} / {@code Every} /
+     * {@code Count}) through the tree's numeric-knob grammar
+     * ({@link DebugProps#parseInt}): surrounding ASCII whitespace is ignored, so a
+     * padded {@code -Dfacet.debug.c03MainTargetDumpCount=" 64 "} is the dump count
+     * asked for instead of {@code Integer.getInteger} silently resolving it to the
+     * default 8 and the leg dumping a shorter window than it armed. Unset and
+     * unrecognised values keep each key's default, the decode grammar
+     * (hex/octal/sign) is unchanged, and no clamping is added - the present
+     * seat's own {@code Math.max(1, every)} still bounds the interval.
+     */
+    static int c03DumpSizing(String raw, int defaultValue) {
+        return DebugProps.parseInt(raw, defaultValue);
+    }
 
     int c03MainTargetDumps;
 
