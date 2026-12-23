@@ -7,7 +7,6 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.world.World;
 
-import org.soutalab.facet.vulkan.DynamicLightService;
 import org.soutalab.facet.forge.light.MinecraftDynamicLightService;
 
 /**
@@ -130,19 +129,6 @@ public final class FacetLightCache {
      * off-thread caller on a client world falls back to a fresh position and leaves these maps untouched.
      */
     private static final BlockPos.MutableBlockPos MISS_POS = new BlockPos.MutableBlockPos();
-
-    /**
-     * Scratch for the dynamic-light mirror's per-call snapshot copy (world-space xyz + level per
-     * source). Only ever touched inside the funnel, which is gated to the client main thread.
-     */
-    private static final float[] MIRROR_SOURCES = new float[DynamicLightService.MAX_LIGHTS * 4];
-
-    /**
-     * Scratch for the entity path's snapshot copy (issue #1752, group 5). Only ever touched
-     * inside {@link #entityBrightness}, which is gated to the client main thread on its cache
-     * path, exactly like the funnel's scratch.
-     */
-    private static final float[] ENTITY_SOURCES = new float[DynamicLightService.MAX_LIGHTS * 4];
 
     static {
         COMBINED.defaultReturnValue(ABSENT);
@@ -341,8 +327,14 @@ public final class FacetLightCache {
                 value = vanillaBody.getAsInt();
                 putCombined(key, value);
             }
+            if (((value >> 4) & 0xF) >= 15) {
+                // Already at the block-light ceiling: the mirror raise is max-only, so no
+                // source can change this answer and the snapshot is not even consulted.
+                // (raiseCombinedLight keeps the same guard for its other callers/tests.)
+                return value;
+            }
             funnelSourceQueries++;
-            int sources = MinecraftDynamicLightService.snapshotSources(world, MIRROR_SOURCES);
+            int sources = MinecraftDynamicLightService.snapshotSources(world);
             if (!funnelFirstSourceQueryPrinted) {
                 funnelFirstSourceQueryPrinted = true;
                 // In-run, once: the shutdown summary's print does not survive the validation
@@ -362,7 +354,7 @@ public final class FacetLightCache {
                 System.out.println("[Facet] FACET_FUNNEL_FIRST_SOURCE_HIT sources=" + sources);
             }
             int raised = raiseCombinedLight(value, pos.getX(), pos.getY(), pos.getZ(),
-                    MIRROR_SOURCES, sources);
+                    MinecraftDynamicLightService.snapshotArray(), sources);
             if (raised != value) {
                 funnelRaised++;
                 if (!funnelFirstRaisePrinted) {
@@ -451,7 +443,16 @@ public final class FacetLightCache {
             double dx = sources[i * 4] - px;
             double dy = sources[i * 4 + 1] - py;
             double dz = sources[i * 4 + 2] - pz;
-            double contribution = level - Math.sqrt(dx * dx + dy * dy + dz * dz);
+            double distSq = dx * dx + dy * dy + dz * dz;
+            double maxDist = level - best;
+            if (distSq >= maxDist * maxDist) {
+                // Exact skip, mirroring raiseCombinedLight: distance >= level - best means
+                // the contribution cannot exceed best, so the sqrt cannot change the max.
+                // NaN level/coords make both sides NaN, the comparison false, and the
+                // source takes the old path to a NaN contribution that never wins.
+                continue;
+            }
+            double contribution = level - Math.sqrt(distSq);
             if (contribution > best) {
                 best = contribution;
             }
@@ -540,11 +541,11 @@ public final class FacetLightCache {
             // the dynamic raise is applied after the cache read, fractionally and at the
             // entity's exact eye position, so it stays live as sources move and entities no
             // longer brighten in whole-level steps.
-            int sources = MinecraftDynamicLightService.snapshotSources(world, ENTITY_SOURCES);
+            int sources = MinecraftDynamicLightService.snapshotSources(world);
             if (sources > 0) {
                 value = raiseEntityBrightnessFractional(value,
                         world.provider.getLightBrightnessTable(), posX, posYEye, posZ,
-                        ENTITY_SOURCES, sources);
+                        MinecraftDynamicLightService.snapshotArray(), sources);
             }
             return value;
         } finally {
