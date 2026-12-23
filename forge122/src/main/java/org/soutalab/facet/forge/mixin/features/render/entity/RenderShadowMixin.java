@@ -5,6 +5,7 @@ import net.minecraft.client.renderer.entity.Render;
 import net.minecraft.client.renderer.entity.RenderManager;
 import net.minecraft.entity.Entity;
 import org.soutalab.facet.impl.render.entity.EntityShadowBatch;
+import org.soutalab.facet.vulkan.pack.ShaderPackRuntime;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -14,7 +15,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
  * Routes top-level entity drop shadows into {@link EntityShadowBatch} so all entity
- * shadows in a frame are drawn in one batched draw call.
+ * shadows in a frame are drawn in one batched draw call, and draws none of them while the active
+ * shader pack draws entities into its own shadow map.
  */
 @Mixin(Render.class)
 public abstract class RenderShadowMixin {
@@ -30,6 +32,11 @@ public abstract class RenderShadowMixin {
             at = @At("HEAD"), cancellable = true, require = 0)
     private void facet$batchShadow(Entity entity, double x, double y, double z,
                                    float shadowAlpha, float partialTicks, CallbackInfo ci) {
+        if (ShaderPackRuntime.shouldSuppressVanillaEntityShadows()) {
+            // Nothing has been set yet, so this leaves the state the "Entity Shadows: OFF" option leaves.
+            ci.cancel();
+            return;
+        }
         if (EntityShadowBatch.instance().record(this.renderManager.world, entity,
                 x, y, z, shadowAlpha, partialTicks, this.shadowSize)) {
             GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA,

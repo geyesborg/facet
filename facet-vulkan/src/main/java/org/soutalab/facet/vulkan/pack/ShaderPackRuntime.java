@@ -12,6 +12,7 @@ import org.lwjgl.vulkan.VkFenceCreateInfo;
 import org.lwjgl.vulkan.VkSubmitInfo;
 import org.soutalab.facet.core.frame.ActiveRenderTargets;
 import org.soutalab.facet.core.frame.FrameContext;
+import org.soutalab.facet.core.shader.PackExecutionPlan;
 import org.soutalab.facet.core.shader.PackTerrainDriver;
 import org.soutalab.facet.core.shader.WorldPassEndFailures;
 import org.soutalab.facet.shader.ShaderLogger;
@@ -135,6 +136,8 @@ public final class ShaderPackRuntime {
         volatile boolean builtInPackActive;
         /** R-323: true when the active pack sets {@code weatherParticles = false}. */
         volatile boolean suppressWeatherParticles;
+        /** True when the active pack draws entities into a shadow map of its own. */
+        volatile boolean suppressVanillaEntityShadows;
 
         VulkanContext seatContext;
         VkCommandBuffer seatCommandBuffer;
@@ -195,6 +198,9 @@ public final class ShaderPackRuntime {
             CompiledShaderPack pack = this.compiledPack;
             this.seatState.suppressWeatherParticles = active && pack != null
                     && !pack.executionPlan().skyWeatherDirectives().renderWeatherParticles();
+            this.seatState.suppressVanillaEntityShadows = active && pack != null
+                    && pack.terrainPrograms().hasShadowPass()
+                    && drawsEntitiesIntoItsShadowMap(pack.executionPlan());
             System.out.println("[Facet] FACET_PACK_STATE pack="
                     + (packName == null ? "none" : packName.replace(' ', '_'))
                     + " from=" + from + " to=" + to + " reason=" + reason
@@ -717,6 +723,7 @@ public final class ShaderPackRuntime {
         invalidateAvailablePacks();
         machine.cleared(seatState.seatFrameId);
         seatState.suppressWeatherParticles = false;
+        seatState.suppressVanillaEntityShadows = false;
         retireExecutor();
         if (compiledPack != null) {
             compiledPack.close();
@@ -1110,6 +1117,26 @@ public final class ShaderPackRuntime {
     /** R-323: whether the active pack disables vanilla weather splash particles ({@code weatherParticles = false}). */
     public static boolean shouldSuppressWeatherParticles() {
         return DEFAULT_SEAT.suppressWeatherParticles;
+    }
+
+    /**
+     * Whether vanilla's round entity shadows must not be drawn: the active pack draws entities into its shadow map, so
+     * an entity already casts a real shadow and the round one would sit on the ground beside it. A pack without a
+     * shadow pass, or whose pass leaves entities out ({@code shadowEntities = false}), keeps the round shadows.
+     */
+    public static boolean shouldSuppressVanillaEntityShadows() {
+        return DEFAULT_SEAT.suppressVanillaEntityShadows;
+    }
+
+    /** The executor's rule: the last planned shadow pass decides. */
+    private static boolean drawsEntitiesIntoItsShadowMap(PackExecutionPlan plan) {
+        boolean draws = false;
+        for (PackExecutionPlan.OrderedPass pass : plan.passes()) {
+            if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass shadow) {
+                draws = shadow.renderEntities();
+            }
+        }
+        return draws;
     }
 
     /** Opens the native frame seat for one frame (frame-owner integration point). */
