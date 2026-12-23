@@ -1093,7 +1093,40 @@ public class ShaderProperties {
 	// known prefix token. Names inside values keep their
 	// case.
 	private static boolean isKnownKey(String key, String expectedKey) {
-		return expectedKey.equalsIgnoreCase(key);
+		// ASCII case only: equalsIgnoreCase also folds Unicode case,
+		// so a long-s or dotless-i spelling (cloud\u017f,
+		// part\u0131cles.ordering, \u017fcreen.columns) installed
+		// as the known directive instead of warning as an unknown
+		// key like other mistyped keys.
+		return asciiEqualsIgnoreCase(expectedKey, key);
+	}
+
+	private static boolean asciiEqualsIgnoreCase(String expected, String actual) {
+		if (expected.length() != actual.length()) {
+			return false;
+		}
+		for (int i = 0; i < expected.length(); i++) {
+			if (asciiLower(expected.charAt(i)) != asciiLower(actual.charAt(i))) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static boolean asciiRegionMatchesIgnoreCase(String value, int offset, String expected) {
+		if (offset < 0 || offset + expected.length() > value.length()) {
+			return false;
+		}
+		for (int i = 0; i < expected.length(); i++) {
+			if (asciiLower(value.charAt(offset + i)) != asciiLower(expected.charAt(i))) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static char asciiLower(char c) {
+		return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
 	}
 
 	// Single-token directive values (clouds, dhClouds, shadow.culling,
@@ -1273,9 +1306,12 @@ public class ShaderProperties {
 	// any case (SCREEN.Sub.COLUMNS), like SCREEN.COLUMNS above;
 	// the screen name between them keeps its case.
 	private boolean handleAffixedColumnCountDirective(String key, String value, BiConsumer<String, Integer> handler) {
-		if (key.regionMatches(true, 0, "screen.", 0, "screen.".length())
-				&& key.regionMatches(true, key.length() - ".columns".length(),
-						".columns", 0, ".columns".length())) {
+		// ASCII case only, like isKnownKey above: a long-s
+		// \u017fcreen.<name>.columns or screen.<name>.column\u017f
+		// is an unknown key, not this directive.
+		if (asciiRegionMatchesIgnoreCase(key, 0, "screen.")
+				&& asciiRegionMatchesIgnoreCase(key, key.length() - ".columns".length(),
+						".columns")) {
 			handledKeys.add(key);
             final int substrBegin = "screen.".length();
             final int substrEnd = key.length() - ".columns".length();
