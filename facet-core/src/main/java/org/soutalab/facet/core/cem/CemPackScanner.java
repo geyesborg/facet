@@ -202,7 +202,14 @@ public final class CemPackScanner {
         while (i > 0 && modelName.charAt(i - 1) >= '0' && modelName.charAt(i - 1) <= '9') {
             i--;
         }
-        if (i == 0 || i == modelName.length() || !Character.isLetter(modelName.charAt(i - 1))) {
+        // ASCII letter only, for the same reason: Character.isLetter also
+        // accepts Unicode letters, so a stem ending in one (wol\u017f2,
+        // wolf\u00e93) was recorded as a numbered variant of a base no
+        // entity kind can be named, instead of loading under its exact
+        // stem like an underscore-ending stem (wolf_2) already does.
+        char baseEnd = i == 0 ? '\0' : modelName.charAt(i - 1);
+        if (i == 0 || i == modelName.length()
+                || !((baseEnd >= 'a' && baseEnd <= 'z') || (baseEnd >= 'A' && baseEnd <= 'Z'))) {
             return null;
         }
         String suffix = modelName.substring(i);
