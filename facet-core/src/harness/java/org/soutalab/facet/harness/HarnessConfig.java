@@ -69,7 +69,22 @@ public final class HarnessConfig {
 
     /** Whether the validation harness is on: {@code -Dfacet.validation=true} was passed. */
     public static boolean enabled() {
-        return Boolean.getBoolean(MASTER_PROPERTY);
+        String value = System.getProperty(MASTER_PROPERTY);
+        if (value == null) {
+            return false;
+        }
+        String trimmed = asciiTrim(value);
+        // The DebugProps switch grammar, spelled locally because the
+        // harness source set ships as its own artifact and cannot reach
+        // that class: "1"/"true" on, "0"/"false" off, surrounding ASCII
+        // whitespace ignored. Boolean.getBoolean read "=1" and a padded
+        // " true " as off, so a leg arming the whole harness that way ran
+        // with every instrument dark and no sign the master switch never
+        // woke. A control or Unicode pad is not switch whitespace and
+        // stays off. FramePassTimings' switch-latch fingerprint asks this
+        // method rather than carrying its own spelling of the grammar, so
+        // the master switch's two readers cannot drift apart.
+        return trimmed.equals("1") || Boolean.parseBoolean(trimmed);
     }
 
     /**

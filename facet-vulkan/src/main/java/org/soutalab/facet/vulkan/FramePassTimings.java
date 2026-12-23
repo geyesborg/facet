@@ -633,8 +633,8 @@ public final class FramePassTimings {
         return names;
     }
 
-    /** The master property's value at the last resolution; part of the fingerprint, read every frame. */
-    private static String latchedMasterValue;
+    /** Whether the master switch was on at the last resolution; part of the fingerprint, read every frame. */
+    private static boolean latchedMasterOn;
     /** The legacy spellings' values at the last resolution, parallel to {@link #SWITCH_SPELLING_NAMES}. */
     private static final String[] latchedSpellingValues = new String[SWITCH_SPELLING_NAMES.length];
     /** The override references the last resolution was taken with. */
@@ -653,12 +653,19 @@ public final class FramePassTimings {
      * and a push landing mid-fingerprint is seen by the next frame's fingerprint instead.
      */
     private static void resolveSwitchesIfInputsChanged() {
-        String master = System.getProperty("facet.validation");
+        // Judged with HarnessConfig's own grammar, not a local "true"
+        // spelling: under a master armed as =1 or padded the harness is on
+        // and the legacy spellings are consulted, so the fingerprint must
+        // cover them too, or a spelling set after the latch was taken
+        // never re-resolves. The boolean is the whole of what
+        // resolveSwitches() can observe of the master property, so it is
+        // what the fingerprint latches - still one property read a frame.
+        boolean masterOn = HarnessConfig.enabled();
         boolean changed = !switchesLatched
                 || passSplitOverride != latchedPassSplitOverride
                 || tickPercentilesOverride != latchedTickPercentilesOverride
-                || !java.util.Objects.equals(master, latchedMasterValue);
-        if (!changed && "true".equalsIgnoreCase(master)) {
+                || masterOn != latchedMasterOn;
+        if (!changed && masterOn) {
             for (int i = 0; i < SWITCH_SPELLING_NAMES.length; i++) {
                 if (!java.util.Objects.equals(System.getProperty(SWITCH_SPELLING_NAMES[i]),
                         latchedSpellingValues[i])) {
@@ -670,8 +677,8 @@ public final class FramePassTimings {
         if (!changed) {
             return;
         }
-        latchedMasterValue = master;
-        if ("true".equalsIgnoreCase(master)) {
+        latchedMasterOn = masterOn;
+        if (masterOn) {
             for (int i = 0; i < SWITCH_SPELLING_NAMES.length; i++) {
                 latchedSpellingValues[i] = System.getProperty(SWITCH_SPELLING_NAMES[i]);
             }
