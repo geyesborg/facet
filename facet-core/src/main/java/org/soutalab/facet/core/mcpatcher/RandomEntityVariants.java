@@ -142,9 +142,8 @@ public final class RandomEntityVariants {
                 slash + 1, propertiesPath.length() - PROPERTIES_SUFFIX.length());
         String extension = propertiesPath.substring(
                 propertiesPath.length() - PROPERTIES_SUFFIX.length());
-        String lowerStem = stem.toLowerCase(Locale.ROOT);
         for (String suffix : FALLBACK_SUFFIXES) {
-            if (lowerStem.endsWith(suffix) && stem.length() > suffix.length()) {
+            if (endsWithAsciiIgnoreCase(stem, suffix) && stem.length() > suffix.length()) {
                 return dir + stem.substring(0, stem.length() - suffix.length()) + extension;
             }
         }
@@ -187,8 +186,7 @@ public final class RandomEntityVariants {
 
     static boolean endsWithProperties(String path) {
         return path != null && path.length() > PROPERTIES_SUFFIX.length()
-                && path.regionMatches(true, path.length() - PROPERTIES_SUFFIX.length(),
-                        PROPERTIES_SUFFIX, 0, PROPERTIES_SUFFIX.length());
+                && endsWithAsciiIgnoreCase(path, PROPERTIES_SUFFIX);
     }
 
     /** The path with its {@code .properties} extension in canonical lowercase. */
@@ -200,6 +198,30 @@ public final class RandomEntityVariants {
 
     static boolean endsWithPng(String path) {
         return path != null && path.length() > PNG_SUFFIX.length()
-                && path.regionMatches(true, path.length() - PNG_SUFFIX.length(), PNG_SUFFIX, 0, PNG_SUFFIX.length());
+                && endsWithAsciiIgnoreCase(path, PNG_SUFFIX);
+    }
+
+    // The extensions and fallback suffixes are fixed ASCII words
+    // recognised in any ASCII case (Windows-authored packs).
+    // regionMatches(ignoreCase) also folds Unicode case, so a
+    // long-s or dotless-i .properties spelling landed as the known
+    // extension instead of staying dead like any other mistyped
+    // name. Match ASCII-only; .png and the fallback suffixes have
+    // no Unicode fold and move for parity.
+    private static boolean endsWithAsciiIgnoreCase(String value, String suffix) {
+        int offset = value.length() - suffix.length();
+        if (offset < 0) {
+            return false;
+        }
+        for (int i = 0; i < suffix.length(); i++) {
+            if (asciiLower(value.charAt(offset + i)) != asciiLower(suffix.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static char asciiLower(char c) {
+        return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
     }
 }
