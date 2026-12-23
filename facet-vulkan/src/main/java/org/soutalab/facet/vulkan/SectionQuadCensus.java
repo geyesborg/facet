@@ -192,14 +192,37 @@ public final class SectionQuadCensus {
                 continue;
             }
             try {
-                out.add(key(Integer.parseInt(asciiTrim(coords[0])),
-                        Integer.parseInt(asciiTrim(coords[1])),
-                        Integer.parseInt(asciiTrim(coords[2]))));
+                out.add(key(parseAsciiInt(asciiTrim(coords[0])),
+                        parseAsciiInt(asciiTrim(coords[1])),
+                        parseAsciiInt(asciiTrim(coords[2]))));
             } catch (NumberFormatException ignored) {
                 // A malformed entry watches nothing; the rest of the list still applies.
             }
         }
         return out;
+    }
+
+    /**
+     * Parses an ASCII decimal coordinate. {@code Integer.parseInt} alone
+     * also accepts Unicode digits ({@code Character.digit}: fullwidth,
+     * Arabic-Indic, Devanagari), so a garbled watch entry armed the
+     * census on the canonical section instead of being skipped like a
+     * control-padded entry; coordinate digits are ASCII, like the token
+     * whitespace below. The optional ASCII sign and leading zeros parse
+     * as before, and overflow still throws into the malformed catch.
+     */
+    private static int parseAsciiInt(String value) {
+        int start = value.startsWith("+") || value.startsWith("-") ? 1 : 0;
+        if (start == value.length()) {
+            throw new NumberFormatException(value);
+        }
+        for (int i = start; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < '0' || c > '9') {
+                throw new NumberFormatException(value);
+            }
+        }
+        return Integer.parseInt(value);
     }
 
     /**
