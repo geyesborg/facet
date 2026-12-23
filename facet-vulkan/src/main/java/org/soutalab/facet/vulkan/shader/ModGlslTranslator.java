@@ -5617,9 +5617,15 @@ public final class ModGlslTranslator {
             // Double.parseDouble would carry its decimal spelling (10),
             // and the invalid octal spellings 08/019 as 8/19. Float
             // forms (01.0, 0.5, exponents, the f suffix) are not pure
-            // digit strings and keep the decimal read below.
+            // digit strings and keep the decimal read below. The
+            // unsigned suffix comes off first, so 010u takes the same
+            // octal read (and 08u/019u refuse) instead of missing the
+            // pure-digit check and carrying its decimal spelling.
             String body = text.startsWith("+") || text.startsWith("-")
                     ? text.substring(1) : text;
+            if (body.endsWith("u") || body.endsWith("U")) {
+                body = body.substring(0, body.length() - 1);
+            }
             if (body.length() > 1 && body.startsWith("0") && body.matches("[0-9]+")) {
                 long v = Long.parseLong(body, 8);
                 return (float) (text.startsWith("-") ? -v : v);
