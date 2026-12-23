@@ -46,10 +46,25 @@ public class TextureManagerMapAtlasMixin {
         if (name == null || !name.startsWith("map_")) {
             return -1;
         }
+        String suffix = name.substring(4);
+        // Vanilla builds the name as "map_" + id, plain ASCII digits only.
+        // Integer.parseInt alone also accepts a leading '+' ("map_+42"),
+        // signed zero ("map_-0") and non-ASCII digits (Arabic-Indic,
+        // fullwidth), which would feed a name vanilla never builds into
+        // the identity table as a real map id. Those names are some other
+        // dynamic texture and keep the vanilla path, like "map_x".
+        if (suffix.isEmpty()) {
+            return -1;
+        }
+        for (int i = 0; i < suffix.length(); i++) {
+            char c = suffix.charAt(i);
+            if (c < '0' || c > '9') {
+                return -1;
+            }
+        }
         try {
-            int id = Integer.parseInt(name.substring(4));
-            return id >= 0 ? id : -1;
-        } catch (NumberFormatException notAMap) {
+            return Integer.parseInt(suffix);
+        } catch (NumberFormatException overflow) {
             return -1;
         }
     }
