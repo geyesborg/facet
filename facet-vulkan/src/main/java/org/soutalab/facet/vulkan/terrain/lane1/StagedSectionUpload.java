@@ -15,8 +15,9 @@ import java.util.Objects;
  * {@code vkCmdCopyBuffer} source.
  * <p>
  * The store allocates the slab ranges exactly as it does for
- * {@link SectionGeometryRaw} and records one buffer-to-buffer copy per run out of
- * the chunk instead of writing segments: the render thread copies nothing, and the
+ * {@link SectionGeometryRaw} and records buffer-to-buffer copies out of
+ * the chunk instead of writing segments - one copy per column while the runs
+ * sit back-to-back as laid out above, one per run otherwise: the render thread copies nothing, and the
  * per-upload {@code nmemAlignedAlloc}/{@code Free} + upload-ring {@code memCopy} of
  * the transient-staging path never happen. The retained columns ride along in heap
  * shape because residency keeps them (a later requirements change re-materialises a
@@ -120,6 +121,21 @@ public final class StagedSectionUpload {
      */
     public long lightRunOffset(int run) {
         return lightRunOffsets[run];
+    }
+
+    /** Raw per-layer axis run offsets for the store's copy merge; do not mutate. */
+    long[] axisRunOffsets() {
+        return axisRunOffsets;
+    }
+
+    /** Raw per-layer general run offsets for the store's copy merge; do not mutate. */
+    long[] generalRunOffsets() {
+        return generalRunOffsets;
+    }
+
+    /** Raw corner-light run offsets for the store's copy merge; do not mutate. */
+    long[] lightRunOffsets() {
+        return lightRunOffsets;
     }
 
     /** Absolute offset of the auxiliary column run, or -1 when the mesh produced none. */
