@@ -40,48 +40,42 @@ import org.soutalab.facet.core.DebugProps;
  */
 public final class FacetFrameRelease {
     /**
-     * Explicit override from {@code -Dfacet.releaseTextureCpuData}:
-     * {@code "true"} always releases, {@code "false"} never releases, and unset ({@code ""})
-     * automatically releases once retained static sprite CPU frames exceed
+     * Explicit override from {@code -Dfacet.releaseTextureCpuData}, in the
+     * tree's one boolean grammar ({@link DebugProps}: {@code "1"} /
+     * {@code "true"} on, {@code "0"} / {@code "false"} off, ASCII pad
+     * ignored, any ASCII case): on always releases, off never releases, and
+     * unset ({@code ""}) or unrecognised automatically releases once
+     * retained static sprite CPU frames exceed
      * {@link #AUTO_RELEASE_THRESHOLD_BYTES} (preventing 500 MiB - 1 GiB heap retention in
      * 250-mod packs while leaving small vanilla atlases untouched).
      */
     private static final String RELEASE_PROP =
             org.soutalab.facet.core.FacetDebugFlags.probeString("facet.releaseTextureCpuData", "");
-    public static final boolean RELEASE = "true".equalsIgnoreCase(RELEASE_PROP);
+    public static final boolean RELEASE = releaseExplicitOn(RELEASE_PROP);
     private static final boolean RELEASE_EXPLICIT_OFF = releaseExplicitOff(RELEASE_PROP);
 
     /**
-     * Whether a written switch value counts as explicit-off: only an ASCII
-     * any-case {@code false} does. {@code String.equalsIgnoreCase} also folds
-     * Unicode case, so a long-s spelling (fal\u017fe) counted as
-     * explicit-off and blocked the auto-release over the retained-frames
-     * threshold instead of reading as an unrecognised value and staying in
-     * auto mode like any other mistyped value. Pure and package-private so
-     * the contract test can drive it.
+     * Whether a written switch value counts as explicit-on, through
+     * {@link DebugProps#parse} with an off default: only a recognised on
+     * spelling ({@code "1"} / ASCII any-case {@code "true"}, ASCII pad
+     * ignored) forces the release; unset and unrecognised values stay in
+     * auto mode. Pure and package-private so the contract test can drive it.
      */
-    static boolean releaseExplicitOff(String prop) {
-        return asciiEqualsIgnoreCase("false", prop);
+    static boolean releaseExplicitOn(String prop) {
+        return DebugProps.parse(prop, false);
     }
 
-    private static boolean asciiEqualsIgnoreCase(String expected, String value) {
-        if (value == null || value.length() != expected.length()) {
-            return false;
-        }
-        for (int i = 0; i < expected.length(); i++) {
-            char a = expected.charAt(i);
-            char b = value.charAt(i);
-            if (a >= 'A' && a <= 'Z') {
-                a = (char) (a + ('a' - 'A'));
-            }
-            if (b >= 'A' && b <= 'Z') {
-                b = (char) (b + ('a' - 'A'));
-            }
-            if (a != b) {
-                return false;
-            }
-        }
-        return true;
+    /**
+     * Whether a written switch value counts as explicit-off, through
+     * {@link DebugProps#parse} with an on default: only a recognised off
+     * spelling ({@code "0"} / ASCII any-case {@code "false"}, ASCII pad
+     * ignored) blocks the auto-release. A long-s spelling (fal\u017fe) is
+     * unrecognised - {@code DebugProps} folds ASCII case only - so it stays
+     * in auto mode like any other mistyped value, as do control/Unicode
+     * pads. Pure and package-private so the contract test can drive it.
+     */
+    static boolean releaseExplicitOff(String prop) {
+        return !DebugProps.parse(prop, true);
     }
     static final long AUTO_RELEASE_THRESHOLD_BYTES = 64L * 1024L * 1024L;
 
