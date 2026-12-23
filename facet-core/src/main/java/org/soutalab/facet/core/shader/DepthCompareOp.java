@@ -13,9 +13,10 @@ package org.soutalab.facet.core.shader;
  * <p>{@link #LESS} is the comparison every program carried before the value
  * became spec-carried - the GL default and the pack pipeline factory's former
  * hardcoded constant - so it is the default everywhere a spec does not resolve
- * another value. The one built-in exception is the armor glint, whose vanilla
+ * another value. The built-in exceptions are the armor glint, whose vanilla
  * renderer tests {@link #EQUAL} against the armor's own depth
- * ({@code LayerArmorBase.renderGlint} calls {@code depthFunc(514)}).
+ * ({@code LayerArmorBase.renderGlint} calls {@code depthFunc(514)}), and the
+ * eyes layers, drawn at the body's own depth under {@link #LESS_OR_EQUAL}.
  */
 public enum DepthCompareOp {
     NEVER,

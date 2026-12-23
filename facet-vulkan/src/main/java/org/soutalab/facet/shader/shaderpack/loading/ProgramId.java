@@ -71,9 +71,12 @@ public enum ProgramId {
 		new BlendModeOverride(new GlBlendState(GL11.GL_SRC_COLOR, GL11.GL_ONE, GL11.GL_ONE, GL11.GL_ZERO)),
 		null,
 		DepthCompareOp.EQUAL),
+	// The eyes layer replays the body's own model at the body's own depth, under
+	// the game's GL_LEQUAL: a strict comparison rejects every pixel of it.
 	SpiderEyes(ProgramGroup.Gbuffers, "spidereyes", Textured,
 		new BlendModeOverride(new GlBlendState(GL11.GL_SRC_ALPHA, GL11.GL_ONE, GL11.GL_ZERO, GL11.GL_ONE)),
-		new AlphaTestOverride(new AlphaTest(AlphaTestFunction.GREATER, 0.0001F))),
+		new AlphaTestOverride(new AlphaTest(AlphaTestFunction.GREATER, 0.0001F)),
+		DepthCompareOp.LESS_OR_EQUAL),
 
 	Hand(ProgramGroup.Gbuffers, "hand", TexturedLit),
 	Weather(ProgramGroup.Gbuffers, "weather", TexturedLit),
@@ -163,10 +166,11 @@ public enum ProgramId {
 	 * The depth comparison this program's draws are tested with when the pack
 	 * declares nothing of its own, or null when the program carries no built-in
 	 * default (the compiler then resolves {@link DepthCompareOp#DEFAULT}). The
-	 * one declared default is the armor glint's: vanilla {@code LayerArmorBase}
-	 * draws the glint with {@code depthFunc(514)} (GL_EQUAL) against the armor's
-	 * own depth, a state no pack declaration expresses - in the GL engines the
-	 * state simply flows through from the game.
+	 * declared defaults are the armor glint's - vanilla {@code LayerArmorBase}
+	 * draws it with {@code depthFunc(514)} (GL_EQUAL) against the armor's own
+	 * depth - and the eyes layers', drawn over the body under the game's
+	 * GL_LEQUAL. No pack declaration expresses that state - in the GL engines
+	 * it simply flows through from the game.
 	 */
 	public DepthCompareOp getDefaultDepthCompareOp() {
 		return defaultDepthCompareOp;

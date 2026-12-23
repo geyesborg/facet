@@ -4316,7 +4316,7 @@ public final class FacetPackCompiler {
     /**
      * The depth comparison a non-terrain program's pipeline is built with: the
      * program id's built-in default where one is declared (the armor glint's
-     * EQUAL), {@link DepthCompareOp#DEFAULT} everywhere else - the value every
+     * EQUAL, the eyes layers' LESS_OR_EQUAL), {@link DepthCompareOp#DEFAULT} everywhere else - the value every
      * pipeline carried while the factory hardcoded it.
      */
     private static DepthCompareOp resolveDepthCompareOp(ProgramId id) {
