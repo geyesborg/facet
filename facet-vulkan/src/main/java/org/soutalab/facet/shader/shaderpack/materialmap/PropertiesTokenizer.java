@@ -333,7 +333,7 @@ public final class PropertiesTokenizer {
 			} else {
 				for (String metaPart : segment.split(",", -1)) {
 					try {
-						metas.add(Integer.parseInt(metaPart));
+						metas.add(parsePlainMeta(metaPart));
 					} catch (NumberFormatException e) {
 						// Skipping it would leave metas empty, which downstream means
 						// "any metadata" - the opposite of the narrowing the author
@@ -353,6 +353,31 @@ public final class PropertiesTokenizer {
 			stateProperties.isEmpty() ? Collections.emptyMap() : stateProperties,
 			nbtProperties
 		);
+	}
+
+	// One metadata id: plain ASCII digits, with a leading '-' only
+	// before a non-zero value. Integer.parseInt alone also accepts a
+	// leading '+' (stone:+1), signed zero (stone:-0) and non-ASCII
+	// digits (Arabic-Indic, fullwidth - startsWithNumeric routes on
+	// Character.isDigit), landing each as the plain metadata id
+	// instead of refusing as malformed metadata like garbage does.
+	private static int parsePlainMeta(String text) {
+		int start = text.startsWith("-") ? 1 : 0;
+		if (start == text.length()) {
+			throw new NumberFormatException(text);
+		}
+		boolean nonZero = false;
+		for (int i = start; i < text.length(); i++) {
+			char c = text.charAt(i);
+			if (c < '0' || c > '9') {
+				throw new NumberFormatException(text);
+			}
+			nonZero |= c != '0';
+		}
+		if (start == 1 && !nonZero) {
+			throw new NumberFormatException(text);
+		}
+		return Integer.parseInt(text);
 	}
 
 	private static void appendCurrent(boolean inBracket, boolean readingValue, StringBuilder blockIdBuilder,
