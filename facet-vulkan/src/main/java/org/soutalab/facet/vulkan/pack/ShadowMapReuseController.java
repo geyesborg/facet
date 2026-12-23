@@ -424,13 +424,39 @@ final class ShadowMapReuseController {
         if (value.isEmpty()) {
             return defaultValue;
         }
-        if (value.equalsIgnoreCase("off") || value.equalsIgnoreCase("false") || value.equals("0")) {
+        // ASCII case only: equalsIgnoreCase also folds Unicode case,
+        // so a long-s spelling (fal\u017fe) landed as false and
+        // disabled the cache instead of falling back to the default
+        // like any other unrecognised spelling.
+        if (asciiEqualsIgnoreCase(value, "off") || asciiEqualsIgnoreCase(value, "false")
+                || value.equals("0")) {
             return false;
         }
-        if (value.equalsIgnoreCase("on") || value.equalsIgnoreCase("true") || value.equals("1")) {
+        if (asciiEqualsIgnoreCase(value, "on") || asciiEqualsIgnoreCase(value, "true")
+                || value.equals("1")) {
             return true;
         }
         return defaultValue;
+    }
+
+    private static boolean asciiEqualsIgnoreCase(String value, String word) {
+        if (value.length() != word.length()) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char a = value.charAt(i);
+            char b = word.charAt(i);
+            if (a >= 'A' && a <= 'Z') {
+                a = (char) (a + ('a' - 'A'));
+            }
+            if (b >= 'A' && b <= 'Z') {
+                b = (char) (b + ('a' - 'A'));
+            }
+            if (a != b) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // Token whitespace is ASCII: String.trim would also strip control
