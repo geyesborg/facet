@@ -76,16 +76,80 @@ public final class BenchFixture {
 
     private enum Phase { LAUNCH, SETTLE, STEADY, CHUNK, DONE }
 
-    private final boolean enabled = Boolean.getBoolean("facet.bench");
+    /**
+     * The tree's one boolean switch grammar (facet-core {@code DebugProps}), mirrored
+     * locally because this fixture is compiled standalone against the instance
+     * classpath (MCP + LWJGL, no facet-core) and shipped as a separate mod jar, so it
+     * cannot call the shared helper. {@code "1"} and {@code "true"} (any case) are
+     * on, {@code "0"} and {@code "false"} (any case) are off, surrounding ASCII
+     * whitespace is ignored, and an unset or unrecognised value resolves to the
+     * switch's own default. The raw {@code Boolean.getBoolean} reads this replaces
+     * read {@code "=1"} and a padded {@code " true "} as off, so a leg arming the
+     * fixture that way measured nothing with no sign it never woke; the chunk-phase
+     * opt-out read only the exact word {@code "false"}, so {@code "=0"} silently
+     * kept the phase on. A control or Unicode pad is not switch whitespace and
+     * stays unrecognised. {@code scripts/tests/test_debug_flag_parse.py} scans this
+     * file so the retired forms cannot return.
+     */
+    static boolean switchValue(String name, boolean defaultValue) {
+        String raw = System.getProperty(name);
+        if (raw == null) {
+            return defaultValue;
+        }
+        String value = asciiTrim(raw);
+        if (value.equals("1") || asciiEqualsIgnoreCase(value, "true")) {
+            return true;
+        }
+        if (value.equals("0") || asciiEqualsIgnoreCase(value, "false")) {
+            return false;
+        }
+        return defaultValue;
+    }
+
+    /** ASCII-only case-insensitive match, as in {@code DebugProps}: a Unicode fold is unrecognised. */
+    private static boolean asciiEqualsIgnoreCase(String value, String ascii) {
+        if (value.length() != ascii.length()) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                c = (char) (c + ('a' - 'A'));
+            }
+            if (c != ascii.charAt(i)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Trims ASCII whitespace only; a control pad is not switch whitespace. */
+    private static String asciiTrim(String s) {
+        int start = 0;
+        int end = s.length();
+        while (start < end && isAsciiWhitespace(s.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(s.charAt(end - 1))) {
+            end--;
+        }
+        return s.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\u000b' || c == '\f';
+    }
+
+    private final boolean enabled = switchValue("facet.bench", false);
     private final int warmupTicks = Integer.getInteger("facet.bench.warmupTicks", 240).intValue();
     private final int warmupFrames = Integer.getInteger("facet.bench.warmupFrames", 300).intValue();
     private final int targetFrames = Integer.getInteger("facet.bench.frames", 600).intValue();
     private final int frameLimit = Integer.getInteger("facet.bench.framelimit", 260).intValue();
-    private final boolean vsync = Boolean.getBoolean("facet.bench.vsync");
+    private final boolean vsync = switchValue("facet.bench.vsync", false);
     private final int renderDistance = Integer.getInteger("facet.bench.renderDistance", 8).intValue();
     private final long seed = Long.getLong("facet.bench.seed", 12345678L).longValue();
     private final String worldLayers = System.getProperty("facet.bench.worldLayers", DEFAULT_LAYERS);
-    private final boolean chunkPhase = !"false".equalsIgnoreCase(System.getProperty("facet.bench.chunkPhase", "true"));
+    private final boolean chunkPhase = switchValue("facet.bench.chunkPhase", true);
     private final int chunkBlocks = Integer.getInteger("facet.bench.chunkBlocks", 64).intValue();
     private final int chunkPerTick = Integer.getInteger("facet.bench.chunkPerTick", 2).intValue();
     private final int chunkEveryTicks = Integer.getInteger("facet.bench.chunkEveryTicks", 2).intValue();
