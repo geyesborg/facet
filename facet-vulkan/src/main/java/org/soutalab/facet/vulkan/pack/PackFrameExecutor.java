@@ -7607,7 +7607,12 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         java.util.Set<String> out = new java.util.LinkedHashSet<>();
         for (String part : raw.split(",")) {
-            String trimmed = part.trim().toLowerCase(java.util.Locale.ROOT);
+            // Property whitespace and case folding are ASCII: String.trim
+            // also removes every control at or below space and toLowerCase
+            // folds a Kelvin sign onto k, so a control-padded or
+            // Kelvin-sign entry canonicalised onto a real stage and skipped
+            // it instead of reading as a mistyped name matching nothing.
+            String trimmed = asciiLowerCase(asciiTrim(part));
             if (!trimmed.isEmpty()) {
                 out.add(trimmed);
             }
@@ -7619,13 +7624,50 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (skipStages.isEmpty()) {
             return false;
         }
-        if (stage != null && skipStages.contains(stage.toLowerCase(java.util.Locale.ROOT))) {
+        // Same ASCII fold as parseSkipStages, so a Unicode fold in a stage,
+        // label or pass name cannot land on an ASCII entry either.
+        if (stage != null && skipStages.contains(asciiLowerCase(stage))) {
             return true;
         }
-        if (label != null && skipStages.contains(label.toLowerCase(java.util.Locale.ROOT))) {
+        if (label != null && skipStages.contains(asciiLowerCase(label))) {
             return true;
         }
-        return passName != null && skipStages.contains(passName.toLowerCase(java.util.Locale.ROOT));
+        return passName != null && skipStages.contains(asciiLowerCase(passName));
+    }
+
+    /** Trims ASCII whitespace only; a control pad is not property whitespace. */
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000b' || c == '\f' || c == '\r';
+    }
+
+    /** Lowercases ASCII A-Z only; every other character is kept as written. */
+    private static String asciiLowerCase(String value) {
+        StringBuilder out = null;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                if (out == null) {
+                    out = new StringBuilder(value.length());
+                    out.append(value, 0, i);
+                }
+                out.append((char) (c + ('a' - 'A')));
+            } else if (out != null) {
+                out.append(c);
+            }
+        }
+        return out == null ? value : out.toString();
     }
 
     private void createTimestampPool() {
