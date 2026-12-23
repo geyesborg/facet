@@ -102,7 +102,8 @@ public final class CtmTileSelector {
             }
             case CTM_COMPACT -> compactSlot(scanned, mask);
             case OVERLAY_CTM -> scanned.cutoutOverlay() ? CtmNeighbourhood.tileIndex47(mask) : NO_TILE;
-            case OVERLAY, UNKNOWN -> NO_TILE;
+            case OVERLAY -> scanned.cutoutOverlay() ? CtmNeighbourhood.tileIndex17(mask) : NO_TILE;
+            case UNKNOWN -> NO_TILE;
         };
     }
 

@@ -65,6 +65,36 @@ public final class CtmNeighbourhood {
         return TILE_INDEX[reduce(mask)];
     }
 
+    // The primary tile of the `overlay` method for each set of connected
+    // edge neighbours, indexed by (N=1, E=2, S=4, W=8). The grammar's
+    // overlay is a composition, not a single tile: the reference renderer
+    // stacks several of the 17 tiles on one face (two single-edge tiles
+    // for opposite edges, a corner tile on top of a pair tile when the
+    // far diagonal also connects, corner tiles 0/2/14/16 for a diagonal
+    // whose edge neighbours do not connect but the base block continues
+    // past one of them). This table gives the first tile of that stack —
+    // the only one a one-quad-per-face seat can name — in the reference
+    // emission order (W, E, S, N). Patterns with no edge neighbour have
+    // no primary tile: their only possible paint is a corner tile, which
+    // also depends on the base-continuation mask this function does not
+    // receive, so they yield -1 instead of guessing.
+    private static final int[] TILE_INDEX_17 = {
+            -1, 15, 7, 10, 1, 1, 3, 12, 9, 11, 9, 13, 4, 6, 5, 8
+    };
+
+    /**
+     * The primary tile index 0..16 for {@code method=overlay} from a raw
+     * 8-neighbour mask, or -1 when the pattern paints no primary tile.
+     * Only the four edge neighbours decide; diagonal bits never change
+     * the result (they only add corner tiles to the reference renderer's
+     * stack, a composition the multi-tile seat owns).
+     */
+    public static int tileIndex17(int mask) {
+        int edges = ((mask & N) != 0 ? 1 : 0) | ((mask & E) != 0 ? 2 : 0)
+                | ((mask & S) != 0 ? 4 : 0) | ((mask & W) != 0 ? 8 : 0);
+        return TILE_INDEX_17[edges];
+    }
+
     /** The reduced 8-neighbour mask of one tile slot (0..46): the inverse of {@link #tileIndex47}. */
     public static int slotMask(int slot) {
         return MASK_BY_SLOT[slot];
