@@ -163,7 +163,40 @@ public final class LoadingScreenSurface {
     }
 
     private static final boolean BACKGROUND =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.loadingThread"));
+            loadingThreadPropertyEnabled(System.getProperty("facet.vulkan.loadingThread"));
+
+    /**
+     * Whether a written switch value leaves the background loading thread
+     * enabled: only an ASCII any-case {@code false} disables it.
+     * {@code String.equalsIgnoreCase} also folds Unicode case, so a long-s
+     * spelling (fal\u017fe) disabled the background loading thread instead
+     * of reading as an unrecognised value and staying enabled like any other
+     * mistyped opt-out. Pure and package-private so the contract test can
+     * drive it.
+     */
+    static boolean loadingThreadPropertyEnabled(String prop) {
+        return !asciiEqualsIgnoreCase("false", prop);
+    }
+
+    private static boolean asciiEqualsIgnoreCase(String expected, String value) {
+        if (value == null || value.length() != expected.length()) {
+            return false;
+        }
+        for (int i = 0; i < expected.length(); i++) {
+            char a = expected.charAt(i);
+            char b = value.charAt(i);
+            if (a >= 'A' && a <= 'Z') {
+                a = (char) (a + ('a' - 'A'));
+            }
+            if (b >= 'A' && b <= 'Z') {
+                b = (char) (b + ('a' - 'A'));
+            }
+            if (a != b) {
+                return false;
+            }
+        }
+        return true;
+    }
     private static final int MAX_BACKGROUND_FAILURES = 3;
 
     private LoadingFramePresenter background;
