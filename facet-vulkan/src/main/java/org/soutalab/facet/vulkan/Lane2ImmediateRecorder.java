@@ -15564,6 +15564,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     textureView, textureSampler, facet$currentEntityId(),
                     facet$currentBlockEntityId(), constants,
                     facet$currentEntityIsPlayer(), facet$currentRenderedItemId());
+            if (ringId >= 0L && this.groupChange.facet$readTextureAffine(this.textureAffineScratch)) {
+                session.transformTexCoords(ringId, this.textureAffineScratch);
+            }
             return ringId >= 0L ? 2 : 0;
         }
         byte[] bytes = new byte[0];
@@ -15571,6 +15574,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 && (long) vertexCount * stride <= 64L * 1024L * 1024L) {
             bytes = new byte[vertexCount * stride];
             org.lwjgl.system.MemoryUtil.memByteBuffer(vertexAddress, bytes.length).get(bytes);
+            if (this.groupChange.facet$readTextureAffine(this.textureAffineScratch)) {
+                org.soutalab.facet.vulkan.pack.Lane2CaptureSession.transformTexCoords(
+                        java.lang.foreign.MemorySegment.ofArray(bytes), formatId, this.textureAffineScratch);
+            }
         }
         long id = session.capture(kind, this.rasterState.blendEnabled(), samplesTexture,
                 boundTextureName, texture2dEnabled, skySubStage,

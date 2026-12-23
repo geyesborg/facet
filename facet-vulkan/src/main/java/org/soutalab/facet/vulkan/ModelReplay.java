@@ -523,7 +523,7 @@ final class ModelReplay {
                     && (long) vertexCount * 28L <= 64L * 1024L * 1024L) {
                 byteLength = vertexCount * 28;
             }
-            return session.captureExclusive(
+            long id = session.captureExclusive(
                     kind,
                     b.rasterState.blendEnabled(), texture != 0, texture, texture != 0,
                     org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.NONE,
@@ -532,13 +532,22 @@ final class ModelReplay {
                     modelView, projection,
                     textureView, textureSampler, b.facet$currentEntityId(),
                     b.facet$currentBlockEntityId(), constants,
-                    b.facet$currentEntityIsPlayer(), b.facet$currentRenderedItemId()) >= 0L;
+                    b.facet$currentEntityIsPlayer(), b.facet$currentRenderedItemId());
+            if (id >= 0L && b.groupChange.facet$readTextureAffine(b.textureAffineScratch)) {
+                session.transformTexCoords(id, b.textureAffineScratch);
+            }
+            return id >= 0L;
         }
         byte[] bytes = new byte[0];
         if (address != 0L && vertexCount > 0
                 && (long) vertexCount * 28L <= 64L * 1024L * 1024L) {
             bytes = new byte[vertexCount * 28];
             org.lwjgl.system.MemoryUtil.memByteBuffer(address, bytes.length).get(bytes);
+            if (b.groupChange.facet$readTextureAffine(b.textureAffineScratch)) {
+                org.soutalab.facet.vulkan.pack.Lane2CaptureSession.transformTexCoords(
+                        java.lang.foreign.MemorySegment.ofArray(bytes), VulkanImmediateFormats.ITEM,
+                        b.textureAffineScratch);
+            }
         }
         return session.capture(
                 kind,
