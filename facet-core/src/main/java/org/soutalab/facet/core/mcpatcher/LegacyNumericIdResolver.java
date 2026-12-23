@@ -87,7 +87,8 @@ public interface LegacyNumericIdResolver {
 
     /**
      * Whether a token is written as a numeric id in a form {@link #numericId}
-     * cannot read exactly: metadata folded in ({@code 20:5}), a signed id
+     * cannot read exactly: metadata folded in ({@code 20:5}, and the same
+     * form with further numeric segments, {@code 20:5:6}), a signed id
      * ({@code -20}, {@code +20}), or an id past {@code int} range. Such a token names no registry entry
      * as written, so it refuses by name rather than installing dead.
      */
@@ -97,16 +98,25 @@ public interface LegacyNumericIdResolver {
             t = t.substring("minecraft:".length());
         }
         String[] seg = t.split(":", -1);
-        if (seg.length > 2) {
-            return false;
-        }
         String head = stripSign(seg[0]);
         if (head.isEmpty() || !head.chars().allMatch(LegacyNumericIdResolver::isAsciiDigit)) {
             return false;
         }
-        if (seg.length == 2) {
-            String meta = stripSign(seg[1]);
-            return !meta.isEmpty() && meta.chars().allMatch(LegacyNumericIdResolver::isAsciiDigit);
+        if (seg.length >= 2) {
+            // Folded metadata refuses by name (20:5); extra numeric
+            // segments (20:5:6, minecraft:20:5:6) are the same form
+            // with more folded in, so they refuse too instead of
+            // passing through as a named token that installs dead.
+            // A non-numeric segment (20:foo, 20:5:foo, modid:20)
+            // keeps the named-token reading.
+            for (int i = 1; i < seg.length; i++) {
+                String meta = stripSign(seg[i]);
+                if (meta.isEmpty()
+                        || !meta.chars().allMatch(LegacyNumericIdResolver::isAsciiDigit)) {
+                    return false;
+                }
+            }
+            return true;
         }
         return numericId(token) == null;
     }
