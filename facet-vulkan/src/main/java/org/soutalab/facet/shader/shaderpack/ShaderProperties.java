@@ -1268,6 +1268,28 @@ public class ShaderProperties {
 		return true;
 	}
 
+	// The integer directives (fallbackTex, screen columns) write plain
+	// integers, like the size.buffer/PackFont-width siblings:
+	// Integer.parseInt alone also accepts a leading + (+3) and
+	// non-ASCII digits (Arabic-Indic, fullwidth), installing each as
+	// the canonical value instead of refusing log-and-drop like other
+	// garbled integers. Optional - then ASCII digits only; plain
+	// forms (3, 03, -1) and overflow refusal are unchanged, and the
+	// column-count range check below still judges the value.
+	private static int parsePlainInt(String text) {
+		String body = text.startsWith("-") ? text.substring(1) : text;
+		if (body.isEmpty()) {
+			throw new NumberFormatException("not a plain integer: " + text);
+		}
+		for (int i = 0; i < body.length(); i++) {
+			char c = body.charAt(i);
+			if (c < '0' || c > '9') {
+				throw new NumberFormatException("not a plain integer: " + text);
+			}
+		}
+		return Integer.parseInt(text);
+	}
+
 	// One screen column count, or null (with the sibling integer warning)
 	// when the value is non-numeric, non-positive, or absurd; see
 	// MAX_SCREEN_COLUMNS. A refused count stores nothing, so the screen
@@ -2047,7 +2069,7 @@ public class ShaderProperties {
 					return null;
 				}
 
-				final int sizeX = Integer.parseInt(parts[3]);
+				final int sizeX = parsePlainInt(parts[3]);
 				if (sizeX <= 0) {
 					ShaderLogger.LOGGER.error("Invalid texture size for {}: {} (must be positive)", key, value);
 					return null;
@@ -2082,8 +2104,8 @@ public class ShaderProperties {
 					return null;
 				}
 
-				final int sizeX = Integer.parseInt(parts[3]);
-				final int sizeY = Integer.parseInt(parts[4]);
+				final int sizeX = parsePlainInt(parts[3]);
+				final int sizeY = parsePlainInt(parts[4]);
 				if (sizeX <= 0 || sizeY <= 0) {
 					ShaderLogger.LOGGER.error("Invalid texture size for {}: {} (must be positive)", key, value);
 					return null;
@@ -2118,9 +2140,9 @@ public class ShaderProperties {
 					return null;
 				}
 
-				final int sizeX = Integer.parseInt(parts[3]);
-				final int sizeY = Integer.parseInt(parts[4]);
-				final int sizeZ = Integer.parseInt(parts[5]);
+				final int sizeX = parsePlainInt(parts[3]);
+				final int sizeY = parsePlainInt(parts[4]);
+				final int sizeZ = parsePlainInt(parts[5]);
 				if (sizeX <= 0 || sizeY <= 0 || sizeZ <= 0) {
 					ShaderLogger.LOGGER.error("Invalid texture size for {}: {} (must be positive)", key, value);
 					return null;
