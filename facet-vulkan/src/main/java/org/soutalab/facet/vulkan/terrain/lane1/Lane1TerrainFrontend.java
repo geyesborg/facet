@@ -2587,7 +2587,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 }
                 long tEpoch = (kind == TerrainPassKind.MAIN_TRANSLUCENT
                         && index == 0 && base == 0 && sortedIndexCursor[slot] == 0)
-                        ? drawStage.mainTranslucentPackedEpoch() : 0L;
+                        ? drawStage.mainTranslucentPackedEpoch(packed) : 0L;
                 if (tEpoch > 0L && stagedTranslucentEpoch[slot] == tEpoch
                         && stagedTranslucentGeneral[slot] == general
                         && stagedTranslucentEnd[slot] == end
@@ -2617,6 +2617,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                             stagedTranslucentIdxCursor[slot] = sortedIndexCursor[slot];
                             stagedTranslucentSortedAddr[slot] = sortedAddr;
                             stagedTranslucentIndirectAddr[slot] = mappedAddr;
+                        } else if (base == 0) {
+                            // This run overwrote the commands the epoch vouches for.
+                            stagedTranslucentEpoch[slot] = 0L;
                         }
                     } else {
                         stagedTranslucentEpoch[slot] = 0L;
@@ -2677,6 +2680,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     int staged = compactIndirectStage(packed, index, count, stage);
                     issuedCount = staged;
                     if (staged > 0) {
+                        if (base == 0) {
+                            // This run overwrites the commands the epoch vouches for.
+                            stagedTranslucentEpoch[slot] = 0L;
+                        }
                         MemorySegment.copy(stage, 0, segment, ValueLayout.JAVA_INT,
                                 (long) base * COMMAND_STRIDE, staged * 5);
                     }
