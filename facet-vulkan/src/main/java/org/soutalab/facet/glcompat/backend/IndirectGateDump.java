@@ -45,8 +45,8 @@ public final class IndirectGateDump {
     /** The line bound every run before the limit property existed was capped by. */
     static final int DEFAULT_MAX_LINES = 512;
 
-    static final int MAX_LINES = boundedLimit(
-            Integer.getInteger("facet.debug.indirectGateDumpLimit", DEFAULT_MAX_LINES), DEFAULT_MAX_LINES);
+    static final int MAX_LINES =
+            limitFromProperty(System.getProperty("facet.debug.indirectGateDumpLimit"));
 
     /** Failures printed in full before sampling thins out. */
     static final int DETAIL_FAILURES = 96;
@@ -69,6 +69,17 @@ public final class IndirectGateDump {
 
     private static int boundedLimit(int value, int defaultValue) {
         return value >= 1 ? value : defaultValue;
+    }
+
+    /**
+     * The limit knob over its raw property value, through the tree's numeric
+     * grammar ({@link DebugProps#parseInt}): surrounding ASCII whitespace is
+     * ignored, so a padded {@code " 64 "} is the bound asked for instead of
+     * {@code Integer.getInteger} silently resolving it to the default.
+     * Unset/unrecognised and values below 1 keep the default, as before.
+     */
+    static int limitFromProperty(String raw) {
+        return boundedLimit(DebugProps.parseInt(raw, DEFAULT_MAX_LINES), DEFAULT_MAX_LINES);
     }
 
     public static boolean enabled() {
