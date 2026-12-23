@@ -255,11 +255,14 @@ public final class ModGlslTranslator {
             "(\\w+)\\s*(?:\\[\\s*(\\d*)\\s*\\])?\\s*\\((.*)\\)", Pattern.DOTALL);
     /**
      * One numeric literal of an initializer (a trailing {@code f} is GLSL's float suffix, a trailing
-     * {@code u} its unsigned suffix, which only an integer form - hex or plain digits - may carry).
+     * {@code lf}/{@code LF} its double suffix, which only a float form with a dot or an exponent may
+     * carry, and a trailing {@code u} its unsigned suffix, which only an integer form - hex or plain
+     * digits - may carry).
      */
     private static final Pattern NUMBER_LITERAL = Pattern.compile(
             "[+-]?(?:0[xX][0-9a-fA-F]+[uU]?|\\d+[uU]"
-                    + "|(?:\\d+\\.\\d*|\\.\\d+|\\d+)(?:[eE][+-]?\\d+)?[fF]?)");
+                    + "|(?:(?:\\d+\\.\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?|\\d+[eE][+-]?\\d+)(?:lf|LF|[fF])?"
+                    + "|\\d+[fF]?)");
     /**
      * A modern global input/output declaration: an optional {@code layout(... location = N ...)}, an optional
      * qualifier run (group 2, as on {@link #DECLARATION}), {@code in}/{@code out}, optional precision, type,
@@ -5624,9 +5627,13 @@ public final class ModGlslTranslator {
                 long v = Long.parseLong(body, 8);
                 return (float) (text.startsWith("-") ? -v : v);
             }
-            String digits = text.endsWith("f") || text.endsWith("F")
-                    || text.endsWith("u") || text.endsWith("U")
-                    ? text.substring(0, text.length() - 1) : text;
+            // The double suffix is two characters: stripping only its
+            // f would leave 1.0l for the decimal read below.
+            String digits = text.endsWith("lf") || text.endsWith("LF")
+                    ? text.substring(0, text.length() - 2)
+                    : text.endsWith("f") || text.endsWith("F")
+                            || text.endsWith("u") || text.endsWith("U")
+                            ? text.substring(0, text.length() - 1) : text;
             return (float) Double.parseDouble(digits);
         } catch (NumberFormatException bad) {
             throw notConstant(d, text);
