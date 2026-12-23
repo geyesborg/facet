@@ -1098,11 +1098,22 @@ public final class HudCacheController {
                 f.slotCount[slot] = 0;
                 f.slotDamage[slot] = 0;
                 f.slotCooldown[slot] = 0;
+                f.slotGlint[slot] = 0;
             } else {
                 f.slotItem[slot] = Item.getIdFromItem(stack.getItem());
                 f.slotCount[slot] = stack.getCount();
                 f.slotDamage[slot] = stack.getItemDamage();
                 f.slotCooldown[slot] = player.getCooldownTracker().hasCooldown(stack.getItem()) ? 1 : 0;
+                // #2844 gap 3: glint appearing or disappearing on an otherwise unchanged
+                // stack must invalidate immediately instead of waiting for bounded refresh.
+                // Contained like noteGuiItemDraw: a throwing hasEffect must not break the fill.
+                int glint = 0;
+                try {
+                    glint = stack.hasEffect() ? 1 : 0;
+                } catch (RuntimeException error) {
+                    // Unknown glint state: keep 0; bounded refresh still covers the slot.
+                }
+                f.slotGlint[slot] = glint;
             }
         }
         java.util.Arrays.fill(f.potionId, 0);

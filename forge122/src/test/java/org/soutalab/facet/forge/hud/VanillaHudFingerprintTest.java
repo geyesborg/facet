@@ -53,6 +53,19 @@ class VanillaHudFingerprintTest {
     }
 
     @Test
+    void glintFlagChangeAloneIsCaught() {
+        VanillaHudFingerprint fingerprint = new VanillaHudFingerprint();
+        fingerprint.changed(base());
+        VanillaHudFingerprint.Fields glinting = base();
+        glinting.slotGlint[0] = 1;
+        assertTrue(fingerprint.changed(glinting),
+                "glint appearing on an otherwise unchanged stack must invalidate immediately (#2844 gap 3)");
+        assertFalse(fingerprint.changed(glinting), "a steady glint state must not invalidate every frame");
+        VanillaHudFingerprint.Fields unglinted = base();
+        assertTrue(fingerprint.changed(unglinted), "glint disappearing must also invalidate");
+    }
+
+    @Test
     void potionSetChangeIsCaughtRegardlessOfOrder() {
         VanillaHudFingerprint fingerprint = new VanillaHudFingerprint();
         VanillaHudFingerprint.Fields withPotions = base();

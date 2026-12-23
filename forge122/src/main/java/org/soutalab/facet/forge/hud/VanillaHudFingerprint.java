@@ -47,6 +47,8 @@ public final class VanillaHudFingerprint {
         public final int[] slotDamage = new int[SLOT_COUNT];
         /** Per slot: 1 while the item's cooldown tracker reports the item on cooldown. */
         public final int[] slotCooldown = new int[SLOT_COUNT];
+        /** Per slot: 1 while the stack reports an enchantment glint ({@code hasEffect}), 0 otherwise (#2844 gap 3). */
+        public final int[] slotGlint = new int[SLOT_COUNT];
         /** Order-independent potion signature: sorted-by-id (id, amplifier) pairs, unused slots 0. */
         public final int[] potionId = new int[POTION_SLOTS];
         public final int[] potionAmplifier = new int[POTION_SLOTS];
@@ -75,6 +77,7 @@ public final class VanillaHudFingerprint {
             System.arraycopy(other.slotCount, 0, this.slotCount, 0, SLOT_COUNT);
             System.arraycopy(other.slotDamage, 0, this.slotDamage, 0, SLOT_COUNT);
             System.arraycopy(other.slotCooldown, 0, this.slotCooldown, 0, SLOT_COUNT);
+            System.arraycopy(other.slotGlint, 0, this.slotGlint, 0, SLOT_COUNT);
             System.arraycopy(other.potionId, 0, this.potionId, 0, POTION_SLOTS);
             System.arraycopy(other.potionAmplifier, 0, this.potionAmplifier, 0, POTION_SLOTS);
             this.scoreboardSignature = other.scoreboardSignature;
@@ -125,7 +128,8 @@ public final class VanillaHudFingerprint {
         }
         for (int i = 0; i < SLOT_COUNT; i++) {
             if (a.slotItem[i] != b.slotItem[i] || a.slotCount[i] != b.slotCount[i]
-                    || a.slotDamage[i] != b.slotDamage[i] || a.slotCooldown[i] != b.slotCooldown[i]) {
+                    || a.slotDamage[i] != b.slotDamage[i] || a.slotCooldown[i] != b.slotCooldown[i]
+                    || a.slotGlint[i] != b.slotGlint[i]) {
                 return false;
             }
         }
