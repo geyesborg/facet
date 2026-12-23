@@ -180,6 +180,8 @@ HARNESS_KEYS = {
     "facet.vulkan.tickSplitFrames": "tickSplitFrames",
     "facet.vulkan.tickPercentiles": "tickPercentiles",
     "facet.vulkan.tickPercentileFrames": "tickPercentileFrames",
+    "facet.vulkan.warmFromTick": "warmFromTick",
+    "facet.vulkan.warmToTick": "warmToTick",
     "facet.vulkan.dumpTextures": "dumpTextures",
     "facet.vulkan.dumpTexturesEvery": "dumpTexturesEvery",
     "facet.vulkan.dumpLoadingProgress": "dumpLoadingProgress",
