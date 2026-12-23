@@ -411,10 +411,23 @@ public final class VulkanSwapchain {
     private static int desiredImageCount() {
         // The measurement property keeps the last word while it is named, over the
         // settings value the bridge pushes at startup.
-        if (System.getProperty("facet.vulkan.swapchainImages") != null) {
-            return Math.max(1, Math.min(4, Integer.getInteger("facet.vulkan.swapchainImages", 3).intValue()));
+        return desiredImageCount(System.getProperty("facet.vulkan.swapchainImages"), imageCountOverride);
+    }
+
+    /**
+     * Pure form of {@link #desiredImageCount()}: a named property wins over the
+     * settings override, both clamped to 1..4, unset both is the shipped three.
+     * The property resolves through {@link DebugProps#parseInt} - the tree's
+     * numeric-knob grammar, which keeps {@code Integer.getInteger}'s decode
+     * values and ignores surrounding ASCII whitespace - so a padded
+     * {@code " 2 "} is the count asked for instead of silently resolving to
+     * the default three while still blocking the settings override. A named
+     * but unrecognised value keeps resolving to three, as before.
+     */
+    static int desiredImageCount(String propertyValue, Integer override) {
+        if (propertyValue != null) {
+            return Math.max(1, Math.min(4, DebugProps.parseInt(propertyValue, 3)));
         }
-        Integer override = imageCountOverride;
         if (override != null) {
             return Math.max(1, Math.min(4, override.intValue()));
         }
