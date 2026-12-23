@@ -200,8 +200,8 @@ class PackCanonicalStateContractTest {
             assertEquals(BlendFactor.ONE, blend.dstAlphaFactor());
             assertEquals(0.0001f, eyes.alphaDiscardThreshold(), 1e-6f,
                     "the declared alpha floor is the spec's threshold");
-            assertEquals(DepthCompareOp.LESS, eyes.depthCompareOp(),
-                    "the spider eyes declare no depth comparison of their own");
+            assertEquals(DepthCompareOp.LESS_OR_EQUAL, eyes.depthCompareOp(),
+                    "the eyes replay the body's model at the body's depth: equal depth must pass");
             assertTrue(eyes.depthWrite(), "the spider eyes keep the opaque depth rule");
         }
     }
@@ -245,8 +245,11 @@ class PackCanonicalStateContractTest {
         try (CompiledShaderPack pack = compile(writePack(tempDir, null))) {
             for (Map.Entry<String, NonTerrainProgramCatalog.ProgramSpec> entry
                     : pack.nonTerrainPrograms().allPrograms().entrySet()) {
-                DepthCompareOp expected = "gbuffers_armor_glint".equals(entry.getKey())
-                        ? DepthCompareOp.EQUAL : DepthCompareOp.LESS;
+                DepthCompareOp expected = switch (entry.getKey()) {
+                    case "gbuffers_armor_glint" -> DepthCompareOp.EQUAL;
+                    case "gbuffers_spidereyes" -> DepthCompareOp.LESS_OR_EQUAL;
+                    default -> DepthCompareOp.LESS;
+                };
                 assertEquals(expected, entry.getValue().depthCompareOp(),
                         entry.getKey() + " resolves the default depth comparison");
             }
