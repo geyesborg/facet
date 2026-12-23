@@ -387,7 +387,23 @@ public class IdMap {
     }
 
     private static boolean hasKeyPrefix(String key, String keyPrefix) {
-        return key.regionMatches(true, 0, keyPrefix, 0, keyPrefix.length());
+        // ASCII case only: regionMatches(ignoreCase) also folds Unicode
+        // case, so a dotless-i spelling (ıtem.5, entıty.7) installed as
+        // the known item/entity mapping instead of being dropped like
+        // any other mistyped prefix.
+        if (key.length() < keyPrefix.length()) {
+            return false;
+        }
+        for (int i = 0; i < keyPrefix.length(); i++) {
+            if (asciiLower(key.charAt(i)) != keyPrefix.charAt(i)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static char asciiLower(char c) {
+        return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
     }
 
     private static ParsedIdMap parseIdMap(Properties properties, String keyPrefix, String fileName) {
