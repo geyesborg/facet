@@ -6,6 +6,7 @@ import java.util.Optional;
 
 public class ConstDirectiveParser {
 	public static List<ConstDirective> findDirectives(String source) {
+		source = maskBlockComments(source);
 		List<ConstDirective> directives = new ArrayList<>();
 
 		// Walk the "const" occurrences and widen each to its containing line, instead of splitting the whole
@@ -71,6 +72,46 @@ public class ConstDirectiveParser {
 		}
 
 		return directives;
+	}
+
+	/**
+	 * Block comments are whitespace in GLSL, so a directive after one
+	 * ({@code /* note *}{@code / const int shadowMapResolution = 1024;},
+	 * or after the closing line of a multi-line comment) is live, and a
+	 * directive wrapped in a multi-line block comment to disable it is
+	 * not. Mask every block comment to spaces - line breaks kept, so
+	 * line-head detection below is unchanged - before scanning. A
+	 * {@code /*} inside a line comment opens nothing, and an
+	 * unterminated block comment masks to the end of the source.
+	 * Comment directives ({@code /* DRAWBUFFERS:012 *}{@code /}) are
+	 * read from the raw source by their own parser, not here.
+	 */
+	private static String maskBlockComments(String source) {
+		if (!source.contains("/*")) {
+			return source;
+		}
+		char[] masked = source.toCharArray();
+		int i = 0;
+		while (i + 1 < source.length()) {
+			if (source.charAt(i) == '/' && source.charAt(i + 1) == '/') {
+				i += 2;
+				while (i < source.length() && !isLineBreak(source.charAt(i))) {
+					i++;
+				}
+			} else if (source.charAt(i) == '/' && source.charAt(i + 1) == '*') {
+				int close = source.indexOf("*/", i + 2);
+				int end = close < 0 ? source.length() : close + 2;
+				for (int j = i; j < end; j++) {
+					if (!isLineBreak(masked[j])) {
+						masked[j] = ' ';
+					}
+				}
+				i = end;
+			} else {
+				i++;
+			}
+		}
+		return new String(masked);
 	}
 
 	private static boolean isLineBreak(char c) {
