@@ -3944,7 +3944,30 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * off, for the one measurement that separates a depth rejection from a lost draw.
      */
     static final boolean POSITION_NORMAL_DEPTH_TEST =
-            !"false".equalsIgnoreCase(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.positionNormalDepthTest", "true"));
+            facet$positionNormalDepthTestEnabled(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.positionNormalDepthTest", "true"));
+
+    /**
+     * Pure parse for {@link #POSITION_NORMAL_DEPTH_TEST}: on unless the value is an ASCII
+     * any-case {@code false}. {@code String.equalsIgnoreCase} also folds Unicode
+     * case, so a long-s spelling (fal\u017fe) built the POSITION_NORMAL pipeline
+     * with its depth test off instead of reading as an unrecognised value and
+     * staying on like any other non-{@code false} value.
+     */
+    static boolean facet$positionNormalDepthTestEnabled(String value) {
+        if (value == null || value.length() != "false".length()) {
+            return true;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                c = (char) (c + ('a' - 'A'));
+            }
+            if (c != "false".charAt(i)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /**
      * The one-flag controls for BH-07 and BH-10. Each substitutes the value the pipeline baked before the finding was
