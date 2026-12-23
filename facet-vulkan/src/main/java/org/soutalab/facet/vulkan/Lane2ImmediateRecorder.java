@@ -3887,6 +3887,40 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     float currentGroupDepthRangeFar = 1.0f;
 
+    /**
+     * The GUI-section dedupe of the group-open capture: the {@link NativeRasterState#version()} the
+     * cached values below were taken under, or -1 while the cache is empty. Every input
+     * {@link #facet$captureOfferClipOffsetBlend()} reads is owned by that version - each setter
+     * whose value the capture carries bumps it on an actual change (the scissor and polygon-offset
+     * setters included) - so an equal version is exactly "the capture would read the same values",
+     * and re-serving the cached copies is result-invariant by construction.
+     */
+    long facet$guiCaptureCacheVersion = -1L;
+
+    int[] facet$guiCaptureCacheScissor;
+
+    boolean facet$guiCaptureCacheScissorEnabled;
+
+    boolean facet$guiCaptureCachePolygonOffsetEnabled;
+
+    float facet$guiCaptureCachePolygonOffsetFactor;
+
+    float facet$guiCaptureCachePolygonOffsetUnits;
+
+    float facet$guiCaptureCacheBlendColorR;
+
+    float facet$guiCaptureCacheBlendColorG;
+
+    float facet$guiCaptureCacheBlendColorB;
+
+    float facet$guiCaptureCacheBlendColorA;
+
+    Lane2StencilState facet$guiCaptureCacheStencil = Lane2StencilState.DISABLED;
+
+    float facet$guiCaptureCacheDepthRangeNear;
+
+    float facet$guiCaptureCacheDepthRangeFar = 1.0f;
+
     /** The colour GL had current when a position-only batch was offered; null for every other format. */
     float[] currentGroupColor;
 
@@ -13478,6 +13512,56 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * batch's (BH-09/OPT-10, BH-11, #1822).
      */
     private void facet$captureOfferClipOffsetBlend() {
+        // GUI-section dedupe: inside the GUI bracket the same clip/offset/blend/stencil/depth-range
+        // state is re-captured at every group open, and consecutive opens overwhelmingly read the
+        // same values. When the raster state's version is the one the cached capture was taken
+        // under, every input this method reads is provably unchanged (see the cache fields), so the
+        // cached copies are re-served instead of re-reading the ledger. The values installed are
+        // exactly the ones a fresh capture would install - the scissor array is shared, never
+        // mutated, on the same rule as facet$shareScissor - so the group's recording is unchanged;
+        // only the repeated capture work is skipped. Outside the GUI section the capture runs as
+        // before.
+        if (org.soutalab.facet.vulkan.FramePassTimings.guiSectionActive()) {
+            long version = this.rasterState.version();
+            if (version == this.facet$guiCaptureCacheVersion) {
+                this.currentGroupScissor = this.facet$guiCaptureCacheScissor;
+                this.currentGroupScissorEnabled = this.facet$guiCaptureCacheScissorEnabled;
+                this.currentGroupPolygonOffsetEnabled = this.facet$guiCaptureCachePolygonOffsetEnabled;
+                this.currentGroupPolygonOffsetFactor = this.facet$guiCaptureCachePolygonOffsetFactor;
+                this.currentGroupPolygonOffsetUnits = this.facet$guiCaptureCachePolygonOffsetUnits;
+                this.currentGroupBlendColorR = this.facet$guiCaptureCacheBlendColorR;
+                this.currentGroupBlendColorG = this.facet$guiCaptureCacheBlendColorG;
+                this.currentGroupBlendColorB = this.facet$guiCaptureCacheBlendColorB;
+                this.currentGroupBlendColorA = this.facet$guiCaptureCacheBlendColorA;
+                this.currentGroupStencil = this.facet$guiCaptureCacheStencil;
+                this.currentGroupDepthRangeNear = this.facet$guiCaptureCacheDepthRangeNear;
+                this.currentGroupDepthRangeFar = this.facet$guiCaptureCacheDepthRangeFar;
+                return;
+            }
+            facet$captureOfferClipOffsetBlendLive();
+            // The cache keeps its own scissor copy: the installed array may be the shared
+            // lastGroupScissorBox, whose slot a later capture can replace.
+            this.facet$guiCaptureCacheScissor = this.currentGroupScissor == null
+                    ? null : this.currentGroupScissor.clone();
+            this.facet$guiCaptureCacheScissorEnabled = this.currentGroupScissorEnabled;
+            this.facet$guiCaptureCachePolygonOffsetEnabled = this.currentGroupPolygonOffsetEnabled;
+            this.facet$guiCaptureCachePolygonOffsetFactor = this.currentGroupPolygonOffsetFactor;
+            this.facet$guiCaptureCachePolygonOffsetUnits = this.currentGroupPolygonOffsetUnits;
+            this.facet$guiCaptureCacheBlendColorR = this.currentGroupBlendColorR;
+            this.facet$guiCaptureCacheBlendColorG = this.currentGroupBlendColorG;
+            this.facet$guiCaptureCacheBlendColorB = this.currentGroupBlendColorB;
+            this.facet$guiCaptureCacheBlendColorA = this.currentGroupBlendColorA;
+            this.facet$guiCaptureCacheStencil = this.currentGroupStencil;
+            this.facet$guiCaptureCacheDepthRangeNear = this.currentGroupDepthRangeNear;
+            this.facet$guiCaptureCacheDepthRangeFar = this.currentGroupDepthRangeFar;
+            this.facet$guiCaptureCacheVersion = version;
+            return;
+        }
+        facet$captureOfferClipOffsetBlendLive();
+    }
+
+    /** The live capture itself, split out so the GUI-section dedupe above stays a thin seat. */
+    private void facet$captureOfferClipOffsetBlendLive() {
         int[] liveScissor = this.rasterState.scissorBoxScratch();
         this.currentGroupScissor = liveScissor == null ? null : facet$shareScissor(liveScissor);
         this.currentGroupScissorEnabled = liveScissor != null
