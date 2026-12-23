@@ -128,13 +128,23 @@ public final class Lane2CaptureLedger {
         private boolean texture2dEnabled;
         private SkySubStage skySubStage;
         private boolean shadowOnly;
+        private int gameBlend;
 
         public Input(long id, InputKind kind, boolean translucent, boolean samplesTexture,
                      int formatId, int vertexCount, int drawMode,
                      int boundTextureName, boolean texture2dEnabled,
                      SkySubStage skySubStage, boolean shadowOnly) {
+            this(id, kind, translucent, samplesTexture, formatId, vertexCount, drawMode,
+                    boundTextureName, texture2dEnabled, skySubStage, shadowOnly,
+                    GameBlendState.UNKNOWN);
+        }
+
+        public Input(long id, InputKind kind, boolean translucent, boolean samplesTexture,
+                     int formatId, int vertexCount, int drawMode,
+                     int boundTextureName, boolean texture2dEnabled,
+                     SkySubStage skySubStage, boolean shadowOnly, int gameBlend) {
             set(id, kind, translucent, samplesTexture, formatId, vertexCount, drawMode,
-                    boundTextureName, texture2dEnabled, skySubStage, shadowOnly);
+                    boundTextureName, texture2dEnabled, skySubStage, shadowOnly, gameBlend);
         }
 
         /**
@@ -153,7 +163,7 @@ public final class Lane2CaptureLedger {
         void set(long id, InputKind kind, boolean translucent, boolean samplesTexture,
                  int formatId, int vertexCount, int drawMode,
                  int boundTextureName, boolean texture2dEnabled,
-                 SkySubStage skySubStage, boolean shadowOnly) {
+                 SkySubStage skySubStage, boolean shadowOnly, int gameBlend) {
             this.id = id;
             this.kind = kind;
             this.translucent = translucent;
@@ -165,6 +175,7 @@ public final class Lane2CaptureLedger {
             this.texture2dEnabled = texture2dEnabled;
             this.skySubStage = skySubStage;
             this.shadowOnly = shadowOnly;
+            this.gameBlend = gameBlend;
         }
 
         public long id() { return this.id; }
@@ -178,6 +189,8 @@ public final class Lane2CaptureLedger {
         public boolean texture2dEnabled() { return this.texture2dEnabled; }
         public SkySubStage skySubStage() { return this.skySubStage; }
         public boolean shadowOnly() { return this.shadowOnly; }
+        /** The game's blend state at the submit, packed by {@link GameBlendState}. */
+        public int gameBlend() { return this.gameBlend; }
 
         @Override
         public boolean equals(Object other) {
@@ -196,7 +209,8 @@ public final class Lane2CaptureLedger {
                     && this.boundTextureName == that.boundTextureName
                     && this.texture2dEnabled == that.texture2dEnabled
                     && this.skySubStage == that.skySubStage
-                    && this.shadowOnly == that.shadowOnly;
+                    && this.shadowOnly == that.shadowOnly
+                    && this.gameBlend == that.gameBlend;
         }
 
         @Override
@@ -212,6 +226,7 @@ public final class Lane2CaptureLedger {
             h = 31 * h + Boolean.hashCode(this.texture2dEnabled);
             h = 31 * h + (this.skySubStage == null ? 0 : this.skySubStage.hashCode());
             h = 31 * h + Boolean.hashCode(this.shadowOnly);
+            h = 31 * h + this.gameBlend;
             return h;
         }
 
@@ -226,7 +241,8 @@ public final class Lane2CaptureLedger {
                     + ", boundTextureName=" + this.boundTextureName
                     + ", texture2dEnabled=" + this.texture2dEnabled
                     + ", skySubStage=" + this.skySubStage
-                    + ", shadowOnly=" + this.shadowOnly + "]";
+                    + ", shadowOnly=" + this.shadowOnly
+                    + ", gameBlend=" + Integer.toHexString(this.gameBlend) + "]";
         }
 
         /** The window of the main view this input is consumed by. */
@@ -450,6 +466,16 @@ public final class Lane2CaptureLedger {
                         int formatId, int vertexCount, int drawMode,
                         int boundTextureName, boolean texture2dEnabled,
                         SkySubStage skySubStage, boolean shadowOnly) {
+        return capture(kind, translucent, samplesTexture, formatId, vertexCount, drawMode,
+                boundTextureName, texture2dEnabled, skySubStage, shadowOnly,
+                GameBlendState.UNKNOWN);
+    }
+
+    /** The full form: {@code gameBlend} is the draw's blend state as {@link GameBlendState} packs it. */
+    public long capture(InputKind kind, boolean translucent, boolean samplesTexture,
+                        int formatId, int vertexCount, int drawMode,
+                        int boundTextureName, boolean texture2dEnabled,
+                        SkySubStage skySubStage, boolean shadowOnly, int gameBlend) {
         if (state != State.OPEN) {
             captureAfterSeal++;
             return -1L;
@@ -463,11 +489,11 @@ public final class Lane2CaptureLedger {
             slot = inputSlotPool.get(index);
             slot.set(id, kind, translucent, samplesTexture,
                     formatId, vertexCount, drawMode, boundTextureName, texture2dEnabled,
-                    stage, shadowOnly);
+                    stage, shadowOnly, gameBlend);
         } else {
             slot = new Input(id, kind, translucent, samplesTexture,
                     formatId, vertexCount, drawMode, boundTextureName, texture2dEnabled,
-                    stage, shadowOnly);
+                    stage, shadowOnly, gameBlend);
             inputSlotPool.add(slot);
         }
         inputs.add(slot);

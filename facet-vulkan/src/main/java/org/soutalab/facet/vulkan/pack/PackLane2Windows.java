@@ -131,6 +131,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     // misses memoize too.
     private org.soutalab.facet.core.shader.NonTerrainPackTarget lastPipelineTarget;
     private String lastPipelineProgram;
+    private int lastPipelineBlend;
     private long lastPipelineHandle;
     private boolean lastPipelineValid;
     // e266b: reusable per-draw facts snapshot, refilled once per tryDraw
@@ -1348,13 +1349,17 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             return Lane2CaptureLedger.SkipReason.UNCLASSIFIED;
         }
         long pipeline;
+        // The shadow programs have no attachments that take the game's blend.
+        int gameBlend = shadow ? org.soutalab.facet.core.shader.GameBlendState.UNKNOWN
+                : input.gameBlend();
         if (lastPipelineValid && lastPipelineTarget == target
-                && lastPipelineProgram == programName) {
+                && lastPipelineProgram == programName && lastPipelineBlend == gameBlend) {
             pipeline = lastPipelineHandle;
         } else {
-            pipeline = target.pipelineHandle(programName);
+            pipeline = target.pipelineHandle(programName, gameBlend);
             lastPipelineTarget = target;
             lastPipelineProgram = programName;
+            lastPipelineBlend = gameBlend;
             lastPipelineHandle = pipeline;
             lastPipelineValid = true;
         }

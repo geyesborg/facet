@@ -142,9 +142,10 @@ class PackPerFrameAllocationContractTest {
         String body = methodBody(read(EXECUTOR), "private long nonTerrainPipeline(");
         int lookup = body.indexOf("byShape.get(shapeKey)");
         assertTrue(lookup >= 0, "the lookup goes through the packed shape key");
-        int keyBuild = body.indexOf("String cacheKey");
-        assertTrue(keyBuild > lookup,
-                "the string cache key is built only on the miss path, after the lookup");
+        int create = body.indexOf("createNonTerrainPipeline(");
+        assertTrue(create > lookup, "the pipeline is created only on the miss path, after the lookup");
+        assertFalse(body.contains("String cacheKey"),
+                "the string cache key is built by the creation, never on the lookup path");
         assertFalse(body.contains("nonTerrainPipelines.get(cacheKey)"),
                 "the cache is no longer keyed by the built string");
     }

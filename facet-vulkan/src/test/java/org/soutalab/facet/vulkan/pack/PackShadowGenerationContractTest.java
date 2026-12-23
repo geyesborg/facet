@@ -154,7 +154,7 @@ class PackShadowGenerationContractTest {
     @Test
     void theExecutorComposesTheBlendSpecToTheScope() throws IOException {
         String executor = source("org/soutalab/facet/vulkan/pack/PackFrameExecutor.java");
-        assertEquals(1, occurrences(executor, "spec.blendSpec().covering(colorFormats.size())"),
+        assertEquals(1, occurrences(executor, "colorFormats, depthFormat, blendSpec.covering(colorFormats.size())"),
                 "the non-terrain request build is the one covering seat");
     }
 

@@ -279,4 +279,42 @@ class PackCanonicalStateContractTest {
                     "the depth-write rule is the renderer's, not the blend declaration's");
         }
     }
+
+    @Test
+    void programsWithoutARuleTakeTheGamesBlendDrawByDraw(@TempDir Path tempDir) throws IOException {
+        try (CompiledShaderPack pack = compile(writePack(tempDir, null))) {
+            NonTerrainProgramCatalog programs = pack.nonTerrainPrograms();
+            for (String name : new String[]{"gbuffers_entities", "gbuffers_entities_translucent",
+                    "gbuffers_block", "gbuffers_item", "gbuffers_beaconbeam", "gbuffers_textured_lit",
+                    "gbuffers_skybasic", "gbuffers_skytextured", "gbuffers_particles_translucent"}) {
+                NonTerrainProgramCatalog.ProgramSpec spec = programs.program(name).orElse(null);
+                if (spec != null) {
+                    assertEquals(1, spec.gameBlendSlots(), name + " inherits at its one draw buffer");
+                }
+            }
+            assertEquals(1, programs.program("gbuffers_entities_translucent").orElseThrow().gameBlendSlots());
+            for (String name : new String[]{"gbuffers_spidereyes", "gbuffers_armor_glint",
+                    "gbuffers_damagedblock"}) {
+                assertEquals(0, programs.program(name).orElseThrow().gameBlendSlots(),
+                        name + " has a fixed state of its own");
+            }
+            for (Map.Entry<String, NonTerrainProgramCatalog.ProgramSpec> entry
+                    : programs.allPrograms().entrySet()) {
+                if (entry.getKey().startsWith("shadow")) {
+                    assertEquals(0, entry.getValue().gameBlendSlots(), entry.getKey());
+                }
+            }
+        }
+    }
+
+    @Test
+    void aPackRuleKeepsTheGamesBlendOut(@TempDir Path tempDir) throws IOException {
+        try (CompiledShaderPack pack = compile(writePack(tempDir,
+                "blend.gbuffers_skytextured = off\nblend.gbuffers_textured.colortex0 = off\n"))) {
+            assertEquals(0, pack.nonTerrainPrograms().program("gbuffers_skytextured").orElseThrow()
+                    .gameBlendSlots(), "a rule for the whole program");
+            assertEquals(0, pack.nonTerrainPrograms().program("gbuffers_textured").orElseThrow()
+                    .gameBlendSlots(), "a rule for its only buffer");
+        }
+    }
 }

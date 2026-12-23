@@ -96,6 +96,39 @@ class PackCaptureBlendStateContractTest {
         }
     }
 
+    @Test
+    void bothSeatsCarryTheGamesBlendFunction() throws Exception {
+        RenderStateTable table = RenderStateTable.current();
+        int[] saved = {table.blendSrcRgb(), table.blendDstRgb(), table.blendSrcAlpha(), table.blendDstAlpha()};
+        long vertices = MemoryUtil.nmemCalloc(1, 4096);
+        try {
+            table.setBlendEnabled(true);
+            table.setBlendFuncSeparate(0x302, 1, 1, 0);
+            int expected = org.soutalab.facet.core.shader.GameBlendState.pack(true, 0x302, 1, 1, 0,
+                    0x8006, 0x8006, table.colorWriteMask());
+
+            Lane2ImmediateRecorder batch = harness();
+            Method batchSeat = Lane2ImmediateRecorder.class.getDeclaredMethod("facet$captureLane2Input",
+                    int.class, long.class, int.class, int.class);
+            batchSeat.setAccessible(true);
+            assertTrue((int) batchSeat.invoke(batch, 0, vertices, 4, 7) != 0);
+            assertEquals(expected, only(batch).gameBlend(), "the batch seat");
+
+            Lane2ImmediateRecorder model = harness();
+            Method modelSeat = ModelReplay.class.getDeclaredMethod("facet$captureModelInput", VulkanDynamicMesh.class,
+                    int.class, float[].class, float[].class, float[].class, float[].class);
+            modelSeat.setAccessible(true);
+            VulkanDynamicMesh mesh = TestInstances.allocate(VulkanDynamicMesh.class);
+            setField(mesh, "vertices", TestInstances.allocate(VulkanHostBuffer.class));
+            assertTrue((boolean) modelSeat.invoke(model.modelReplay, mesh,
+                    0, new float[16], new float[16], null, null));
+            assertEquals(expected, only(model).gameBlend(), "the model seat");
+        } finally {
+            table.setBlendFuncSeparate(saved[0], saved[1], saved[2], saved[3]);
+            MemoryUtil.nmemFree(vertices);
+        }
+    }
+
     private static Lane2CaptureLedger.Input only(Lane2ImmediateRecorder funnel) {
         var inputs = funnel.frame.captureSession().ledger().inputs();
         assertEquals(1, inputs.size());

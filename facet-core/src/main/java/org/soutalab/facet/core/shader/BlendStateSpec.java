@@ -37,6 +37,36 @@ public record BlendStateSpec(List<AttachmentBlendSpec> attachments) {
         return attachments.get(index);
     }
 
+    /**
+     * This spec under one draw's own blend state. The attachments named by the
+     * {@code inheritingSlots} bit set - the ones neither the pack nor the program declares a rule
+     * for - take the game's state; the others keep their function. The game's colour mask applies
+     * to all of them, as {@code glColorMask} does. Attachments the program does not write stay
+     * unwritten. A spec the state does not change is returned unchanged.
+     */
+    public BlendStateSpec underGameState(int gameBlend, int inheritingSlots) {
+        if (gameBlend == GameBlendState.UNKNOWN) {
+            return this;
+        }
+        AttachmentBlendSpec game = GameBlendState.toAttachmentBlendSpec(gameBlend);
+        AttachmentBlendSpec[] out = new AttachmentBlendSpec[attachments.size()];
+        boolean changed = false;
+        for (int i = 0; i < out.length; i++) {
+            AttachmentBlendSpec declared = attachments.get(i);
+            if (declared.colorWriteMask() == 0) {
+                out[i] = declared;
+                continue;
+            }
+            AttachmentBlendSpec source = (inheritingSlots >>> i & 1) != 0 ? game : declared;
+            out[i] = new AttachmentBlendSpec(source.blendEnabled(),
+                    source.srcColorFactor(), source.dstColorFactor(), source.colorOp(),
+                    source.srcAlphaFactor(), source.dstAlphaFactor(), source.alphaOp(),
+                    declared.colorWriteMask() & game.colorWriteMask());
+            changed |= !out[i].equals(declared);
+        }
+        return changed ? new BlendStateSpec(List.of(out)) : this;
+    }
+
     /** {@return how many attachments this spec covers} */
     public int attachmentCount() {
         return attachments.size();

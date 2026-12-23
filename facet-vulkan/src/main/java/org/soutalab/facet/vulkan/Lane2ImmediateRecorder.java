@@ -15563,7 +15563,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     this.glModelView, this.glProjection,
                     textureView, textureSampler, facet$currentEntityId(),
                     facet$currentBlockEntityId(), constants,
-                    facet$currentEntityIsPlayer(), facet$currentRenderedItemId());
+                    facet$currentEntityIsPlayer(), facet$currentRenderedItemId(),
+                    this.immediateState.packedBlendState());
             if (ringId >= 0L && this.groupChange.facet$readTextureAffine(this.textureAffineScratch)) {
                 session.transformTexCoords(ringId, this.textureAffineScratch);
             }
@@ -15586,7 +15587,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         this.glModelView.clone(), this.glProjection.clone(),
                         textureView, textureSampler, facet$currentEntityId(),
                         facet$currentBlockEntityId(), constants,
-                        facet$currentEntityIsPlayer(), facet$currentRenderedItemId()));
+                        facet$currentEntityIsPlayer(), facet$currentRenderedItemId()),
+                this.immediateState.packedBlendState());
         return id >= 0L ? 1 : 0;
     }
 
