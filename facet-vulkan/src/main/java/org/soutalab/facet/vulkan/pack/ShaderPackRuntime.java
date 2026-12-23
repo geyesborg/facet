@@ -597,7 +597,7 @@ public final class ShaderPackRuntime {
                     while (it.hasNext()) {
                         Path child = it.next();
                         Path fileName = child.getFileName();
-                        if (fileName != null && fileName.toString().equalsIgnoreCase("shaders")
+                        if (fileName != null && isShadersFolderName(fileName.toString())
                                 && Files.isDirectory(child)) {
                             if (fileName.toString().equals("shaders")) {
                                 return child;
@@ -626,6 +626,31 @@ public final class ShaderPackRuntime {
             level = nextLevel;
         }
         return null;
+    }
+
+    /**
+     * Whether {@code name} is the {@code shaders} folder in any ASCII
+     * case: a Windows-authored pack shipping {@code SHADERS/} resolves
+     * as a fallback below an exact same-depth {@code shaders}. ASCII
+     * only: {@code equalsIgnoreCase} also folds Unicode case, so a
+     * long-s spelling of the folder resolved as the pack root (and a
+     * shallow one beat a deeper exact root) instead of staying
+     * unresolved like any other mistyped folder name.
+     */
+    private static boolean isShadersFolderName(String name) {
+        if (name.length() != "shaders".length()) {
+            return false;
+        }
+        for (int i = 0; i < name.length(); i++) {
+            if (asciiLower(name.charAt(i)) != "shaders".charAt(i)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static char asciiLower(char c) {
+        return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
     }
 
     private static void closeQuietly(FileSystem fileSystem) {
