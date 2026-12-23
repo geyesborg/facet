@@ -32,8 +32,21 @@ public final class DrawDiagnostics {
 
     private DrawDiagnostics() {}
 
+    /**
+     * The explicit {@code facet.debug.drawDiagnostics} token resolved through
+     * the {@code DebugProps} switch grammar - {@code 1}/{@code true} on,
+     * {@code 0}/{@code false} off (explicit false still wins over a
+     * legacy-on), surrounding ASCII whitespace ignored, unset or
+     * unrecognised resolving to the legacy state.
+     * {@code Boolean.parseBoolean} read {@code "1"} and a padded
+     * {@code " true "} as off and let any unrecognised value force
+     * diagnostics off over a legacy-on, the silent shape {@code DebugProps}
+     * exists to repair; the legacy switches already resolve through it. A
+     * control or Unicode pad is not switch whitespace and stays
+     * unrecognised.
+     */
     static boolean resolveEnabled(String primary, boolean legacyVerbose, boolean legacyDebug) {
-        return primary == null ? legacyVerbose || legacyDebug : Boolean.parseBoolean(primary);
+        return org.soutalab.facet.core.DebugProps.parse(primary, legacyVerbose || legacyDebug);
     }
 
     public static boolean isEnabled() {
