@@ -127,6 +127,18 @@ public final class ShaderPackRuntime {
     private int faultInjectAt;
 
     /**
+     * The frame attempt the {@code facet.vulkan.packFaultInject} fault fires
+     * on, from the raw property value: unset or unrecognised resolves to 0
+     * (never fires) and a negative value clamps to 0, exactly as the old
+     * {@code Integer.getInteger} read did - but through
+     * {@code DebugProps.parseInt}, the tree's numeric grammar, so an
+     * ASCII-padded value counts instead of silently disarming the injection.
+     */
+    static int faultInjectAtFromProperty(String raw) {
+        return Math.max(0, org.soutalab.facet.core.DebugProps.parseInt(raw, 0));
+    }
+
+    /**
      * S6: Instance-owned seat & lifecycle state formerly spread across ~25 static fields.
      * The process uses {@link #DEFAULT_SEAT} for static integration entrypoints, while each
      * {@link ShaderPackRuntime} instance owns its {@link #seatState} reference directly.
@@ -521,8 +533,8 @@ public final class ShaderPackRuntime {
             this.activePackShadersRoot = shadersRoot;
             this.activeDimensionName = dimension;
             this.frameAttempts = 0L;
-            Integer inject = Integer.getInteger("facet.vulkan.packFaultInject");
-            this.faultInjectAt = inject == null ? 0 : Math.max(0, inject);
+            this.faultInjectAt = faultInjectAtFromProperty(
+                    System.getProperty("facet.vulkan.packFaultInject"));
             machine.activated(packName, seatState.seatFrameId);
             ShaderLogger.LOGGER.info("Activated shader pack '{}': {} ordered passes, {} render targets",
                     packName, compiled.executionPlan().passes().size(),
