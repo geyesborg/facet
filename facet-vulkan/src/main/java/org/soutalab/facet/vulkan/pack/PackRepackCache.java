@@ -35,7 +35,7 @@ import static org.lwjgl.vulkan.VK13.*;
  *       shared geometry) by pointing directly at the already-staged {@code (buffer, offset)}
  *       span with zero repack work and zero extra staging bytes.</li>
  *   <li><b>Cross-frame persistent GPU cache</b>: retains repacked vertex bytes in dedicated
- *       persistent {@link PackGpuBuffer} entries (LRU-bounded, retired with {@code framesInFlight}
+ *       persistent {@link PackGpuBuffer} entries (bounded, idle entries evicted first, retired with {@code framesInFlight}
  *       delay) for draws whose captured vertex stream repeats unchanged across frames (sky dome,
  *       stars, sun/moon, static clouds, static TESRs).</li>
  * </ol>
@@ -49,6 +49,14 @@ final class PackRepackCache implements AutoCloseable {
     static final int DEFAULT_MIN_PERSISTENT_VERTICES = 16;
     static final long DEFAULT_MAX_PERSISTENT_BYTES = 16L * 1024L * 1024L;
     static final int DEFAULT_MAX_PERSISTENT_ENTRIES = 64;
+
+    /**
+     * An entry used within this many frames is never evicted. Above the capacity a frame walks its draws in the same
+     * order every time, so evicting the oldest entry would throw out each one just before its next use and rebuild
+     * them all, one device memory allocation each, every frame. The span also covers shadow maps that are redrawn
+     * only every few frames.
+     */
+    static final int EVICTION_IDLE_FRAMES = 8;
 
     /**
      * Controls the cross-frame persistent tier of {@link PackRepackCache} for A/B attribution
@@ -315,8 +323,11 @@ final class PackRepackCache implements AutoCloseable {
 
         // Only persistence-owned copies may be shared with intraFrame.
         final CacheKey ownedKey;
+        long lastUsedFrame;
 
-        PersistentEntry(CacheKey ownedKey, PackGpuBuffer buffer, int vertexCount, long byteSize) {
+        PersistentEntry(CacheKey ownedKey, PackGpuBuffer buffer, int vertexCount, long byteSize,
+                        long frameSerial) {
+            this.lastUsedFrame = frameSerial;
             this.ownedKey = ownedKey;
             this.buffer = buffer;
             this.vertexCount = vertexCount;
@@ -468,6 +479,7 @@ final class PackRepackCache implements AutoCloseable {
             PersistentEntry entry = persistent.get(probeKey);
             if (entry != null) {
                 persistentHits++;
+                entry.lastUsedFrame = frameSerial;
                 intraFrame.put(entry.ownedKey, entry.hit);
                 return entry.hit;
             }
@@ -502,6 +514,7 @@ final class PackRepackCache implements AutoCloseable {
             PersistentEntry entry = persistent.get(probeKey);
             if (entry != null) {
                 persistentHits++;
+                entry.lastUsedFrame = frameSerial;
                 intraFrame.put(entry.ownedKey, entry.hit);
                 return entry.hit;
             }
@@ -520,6 +533,7 @@ final class PackRepackCache implements AutoCloseable {
             PersistentEntry entry = persistent.get(key);
             if (entry != null) {
                 persistentHits++;
+                entry.lastUsedFrame = frameSerial;
                 intraFrame.put(key, entry.hit);
                 return entry.hit;
             }
@@ -536,7 +550,7 @@ final class PackRepackCache implements AutoCloseable {
      * Attempts to allocate a persistent GPU buffer for a newly repacked draw so subsequent
      * frames can bind it directly. Returns the allocated buffer's mapped segment (and records
      * the entry in both caches) when eligible, or null when the caller should use the
-     * per-frame staging chain instead.
+     * per-frame staging chain instead - also when the cache is full of entries still in use.
      */
     Hit storePersistentIfAdmitted(CacheKey key, int expandedVertexCount, long byteSize,
                                   MemorySegment repackedSource) {
@@ -561,7 +575,7 @@ final class PackRepackCache implements AutoCloseable {
             return null;
         }
         if (persistentMode == PersistentMode.DEVICE_LOCAL) {
-            if (pendingUploadKeys.contains(key)) {
+            if (pendingUploadKeys.contains(key) || !evictIdleToFit(byteSize)) {
                 return null;
             }
             PackGpuBuffer staging = new PackGpuBuffer(physicalDevice, device,
@@ -576,12 +590,15 @@ final class PackRepackCache implements AutoCloseable {
             // buffer becomes visible in persistent at the head of the next frame after copy.
             return null;
         }
-        evictToFit(byteSize);
+        if (!evictIdleToFit(byteSize)) {
+            return null;
+        }
         PackGpuBuffer gpuBuffer = new PackGpuBuffer(physicalDevice, device,
                 byteSize, PackGpuBuffer.USAGE_VERTEX);
         MemorySegment.copy(repackedSource, 0L, gpuBuffer.mapped(), 0L, byteSize);
         CacheKey ownedKey = key.copyForPersistence();
-        PersistentEntry entry = new PersistentEntry(ownedKey, gpuBuffer, expandedVertexCount, byteSize);
+        PersistentEntry entry = new PersistentEntry(ownedKey, gpuBuffer, expandedVertexCount, byteSize,
+                frameSerial);
         PersistentEntry prev = persistent.put(ownedKey, entry);
         if (prev != null) {
             persistentBytes -= prev.byteSize;
@@ -608,8 +625,13 @@ final class PackRepackCache implements AutoCloseable {
                 region.get(0).srcOffset(0L).dstOffset(0L).size(u.byteSize());
                 vkCmdCopyBuffer(cmd, u.staging().bufferHandle(), u.deviceBuffer().bufferHandle(), region);
                 retired.add(new RetiredBuffer(u.staging(), frameSerial));
-                evictToFit(u.byteSize());
-                PersistentEntry entry = new PersistentEntry(u.ownedKey(), u.deviceBuffer(), u.vertexCount(), u.byteSize());
+                if (!evictIdleToFit(u.byteSize())) {
+                    // Admitted beside others that took the remaining room; the copy above still names the buffer.
+                    retired.add(new RetiredBuffer(u.deviceBuffer(), frameSerial));
+                    continue;
+                }
+                PersistentEntry entry = new PersistentEntry(u.ownedKey(), u.deviceBuffer(), u.vertexCount(),
+                        u.byteSize(), frameSerial);
                 PersistentEntry prev = persistent.put(u.ownedKey(), entry);
                 if (prev != null) {
                     persistentBytes -= prev.byteSize;
@@ -636,17 +658,26 @@ final class PackRepackCache implements AutoCloseable {
         }
     }
 
-    private void evictToFit(long neededBytes) {
+    /**
+     * Evicts entries idle for more than {@link #EVICTION_IDLE_FRAMES} frames, oldest first, until the new one fits.
+     *
+     * @return whether it fits; if not, the entries still in use stay and the draw takes the per-frame staging chain
+     */
+    private boolean evictIdleToFit(long neededBytes) {
         var it = persistent.entrySet().iterator();
         while (it.hasNext()
                 && (persistentBytes + neededBytes > maxPersistentBytes
                 || persistent.size() >= maxPersistentEntries)) {
             var oldest = it.next();
+            if (frameSerial - oldest.getValue().lastUsedFrame <= EVICTION_IDLE_FRAMES) {
+                return false;
+            }
             it.remove();
             persistentBytes -= oldest.getValue().byteSize;
             retired.add(new RetiredBuffer(oldest.getValue().buffer, frameSerial));
             evictions++;
         }
+        return persistentBytes + neededBytes <= maxPersistentBytes && persistent.size() < maxPersistentEntries;
     }
 
     long intraFrameHits() {
