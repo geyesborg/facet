@@ -147,7 +147,7 @@ public final class FacetRenderSettings {
                     continue;
                 }
                 try {
-                    rates.put(Integer.parseInt(asciiTrim(entry.getKey())), entry.getValue());
+                    rates.put(particleTypeId(asciiTrim(entry.getKey())), entry.getValue());
                 } catch (NumberFormatException ignored) {
                     // A key that is not a particle id is a config typo; the default rate still applies to it.
                 }
@@ -156,6 +156,32 @@ public final class FacetRenderSettings {
         PARTICLES.configure(elements.particleSpawnRate, rates);
         PARTICLE_TICK_POLICY.setAsyncTickEnabled(elements.asyncParticleTick);
         PARTICLE_LIGHT_CACHE.setEnabled(elements.particleLightCache);
+    }
+
+    /**
+     * The particle type id a config key names: plain ASCII digits, with a
+     * leading {@code -} only before a non-zero value. Bare
+     * {@code Integer.parseInt} also accepts a leading {@code +} and
+     * non-ASCII digits through {@code Character.digit}, so a {@code +9} or
+     * Arabic-Indic/fullwidth digit key landed as the canonical particle
+     * rate even though a control-padded key in the same map already misses
+     * and a garbled key is ignored as a config typo. Leading zeros,
+     * negative ids and the overflow refusal are unchanged.
+     */
+    private static int particleTypeId(String key) {
+        int start = key.startsWith("-") ? 1 : 0;
+        boolean nonZero = false;
+        for (int i = start; i < key.length(); i++) {
+            char c = key.charAt(i);
+            if (c < '0' || c > '9') {
+                throw new NumberFormatException("Not a particle type id: " + key);
+            }
+            nonZero |= c != '0';
+        }
+        if (start == key.length() || (start == 1 && !nonZero)) {
+            throw new NumberFormatException("Not a particle type id: " + key);
+        }
+        return Integer.parseInt(key);
     }
 
     /** {@return one line for the F3 overlay and the diagnostics dump}. */
