@@ -369,10 +369,17 @@ public final class McPatcherPackScanner {
                         "vertical+horizontal".equalsIgnoreCase(CtmRule.value(props, "method"))));
                 // Only for a rule that actually applies: an unknown key on
                 // a refused/skipped rule is moot, and warning about it
-                // would bury the refusal reason.
+                // would bury the refusal reason. ASCII case only, like
+                // the CtmRule.value reads that consume these keys:
+                // equalsIgnoreCase also folds Unicode case, so a
+                // kelvin-spelled matchBloc\u212as / lin\u212aed /
+                // tintBloc\u212a, a long-s tile\u017f / face\u017f or a
+                // dotless-i m\u0131nHeight counted as known and stayed
+                // silent, while no consumer ever read it and the rule
+                // applied wider than the pack wrote it.
                 List<String> unknown = props.asMap().keySet().stream()
                         .filter(key -> KNOWN_CTM_KEYS.stream()
-                                .noneMatch(known -> known.equalsIgnoreCase(key)))
+                                .noneMatch(known -> asciiEqualsIgnoreCase(key, known)))
                         .sorted()
                         .toList();
                 if (!unknown.isEmpty()) {
@@ -846,12 +853,15 @@ public final class McPatcherPackScanner {
 
     /**
      * ASCII-only case-insensitive match for the fixed assets/root/kind
-     * folder names: {@code equalsIgnoreCase} also folds Unicode case,
-     * so a long-s {@code a\u017fsets/} top folder, a dotless-i
-     * {@code opt\u0131fine/} root or a {@code c\u0131t/} kind folder
-     * loaded as the known folder instead of staying dead like any other
-     * mistyped segment. {@code mcpatcher}/{@code ctm} have no Unicode
-     * fold and move to the same match for parity.
+     * folder names and the known CTM keys: {@code equalsIgnoreCase}
+     * also folds Unicode case, so a long-s {@code a\u017fsets/} top
+     * folder, a dotless-i {@code opt\u0131fine/} root or a
+     * {@code c\u0131t/} kind folder loaded as the known folder instead
+     * of staying dead like any other mistyped segment, and a
+     * kelvin/long-s/dotless-i CTM key counted as known (see the
+     * unknown-key check). {@code mcpatcher}/{@code ctm} have no
+     * Unicode fold and move to the same match for parity. Both sides
+     * lower ASCII-only, so camelCase known keys match any ASCII case.
      */
     private static boolean asciiEqualsIgnoreCase(String segment, String known) {
         if (segment.length() != known.length()) {
@@ -862,6 +872,9 @@ public final class McPatcherPackScanner {
             char b = known.charAt(i);
             if (a >= 'A' && a <= 'Z') {
                 a = (char) (a + ('a' - 'A'));
+            }
+            if (b >= 'A' && b <= 'Z') {
+                b = (char) (b + ('a' - 'A'));
             }
             if (a != b) {
                 return false;
