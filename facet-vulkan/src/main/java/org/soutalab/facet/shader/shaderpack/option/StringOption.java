@@ -122,6 +122,56 @@ public class StringOption extends BaseOption {
 		return Double.parseDouble(token);
 	}
 
+	private static boolean isDecimalSpelling(String token) {
+		int i = 0;
+		int n = token.length();
+
+		if (i < n && (token.charAt(i) == '+' || token.charAt(i) == '-')) {
+			i++;
+		}
+
+		boolean digits = false;
+
+		while (i < n && token.charAt(i) >= '0' && token.charAt(i) <= '9') {
+			i++;
+			digits = true;
+		}
+
+		if (i < n && token.charAt(i) == '.') {
+			i++;
+
+			while (i < n && token.charAt(i) >= '0' && token.charAt(i) <= '9') {
+				i++;
+				digits = true;
+			}
+		}
+
+		if (!digits) {
+			return false;
+		}
+
+		if (i < n && (token.charAt(i) == 'e' || token.charAt(i) == 'E')) {
+			i++;
+
+			if (i < n && (token.charAt(i) == '+' || token.charAt(i) == '-')) {
+				i++;
+			}
+
+			boolean exponentDigits = false;
+
+			while (i < n && token.charAt(i) >= '0' && token.charAt(i) <= '9') {
+				i++;
+				exponentDigits = true;
+			}
+
+			if (!exponentDigits) {
+				return false;
+			}
+		}
+
+		return i == n;
+	}
+
 	/** Whether the bracket tokens are a valid {@code [min max step]} slider range. */
 	private static boolean isSliderBracket(String[] tokens) {
 		if (tokens.length != 3) {
@@ -227,15 +277,34 @@ public class StringOption extends BaseOption {
 	 */
 	public record SliderRange(double min, double max, double step, int decimals, boolean decimal) {
 
+		/**
+		 * The current value as a number, or the minimum when it is not a
+		 * plain decimal spelling. Bare {@code Double.parseDouble} also
+		 * accepts the Java-only hex float ({@code 0x1p1} = 2), {@code f}/
+		 * {@code F}/{@code d}/{@code D} suffixes ({@code 1.0f}), the
+		 * {@code Infinity}/{@code NaN} words and space/control padding as
+		 * canonical, so a garbled current value stepped from that number
+		 * instead of being treated as the minimum like other unparseable
+		 * values. Only a plain decimal spelling (the slider bracket
+		 * grammar) is a current value.
+		 */
+		private double currentOrMin(String currentValue) {
+			if (currentValue == null || !isDecimalSpelling(currentValue)) {
+				return min;
+			}
+
+			try {
+				return Double.parseDouble(currentValue);
+			} catch (NumberFormatException notNumeric) {
+				return min;
+			}
+		}
+
 		/** The value one step above {@code currentValue}, wrapping back to the minimum past the maximum. */
 		public String nextValue(String currentValue) {
 			double current;
 
-			try {
-				current = Double.parseDouble(currentValue);
-			} catch (NumberFormatException | NullPointerException notNumeric) {
-				current = min;
-			}
+			current = currentOrMin(currentValue);
 
 			long steps = Math.round((current - min) / step);
 			double next = min + (steps + 1) * step;
@@ -258,11 +327,7 @@ public class StringOption extends BaseOption {
 		public String prevValue(String currentValue) {
 			double current;
 
-			try {
-				current = Double.parseDouble(currentValue);
-			} catch (NumberFormatException | NullPointerException notNumeric) {
-				current = min;
-			}
+			current = currentOrMin(currentValue);
 
 			long steps = Math.round((current - min) / step);
 			double prev = min + (steps - 1) * step;
