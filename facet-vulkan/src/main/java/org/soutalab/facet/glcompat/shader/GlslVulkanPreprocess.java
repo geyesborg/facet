@@ -165,10 +165,10 @@ public final class GlslVulkanPreprocess {
                         if ("location".equals(qualifier)) {
                             hasLocation = true;
                             if (id.constant_expression() != null) {
-                                try { locValue = Integer.parseInt(id.constant_expression().getText()); } catch (NumberFormatException ignored) {}
+                                locValue = layoutQualifierValue(id.constant_expression().getText());
                             }
                         } else if ("binding".equals(qualifier) && id.constant_expression() != null) {
-                            try { bindingValue = Integer.parseInt(id.constant_expression().getText()); } catch (NumberFormatException ignored) {}
+                            bindingValue = layoutQualifierValue(id.constant_expression().getText());
                         }
                     }
                 }
@@ -234,6 +234,56 @@ public final class GlslVulkanPreprocess {
         }
 
         return new Metadata(bools, explicitInputs, needsSamplerless);
+    }
+
+    /**
+     * The value of a {@code location =}/{@code binding =} constant, or -1
+     * when it is not a plain integer literal. A GLSL integer constant may
+     * be written in hex ({@code 0x2}), octal ({@code 010} is 8) or with a
+     * {@code u} suffix ({@code 2u}); bare {@code Integer.parseInt} refused
+     * the hex and suffixed spellings (so an explicit location never raised
+     * the auto-assignment floor for unlocated VS inputs, and a readonly
+     * image lost its binding in the separate-texture rewrite) and read
+     * octal as decimal. Decimal spellings, a leading sign and the -1
+     * refusal for non-literals (identifiers, expressions, overflow) are
+     * unchanged; {@code 08} is not a GLSL literal and now refuses instead
+     * of landing as 8.
+     */
+    static int layoutQualifierValue(String text) {
+        int start = 0;
+        boolean negative = false;
+        if (text.startsWith("+") || text.startsWith("-")) {
+            negative = text.charAt(0) == '-';
+            start = 1;
+        }
+        String digits = text.substring(start);
+        if (digits.endsWith("u") || digits.endsWith("U")) {
+            digits = digits.substring(0, digits.length() - 1);
+        }
+        final int radix;
+        if (digits.startsWith("0x") || digits.startsWith("0X")) {
+            radix = 16;
+            digits = digits.substring(2);
+        } else if (digits.length() > 1 && digits.charAt(0) == '0') {
+            radix = 8;
+            digits = digits.substring(1);
+        } else {
+            radix = 10;
+        }
+        if (digits.isEmpty()) return -1;
+        for (int i = 0; i < digits.length(); i++) {
+            if (Character.digit(digits.charAt(i), radix) < 0
+                    || digits.charAt(i) > 0x7F) {
+                return -1;
+            }
+        }
+        try {
+            long value = Long.parseLong(digits, radix);
+            if (negative) value = -value;
+            return value < 0 || value > Integer.MAX_VALUE ? -1 : (int) value;
+        } catch (NumberFormatException overflow) {
+            return -1;
+        }
     }
 
     public static boolean renamesIdentifier(String name) {
