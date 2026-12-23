@@ -449,7 +449,7 @@ public final class McPatcherPackScanner {
                             for (boolean exactPng : List.of(true, false)) {
                                 for (String path : sorted) {
                                     String[] seg = path.split("/");
-                                    if (seg.length != 5 || !seg[0].equalsIgnoreCase("assets")
+                                    if (seg.length != 5 || !asciiEqualsIgnoreCase(seg[0], "assets")
                                             || seg[0].equals("assets") != exactAssets
                                             || !seg[2].equalsIgnoreCase(root)
                                             || seg[2].equals(root) != exactRoot
@@ -507,7 +507,7 @@ public final class McPatcherPackScanner {
         Set<String> consumed = consumedColormaps(paths, colors, scanned);
         for (String path : paths) {
             String[] seg = path.split("/");
-            if (seg.length < 4 || !seg[0].equalsIgnoreCase("assets")) {
+            if (seg.length < 4 || !asciiEqualsIgnoreCase(seg[0], "assets")) {
                 continue;
             }
             if (canonicalRoot(seg[2]) == null) {
@@ -576,7 +576,7 @@ public final class McPatcherPackScanner {
         // by its mcpatcher twin; neither is a warnable orphan.
         for (String path : paths) {
             String[] seg = path.split("/");
-            if (seg.length == 5 && seg[0].equalsIgnoreCase("assets") && seg[3].equalsIgnoreCase("colormap")
+            if (seg.length == 5 && asciiEqualsIgnoreCase(seg[0], "assets") && seg[3].equalsIgnoreCase("colormap")
                     && canonicalRoot(seg[2]) != null) {
                 for (CustomColors.Channel channel : CustomColors.Channel.values()) {
                     if (isChannelColormap(seg[4], channel)) {
@@ -669,7 +669,7 @@ public final class McPatcherPackScanner {
         List<String> found = new ArrayList<>();
         for (String path : allPaths) {
             String[] seg = path.split("/");
-            if (seg.length == 4 && seg[0].equalsIgnoreCase("assets") && isStemProperties(seg[3], "emissive")
+            if (seg.length == 4 && asciiEqualsIgnoreCase(seg[0], "assets") && isStemProperties(seg[3], "emissive")
                     && canonicalRoot(seg[2]) != null) {
                 found.add(path);
             }
@@ -845,12 +845,13 @@ public final class McPatcherPackScanner {
     }
 
     /**
-     * ASCII-only case-insensitive match for the fixed root/kind folder
-     * names: {@code equalsIgnoreCase} also folds Unicode case, so a
-     * dotless-i {@code opt\u0131fine/} root or {@code c\u0131t/} kind
-     * folder loaded as the known folder instead of staying dead like
-     * any other mistyped segment. {@code mcpatcher}/{@code ctm} have
-     * no Unicode fold and move to the same match for parity.
+     * ASCII-only case-insensitive match for the fixed assets/root/kind
+     * folder names: {@code equalsIgnoreCase} also folds Unicode case,
+     * so a long-s {@code a\u017fsets/} top folder, a dotless-i
+     * {@code opt\u0131fine/} root or a {@code c\u0131t/} kind folder
+     * loaded as the known folder instead of staying dead like any other
+     * mistyped segment. {@code mcpatcher}/{@code ctm} have no Unicode
+     * fold and move to the same match for parity.
      */
     private static boolean asciiEqualsIgnoreCase(String segment, String known) {
         if (segment.length() != known.length()) {
@@ -879,7 +880,7 @@ public final class McPatcherPackScanner {
     private static String canonicalPackPath(String path) {
         String canonical = canonicalPropertiesPath(path);
         String[] seg = canonical.split("/", -1);
-        if (seg.length >= 4 && seg[0].equalsIgnoreCase("assets")) {
+        if (seg.length >= 4 && asciiEqualsIgnoreCase(seg[0], "assets")) {
             String root = canonicalRoot(seg[2]);
             if (root != null) {
                 seg[0] = "assets";
@@ -914,17 +915,17 @@ public final class McPatcherPackScanner {
     private static int spellingRank(String path) {
         String[] seg = path.split("/", -1);
         int rank = path.endsWith(".properties") ? 1 : 0;
-        if (seg.length == 4 && seg[0].equalsIgnoreCase("assets")) {
+        if (seg.length == 4 && asciiEqualsIgnoreCase(seg[0], "assets")) {
             String stem = canonicalFixedStem(seg[3]);
             if (stem != null && seg[3].startsWith(stem + ".")) {
                 rank += 2;
             }
         }
-        if (seg.length >= 5 && seg[0].equalsIgnoreCase("assets")
+        if (seg.length >= 5 && asciiEqualsIgnoreCase(seg[0], "assets")
                 && seg[3].equals(canonicalKind(seg[3]))) {
             rank += 2;
         }
-        if (seg.length >= 4 && seg[0].equalsIgnoreCase("assets")
+        if (seg.length >= 4 && asciiEqualsIgnoreCase(seg[0], "assets")
                 && seg[2].equals(canonicalRoot(seg[2]))) {
             rank += 4;
         }
@@ -986,7 +987,7 @@ public final class McPatcherPackScanner {
             return null;
         }
         String[] seg = path.split("/");
-        if (seg.length < 4 || !seg[0].equalsIgnoreCase("assets")) {
+        if (seg.length < 4 || !asciiEqualsIgnoreCase(seg[0], "assets")) {
             return null;
         }
         String root = canonicalRoot(seg[2]);
