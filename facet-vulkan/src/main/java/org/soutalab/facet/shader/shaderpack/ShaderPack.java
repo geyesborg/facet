@@ -729,10 +729,13 @@ public class ShaderPack {
 
 			// Resource locations are case-insensitive identifiers (the game
 			// normalises them to lowercase), so the lightmap spelling is
-			// recognised in any case; exact matching sent a case variant
-			// to the resource bridge / white fallback instead of the
-			// vanilla lightmap.
-			if (parts[0].equalsIgnoreCase("minecraft") && (parts[1].equalsIgnoreCase("dynamic/lightmap_1") || parts[1].equalsIgnoreCase("dynamic/light_map_1"))) {
+			// recognised in any ASCII case; exact matching sent a case
+			// variant to the resource bridge / white fallback instead of
+			// the vanilla lightmap. ASCII only: equalsIgnoreCase also
+			// folds Unicode case, so a dotless-i spelling answered with
+			// the lightmap marker instead of resolving as an ordinary
+			// resource location like any other mistyped location.
+			if (asciiEqualsIgnoreCase(parts[0], "minecraft") && (asciiEqualsIgnoreCase(parts[1], "dynamic/lightmap_1") || asciiEqualsIgnoreCase(parts[1], "dynamic/light_map_1"))) {
 				customTextureData = new CustomTextureData.LightmapMarker();
 			} else {
 				// A resource location the game side can answer is read here, at
@@ -771,6 +774,23 @@ public class ShaderPack {
 			customTextureData = new CustomTextureData.PngData(filteringData, content);
 		}
 		return customTextureData;
+	}
+
+	/** Whether {@code actual} is the fixed ASCII {@code expected} in any ASCII case. */
+	private static boolean asciiEqualsIgnoreCase(String actual, String expected) {
+		if (actual.length() != expected.length()) {
+			return false;
+		}
+		for (int i = 0; i < actual.length(); i++) {
+			if (asciiLower(actual.charAt(i)) != expected.charAt(i)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static char asciiLower(char c) {
+		return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
 	}
 
 	/**
