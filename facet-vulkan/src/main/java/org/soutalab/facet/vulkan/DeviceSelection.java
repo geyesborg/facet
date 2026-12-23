@@ -3,7 +3,6 @@ package org.soutalab.facet.vulkan;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Locale;
 
 /**
  * Deterministic physical-device ranking for the GL-less path (issue #1881).
@@ -62,7 +61,11 @@ final class DeviceSelection {
         if (preference == null) {
             return false;
         }
-        String wanted = asciiTrim(preference).toLowerCase(Locale.ROOT);
+        // ASCII case only: Unicode lowercasing also folds the kelvin
+        // sign (U+212A) to k, so a kelvin-spelled name substring
+        // (blac\u212Awell) selected that GPU instead of matching
+        // nothing and falling back to the automatic ranking.
+        String wanted = asciiLowerCase(asciiTrim(preference));
         if (wanted.isEmpty() || wanted.equals("auto")) {
             return false;
         }
@@ -72,8 +75,8 @@ final class DeviceSelection {
         if (wanted.equals("integrated")) {
             return candidate.deviceType() == TYPE_INTEGRATED;
         }
-        return candidate.uuid().equalsIgnoreCase(wanted)
-                || candidate.name().toLowerCase(Locale.ROOT).contains(wanted);
+        return asciiLowerCase(candidate.uuid()).equals(wanted)
+                || asciiLowerCase(candidate.name()).contains(wanted);
     }
 
     /** Whether any candidate matches the preference (false for {@code auto}/blank/null). */
@@ -118,6 +121,22 @@ final class DeviceSelection {
             end--;
         }
         return value.substring(start, end);
+    }
+
+    private static String asciiLowerCase(String value) {
+        StringBuilder lowered = null;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                if (lowered == null) {
+                    lowered = new StringBuilder(value.length()).append(value, 0, i);
+                }
+                lowered.append((char) (c + ('a' - 'A')));
+            } else if (lowered != null) {
+                lowered.append(c);
+            }
+        }
+        return lowered == null ? value : lowered.toString();
     }
 
     private static boolean isAsciiWhitespace(char c) {
