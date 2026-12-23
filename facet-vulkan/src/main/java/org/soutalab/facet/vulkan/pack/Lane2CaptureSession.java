@@ -77,6 +77,9 @@ public final class Lane2CaptureSession {
         }
     }
 
+    private static final java.lang.foreign.ValueLayout.OfFloat TEX_COORD =
+            java.lang.foreign.ValueLayout.JAVA_FLOAT_UNALIGNED.withOrder(java.nio.ByteOrder.LITTLE_ENDIAN);
+
     private long frameId;
     private final Lane2CaptureLedger ledger = new Lane2CaptureLedger(256);
     private final List<Payload> payloads = new ArrayList<>(256);
@@ -259,6 +262,38 @@ public final class Lane2CaptureSession {
                 blockEntityId, constants, player, renderedItemId);
         payloads.add(null);
         return id;
+    }
+
+    /**
+     * Applies the game's texture matrix to the texture coordinates of an input {@link #captureExclusive} just took.
+     * The pack programs' own {@code gl_TextureMatrix[0]} is the identity for every draw, so a draw that moves its
+     * texture (the enchantment glint, a charged creeper) must arrive with the movement already in its coordinates.
+     *
+     * @param affine {@code [a,b,c,d,tx,ty]}: {@code u'=a*u+c*v+tx, v'=b*u+d*v+ty}
+     */
+    public void transformTexCoords(long id, float[] affine) {
+        int index = (int) (id - 1L);
+        if (this.captureRing != null && index >= 0 && index < this.captureRing.entryCount()) {
+            transformTexCoords(this.captureRing.entrySegment(index), this.captureRing.entryFormatId(index), affine);
+        }
+    }
+
+    /** {@link #transformTexCoords(long, float[])} on captured bytes; a layout without texture coordinates is left alone. */
+    public static void transformTexCoords(java.lang.foreign.MemorySegment vertices, int formatId, float[] affine) {
+        var layout = org.soutalab.facet.core.shader.GlVertexLayout.layout(formatId);
+        var texCoord = layout == null ? null
+                : layout.field(org.soutalab.facet.core.shader.GlVertexLayout.Field.TEXCOORD);
+        if (texCoord == null) {
+            return;
+        }
+        int stride = layout.strideBytes();
+        for (long at = texCoord.offsetBytes(), end = vertices.byteSize() - vertices.byteSize() % stride;
+                at < end; at += stride) {
+            float u = vertices.get(TEX_COORD, at);
+            float v = vertices.get(TEX_COORD, at + 4L);
+            vertices.set(TEX_COORD, at, affine[0] * u + affine[2] * v + affine[4]);
+            vertices.set(TEX_COORD, at + 4L, affine[1] * u + affine[3] * v + affine[5]);
+        }
     }
 
     /**
