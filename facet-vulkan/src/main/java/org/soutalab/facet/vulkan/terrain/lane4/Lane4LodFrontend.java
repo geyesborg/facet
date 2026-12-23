@@ -289,12 +289,24 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
 
     /** Light debug mode from the direct property, falling back to the probes token. */
     static int lightDebugMode() {
-        int direct = Integer.getInteger(LIGHT_DEBUG_PROPERTY, 0);
+        int direct = lightDebugDirectFromProperty(System.getProperty(LIGHT_DEBUG_PROPERTY));
         if (direct != 0) {
             return clampLightDebug(direct);
         }
         Integer probe = FacetDebugFlags.probeInt(LIGHT_DEBUG_PROPERTY);
         return probe == null ? 0 : clampLightDebug(probe);
+    }
+
+    /**
+     * Direct light-debug value over a raw property string, through the tree's
+     * numeric grammar ({@link DebugProps#parseInt}): {@code Integer.getInteger}'s
+     * decode values with surrounding ASCII whitespace ignored, so a padded
+     * {@code " 2 "} selects the light-only view instead of silently resolving
+     * to 0 and falling through to the probes token. Unset/unrecognised -> 0,
+     * which keeps the probes fallback in {@link #lightDebugMode()}.
+     */
+    static int lightDebugDirectFromProperty(String raw) {
+        return DebugProps.parseInt(raw, 0);
     }
 
     static int clampLightDebug(int mode) {
