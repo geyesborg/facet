@@ -45,8 +45,7 @@ public record TagEntry(NamespacedId id, Map<String, String> propertyPredicates) 
 				// Lowercase like the tag id: registry state names and
 				// values are lowercase, and a verbatim Persistent=False
 				// misses the flattening table and widens the tag.
-				predicates.put(assignment[0].toLowerCase(java.util.Locale.ROOT),
-						assignment[1].toLowerCase(java.util.Locale.ROOT));
+				predicates.put(asciiLower(assignment[0]), asciiLower(assignment[1]));
 			} else {
 				// Skipping it would widen the tag to every member the author meant to
 				// narrow, so the whole entry is refused (IdMap logs and drops it).
@@ -55,5 +54,22 @@ public record TagEntry(NamespacedId id, Map<String, String> propertyPredicates) 
 			}
 		}
 		return new TagEntry(id, predicates);
+	}
+
+	// ASCII-only: String.toLowerCase also folds the Kelvin sign (U+212A)
+	// to k, which would let a kelvin-spelled predicate match the plain
+	// registry name instead of staying a differing predicate.
+	private static String asciiLower(String value) {
+		StringBuilder lowered = null;
+		for (int i = 0; i < value.length(); i++) {
+			char c = value.charAt(i);
+			if (c >= 'A' && c <= 'Z') {
+				if (lowered == null) {
+					lowered = new StringBuilder(value);
+				}
+				lowered.setCharAt(i, (char) (c + ('a' - 'A')));
+			}
+		}
+		return lowered == null ? value : lowered.toString();
 	}
 }
