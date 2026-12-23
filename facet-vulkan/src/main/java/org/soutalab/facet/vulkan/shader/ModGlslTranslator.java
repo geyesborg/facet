@@ -204,6 +204,18 @@ public final class ModGlslTranslator {
             "GL_EXT_control_flow_attributes",
             "GL_EXT_samplerless_texture_functions",
             "GL_EXT_shader_image_load_formatted");
+
+    /**
+     * One layout qualifier value as written: a GLSL integer constant, so hex
+     * ({@code 0x2}), octal ({@code 010} is 8) and the {@code u} suffix are
+     * spellings of the same seat a decimal writes. Capturing only
+     * {@code \d+} read {@code location = 0x2} as location 0 and
+     * {@code binding = 010} as binding 10, silently seating the declaration
+     * on a different attribute, output or descriptor than the source named.
+     * {@link #layoutQualifierValue} reads the capture in its written radix.
+     */
+    private static final String LAYOUT_VALUE = "((?:0[xX][0-9a-fA-F]+|[0-9]+)[uU]?)";
+
     /**
      * A global declaration with a storage qualifier: optional layout, an optional qualifier run (group 2 -
      * {@code invariant}/{@code precise} and the interpolation qualifiers, {@code sample} included), qualifier,
@@ -233,7 +245,7 @@ public final class ModGlslTranslator {
                     + "(attribute|varying|uniform)\\s+(?:(?:lowp|mediump|highp)\\s+)?"
                     + "((?:(?:(?:readonly|writeonly|coherent|volatile|restrict)"
                     + "|facet_r_(?:readonly|writeonly|coherent|volatile|restrict))\\s+)*)(\\w+)\\s+([^;{}]+);");
-    private static final Pattern LAYOUT_LOCATION = Pattern.compile("\\blocation\\s*=\\s*(\\d+)");
+    private static final Pattern LAYOUT_LOCATION = Pattern.compile("\\blocation\\s*=\\s*" + LAYOUT_VALUE);
     /**
      * One declarator: name, an optional array bracket (group 2 - the size expression as written, empty
      * for the unsized form, null for no bracket) and an optional initializer. The bracket captures any
@@ -272,7 +284,7 @@ public final class ModGlslTranslator {
      * and are admitted there.
      */
     private static final Pattern IO_DECLARATION = Pattern.compile(
-            "(?<![\\w.])(?:layout\\s*\\([^)]*?location\\s*=\\s*(\\d+)[^)]*?\\)\\s*)?"
+            "(?<![\\w.])(?:layout\\s*\\([^)]*?location\\s*=\\s*" + LAYOUT_VALUE + "[^)]*?\\)\\s*)?"
                     + "((?:(?:invariant|facet_r_precise|flat|smooth|noperspective|centroid|facet_r_sample)\\s+)*)"
                     + "(in|out)\\s+"
                     + "(?:(?:lowp|mediump|highp)\\s+)?(\\w+)\\s+((?:[^;{}()]|\\[[^\\]]*\\])+);");
@@ -286,7 +298,7 @@ public final class ModGlslTranslator {
      * shaderc with no location on any member and SPIR-V refused the program (fp2's heightmap, re-run #7).
      */
     private static final Pattern INTERFACE_BLOCK_HEAD = Pattern.compile(
-            "(?<![\\w.])(?:layout\\s*\\((?:[^)]*?location\\s*=\\s*(\\d+))?[^)]*\\)\\s*)?"
+            "(?<![\\w.])(?:layout\\s*\\((?:[^)]*?location\\s*=\\s*" + LAYOUT_VALUE + ")?[^)]*\\)\\s*)?"
                     + "((?:(?:invariant|facet_r_precise|flat|smooth|noperspective|centroid|facet_r_sample)\\s+)*)"
                     + "(in|out)\\s+(\\w+)\\s*\\{");
     /**
@@ -302,7 +314,7 @@ public final class ModGlslTranslator {
      * as a member.
      */
     private static final Pattern INTERFACE_BLOCK_MEMBER = Pattern.compile(
-            "\\s*(?:layout\\s*\\((?:[^)]*?location\\s*=\\s*(\\d+))?[^)]*\\)\\s*)?"
+            "\\s*(?:layout\\s*\\((?:[^)]*?location\\s*=\\s*" + LAYOUT_VALUE + ")?[^)]*\\)\\s*)?"
                     + "((?:(?:invariant|facet_r_precise|flat|smooth|noperspective|centroid|facet_r_sample)\\s+)*)"
                     + "(?:(?:lowp|mediump|highp)\\s+)?"
                     + "(\\w+)\\s+([^;{}]+);");
@@ -2146,8 +2158,8 @@ public final class ModGlslTranslator {
     /** What may follow a block's closing brace: an optional instance name (optionally arrayed) and the semicolon. */
     private static final Pattern BLOCK_TAIL = Pattern.compile(
             "\\s*(?:\\w+\\s*(?:\\[\\s*\\d*\\s*\\])?\\s*)?;");
-    private static final Pattern LAYOUT_SET = Pattern.compile("\\bset\\s*=\\s*(\\d+)");
-    private static final Pattern LAYOUT_BINDING = Pattern.compile("\\bbinding\\s*=\\s*(\\d+)");
+    private static final Pattern LAYOUT_SET = Pattern.compile("\\bset\\s*=\\s*" + LAYOUT_VALUE);
+    private static final Pattern LAYOUT_BINDING = Pattern.compile("\\bbinding\\s*=\\s*" + LAYOUT_VALUE);
     private static final Pattern LAYOUT_PAIR_TOKEN = Pattern.compile("^(?:set|binding)\\s*=.*$");
 
     /** One block declaration found in one stage's body text, with the spans the rewrite needs. */
@@ -2320,7 +2332,7 @@ public final class ModGlslTranslator {
         }
         Matcher set = LAYOUT_SET.matcher(decl.layoutText);
         if (set.find()) {
-            int value = Integer.parseInt(set.group(1));
+            int value = layoutQualifierValue(set.group(1));
             if (block.specifiedSet != null && block.specifiedSet != value) {
                 throw new IllegalArgumentException("block " + decl.name + " declares set " + block.specifiedSet
                         + " in one stage and " + value + " in the other");
@@ -2329,7 +2341,7 @@ public final class ModGlslTranslator {
         }
         Matcher binding = LAYOUT_BINDING.matcher(decl.layoutText);
         if (binding.find()) {
-            int value = Integer.parseInt(binding.group(1));
+            int value = layoutQualifierValue(binding.group(1));
             if (block.specifiedBinding != null && block.specifiedBinding != value) {
                 throw new IllegalArgumentException("block " + decl.name + " declares binding "
                         + block.specifiedBinding + " in one stage and " + value + " in the other");
@@ -2529,6 +2541,27 @@ public final class ModGlslTranslator {
      */
     static String layoutToken(String token) {
         return asciiTrim(token);
+    }
+
+    /**
+     * The value of one captured layout qualifier constant ({@link #LAYOUT_VALUE}),
+     * read in its written radix: {@code 0x}/{@code 0X} hex, a leading {@code 0}
+     * octal, otherwise decimal, with an optional {@code u}/{@code U} suffix.
+     * Decimal spellings read exactly as the bare {@code Integer.parseInt} this
+     * replaces; {@code 08}/{@code 09} are not GLSL literals and refuse with the
+     * same {@link NumberFormatException} an overflowing decimal already threw,
+     * instead of seating the declaration at 8/9.
+     */
+    static int layoutQualifierValue(String token) {
+        String digits = token.endsWith("u") || token.endsWith("U")
+                ? token.substring(0, token.length() - 1) : token;
+        if (digits.startsWith("0x") || digits.startsWith("0X")) {
+            return Integer.parseInt(digits.substring(2), 16);
+        }
+        if (digits.length() > 1 && digits.startsWith("0")) {
+            return Integer.parseInt(digits, 8);
+        }
+        return Integer.parseInt(digits);
     }
 
     private static String asciiTrim(String value) {
@@ -4334,11 +4367,11 @@ public final class ModGlslTranslator {
             if (layoutText != null) {
                 Matcher loc = LAYOUT_LOCATION.matcher(layoutText);
                 if (loc.find()) {
-                    explicit = Integer.parseInt(loc.group(1));
+                    explicit = layoutQualifierValue(loc.group(1));
                 }
                 Matcher bnd = LAYOUT_BINDING.matcher(layoutText);
                 if (bnd.find()) {
-                    explicitBinding = Integer.parseInt(bnd.group(1));
+                    explicitBinding = layoutQualifierValue(bnd.group(1));
                 }
             }
             String interpolation = qualifierRun(m.group(2), m.group(0).strip());
@@ -4408,7 +4441,7 @@ public final class ModGlslTranslator {
                     case STAGE_GEOMETRY -> "in".equals(io.group(3)) ? "geomin" : "geomout";
                     default -> "in".equals(io.group(3)) ? "varying" : "fragout";
                 };
-                int explicit = io.group(1) == null ? -1 : Integer.parseInt(io.group(1));
+                int explicit = io.group(1) == null ? -1 : layoutQualifierValue(io.group(1));
                 String interpolation = ioQualifiers;
                 parsed.add(new Declaration(qualifier, type, d.group(1), length, explicit, interpolation, null));
             }
@@ -4545,7 +4578,7 @@ public final class ModGlslTranslator {
                             "interface block " + blockName + " instance", sizes.at(close + 1));
                 }
             }
-            int base = m.group(1) == null ? -1 : Integer.parseInt(m.group(1));
+            int base = m.group(1) == null ? -1 : layoutQualifierValue(m.group(1));
             if (base >= 0 && instanceLength != 0) {
                 throw new IllegalArgumentException("interface block " + blockName
                         + " carries a location on an arrayed instance, which is not lowered");
@@ -4612,7 +4645,7 @@ public final class ModGlslTranslator {
             if (!mm.lookingAt()) {
                 break;
             }
-            int explicit = mm.group(1) == null ? -1 : Integer.parseInt(mm.group(1));
+            int explicit = mm.group(1) == null ? -1 : layoutQualifierValue(mm.group(1));
             String interpolation = qualifierRun(mm.group(2), mm.group(0).strip());
             for (String declarator : splitDeclarators(mm.group(4))) {
                 Matcher d = DECLARATOR.matcher(declarator);
