@@ -7913,8 +7913,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             return null;
         }
         try {
-            int width = Integer.parseInt(value.substring(0, split).trim());
-            int height = Integer.parseInt(value.substring(split + 1).trim());
+            // Property whitespace is ASCII: String.trim also removes every
+            // control at or below space, so a control-padded extent
+            // canonicalised and armed the dump instead of reading as
+            // malformed, unlike the other reader of this property (#3970).
+            int width = Integer.parseInt(facet$asciiTrim(value.substring(0, split)));
+            int height = Integer.parseInt(facet$asciiTrim(value.substring(split + 1)));
             return width > 0 && height > 0 ? new int[] {width, height} : null;
         } catch (NumberFormatException ignored) {
             return null;
