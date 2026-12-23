@@ -398,6 +398,9 @@ public final class PackRenderWorker implements AutoCloseable {
                         spliceCursor.active(), packet.frameContext, packet.environment,
                         packet.frameId, slot);
                 finalCompleted = executor.lastFrameFinalCompleted();
+                // Same report the synchronous route files after its executeFrame:
+                // without it the pack stage times are harvested here and never printed.
+                executor.reportTimings(packet.frameId);
             } finally {
                 executor.setActiveSpliceTarget(null);
                 executor.setActiveDepthSeedSnapshot(null);

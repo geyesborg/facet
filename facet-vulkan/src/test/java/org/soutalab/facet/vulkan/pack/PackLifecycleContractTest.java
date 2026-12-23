@@ -88,6 +88,23 @@ class PackLifecycleContractTest {
     }
 
     @Test
+    void bothRecordingRoutesReportTheStageTimings() throws IOException {
+        String[][] routes = {
+                {RUNTIME, "private boolean recordFrame("},
+                {VULKAN + "pack/PackRenderWorker.java", "public PackFrameBracket.RecordingOutcome recordFrame("}};
+        for (String[] route : routes) {
+            String source = read(route[0]);
+            int end = source.indexOf("\n        }\n\n", source.indexOf(route[1]));
+            String body = route[0].equals(RUNTIME) ? methodBody(source, route[1])
+                    : source.substring(source.indexOf(route[1]), end);
+            int execute = body.indexOf("executor.executeFrame(");
+            assertTrue(execute >= 0, "the route records through the executor: " + route[0]);
+            assertTrue(body.indexOf("executor.reportTimings(") > execute,
+                    "the stage timings executeFrame harvested are reported on this route too: " + route[0]);
+        }
+    }
+
+    @Test
     void frameSucceededRequiresACompletedFinalStage() throws IOException {
         String body = methodBody(read(RUNTIME), "private boolean recordFrame(");
         int gate = body.indexOf("recorded && executor.lastFrameFinalCompleted()");
