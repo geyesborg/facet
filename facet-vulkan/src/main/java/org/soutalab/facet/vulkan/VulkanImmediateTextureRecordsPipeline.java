@@ -422,18 +422,41 @@ public final class VulkanImmediateTextureRecordsPipeline {
 
     /**
      * {@return the tile-dump extent a probe value names}, or 512x512 for
-     * anything malformed. Token whitespace is ASCII: {@code String.trim}
-     * would also strip control pads and select a control-padded extent,
-     * even though an em-space pad already fails the parse and selects
-     * the default. Pure, so the contract test judges it without a device.
+     * anything malformed. Token whitespace and digits are ASCII:
+     * {@code String.trim} would also strip control pads and select a
+     * control-padded extent, and {@code Integer.parseInt} alone would
+     * accept Unicode digits and select a Unicode-digit extent, even
+     * though an em-space pad already fails the parse and selects the
+     * default. Pure, so the contract test judges it without a device.
      */
+    // Extent digits are ASCII: Integer.parseInt alone also accepts
+    // Unicode digits (Character.digit: fullwidth, Arabic-Indic,
+    // Devanagari), so a garbled tile-dump extent selected the
+    // canonical extent instead of the 512x512 default like a
+    // control-padded extent. The optional ASCII sign and leading
+    // zeros parse as before, and overflow still throws into the
+    // malformed catch.
+    private static int parseAsciiInt(String value) {
+        int start = value.startsWith("+") || value.startsWith("-") ? 1 : 0;
+        if (start == value.length()) {
+            throw new NumberFormatException(value);
+        }
+        for (int i = start; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < '0' || c > '9') {
+                throw new NumberFormatException(value);
+            }
+        }
+        return Integer.parseInt(value);
+    }
+
     static int[] parseJmBindTraceExtent(String value) {
         if (value != null) {
             int split = value.indexOf('x');
             if (split > 0 && split < value.length() - 1) {
                 try {
-                    int width = Integer.parseInt(asciiTrim(value.substring(0, split)));
-                    int height = Integer.parseInt(asciiTrim(value.substring(split + 1)));
+                    int width = parseAsciiInt(asciiTrim(value.substring(0, split)));
+                    int height = parseAsciiInt(asciiTrim(value.substring(split + 1)));
                     if (width > 0 && height > 0) {
                         return new int[] {width, height};
                     }
