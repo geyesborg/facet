@@ -99,8 +99,9 @@ public class ComputeDirectiveParser {
 	 * parts and refused it, keeping the default dispatch. Each
 	 * argument is a scalar or a nested constructor named in
 	 * {@code nestedSizes}; anything else - a wrong nested type, an
-	 * empty or trailing-comma argument, unbalanced parentheses -
-	 * returns null and the caller refuses the directive whole.
+	 * empty or trailing-comma argument, unbalanced parentheses, a
+	 * nested constructor flattening to other than its own component
+	 * count - returns null and the caller refuses the directive whole.
 	 */
 	private static List<String> flattenConstructor(String value, String outerName,
 												  Map<String, Integer> nestedSizes) {
@@ -143,6 +144,16 @@ public class ComputeDirectiveParser {
 			}
 			List<String> nested = flattenConstructor(trimmed, nestedName, nestedSizes, depth + 1);
 			if (nested == null) {
+				return null;
+			}
+			if (nested.size() != 1 && nested.size() != nestedSizes.get(nestedName)) {
+				// A nested constructor must flatten to its own
+				// component count (or a splat): ivec2(8, 4, 2) and
+				// ivec3(8, 4) are not constructors GLSL accepts, but
+				// their flattened counts landed on the outer total,
+				// so ivec3(ivec2(8, 4, 2)) and ivec3(ivec3(8, 4), 2)
+				// were stored as a genuine dispatch. Refuse whole,
+				// like the other malformed composed forms.
 				return null;
 			}
 			if (nested.size() == 1) {
