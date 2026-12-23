@@ -753,14 +753,19 @@ public final class McPatcherPackScanner {
             }
             McPatcherProperties props = McPatcherProperties.parse(new InputStreamReader(
                     new ByteArrayInputStream(bytes), StandardCharsets.UTF_8));
-            // The key is recognised in any case (SUFFIX.EMISSIVE=),
+            // The key is recognised in any ASCII case (SUFFIX.EMISSIVE=),
             // like the emissive.PROPERTIES filename and the CIT/CTM/
             // Custom Sky/Random Mobs keys; the exact canonical
-            // spelling wins when both ship in one file.
+            // spelling wins when both ship in one file. ASCII-only:
+            // equalsIgnoreCase also folds Unicode case, so a dotless-i
+            // suffix.em\u0131ss\u0131ve= or long-s
+            // \u017fuffix.emi\u017f\u017five= declared the suffix and
+            // counted as clean keys instead of staying unknown config
+            // like any other mistyped key.
             String value = props.get("suffix.emissive");
             if (value == null) {
                 for (String key : props.asMap().keySet()) {
-                    if (key.equalsIgnoreCase("suffix.emissive")) {
+                    if (asciiEqualsIgnoreCase(key, "suffix.emissive")) {
                         value = props.get(key);
                         break;
                     }
@@ -769,7 +774,7 @@ public final class McPatcherPackScanner {
             String suffix = value != null && EmissiveTextures.validSuffix(asciiTrim(value))
                     ? asciiTrim(value) : null;
             boolean clean = props.asMap().keySet().stream()
-                    .allMatch(key -> key.equalsIgnoreCase("suffix.emissive"));
+                    .allMatch(key -> asciiEqualsIgnoreCase(key, "suffix.emissive"));
             return new DeclaredSuffix(suffix, clean, value != null);
         } catch (IOException | RuntimeException e) {
             // Unreadable config: default pairing, still reported unsupported.
