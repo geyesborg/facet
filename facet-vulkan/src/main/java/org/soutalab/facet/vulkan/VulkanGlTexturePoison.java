@@ -59,8 +59,8 @@ final class VulkanGlTexturePoison {
                 continue;
             }
             try {
-                colours.put(Integer.parseInt(asciiTrim(part.substring(0, equals))),
-                        (int) Long.parseLong(asciiTrim(part.substring(equals + 1)), 16));
+                colours.put(parseAsciiInt(asciiTrim(part.substring(0, equals))),
+                        (int) parseAsciiLongHex(asciiTrim(part.substring(equals + 1))));
             } catch (NumberFormatException ignored) {
                 // A malformed entry names no texture; the real pixels are written.
             }
@@ -75,12 +75,47 @@ final class VulkanGlTexturePoison {
         }
         for (String part : spec.split(",")) {
             try {
-                ids.add(Integer.parseInt(asciiTrim(part)));
+                ids.add(parseAsciiInt(asciiTrim(part)));
             } catch (NumberFormatException ignored) {
                 // A malformed entry names no texture.
             }
         }
         return ids;
+    }
+
+    /**
+     * Parses an ASCII decimal token. {@code Integer.parseInt} alone also
+     * accepts Unicode digits ({@code Character.digit}: fullwidth,
+     * Arabic-Indic, Devanagari), so a garbled id canonicalised onto a
+     * real GL texture id and overwrote the canonical entry by list
+     * order; token digits are ASCII, like the token whitespace below.
+     * The optional ASCII sign and leading zeros parse as before, and
+     * overflow still throws into the malformed-entry catch.
+     */
+    private static int parseAsciiInt(String value) {
+        requireAsciiDigits(value, false);
+        return Integer.parseInt(value);
+    }
+
+    /** Hex form of {@link #parseAsciiInt}: ASCII digits and {@code a-f}/{@code A-F} only. */
+    private static long parseAsciiLongHex(String value) {
+        requireAsciiDigits(value, true);
+        return Long.parseLong(value, 16);
+    }
+
+    private static void requireAsciiDigits(String value, boolean hex) {
+        int start = value.startsWith("+") || value.startsWith("-") ? 1 : 0;
+        if (start == value.length()) {
+            throw new NumberFormatException(value);
+        }
+        for (int i = start; i < value.length(); i++) {
+            char c = value.charAt(i);
+            boolean digit = c >= '0' && c <= '9'
+                    || hex && (c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F');
+            if (!digit) {
+                throw new NumberFormatException(value);
+            }
+        }
     }
 
     /**
