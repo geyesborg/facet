@@ -414,16 +414,37 @@ public final class SkyLayer {
         }
         String found = null;
         for (Map.Entry<String, List<String>> e : props.asMap().entrySet()) {
-            if (e.getKey().equalsIgnoreCase(key) && !e.getValue().isEmpty()) {
+            if (equalsAsciiIgnoreCase(e.getKey(), key) && !e.getValue().isEmpty()) {
                 found = e.getValue().get(e.getValue().size() - 1);
             }
         }
         return found;
     }
 
+    // Known keys are fixed ASCII words recognised in any ASCII
+    // case. equalsIgnoreCase also folds Unicode case, so a long-s
+    // or dotless-i spelling landed as the known key instead of
+    // warning as an unknown key like any other mistyped key.
+    // Match ASCII-only; value folds are separate seats.
+    private static boolean equalsAsciiIgnoreCase(String a, String b) {
+        if (a.length() != b.length()) {
+            return false;
+        }
+        for (int i = 0; i < a.length(); i++) {
+            if (asciiLower(a.charAt(i)) != asciiLower(b.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static char asciiLower(char c) {
+        return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
+    }
+
     private static boolean contains(McPatcherProperties props, String key) {
         for (String k : props.asMap().keySet()) {
-            if (k.equalsIgnoreCase(key)) {
+            if (equalsAsciiIgnoreCase(k, key)) {
                 return true;
             }
         }
@@ -441,7 +462,7 @@ public final class SkyLayer {
     /** The canonical spelling of a known key in any case, or {@code null} when unknown. */
     private static String canonicalKey(String key) {
         for (String known : KNOWN_KEYS) {
-            if (known.equalsIgnoreCase(key)) {
+            if (equalsAsciiIgnoreCase(known, key)) {
                 return known;
             }
         }
