@@ -461,7 +461,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 	}
 
 	private static Float parseComponent(String part) {
-		if (isPadded(part)) {
+		if (isPadded(part) || !isFloatSpelling(part)) {
 			return null;
 		}
 
@@ -470,6 +470,67 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 		} catch (NumberFormatException e) {
 			return null;
 		}
+	}
+
+	// Const and comment float values write GLSL/plain decimal: an
+	// optional sign, ASCII digits with an optional fraction or a
+	// leading-dot fraction, an optional exponent, and an optional
+	// f/F suffix. Bare Float.parseFloat also accepts the Java-only
+	// Infinity/NaN words, hex float (0x1.8p1) and the d/D double
+	// suffix as canonical, installing each instead of refusing
+	// log-and-drop like other garbled directives.
+	private static boolean isFloatSpelling(String part) {
+		int i = 0;
+		int n = part.length();
+
+		if (i < n && (part.charAt(i) == '+' || part.charAt(i) == '-')) {
+			i++;
+		}
+
+		boolean digits = false;
+
+		while (i < n && part.charAt(i) >= '0' && part.charAt(i) <= '9') {
+			i++;
+			digits = true;
+		}
+
+		if (i < n && part.charAt(i) == '.') {
+			i++;
+
+			while (i < n && part.charAt(i) >= '0' && part.charAt(i) <= '9') {
+				i++;
+				digits = true;
+			}
+		}
+
+		if (!digits) {
+			return false;
+		}
+
+		if (i < n && (part.charAt(i) == 'e' || part.charAt(i) == 'E')) {
+			i++;
+
+			if (i < n && (part.charAt(i) == '+' || part.charAt(i) == '-')) {
+				i++;
+			}
+
+			boolean exponent = false;
+
+			while (i < n && part.charAt(i) >= '0' && part.charAt(i) <= '9') {
+				i++;
+				exponent = true;
+			}
+
+			if (!exponent) {
+				return false;
+			}
+		}
+
+		if (i < n && (part.charAt(i) == 'f' || part.charAt(i) == 'F')) {
+			i++;
+		}
+
+		return i == n;
 	}
 
 	private static float parseComponentOrThrow(String part) {
