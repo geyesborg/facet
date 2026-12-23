@@ -105,6 +105,18 @@ final class FacetDebugFlagsContractTest {
     }
 
     @Test
+    void entityLightCacheKeyIsARegisteredDirectProperty() {
+        // The FacetLightCache kill switch is documented as
+        // -Dfacet.entityLightCache=false and read directly with System.getProperty
+        // in FacetLightCache.entityLightCacheEnabled. It was previously read only through
+        // probeString, which searches the -Dfacet.debug.probes token list, so a standalone
+        // -Dfacet.entityLightCache=false never took effect. Registration is what keeps the
+        // direct read inside the minimal set this contract enforces.
+        assertTrue(FacetDebugFlags.REGISTERED_PROPERTIES.contains("facet.entityLightCache"),
+                "facet.entityLightCache must be registered");
+    }
+
+    @Test
     void vsyncKeyIsARegisteredDirectProperty() {
         // #1396: the vsync override key is a direct property read with System.getProperty
         // in VulkanSwapchain.parseVsyncOverride. It was previously read only through
