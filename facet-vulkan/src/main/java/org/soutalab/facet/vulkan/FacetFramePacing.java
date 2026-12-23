@@ -154,8 +154,23 @@ public final class FacetFramePacing {
     // sleep is a
     // separate seat (debug property, default OFF, item 2 below): with it off, under FIFO this
     // class stands down exactly as before. -Dfacet.vulkan.paceDivisor=false opts out.
-    private static final boolean DIVISOR_ENABLED = !"false".equalsIgnoreCase(
+    private static final boolean DIVISOR_ENABLED = facet$divisorSwitchEnabled(
             System.getProperty("facet.vulkan.paceDivisor", "true"));
+
+    /**
+     * Whether a written {@code facet.vulkan.paceDivisor} value leaves
+     * divisor pacing enabled: only an ASCII any-case {@code false} opts
+     * out, through the same ASCII-only comparison as the pace-to-refresh
+     * switch above. {@code String.equalsIgnoreCase} also folds Unicode
+     * case, so a long-s spelling (fal\u017fe) disabled divisor pacing
+     * instead of reading as an unrecognised value and staying enabled.
+     * Pure and package-private so the contract test can drive it; the
+     * switch itself is read once into {@link #DIVISOR_ENABLED} at class
+     * load.
+     */
+    static boolean facet$divisorSwitchEnabled(String value) {
+        return facet$switchEnabled(value);
+    }
     // FIFO divisor sleep (issue #1563 item 2, ruling point 3): under FIFO the divisor seat
     // above still stands down by default - the WSI quantizes delivery to the refresh rate and
     // sleeping on top was not to be shipped on assumption. Behind
