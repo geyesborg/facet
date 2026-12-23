@@ -67,27 +67,47 @@ public final class CemModelParser {
                 throw new CemParseException("External model path escapes pack root: " + modelRef);
             }
         }
-        String withExt = normalizedRef.length() >= 4
-                && asciiRegionMatchesIgnoreCase(normalizedRef, normalizedRef.length() - 4, ".jpm")
-                ? normalizedRef : normalizedRef + ".jpm";
         String jemNorm = jemPath.replace('\\', '/');
         int lastSlash = jemNorm.lastIndexOf('/');
         String jemDir = lastSlash >= 0 ? jemNorm.substring(0, lastSlash + 1) : "";
         String assetRoot = extractAssetRoot(jemNorm);
 
-        String resolved;
-        if (withExt.startsWith("./")) {
-            resolved = jemDir + withExt.substring(2);
-        } else if (withExt.startsWith("~/")) {
-            resolved = assetRoot + "optifine/" + withExt.substring(2);
-        } else if (withExt.indexOf('/') < 0) {
-            resolved = jemDir + withExt;
-        } else if (withExt.startsWith("/")) {
-            resolved = assetRoot + withExt.substring(1);
+        // A "." segment is a no-op wherever it sits, not only as the
+        // single leading "./": ././hat, folder/./hat, ~/shared/./hat
+        // and /./hat kept the segment verbatim and resolved to a dead
+        // path, rejecting the whole .jem as a missing external model.
+        // Drop non-final "." segments after picking the base from the
+        // authored prefix; a final "." stays part of the file name
+        // spelling ("." alone still reads ..jpm), and ".." segments
+        // already refused above.
+        String[] segments = normalizedRef.split("/", -1);
+        String base;
+        int firstSegment = 0;
+        if (normalizedRef.startsWith("./")) {
+            base = jemDir;
+        } else if (normalizedRef.startsWith("~/")) {
+            base = assetRoot + "optifine/";
+            firstSegment = 1;
+        } else if (normalizedRef.indexOf('/') < 0) {
+            base = jemDir;
         } else {
-            resolved = assetRoot + withExt;
+            base = assetRoot;
         }
-        return collapseSlashes(resolved);
+        StringBuilder rest = new StringBuilder(normalizedRef.length());
+        for (int i = firstSegment; i < segments.length; i++) {
+            if (segments[i].equals(".") && i < segments.length - 1) {
+                continue;
+            }
+            if (rest.length() > 0) {
+                rest.append('/');
+            }
+            rest.append(segments[i]);
+        }
+        String restPath = rest.toString();
+        String withExt = restPath.length() >= 4
+                && asciiRegionMatchesIgnoreCase(restPath, restPath.length() - 4, ".jpm")
+                ? restPath : restPath + ".jpm";
+        return collapseSlashes(base + withExt);
     }
 
     private static String extractAssetRoot(String jemNorm) {
