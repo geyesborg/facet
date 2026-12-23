@@ -316,6 +316,14 @@ public record CitRule(
         return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
     }
 
+    private static String asciiLower(String s) {
+        StringBuilder out = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            out.append(asciiLower(s.charAt(i)));
+        }
+        return out.toString();
+    }
+
     /**
      * The layer seat a {@code texture.<name>} key names — {@code layer_1},
      * {@code layer_2}, {@code layer_1_overlay} or {@code layer_2_overlay} — or
@@ -861,7 +869,10 @@ public record CitRule(
 
     /** The fixed vanilla id a name token names (short or {@code minecraft:}-full), or null. */
     private static Integer vanillaEnchantmentId(String token) {
-        String name = asciiTrim(token).toLowerCase(Locale.ROOT);
+        // ASCII-only: String.toLowerCase also folds the Kelvin sign
+        // (U+212A) to k, so a kelvin-spelled knockback installed as
+        // the vanilla id instead of refusing as a garbled name.
+        String name = asciiLower(asciiTrim(token));
         if (name.startsWith("minecraft:")) {
             name = name.substring("minecraft:".length());
         }
