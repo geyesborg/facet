@@ -341,7 +341,12 @@ public class ShaderProperties {
 
 			if (isKnownKey(key, "particles.ordering")) {
 				handledKeys.add(key);
-				Optional<ParticleRenderingSettings> settings = ParticleRenderingSettings.fromString(asciiStrip(value).toUpperCase(Locale.ROOT));
+				// ASCII-only upper-casing: String.toUpperCase also folds
+				// dotless-i (U+0131) to I, so a dotless-i spelling of
+				// mixed installed MIXED instead of dropping as an unknown
+				// value like any other mistyped ordering. The key beside
+				// it is already ASCII-only (isKnownKey).
+				Optional<ParticleRenderingSettings> settings = ParticleRenderingSettings.fromString(asciiUpper(asciiStrip(value)));
 				if (settings.isPresent()) {
 					particleRenderingSettings = settings;
 				} else {
@@ -1127,6 +1132,15 @@ public class ShaderProperties {
 
 	private static char asciiLower(char c) {
 		return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
+	}
+
+	private static String asciiUpper(String value) {
+		StringBuilder out = new StringBuilder(value.length());
+		for (int i = 0; i < value.length(); i++) {
+			char c = value.charAt(i);
+			out.append(c >= 'a' && c <= 'z' ? (char) (c - ('a' - 'A')) : c);
+		}
+		return out.toString();
 	}
 
 	// Single-token directive values (clouds, dhClouds, shadow.culling,
