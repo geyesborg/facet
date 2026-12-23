@@ -341,8 +341,13 @@ public final class PropertiesTokenizer {
 						// Iris alternate values: facing=north,south selects
 						// either value for the same property, so a bare
 						// comma token continues the previous value list
-						// instead of refusing the whole entry.
-						stateProperties.merge(lastKey, property,
+						// instead of refusing the whole entry. Fold its
+						// case like the first value below (and like the
+						// tag form, which lowercases the whole list):
+						// facing=north,SOUTH stored the alternate verbatim,
+						// so it missed the flattening table's lowercase
+						// south entry and that alternate never matched.
+						stateProperties.merge(lastKey, asciiLower(property),
 								(values, alternate) -> values + "," + alternate);
 						continue;
 					}
