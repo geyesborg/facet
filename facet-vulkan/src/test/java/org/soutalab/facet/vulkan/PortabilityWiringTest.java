@@ -136,7 +136,7 @@ class PortabilityWiringTest {
     @Test
     void swapchainMacBranchNamesTheMetalSurfaceRequirement() throws IOException {
         String source = read(SWAPCHAIN);
-        assertTrue(source.contains("compositor.equalsIgnoreCase(\"COCOA\")"),
+        assertTrue(source.contains("asciiEqualsIgnoreCase(\"COCOA\", compositor)"),
                 "the SDL surface path must carry an explicit macOS branch");
         assertTrue(source.contains("macOS presentation requires enabled VK_KHR_surface and "
                 + "\"\n                                + \"VK_EXT_metal_surface instance extensions\""),
