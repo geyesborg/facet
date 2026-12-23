@@ -944,7 +944,12 @@ public final class McPatcherPackScanner {
      */
     static List<String> inferMatchBlocks(String propertiesPath) {
         String file = propertiesPath.substring(propertiesPath.lastIndexOf('/') + 1);
-        if (file.regionMatches(true, 0, "block_", 0, "block_".length())
+        // ASCII-only prefix: regionMatches(ignoreCase) also folds the
+        // Kelvin sign (U+212A) to k, so a kelvin-spelled blocK_ prefix
+        // inferred a match block instead of staying an unrecognised
+        // filename like any other Unicode spelling.
+        if (file.length() >= "block_".length()
+                && asciiEqualsIgnoreCase(file.substring(0, "block_".length()), "block_")
                 && hasPropertiesExtension(file)) {
             String name = file.substring("block_".length(),
                     file.length() - ".properties".length());
@@ -963,11 +968,17 @@ public final class McPatcherPackScanner {
      */
     static Integer filenameNumericId(String propertiesPath) {
         String file = propertiesPath.substring(propertiesPath.lastIndexOf('/') + 1);
-        if (file.regionMatches(true, 0, "block", 0, "block".length())
+        // ASCII-only prefix and digits, as in inferMatchBlocks:
+        // regionMatches(ignoreCase) folds the Kelvin sign to k, and
+        // Character.isDigit/Integer.parseInt read non-ASCII digits, so
+        // kelvin- and Arabic-Indic-spelled filenames resolved a legacy
+        // id instead of staying unrecognised.
+        if (file.length() >= "block".length()
+                && asciiEqualsIgnoreCase(file.substring(0, "block".length()), "block")
                 && hasPropertiesExtension(file)) {
             String digits = file.substring("block".length(),
                     file.length() - ".properties".length());
-            if (!digits.isEmpty() && digits.chars().allMatch(Character::isDigit)) {
+            if (!digits.isEmpty() && digits.chars().allMatch(c -> c >= '0' && c <= '9')) {
                 try {
                     return Integer.parseInt(digits);
                 } catch (NumberFormatException e) {
