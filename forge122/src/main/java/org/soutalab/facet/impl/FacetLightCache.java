@@ -63,8 +63,27 @@ public final class FacetLightCache {
     private FacetLightCache() {
     }
 
-    private static final boolean ENABLED =
-            !"false".equals(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.entityLightCache", "true"));
+    private static final boolean ENABLED = entityLightCacheEnabled(
+            System.getProperty("facet.entityLightCache"),
+            org.soutalab.facet.core.FacetDebugFlags.probeString("facet.entityLightCache"));
+
+    /**
+     * Pure parse for {@link #ENABLED}: the direct {@code -Dfacet.entityLightCache}
+     * property wins over the {@code -Dfacet.debug.probes} token. This key was previously
+     * read only through {@code FacetDebugFlags.probeString}, which searches the probes
+     * token list and never the direct property, so the documented
+     * {@code -Dfacet.entityLightCache=false} kill switch was silently ignored and the
+     * cache could not be turned off. The key is now registered in
+     * {@code FacetDebugFlags.REGISTERED_PROPERTIES} and read directly here, following the
+     * vsync/asyncCompute precedents; the probes-token spelling stays as a fallback so
+     * existing leg args keep working. The value resolves through the shared
+     * {@code DebugProps} grammar with an on default: {@code false} (any case,
+     * ASCII-padded) and {@code 0} disable, while absent, {@code true}/{@code 1} and
+     * unrecognised values leave the cache on exactly as before.
+     */
+    static boolean entityLightCacheEnabled(String directValue, String probeValue) {
+        return org.soutalab.facet.core.DebugProps.parse(directValue != null ? directValue : probeValue, true);
+    }
     /**
      * Entries per map. The cache is cleared on every world-time or light-map change, so this is the working set of
      * one tick's lookups, not a long-lived cache. It used to be 1,024, which a chunk rebuild exceeds (a 16^3 section
