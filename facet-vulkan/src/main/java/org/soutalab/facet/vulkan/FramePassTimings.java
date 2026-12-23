@@ -1863,6 +1863,22 @@ public final class FramePassTimings {
                     .append(" p95=").append(ms(percentile(inside[i], n, 0.95)))
                     .append(" worst=").append(ms(worst(inside[i], n))).append(']');
         }
+        // q-facet-v040-2530: the percentile brackets above are inclusive and their
+        // percentiles do not add, so they rank the seats but cannot price what a
+        // parent bracket spends outside its named children. Means over the same
+        // ring and the same frame set do add, so the line also carries every
+        // inside bracket's mean in the wallMean style: a parent's direct residue
+        // is its insideMean minus the insideMeans of the children nested in it
+        // (for example flush minus winRecord/grpPrep/grpDraw/rcPush/rcViewport/
+        // closeGroup, or setupTerrain minus stAsync and its siblings). No new
+        // bracket is added and no existing field changes shape; the means are
+        // appended at the end of the line only.
+        text.append(" insideMean[");
+        for (int i = 0; i < INSIDE.length; i++) {
+            if (i > 0) text.append(' ');
+            text.append(INSIDE[i]).append('=').append(ms(mean(inside[i], n)));
+        }
+        text.append(']');
         return text.toString();
     }
 

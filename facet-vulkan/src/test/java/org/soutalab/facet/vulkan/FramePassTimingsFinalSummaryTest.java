@@ -39,6 +39,12 @@ class FramePassTimingsFinalSummaryTest {
                     "the final split must include the inside line, got: " + out);
             assertTrue(out.contains("frames=10"),
                     "the final split must cover the measured frames, got: " + out);
+            assertTrue(out.contains(" insideMean["),
+                    "the inside line must carry the additive insideMean block, got: " + out);
+            assertTrue(out.contains("flush="),
+                    "insideMean must name the flush bracket, got: " + out);
+            assertTrue(out.contains("setupTerrain="),
+                    "insideMean must name the setupTerrain bracket, got: " + out);
         } finally {
             System.setOut(previousOut);
             restore("facet.vulkan.passSplit", previousSplit);
