@@ -1,6 +1,5 @@
 package org.soutalab.facet.shader.shaderpack.materialmap;
 
-import java.util.Locale;
 import java.util.Objects;
 
 /**
@@ -38,8 +37,22 @@ public class NamespacedId {
 		return normalised.isEmpty() ? "minecraft" : normalised;
 	}
 
+	// ASCII-only lowercasing: String.toLowerCase also folds Unicode
+	// case, so a Kelvin-sign spelling (minecraft:boo\u212A) landed as
+	// the plain registry id instead of staying a differing name like
+	// other Unicode spellings.
 	private static String normalise(String part) {
-		return part.toLowerCase(Locale.ROOT);
+		StringBuilder out = null;
+		for (int i = 0; i < part.length(); i++) {
+			char c = part.charAt(i);
+			if (c >= 'A' && c <= 'Z') {
+				if (out == null) {
+					out = new StringBuilder(part);
+				}
+				out.setCharAt(i, (char) (c + ('a' - 'A')));
+			}
+		}
+		return out == null ? part : out.toString();
 	}
 
 	public String getNamespace() {
