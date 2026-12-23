@@ -3976,8 +3976,32 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * alpha needs: with the default (correct) factors the RGB result of a draw is identical to the wrong-alpha one, so
      * only a controlled leg can show the difference at all.
      */
-    static final boolean IMMEDIATE_BLEND_ALPHA = !"false".equalsIgnoreCase(
-            org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.immediateBlendAlpha", "true"));
+    static final boolean IMMEDIATE_BLEND_ALPHA =
+            facet$immediateBlendAlphaEnabled(
+                    org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.immediateBlendAlpha", "true"));
+
+    /**
+     * Pure parse for {@link #IMMEDIATE_BLEND_ALPHA}: on unless the value is an ASCII
+     * any-case {@code false}. {@code String.equalsIgnoreCase} also folds Unicode
+     * case, so a long-s spelling (fal\u017fe) turned immediate
+     * blend-alpha handling off instead of reading as an unrecognised value and
+     * staying on like any other non-{@code false} value.
+     */
+    static boolean facet$immediateBlendAlphaEnabled(String value) {
+        if (value == null || value.length() != "false".length()) {
+            return true;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                c = (char) (c + ('a' - 'A'));
+            }
+            if (c != "false".charAt(i)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     static final boolean IMMEDIATE_BLEND_EQUATION = !"false".equalsIgnoreCase(
             org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.immediateBlendEquation", "true"));
