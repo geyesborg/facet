@@ -1370,7 +1370,7 @@ public final class FacetPackCompiler {
     }
 
     /** The colour buffer index a {@code *MipmapEnabled} directive key names, or null when it names none. */
-    private static Integer mipmappedBufferIndex(String key) {
+    static Integer mipmappedBufferIndex(String key) {
         String suffix = "MipmapEnabled";
         if (!key.endsWith(suffix)) {
             return null;
@@ -1379,8 +1379,12 @@ public final class FacetPackCompiler {
         if (name.startsWith("colortex")) {
             try {
                 int index = Integer.parseInt(name.substring("colortex".length()));
+                // Only canonically spelled names denote a buffer, mirroring
+                // the blend/flip directive seats: colortex01 would otherwise
+                // alias colortex1 and enable its mip chain instead of naming
+                // no buffer like any other unknown directive key.
                 return PackRenderTargetDirectives.BASELINE_SUPPORTED_RENDER_TARGETS.contains(index)
-                        ? index : null;
+                        && name.equals("colortex" + index) ? index : null;
             } catch (NumberFormatException e) {
                 return null;
             }
