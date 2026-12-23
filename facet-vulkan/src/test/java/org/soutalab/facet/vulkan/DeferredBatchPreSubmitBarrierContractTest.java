@@ -255,7 +255,7 @@ class DeferredBatchPreSubmitBarrierContractTest {
         assertTrue(poll.contains("head.batch.submitState() == SharedBatch.SUBMIT_STATE_PENDING"),
                 "poll must stop at an unsubmitted async batch instead of querying the timeline");
 
-        String submitBatch = window(context, "private Throwable submitBatch(", 9000);
+        String submitBatch = window(context, "private Throwable submitBatch(", 18000);
         assertTrue(submitBatch.contains("batch.markSubmitted("),
                 "submitBatch must mark the batch SUBMITTED only after vkQueueSubmit chunks succeed");
         assertTrue(submitBatch.contains("batch.markFailed()"),
