@@ -313,6 +313,12 @@ class HudCacheRuntimeContractTest {
         String line = HudCacheRuntime.hudCacheLine();
         assertTrue(line.contains("depthLiveByElement=NONE:2,HEALTH:2")
                 || line.contains("depthLiveByElement=HEALTH:2,NONE:2"), line);
+        // The recorder passes the slot snapshotted at group open, which may differ from
+        // the window open at close time: attribution follows the snapshot.
+        HudCacheRuntime.noteCurrentElement(5, "TEXT");
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, false, 3);
+        assertEquals(3L, HudCacheRuntime.groupsDepthLiveForElement(3));
+        assertEquals(0L, HudCacheRuntime.groupsDepthLiveForElement(5));
     }
 
     @Test

@@ -317,7 +317,7 @@ public final class HudCacheRuntime {
      * any element window (frame head/tail draws).
      */
     static final int MAX_ELEMENT_SLOTS = 32;
-    static final int NO_ELEMENT = MAX_ELEMENT_SLOTS - 1;
+    public static final int NO_ELEMENT = MAX_ELEMENT_SLOTS - 1;
     private static final long[] DEPTH_LIVE_BY_ELEMENT = new long[MAX_ELEMENT_SLOTS];
     private static final String[] ELEMENT_NAMES = new String[MAX_ELEMENT_SLOTS];
     private static int currentElement = NO_ELEMENT;
@@ -341,6 +341,16 @@ public final class HudCacheRuntime {
     /** The forge controller's feed: the element draw window closed (or a frame boundary). */
     public static synchronized void clearCurrentElement() {
         currentElement = NO_ELEMENT;
+    }
+
+    /**
+     * {@return the element slot whose draw window is currently open}. The recorder
+     * snapshots this when a gui group opens: groups routinely close after the element's
+     * Post event (the frame-boundary flush drains them), so reading the window at close
+     * time attributed 99.4% of live DEPTH groups to NONE in the q-2510 first leg.
+     */
+    public static synchronized int currentElementSlot() {
+        return currentElement;
     }
 
     /** {@return how many live DEPTH groups closed inside {@code slot}'s element window}. */
@@ -494,6 +504,15 @@ public final class HudCacheRuntime {
      */
     public static synchronized void noteGuiGroupClass(HudGroupClass.Category category,
                                                       boolean capturedRoute) {
+        noteGuiGroupClass(category, capturedRoute, currentElement);
+    }
+
+    /**
+     * Element-attributed form: {@code elementSlot} is the element window that was open
+     * when the group opened (snapshotted by the recorder), not the window open now.
+     */
+    public static synchronized void noteGuiGroupClass(HudGroupClass.Category category,
+                                                      boolean capturedRoute, int elementSlot) {
         if (!enabled) {
             return;
         }
@@ -508,7 +527,8 @@ public final class HudCacheRuntime {
                     groupsDepthCaptured++;
                 } else {
                     groupsDepthLive++;
-                    DEPTH_LIVE_BY_ELEMENT[currentElement]++;
+                    DEPTH_LIVE_BY_ELEMENT[elementSlot >= 0 && elementSlot < MAX_ELEMENT_SLOTS
+                            ? elementSlot : NO_ELEMENT]++;
                 }
             }
         }
