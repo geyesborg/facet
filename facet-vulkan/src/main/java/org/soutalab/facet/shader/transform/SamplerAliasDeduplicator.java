@@ -9,6 +9,7 @@ import org.taumc.glsl.grammar.GLSLParser;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 final class SamplerAliasDeduplicator {
 
@@ -51,6 +52,25 @@ final class SamplerAliasDeduplicator {
         new AliasGroup("shadowtex0", List.of("watershadow", "shadow")),
         new AliasGroup("shadowcolor0", List.of("shadowcolor"))
     );
+
+    /** The GLSL sampler type names, desktop and ES, signed and unsigned. */
+    private static final Set<String> SAMPLER_TYPES = Set.of(
+            "sampler", "samplerShadow", "samplerExternalOES",
+            "sampler1D", "sampler2D", "sampler3D", "samplerCube",
+            "sampler1DShadow", "sampler2DShadow", "samplerCubeShadow",
+            "sampler1DArray", "sampler2DArray",
+            "sampler1DArrayShadow", "sampler2DArrayShadow",
+            "sampler2DMS", "sampler2DMSArray",
+            "samplerCubeArray", "samplerCubeArrayShadow",
+            "samplerBuffer", "sampler2DRect", "sampler2DRectShadow",
+            "isampler1D", "isampler2D", "isampler3D", "isamplerCube",
+            "isampler1DArray", "isampler2DArray",
+            "isampler2DMS", "isampler2DMSArray", "isamplerCubeArray",
+            "isamplerBuffer", "isampler2DRect",
+            "usampler1D", "usampler2D", "usampler3D", "usamplerCube",
+            "usampler1DArray", "usampler2DArray",
+            "usampler2DMS", "usampler2DMSArray", "usamplerCubeArray",
+            "usamplerBuffer", "usampler2DRect");
 
     private SamplerAliasDeduplicator() {}
 
@@ -143,13 +163,19 @@ final class SamplerAliasDeduplicator {
         GLSLParser.Type_specifierContext specifier = type.type_specifier();
         if (specifier == null || specifier.type_specifier_nonarray() == null) return false;
         // Sampler types are keyword tokens (sampler2D, isampler3D,
-        // sampler2DShadow, ...). A struct specifier sits here instead for
-        // uniform-block instances and is not a TerminalNode, so it never
-        // qualifies. A precision qualifier may precede the type token, so
-        // scan every child rather than only the first.
+        // sampler2DShadow, ...), matched exactly against the GLSL sampler
+        // type names. A substring test also qualified a pack struct type
+        // whose name merely contains the word (uniform samplerSettings
+        // shadow;), so the fold renamed that struct instance onto the
+        // canonical sampler name - the breakage the foldable() guard
+        // exists to prevent - and a struct instance carrying the
+        // canonical name failed to veto the fold the same way. A
+        // precision qualifier may precede the type token, so scan every
+        // child rather than only the first. A sampler spelling missing
+        // from the set only vetoes the fold, the safe direction.
         for (int i = 0, n = specifier.type_specifier_nonarray().getChildCount(); i < n; i++) {
             if (specifier.type_specifier_nonarray().getChild(i) instanceof TerminalNode token
-                    && token.getText().contains("sampler")) {
+                    && SAMPLER_TYPES.contains(token.getText())) {
                 return true;
             }
         }

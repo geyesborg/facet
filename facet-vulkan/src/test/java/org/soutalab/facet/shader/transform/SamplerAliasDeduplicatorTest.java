@@ -164,4 +164,66 @@ class SamplerAliasDeduplicatorTest {
         assertTrue(formatted.contains("shadowtex0"), formatted);
         assertFalse(formatted.contains("sampler2D shadow;"), formatted);
     }
+
+    @Test
+    void structTypeWhoseNameContainsSamplerIsNotFolded() {
+        // The sampler test was a substring match on the type token, so a
+        // pack struct type named e.g. samplerSettings qualified as a
+        // sampler uniform: uniform samplerSettings shadow; folded the
+        // struct instance onto shadowtex0, the breakage the guard exists
+        // to prevent. Only the exact GLSL sampler type names qualify.
+        String formatted = transformFragment("""
+                #version 120
+                struct samplerSettings {
+                    float strength;
+                };
+                uniform samplerSettings shadow;
+                void main() {
+                    gl_FragColor = vec4(shadow.strength);
+                }
+                """);
+        assertTrue(formatted.contains("samplerSettings shadow;"), formatted);
+        assertTrue(formatted.contains("shadow.strength"), formatted);
+        assertFalse(formatted.contains("shadowtex0"), formatted);
+    }
+
+    @Test
+    void structInstanceCarryingTheCanonicalNameVetoesTheFold() {
+        // The mirror image: a struct instance named shadowtex0 was read
+        // as a sampler uniform by the same substring test, so it did not
+        // veto the fold and renaming shadow onto shadowtex0 captured it.
+        String formatted = transformFragment("""
+                #version 120
+                struct samplerSettings {
+                    float strength;
+                };
+                uniform samplerSettings shadowtex0;
+                uniform sampler2D shadow;
+                void main() {
+                    gl_FragColor = texture2D(shadow, vec2(shadowtex0.strength));
+                }
+                """);
+        assertTrue(formatted.contains("sampler2D shadow;"), formatted);
+        assertTrue(formatted.contains("samplerSettings shadowtex0;"), formatted);
+    }
+
+    @Test
+    void signedAndUnsignedSamplerSpellingsStillFold() {
+        // Positive control for the exact-name set: the i/u sampler
+        // spellings are real sampler types and keep folding.
+        String formatted = transformFragment("""
+                #version 330
+                uniform isampler2D gdepth;
+                uniform usampler2D gnormal;
+                void main() {
+                    ivec4 a = texelFetch(gdepth, ivec2(0), 0);
+                    uvec4 b = texelFetch(gnormal, ivec2(0), 0);
+                    gl_FragColor = vec4(float(a.r) + float(b.r));
+                }
+                """);
+        assertTrue(formatted.contains("isampler2D colortex1;"), formatted);
+        assertTrue(formatted.contains("usampler2D colortex2;"), formatted);
+        assertFalse(formatted.contains("gdepth;"), formatted);
+        assertFalse(formatted.contains("gnormal;"), formatted);
+    }
 }
