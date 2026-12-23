@@ -824,10 +824,10 @@ public final class McPatcherPackScanner {
      * every rule under it silently dead.
      */
     private static String canonicalRoot(String segment) {
-        if (segment.equalsIgnoreCase("mcpatcher")) {
+        if (asciiEqualsIgnoreCase(segment, "mcpatcher")) {
             return "mcpatcher";
         }
-        if (segment.equalsIgnoreCase("optifine")) {
+        if (asciiEqualsIgnoreCase(segment, "optifine")) {
             return "optifine";
         }
         return null;
@@ -835,13 +835,38 @@ public final class McPatcherPackScanner {
 
     /** The canonical spelling of a kind folder, or null when neither. */
     private static String canonicalKind(String segment) {
-        if (segment.equalsIgnoreCase("ctm")) {
+        if (asciiEqualsIgnoreCase(segment, "ctm")) {
             return "ctm";
         }
-        if (segment.equalsIgnoreCase("cit")) {
+        if (asciiEqualsIgnoreCase(segment, "cit")) {
             return "cit";
         }
         return null;
+    }
+
+    /**
+     * ASCII-only case-insensitive match for the fixed root/kind folder
+     * names: {@code equalsIgnoreCase} also folds Unicode case, so a
+     * dotless-i {@code opt\u0131fine/} root or {@code c\u0131t/} kind
+     * folder loaded as the known folder instead of staying dead like
+     * any other mistyped segment. {@code mcpatcher}/{@code ctm} have
+     * no Unicode fold and move to the same match for parity.
+     */
+    private static boolean asciiEqualsIgnoreCase(String segment, String known) {
+        if (segment.length() != known.length()) {
+            return false;
+        }
+        for (int i = 0; i < known.length(); i++) {
+            char a = segment.charAt(i);
+            char b = known.charAt(i);
+            if (a >= 'A' && a <= 'Z') {
+                a = (char) (a + ('a' - 'A'));
+            }
+            if (a != b) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
