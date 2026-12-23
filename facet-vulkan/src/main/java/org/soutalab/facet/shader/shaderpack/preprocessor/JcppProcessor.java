@@ -60,8 +60,19 @@ public class JcppProcessor {
 		// the word boundary keeps "# versionX" refused, and hoisting,
 		// inactive-branch and comment behaviour stay as they were.
 		source = source.replaceAll("(?m)^([ \\t]*)#[ \\t]+(version|extension)(?=[ \\t]|$)", "$1#$2");
-		source = source.replace("#version", GlslCollectingListener.VERSION_MARKER);
-		source = source.replace("#extension", GlslCollectingListener.EXTENSION_MARKER);
+		// The glued rewrite needs the same word boundary the spaced
+		// normalisation above has: a plain prefix replace turned a
+		// longer unknown directive into the marker warning, so
+		// "#versionX 330" hoisted as "#version X 330" and
+		// "#version330" silently repaired to "#version 330", while
+		// the spaced "# versionX" stayed refused. Only a directive
+		// name followed by whitespace, a comment, a line end or the
+		// end of the source is rewritten; a longer name reaches jcpp
+		// raw and is refused as unknown, like the spaced form.
+		source = source.replaceAll("#version(?=[ \\t\\r\\n\\f\\u000B]|/[*]|//|$)",
+				GlslCollectingListener.VERSION_MARKER);
+		source = source.replaceAll("#extension(?=[ \\t\\r\\n\\f\\u000B]|/[*]|//|$)",
+				GlslCollectingListener.EXTENSION_MARKER);
 		source = source.replace("\u0000", "");
 
 		GlslCollectingListener listener = new GlslCollectingListener();
