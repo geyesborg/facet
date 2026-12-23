@@ -68,8 +68,8 @@ public final class LightLevelDump {
     /** The line bound every run before the limit property existed was capped by. */
     static final int DEFAULT_MAX_LINES = 8192;
 
-    static final int MAX_LINES = boundedLimit(
-            Integer.getInteger("facet.debug.lightLevelDumpLimit", DEFAULT_MAX_LINES), DEFAULT_MAX_LINES);
+    static final int MAX_LINES =
+            limitFromProperty(System.getProperty("facet.debug.lightLevelDumpLimit"));
 
     /** A full table snapshot prints every this many family draws. */
     static final int TABLE_EVERY = 32768;
@@ -105,6 +105,17 @@ public final class LightLevelDump {
 
     private static int boundedLimit(int value, int defaultValue) {
         return value >= 1 ? value : defaultValue;
+    }
+
+    /**
+     * The line bound from the raw {@code facet.debug.lightLevelDumpLimit}
+     * value, through the tree's numeric grammar ({@link DebugProps#parseInt}:
+     * {@code Integer.getInteger}'s decode values with surrounding ASCII
+     * whitespace ignored, matching the gate's {@code DebugProps.bool} read),
+     * keeping the below-1 fallback to {@link #DEFAULT_MAX_LINES}.
+     */
+    static int limitFromProperty(String raw) {
+        return boundedLimit(DebugProps.parseInt(raw, DEFAULT_MAX_LINES), DEFAULT_MAX_LINES);
     }
 
     public static boolean enabled() {
