@@ -59,7 +59,32 @@ public final class SpirvDiskCache {
     }
 
     static boolean enabled() {
-        return !"false".equalsIgnoreCase(System.getProperty("facet.spirvCache.enabled", "true"));
+        // ASCII case only: String.equalsIgnoreCase also folds Unicode
+        // case, so a long-s spelling (fal\u017fe) disabled the cache
+        // instead of reading as an unrecognised value and staying
+        // enabled like any other mistyped opt-out.
+        return !asciiEqualsIgnoreCase("false",
+                System.getProperty("facet.spirvCache.enabled", "true"));
+    }
+
+    private static boolean asciiEqualsIgnoreCase(String expected, String value) {
+        if (value == null || value.length() != expected.length()) {
+            return false;
+        }
+        for (int i = 0; i < expected.length(); i++) {
+            char a = expected.charAt(i);
+            char b = value.charAt(i);
+            if (a >= 'A' && a <= 'Z') {
+                a = (char) (a + ('a' - 'A'));
+            }
+            if (b >= 'A' && b <= 'Z') {
+                b = (char) (b + ('a' - 'A'));
+            }
+            if (a != b) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** The cache directory, resolved per call so the property can redirect it (tests do). */
