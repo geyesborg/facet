@@ -88,4 +88,12 @@ class SnapshotPackTranslucentContractTest {
         assertArrayEquals(new int[]{2 * 6, 1000 + 3, 0, 0}, commands.get(0), "axis stream");
         assertArrayEquals(new int[]{1 * 6, 500 + 2, 0, 1}, commands.get(1), "general stream");
     }
+
+    @Test
+    @DisplayName("main translucent sections are emitted back to front")
+    void translucentSectionsAreBackToFront() {
+        List<int[]> commands = emit(TerrainPassKind.MAIN_TRANSLUCENT, 1, 5, 0, 3);
+        int[] slots = commands.stream().filter(c -> c[3] == 0).mapToInt(c -> c[2]).toArray();
+        assertArrayEquals(new int[]{1, 3, 0, 2}, slots);
+    }
 }
