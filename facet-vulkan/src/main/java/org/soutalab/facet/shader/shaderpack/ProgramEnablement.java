@@ -403,7 +403,8 @@ public final class ProgramEnablement {
 					// parseDouble trims controls itself, so a value still
 					// padded after the ASCII trim is not a number here.
 					if (value.isEmpty() || value.charAt(0) <= ' '
-							|| value.charAt(value.length() - 1) <= ' ') {
+							|| value.charAt(value.length() - 1) <= ' '
+							|| !isDecimalSpelling(value)) {
 						return null;
 					}
 					double parsed = Double.parseDouble(value);
@@ -429,6 +430,54 @@ public final class ProgramEnablement {
 				return values.getBooleanValueOrDefault(name) ? 1.0 : 0.0;
 			}
 			return null;
+		}
+
+		// Option values write plain decimal, the same spelling the
+		// gate's own literals take (optional sign, fraction or
+		// leading-dot fraction, exponent, f/F suffix). Bare
+		// parseDouble also accepts the Java-only hex float
+		// (0x1.8p1) and d/D double suffix (1.0d) as canonical, so
+		// each opened the gate on a spelling no pack option writes
+		// instead of reading as no numeric value.
+		private static boolean isDecimalSpelling(String value) {
+			int i = 0;
+			int n = value.length();
+			if (i < n && (value.charAt(i) == '+' || value.charAt(i) == '-')) {
+				i++;
+			}
+			boolean digits = false;
+			while (i < n && value.charAt(i) >= '0' && value.charAt(i) <= '9') {
+				i++;
+				digits = true;
+			}
+			if (i < n && value.charAt(i) == '.') {
+				i++;
+				while (i < n && value.charAt(i) >= '0' && value.charAt(i) <= '9') {
+					i++;
+					digits = true;
+				}
+			}
+			if (!digits) {
+				return false;
+			}
+			if (i < n && (value.charAt(i) == 'e' || value.charAt(i) == 'E')) {
+				i++;
+				if (i < n && (value.charAt(i) == '+' || value.charAt(i) == '-')) {
+					i++;
+				}
+				boolean exponentDigits = false;
+				while (i < n && value.charAt(i) >= '0' && value.charAt(i) <= '9') {
+					i++;
+					exponentDigits = true;
+				}
+				if (!exponentDigits) {
+					return false;
+				}
+			}
+			if (i < n && (value.charAt(i) == 'f' || value.charAt(i) == 'F')) {
+				i++;
+			}
+			return i == n;
 		}
 
 		private String parseIdentifier() {
