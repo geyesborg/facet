@@ -4059,7 +4059,31 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * the pass exactly as before (u_ShadowEnabled 0).
      */
     static final boolean TERRAIN_SHADOW_LOOKUP =
-            !"false".equalsIgnoreCase(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.terrainShadow", "true"));
+            facet$terrainShadowEnabled(
+                    org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.terrainShadow", "true"));
+
+    /**
+     * Pure parse for {@link #TERRAIN_SHADOW_LOOKUP}: on unless the value is an ASCII
+     * any-case {@code false}. {@code String.equalsIgnoreCase} also folds Unicode
+     * case, so a long-s spelling (fal\u017fe) turned the
+     * terrain shadow lookup off instead of reading as an unrecognised value and
+     * staying on like any other non-{@code false} value.
+     */
+    static boolean facet$terrainShadowEnabled(String value) {
+        if (value == null || value.length() != "false".length()) {
+            return true;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                c = (char) (c + ('a' - 'A'));
+            }
+            if (c != "false".charAt(i)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /** Fraction of the sky light a shadowed fragment loses, {@code -Dfacet.vulkan.terrainShadowDarkness}. */
     static final float TERRAIN_SHADOW_DARKNESS = facet$shadowDarkness(
