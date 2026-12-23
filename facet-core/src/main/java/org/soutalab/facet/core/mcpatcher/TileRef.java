@@ -22,6 +22,11 @@ import java.util.List;
  *       namespace's {@code assets/<namespace>/} root; the
  *       Windows-authored backslash spelling of the same path
  *       resolves identically</li>
+ *   <li>{@code ./} is relative to the properties directory,
+ *       {@code ~/} to the {@code optifine}/{@code mcpatcher} root
+ *       under the namespace, and a leading {@code /} to the
+ *       namespace root, like every other McPatcher texture
+ *       reference ({@link SkyLayer#resolveSource})</li>
  *   <li>{@code <skip>} / {@code <null>} keep their slot but select nothing
  *       (the resolver falls through to the next matching rule), matching
  *       {@link TileRange}'s treatment of the same tokens</li>
@@ -161,6 +166,35 @@ public record TileRef(Kind kind, String path) {
     }
 
     private static String resolveName(String token, String propertiesDir, String assetsRoot) {
+        // The prefixed spellings every other McPatcher texture
+        // reference honours (SkyLayer.resolveSource, CitArmorTextures):
+        // ./ beside the .properties file, ~/ under the
+        // optifine/mcpatcher root, a leading / under the namespace
+        // root. Only the plain slash form was handled here, so
+        // tiles=./glass.png resolved to assets/<namespace>/./glass.png,
+        // ~/ctm/glass.png kept a literal ~ segment and
+        // /textures/blocks/glass.png doubled the slash - all paths no
+        // pack file has, so the slot never matched. Backslash
+        // spellings arrive already folded onto '/'. The rest of the
+        // token keeps its spelling verbatim, as the path form always
+        // has, and a .. segment in the result still skips the slot.
+        if (token.startsWith("./")) {
+            String rest = token;
+            while (rest.startsWith("./")) {
+                rest = rest.substring(2);
+            }
+            return propertiesDir + "/" + rest;
+        }
+        if (token.startsWith("~/")) {
+            return optifineRoot(propertiesDir, assetsRoot) + "/" + token.substring(2);
+        }
+        if (token.startsWith("/")) {
+            int start = 0;
+            while (start < token.length() && token.charAt(start) == '/') {
+                start += 1;
+            }
+            return assetsRoot + "/" + token.substring(start);
+        }
         if (token.contains("/")) {
             return assetsRoot + "/" + token;
         }
@@ -171,6 +205,27 @@ public record TileRef(Kind kind, String path) {
         boolean hasPngExtension = token.length() >= 4
                 && token.regionMatches(true, token.length() - 4, ".png", 0, 4);
         return propertiesDir + "/" + (hasPngExtension ? token : token + ".png");
+    }
+
+    /**
+     * The {@code optifine}/{@code mcpatcher} root a {@code ~/} tile is
+     * relative to: the segment of {@code propertiesDir} directly under
+     * {@code assetsRoot}, keeping the pack's spelling, when it names
+     * that root. Otherwise the namespace root itself, so the tile at
+     * least names a pack path instead of a literal {@code ~} segment.
+     */
+    private static String optifineRoot(String propertiesDir, String assetsRoot) {
+        String prefix = assetsRoot + "/";
+        if (propertiesDir.startsWith(prefix)) {
+            String rest = propertiesDir.substring(prefix.length());
+            int slash = rest.indexOf('/');
+            String segment = slash >= 0 ? rest.substring(0, slash) : rest;
+            if (asciiEqualsIgnoreCase("optifine", segment)
+                    || asciiEqualsIgnoreCase("mcpatcher", segment)) {
+                return prefix + segment;
+            }
+        }
+        return assetsRoot;
     }
 
     /** True when any {@code /}- or {@code \}-separated segment of {@code path} is {@code ..}. */
