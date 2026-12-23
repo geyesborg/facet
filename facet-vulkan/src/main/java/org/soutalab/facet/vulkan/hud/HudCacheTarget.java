@@ -60,6 +60,11 @@ public final class HudCacheTarget implements AutoCloseable {
         int memoryAlignment(long image);
 
         void bindImage(long image, long memory, long offset);
+
+        /** Runs {@code release} once no submitted command buffer can still use the images it frees. */
+        default void retire(Runnable release) {
+            release.run();
+        }
     }
 
     private final Backing backing;
@@ -223,39 +228,48 @@ public final class HudCacheTarget implements AutoCloseable {
         return this.depthImage != 0L && this.faceImages[FRONT] != 0L && this.faceImages[BACK] != 0L;
     }
 
-    /** Releases every image and its slab claim; the object stays usable for a later allocate. */
+    /**
+     * Releases every image and its slab claim; the object stays usable for a later allocate. The frame
+     * submitted last may still draw into the faces or sample them, so the handles are dropped here and the
+     * images and their memory are freed together through {@link Backing#retire}.
+     */
     public void releaseImages() {
-        for (int face = 0; face < FACE_COUNT; face++) {
-            if (this.faceViews[face] != 0L) {
-                this.backing.destroyView(this.faceViews[face]);
-                this.faceViews[face] = 0L;
-            }
-            if (this.faceImages[face] != 0L) {
-                this.backing.destroyImage(this.faceImages[face]);
-                this.faceImages[face] = 0L;
-            }
-            this.faceLayouts[face] = 0;
-            if (this.faceAllocations[face] != null) {
-                this.slab.release(this.faceAllocations[face]);
-                this.faceAllocations[face] = null;
+        long[] views = {this.faceViews[FRONT], this.faceViews[BACK], this.depthView};
+        long[] images = {this.faceImages[FRONT], this.faceImages[BACK], this.depthImage};
+        TransientAttachmentSlab.Allocation[] allocations = {
+                this.faceAllocations[FRONT], this.faceAllocations[BACK], this.depthAllocation};
+        java.util.Arrays.fill(this.faceViews, 0L);
+        java.util.Arrays.fill(this.faceImages, 0L);
+        java.util.Arrays.fill(this.faceLayouts, 0);
+        java.util.Arrays.fill(this.faceAllocations, null);
+        this.depthView = 0L;
+        this.depthImage = 0L;
+        this.depthLayout = 0;
+        this.depthAllocation = null;
+        this.allocatedBytes = 0L;
+        boolean owned = false;
+        for (int i = 0; i < images.length; i++) {
+            owned |= images[i] != 0L;
+            if (allocations[i] != null) {
                 this.releasesMade++;
             }
         }
-        if (this.depthView != 0L) {
-            this.backing.destroyView(this.depthView);
-            this.depthView = 0L;
+        if (!owned) {
+            return;
         }
-        if (this.depthImage != 0L) {
-            this.backing.destroyImage(this.depthImage);
-            this.depthImage = 0L;
-        }
-        this.depthLayout = 0;
-        if (this.depthAllocation != null) {
-            this.slab.release(this.depthAllocation);
-            this.depthAllocation = null;
-            this.releasesMade++;
-        }
-        this.allocatedBytes = 0L;
+        this.backing.retire(() -> {
+            for (int i = 0; i < images.length; i++) {
+                if (views[i] != 0L) {
+                    this.backing.destroyView(views[i]);
+                }
+                if (images[i] != 0L) {
+                    this.backing.destroyImage(images[i]);
+                }
+                if (allocations[i] != null) {
+                    this.slab.release(allocations[i]);
+                }
+            }
+        });
     }
 
     @Override
@@ -348,6 +362,11 @@ public final class HudCacheTarget implements AutoCloseable {
                 }
                 return handle.get(0);
             }
+        }
+
+        @Override
+        public void retire(Runnable release) {
+            org.soutalab.facet.vulkan.VulkanRetireQueue.retire(this.device.address(), release);
         }
 
         @Override
