@@ -13531,10 +13531,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     boolean submitImmediateBatchTimed(Object vertexFormat, int vertexStride, int formatId, long vertexAddress,
                                               int vertexCount, int drawMode, NativeGeometryBuffer retained) {
         long batchStartedNanos = BATCH_TIMINGS ? System.nanoTime() : 0L;
+        // The entry bracket lives here, not in the body: the body's entry checks return from seventeen
+        // sites before `offCapture` opens, and a bracket opened in the body would stay open on the first
+        // refused offer (the old offMerge defect). The body closes it where `offCapture` opens; this
+        // finally closes it for every earlier return - a second close is a no-op in FramePassTimings.
+        boolean entryBracket = org.soutalab.facet.vulkan.FramePassTimings.enabled()
+                || org.soutalab.facet.vulkan.FramePassTimings.countsCallsEnabled();
+        if (entryBracket) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("offEntry");
         try {
             return this.submitImmediateBatchBody(vertexFormat, vertexStride, formatId, vertexAddress, vertexCount,
                     drawMode, retained);
         } finally {
+            if (entryBracket) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("offEntry");
             if (BATCH_TIMINGS) {
                 long took = System.nanoTime() - batchStartedNanos;
                 this.immediateStatistics.addSubmitBatchNanos(took);
@@ -14132,6 +14140,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             long captureStart = BATCH_TIMINGS ? System.nanoTime() : 0;
             boolean offerBrackets = org.soutalab.facet.vulkan.FramePassTimings.enabled()
                     || org.soutalab.facet.vulkan.FramePassTimings.countsCallsEnabled();
+            if (offerBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("offEntry");
             if (offerBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("offCapture");
             // The key is cached on the same three versions the signature is (round 58) plus the layout id: the key is
             // a pure function of the signature and the id, so "the versions and the id are the ones the key was taken
@@ -14385,6 +14394,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             }
             // Stage 11 marks the end of the preflight: the pipeline and descriptor are decided.
             facet$offerStage(11);
+            // The group-open bracket: the slow predicate re-evaluation and the group open itself, the
+            // section between `offPreflight` and `offAppend` no bracket held (guiBatch seat analysis,
+            // facet-guibatch-seat-0515). No return sits between here and its close at stage 12, so the
+            // pair cannot leak the way the old offMerge pair did.
+            if (offerBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("offGroupOpen");
             // The pass identity joins the key here: a batch from another render target or viewport is not part of this
             // group, which is what stops two passes merging into one draw (audit S10).
             boolean samePass = this.currentGroupTarget == this.targetRegistry.currentIdentity()
@@ -14935,6 +14949,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             }
             // Stage 12 marks the end of the block that prepares the batch and opens its group.
             facet$offerStage(12);
+            if (offerBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("offGroupOpen");
             // Only a layout that samples a texture needs its bound name to have a mirror. Asked without that, this
             // refused every POSITION and POSITION_NORMAL batch that happened to be offered while a stale texture was
             // bound - measured on leg gv-vset-r30-site2, where the Sodium-style tooltip's own box (stride 12, four
