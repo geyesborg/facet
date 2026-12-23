@@ -5,6 +5,7 @@ import java.util.StringJoiner;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.glcompat.profiling.DebugCounters;
 
 /** Collects render-thread timing and event counts in a rolling report window. */
@@ -143,8 +144,18 @@ public final class PerfSampler {
         return primary == null ? legacy : primary;
     }
 
+    /**
+     * The explicit override resolved through the {@link DebugProps} switch
+     * grammar - {@code 1}/{@code true} on, {@code 0}/{@code false} off,
+     * surrounding ASCII whitespace ignored, unset or unrecognised resolving
+     * to the configured state. {@code Boolean.parseBoolean} read {@code "1"}
+     * and a padded {@code " true "} as off and let any unrecognised value
+     * force the sampler off over a configured-on, the silent shape
+     * {@code DebugProps} exists to repair. A control or Unicode pad is not
+     * switch whitespace and stays unrecognised.
+     */
     static boolean resolveEnabled(String explicitOverride, boolean configuredEnabled) {
-        return explicitOverride == null ? configuredEnabled : Boolean.parseBoolean(explicitOverride);
+        return DebugProps.parse(explicitOverride, configuredEnabled);
     }
 
     static boolean setConfiguredEnabled(boolean configuredEnabled) {
