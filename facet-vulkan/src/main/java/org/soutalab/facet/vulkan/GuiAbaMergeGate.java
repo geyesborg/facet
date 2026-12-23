@@ -32,6 +32,18 @@ final class GuiAbaMergeGate {
         return prevFormatId == formatId && prevTexture == texture && prevStateKey == stateKey;
     }
 
+    /**
+     * Which park an offer reopens (q-facet-v040-2587): 0 for the newest park (the group
+     * just closed), 1 for the previous park, -1 for neither. The previous park is the A of
+     * the A-B-A alternation this gate exists for: when only it matches the offer's key, it
+     * - not the just-closed B - is the reopen target.
+     */
+    static int selectReopenPark(boolean newestKeyMatches, boolean previousKeyMatches) {
+        if (newestKeyMatches) return 0;
+        if (previousKeyMatches) return 1;
+        return -1;
+    }
+
     /** Order freedom, the census's own terms: opaque, depth-tested, depth-writing. */
     static boolean orderFree(boolean blendEnabled, boolean depthTestEnabled, boolean depthMask) {
         return !blendEnabled && depthTestEnabled && depthMask;
