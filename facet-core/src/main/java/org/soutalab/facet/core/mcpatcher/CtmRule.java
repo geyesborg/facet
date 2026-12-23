@@ -450,7 +450,14 @@ public record CtmRule(
         boolean anyAlnum = false;
         for (int i = 0; i < name.length(); i++) {
             char c = name.charAt(i);
-            if (Character.isLetterOrDigit(c)) {
+            // ASCII letters/digits only, as the grammar above states:
+            // Character.isLetterOrDigit also reads Unicode letters and
+            // digits, so an accented, CJK or Arabic-Indic
+            // token passed as a parseable biome instead of refusing the
+            // rule whole like other garbled names (an inverted list then
+            // matched every biome).
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9')) {
                 anyAlnum = true;
             } else if (c != '_' && c != '-' && c != '.' && c != ':') {
                 return false;
