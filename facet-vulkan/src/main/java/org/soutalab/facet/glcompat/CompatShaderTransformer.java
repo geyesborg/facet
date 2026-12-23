@@ -1,6 +1,7 @@
 package org.soutalab.facet.glcompat;
 
 import org.soutalab.facet.glcompat.gtnh.client.renderer.vertex.VertexFormatElement.Usage;
+import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 import org.soutalab.facet.glcompat.shader.ShaderDiskCache;
 import org.apache.logging.log4j.LogManager;
@@ -103,8 +104,25 @@ public class CompatShaderTransformer {
     private static final Path DUMP_DIR;
     private static final AtomicInteger dumpCounter = new AtomicInteger(0);
 
+    /**
+     * The {@code angelica.dumpShaders} switch over its raw property value,
+     * resolved through the tree's switch grammar ({@link DebugProps}) so
+     * {@code =1} and a padded {@code " true "} dump shaders as asked
+     * instead of raw {@code Boolean.parseBoolean} silently reading them
+     * as off. Both dump sites (this class's {@code compat_shaders} and
+     * {@code ShaderManager}'s {@code ffp_shaders}) resolve through the
+     * same {@link DebugProps} grammar, so the two dumps cannot disagree.
+     * {@code ShaderManager} calls {@code DebugProps} directly rather than
+     * this seam, because loading this class requires its ANTLR-based
+     * parser, which is absent on the forge122 test classpath.
+     * Unset/unrecognised stays off.
+     */
+    public static boolean dumpShaders(String raw) {
+        return DebugProps.parse(raw, false);
+    }
+
     static {
-        DUMP_DIR = Boolean.parseBoolean(System.getProperty("angelica.dumpShaders", "false")) ? Paths.get("compat_shaders") : null;
+        DUMP_DIR = dumpShaders(System.getProperty("angelica.dumpShaders")) ? Paths.get("compat_shaders") : null;
     }
 
     private static final int CACHE_SIZE = 32;
