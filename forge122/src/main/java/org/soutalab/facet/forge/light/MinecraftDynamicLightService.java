@@ -144,11 +144,17 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
     }
 
     /**
-     * Copies the last gather's world-space sources into {@code out} and returns how many there
-     * are - or 0 when the snapshot belongs to a different world than {@code world} (or to no
-     * gather at all), so a stale snapshot raises nothing.
+     * Returns how many world-space sources the last gather left for {@code world} - or 0 when
+     * the snapshot belongs to a different world than {@code world} (or to no gather at all), so
+     * a stale snapshot raises nothing. The sources themselves are read in place from
+     * {@link #snapshotArray()}: the snapshot is written by {@link #gatherLights} and read by
+     * {@link FacetLightCache}, both on the client main thread (the funnel and the entity path
+     * are gated to it), and the raise loops are pure math with no callbacks, so nothing can
+     * rewrite the array between this count and the read that consumes it. Copying up to
+     * {@code MAX_LIGHTS * 4} floats into a caller scratch on every light lookup bought no
+     * isolation the thread contract does not already give.
      */
-    public static int snapshotSources(World world, float[] out) {
+    public static int snapshotSources(World world) {
         MinecraftDynamicLightService service = INSTANCE;
         snapshotQueries++;
         if (service.snapshotWorld == null) {
@@ -163,8 +169,18 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
             snapshotEmpty++;
             return 0;
         }
-        System.arraycopy(service.snapshot, 0, out, 0, service.snapshotCount * 4);
         return service.snapshotCount;
+    }
+
+    /**
+     * The snapshot's backing array (world-space xyz + level per source), borrowed read-only:
+     * only the first {@code 4 * count} entries are live, where {@code count} is what
+     * {@link #snapshotSources(World)} returned for the same lookup, and the contents are
+     * rewritten by the next gather. Callers must not mutate or retain it across a gather;
+     * client main thread only, like every other snapshot access.
+     */
+    public static float[] snapshotArray() {
+        return INSTANCE.snapshot;
     }
 
     /** {@return a compact summary of gather and snapshot traffic for diagnostics (item 430)}. */
