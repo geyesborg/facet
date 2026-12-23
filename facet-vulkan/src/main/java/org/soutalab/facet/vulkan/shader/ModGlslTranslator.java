@@ -5608,6 +5608,18 @@ public final class ModGlslTranslator {
                 long v = Long.parseLong(hex, 16);
                 return (float) (negative ? -v : v);
             }
+            // A pure leading-zero digit string is a GLSL octal integer
+            // (010 is 8), as conditionNumber already reads it; bare
+            // Double.parseDouble would carry its decimal spelling (10),
+            // and the invalid octal spellings 08/019 as 8/19. Float
+            // forms (01.0, 0.5, exponents, the f suffix) are not pure
+            // digit strings and keep the decimal read below.
+            String body = text.startsWith("+") || text.startsWith("-")
+                    ? text.substring(1) : text;
+            if (body.length() > 1 && body.startsWith("0") && body.matches("[0-9]+")) {
+                long v = Long.parseLong(body, 8);
+                return (float) (text.startsWith("-") ? -v : v);
+            }
             String digits = text.endsWith("f") || text.endsWith("F")
                     || text.endsWith("u") || text.endsWith("U")
                     ? text.substring(0, text.length() - 1) : text;
