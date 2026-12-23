@@ -2549,6 +2549,85 @@ public final class ValidationClient {
     }
 
     /**
+     * Opens Xaero's WorldMap screen reflectively and returns it, recording in the report which
+     * route opened it as {@code xaeroMapOpenedVia}.
+     * <p>
+     * A1 (primary): construct {@code xaero.map.gui.GuiMap} with the exact arguments Xaero's own
+     * {@code ControlsHandler.keyDown} uses - {@code (null, null, mapProcessor,
+     * mc.getRenderViewEntity())}, measured from the pinned 1.47.0 jar's bytecode on 2026-12-23 -
+     * with the MapProcessor obtained through the public chain
+     * {@code WorldMapSession.getCurrentSession().getMapProcessor()}.
+     * <p>
+     * A2 (fallback, only when A1 fails): invoke {@code ControlsHandler.keyDown(keyOpenMap, false,
+     * false)} reflectively. The second argument is tickEnd, and keyDown returns immediately when
+     * it is true, so false is the only form that opens anything. This calls keyDown directly, not
+     * {@code onKeyInput}, whose busy loop on the physical key state is why synthetic key input can
+     * never open this screen; {@code KeyBinding.setKeyBindState} is not used for the same reason.
+     * keyDown displays the screen itself, so the opened screen is read back from
+     * {@code mc.currentScreen} and returned for the caller's common display path.
+     *
+     * @throws IllegalStateException when both routes fail, naming each route's failure so the
+     *         caller's existing catch records it in the {@code failed:} form
+     */
+    private net.minecraft.client.gui.GuiScreen facet$openXaeroMap(net.minecraft.client.Minecraft mc) {
+        String a1Failure;
+        Object session = null;
+        try {
+            Class<?> sessionClass = Class.forName("xaero.map.WorldMapSession");
+            session = sessionClass.getMethod("getCurrentSession").invoke(null);
+            if (session == null) {
+                throw new IllegalStateException("WorldMapSession.getCurrentSession() returned null");
+            }
+            Object usable = sessionClass.getMethod("isUsable").invoke(session);
+            if (Boolean.FALSE.equals(usable)) {
+                throw new IllegalStateException("WorldMapSession is not usable");
+            }
+            Object mapProcessor = sessionClass.getMethod("getMapProcessor").invoke(session);
+            if (mapProcessor == null) {
+                throw new IllegalStateException("WorldMapSession.getMapProcessor() returned null");
+            }
+            Class<?> guiMapClass = Class.forName("xaero.map.gui.GuiMap");
+            Object screen = guiMapClass.getConstructor(net.minecraft.client.gui.GuiScreen.class,
+                    net.minecraft.client.gui.GuiScreen.class, mapProcessor.getClass(),
+                    net.minecraft.entity.Entity.class)
+                    .newInstance(null, null, mapProcessor, mc.getRenderViewEntity());
+            report.addProperty("xaeroMapOpenedVia",
+                    "A1 GuiMap(GuiScreen,GuiScreen,MapProcessor,Entity)"
+                            + " via WorldMapSession.getCurrentSession().getMapProcessor()");
+            return (net.minecraft.client.gui.GuiScreen) screen;
+        } catch (Throwable error) {
+            a1Failure = String.valueOf(error);
+        }
+        try {
+            if (session == null) {
+                session = Class.forName("xaero.map.WorldMapSession")
+                        .getMethod("getCurrentSession").invoke(null);
+            }
+            if (session == null) {
+                throw new IllegalStateException("WorldMapSession.getCurrentSession() returned null");
+            }
+            Object controlsHandler = session.getClass().getMethod("getControlsHandler").invoke(session);
+            if (controlsHandler == null) {
+                throw new IllegalStateException("WorldMapSession.getControlsHandler() returned null");
+            }
+            Object keyOpenMap = Class.forName("xaero.map.controls.ControlsRegister")
+                    .getField("keyOpenMap").get(null);
+            controlsHandler.getClass().getMethod("keyDown",
+                    net.minecraft.client.settings.KeyBinding.class, boolean.class, boolean.class)
+                    .invoke(controlsHandler, keyOpenMap, Boolean.FALSE, Boolean.FALSE);
+            net.minecraft.client.gui.GuiScreen current = mc.currentScreen;
+            if (current == null || !"xaero.map.gui.GuiMap".equals(current.getClass().getName())) {
+                throw new IllegalStateException("ControlsHandler.keyDown did not open GuiMap,"
+                        + " currentScreen=" + (current == null ? "null" : current.getClass().getName()));
+            }
+            report.addProperty("xaeroMapOpenedVia", "A2 ControlsHandler.keyDown(keyOpenMap,false,false)");
+            return current;
+        } catch (Throwable error) {
+            throw new IllegalStateException("A1: " + a1Failure + " / A2: " + error);
+        }
+    }
+
+    /**
      * {@return the mod's own account of its item list}, read through the fixture's JEI plugin - the only part of the
      * fixture compiled against the mod's API - or the reason it could not be read.
      * <p>
@@ -7442,6 +7521,19 @@ public final class ValidationClient {
                     // glCallList every frame. This screen does the same and asks for two consecutive frames, so the
                     // picture answers "was the list replayed at the caller's transform" without a wrench or a block.
                     requested = new org.soutalab.facet.validation.DisplayListLegacyScreen();
+                } else if (org.soutalab.facet.validation.NamedScreenRoute.isXaeroMap(screenRequest)) {
+                    // Xaero's WorldMap screen (GuiMap): the fullscreen map the #1880 item 2
+                    // and #3654 reports are about, and the one screen synthetic key input
+                    // cannot open - ControlsHandler.onKeyInput busy-waits on the physical
+                    // key state, so no injected event ever satisfies it (measured
+                    // 2026-11-23, xaero-minimap-3c). Opening it here, by name, through the
+                    // same displayGuiScreen call the game itself makes - with the exact
+                    // constructor arguments Xaero's own keyDown uses, obtained reflectively
+                    // so this fixture still loads without the mod - makes the fullscreen
+                    // map arm a permanent harness capability. The report says which route
+                    // opened it (xaeroMapOpenedVia), because a screen that was built by the
+                    // fallback entry point is evidence about a different call path.
+                    requested = facet$openXaeroMap(mc);
                 }
                 if (requested != null) {
                     mc.displayGuiScreen(requested);
