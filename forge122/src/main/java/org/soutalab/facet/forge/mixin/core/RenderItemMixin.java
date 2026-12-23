@@ -21,6 +21,7 @@ import net.minecraft.util.EnumFacing;
 import net.minecraftforge.common.ForgeModContainer;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -78,8 +79,31 @@ public abstract class RenderItemMixin {
      * {@code -Dfacet.itemMeshCache=false} disables the interception entirely - the control leg for picture
      * comparisons.
      */
-    private static final boolean ITEM_MESH_CACHE =
-            !"false".equals(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.itemMeshCache", "true"));
+    private static final boolean ITEM_MESH_CACHE = facet$itemMeshCacheEnabled(
+            System.getProperty("facet.itemMeshCache"),
+            org.soutalab.facet.core.FacetDebugFlags.probeString("facet.itemMeshCache"));
+
+    /**
+     * Pure parse for {@link #ITEM_MESH_CACHE}: the direct {@code -Dfacet.itemMeshCache}
+     * property wins over the {@code -Dfacet.debug.probes} token. This key was previously
+     * read only through {@code FacetDebugFlags.probeString}, which searches the probes
+     * token list and never the direct property, so the documented
+     * {@code -Dfacet.itemMeshCache=false} kill switch was silently ignored and the
+     * item mesh cache interception could not be turned off for a control leg. The key
+     * is now registered in {@code FacetDebugFlags.REGISTERED_PROPERTIES} and read
+     * directly here, following the particleCache precedent; the probes-token spelling
+     * stays as a fallback so existing leg args keep working. The value resolves
+     * through the shared {@code DebugProps} grammar with an on default: {@code false}
+     * (any case, ASCII-padded) and {@code 0} disable, while absent,
+     * {@code true}/{@code 1} and unrecognised values leave the cache on exactly as
+     * before. Pure; {@code @Unique} and private per the mixin visibility contract,
+     * so the contract test drives it by reflection.
+     */
+    @Unique
+    private static boolean facet$itemMeshCacheEnabled(String directValue, String probeValue) {
+        return org.soutalab.facet.core.DebugProps.parse(directValue != null ? directValue : probeValue, true);
+    }
+
     private static final int ITEM_MESH_CACHE_CAP = 256;
     /**
      * Probe failures tolerated before the key is demoted to uncacheable: a model mutating its quads
