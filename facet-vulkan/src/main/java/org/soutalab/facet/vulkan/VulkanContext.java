@@ -134,7 +134,30 @@ public final class VulkanContext {
     private static final boolean HIDE_FD_EXTENSIONS =
             DebugProps.bool(VulkanContext.HIDE_FD_EXTENSIONS_PROPERTY);
     private static final boolean PIPELINE_CACHE_DISABLED =
-            "false".equalsIgnoreCase(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.pipelineCache"));
+            pipelineCacheDisabled(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.pipelineCache"));
+
+    /**
+     * Pure parse for {@link #PIPELINE_CACHE_DISABLED}: only an ASCII any-case
+     * {@code false} disables the pipeline cache. {@code String.equalsIgnoreCase}
+     * also folds Unicode case, so a long-s spelling (fal\u017fe) disabled the
+     * cache instead of reading as an unrecognised value and leaving it enabled
+     * like any other non-{@code false} value.
+     */
+    static boolean pipelineCacheDisabled(String value) {
+        if (value == null || value.length() != "false".length()) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                c = (char) (c + ('a' - 'A'));
+            }
+            if (c != "false".charAt(i)) {
+                return false;
+            }
+        }
+        return true;
+    }
 
     private static final int REQUIRED_API_MAJOR = 1;
     // Vulkan 1.3 since the v0.4.0 S1-a stage: the HAL is built on the 1.3 core (dynamic rendering and
