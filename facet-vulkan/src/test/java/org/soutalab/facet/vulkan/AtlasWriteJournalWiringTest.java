@@ -216,7 +216,8 @@ class AtlasWriteJournalWiringTest {
         assertNull(AtlasWriteJournal.parsePoisonCells("1,2:3,4:5,6"), "at most two cells");
         assertNull(AtlasWriteJournal.parsePoisonCells("-1,2"), "negative cells are malformed");
         assertNull(AtlasWriteJournal.parsePoisonCells("a,b"));
-        assertNull(AtlasWriteJournal.parsePoisonCells("1"));
+        assertEquals(2, AtlasWriteJournal.parsePoisonCells("1").length,
+                "\"1\" arms the default pair like \"true\" (#4453)");
         int[][] defaults = AtlasWriteJournal.parsePoisonCells("true");
         assertEquals(2, defaults.length);
         int[][] parsed = AtlasWriteJournal.parsePoisonCells(" 3, 4 : 5,6 ");
