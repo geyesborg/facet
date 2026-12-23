@@ -341,14 +341,13 @@ public final class SkyPackScanner {
             return texture;
         }
         if (texture.length() < ".png".length()
-                || !texture.regionMatches(true, texture.length() - ".png".length(),
-                        ".png", 0, ".png".length())) {
+                || !regionMatchesAsciiIgnoreCase(texture, texture.length() - ".png".length(), ".png")) {
             return null;
         }
         String stem = texture.substring(0, texture.length() - ".png".length());
         for (String path : allPaths) {
             if (path.length() == texture.length() && path.startsWith(stem)
-                    && path.regionMatches(true, stem.length(), ".png", 0, ".png".length())) {
+                    && regionMatchesAsciiIgnoreCase(path, stem.length(), ".png")) {
                 return path;
             }
         }
@@ -368,8 +367,7 @@ public final class SkyPackScanner {
         String stem = constructed.substring(0, constructed.length() - ".properties".length());
         for (String path : allPaths) {
             if (path.length() == constructed.length() && path.startsWith(stem)
-                    && path.regionMatches(true, stem.length(), ".properties", 0,
-                            ".properties".length())) {
+                    && regionMatchesAsciiIgnoreCase(path, stem.length(), ".properties")) {
                 return path;
             }
         }
@@ -388,26 +386,25 @@ public final class SkyPackScanner {
      */
     private static WorldDir parseWorldDir(String path) {
         if (path.length() < ".properties".length()
-                || !path.regionMatches(true, path.length() - ".properties".length(),
-                        ".properties", 0, ".properties".length())) {
+                || !regionMatchesAsciiIgnoreCase(path, path.length() - ".properties".length(), ".properties")) {
             return null;
         }
         String[] seg = path.split("/");
-        if (seg.length != 6 || !"assets".equalsIgnoreCase(seg[0])
-                || !"sky".equalsIgnoreCase(seg[3])) {
+        if (seg.length != 6 || !equalsAsciiIgnoreCase("assets", seg[0])
+                || !equalsAsciiIgnoreCase("sky", seg[3])) {
             return null;
         }
         String root;
-        if ("mcpatcher".equalsIgnoreCase(seg[2])) {
+        if (equalsAsciiIgnoreCase("mcpatcher", seg[2])) {
             root = "mcpatcher";
-        } else if ("optifine".equalsIgnoreCase(seg[2])) {
+        } else if (equalsAsciiIgnoreCase("optifine", seg[2])) {
             root = "optifine";
         } else {
             return null;
         }
         String worldSeg = seg[4];
         if (worldSeg.length() <= "world".length()
-                || !worldSeg.regionMatches(true, 0, "world", 0, "world".length())) {
+                || !regionMatchesAsciiIgnoreCase(worldSeg, 0, "world")) {
             return null;
         }
         // Plain digits only, with '-' only before a non-zero value:
@@ -447,5 +444,33 @@ public final class SkyPackScanner {
         }
         String dirPath = seg[0] + "/" + seg[1] + "/" + seg[2] + "/" + seg[3] + "/" + worldSeg;
         return new WorldDir(seg[1], root, dim, dirPath, rank);
+    }
+
+    // Folder segments and file extensions are fixed ASCII words
+    // recognised in any ASCII case (Windows-authored packs).
+    // equalsIgnoreCase/regionMatches(ignoreCase) also fold Unicode
+    // case, so a long-s or dotless-i spelling landed as the known
+    // folder/extension instead of staying dead like any other
+    // mistyped segment. Match ASCII-only; source-path segment
+    // folds in SkyLayer are a separate seat.
+    private static boolean equalsAsciiIgnoreCase(String a, String b) {
+        return a.length() == b.length()
+                && regionMatchesAsciiIgnoreCase(a, 0, b);
+    }
+
+    private static boolean regionMatchesAsciiIgnoreCase(String s, int offset, String word) {
+        if (offset < 0 || offset + word.length() > s.length()) {
+            return false;
+        }
+        for (int i = 0; i < word.length(); i++) {
+            if (asciiLower(s.charAt(offset + i)) != asciiLower(word.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static char asciiLower(char c) {
+        return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
     }
 }
