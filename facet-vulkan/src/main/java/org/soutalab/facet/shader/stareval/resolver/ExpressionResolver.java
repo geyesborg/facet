@@ -362,6 +362,16 @@ public class ExpressionResolver {
 				throw new RuntimeException("Illegal number: " + str, p);
 			}
 
+			// Float.parseFloat also accepts the Java-only double suffix
+			// (1d, 1.0d, 1e3D), landing it as a canonical float constant
+			// even though this grammar's float suffix is f. A trailing
+			// d/D here is garbled and refuses like other bad literals;
+			// a hex literal ending in d (0x1d) already resolved as an
+			// integer above and never reaches this fallback.
+			if (str.endsWith("d") || str.endsWith("D")) {
+				throw new RuntimeException("Illegal number: " + str, p);
+			}
+
 			try {
 				final float res = Float.parseFloat(str);
 				if (!Float.isFinite(res)) {
