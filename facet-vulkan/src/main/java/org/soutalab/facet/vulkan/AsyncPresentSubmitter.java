@@ -159,8 +159,23 @@ final class AsyncPresentSubmitter<B, E> {
      * cleanup drain already re-checks with {@code vkQueueWaitIdle} and preserves the handles
      * when the drain is unconfirmed.
      */
-    static final long WAIT_BOUND_MILLIS = Math.max(0L,
-            Long.getLong("facet.vulkan.asyncPresentWaitBoundMillis", 10_000L));
+    static final long WAIT_BOUND_MILLIS =
+            waitBoundMillis(System.getProperty("facet.vulkan.asyncPresentWaitBoundMillis"));
+
+    /**
+     * The wait bound a raw {@code facet.vulkan.asyncPresentWaitBoundMillis}
+     * value asks for: the tree's numeric-knob grammar
+     * ({@link DebugProps#parseLong}, {@code Long.getLong}'s decode values with
+     * surrounding ASCII whitespace ignored) over the 10 s default, clamped at
+     * 0 (the documented unbounded restore). Pure and package-private so the
+     * contract test can drive it; the bound itself is read once into
+     * {@link #WAIT_BOUND_MILLIS} at class load. A padded {@code " 0 "} used to
+     * fall through {@code Long.getLong} to the default, silently keeping the
+     * bounded waits the operator asked to lift.
+     */
+    static long waitBoundMillis(String raw) {
+        return Math.max(0L, DebugProps.parseLong(raw, 10_000L));
+    }
 
     /**
      * A client-side wait longer than this is named in the log while it is still running

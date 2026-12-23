@@ -21,8 +21,9 @@ package org.soutalab.facet.core;
  * mod-programs family of default-on switches, whose rule is "on unless the
  * value reads {@code false}" (pinned by {@code BoundTargetRouteDefaultTest});
  * those do not resolve through here. Numeric {@code -Dfacet.*} knobs resolve
- * through {@link #integer(String, int)}, which keeps {@link Integer#getInteger}'s
- * decode grammar and adds the same surrounding-whitespace rule.
+ * through {@link #integer(String, int)} / {@link #longValue(String, long)},
+ * which keep {@link Integer#getInteger}'s / {@link Long#getLong}'s decode
+ * grammar and add the same surrounding-whitespace rule.
  */
 public final class DebugProps {
 
@@ -75,6 +76,31 @@ public final class DebugProps {
         }
         try {
             return Integer.decode(asciiTrim(raw)).intValue();
+        } catch (NumberFormatException unrecognised) {
+            return defaultValue;
+        }
+    }
+
+    /** Reads the named long numeric knob, resolving unset/unrecognised to the given default. */
+    public static long longValue(String name, long defaultValue) {
+        return parseLong(System.getProperty(name), defaultValue);
+    }
+
+    /**
+     * The long form of {@link #parseInt(String, int)}: {@link Long#getLong}'s
+     * own decode grammar (decimal, {@code 0x}/{@code #} hex, leading-{@code 0}
+     * octal, leading sign) with surrounding ASCII whitespace ignored, so a
+     * padded {@code " 0 "} is the value asked for instead of silently
+     * resolving to the default. A control or Unicode pad stays unrecognised,
+     * as do empty, garbled and out-of-range values; {@code null} resolves to
+     * the default.
+     */
+    public static long parseLong(String raw, long defaultValue) {
+        if (raw == null) {
+            return defaultValue;
+        }
+        try {
+            return Long.decode(asciiTrim(raw)).longValue();
         } catch (NumberFormatException unrecognised) {
             return defaultValue;
         }
