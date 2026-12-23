@@ -15056,23 +15056,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // question it answers (how much of this work repeats frame to frame) is about the offers, not about which
             // of the two append paths they take.
             if (offerBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("offAppend");
-            if (this.secondSlotGroup != null) {
-                // The parked second slot's intervening union: every batch appended since the park
-                // is part of B for the reopen gate (q-facet-v040-2582).
-                facet$censusBatchRect(vertexAddress, vertexStride, vertexCount, this.secondSlotBatchRect);
-                facet$rectUnion(this.secondSlotInterveningRect, this.secondSlotBatchRect);
-            }
-            if (MERGE_CENSUS && retained == null) {
-                // The open group's screen rectangle, the union of every batch it took (fast merge or not): what an
-                // A-B-A opening has to stay clear of to be merged back into A without changing the picture.
-                facet$censusBatchRect(vertexAddress, vertexStride, vertexCount, this.censusBatchRect);
-                facet$rectUnion(this.censusCurrentGroupRect, this.censusBatchRect);
-            }
-            if (BATCH_REUSE_CENSUS) {
-                // The census hashes the captured values, so it needs them materialised even on a fast merge.
-                facet$materializeOfferState();
-                facet$noteBatchReuse(vertexAddress, vertexCount, vertexStride, formatId, drawMode, state);
-            }
+            facet$noteOfferAppendCensus(vertexAddress, vertexStride, vertexCount, retained, formatId, drawMode, state);
             if (LineStreamDump.enabled() && formatId == VulkanImmediateFormats.POSITION_COLOR
                     && VulkanImmediateDrawer.isLineMode(drawMode)
                     && vertexCount <= LineStreamDump.MAX_VERTICES) {
@@ -25223,6 +25207,33 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * GUI section, only under the kill switch, and never for a group whose geometry is leased
      * (retained) or carried by the async stream - those are not this recorder's to reopen.
      */
+    /**
+     * The append-side census bookkeeping for one offered batch (extracted from
+     * {@code submitImmediateBatchBody} for the HugeMethodLimit, q-facet-v040-2582 CI fix):
+     * the parked second slot's intervening rectangle union, the merge census's open-group
+     * rectangle union, and the batch-reuse census note.
+     */
+    void facet$noteOfferAppendCensus(long vertexAddress, int vertexStride, int vertexCount,
+            Object retained, int formatId, int drawMode, int[] state) {
+        if (this.secondSlotGroup != null) {
+            // The parked second slot's intervening union: every batch appended since the park
+            // is part of B for the reopen gate (q-facet-v040-2582).
+            facet$censusBatchRect(vertexAddress, vertexStride, vertexCount, this.secondSlotBatchRect);
+            facet$rectUnion(this.secondSlotInterveningRect, this.secondSlotBatchRect);
+        }
+        if (MERGE_CENSUS && retained == null) {
+            // The open group's screen rectangle, the union of every batch it took (fast merge or not): what an
+            // A-B-A opening has to stay clear of to be merged back into A without changing the picture.
+            facet$censusBatchRect(vertexAddress, vertexStride, vertexCount, this.censusBatchRect);
+            facet$rectUnion(this.censusCurrentGroupRect, this.censusBatchRect);
+        }
+        if (BATCH_REUSE_CENSUS) {
+            // The census hashes the captured values, so it needs them materialised even on a fast merge.
+            facet$materializeOfferState();
+            facet$noteBatchReuse(vertexAddress, vertexCount, vertexStride, formatId, drawMode, state);
+        }
+    }
+
     void facet$stashSecondSlot(ImmediateGroup group) {
         if (!GUI_ABA_SECOND_SLOT || this.asyncStream != null
                 || !org.soutalab.facet.vulkan.FramePassTimings.guiSectionActive()
