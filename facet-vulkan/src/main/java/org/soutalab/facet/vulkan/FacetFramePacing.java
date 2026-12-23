@@ -50,15 +50,34 @@ public final class FacetFramePacing {
 
     /**
      * Whether a written switch value leaves the seat enabled: only an ASCII
-     * any-case {@code false} disables it. {@code String.equalsIgnoreCase}
-     * also folds Unicode case, so a long-s spelling (fal\u017fe) disabled
-     * frame pacing instead of reading as an unrecognised value and staying
-     * enabled like any other mistyped opt-out. Pure and package-private so
-     * the contract test can drive it; the switch itself is read once into
-     * {@link #ENABLED} at class load.
+     * any-case {@code false} disables it, ignoring surrounding ASCII
+     * whitespace like every other {@code facet.*} switch ({@link DebugProps}).
+     * {@code String.equalsIgnoreCase} also folds Unicode case, so a long-s
+     * spelling (fal\u017fe) disabled frame pacing instead of reading as an
+     * unrecognised value and staying enabled like any other mistyped opt-out;
+     * a control- or Unicode-padded {@code false} is likewise unrecognised and
+     * stays enabled. Pure and package-private so the contract test can drive
+     * it; the switch itself is read once into {@link #ENABLED} at class load.
      */
     static boolean facet$switchEnabled(String value) {
-        return !asciiEqualsIgnoreCase("false", value);
+        return value == null || !asciiEqualsIgnoreCase("false", asciiTrim(value));
+    }
+
+    /** Trims ASCII whitespace only; a control pad is not switch whitespace. */
+    private static String asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isAsciiWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\u000b' || c == '\f';
     }
 
     private static boolean asciiEqualsIgnoreCase(String expected, String value) {
@@ -160,7 +179,8 @@ public final class FacetFramePacing {
     /**
      * Whether a written {@code facet.vulkan.paceDivisor} value leaves
      * divisor pacing enabled: only an ASCII any-case {@code false} opts
-     * out, through the same ASCII-only comparison as the pace-to-refresh
+     * out (surrounding ASCII whitespace ignored), through the same
+     * ASCII-only comparison as the pace-to-refresh
      * switch above. {@code String.equalsIgnoreCase} also folds Unicode
      * case, so a long-s spelling (fal\u017fe) disabled divisor pacing
      * instead of reading as an unrecognised value and staying enabled.
