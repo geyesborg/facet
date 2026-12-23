@@ -63,10 +63,14 @@ public final class RandomEntityVariants {
      * spec-named skin 2 exists. The scheme is chosen by skin 2 and never
      * mixed within one sequence; enumeration stops at the first gap.
      * Each slot is probed with {@code variantBasePath}'s extension
-     * spelling first and the other case ({@code .png} / {@code .PNG})
-     * second, because the scanner indexes uppercase-extension sheets
+     * spelling first, then the uniform cases ({@code .png} /
+     * {@code .PNG}), then the mixed cases ({@code .Png} and kin),
+     * because the scanner indexes any-case-extension sheets
      * ({@link #endsWithPng} is case-insensitive) while the variant path
-     * is constructed from the lowercase vanilla texture path.</p>
+     * is constructed from the lowercase vanilla texture path. Probing
+     * only the two uniform spellings left a mixed-case sheet indexed
+     * but unreachable, and its slot read as the gap that stops
+     * enumeration for every later skin too.</p>
      */
     public static List<String> enumerate(
             String baseTexturePath, String variantBasePath, Predicate<String> exists) {
@@ -79,14 +83,15 @@ public final class RandomEntityVariants {
         String stem = variantBasePath.substring(0, variantBasePath.length() - PNG_SUFFIX.length());
         String preferredExtension =
                 variantBasePath.substring(variantBasePath.length() - PNG_SUFFIX.length());
-        String alternateExtension = PNG_SUFFIX.equals(preferredExtension) ? ".PNG" : PNG_SUFFIX;
+        List<String> extensions = extensionSpellings(preferredExtension);
         List<String> variants = new ArrayList<>();
         String skin1 = baseTexturePath;
         if (!variantBasePath.equals(baseTexturePath)) {
-            if (exists.test(variantBasePath)) {
-                skin1 = variantBasePath;
-            } else if (exists.test(stem + alternateExtension)) {
-                skin1 = stem + alternateExtension;
+            for (String extension : extensions) {
+                if (exists.test(stem + extension)) {
+                    skin1 = stem + extension;
+                    break;
+                }
             }
         }
         variants.add(skin1);
@@ -96,16 +101,16 @@ public final class RandomEntityVariants {
         char stemLast = stem.isEmpty() ? '\0' : stem.charAt(stem.length() - 1);
         String specSeparator = (stemLast >= '0' && stemLast <= '9') ? "." : "";
         String separator;
-        if (slotPath(stem, specSeparator, 2, preferredExtension, alternateExtension, exists) != null) {
+        if (slotPath(stem, specSeparator, 2, extensions, exists) != null) {
             separator = specSeparator;
-        } else if (slotPath(stem, "_", 2, preferredExtension, alternateExtension, exists) != null) {
+        } else if (slotPath(stem, "_", 2, extensions, exists) != null) {
             separator = "_";
         } else {
             return List.copyOf(variants);
         }
         for (int i = 2; ; i++) {
             String candidate =
-                    slotPath(stem, separator, i, preferredExtension, alternateExtension, exists);
+                    slotPath(stem, separator, i, extensions, exists);
             if (candidate == null) {
                 break;
             }
@@ -116,13 +121,46 @@ public final class RandomEntityVariants {
 
     /** The existing spelling of one numbered slot, or {@code null} at a gap. */
     private static String slotPath(String stem, String separator, int index,
-            String preferredExtension, String alternateExtension, Predicate<String> exists) {
-        String preferred = stem + separator + index + preferredExtension;
-        if (exists.test(preferred)) {
-            return preferred;
+            List<String> extensions, Predicate<String> exists) {
+        for (String extension : extensions) {
+            String candidate = stem + separator + index + extension;
+            if (exists.test(candidate)) {
+                return candidate;
+            }
         }
-        String alternate = stem + separator + index + alternateExtension;
-        return exists.test(alternate) ? alternate : null;
+        return null;
+    }
+
+    /**
+     * Every ASCII-case spelling of {@code .png} in probe order: the
+     * variant base's own spelling first (the pack's chosen case for
+     * this mob), then the uniform {@code .png} / {@code .PNG} the
+     * enumeration already recognised, then the six mixed spellings
+     * the scanner indexes ({@link #endsWithPng}) but no probe reached.
+     * Existing both-ship outcomes are unchanged: a uniform spelling
+     * still beats a mixed twin, and the base spelling still beats
+     * both when it is not itself uniform.
+     */
+    private static List<String> extensionSpellings(String preferredExtension) {
+        List<String> spellings = new ArrayList<>();
+        spellings.add(preferredExtension);
+        for (String uniform : List.of(PNG_SUFFIX, ".PNG")) {
+            if (!spellings.contains(uniform)) {
+                spellings.add(uniform);
+            }
+        }
+        for (int mask = 0; mask < 8; mask++) {
+            StringBuilder spelling = new StringBuilder(".");
+            for (int i = 0; i < PNG_SUFFIX.length() - 1; i++) {
+                char c = PNG_SUFFIX.charAt(i + 1);
+                spelling.append((mask & (1 << i)) != 0
+                        ? Character.toUpperCase(c) : c);
+            }
+            if (!spellings.contains(spelling.toString())) {
+                spellings.add(spelling.toString());
+            }
+        }
+        return List.copyOf(spellings);
     }
 
     /**
