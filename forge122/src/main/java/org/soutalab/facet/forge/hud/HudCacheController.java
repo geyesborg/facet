@@ -336,14 +336,27 @@ public final class HudCacheController {
      * ASCII: {@code String.trim} would also strip control pads and land
      * a control-padded {@code POST_ALL} as the canonical exclusion,
      * even though an em-space pad already keeps its pad and misses
-     * every element.
+     * every element. Case folding is ASCII-only too:
+     * {@code String.toUpperCase} also folds the long s to {@code S} and
+     * the dotless i to {@code I}, so a {@code po\u017ft_all} or
+     * {@code v\u0131gnette} entry landed as the canonical exclusion
+     * instead of missing like any other non-ASCII spelling.
      */
     static String normalizeLiveExclusion(String name) {
         if (name == null) {
             return null;
         }
         String trimmed = asciiTrim(name);
-        return trimmed.isEmpty() ? null : trimmed.toUpperCase(java.util.Locale.ROOT);
+        return trimmed.isEmpty() ? null : asciiUpper(trimmed);
+    }
+
+    private static String asciiUpper(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            out.append(c >= 'a' && c <= 'z' ? (char) (c - ('a' - 'A')) : c);
+        }
+        return out.toString();
     }
 
     private static String asciiTrim(String value) {
