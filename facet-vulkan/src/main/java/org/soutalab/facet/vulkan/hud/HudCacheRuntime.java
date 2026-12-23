@@ -413,11 +413,36 @@ public final class HudCacheRuntime {
      * dispatch frame is on the stack (a listener drew: case (a)); FORGE_DIRECT
      * means GuiIngameForge is on the stack with no bus dispatch (its own code
      * drew outside the element loop: case (b)); SCREEN / DIRECT are the residue.
-     * Keys are bounded in practice by the set of drawing callers; the map is only
+     * Keys are bounded in practice by the set of drawing callers; the split is only
      * touched for NONE live DEPTH groups and only while the census is enabled.
+     * Counts are a primitive array parallel to the key list, for the same reason
+     * as {@code GROUP_CLASSES}: this counter is incremented once per gui group,
+     * so a {@code Map<String, Long>} merge would box a fresh {@code Long} per
+     * group once a key's count left the {@code Long.valueOf} cache, violating
+     * the per-group no-allocation contract. A repeated key therefore allocates
+     * nothing; only the first sight of a new key touches the heap.
      */
-    private static final java.util.Map<String, Long> DEPTH_LIVE_NONE_BY_CALLER =
-            new java.util.LinkedHashMap<>();
+    private static final String UNKNOWN_CALLER_KEY = "UNKNOWN@DIRECT";
+    private static final java.util.List<String> DEPTH_LIVE_NONE_CALLER_KEYS =
+            new java.util.ArrayList<>();
+    private static long[] depthLiveNoneCallerCounts = new long[16];
+    private static int depthLiveNoneCallerSize;
+
+    /** Increments the NONE caller split for {@code key} without allocating for a known key. */
+    private static void incrementDepthLiveNoneByCaller(String key) {
+        for (int i = 0; i < depthLiveNoneCallerSize; i++) {
+            if (DEPTH_LIVE_NONE_CALLER_KEYS.get(i).equals(key)) {
+                depthLiveNoneCallerCounts[i]++;
+                return;
+            }
+        }
+        if (depthLiveNoneCallerSize == depthLiveNoneCallerCounts.length) {
+            depthLiveNoneCallerCounts = java.util.Arrays.copyOf(
+                    depthLiveNoneCallerCounts, depthLiveNoneCallerCounts.length * 2);
+        }
+        DEPTH_LIVE_NONE_CALLER_KEYS.add(key);
+        depthLiveNoneCallerCounts[depthLiveNoneCallerSize++] = 1L;
+    }
 
     /** Infrastructure frames skipped when picking the caller frame of a stack. */
     private static boolean isCallerInfraFrame(String className) {
@@ -483,24 +508,31 @@ public final class HudCacheRuntime {
 
     /** {@return how many NONE live DEPTH groups opened under {@code callerKey}}. */
     public static synchronized long groupsDepthLiveNoneForCaller(String callerKey) {
-        Long count = DEPTH_LIVE_NONE_BY_CALLER.get(callerKey);
-        return count == null ? 0L : count;
+        for (int i = 0; i < depthLiveNoneCallerSize; i++) {
+            if (DEPTH_LIVE_NONE_CALLER_KEYS.get(i).equals(callerKey)) {
+                return depthLiveNoneCallerCounts[i];
+            }
+        }
+        return 0L;
     }
 
     /** {@return the census rendering of the NONE caller split, largest first}. */
     static synchronized String depthLiveNoneByCallerLine() {
-        java.util.List<java.util.Map.Entry<String, Long>> entries =
-                new java.util.ArrayList<>(DEPTH_LIVE_NONE_BY_CALLER.entrySet());
-        entries.sort((a, b) -> {
-            int byCount = Long.compare(b.getValue(), a.getValue());
-            return byCount != 0 ? byCount : a.getKey().compareTo(b.getKey());
+        java.util.List<Integer> order = new java.util.ArrayList<>();
+        for (int i = 0; i < depthLiveNoneCallerSize; i++) {
+            order.add(i);
+        }
+        order.sort((a, b) -> {
+            int byCount = Long.compare(depthLiveNoneCallerCounts[b], depthLiveNoneCallerCounts[a]);
+            return byCount != 0 ? byCount
+                    : DEPTH_LIVE_NONE_CALLER_KEYS.get(a).compareTo(DEPTH_LIVE_NONE_CALLER_KEYS.get(b));
         });
         StringBuilder out = new StringBuilder();
-        for (java.util.Map.Entry<String, Long> entry : entries) {
+        for (int i : order) {
             if (out.length() > 0) {
                 out.append(',');
             }
-            out.append(entry.getKey()).append(':').append(entry.getValue());
+            out.append(DEPTH_LIVE_NONE_CALLER_KEYS.get(i)).append(':').append(depthLiveNoneCallerCounts[i]);
         }
         return out.toString();
     }
@@ -721,8 +753,8 @@ public final class HudCacheRuntime {
                     if (slot == NO_ELEMENT) {
                         DEPTH_LIVE_NONE_BY_SITE[siteTag >= 0 && siteTag < SITE_TAG_COUNT
                                 ? siteTag : 0]++;
-                        String key = callerKey == null ? "UNKNOWN@DIRECT" : callerKey;
-                        DEPTH_LIVE_NONE_BY_CALLER.merge(key, 1L, Long::sum);
+                        incrementDepthLiveNoneByCaller(
+                                callerKey == null ? UNKNOWN_CALLER_KEY : callerKey);
                     }
                 }
             }
@@ -1229,7 +1261,9 @@ public final class HudCacheRuntime {
         groupsDepthCaptured = 0L;
         java.util.Arrays.fill(DEPTH_LIVE_BY_ELEMENT, 0L);
         java.util.Arrays.fill(DEPTH_LIVE_NONE_BY_SITE, 0L);
-        DEPTH_LIVE_NONE_BY_CALLER.clear();
+        DEPTH_LIVE_NONE_CALLER_KEYS.clear();
+        java.util.Arrays.fill(depthLiveNoneCallerCounts, 0L);
+        depthLiveNoneCallerSize = 0;
         elementWindowOpened = false;
         java.util.Arrays.fill(ELEMENT_NAMES, null);
         ELEMENT_NAMES[NO_ELEMENT] = "NONE";
