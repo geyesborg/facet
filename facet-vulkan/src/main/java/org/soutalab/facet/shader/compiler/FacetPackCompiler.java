@@ -3903,8 +3903,14 @@ public final class FacetPackCompiler {
      * pack's own explicitly-located outputs, whose location is the
      * program-local draw-buffer index just the same.
      */
+    // The location value is a GLSL integer constant, so hex (0x1), octal
+    // (010 is 8) and the u suffix spell the same seat a decimal writes -
+    // the grammar the layout-qualifier seats already read (#4587/#4589).
+    // Capturing only \d+ left those declarations unmatched here, so the
+    // write kept its program-local location inside the stage union and
+    // landed on a different attachment than the program declared.
     private static final java.util.regex.Pattern FRAG_OUTPUT_DECLARATION = java.util.regex.Pattern.compile(
-            "layout\\s*\\(\\s*location\\s*=\\s*(\\d+)\\s*\\)\\s*out\\s+(\\w+)\\s+(\\w+)\\s*;");
+            "layout\\s*\\(\\s*location\\s*=\\s*((?:0[xX][0-9a-fA-F]+|[0-9]+)[uU]?)\\s*\\)\\s*out\\s+(\\w+)\\s+(\\w+)\\s*;");
 
     /**
      * Rewrites a patched fragment's output locations from program-local draw-buffer
@@ -3943,7 +3949,14 @@ public final class FacetPackCompiler {
         }
         int nextFree = 0;
         while (matcher.find()) {
-            int declared = Integer.parseInt(matcher.group(1));
+            int declared = fragOutputLocation(matcher.group(1));
+            if (declared < 0) {
+                // Not a GLSL integer constant (08/09 are invalid octal):
+                // leave the declaration for the shader compiler to reject
+                // instead of remapping it as a decimal seat it never named.
+                matcher.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(matcher.group()));
+                continue;
+            }
             String type = matcher.group(2);
             String name = matcher.group(3);
             Integer fragDataIndex = irisFragDataIndex(name);
@@ -3990,6 +4003,35 @@ public final class FacetPackCompiler {
         return out.toString();
     }
 
+    /**
+     * A fragment-output location constant in its written radix, or -1 for
+     * a spelling GLSL rejects (08/09 are invalid octal). A value past the
+     * int range saturates instead of throwing out of the remap: a named
+     * output then fails loudly as past the declared buffers, and an
+     * {@code iris_FragDataK} declaration reads as a location/index
+     * mismatch and stays untouched, as smaller mismatches already do.
+     */
+    private static int fragOutputLocation(String token) {
+        String digits = token.endsWith("u") || token.endsWith("U")
+                ? token.substring(0, token.length() - 1) : token;
+        try {
+            if (digits.startsWith("0x") || digits.startsWith("0X")) {
+                return Integer.parseInt(digits.substring(2), 16);
+            }
+            if (digits.length() > 1 && digits.startsWith("0")) {
+                return Integer.parseInt(digits, 8);
+            }
+            return Integer.parseInt(digits);
+        } catch (NumberFormatException e) {
+            // The capture is digits in one radix, so the only failures are
+            // an 8/9 inside an octal spelling and overflow past int.
+            boolean invalidOctal = digits.length() > 1 && digits.startsWith("0")
+                    && !digits.startsWith("0x") && !digits.startsWith("0X")
+                    && (digits.indexOf('8') >= 0 || digits.indexOf('9') >= 0);
+            return invalidOctal ? -1 : Integer.MAX_VALUE;
+        }
+    }
+
     /** The buffer index an {@code iris_FragDataK} name carries, or null for any other name. */
     private static Integer irisFragDataIndex(String name) {
         String prefix = "iris_FragData";
@@ -3997,11 +4039,18 @@ public final class FacetPackCompiler {
             return null;
         }
         for (int i = prefix.length(); i < name.length(); i++) {
-            if (!Character.isDigit(name.charAt(i))) {
+            char c = name.charAt(i);
+            if (c < '0' || c > '9') {
                 return null;
             }
         }
-        return Integer.parseInt(name.substring(prefix.length()));
+        try {
+            return Integer.parseInt(name.substring(prefix.length()));
+        } catch (NumberFormatException e) {
+            // Past the int range no declared location can equal it, so it
+            // saturates like an overflowing location instead of throwing.
+            return Integer.MAX_VALUE;
+        }
     }
 
     private static int compareTargetNames(String a, String b) {
