@@ -189,7 +189,7 @@ public final class FacetTerrainDriver {
         MesherOptions base = configured == null
                 ? MesherOptions.packOffFromProperty()
                 : configured;
-        if ("false".equals(System.getProperty("facet.terrain.greedy"))) {
+        if (MesherOptions.greedyPropertyDisables()) {
             base = base.withGreedyEnabled(false);
         }
         // The pack seat's overlay: while a pack is active its requirements -
