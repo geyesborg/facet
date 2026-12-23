@@ -110,11 +110,38 @@ final class PackAttachmentReadbackProbe implements AutoCloseable {
 
         static Point fromPropertyName(String name) {
             for (Point point : values()) {
-                if (point.propertyName.equalsIgnoreCase(name)) {
+                if (asciiEqualsIgnoreCase(point.propertyName, name)) {
                     return point;
                 }
             }
             return null;
+        }
+
+        /**
+         * ASCII case-insensitive comparison only: {@code String.equalsIgnoreCase}
+         * also folds Unicode case, so a long-s spelling (compo\u017fiteHead) or a
+         * dotless-i spelling (deferredEx\u0131t) bound that capture point instead
+         * of reading as an unrecognised name and being dropped like any other
+         * mistyped point.
+         */
+        private static boolean asciiEqualsIgnoreCase(String expected, String value) {
+            if (value == null || value.length() != expected.length()) {
+                return false;
+            }
+            for (int i = 0; i < expected.length(); i++) {
+                char a = expected.charAt(i);
+                char b = value.charAt(i);
+                if (a >= 'A' && a <= 'Z') {
+                    a = (char) (a + ('a' - 'A'));
+                }
+                if (b >= 'A' && b <= 'Z') {
+                    b = (char) (b + ('a' - 'A'));
+                }
+                if (a != b) {
+                    return false;
+                }
+            }
+            return true;
         }
     }
 
