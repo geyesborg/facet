@@ -39,12 +39,7 @@ public final class NbtPathLookup implements BlockRenderingSettings.NbtAccess {
             if (current instanceof NBTTagCompound compound) {
                 current = compound.hasKey(segment) ? compound.getTag(segment) : null;
             } else if (current instanceof NBTTagList list) {
-                int index;
-                try {
-                    index = Integer.parseInt(segment);
-                } catch (NumberFormatException e) {
-                    return null;
-                }
+                int index = listIndex(segment);
                 current = (index >= 0 && index < list.tagCount()) ? list.get(index) : null;
             } else {
                 return null;
@@ -62,5 +57,33 @@ public final class NbtPathLookup implements BlockRenderingSettings.NbtAccess {
             return d == l ? Long.toString(l) : Double.toString(d);
         }
         return current.toString();
+    }
+
+    /**
+     * One list index segment: plain ASCII digits, or -1 when garbled.
+     * {@link Integer#parseInt} alone would also accept a leading
+     * {@code +}/{@code -} (so {@code ench.+0.id} and {@code ench.-0.id}
+     * landed on element 0) and Unicode decimal digits (an Arabic-Indic
+     * or fullwidth index, reachable through a properties unicode
+     * escape, landed as the canonical index), even though the pack
+     * path grammar writes plain digits and a garbled segment already
+     * misses like {@code ench.foo.id}. Leading zeros stay, mirroring
+     * the {@code tiles=}/{@code weights=} plain-digit seats.
+     */
+    private static int listIndex(String segment) {
+        if (segment.isEmpty()) {
+            return -1;
+        }
+        for (int i = 0; i < segment.length(); i++) {
+            char c = segment.charAt(i);
+            if (c < '0' || c > '9') {
+                return -1;
+            }
+        }
+        try {
+            return Integer.parseInt(segment);
+        } catch (NumberFormatException overflow) {
+            return -1;
+        }
     }
 }
