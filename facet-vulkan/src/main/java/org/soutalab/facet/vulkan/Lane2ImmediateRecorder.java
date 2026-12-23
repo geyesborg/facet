@@ -4493,6 +4493,15 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
 
+    /**
+     * Phase 1 kill switch for the GUI A-B-A second open group slot (q-facet-v040-2579):
+     * {@code facet.vulkan.guiAbaSecondSlot} in the probes token, default off until the
+     * slot's reopen path is leg-verified. The gate decision itself is
+     * {@link GuiAbaMergeGate}.
+     */
+    static final boolean GUI_ABA_SECOND_SLOT =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.guiAbaSecondSlot");
+
     /** The key of the group before the current one, kept only for the merge census's A-B-A count. */
     int censusPrevGroupFormatId = -1;
 
@@ -14723,9 +14732,19 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             // Whether moving this batch back into A is invisible: it is when its screen rectangle does not
                             // meet B's (the closing group), because nothing B drew can then be over or under it.
                             facet$censusBatchRect(vertexAddress, vertexStride, vertexCount, this.censusBatchRect);
-                            this.mergeRefusal("xtab-aba-" + (facet$rectsOverlap(this.censusBatchRect,
-                                    this.censusCurrentGroupRect) ? "overlap" : "disjoint")
+                            boolean disjoint = !facet$rectsOverlap(this.censusBatchRect,
+                                    this.censusCurrentGroupRect);
+                            this.mergeRefusal("xtab-aba-" + (disjoint ? "disjoint" : "overlap")
                                     + (orderFree ? "-opaque" : "-ordered"));
+                            // Phase 1 (q-facet-v040-2579): the production gate over the same terms the
+                            // census counts, so the census run also measures how many openings the
+                            // second slot would have taken. The reopen itself is not wired yet; this
+                            // count is its pre-registration evidence, not a behaviour change.
+                            if (GuiAbaMergeGate.canMergeIntoSecondSlot(
+                                    org.soutalab.facet.vulkan.FramePassTimings.guiSectionActive(),
+                                    GUI_ABA_SECOND_SLOT, true, orderFree, disjoint)) {
+                                this.mergeRefusal("aba-gate-pass");
+                            }
                         }
                     }
                     // The opening group starts its own union; the append below adds this batch.
