@@ -2,7 +2,10 @@ package org.soutalab.facet.vulkan;
 
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadMXBean;
+import java.util.Arrays;
 import java.util.Locale;
+
+import org.soutalab.facet.harness.HarnessConfig;
 
 /**
  * Per-frame correlation row for the warm tail: {@code FACET_FRAME_TAIL}.
@@ -1152,7 +1155,84 @@ public final class FrameTailTimings {
         frameSnapshotValid = true;
         prevFenceNanos = split[4];
         prevFenceValid = true;
+        fileWarmTailRow(row);
         return evaluate(row, BUDGET);
+    }
+
+    private static int warmFromTick = -1;
+    private static int warmToTick = -1;
+    private static final java.util.List<Long> warmServerCpuSamples = new java.util.ArrayList<Long>();
+    private static long warmServerCpuTotalNanos;
+    private static long warmWallTotalNanos;
+
+    /**
+     * Files one frame into the warm-window tail population: ticked frames whose last completed tick sits in
+     * the fixture's warm window ({@code warmFromTick}/{@code warmToTick}, the same harness values the
+     * fixture's report windows on). The sample is the frame's server-thread CPU split of the outside and
+     * tail intervals - the {@code loopRestCpuMs[server] + loopTailCpuMs[server]} the printed
+     * {@code FACET_FRAME_TAIL} rows carry - filed for every armed frame, printed or not, so the window's
+     * server-CPU percentile is a population reading rather than a percentile of the over-threshold subset
+     * the line budget prints. Frames whose split is unmeasured file no sample.
+     */
+    private static void fileWarmTailRow(Row row) {
+        if (warmFromTick < 0) {
+            warmFromTick = HarnessConfig.integer("warmFromTick", 400);
+            warmToTick = HarnessConfig.integer("warmToTick", 600);
+        }
+        if (!ticked(row) || row.prevTickIndex < warmFromTick || row.prevTickIndex >= warmToTick) {
+            return;
+        }
+        if (row.outsideServerCpuNanos < 0L || row.tailServerCpuNanos < 0L) {
+            return;
+        }
+        long serverCpu = row.outsideServerCpuNanos + row.tailServerCpuNanos;
+        synchronized (warmServerCpuSamples) {
+            warmServerCpuSamples.add(Long.valueOf(serverCpu));
+            warmServerCpuTotalNanos += serverCpu;
+            warmWallTotalNanos += row.wallNanos;
+        }
+    }
+
+    /**
+     * {@return the warm window's server-CPU reading: sample count, p50/p95 and the server CPU share of the
+     * sampled frames' wall}.
+     * <p>
+     * Read reflectively by the validation fixture at report time and carried into
+     * {@code facet-validation.json}, so the tick tail's server-contention judgement (the reading
+     * facet-tailrecover-0653 took by hand from the printed tail rows) is re-judgeable from the KPI artifact
+     * on the next gate leg without recovering the console log.
+     */
+    public static String warmTailSummary() {
+        long[] samples;
+        long serverTotal;
+        long wallTotal;
+        synchronized (warmServerCpuSamples) {
+            int n = warmServerCpuSamples.size();
+            if (n == 0) {
+                return "unmeasured (no warm-window frames with a measured server CPU split)";
+            }
+            samples = new long[n];
+            for (int i = 0; i < n; i++) {
+                samples[i] = warmServerCpuSamples.get(i).longValue();
+            }
+            serverTotal = warmServerCpuTotalNanos;
+            wallTotal = warmWallTotalNanos;
+        }
+        return warmTailSummaryText(samples, serverTotal, wallTotal);
+    }
+
+    /** {@return the formatted warm-tail reading for one population of per-frame server CPU samples}. */
+    static String warmTailSummaryText(long[] samples, long serverTotalNanos, long wallTotalNanos) {
+        long[] sorted = Arrays.copyOf(samples, samples.length);
+        Arrays.sort(sorted);
+        int n = sorted.length;
+        double p50 = sorted[n / 2] / 1_000_000.0;
+        double p95 = sorted[Math.min(n - 1, n * 95 / 100)] / 1_000_000.0;
+        double share = wallTotalNanos > 0L ? 100.0 * serverTotalNanos / wallTotalNanos : -1.0;
+        return "frames=" + n
+                + " serverCpuP50Ms=" + String.format(Locale.ROOT, "%.3f", p50)
+                + " serverCpuP95Ms=" + String.format(Locale.ROOT, "%.3f", p95)
+                + " serverCpuShareOfWallPct=" + String.format(Locale.ROOT, "%.1f", share);
     }
 
     /**

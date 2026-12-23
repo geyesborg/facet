@@ -7058,6 +7058,67 @@ public final class ValidationClient {
             // never the tick.
             facet$frameTailTickMethod = null;
         }
+        // The same publish to the pass instrument, whose warm-window percentile filing windows on the
+        // fixture's tick counter: without it the plain p95 split in the report below would window on a
+        // counter nothing advances.
+        try {
+            if (!facet$framePassTickResolved) {
+                facet$framePassTickResolved = true;
+                Class<?> passes = Class.forName("org.soutalab.facet.vulkan.FramePassTimings");
+                facet$framePassTickMethod = passes.getMethod("noteFixtureTick", long.class, long.class);
+            }
+            if (facet$framePassTickMethod != null) {
+                facet$framePassTickMethod.invoke(null, tickIndex, tookNanos);
+            }
+        } catch (ReflectiveOperationException | LinkageError ignored) {
+            facet$framePassTickMethod = null;
+        }
+    }
+
+    /** The reflective handle to {@code FramePassTimings.noteFixtureTick}, resolved once. */
+    private static java.lang.reflect.Method facet$framePassTickMethod;
+    private static boolean facet$framePassTickResolved;
+    /** The reflective handle to {@code FramePassTimings.warmPlainPassP95Summary}, resolved once. */
+    private static java.lang.reflect.Method facet$plainP95SummaryMethod;
+    private static boolean facet$plainP95SummaryResolved;
+    /** The reflective handle to {@code FrameTailTimings.warmTailSummary}, resolved once. */
+    private static java.lang.reflect.Method facet$warmTailSummaryMethod;
+    private static boolean facet$warmTailSummaryResolved;
+
+    /**
+     * {@return one renderer's warm-window instrument summary, or a marker when it cannot be read}.
+     * <p>
+     * Reflective for the same reason as {@link #facet$rendererPassSummary}: a baseline leg ships no
+     * facet-vulkan classes, so a direct reference would fail linkage on the fixture that must also run
+     * against the reference renderer. An absent or unreadable instrument is reported as its marker, never
+     * as an empty reading.
+     */
+    private static String facet$warmSummary(boolean plainP95) {
+        try {
+            java.lang.reflect.Method method;
+            if (plainP95) {
+                if (!facet$plainP95SummaryResolved) {
+                    facet$plainP95SummaryResolved = true;
+                    facet$plainP95SummaryMethod = Class.forName("org.soutalab.facet.vulkan.FramePassTimings")
+                            .getMethod("warmPlainPassP95Summary");
+                }
+                method = facet$plainP95SummaryMethod;
+            } else {
+                if (!facet$warmTailSummaryResolved) {
+                    facet$warmTailSummaryResolved = true;
+                    facet$warmTailSummaryMethod = Class.forName("org.soutalab.facet.vulkan.FrameTailTimings")
+                            .getMethod("warmTailSummary");
+                }
+                method = facet$warmTailSummaryMethod;
+            }
+            if (method == null) {
+                return "no-renderer";
+            }
+            Object summary = method.invoke(null);
+            return summary == null ? "empty" : summary.toString();
+        } catch (Throwable error) {
+            return "unreadable:" + error.getClass().getSimpleName();
+        }
     }
 
     private String facet$fixtureTickSummary() {
@@ -9025,6 +9086,12 @@ public final class ValidationClient {
         report.addProperty("frameIntervalWarmPlainFrameP50Ms", percentile(warmPlainFrameIntervals, 0.50));
         report.addProperty("frameIntervalWarmPlainFrameP95Ms", percentile(warmPlainFrameIntervals, 0.95));
         report.addProperty("frameIntervalWarmPlainFrameP99Ms", percentile(warmPlainFrameIntervals, 0.99));
+        // The renderer's own warm-window readings, carried so the gate's two open residuals - the plain
+        // p95's bracket split and the tick tail's server-CPU share - are re-judgeable from this artifact
+        // instead of a hand-recovered console log (facet-plainseat-0709 / facet-tailrecover-0653). The
+        // plain split needs the renderer's tickPercentiles instrument; without it the field says so.
+        report.addProperty("frameIntervalWarmPlainPassP95", facet$warmSummary(true));
+        report.addProperty("frameTailWarm", facet$warmSummary(false));
         report.addProperty("warmTickCount", warmTickMillis.size());
         report.addProperty("warmTickP50Ms", percentile(warmTickMillis, 0.50));
         report.addProperty("warmTickP95Ms", percentile(warmTickMillis, 0.95));

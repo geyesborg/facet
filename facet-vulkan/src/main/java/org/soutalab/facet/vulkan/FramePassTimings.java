@@ -788,6 +788,7 @@ public final class FramePassTimings {
         for (int i = 0; i < TOP_LEVEL.length; i++) row[1 + i] = currentTopLevel[i];
         for (int i = 0; i < INSIDE.length; i++) row[1 + TOP_LEVEL.length + i] = currentInside[i];
         percentileIsTick[percentileCount] = tickSinceLastFrame;
+        fileWarmPercentileRow(row, tickSinceLastFrame);
         if (++percentileCount < PERCENTILE_FRAMES) {
             return;
         }
@@ -856,6 +857,114 @@ public final class FramePassTimings {
         System.out.println(line);
         System.out.println(constants);
         System.out.println(tailLine(tailExcess, tailP99));
+        System.out.println(plainP95Line(tickCount, plainCount));
+    }
+
+    /**
+     * {@return the plain frames' p95 for every bracket of one percentile block}.
+     * <p>
+     * The block's other lines report the plain population only at p50 ({@code FACET_FRAME_TICK_CONSTANTS}) and
+     * p79 (the fourth column of {@code FACET_FRAME_TICK_PERCENTILES}), so the plain p95 - the number the release
+     * gate's PlainFrame reading is judged on - had no bracket split at all: the gap between the plain p79 bracket
+     * total and the plain p95 interval was one unallocated residual. The percentile rows already hold every
+     * frame's bracket values, so this line is aggregation and printing only; it carries no filter, because a
+     * filtered p95 split would hide exactly the bracket whose p95 grew while its p79 did not.
+     */
+    private static String plainP95Line(int tickCount, int plainCount) {
+        return "[Facet] FACET_FRAME_TICK_PLAIN_P95 tickFrames=" + tickCount + " "
+                + plainP95Body(percentileRows, percentileIsTick, PERCENTILE_FRAMES);
+    }
+
+    /**
+     * {@return {@code plainFrames=N (us; plain p95, all brackets)} followed by every bracket's plain p95}.
+     * <p>
+     * Shared by the per-block console line and the warm-window summary the validation fixture reads, so the
+     * two readings of "plain p95 per bracket" cannot drift apart. The p95 rank uses the same index shape as
+     * the block's plain p79 ({@code values[count * 95 / 100]}, clamped to the last element).
+     */
+    static String plainP95Body(long[][] rows, boolean[] isTick, int count) {
+        int plainCount = 0;
+        for (int i = 0; i < count; i++) {
+            if (!isTick[i]) plainCount++;
+        }
+        StringBuilder text = new StringBuilder("plainFrames=").append(plainCount)
+                .append(" (us; plain p95, all brackets)");
+        if (plainCount == 0) {
+            return text.append(" unmeasured").toString();
+        }
+        long[] plainValues = new long[plainCount];
+        for (int k = 0; k < PERCENTILE_COLUMNS; k++) {
+            int p = 0;
+            for (int i = 0; i < count; i++) {
+                if (!isTick[i]) plainValues[p++] = rows[i][k];
+            }
+            Arrays.sort(plainValues);
+            long plainP95 = plainValues[Math.min(plainCount - 1, plainCount * 95 / 100)] / 1000L;
+            String name = k == 0 ? "frame"
+                    : k <= TOP_LEVEL.length ? TOP_LEVEL[k - 1] : INSIDE[k - 1 - TOP_LEVEL.length];
+            text.append(' ').append(name).append('=').append(plainP95);
+        }
+        return text.toString();
+    }
+
+    /** The fixture's latest tick index, published through {@link #noteFixtureTick}; -1 before the first tick. */
+    private static volatile long fixtureTickIndex = -1L;
+    private static int warmFromTick = -1;
+    private static int warmToTick = -1;
+    private static final java.util.List<long[]> warmPercentileRows = new java.util.ArrayList<long[]>();
+    private static final java.util.List<Boolean> warmPercentileIsTick = new java.util.ArrayList<Boolean>();
+
+    /**
+     * Publishes the validation fixture's tick index to this instrument, the same publish
+     * {@code FrameTailTimings.noteFixtureTick} receives, so the warm-window filing below windows on the
+     * fixture's own tick counter (the {@code warmFromTick}/{@code warmToTick} harness values the fixture's
+     * report uses) instead of a second, drifting window definition. The span argument is accepted for
+     * signature parity with the tail instrument's publish and is not read here.
+     */
+    public static void noteFixtureTick(long tickIndex, long nanos) {
+        fixtureTickIndex = tickIndex;
+    }
+
+    /** Files one percentile row into the warm-window population when the fixture's tick is inside the window. */
+    private static void fileWarmPercentileRow(long[] row, boolean isTick) {
+        if (warmFromTick < 0) {
+            warmFromTick = HarnessConfig.integer("warmFromTick", 400);
+            warmToTick = HarnessConfig.integer("warmToTick", 600);
+        }
+        long tick = fixtureTickIndex;
+        if (tick < warmFromTick || tick >= warmToTick) {
+            return;
+        }
+        synchronized (warmPercentileRows) {
+            warmPercentileRows.add(Arrays.copyOf(row, row.length));
+            warmPercentileIsTick.add(Boolean.valueOf(isTick));
+        }
+    }
+
+    /**
+     * {@return the warm window's plain-frame p95 per bracket, in {@link #plainP95Body} shape}.
+     * <p>
+     * Read reflectively by the validation fixture at report time and carried into
+     * {@code facet-validation.json}, so a gate leg's plain p95 split is judged from the KPI artifact instead
+     * of a hand-recovered console log. The window is the fixture's warm window; frames are filed only while
+     * {@link #TICK_PERCENTILES} is on, so a leg without the percentile instrument reports the population as
+     * unmeasured rather than as zero.
+     */
+    public static String warmPlainPassP95Summary() {
+        long[][] rows;
+        boolean[] isTick;
+        synchronized (warmPercentileRows) {
+            int n = warmPercentileRows.size();
+            if (n == 0) {
+                return "unmeasured (no percentile rows filed in the warm window)";
+            }
+            rows = warmPercentileRows.toArray(new long[n][]);
+            isTick = new boolean[n];
+            for (int i = 0; i < n; i++) {
+                isTick[i] = warmPercentileIsTick.get(i).booleanValue();
+            }
+        }
+        return plainP95Body(rows, isTick, rows.length);
     }
 
     /**
