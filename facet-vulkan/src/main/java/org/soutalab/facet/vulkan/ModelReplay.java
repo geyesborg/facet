@@ -525,7 +525,7 @@ final class ModelReplay {
             }
             return session.captureExclusive(
                     kind,
-                    b.rasterState.blendEnabled(), texture != 0, texture, texture != 0,
+                    b.immediateState.blendEnabled(), texture != 0, texture, texture != 0,
                     org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.NONE,
                     byteLength > 0 ? address : 0L, byteLength,
                     VulkanImmediateFormats.ITEM, 7,
@@ -542,7 +542,7 @@ final class ModelReplay {
         }
         return session.capture(
                 kind,
-                b.rasterState.blendEnabled(), texture != 0, texture, texture != 0,
+                b.immediateState.blendEnabled(), texture != 0, texture, texture != 0,
                 org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.NONE,
                 new org.soutalab.facet.vulkan.pack.Lane2CaptureSession.Payload(
                         bytes, VulkanImmediateFormats.ITEM, 7,

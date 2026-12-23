@@ -15557,7 +15557,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     && (long) vertexCount * stride <= 64L * 1024L * 1024L) {
                 byteLength = vertexCount * stride;
             }
-            long ringId = session.captureExclusive(kind, this.rasterState.blendEnabled(), samplesTexture,
+            long ringId = session.captureExclusive(kind, this.immediateState.blendEnabled(), samplesTexture,
                     boundTextureName, texture2dEnabled, skySubStage,
                     byteLength > 0 ? vertexAddress : 0L, byteLength, formatId, drawMode,
                     this.glModelView, this.glProjection,
@@ -15572,7 +15572,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             bytes = new byte[vertexCount * stride];
             org.lwjgl.system.MemoryUtil.memByteBuffer(vertexAddress, bytes.length).get(bytes);
         }
-        long id = session.capture(kind, this.rasterState.blendEnabled(), samplesTexture,
+        long id = session.capture(kind, this.immediateState.blendEnabled(), samplesTexture,
                 boundTextureName, texture2dEnabled, skySubStage,
                 new org.soutalab.facet.vulkan.pack.Lane2CaptureSession.Payload(
                         bytes, formatId, drawMode,
