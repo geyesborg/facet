@@ -36,7 +36,14 @@ public record TagEntry(NamespacedId id, Map<String, String> propertyPredicates) 
 		Map<String, String> predicates = new HashMap<>();
 		for (int i = firstPredicate; i < fields.length; i++) {
 			String[] assignment = fields[i].split("=", -1);
-			if (assignment.length == 2 && !assignment[1].isEmpty()
+			// An empty key (=y) is a predicate no state property can
+			// match, and a repeated key (axis=y:axis=z, in any case)
+			// silently overwrote the first narrowing with the second;
+			// both are malformed narrowings and refuse below like the
+			// neighbouring empty-value and empty-component forms.
+			String key = assignment.length == 2 ? asciiLower(assignment[0]) : "";
+			if (assignment.length == 2 && !key.isEmpty() && !predicates.containsKey(key)
+					&& !assignment[1].isEmpty()
 					&& !assignment[1].startsWith(",") && !assignment[1].endsWith(",")
 					&& !assignment[1].contains(",,")) {
 				// A comma lists alternate values for the property
@@ -45,7 +52,7 @@ public record TagEntry(NamespacedId id, Map<String, String> propertyPredicates) 
 				// Lowercase like the tag id: registry state names and
 				// values are lowercase, and a verbatim Persistent=False
 				// misses the flattening table and widens the tag.
-				predicates.put(asciiLower(assignment[0]), asciiLower(assignment[1]));
+				predicates.put(key, asciiLower(assignment[1]));
 			} else {
 				// Skipping it would widen the tag to every member the author meant to
 				// narrow, so the whole entry is refused (IdMap logs and drops it).
