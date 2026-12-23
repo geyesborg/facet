@@ -9,6 +9,7 @@ package org.soutalab.facet.glcompat;
  */
 
 
+import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.core.state.LightStateRegister;
 import org.soutalab.facet.glcompat.gtnh.bytebuf.MemoryUtilities;
 import org.soutalab.facet.glcompat.gtnh.client.renderer.DirectTessellator;
@@ -64,14 +65,25 @@ import static org.soutalab.facet.glcompat.GLStateManager.displayListIdAllocator;
  */
 public final class DisplayListManager {
     private DisplayListManager() { throw new UnsupportedOperationException(); }
+
+    /**
+     * The two {@code angelica.*} display-list debug switches over their raw
+     * property values, resolved through the tree's switch grammar
+     * ({@link DebugProps}) so {@code =1} and a padded {@code " true "} arm
+     * them as asked instead of raw {@code Boolean.getBoolean} silently
+     * reading them as off. Unset/unrecognised values stay off.
+     */
+    static boolean debugSwitch(String raw) {
+        return DebugProps.parse(raw, false);
+    }
     // -Dangelica.debugDisplayLists: disable transform collapsing and draw merging
-    private static final boolean DEBUG_DISPLAY_LISTS = Boolean.getBoolean("angelica.debugDisplayLists");
+    private static final boolean DEBUG_DISPLAY_LISTS = debugSwitch(System.getProperty("angelica.debugDisplayLists"));
 
     // -Dangelica.logDisplayListCompilation: log compiled display list commands
     private static final boolean LOG_DISPLAY_LIST_COMPILATION;
 
     static {
-        LOG_DISPLAY_LIST_COMPILATION = Boolean.getBoolean("angelica.logDisplayListCompilation");
+        LOG_DISPLAY_LIST_COMPILATION = debugSwitch(System.getProperty("angelica.logDisplayListCompilation"));
         if (LOG_DISPLAY_LIST_COMPILATION) {
             GLStateManager.LOGGER.warn("Display list compilation logging ENABLED (-Dangelica.logDisplayListCompilation=true)");
         }
