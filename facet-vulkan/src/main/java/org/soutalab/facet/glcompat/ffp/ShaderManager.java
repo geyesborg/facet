@@ -11,6 +11,7 @@ package org.soutalab.facet.glcompat.ffp;
 
 import org.soutalab.facet.glcompat.gtnh.client.renderer.vertex.VertexFlags;
 import org.soutalab.facet.glcompat.gtnh.client.renderer.vertex.VertexFormat;
+import org.soutalab.facet.glcompat.CompatShaderTransformer;
 import org.soutalab.facet.glcompat.CompatUniformManager;
 import org.soutalab.facet.glcompat.CoverageDiscard;
 import org.soutalab.facet.glcompat.DepthPeel;
@@ -68,7 +69,7 @@ public final class ShaderManager {
     }
 
     private void configureCacheDump() {
-        if (Boolean.parseBoolean(System.getProperty("angelica.dumpShaders", "false"))) {
+        if (CompatShaderTransformer.dumpShaders(System.getProperty("angelica.dumpShaders"))) {
             cache.setDumpDir(Paths.get("ffp_shaders"));
         }
     }
