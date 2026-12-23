@@ -3,6 +3,8 @@ package org.soutalab.facet.forge.terrain;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The #1878 U4 census's pure core: the join-relative mark schedule and the
@@ -11,6 +13,27 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * is a thin field read beside them and carries no logic to judge here.
  */
 class WorldJoinStateCensusTest {
+
+    @Test
+    void legArmingSpellingsEnableTheCensus() {
+        // The spellings legs arm instruments with (DebugProps): the previous
+        // exact-"true" read kept the census off for every one but "true".
+        for (String value : new String[]{"true", "TRUE", "True", "1", " true ",
+                "\t1\n", "\u000btrue\f"}) {
+            assertTrue(WorldJoinStateCensus.censusEnabled(value),
+                    "'" + value + "' must arm the census");
+        }
+    }
+
+    @Test
+    void absentOffAndUnrecognisedValuesKeepTheCensusOff() {
+        for (String value : new String[]{null, "false", "FALSE", "0", " false ",
+                "yes", "garbage", "", "  ", "01", "2", "\u0001true", "true\u0001",
+                "\u00a0true\u00a0", "tru\u0435"}) {
+            assertFalse(WorldJoinStateCensus.censusEnabled(value),
+                    "'" + value + "' must not arm the census");
+        }
+    }
 
     @Test
     void firstMarkIsDueImmediatelyAndOnlyOnce() {
