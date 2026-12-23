@@ -96,7 +96,7 @@ final class ModelRecordCapacity {
         }
         int requested;
         try {
-            requested = Integer.parseInt(trimmed);
+            requested = parseAsciiInt(trimmed);
         } catch (NumberFormatException notANumber) {
             return DEFAULT;
         }
@@ -107,6 +107,30 @@ final class ModelRecordCapacity {
             return MAX;
         }
         return requested;
+    }
+
+    /**
+     * Parses an ASCII decimal token. {@code Integer.parseInt} alone also
+     * accepts Unicode digits ({@code Character.digit}: fullwidth,
+     * Arabic-Indic, Devanagari), so a garbled count canonicalised to a
+     * real segment size (and clamped at the bounds) instead of falling
+     * back to {@link #DEFAULT} like a control-padded value; token digits
+     * are ASCII, like the token whitespace below. The optional ASCII
+     * sign and leading zeros parse as before, and overflow still throws
+     * into the not-a-number catch.
+     */
+    private static int parseAsciiInt(String value) {
+        int start = value.startsWith("+") || value.startsWith("-") ? 1 : 0;
+        if (start == value.length()) {
+            throw new NumberFormatException(value);
+        }
+        for (int i = start; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < '0' || c > '9') {
+                throw new NumberFormatException(value);
+            }
+        }
+        return Integer.parseInt(value);
     }
 
     /** Trims ASCII whitespace only, so a control pad stays attached and the value misses like an em-space pad. */
