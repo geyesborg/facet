@@ -120,8 +120,11 @@ public class ParsedString {
 		// took no number at all for .5) and the option line was rejected
 		// for the trailing fraction, so the option never landed. A dot
 		// with no digits on either side (., -., .e3) is still no number.
+		boolean dotTaken = false;
+
 		if (position < text.length() && text.charAt(position) == '.') {
 			position += 1;
+			dotTaken = true;
 
 			while (position < text.length() && isAsciiDigit(text.charAt(position))) {
 				position += 1;
@@ -130,6 +133,18 @@ public class ParsedString {
 		}
 
 		if (digitsBefore == 0 && digitsAfter == 0) {
+			return null;
+		}
+
+		// A trailing dot with no fraction digits (5.) is only a number
+		// when what follows can end a number token: the end of the
+		// text, whitespace, a closing delimiter or semicolon, an f
+		// suffix, or an exponent with digits after it. Anything else
+		// after the dot (a Unicode digit, a second dot, a word
+		// character) means the dot was never part of a number here,
+		// and the pre-dot-fraction contract took no number at all
+		// (1.<fullwidth digit> is not 1.).
+		if (dotTaken && digitsAfter == 0 && !endsNumberAt(position)) {
 			return null;
 		}
 
@@ -150,6 +165,24 @@ public class ParsedString {
 		}
 
 		return takeCharacters(position);
+	}
+
+	/** Whether a number token may end at {@code position}: end of text, a delimiter, an f suffix, or an exponent. */
+	private boolean endsNumberAt(int position) {
+		if (position >= text.length()) {
+			return true;
+		}
+
+		char next = text.charAt(position);
+
+		return isAsciiWhitespace(next)
+				|| next == ';'
+				|| next == ']'
+				|| next == ')'
+				|| next == ','
+				|| next == 'f'
+				|| next == 'F'
+				|| exponentEnd(position) > position;
 	}
 
 	/** End index of an exponent part starting at {@code position}, or {@code position} if there is none. */
