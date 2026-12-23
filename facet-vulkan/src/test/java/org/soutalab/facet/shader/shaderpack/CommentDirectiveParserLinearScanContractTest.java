@@ -61,9 +61,9 @@ class CommentDirectiveParserLinearScanContractTest {
         assertEquals(Optional.of("0"), drawbuffers(
                 "/* DRAWBUFFERS:0 */ /* DRAWBUFFERS:1"),
                 "an incomplete last candidate falls back to the earlier complete one");
-        assertEquals(Optional.of("1"), drawbuffers(
+        assertEquals(Optional.of("0"), drawbuffers(
                 "/* DRAWBUFFERS:0 /* DRAWBUFFERS:1 */"),
-                "a candidate inside a block comment stays a directive");
+                "a candidate nested in an earlier block comment does not win (#4600)");
         assertEquals(Optional.of("0"), drawbuffers(
                 "\"a // b\" /* DRAWBUFFERS:0 */\n"),
                 "a // inside a string must not disable a later directive");
