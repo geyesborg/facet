@@ -277,6 +277,16 @@ public final class MobRuleList {
         return true;
     }
 
+    /** ASCII-only lowering; see {@link #parseProfession}. */
+    private static String asciiLower(String s) {
+        StringBuilder out = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            out.append(c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c);
+        }
+        return out.toString();
+    }
+
     public static MobRuleList parse(McPatcherProperties props) {
         if (props == null || props.asMap().isEmpty()) {
             return EMPTY;
@@ -848,7 +858,12 @@ public final class MobRuleList {
      * else returns {@code null} so the caller refuses the entry.
      */
     private static Integer parseProfession(String token) {
-        String t = asciiTrim(token).toLowerCase(Locale.ROOT);
+        // ASCII-only lowering: String.toLowerCase also folds the Kelvin
+        // sign (U+212A) to k, so a kelvin-spelled blac\u212asmith
+        // installed as profession 3 instead of refusing the entry as an
+        // unparseable profession like any other mistyped name, while the
+        // professions.N key prefix beside it is already ASCII-only.
+        String t = asciiLower(asciiTrim(token));
         Integer id = parseNonNegativeInt(t);
         if (id != null) {
             return id <= 5 ? id : null;
