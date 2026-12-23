@@ -1584,6 +1584,20 @@ public final class VulkanContext {
         return false;
     }
 
+    /**
+     * Issues every queued texture upload, without waiting for the GPU to finish any of them. For a caller whose next
+     * commands only have to run after those uploads: the queue keeps submission order, so issuing them first is
+     * enough. It still waits when a queued upload needs staging space that uploads in flight hold.
+     */
+    public void facet$issueQueuedTextureUploads() {
+        synchronized (this) {
+            TextureUploadService service = this.textureUploadService;
+            if (service != null) {
+                facet$drainTextureUploads(service::allIssued);
+            }
+        }
+    }
+
     /** Drains the texture queue completely: nothing queued and no staging slice in flight. */
     public void facet$drainTextureUploads() {
         synchronized (this) {
@@ -1591,7 +1605,7 @@ public final class VulkanContext {
         if (service == null) {
             return;
         }
-        facet$drainTextureUploads(() -> service.pendingRequests() == 0
+        facet$drainTextureUploads(() -> service.allIssued()
                 && !service.stagingPool().hasOutstanding());
             }
     }

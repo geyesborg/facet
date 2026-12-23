@@ -5274,7 +5274,10 @@ public final class VulkanGlTexture {
             return false;
         }
         if (context.facet$textureUploadServiceOrNull() != null) {
-            context.facet$drainTextureUploads();
+            // The patches must run after the queued uploads, not after their completion. This opens on every client
+            // tick, and an upload issued last frame completes behind that frame's draws, so waiting for it here
+            // held the client thread for most of a GPU frame.
+            context.facet$issueQueuedTextureUploads();
         }
         this.patchBatching = true;
         this.regionDeferring = true;
