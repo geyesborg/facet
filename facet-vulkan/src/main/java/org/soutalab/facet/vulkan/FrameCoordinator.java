@@ -690,6 +690,18 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
     }
 
     /**
+     * Whether {@code callerThread} is allowed to consult and advance the frame target's
+     * record-time borrow layout. Only the thread that currently owns the open unified frame
+     * buffer records in submission order; an off-thread worker ({@code PipelinedRenderThread},
+     * {@code Facet-Pack-Worker}, etc.) or a post-close caller must not read or mutate the
+     * shared layout, because {@link #facet$finishFrameBuffer()} may already have folded the
+     * present transition to {@code PRESENT_SRC_KHR} (issue #3973 and its pack-worker twin).
+     */
+    static boolean isBorrowAcquireOwnerThread(Thread ownerThread, boolean frameBufferOpen, Thread callerThread) {
+        return ownerThread != null && callerThread == ownerThread && frameBufferOpen;
+    }
+
+    /**
      * Records the present-borrow acquire at the head of the command buffer that is about to
      * {@code vkCmdBeginRendering} on the borrowed image itself (issue #1879, the 09592 first-cycle seat).
      * <p>
@@ -717,6 +729,16 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         FrameCoordinator authority = packWindowAuthority;
         if (authority == null || buffer == null || colorViewHandle == 0L || authority.funnel == null
                 || !(authority.funnel.frameTarget instanceof GllessFrameTarget target)) {
+            return;
+        }
+        // Issue #3973 pack-worker twin: only the render thread that owns the open frame buffer
+        // may read and advance target.colorImageLayout(). Off-thread workers (Facet-Pack-Worker
+        // via VulkanDynamicRendering.beginRendering, PipelinedRenderThread, etc.) and post-close
+        // callers must not record a borrow acquire here, because facet$finishFrameBuffer() may
+        // already have folded the layout to PRESENT_SRC_KHR while the worker buffer still submits
+        // ahead of the fold (VUID-vkCmdDraw-None-09600).
+        if (!isBorrowAcquireOwnerThread(authority.frameBufferOwnerThread, authority.frameBufferOpen,
+                Thread.currentThread())) {
             return;
         }
         if (target.colorView() != colorViewHandle

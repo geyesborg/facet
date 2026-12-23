@@ -62,15 +62,17 @@ public final class VulkanDynamicRendering {
                                       int colorLayout, int depthLayout, boolean stencilAttached,
                                       boolean secondaryContents) {
         // Issue #1879, the 09592 first-cycle seat (the q-facet-v040-2078 leg's residue):
-        // every begin funnelled through this helper that attaches the borrowed swapchain
-        // colour view must first record the present-borrow acquire into this very buffer.
-        // PR #1944 covered the Lane 1 stream and the pipelined packet buffer, but the
-        // begins recorded through here (the backend adapter's pass begin/resume, the
-        // DirectGL sink's resume, the pack executor's stages over the seated swapchain
-        // targets) still began while the tracked layout rested at PRESENT_SRC_KHR or
-        // UNDEFINED, and those buffers are exactly the ones the async present submitter
-        // submits. The helper is view-guarded, so owned-image passes never touch the
-        // borrow and a cycle whose acquire already landed is a no-op.
+        // every begin funnelled through this helper on the render thread that attaches the
+        // borrowed swapchain colour view must first record the present-borrow acquire into
+        // this very buffer. PR #1944 covered the Lane 1 stream and the pipelined packet
+        // buffer, while the render-thread begins recorded through here (the backend
+        // adapter's pass begin/resume, the DirectGL sink's resume, and synchronous pack
+        // stages over the seated swapchain targets) still began while the tracked layout
+        // rested at PRESENT_SRC_KHR or UNDEFINED. The helper is both view-guarded and
+        // owner-thread-guarded (issue #3973 pack-worker twin): off-thread workers such as
+        // Facet-Pack-Worker (whose acquire was already settled on the render thread in
+        // FrameCoordinator.beginPackRecording before submitDeferredPackBatch) are no-ops
+        // here so they cannot race against facet$finishFrameBuffer's present fold.
         if (!targets.colorAttachments().isEmpty()) {
             org.soutalab.facet.vulkan.FrameCoordinator.recordBorrowAcquireAtBeginRenderingAny(
                     cmd, targets.colorAttachments().get(0).imageViewHandle());
