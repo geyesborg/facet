@@ -81,7 +81,7 @@ public class CommentDirectiveParser {
 					scanner = new OpenerScanner(haystack);
 				}
 				lastOpener = opener;
-				if (!scanner.openerInLineComment(opener)) {
+				if (!scanner.openerCommentedOut(opener)) {
 					best = indexOfPrefix;
 				}
 			}
@@ -144,12 +144,16 @@ public class CommentDirectiveParser {
 	}
 
 	/**
-	 * Whether a block-comment opener is itself inside a {@code //}
-	 * line comment, as in a commented-out directive:
-	 * {@code // /* DRAWBUFFERS:12 *}{@code /}. Such an occurrence is not a
-	 * directive, matching the bare {@code // DRAWBUFFERS:12} form this scan
-	 * already skips. A {@code //} inside an earlier block comment does not
-	 * count, and a candidate inside a block comment stays a directive:
+	 * Whether a block-comment opener is itself commented out: inside a
+	 * {@code //} line comment ({@code // /* DRAWBUFFERS:12 *}{@code /}),
+	 * inside an earlier block comment ({@code /* note /* DRAWBUFFERS:12
+	 * *}{@code /}, or a directive wrapped in one to disable it), or inside
+	 * a string. GLSL block comments do not nest, so the inner opener is
+	 * prose in the outer comment, not a directive of its own; such an
+	 * occurrence is not a directive, matching the bare
+	 * {@code // DRAWBUFFERS:12} form this scan already skips. A
+	 * {@code //} inside an earlier block comment does not count, and a
+	 * candidate whose own opener is at top level stays a directive:
 	 * block-comment-declared directives are the pack convention.
 	 * <p>
 	 * Queries must arrive with non-decreasing opener offsets (the caller
@@ -165,7 +169,7 @@ public class CommentDirectiveParser {
 		// before regionEnd sit inside it and share its classification;
 		// scanning resumes at resumeIndex once a query passes it.
 		private int regionEnd = -1;
-		private boolean regionInLineComment;
+		private boolean regionCommentedOut;
 		private int resumeIndex;
 		// First line break at or after the last position it was computed
 		// for, -1 when none remains, -2 before first use. Cached so string
@@ -176,10 +180,10 @@ public class CommentDirectiveParser {
 			this.haystack = haystack;
 		}
 
-		boolean openerInLineComment(int opener) {
+		boolean openerCommentedOut(int opener) {
 			if (regionEnd != -1) {
 				if (opener < regionEnd) {
-					return regionInLineComment;
+					return regionCommentedOut;
 				}
 				index = resumeIndex;
 				regionEnd = -1;
@@ -189,7 +193,7 @@ public class CommentDirectiveParser {
 					int lineEnd = lineBreakFrom(index);
 					if (lineEnd == -1 || lineEnd >= opener) {
 						regionEnd = lineEnd == -1 ? haystack.length() : lineEnd;
-						regionInLineComment = true;
+						regionCommentedOut = true;
 						resumeIndex = lineEnd == -1 ? haystack.length() : lineEnd + 1;
 						return true;
 					}
@@ -198,9 +202,9 @@ public class CommentDirectiveParser {
 					int blockEnd = haystack.indexOf("*/", index + 2);
 					if (blockEnd == -1 || blockEnd + 2 > opener) {
 						regionEnd = blockEnd == -1 ? haystack.length() : blockEnd + 2;
-						regionInLineComment = false;
+						regionCommentedOut = true;
 						resumeIndex = regionEnd;
-						return false;
+						return true;
 					}
 					index = blockEnd + 2;
 				} else if (haystack.charAt(index) == '"') {
@@ -210,9 +214,9 @@ public class CommentDirectiveParser {
 						index++;
 					} else if (stringEnd + 1 > opener) {
 						regionEnd = stringEnd + 1;
-						regionInLineComment = false;
+						regionCommentedOut = true;
 						resumeIndex = regionEnd;
-						return false;
+						return true;
 					} else {
 						index = stringEnd + 1;
 					}
