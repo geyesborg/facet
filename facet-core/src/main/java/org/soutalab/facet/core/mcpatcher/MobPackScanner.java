@@ -288,7 +288,7 @@ public final class MobPackScanner {
             return false;
         }
         String[] seg = path.split("/");
-        if (seg.length < 5 || !"assets".equalsIgnoreCase(seg[0]) || seg[1].isEmpty()) {
+        if (seg.length < 5 || !equalsAsciiIgnoreCase(seg[0], "assets") || seg[1].isEmpty()) {
             return false;
         }
         // The assets, root and kind folders are recognised
@@ -299,12 +299,12 @@ public final class MobPackScanner {
         // silently dead (SkyPackScanner already accepts ASSETS/).
         // The namespace and the entity path below the kind folder
         // stay exact, as does the constructed vanilla texture path.
-        boolean mobRoot = (seg[2].equalsIgnoreCase("mcpatcher")
-                || seg[2].equalsIgnoreCase("optifine"))
-                && seg[3].equalsIgnoreCase("mob");
-        boolean randomRoot = seg[2].equalsIgnoreCase("optifine")
-                && seg[3].equalsIgnoreCase("random")
-                && seg.length >= 6 && seg[4].equalsIgnoreCase("entity");
+        boolean mobRoot = (equalsAsciiIgnoreCase(seg[2], "mcpatcher")
+                || equalsAsciiIgnoreCase(seg[2], "optifine"))
+                && equalsAsciiIgnoreCase(seg[3], "mob");
+        boolean randomRoot = equalsAsciiIgnoreCase(seg[2], "optifine")
+                && equalsAsciiIgnoreCase(seg[3], "random")
+                && seg.length >= 6 && equalsAsciiIgnoreCase(seg[4], "entity");
         return mobRoot || randomRoot;
     }
 
@@ -355,11 +355,33 @@ public final class MobPackScanner {
             if (seg[3].equals(seg[3].toLowerCase(Locale.ROOT))) {
                 rank += 2;
             }
-            if (seg[3].equalsIgnoreCase("random")
+            if (equalsAsciiIgnoreCase(seg[3], "random")
                     && seg[4].equals(seg[4].toLowerCase(Locale.ROOT))) {
                 rank += 2;
             }
         }
         return rank;
+    }
+
+    // Folder segments are fixed ASCII words recognised in any ASCII
+    // case (Windows-authored packs). equalsIgnoreCase also folds
+    // Unicode case, so a long-s or dotless-i spelling landed as the
+    // known folder instead of staying dead like any other mistyped
+    // segment. Match ASCII-only; .png/.properties extension folds in
+    // RandomEntityVariants are a separate seat.
+    private static boolean equalsAsciiIgnoreCase(String a, String b) {
+        if (a.length() != b.length()) {
+            return false;
+        }
+        for (int i = 0; i < a.length(); i++) {
+            if (asciiLower(a.charAt(i)) != asciiLower(b.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static char asciiLower(char c) {
+        return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
     }
 }
