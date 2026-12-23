@@ -411,6 +411,46 @@ class HudCacheRuntimeContractTest {
     }
 
     @Test
+    void callerKeyNamesTheEventListenerPastTheProductionPlumbing() {
+        // The production stack shape (GuiIngameForge posts Post(type); a mod
+        // listener draws through the vanilla pipeline into the recorder funnel):
+        // the first non-infrastructure frame is always VulkanBackendAdapter,
+        // which named the whole 63,521-group NONE population of the 2026-12-24
+        // census leg and no listener at all. The key must name the listener
+        // entry on the caller side of the bus dispatch instead.
+        StackTraceElement[] productionStack = {
+                new StackTraceElement("org.soutalab.facet.vulkan.Lane2ImmediateRecorder",
+                        "submitImmediateBatch", "Lane2ImmediateRecorder.java", 1),
+                new StackTraceElement("org.soutalab.facet.vulkan.VulkanBackendAdapter",
+                        "submitImmediateBatch", "VulkanBackendAdapter.java", 2),
+                new StackTraceElement("org.soutalab.facet.forge.mixin.core.WorldVertexBufferUploaderMixin",
+                        "upload", "WorldVertexBufferUploaderMixin.java", 3),
+                new StackTraceElement("net.minecraft.client.renderer.Tessellator",
+                        "func_78381_a", "Tessellator.java", 4),
+                new StackTraceElement("net.minecraft.client.renderer.BufferBuilder",
+                        "func_181668_a", "BufferBuilder.java", 5),
+                new StackTraceElement("com.example.ModHudOverlay", "drawBar", "ModHudOverlay.java", 6),
+                new StackTraceElement("com.example.ModHudOverlay", "onOverlayPost", "ModHudOverlay.java", 7),
+                new StackTraceElement("net.minecraftforge.fml.common.eventhandler.ASMEventHandler_1_ModHudOverlay_onOverlayPost_RenderGameOverlayEvent_Post",
+                        "invoke", "ASMEventHandler.java", 8),
+                new StackTraceElement("net.minecraftforge.fml.common.eventhandler.EventBus",
+                        "post", "EventBus.java", 9),
+                new StackTraceElement("net.minecraftforge.client.GuiIngameForge",
+                        "post", "GuiIngameForge.java", 10)};
+        assertEquals("ModHudOverlay@EVENTBUS", HudCacheRuntime.callerKeyForStack(productionStack));
+        // A bus stack whose caller side is plumbing only keeps the coarse key.
+        StackTraceElement[] plumbingOnlyStack = {
+                new StackTraceElement("org.soutalab.facet.vulkan.Lane2ImmediateRecorder",
+                        "submitImmediateBatch", "Lane2ImmediateRecorder.java", 1),
+                new StackTraceElement("org.soutalab.facet.vulkan.VulkanBackendAdapter",
+                        "submitImmediateBatch", "VulkanBackendAdapter.java", 2),
+                new StackTraceElement("net.minecraftforge.fml.common.eventhandler.EventBus",
+                        "post", "EventBus.java", 3)};
+        assertEquals("VulkanBackendAdapter@EVENTBUS",
+                HudCacheRuntime.callerKeyForStack(plumbingOnlyStack));
+    }
+
+    @Test
     void perGroupClassCounterIsExactAndDoesNotAllocate() {
         // The recorder calls noteGuiGroupClass once per gui group, every frame. The counts are
         // cumulative, so they leave the Long.valueOf cache (-128..127) within a few frames; past that
