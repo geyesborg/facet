@@ -45,7 +45,22 @@ public final class ModShaderCompiler {
      * window, with nothing cached to show for the time.
      */
     private static long compileTimeoutMs() {
-        return Long.getLong("facet.shaderc.timeoutMs", DEFAULT_COMPILE_TIMEOUT_MS).longValue();
+        return shadercWaitMs(System.getProperty("facet.shaderc.timeoutMs"), DEFAULT_COMPILE_TIMEOUT_MS);
+    }
+
+    /**
+     * Resolves one shaderc wait knob ({@code facet.shaderc.timeoutMs} /
+     * {@code facet.shaderc.slotWaitMs}) through the tree's numeric-knob grammar:
+     * {@link Long#getLong}'s decode grammar with surrounding ASCII whitespace
+     * ignored, so a padded {@code " 0 "} from a launcher or config is the value
+     * asked for (deadline disabled / instant refusal) instead of silently
+     * resolving to the default. Unset and unrecognised values keep the key's
+     * default; no clamping is added, so 0 and negative values keep the
+     * meanings the call sites document. Pure and package-private so the
+     * contract test can drive it.
+     */
+    static long shadercWaitMs(String raw, long defaultValue) {
+        return org.soutalab.facet.core.DebugProps.parseLong(raw, defaultValue);
     }
 
     /**
@@ -86,7 +101,7 @@ public final class ModShaderCompiler {
      * 0 restores the pre-wait instant refusal.
      */
     private static long slotWaitMs() {
-        return Long.getLong("facet.shaderc.slotWaitMs", 120_000L).longValue();
+        return shadercWaitMs(System.getProperty("facet.shaderc.slotWaitMs"), 120_000L);
     }
 
     /**
