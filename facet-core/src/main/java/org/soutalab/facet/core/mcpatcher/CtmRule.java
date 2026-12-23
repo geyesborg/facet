@@ -42,7 +42,7 @@ public record CtmRule(
     public static final int MAX_RANDOM_LOOPS = 16;
 
     /**
-     * Known CTM keys are recognised in any case: a pack writing
+     * Known CTM keys are recognised in any ASCII case: a pack writing
      * {@code METHOD=fixed}, {@code TILES=} or {@code MATCHBLOCKS=}
      * names the same keys the canonical spellings do (the
      * {@code method}/{@code connect}/{@code faces} values already
@@ -51,6 +51,10 @@ public record CtmRule(
      * when both ship, so adding the variant never changes a pack
      * that already worked. Only the key folds; values keep their
      * case. The scanner's CTM reads go through these accessors too.
+     * ASCII-only: {@code equalsIgnoreCase} also folds Unicode case,
+     * so a long-s or dotless-i spelling of a known key installed as
+     * that key instead of warning as unknown like other mistyped
+     * keys.
      */
     public static String value(McPatcherProperties props, String key) {
         if (props.contains(key)) {
@@ -58,7 +62,7 @@ public record CtmRule(
         }
         String found = null;
         for (Map.Entry<String, List<String>> e : props.asMap().entrySet()) {
-            if (e.getKey().equalsIgnoreCase(key) && !e.getValue().isEmpty()) {
+            if (asciiEqualsIgnoreCase(key, e.getKey()) && !e.getValue().isEmpty()) {
                 found = e.getValue().get(e.getValue().size() - 1);
             }
         }
@@ -67,11 +71,37 @@ public record CtmRule(
 
     public static boolean contains(McPatcherProperties props, String key) {
         for (String k : props.asMap().keySet()) {
-            if (k.equalsIgnoreCase(key)) {
+            if (asciiEqualsIgnoreCase(key, k)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * ASCII case-insensitive comparison only: {@code String.equalsIgnoreCase}
+     * also folds Unicode case, so a long-s or dotless-i spelling of a
+     * known CTM key canonicalised to that key instead of warning as
+     * unknown like other mistyped keys.
+     */
+    private static boolean asciiEqualsIgnoreCase(String expected, String value) {
+        if (expected.length() != value.length()) {
+            return false;
+        }
+        for (int i = 0; i < expected.length(); i++) {
+            char a = expected.charAt(i);
+            char b = value.charAt(i);
+            if (a >= 'A' && a <= 'Z') {
+                a += 'a' - 'A';
+            }
+            if (b >= 'A' && b <= 'Z') {
+                b += 'a' - 'A';
+            }
+            if (a != b) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public static List<String> tokens(McPatcherProperties props, String key) {
