@@ -270,7 +270,7 @@ public final class FacetLoadingProgress {
                 hex(config, "background", 0xFFFFFF), hex(config, "barBorder", 0xC0C0C0), hex(config, "bar", 0xCB3D35),
                 hex(config, "barBackground", 0xFFFFFF), hex(config, "memoryGood", 0x78CB34),
                 hex(config, "memoryWarn", 0xE6E84A), hex(config, "memoryLow", 0xE42F2F)};
-        showMemory = !"false".equalsIgnoreCase(config.getProperty("showMemory", "true"));
+        showMemory = showMemoryValue(config.getProperty("showMemory", "true"));
         rotate = "true".equalsIgnoreCase(config.getProperty("rotate", "false"));
         logoOffset = logoOffsetValue(config.getProperty("logoOffset", "0"));
         logo = image(mc, new ResourceLocation("textures/gui/title/mojang.png"));
@@ -279,6 +279,38 @@ public final class FacetLoadingProgress {
         if (forge == null) {
             forge = image(mc, new ResourceLocation("fml:textures/gui/forge.png"));
         }
+    }
+
+    /**
+     * Whether the splash {@code showMemory} value keeps the memory bar shown:
+     * only an ASCII any-case {@code false} hides it. {@code String.equalsIgnoreCase}
+     * also folds Unicode case, so a long-s spelling (fal\u017fe) hid the bar
+     * instead of reading as an unrecognised value and keeping the default shown
+     * like any other mistyped value. Pure and package-private so the contract
+     * test can drive it.
+     */
+    static boolean showMemoryValue(String raw) {
+        return !asciiEqualsIgnoreCase("false", raw);
+    }
+
+    private static boolean asciiEqualsIgnoreCase(String expected, String value) {
+        if (value == null || value.length() != expected.length()) {
+            return false;
+        }
+        for (int i = 0; i < expected.length(); i++) {
+            char a = expected.charAt(i);
+            char b = value.charAt(i);
+            if (a >= 'A' && a <= 'Z') {
+                a = (char) (a + ('a' - 'A'));
+            }
+            if (b >= 'A' && b <= 'Z') {
+                b = (char) (b + ('a' - 'A'));
+            }
+            if (a != b) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static int hex(Properties config, String key, int fallback) {
