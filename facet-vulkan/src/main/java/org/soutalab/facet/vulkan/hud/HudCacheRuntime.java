@@ -460,6 +460,35 @@ public final class HudCacheRuntime {
      * else FORGE_DIRECT if GuiIngameForge / RenderGameOverlayEvent frames are
      * present, else SCREEN if a GuiScreen frame is present, else DIRECT.
      */
+    /** Simple class name of {@code className}, with any nested-class suffix stripped. */
+    private static String simpleCallerName(String className) {
+        int dot = className.lastIndexOf('.');
+        String caller = dot >= 0 ? className.substring(dot + 1) : className;
+        int dollar = caller.lastIndexOf('$');
+        return dollar > 0 ? caller.substring(0, dollar) : caller;
+    }
+
+    /**
+     * Plumbing frames between the recorder and an event listener: Facet's own
+     * funnel (the backend adapter and the vertex-upload mixin), the vanilla GL
+     * pipeline and draw helpers the listener drew through, and LWJGL. In
+     * production every immediate batch reaches the recorder through
+     * {@code VulkanBackendAdapter.submitImmediateBatch}, so the first
+     * non-infrastructure frame of a raw stack is always the adapter and an
+     * EVENTBUS key built from it names no listener at all (the 2026-12-24
+     * census leg read {@code VulkanBackendAdapter@EVENTBUS:63521} for the
+     * whole NONE population). Skipping the plumbing leaves the listener's
+     * own frames, whose outermost one is the listener entry.
+     */
+    private static boolean isEventBusPlumbingFrame(String className) {
+        return isCallerInfraFrame(className)
+                || className.startsWith("org.soutalab.facet.")
+                || className.startsWith("net.minecraft.")
+                || className.startsWith("net.minecraftforge.")
+                || className.startsWith("org.lwjgl.")
+                || className.startsWith("com.mojang.");
+    }
+
     static String callerKeyForStack(StackTraceElement[] stack) {
         boolean eventBus = false;
         boolean forge = false;
@@ -480,12 +509,26 @@ public final class HudCacheRuntime {
                     screen = true;
                 }
                 if (caller.equals("UNKNOWN") && !isCallerInfraFrame(className)) {
-                    int dot = className.lastIndexOf('.');
-                    caller = dot >= 0 ? className.substring(dot + 1) : className;
-                    int dollar = caller.lastIndexOf('$');
-                    if (dollar > 0) {
-                        caller = caller.substring(0, dollar);
+                    caller = simpleCallerName(className);
+                }
+            }
+            if (eventBus) {
+                // The listener the bus dispatched to sits on the caller side of
+                // the first dispatch frame: take the outermost non-plumbing
+                // frame before it (the listener entry, past any helper frames
+                // of the listener's own that the draw went through first).
+                String listener = null;
+                for (StackTraceElement frame : stack) {
+                    String className = frame.getClassName();
+                    if (className.contains("eventhandler") || className.contains("EventBus")) {
+                        break;
                     }
+                    if (!isEventBusPlumbingFrame(className)) {
+                        listener = simpleCallerName(className);
+                    }
+                }
+                if (listener != null) {
+                    caller = listener;
                 }
             }
         }
