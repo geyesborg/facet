@@ -110,7 +110,7 @@ class PackGpuVertexRepackTest {
 
     @Test
     void allSupportedGlVertexLayoutsAreWordAligned() {
-        int[] ids = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13};
+        int[] ids = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14};
         for (int id : ids) {
             GlVertexLayout.Layout layout = GlVertexLayout.layout(id);
             assertNotNull(layout, "layout " + id + " must exist");

@@ -1235,7 +1235,7 @@ final class PackGpuVertexRepack implements AutoCloseable {
         int strideWords = switch (formatId) {
             case 1, 10 -> 4;
             case 2, 9 -> 6;
-            case 3, 4, 5, 8 -> 7;
+            case 3, 4, 5, 8, GlVertexLayout.MODEL_LIST -> 7;
             case 6 -> 5;
             case 7 -> 3;
             case 11 -> 8;
@@ -1252,7 +1252,7 @@ final class PackGpuVertexRepack implements AutoCloseable {
         };
         int texWord = switch (formatId) {
             case 2, 5, 6, 8, 9, 11, 13 -> 3;
-            case 3, 4 -> 4;
+            case 3, 4, GlVertexLayout.MODEL_LIST -> 4;
             default -> -1;
         };
         int lmWord = switch (formatId) {
@@ -1260,7 +1260,7 @@ final class PackGpuVertexRepack implements AutoCloseable {
             default -> -1;
         };
         int nrmWord = switch (formatId) {
-            case 4, 8 -> 6;
+            case 4, 8, GlVertexLayout.MODEL_LIST -> 6;
             case 9, 11 -> 5;
             case 10 -> 3;
             default -> -1;

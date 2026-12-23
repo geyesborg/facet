@@ -70,7 +70,8 @@ const uint SCALAR_SINT  = 2u;
 uint layoutStrideWords(uint formatId) {
     if (formatId == 1u || formatId == 10u) return 4u;
     if (formatId == 2u || formatId == 9u)  return 6u;
-    if (formatId == 3u || formatId == 4u || formatId == 5u || formatId == 8u) return 7u;
+    if (formatId == 3u || formatId == 4u || formatId == 5u || formatId == 8u
+        || formatId == 14u) return 7u;
     if (formatId == 6u) return 5u;
     if (formatId == 7u) return 3u;
     if (formatId == 11u) return 8u;
@@ -87,7 +88,7 @@ int layoutColorWord(uint formatId) {
 int layoutTexWord(uint formatId) {
     if (formatId == 2u || formatId == 5u || formatId == 6u || formatId == 8u
         || formatId == 9u || formatId == 11u || formatId == 13u) return 3;
-    if (formatId == 3u || formatId == 4u) return 4;
+    if (formatId == 3u || formatId == 4u || formatId == 14u) return 4;
     return -1;
 }
 
@@ -97,7 +98,7 @@ int layoutLightmapWord(uint formatId) {
 }
 
 int layoutNormalWord(uint formatId) {
-    if (formatId == 4u || formatId == 8u) return 6;
+    if (formatId == 4u || formatId == 8u || formatId == 14u) return 6;
     if (formatId == 9u || formatId == 11u) return 5;
     if (formatId == 10u) return 3;
     return -1;
