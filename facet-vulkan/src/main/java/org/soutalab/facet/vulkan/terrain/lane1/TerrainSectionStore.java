@@ -872,8 +872,9 @@ public final class TerrainSectionStore {
     /**
      * The staged byte path (final-form Step 5): the worker already wrote the slab
      * payload into a {@link StagingChunk}; the write seats are no-ops and the flush
-     * seats record the column runs as buffer-to-buffer copies in the frame's upload
-     * batch. The copies land in the same slab ranges {@link #doUpload} allocated,
+     * seats record each column as one buffer-to-buffer copy in the frame's upload
+     * batch when its runs are contiguous (per-run copies otherwise). The copies
+     * land in the same slab ranges {@link #doUpload} allocated,
      * in the same per-destination order the segment writes would have produced
      * (contract UO-1), and the chunk is retired by the frontend under the frame's
      * submit sequence once this upload returns (contract UO-2).
@@ -916,6 +917,16 @@ public final class TerrainSectionStore {
 
         @Override
         public void flushGeneral(long offset, long bytes) {
+            long merged = contiguousStagedColumnBytes(staged.generalRunOffsets(),
+                    staged.generalCounts(), null, GeneralQuad.BYTE_SIZE, bytes);
+            if (merged > 0L) {
+                context.uploadFromBuffer(generalDeviceSpace.deviceBuffer(), generalOffset,
+                        staged.chunk().bufferHandle(), staged.generalRunOffset(0), merged, 0);
+                return;
+            }
+            if (merged == 0L) {
+                return;
+            }
             int cursor = 0;
             for (int layer = 0; layer < LAYER_COUNT; layer++) {
                 int count = staged.generalCounts()[layer];
@@ -966,6 +977,16 @@ public final class TerrainSectionStore {
 
         @Override
         public void flushAxis(long offset, long bytes) {
+            long merged = contiguousStagedColumnBytes(staged.axisRunOffsets(),
+                    staged.axisCounts(), null, PackedAxisQuad.BYTE_SIZE, bytes);
+            if (merged > 0L) {
+                context.uploadFromBuffer(axisDeviceSpace.deviceBuffer(), axisOffset,
+                        staged.chunk().bufferHandle(), staged.axisRunOffset(0), merged, 0);
+                return;
+            }
+            if (merged == 0L) {
+                return;
+            }
             int cursor = 0;
             for (int layer = 0; layer < LAYER_COUNT; layer++) {
                 int count = staged.axisCounts()[layer];
@@ -981,6 +1002,16 @@ public final class TerrainSectionStore {
 
         @Override
         public void flushLight(long offset, long bytes) {
+            long merged = contiguousStagedColumnBytes(staged.lightRunOffsets(),
+                    staged.axisCounts(), staged.generalCounts(), LIGHT_BYTES_PER_QUAD, bytes);
+            if (merged > 0L) {
+                context.uploadFromBuffer(auxDeviceSpace.deviceBuffer(), lightOffset,
+                        staged.chunk().bufferHandle(), staged.lightRunOffset(0), merged, 0);
+                return;
+            }
+            if (merged == 0L) {
+                return;
+            }
             int cursor = 0;
             for (int run = 0; run < LAYER_COUNT * 2; run++) {
                 int count = run < LAYER_COUNT
@@ -1022,6 +1053,43 @@ public final class TerrainSectionStore {
                                  UploadIO io, long timelineValue) {
         return doUpload(sectionX, sectionY, sectionZ, sectionFlags, axisCounts, generalCounts,
                 mcEntityIds, midTexCoords, midBlock, preparedFaceCounts, io, timelineValue, false);
+    }
+
+    /**
+     * The merged copy length for one staged column, or -1 to keep the per-run
+     * copies. The producer lays a column's runs back-to-back in the chunk (axis
+     * 16 B, general 84 B, light 8 B per quad, so no inter-run padding) and the
+     * slab destination cursor walks the same runs in the same order, so one copy
+     * from the first run's offset covers exactly the bytes the per-run copies
+     * moved. The merge is taken only when the recorded offsets prove that
+     * adjacency at runtime - every run, zero-count runs included, sitting at the
+     * running cursor, and the run lengths summing to the column's allocated
+     * {@code expectedBytes} - so no producer layout is assumed: a padded,
+     * reordered or inconsistent layout falls back to the per-run copies
+     * unchanged. Returns 0 for an empty column. {@code secondCounts} is the
+     * light column's general-layer half (its runs follow the axis layers);
+     * null for the single-kind columns.
+     */
+    static long contiguousStagedColumnBytes(long[] runOffsets, int[] firstCounts,
+                                            int[] secondCounts, long bytesPerQuad,
+                                            long expectedBytes) {
+        int runs = firstCounts.length + (secondCounts == null ? 0 : secondCounts.length);
+        if (runOffsets.length != runs || bytesPerQuad <= 0L || expectedBytes < 0L) {
+            return -1L;
+        }
+        long cursor = runs == 0 ? 0L : runOffsets[0];
+        long total = 0L;
+        for (int run = 0; run < runs; run++) {
+            int count = run < firstCounts.length
+                    ? firstCounts[run] : secondCounts[run - firstCounts.length];
+            if (count < 0 || runOffsets[run] != cursor) {
+                return -1L;
+            }
+            long runBytes = (long) count * bytesPerQuad;
+            cursor += runBytes;
+            total += runBytes;
+        }
+        return total == expectedBytes ? total : -1L;
     }
 
     /**
