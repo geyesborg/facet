@@ -78,5 +78,26 @@ class TextureManagerMapAtlasMixinContractTest {
         assertEquals(-1, parseMapId.invoke(null, "lightmap"),
                 "every other dynamic texture keeps the vanilla path");
         assertEquals(-1, parseMapId.invoke(null, (Object) null));
+        assertEquals(7, parseMapId.invoke(null, "map_007"),
+                "leading zeros stay read as written");
+        assertEquals(Integer.MAX_VALUE, parseMapId.invoke(null, "map_2147483647"));
+        assertEquals(-1, parseMapId.invoke(null, "map_2147483648"),
+                "an overflowing id is not a map the wiring may register");
+        // Spellings vanilla never builds ("map_" + id is plain ASCII
+        // digits): bare Integer.parseInt accepted each of these as the
+        // canonical id, so another dynamic texture could claim a real
+        // map's identity. They keep the vanilla path instead.
+        assertEquals(-1, parseMapId.invoke(null, "map_+42"));
+        assertEquals(-1, parseMapId.invoke(null, "map_+0"));
+        assertEquals(-1, parseMapId.invoke(null, "map_-0"),
+                "signed zero is not the canonical map_0");
+        assertEquals(-1, parseMapId.invoke(null, "map_\u0664\u0662"),
+                "Arabic-Indic digits are not the canonical spelling");
+        assertEquals(-1, parseMapId.invoke(null, "map_\uff14\uff12"),
+                "fullwidth digits are not the canonical spelling");
+        assertEquals(-1, parseMapId.invoke(null, "map_4\u0662"),
+                "a mixed ASCII/non-ASCII digit id is not canonical either");
+        assertEquals(-1, parseMapId.invoke(null, "map_ 42"));
+        assertEquals(-1, parseMapId.invoke(null, "map_42 "));
     }
 }
