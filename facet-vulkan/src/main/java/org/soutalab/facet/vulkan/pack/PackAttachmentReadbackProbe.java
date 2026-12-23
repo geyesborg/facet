@@ -237,9 +237,9 @@ final class PackAttachmentReadbackProbe implements AutoCloseable {
                 System.getProperty("facet.debug.packAttachmentReadbackTargets"),
                 System.getProperty("facet.debug.packAttachmentReadbackRegions"),
                 System.getProperty("facet.debug.packAttachmentReadbackPoints"),
-                Integer.getInteger("facet.debug.packAttachmentReadbackFrame", 0),
-                Integer.getInteger("facet.debug.packAttachmentReadbackFrames", 4),
-                Integer.getInteger("facet.debug.packAttachmentReadbackDumpLimit", 256));
+                System.getProperty("facet.debug.packAttachmentReadbackFrame"),
+                System.getProperty("facet.debug.packAttachmentReadbackFrames"),
+                System.getProperty("facet.debug.packAttachmentReadbackDumpLimit"));
         return new PackAttachmentReadbackProbe(context, framesInFlight, config);
     }
 
@@ -266,6 +266,21 @@ final class PackAttachmentReadbackProbe implements AutoCloseable {
      * Malformed region entries are dropped, never guessed at; an empty
      * target/region/point selection falls back to the defaults.
      */
+    /**
+     * The raw-property form {@link #create} reads: the numeric knobs resolve
+     * through the tree's numeric grammar ({@link DebugProps#parseInt}), so an
+     * ASCII-padded value counts instead of {@code Integer.getInteger}
+     * silently resolving it to the default, matching the string knobs'
+     * ASCII trim above. Defaults and the non-negative clamps are unchanged.
+     */
+    static Config parseConfig(String targetsRaw, String regionsRaw, String pointsRaw,
+                              String firstFrameRaw, String frameCountRaw, String dumpLimitRaw) {
+        return parseConfig(targetsRaw, regionsRaw, pointsRaw,
+                DebugProps.parseInt(firstFrameRaw, 0),
+                DebugProps.parseInt(frameCountRaw, 4),
+                DebugProps.parseInt(dumpLimitRaw, 256));
+    }
+
     static Config parseConfig(String targetsRaw, String regionsRaw, String pointsRaw,
                               int firstFrame, int frameCount, int dumpLimit) {
         List<String> targets = new ArrayList<>();
