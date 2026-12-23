@@ -3,7 +3,6 @@ package org.soutalab.facet.forge.light;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -124,7 +123,7 @@ public final class DynamicLightPolicy {
         for (int i = 0; i < itemKey.length(); i++) {
             char c = itemKey.charAt(i);
             if (c >= 'A' && c <= 'Z') {
-                itemKey = itemKey.toLowerCase(Locale.ROOT);
+                itemKey = asciiLower(itemKey);
                 break;
             }
         }
@@ -144,7 +143,7 @@ public final class DynamicLightPolicy {
         if (entityKey == null || this.entityOverrides.isEmpty()) {
             return -1;
         }
-        Integer level = this.entityOverrides.get(entityKey.toLowerCase(Locale.ROOT));
+        Integer level = this.entityOverrides.get(asciiLower(entityKey));
         return level == null ? -1 : level;
     }
 
@@ -181,7 +180,7 @@ public final class DynamicLightPolicy {
         if (equals <= 0 || equals == trimmed.length() - 1) {
             return;
         }
-        String key = asciiTrim(trimmed.substring(0, equals)).toLowerCase(Locale.ROOT);
+        String key = asciiLower(asciiTrim(trimmed.substring(0, equals)));
         String levelText = asciiTrim(trimmed.substring(equals + 1));
         Integer parsedLevel = parseCanonicalInt(levelText);
         if (parsedLevel == null) {
@@ -225,6 +224,28 @@ public final class DynamicLightPolicy {
             end--;
         }
         return text.substring(start, end);
+    }
+
+    /**
+     * ASCII-only lowercasing for override names. Names are
+     * case-insensitive in ASCII, but Unicode lowercasing also folds
+     * the Kelvin sign (U+212A), so a kelvin spelling such as
+     * {@code minecraft:dar\u212A_oak} landed as {@code minecraft:dark_oak}
+     * and a kelvin entity lookup resolved as the plain name, instead of
+     * staying a differing name like other Unicode spellings.
+     */
+    private static String asciiLower(String value) {
+        StringBuilder lowered = null;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                if (lowered == null) {
+                    lowered = new StringBuilder(value);
+                }
+                lowered.setCharAt(i, (char) (c + ('a' - 'A')));
+            }
+        }
+        return lowered == null ? value : lowered.toString();
     }
 
     private static boolean isAsciiWhitespace(char c) {
