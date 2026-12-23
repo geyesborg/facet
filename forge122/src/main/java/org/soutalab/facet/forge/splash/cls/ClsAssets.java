@@ -11,7 +11,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -104,7 +103,11 @@ final class ClsAssets {
         // 1.12.2 ResourceLocation lowercases the namespace, so a pack writing
         // CustomLoadingScreen:pixel.png names the customloadingscreen assets.
         // The path stays case-sensitive: zip entries and files are.
-        namespace = namespace.toLowerCase(Locale.ROOT);
+        // ASCII-only: String.toLowerCase also folds the Kelvin sign to k,
+        // so a minecraf\u212a namespace passed the check below as minecraft
+        // and read that namespace's assets instead of being rejected like
+        // any other non-ASCII namespace spelling.
+        namespace = asciiLower(namespace);
         if (!namespace.matches("[a-z0-9_.-]+") || !safe(namespace) || !safe(path)) {
             throw new IOException("invalid resource path");
         }
@@ -133,6 +136,15 @@ final class ClsAssets {
         try (InputStream input = defaults.open(namespace, path)) {
             return input == null ? null : readBytes(input, limit);
         }
+    }
+
+    private static String asciiLower(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            out.append(c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c);
+        }
+        return out.toString();
     }
 
     static boolean safe(String path) {
