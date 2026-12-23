@@ -45,9 +45,9 @@ public final class PendingOptionValues implements OptionValues {
 			// padded) is that boolean, so the pending view cannot read
 			// as the default what materialize() applies as the value.
 			String token = asciiTrim(value);
-			if (token.equalsIgnoreCase("true") || token.equals("1")) {
+			if (equalsAsciiIgnoreCase(token, "true") || token.equals("1")) {
 				actualValue = true;
-			} else if (token.equalsIgnoreCase("false") || token.equals("0")) {
+			} else if (equalsAsciiIgnoreCase(token, "false") || token.equals("0")) {
 				actualValue = false;
 			} else {
 				// An unreadable pending value resets the option, like addAll.
@@ -165,6 +165,23 @@ public final class PendingOptionValues implements OptionValues {
 		MutableOptionValues values = applied.mutableCopy();
 		values.addAll(pending);
 		return values;
+	}
+
+	/** ASCII case-insensitive match only: equalsIgnoreCase also folds Unicode case (long-s to s). */
+	private static boolean equalsAsciiIgnoreCase(String token, String ascii) {
+		if (token.length() != ascii.length()) {
+			return false;
+		}
+		for (int i = 0; i < ascii.length(); i++) {
+			char c = token.charAt(i);
+			if (c >= 'A' && c <= 'Z') {
+				c = (char) (c + ('a' - 'A'));
+			}
+			if (c != ascii.charAt(i)) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/** Trims ASCII whitespace only; control pads stay part of the token. */
