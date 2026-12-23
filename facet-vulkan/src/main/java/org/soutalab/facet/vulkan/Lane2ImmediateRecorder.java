@@ -3983,7 +3983,19 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * "false". Package-private and static so the default is pinned without a device.
      */
     static boolean facet$terrainToBoundTargetEnabled(String property) {
-        return !"false".equalsIgnoreCase(property);
+        if (property == null || property.length() != "false".length()) {
+            return true;
+        }
+        for (int i = 0; i < property.length(); i++) {
+            char c = property.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                c = (char) (c + ('a' - 'A'));
+            }
+            if (c != "false".charAt(i)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     long terrainPassesToBoundTarget;
