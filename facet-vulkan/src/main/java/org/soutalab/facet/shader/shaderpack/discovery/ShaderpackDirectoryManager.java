@@ -130,14 +130,33 @@ public class ShaderpackDirectoryManager {
 	}
 
 	/**
-	 * Whether {@code path} is a {@code shaders} directory in any case: a
-	 * Windows-authored pack shipping {@code SHADERS/} in a zip or on a
-	 * case-sensitive filesystem was hidden from the pack list entirely,
-	 * while the {@code .ZIP} extension beside it is already any-case.
+	 * Whether {@code path} is a {@code shaders} directory in any ASCII
+	 * case: a Windows-authored pack shipping {@code SHADERS/} in a zip or
+	 * on a case-sensitive filesystem was hidden from the pack list
+	 * entirely, while the {@code .ZIP} extension beside it is already
+	 * any-case. ASCII only: {@code equalsIgnoreCase} also folds Unicode
+	 * case, so a long-s spelling of the folder counted as a valid pack
+	 * instead of staying invalid like any other mistyped folder name.
 	 */
 	private static boolean isShadersDirectory(Path path) {
 		Path fileName = path.getFileName();
-		return fileName != null && fileName.toString().equalsIgnoreCase("shaders");
+		return fileName != null && asciiEqualsIgnoreCase("shaders", fileName.toString());
+	}
+
+	private static boolean asciiEqualsIgnoreCase(String expected, String actual) {
+		if (expected.length() != actual.length()) {
+			return false;
+		}
+		for (int i = 0; i < expected.length(); i++) {
+			if (asciiLower(expected.charAt(i)) != asciiLower(actual.charAt(i))) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static char asciiLower(char c) {
+		return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
 	}
 
 	/**
