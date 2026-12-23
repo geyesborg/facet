@@ -165,8 +165,7 @@ public final class CtmAtlas {
             var names = new HashSet<TileRef>();
             var compact = new HashMap<List<TileRef>, List<TileRef>>();
             for (var rule : scanned.index().ctmRules()) {
-                if (rule.rule().method() == CtmRule.Method.OVERLAY
-                        || rule.rule().method() == CtmRule.Method.UNKNOWN
+                if (rule.rule().method() == CtmRule.Method.UNKNOWN
                         || (rule.rule().method().isOverlayVariant() && !rule.cutoutOverlay())) {
                     continue;
                 }

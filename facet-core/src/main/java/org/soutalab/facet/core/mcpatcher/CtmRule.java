@@ -214,14 +214,15 @@ public record CtmRule(
 
         /**
          * Whether this method draws its tile as a second quad over the base face
-         * instead of replacing the base tile: the {@code overlay_*} variants.
+         * instead of replacing the base tile: the plain {@code overlay} method
+         * and the {@code overlay_*} variants.
          * Every partition point (atlas registration, resolver split, general-pool
          * forcing) keys off this, so a new variant cannot leak into the
          * replacement route and swap the base texture for the overlay tile.
          */
         public boolean isOverlayVariant() {
-            return this == OVERLAY_CTM || this == OVERLAY_RANDOM || this == OVERLAY_REPEAT
-                    || this == OVERLAY_FIXED;
+            return this == OVERLAY || this == OVERLAY_CTM || this == OVERLAY_RANDOM
+                    || this == OVERLAY_REPEAT || this == OVERLAY_FIXED;
         }
 
         static Method parse(String s) {
