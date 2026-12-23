@@ -242,8 +242,30 @@ public final class PropertiesTokenizer {
 		return splitBaseEntry(entry, baseEntry, nbtProperties);
 	}
 
-	private static boolean startsWithNumeric(String segment) {
-		return !segment.isEmpty() && Character.isDigit(segment.charAt(0));
+	// The segment after the first colon is metadata only when it is
+	// spelled like metadata: plain ASCII digits, or a comma list
+	// opening with a digit (comma is not a path character, so a
+	// garbled list still refuses in parsePlainMeta). Routing on the
+	// first character alone (Character.isDigit) read a digit-leading
+	// modded path (mymod:2cool_block, with or without a following
+	// meta/state segment) as metadata for minecraft:mymod and
+	// refused the whole entry; a Unicode-digit segment likewise
+	// refused instead of staying a distinct unmatched name like
+	// stone:+1 already does.
+	private static boolean isMetaSegment(String segment) {
+		if (segment.isEmpty() || segment.charAt(0) < '0' || segment.charAt(0) > '9') {
+			return false;
+		}
+		if (segment.indexOf(',') >= 0) {
+			return true;
+		}
+		for (int i = 1; i < segment.length(); i++) {
+			char c = segment.charAt(i);
+			if (c < '0' || c > '9') {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	private static ParsedBlockIdentifier splitBaseEntry(String entry, String baseEntry, Map<String, NbtValue> nbtProperties) {
@@ -284,7 +306,7 @@ public final class PropertiesTokenizer {
 		}
 
 		if (splitStates.length == 2
-			&& !startsWithNumeric(splitStates[1])
+			&& !isMetaSegment(splitStates[1])
 			&& !splitStates[1].contains("=")) {
 			return new ParsedBlockIdentifier(
 				new NamespacedId(splitStates[0], splitStates[1]),
@@ -300,7 +322,7 @@ public final class PropertiesTokenizer {
 		if (splitStates.length == 2) {
 			id = new NamespacedId("minecraft", splitStates[0]);
 			statesStart = 1;
-		} else if (startsWithNumeric(splitStates[1]) || splitStates[1].contains("=")) {
+		} else if (isMetaSegment(splitStates[1]) || splitStates[1].contains("=")) {
 			id = new NamespacedId("minecraft", splitStates[0]);
 			statesStart = 1;
 		} else {
@@ -373,9 +395,8 @@ public final class PropertiesTokenizer {
 	// One metadata id: plain ASCII digits, with a leading '-' only
 	// before a non-zero value. Integer.parseInt alone also accepts a
 	// leading '+' (stone:+1), signed zero (stone:-0) and non-ASCII
-	// digits (Arabic-Indic, fullwidth - startsWithNumeric routes on
-	// Character.isDigit), landing each as the plain metadata id
-	// instead of refusing as malformed metadata like garbage does.
+	// digits (Arabic-Indic, fullwidth), landing each as the plain
+	// metadata id instead of refusing as malformed metadata like garbage does.
 	private static int parsePlainMeta(String text) {
 		int start = text.startsWith("-") ? 1 : 0;
 		if (start == text.length()) {
