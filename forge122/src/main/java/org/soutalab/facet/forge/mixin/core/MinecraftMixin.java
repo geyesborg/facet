@@ -47,8 +47,43 @@ public class MinecraftMixin {
      * because the launcher session measured the pump crash inside SDL on Wayland while the headless X11 leg does not, and
      * turning one flag off is the way to tell "the pump is the fault" from "the pump is a casualty" without a build.
      */
-    private static final boolean PUMP_IN_REDIRECT =
-            !"false".equalsIgnoreCase(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.pumpInRedirect", "true"));
+    private static final boolean PUMP_IN_REDIRECT = facet$pumpInRedirectEnabled(
+            org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.pumpInRedirect", "true"));
+
+    /**
+     * Whether a written {@code facet.vulkan.pumpInRedirect} value leaves the
+     * swap-redirect window-message pump enabled: only an ASCII any-case
+     * {@code false} disables it. {@code String.equalsIgnoreCase} also folds
+     * Unicode case, so a long-s spelling (fal\u017fe) disabled the pump
+     * instead of reading as an unrecognised value and staying enabled like
+     * any other mistyped opt-out. Pure; {@code @Unique} and private per the
+     * mixin visibility contract, so the contract test drives it by reflection.
+     */
+    @Unique
+    private static boolean facet$pumpInRedirectEnabled(String value) {
+        return !facet$asciiEqualsIgnoreCase("false", value);
+    }
+
+    @Unique
+    private static boolean facet$asciiEqualsIgnoreCase(String expected, String value) {
+        if (value == null || value.length() != expected.length()) {
+            return false;
+        }
+        for (int i = 0; i < expected.length(); i++) {
+            char a = expected.charAt(i);
+            char b = value.charAt(i);
+            if (a >= 'A' && a <= 'Z') {
+                a = (char) (a + ('a' - 'A'));
+            }
+            if (b >= 'A' && b <= 'Z') {
+                b = (char) (b + ('a' - 'A'));
+            }
+            if (a != b) {
+                return false;
+            }
+        }
+        return true;
+    }
 
     @org.spongepowered.asm.mixin.injection.Redirect(method = {"resize(II)V", "func_71370_a(II)V"},
             at = @At(value = "FIELD", opcode = Opcodes.PUTFIELD,
