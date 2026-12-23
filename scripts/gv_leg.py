@@ -355,6 +355,60 @@ def jfr_attach(plan: Plan) -> dict:
             "output": (done.stdout + done.stderr).strip()[:400]}
 
 
+# The gate leg tick-attribution bundle (q-facet-v040-2570, brief: facet-tickseat-0415 RESULT S4).
+# A leg whose name carries "gate" is a release-gate measurement: its warm-window tick-frame
+# residual (gate2rem7: TickFrame P95 - PlainFrame P95 = +15.462 ms, of which ~+10.2 ms was
+# unattributable) can only be attributed when the tick instruments are on. They were not in
+# gate2rem7's bundle, so the residual stayed unmeasured rather than zero. Gate legs therefore
+# get the tick instruments by default here - the instruments themselves (TickTimings,
+# FrameTailTimings) are unchanged; this only arms and transcribes them. A key the caller named
+# explicitly always wins over the bundle default.
+GATE_TICK_HARNESS_DEFAULTS = {
+    "tickTimings": "true",
+    "tickSplit2": "true",
+    "tickTimingsCpu": "true",
+    # TickTimings' own default window is [400,600); the gate warm window is worldTicks 400-650.
+    "tickTimingsFrom": "400",
+    "tickTimingsTo": "650",
+    # FrameTailTimings only measures on a run that already pays for the frame budget.
+    "frameBudget": "true",
+}
+# FrameTailTimings is armed by a probe token, not a harness key; its warm-tick is aligned to
+# the gate window's first tick so warm rows draw on the dedicated warm line budget.
+GATE_FRAME_TAIL_PROBES = "facet.vulkan.frameTail,facet.vulkan.frameTailWarmTick=400"
+# Evidence lines a gate leg's console must carry for its RESULT/extract transcription to be
+# complete. gate2rem7's extract missed FACET_FRAME_TICK_PERCENTILES entirely and, with the
+# tick instruments off, had no SPLIT2 / FRAME_TAIL rows at all.
+GATE_EVIDENCE_TAGS = ("FACET_TICK_SPLIT", "FACET_TICK_SPLIT2", "FACET_FRAME_TAIL",
+                      "FACET_FRAME_TICK_PERCENTILES")
+
+
+def is_gate_leg(leg: str) -> bool:
+    return "gate" in leg
+
+
+def apply_gate_instruments(leg: str, harness_entries: dict, kept_extras: list) -> bool:
+    """Arm the gate tick-attribution bundle in place; True when the leg is a gate leg."""
+    if not is_gate_leg(leg):
+        return False
+    for key, value in GATE_TICK_HARNESS_DEFAULTS.items():
+        harness_entries.setdefault(key, value)
+    for i, arg in enumerate(kept_extras):
+        if arg.startswith("-Dfacet.debug.probes="):
+            tokens = arg.partition("=")[2]
+            if "facet.vulkan.frameTail" not in tokens:
+                kept_extras[i] = arg + "," + GATE_FRAME_TAIL_PROBES
+            return True
+    kept_extras.append("-Dfacet.debug.probes=" + GATE_FRAME_TAIL_PROBES)
+    return True
+
+
+def missing_gate_evidence(console: str) -> list[str]:
+    """Gate evidence tags absent from a run's console text (empty list = transcription complete)."""
+    return [tag for tag in GATE_EVIDENCE_TAGS
+            if not re.search(re.escape(tag) + r"(?![A-Z0-9_])", console)]
+
+
 def make_plan(leg: str, jar_dir: Path, mode: str, gpu: str, duration: int,
               extras: list[str], *, root: Path | None = None) -> Plan:
     if sys.platform != "linux":
@@ -534,6 +588,7 @@ def make_plan(leg: str, jar_dir: Path, mode: str, gpu: str, duration: int,
     # names only what is this leg's own - the scene it drives and where its frame dumps land - plus any
     # harness keys its extra arguments named (an extra naming one wins over the mode's own scene). The
     # launch surface is the one master switch.
+    apply_gate_instruments(leg, harness_entries, kept_extras)
     harness_entries = {"scene": scene, "frameDumpDir": str(paths["game"] / "framedump"), **harness_entries}
     harness_properties = "".join(f"{name}={value}\n" for name, value in harness_entries.items())
     harness_file = gv / f"{leg}-harness.properties"
@@ -775,6 +830,11 @@ def postcheck(plan: Plan, harness_code: int) -> dict:
             loss_problems, loss_breakdown = loss_counter_gate.check(console)
             result["lossCounters"] = loss_breakdown
             problems.extend(loss_problems)
+        if is_gate_leg(plan.leg):
+            missing = missing_gate_evidence(console)
+            if missing:
+                problems.append("gate leg tick-attribution evidence is incomplete; "
+                                "missing console lines: " + ", ".join(missing))
         if not (plan.paths["game"] / "logs/latest.log").is_file():
             problems.append("the game validation log is missing")
         if type(fixture.get("sceneGuiStage")) is not bool:
