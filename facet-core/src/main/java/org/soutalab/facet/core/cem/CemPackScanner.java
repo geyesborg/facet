@@ -15,7 +15,7 @@ import org.soutalab.facet.core.mcpatcher.PackResourceSource;
  * Scans a {@link PackResourceSource} for G5 CEM {@code .jem} models exclusively under
  * {@code assets/minecraft/optifine/cem/<modelName>.jem} ({@code mcpatcher/cem} is ignored per G5).
  * The {@code assets/optifine/cem} folder segments and the extension are
- * recognised case-insensitively ({@code ASSETS/minecraft/OPTIFINE/CEM/cow.JEM}
+ * recognised in any ASCII case ({@code ASSETS/minecraft/OPTIFINE/CEM/cow.JEM}
  * loads; the canonical lowercase folder wins when both spellings ship,
  * folder rank outranking extension), while the {@code minecraft}
  * namespace and the model stem stay exact
@@ -115,7 +115,9 @@ public final class CemPackScanner {
     /**
      * Spelling rank of a path under the CEM folders, or {@code -1} when it
      * is not under them. The {@code minecraft} namespace stays exact; the
-     * {@code assets/optifine/cem} segments are recognised in any case (a
+     * {@code assets/optifine/cem} segments are recognised in any ASCII
+     * case only, so Unicode folds ({@code a\u017fsets}, {@code opt\u0131fine})
+     * stay dead like other mistyped segments (a
      * Windows-authored pack may ship {@code ASSETS/minecraft/OPTIFINE/CEM/}
      * in a zip or on a case-sensitive filesystem, as Sky/Mob already
      * accept for {@code assets}). Folder rank outranks extension rank, so
@@ -126,10 +128,10 @@ public final class CemPackScanner {
         String assets = "assets/minecraft/";
         String folders = "optifine/cem/";
         if (path.length() < CEM_PREFIX.length()
-                || !path.regionMatches(true, 0, "assets", 0, "assets".length())
+                || !asciiRegionMatchesIgnoreCase(path, 0, "assets")
                 || !path.regionMatches(false, "assets".length(), "/minecraft/",
                         0, "/minecraft/".length())
-                || !path.regionMatches(true, assets.length(), folders, 0, folders.length())) {
+                || !asciiRegionMatchesIgnoreCase(path, assets.length(), folders)) {
             return -1;
         }
         int folderRank = 0;
@@ -148,14 +150,40 @@ public final class CemPackScanner {
     }
 
     /**
-     * Whether {@code path} carries the {@code .jem} extension in any case
+     * Whether {@code path} carries the {@code .jem} extension in any ASCII case
      * (Windows-authored packs ship {@code cow.JEM}); the model stem itself
      * stays exact, so {@code Cow.jem} is still a distinct model name.
      */
     private static boolean endsWithJem(String path) {
         return path.length() >= JEM_SUFFIX.length()
-                && path.regionMatches(true, path.length() - JEM_SUFFIX.length(),
-                        JEM_SUFFIX, 0, JEM_SUFFIX.length());
+                && asciiRegionMatchesIgnoreCase(path,
+                        path.length() - JEM_SUFFIX.length(), JEM_SUFFIX);
+    }
+
+    /**
+     * ASCII-only case-insensitive region match: the ignore-case region
+     * match also folds Unicode case, so a long-s {@code a\u017fsets} or
+     * dotless-i {@code opt\u0131fine} folder would load as the known
+     * spelling instead of staying dead like other mistyped segments.
+     */
+    private static boolean asciiRegionMatchesIgnoreCase(String s, int offset, String target) {
+        if (offset < 0 || offset + target.length() > s.length()) {
+            return false;
+        }
+        for (int i = 0; i < target.length(); i++) {
+            char a = s.charAt(offset + i);
+            char b = target.charAt(i);
+            if (a >= 'A' && a <= 'Z') {
+                a = (char) (a + ('a' - 'A'));
+            }
+            if (b >= 'A' && b <= 'Z') {
+                b = (char) (b + ('a' - 'A'));
+            }
+            if (a != b) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
