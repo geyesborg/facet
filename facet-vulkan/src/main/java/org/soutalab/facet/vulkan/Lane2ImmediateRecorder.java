@@ -17948,7 +17948,31 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * {@code -Dfacet.vulkan.presentUnbindFlushGuard=false}.
      */
     static final boolean PRESENT_UNBIND_FLUSH_GUARD =
-            !"false".equalsIgnoreCase(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.presentUnbindFlushGuard", "true"));
+            facet$presentUnbindFlushGuardEnabled(
+                    org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.presentUnbindFlushGuard", "true"));
+
+    /**
+     * Pure parse for {@link #PRESENT_UNBIND_FLUSH_GUARD}: on unless the value is an ASCII
+     * any-case {@code false}. {@code String.equalsIgnoreCase} also folds Unicode
+     * case, so a long-s spelling (fal\u017fe) turned
+     * the present-unbind flush guard off instead of reading as an unrecognised value and
+     * staying on like any other non-{@code false} value.
+     */
+    static boolean facet$presentUnbindFlushGuardEnabled(String value) {
+        if (value == null || value.length() != "false".length()) {
+            return true;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                c = (char) (c + ('a' - 'A'));
+            }
+            if (c != "false".charAt(i)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
 
     /** Set across {@code bindFramebuffer(0L, false)} while leaving the main framebuffer. */
