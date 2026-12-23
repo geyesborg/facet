@@ -57,11 +57,75 @@ public abstract class EntityItemRangeMixin {
     }
 
     /** Angelica's base range for a dropped item, in blocks. */
-    private static final double FACET_BASE_BLOCKS =
-            Double.parseDouble(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.droppedItemRangeBlocks", "32"));
+    private static final double FACET_BASE_BLOCKS = facet$droppedItemRangeBlocks(
+            org.soutalab.facet.core.FacetDebugFlags.probeString("facet.droppedItemRangeBlocks"));
     /** Items drawn per tick before the range starts shrinking; Angelica's hard ceiling is 2048 items. */
-    private static final int FACET_SOFT_CAP =
-            Integer.parseInt(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.droppedItemRangeSoftCap", "256"));
+    private static final int FACET_SOFT_CAP = facet$droppedItemRangeSoftCap(
+            org.soutalab.facet.core.FacetDebugFlags.probeString("facet.droppedItemRangeSoftCap"));
+
+    /**
+     * Pure parse for {@link #FACET_BASE_BLOCKS}: plain ASCII decimal above
+     * zero (fraction/exponent kept), else the 32-block default. Bare
+     * {@code Double.parseDouble} in the static initialiser threw on a garbled
+     * knob during class load - even with the kill switch off - and landed
+     * {@code NaN} (hides every dropped item), {@code Infinity} (defeats the
+     * shrink), negatives (sign erased by {@code cap * cap}) and hex-float /
+     * {@code d}-suffix / control-padded spellings as canonical ranges. Pure;
+     * {@code @Unique} and private per the mixin visibility contract.
+     */
+    @Unique
+    private static double facet$droppedItemRangeBlocks(String value) {
+        if (value == null) {
+            return 32.0;
+        }
+        String token = facet$asciiTrim(value);
+        if (!token.matches("[0-9]+(\\.[0-9]*)?([eE][+-]?[0-9]+)?|\\.[0-9]+([eE][+-]?[0-9]+)?")) {
+            return 32.0;
+        }
+        double parsed = Double.parseDouble(token);
+        return Double.isFinite(parsed) && parsed > 0 ? parsed : 32.0;
+    }
+
+    /**
+     * Pure parse for {@link #FACET_SOFT_CAP}: plain ASCII digits above zero,
+     * else the 256 default. Bare {@code Integer.parseInt} threw on a garbled
+     * or overflowing knob during class load, landed plus-signed/Unicode-digit
+     * spellings as canonical, and a zero/negative cap broke the shrink math
+     * (immediate floor, or {@code sqrt} of a negative making the cap
+     * {@code NaN} and hiding every dropped item).
+     */
+    @Unique
+    private static int facet$droppedItemRangeSoftCap(String value) {
+        if (value == null) {
+            return 256;
+        }
+        String token = facet$asciiTrim(value);
+        if (!token.matches("[0-9]+")) {
+            return 256;
+        }
+        try {
+            int parsed = Integer.parseInt(token);
+            return parsed > 0 ? parsed : 256;
+        } catch (NumberFormatException overflow) {
+            return 256;
+        }
+    }
+
+    // Probe whitespace is ASCII: String.trim/Double.parseDouble also strip
+    // control pads, landing a control-padded knob as canonical.
+    @Unique
+    private static String facet$asciiTrim(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && " \t\n\u000b\f\r".indexOf(value.charAt(start)) >= 0) {
+            start++;
+        }
+        while (end > start && " \t\n\u000b\f\r".indexOf(value.charAt(end - 1)) >= 0) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
     /** Floor the shrink never goes below - nearer items keep drawing even in a flood. */
     private static final double FACET_MIN_BLOCKS = 4.0;
 
