@@ -45,6 +45,13 @@ class BoundTargetRouteDefaultTest {
         assertFalse(Lane2ImmediateRecorder.facet$terrainToBoundTargetEnabled("False"));
     }
 
+    /** Case folding is ASCII-only: a long-s spelling is not the opt-out. */
+    @Test
+    void longSSpellingStaysOn() {
+        assertTrue(Lane2ImmediateRecorder.facet$terrainToBoundTargetEnabled("fal\u017fe"));
+        assertTrue(Lane2ImmediateRecorder.facet$terrainToBoundTargetEnabled("FAL\u017fE"));
+    }
+
     /**
      * The wiring, executed: the field the route actually consults holds the pure rule applied to
      * the live property with "true" as the absent value. If the field went back to an opt-in read
