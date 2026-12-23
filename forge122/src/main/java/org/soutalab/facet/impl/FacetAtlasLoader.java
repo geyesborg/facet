@@ -46,7 +46,26 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class FacetAtlasLoader {
     private static final Logger LOGGER = LogManager.getLogger("FacetAtlasLoader");
-    public static final boolean ENABLED = !"false".equals(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.parallelAtlas", "true"));
+    public static final boolean ENABLED = parallelAtlasEnabled(System.getProperty("facet.parallelAtlas"),
+            org.soutalab.facet.core.FacetDebugFlags.probeString("facet.parallelAtlas"));
+
+    /**
+     * Pure parse for {@link #ENABLED}: the direct {@code -Dfacet.parallelAtlas} property wins over
+     * the {@code -Dfacet.debug.probes} token. This key was previously read only through
+     * {@code FacetDebugFlags.probeString}, which searches the probes token list and never the
+     * direct property, so the documented {@code -Dfacet.parallelAtlas=false} kill switch was
+     * silently ignored and parallel sprite loading could not be turned off. The key is now
+     * registered in {@code FacetDebugFlags.REGISTERED_PROPERTIES} and read directly here,
+     * following the vsync/asyncCompute precedents; the probes-token spelling stays as a
+     * fallback so existing leg args keep working. The value resolves through the shared
+     * {@code DebugProps} grammar with an on default: {@code false} (any case, ASCII-padded)
+     * and {@code 0} disable, while absent, {@code true}/{@code 1} and unrecognised values
+     * leave parallel loading on exactly as before.
+     */
+    static boolean parallelAtlasEnabled(String directValue, String probeValue) {
+        return org.soutalab.facet.core.DebugProps.parse(directValue != null ? directValue : probeValue, true);
+    }
+
     private static final int WORKERS = Math.max(1, Math.min(8, Runtime.getRuntime().availableProcessors() - 1));
     private static final ExecutorService POOL = Executors.newFixedThreadPool(WORKERS, new ThreadFactory() {
         private final AtomicInteger counter = new AtomicInteger();
