@@ -21,6 +21,7 @@ import org.soutalab.facet.core.shader.PackExecutionPlan.PackUniformLayout;
 import org.soutalab.facet.core.shader.PackStageSlice;
 import org.soutalab.facet.core.shader.PackExecutionPlan.PackUniformLayout.UniformField;
 import org.soutalab.facet.core.shader.PackExecutionPlan.PackUniformLayout.UniformType;
+import org.soutalab.facet.shader.model.FloatSupplier;
 import org.soutalab.facet.shader.model.UniformHolder;
 import org.soutalab.facet.shader.model.UniformUpdateFrequency;
 import org.soutalab.facet.shader.parsing.BiomeCategories;
@@ -34,6 +35,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.IntSupplier;
+import java.util.function.Supplier;
 
 public final class Std140UniformPacker {
 
@@ -68,8 +71,38 @@ public final class Std140UniformPacker {
      */
     private long customUniformsFrameId = -1L;
 
+    /**
+     * The active-state holder the stareval builtin inputs read through
+     * (issue #4290). The inputs are registered once, at pack compile time,
+     * against the live {@code ShaderFrameState}; on the default-ON pack
+     * worker path {@link #writeFrame} instead records a frozen copy of the
+     * frame, so the holder is pointed at the {@code state} handed to
+     * {@code writeFrame} for the duration of
+     * {@link CustomUniforms#updateAll()} and restored afterwards. Custom
+     * uniforms therefore evaluate against exactly the same frame state -
+     * frozen built-ins, rebased shadow matrices and the polled
+     * {@code centerDepthSmooth} included - as the built-in UBO fields the
+     * same {@code writeFrame} writes, instead of racing the main thread's
+     * next-frame mutations of the live state.
+     */
+    static final class ActiveState {
+        ShaderFrameState state;
+
+        ActiveState(ShaderFrameState initial) {
+            this.state = Objects.requireNonNull(initial, "initial state");
+        }
+    }
+
+    private final ActiveState activeState;
+
     private Std140UniformPacker(PackUniformLayout layout, List<BoundField> boundFields,
                                 CustomUniforms customUniforms, List<String> unsuppliedUniforms) {
+        this(layout, boundFields, customUniforms, unsuppliedUniforms, null);
+    }
+
+    private Std140UniformPacker(PackUniformLayout layout, List<BoundField> boundFields,
+                                CustomUniforms customUniforms, List<String> unsuppliedUniforms,
+                                ActiveState activeState) {
         this.layout = layout;
         this.boundFields = boundFields.toArray(new BoundField[0]);
         List<BoundField> sliced = new ArrayList<>();
@@ -81,6 +114,7 @@ public final class Std140UniformPacker {
         this.stageDependentFields = sliced.toArray(new BoundField[0]);
         this.customUniforms = customUniforms;
         this.unsuppliedUniforms = List.copyOf(unsuppliedUniforms);
+        this.activeState = activeState;
     }
 
     public PackUniformLayout layout() {
@@ -130,7 +164,23 @@ public final class Std140UniformPacker {
                     + " is smaller than layout blockSizeBytes " + layout.blockSizeBytes());
         }
         if (customUniforms != null && ctx.frameId() != customUniformsFrameId) {
-            customUniforms.updateAll();
+            if (activeState != null) {
+                // Issue #4290: evaluate the custom uniforms against the
+                // state this write is for (the frozen frame state on the
+                // pack worker path), not the live state the inputs were
+                // registered against. Restored in finally so a throwing
+                // evaluation cannot leave the holder pointing at a stale
+                // frozen frame for the next caller.
+                ShaderFrameState previous = activeState.state;
+                activeState.state = state;
+                try {
+                    customUniforms.updateAll();
+                } finally {
+                    activeState.state = previous;
+                }
+            } else {
+                customUniforms.updateAll();
+            }
             customUniformsFrameId = ctx.frameId();
         }
         for (BoundField bf : boundFields) {
@@ -267,8 +317,12 @@ public final class Std140UniformPacker {
         registerBuiltins(b);
 
         CustomUniforms compiledCustom = null;
+        ActiveState activeState = null;
         if (customUniformsBuilder != null) {
-            compiledCustom = customUniformsBuilder.build(holder -> registerBuiltinInputsForStareval(holder, liveStateRef));
+            activeState = new ActiveState(liveStateRef);
+            ActiveState active = activeState;
+            compiledCustom = customUniformsBuilder.build(
+                    holder -> registerBuiltinInputsForStareval(holder, active));
             for (CachedUniform cu : compiledCustom.getExportedUniforms()) {
                 b.addCustom(cu);
             }
@@ -295,162 +349,162 @@ public final class Std140UniformPacker {
             }
             b.unsuppliedUniforms(unsupplied);
         }
-        return b.build(compiledCustom);
+        return b.build(compiledCustom, activeState);
     }
 
-    private static void registerBuiltinInputsForStareval(UniformHolder h, ShaderFrameState s) {
+    private static void registerBuiltinInputsForStareval(UniformHolder h, ActiveState active) {
         UniformUpdateFrequency perFrame = UniformUpdateFrequency.PER_FRAME;
-        h.uniform1f(perFrame, "viewWidth", () -> (float) s.viewWidth);
-        h.uniform1f(perFrame, "viewHeight", () -> (float) s.viewHeight);
-        h.uniform1f(perFrame, "aspectRatio", s::aspectRatio);
-        h.uniform1i(perFrame, "worldTime", s::worldTimeOfDay);
-        h.uniform1f(perFrame, "worldTimeSmooth", s::worldTimeSmoothOrRaw);
-        h.uniform1f(perFrame, "worldAgeSmooth", s::worldAgeSmoothOrRaw);
-        h.uniform1i(perFrame, "worldDay", () -> s.worldDay);
+        h.uniform1f(perFrame, "viewWidth", () -> (float) active.state.viewWidth);
+        h.uniform1f(perFrame, "viewHeight", () -> (float) active.state.viewHeight);
+        h.uniform1f(perFrame, "aspectRatio", (FloatSupplier) () -> active.state.aspectRatio());
+        h.uniform1i(perFrame, "worldTime", (IntSupplier) () -> active.state.worldTimeOfDay());
+        h.uniform1f(perFrame, "worldTimeSmooth", (FloatSupplier) () -> active.state.worldTimeSmoothOrRaw());
+        h.uniform1f(perFrame, "worldAgeSmooth", (FloatSupplier) () -> active.state.worldAgeSmoothOrRaw());
+        h.uniform1i(perFrame, "worldDay", () -> active.state.worldDay);
         // The wall-clock set Iris feeds per tick (IrisTimeUniforms):
         // currentDate/currentTime as ivec3, currentYearTime as ivec2 of
         // (seconds into year, seconds remaining in year). Unsupplied until
         // now - a declaring pack read the harvest's zeros.
-        h.uniform3i(perFrame, "currentDate", () -> s.currentDate);
-        h.uniform3i(perFrame, "currentTime", () -> s.currentTime);
-        h.uniform2i(perFrame, "currentYearTime", () -> s.currentYearTime);
-        h.uniform1i(perFrame, "moonPhase", () -> s.moonPhase);
-        h.uniform1f(perFrame, "sunAngle", () -> s.sunAngle);
-        h.uniform1f(perFrame, "shadowAngle", () -> s.shadowAngle);
-        h.uniform1f(perFrame, "skyAngle", () -> s.skyAngle);
-        h.uniform1f(perFrame, "frameTime", () -> s.frameTime);
-        h.uniform1f(perFrame, "frameTimeCounter", () -> s.frameTimeCounter);
-        h.uniform1i(perFrame, "frameCounter", () -> s.frameCounter);
-        h.uniform1f(perFrame, "rainStrength", () -> s.rainStrength);
-        h.uniform1f(perFrame, "wetness", () -> s.wetness);
-        h.uniform1f(perFrame, "thunderStrength", () -> s.thunderStrength);
-        h.uniform1i(perFrame, "isEyeInWater", () -> s.isEyeInWater);
-        h.uniform1f(perFrame, "nightVision", () -> s.nightVision);
-        h.uniform1f(perFrame, "blindness", () -> s.blindness);
-        h.uniform1f(perFrame, "darknessFactor", () -> s.darknessFactor);
-        h.uniform1f(perFrame, "screenBrightness", () -> s.screenBrightness);
+        h.uniform3i(perFrame, "currentDate", () -> active.state.currentDate);
+        h.uniform3i(perFrame, "currentTime", () -> active.state.currentTime);
+        h.uniform2i(perFrame, "currentYearTime", () -> active.state.currentYearTime);
+        h.uniform1i(perFrame, "moonPhase", () -> active.state.moonPhase);
+        h.uniform1f(perFrame, "sunAngle", () -> active.state.sunAngle);
+        h.uniform1f(perFrame, "shadowAngle", () -> active.state.shadowAngle);
+        h.uniform1f(perFrame, "skyAngle", () -> active.state.skyAngle);
+        h.uniform1f(perFrame, "frameTime", () -> active.state.frameTime);
+        h.uniform1f(perFrame, "frameTimeCounter", () -> active.state.frameTimeCounter);
+        h.uniform1i(perFrame, "frameCounter", () -> active.state.frameCounter);
+        h.uniform1f(perFrame, "rainStrength", () -> active.state.rainStrength);
+        h.uniform1f(perFrame, "wetness", () -> active.state.wetness);
+        h.uniform1f(perFrame, "thunderStrength", () -> active.state.thunderStrength);
+        h.uniform1i(perFrame, "isEyeInWater", () -> active.state.isEyeInWater);
+        h.uniform1f(perFrame, "nightVision", () -> active.state.nightVision);
+        h.uniform1f(perFrame, "blindness", () -> active.state.blindness);
+        h.uniform1f(perFrame, "darknessFactor", () -> active.state.darknessFactor);
+        h.uniform1f(perFrame, "screenBrightness", () -> active.state.screenBrightness);
         // The fixed-function alpha-test reference (OptiFine's alphaTestRef /
         // Iris CapturedRenderingState.getCurrentAlphaTest): unsupplied until
         // now, so a declaring pack read the harvest's zeros.
-        h.uniform1f(perFrame, "alphaTestRef", () -> s.alphaTestRef);
-        h.uniform1f(perFrame, "near", () -> s.nearPlane);
-        h.uniform1f(perFrame, "far", () -> s.farPlane);
-        h.uniform1f(perFrame, "centerDepthSmooth", () -> s.centerDepthSmooth);
-        h.uniform1f(perFrame, "cloudHeight", () -> s.cloudHeight);
-        h.uniform1f(perFrame, "eyeAltitude", () -> (float) s.cameraPosition.y);
-        h.uniform3d(perFrame, "cameraPosition", () -> new Vector3d(s.cameraPosition));
+        h.uniform1f(perFrame, "alphaTestRef", () -> active.state.alphaTestRef);
+        h.uniform1f(perFrame, "near", () -> active.state.nearPlane);
+        h.uniform1f(perFrame, "far", () -> active.state.farPlane);
+        h.uniform1f(perFrame, "centerDepthSmooth", () -> active.state.centerDepthSmooth);
+        h.uniform1f(perFrame, "cloudHeight", () -> active.state.cloudHeight);
+        h.uniform1f(perFrame, "eyeAltitude", () -> (float) active.state.cameraPosition.y);
+        h.uniform3d(perFrame, "cameraPosition", () -> new Vector3d(active.state.cameraPosition));
         // The eye spellings (Euphoria S2 supply): eyePosition is the eye's
         // absolute world position - in this host the eye is the camera - and
         // relativeEyePosition is that position relative to the integer block
         // origin the frame's relative coordinates hang off (cameraPositionInt),
         // the same split the cameraPositionFract input carries.
-        h.uniform3d(perFrame, "eyePosition", () -> new Vector3d(s.cameraPosition));
+        h.uniform3d(perFrame, "eyePosition", () -> new Vector3d(active.state.cameraPosition));
         h.uniform3d(perFrame, "relativeEyePosition", () -> new Vector3d(
-                s.cameraPosition.x - Math.floor(s.cameraPosition.x),
-                s.cameraPosition.y - Math.floor(s.cameraPosition.y),
-                s.cameraPosition.z - Math.floor(s.cameraPosition.z)));
-        h.uniform3d(perFrame, "previousCameraPosition", () -> new Vector3d(s.previousCameraPosition));
-        h.uniform3f(perFrame, "skyColor", s::skyColor);
-        h.uniform3f(perFrame, "fogColor", s::fogColor);
-        h.uniform1f(perFrame, "fogDensity", () -> s.fogDensity);
-        h.uniform1f(perFrame, "fogStart", () -> s.fogStart);
-        h.uniform1f(perFrame, "fogEnd", () -> s.fogEnd);
-        h.uniform1i(perFrame, "fogMode", () -> s.fogMode);
-        h.uniform1i(perFrame, "heldItemId", () -> s.heldItemId);
-        h.uniform1i(perFrame, "heldBlockLightValue", () -> s.heldBlockLightValue);
-        h.uniform1i(perFrame, "heldItemId2", () -> s.heldItemId2);
-        h.uniform1i(perFrame, "heldBlockLightValue2", () -> s.heldBlockLightValue2);
-        h.uniform1i(perFrame, "entityId", () -> s.entityId);
-        h.uniform1i(perFrame, "blockEntityId", () -> s.blockEntityId);
-        h.uniform1i(perFrame, "biome", () -> s.biomeId);
-        h.uniform1i(perFrame, "biome_category", () -> s.biomeCategory);
-        h.uniform1i(perFrame, "biome_precipitation", () -> s.biomePrecipitation);
-        h.uniform1f(perFrame, "temperature", () -> s.biomeTemperature);
-        h.uniform1f(perFrame, "rainfall", () -> s.biomeRainfall);
-        h.uniform1b(perFrame, "hideGUI", () -> s.hideGUI);
-        h.uniform1b(perFrame, "firstPersonCamera", () -> s.firstPersonCamera);
-        h.uniform1b(perFrame, "is_sneaking", () -> s.isSneaking);
-        h.uniform1b(perFrame, "is_sprinting", () -> s.isSprinting);
-        h.uniform1b(perFrame, "is_on_ground", () -> s.isOnGround);
-        h.uniform1b(perFrame, "is_spectator", () -> s.isSpectator);
+                active.state.cameraPosition.x - Math.floor(active.state.cameraPosition.x),
+                active.state.cameraPosition.y - Math.floor(active.state.cameraPosition.y),
+                active.state.cameraPosition.z - Math.floor(active.state.cameraPosition.z)));
+        h.uniform3d(perFrame, "previousCameraPosition", () -> new Vector3d(active.state.previousCameraPosition));
+        h.uniform3f(perFrame, "skyColor", (Supplier<Vector3fc>) () -> active.state.skyColor());
+        h.uniform3f(perFrame, "fogColor", (Supplier<Vector3fc>) () -> active.state.fogColor());
+        h.uniform1f(perFrame, "fogDensity", () -> active.state.fogDensity);
+        h.uniform1f(perFrame, "fogStart", () -> active.state.fogStart);
+        h.uniform1f(perFrame, "fogEnd", () -> active.state.fogEnd);
+        h.uniform1i(perFrame, "fogMode", () -> active.state.fogMode);
+        h.uniform1i(perFrame, "heldItemId", () -> active.state.heldItemId);
+        h.uniform1i(perFrame, "heldBlockLightValue", () -> active.state.heldBlockLightValue);
+        h.uniform1i(perFrame, "heldItemId2", () -> active.state.heldItemId2);
+        h.uniform1i(perFrame, "heldBlockLightValue2", () -> active.state.heldBlockLightValue2);
+        h.uniform1i(perFrame, "entityId", () -> active.state.entityId);
+        h.uniform1i(perFrame, "blockEntityId", () -> active.state.blockEntityId);
+        h.uniform1i(perFrame, "biome", () -> active.state.biomeId);
+        h.uniform1i(perFrame, "biome_category", () -> active.state.biomeCategory);
+        h.uniform1i(perFrame, "biome_precipitation", () -> active.state.biomePrecipitation);
+        h.uniform1f(perFrame, "temperature", () -> active.state.biomeTemperature);
+        h.uniform1f(perFrame, "rainfall", () -> active.state.biomeRainfall);
+        h.uniform1b(perFrame, "hideGUI", () -> active.state.hideGUI);
+        h.uniform1b(perFrame, "firstPersonCamera", () -> active.state.firstPersonCamera);
+        h.uniform1b(perFrame, "is_sneaking", () -> active.state.isSneaking);
+        h.uniform1b(perFrame, "is_sprinting", () -> active.state.isSprinting);
+        h.uniform1b(perFrame, "is_on_ground", () -> active.state.isOnGround);
+        h.uniform1b(perFrame, "is_spectator", () -> active.state.isSpectator);
         // The Iris-exclusive camelCase spelling of the same flag (the
         // OptiFine name is is_spectator): a pack written against Iris'
         // uniform index declares isSpectator, which no writer supplied and
         // so fell to the harvest's zero writer - always false under Iris
         // parity.
-        h.uniform1b(perFrame, "isSpectator", () -> s.isSpectator);
+        h.uniform1b(perFrame, "isSpectator", () -> active.state.isSpectator);
         // The Iris-exclusive elytra flag (IrisExclusiveUniforms): the flag
         // feeds the frame state's flying union but no uniform spelled it on
         // its own, so a pack declaring isElytraFlying fell to the zero writer.
-        h.uniform1b(perFrame, "isElytraFlying", () -> s.isElytraFlying);
+        h.uniform1b(perFrame, "isElytraFlying", () -> active.state.isElytraFlying);
         // The main-hand flag and the player entity's look vector: the block
         // writers below supply both to programs, but no stareval input was
         // registered, so a custom uniform reading either name dropped while
         // a program uniform read the live value. Same feeder values, same
         // types the packs declare (bool / vec3).
-        h.uniform1b(perFrame, "isRightHanded", () -> s.isRightHanded);
-        h.uniform3f(perFrame, "playerLookVector", () -> s.playerLookVector);
-        h.uniform1b(perFrame, "is_hurt", () -> s.isHurt);
-        h.uniform1b(perFrame, "is_invisible", () -> s.isInvisible);
-        h.uniform1b(perFrame, "is_burning", () -> s.isBurning);
-        h.uniform1f(perFrame, "playerMood", () -> s.playerMood);
-        h.uniform1f(perFrame, "currentPlayerHealth", () -> s.currentPlayerHealth);
-        h.uniform1f(perFrame, "maxPlayerHealth", () -> s.maxPlayerHealth);
-        h.uniform2i(perFrame, "eyeBrightness", () -> new Vector2i(s.eyeBrightnessBlock, s.eyeBrightnessSky));
-        h.uniform2i(perFrame, "eyeBrightnessSmooth", () -> new Vector2i((int) s.eyeBrightnessSmoothBlock, (int) s.eyeBrightnessSmoothSky));
-        h.uniformMatrix(perFrame, "gbufferModelView", s::gbufferModelView);
-        h.uniformMatrix(perFrame, "gbufferModelViewInverse", s::gbufferModelViewInverse);
-        h.uniformMatrix(perFrame, "gbufferPreviousModelView", s::gbufferPreviousModelView);
-        h.uniformMatrix(perFrame, "gbufferProjection", s::gbufferProjection);
-        h.uniformMatrix(perFrame, "gbufferProjectionInverse", s::gbufferProjectionInverse);
-        h.uniformMatrix(perFrame, "gbufferPreviousProjection", s::gbufferPreviousProjection);
-        h.uniformMatrix(perFrame, "shadowModelView", s::shadowModelView);
-        h.uniformMatrix(perFrame, "shadowModelViewInverse", s::shadowModelViewInverse);
-        h.uniformMatrix(perFrame, "shadowProjection", s::shadowProjection);
-        h.uniformMatrix(perFrame, "shadowProjectionInverse", s::shadowProjectionInverse);
+        h.uniform1b(perFrame, "isRightHanded", () -> active.state.isRightHanded);
+        h.uniform3f(perFrame, "playerLookVector", () -> active.state.playerLookVector);
+        h.uniform1b(perFrame, "is_hurt", () -> active.state.isHurt);
+        h.uniform1b(perFrame, "is_invisible", () -> active.state.isInvisible);
+        h.uniform1b(perFrame, "is_burning", () -> active.state.isBurning);
+        h.uniform1f(perFrame, "playerMood", () -> active.state.playerMood);
+        h.uniform1f(perFrame, "currentPlayerHealth", () -> active.state.currentPlayerHealth);
+        h.uniform1f(perFrame, "maxPlayerHealth", () -> active.state.maxPlayerHealth);
+        h.uniform2i(perFrame, "eyeBrightness", () -> new Vector2i(active.state.eyeBrightnessBlock, active.state.eyeBrightnessSky));
+        h.uniform2i(perFrame, "eyeBrightnessSmooth", () -> new Vector2i((int) active.state.eyeBrightnessSmoothBlock, (int) active.state.eyeBrightnessSmoothSky));
+        h.uniformMatrix(perFrame, "gbufferModelView", (Supplier<Matrix4fc>) () -> active.state.gbufferModelView());
+        h.uniformMatrix(perFrame, "gbufferModelViewInverse", (Supplier<Matrix4fc>) () -> active.state.gbufferModelViewInverse());
+        h.uniformMatrix(perFrame, "gbufferPreviousModelView", (Supplier<Matrix4fc>) () -> active.state.gbufferPreviousModelView());
+        h.uniformMatrix(perFrame, "gbufferProjection", (Supplier<Matrix4fc>) () -> active.state.gbufferProjection());
+        h.uniformMatrix(perFrame, "gbufferProjectionInverse", (Supplier<Matrix4fc>) () -> active.state.gbufferProjectionInverse());
+        h.uniformMatrix(perFrame, "gbufferPreviousProjection", (Supplier<Matrix4fc>) () -> active.state.gbufferPreviousProjection());
+        h.uniformMatrix(perFrame, "shadowModelView", (Supplier<Matrix4fc>) () -> active.state.shadowModelView());
+        h.uniformMatrix(perFrame, "shadowModelViewInverse", (Supplier<Matrix4fc>) () -> active.state.shadowModelViewInverse());
+        h.uniformMatrix(perFrame, "shadowProjection", (Supplier<Matrix4fc>) () -> active.state.shadowProjection());
+        h.uniformMatrix(perFrame, "shadowProjectionInverse", (Supplier<Matrix4fc>) () -> active.state.shadowProjectionInverse());
         // The block writers below carried these names without a stareval input
         // (diagnosis T1-2): a pack custom uniform whose expression reads the
         // celestial positions, the entity colour or the atlas extent could not
         // resolve them even though the block supplied them.
-        h.uniform3f(perFrame, "sunPosition", () -> s.sunPosition);
-        h.uniform3f(perFrame, "moonPosition", () -> s.moonPosition);
-        h.uniform3f(perFrame, "shadowLightPosition", () -> s.shadowLightPosition);
-        h.uniform3f(perFrame, "upPosition", () -> s.upPosition);
-        h.uniform4f(perFrame, "entityColor", s::entityColor);
-        h.uniform1f(perFrame, "darknessLightFactor", () -> s.darknessLightFactor);
-        h.uniform1i(perFrame, "currentRenderedItemId", () -> s.currentRenderedItemId);
+        h.uniform3f(perFrame, "sunPosition", () -> active.state.sunPosition);
+        h.uniform3f(perFrame, "moonPosition", () -> active.state.moonPosition);
+        h.uniform3f(perFrame, "shadowLightPosition", () -> active.state.shadowLightPosition);
+        h.uniform3f(perFrame, "upPosition", () -> active.state.upPosition);
+        h.uniform4f(perFrame, "entityColor", (Supplier<Vector4fc>) () -> active.state.entityColor());
+        h.uniform1f(perFrame, "darknessLightFactor", () -> active.state.darknessLightFactor);
+        h.uniform1i(perFrame, "currentRenderedItemId", () -> active.state.currentRenderedItemId);
         // The Iris-exclusive outlined-block pair: id through the pack's
         // block.properties map, position the player-space block center.
         // Unsupplied until now - declaring packs read the harvest's zeros.
-        h.uniform1i(perFrame, "currentSelectedBlockId", () -> s.currentSelectedBlockId);
-        h.uniform3f(perFrame, "currentSelectedBlockPos", () -> s.currentSelectedBlockPos);
-        h.uniform1i(perFrame, "fogShape", () -> s.fogShape);
-        h.uniform2i(perFrame, "atlasSize", () -> new Vector2i(s.atlasWidth, s.atlasHeight));
-        h.uniform1f(perFrame, "currentPlayerHunger", () -> s.currentPlayerHunger);
-        h.uniform1f(perFrame, "maxPlayerHunger", () -> s.maxPlayerHunger);
-        h.uniform1f(perFrame, "currentPlayerAir", () -> s.currentPlayerAir);
-        h.uniform1f(perFrame, "maxPlayerAir", () -> s.maxPlayerAir);
+        h.uniform1i(perFrame, "currentSelectedBlockId", () -> active.state.currentSelectedBlockId);
+        h.uniform3f(perFrame, "currentSelectedBlockPos", () -> active.state.currentSelectedBlockPos);
+        h.uniform1i(perFrame, "fogShape", () -> active.state.fogShape);
+        h.uniform2i(perFrame, "atlasSize", () -> new Vector2i(active.state.atlasWidth, active.state.atlasHeight));
+        h.uniform1f(perFrame, "currentPlayerHunger", () -> active.state.currentPlayerHunger);
+        h.uniform1f(perFrame, "maxPlayerHunger", () -> active.state.maxPlayerHunger);
+        h.uniform1f(perFrame, "currentPlayerAir", () -> active.state.currentPlayerAir);
+        h.uniform1f(perFrame, "maxPlayerAir", () -> active.state.maxPlayerAir);
         // The Iris-exclusive armor gauge (IrisExclusiveUniforms:
         // currentPlayerArmor = armorValue/50, maxPlayerArmor fixed 50): no
         // writer supplied either name, so declaring packs read zeros.
-        h.uniform1f(perFrame, "currentPlayerArmor", () -> s.currentPlayerArmor);
-        h.uniform1f(perFrame, "maxPlayerArmor", () -> s.maxPlayerArmor);
+        h.uniform1f(perFrame, "currentPlayerArmor", () -> active.state.currentPlayerArmor);
+        h.uniform1f(perFrame, "maxPlayerArmor", () -> active.state.maxPlayerArmor);
         // The camera position's split forms and the lightning position the
         // block writers below already carried (bundle L-H): a custom uniform
         // reading cameraPositionInt or lightningBoltPosition by name failed
         // to resolve even though the block supplied both.
         h.uniform3i(perFrame, "cameraPositionInt", () -> new Vector3i(
-                (int) Math.floor(s.cameraPosition.x),
-                (int) Math.floor(s.cameraPosition.y),
-                (int) Math.floor(s.cameraPosition.z)));
+                (int) Math.floor(active.state.cameraPosition.x),
+                (int) Math.floor(active.state.cameraPosition.y),
+                (int) Math.floor(active.state.cameraPosition.z)));
         h.uniform3i(perFrame, "previousCameraPositionInt", () -> new Vector3i(
-                (int) Math.floor(s.previousCameraPosition.x),
-                (int) Math.floor(s.previousCameraPosition.y),
-                (int) Math.floor(s.previousCameraPosition.z)));
-        h.uniform3f(perFrame, "cameraPositionFract", () -> fractOf(s.cameraPosition));
+                (int) Math.floor(active.state.previousCameraPosition.x),
+                (int) Math.floor(active.state.previousCameraPosition.y),
+                (int) Math.floor(active.state.previousCameraPosition.z)));
+        h.uniform3f(perFrame, "cameraPositionFract", () -> fractOf(active.state.cameraPosition));
         h.uniform3f(perFrame, "previousCameraPositionFract",
-                () -> fractOf(s.previousCameraPosition));
-        h.uniform4f(perFrame, "lightningBoltPosition", () -> s.lightningBoltPosition);
+                () -> fractOf(active.state.previousCameraPosition));
+        h.uniform4f(perFrame, "lightningBoltPosition", () -> active.state.lightningBoltPosition);
         // The biome comparison constants the packs' custom uniforms are
         // written against (Iris ShaderDoc, Biome Uniforms): CAT_* are the
         // BiomeCategories ordinals the biome_category input carries, PPT_*
@@ -464,7 +518,7 @@ public final class Std140UniformPacker {
         h.uniform1i(once, "PPT_NONE", () -> 0);
         h.uniform1i(once, "PPT_RAIN", () -> 1);
         h.uniform1i(once, "PPT_SNOW", () -> 2);
-        s.biomeIdsByDefine.forEach((define, id) -> h.uniform1i(once, define, () -> id));
+        active.state.biomeIdsByDefine.forEach((define, id) -> h.uniform1i(once, define, () -> id));
     }
 
     private static void registerBuiltins(Builder b) {
@@ -1198,6 +1252,10 @@ public final class Std140UniformPacker {
         }
 
         public Std140UniformPacker build(CustomUniforms customUniforms) {
+            return build(customUniforms, null);
+        }
+
+        Std140UniformPacker build(CustomUniforms customUniforms, ActiveState activeState) {
             int totalBytes = alignUp(cursor, 16);
             List<UniformField> uniformFields = new ArrayList<>(fields.size());
             List<BoundField> boundList = new ArrayList<>(fields.size());
@@ -1206,7 +1264,7 @@ public final class Std140UniformPacker {
                 boundList.add(bf);
             }
             return new Std140UniformPacker(new PackUniformLayout(uniformFields, totalBytes),
-                    boundList, customUniforms, unsuppliedUniforms);
+                    boundList, customUniforms, unsuppliedUniforms, activeState);
         }
     }
 }

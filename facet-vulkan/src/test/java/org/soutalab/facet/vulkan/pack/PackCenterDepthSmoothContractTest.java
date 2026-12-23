@@ -137,6 +137,42 @@ class PackCenterDepthSmoothContractTest {
         assertFalse(smoothing.initialized());
     }
 
+    // --------------------------------- non-pending slot seat (issue #4290)
+
+    @Test
+    void nonPendingSlotPreservesTheSmoothedValueOnAResetState() {
+        // The worker path copies the live state into a fresh frozen state
+        // every frame; the live centerDepthSmooth is never updated, so the
+        // frozen copy arrives reset to the 0.5f placeholder. A slot with no
+        // pending sample must still publish the series' current value.
+        CenterDepthSmoothing smoothing = new CenterDepthSmoothing();
+        smoothing.update(0.25f, 1.0f / 60.0f, PackCenterDepthSampler.HALF_LIFE_SECONDS);
+        ShaderFrameState reset = new ShaderFrameState();
+        assertEquals(0.5f, reset.centerDepthSmooth, EPS);
+        PackCenterDepthSampler.publishSmoothed(smoothing, reset);
+        assertEquals(0.25f, reset.centerDepthSmooth, EPS);
+    }
+
+    @Test
+    void nonPendingSlotWithNoSampleYetKeepsThePlaceholder() {
+        CenterDepthSmoothing smoothing = new CenterDepthSmoothing();
+        ShaderFrameState state = new ShaderFrameState();
+        PackCenterDepthSampler.publishSmoothed(smoothing, state);
+        assertEquals(0.5f, state.centerDepthSmooth, EPS);
+        assertFalse(smoothing.initialized());
+    }
+
+    @Test
+    void pollSamplePublishesOnTheNonPendingBranch() throws IOException {
+        String sampler = source("org/soutalab/facet/vulkan/pack/PackCenterDepthSampler.java");
+        int pendingGuard = sampler.indexOf("if (!pending[slot])");
+        int publish = sampler.indexOf("publishSmoothed(smoothing, state);", pendingGuard);
+        int pendingClear = sampler.indexOf("pending[slot] = false;", pendingGuard);
+        assertTrue(pendingGuard >= 0, "pollSample has the non-pending branch");
+        assertTrue(publish > pendingGuard && publish < pendingClear,
+                "the non-pending branch publishes the smoothed value before returning");
+    }
+
     @Test
     void smoothingIsEnabled() {
         assertTrue(PackCenterDepthSampler.HALF_LIFE_SECONDS > 0.0f,
