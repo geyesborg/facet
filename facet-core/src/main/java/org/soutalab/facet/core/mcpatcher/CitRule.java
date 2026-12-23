@@ -889,7 +889,11 @@ public record CitRule(
      * that can never match instead of naming the mistake.
      */
     private static String moddedEnchantmentName(String token) {
-        String name = asciiTrim(token).toLowerCase(Locale.ROOT);
+        // ASCII-only: String.toLowerCase also folds the Kelvin sign
+        // (U+212A) to k, so a kelvin-spelled namespace or path installed
+        // as the plain registry name instead of refusing as a garbled
+        // name, like the vanilla-name seat above.
+        String name = asciiLower(asciiTrim(token));
         int colon = name.indexOf(':');
         if (colon <= 0 || colon != name.lastIndexOf(':')) {
             return null;
