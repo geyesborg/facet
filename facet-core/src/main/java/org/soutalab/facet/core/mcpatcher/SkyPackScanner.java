@@ -89,7 +89,7 @@ public final class SkyPackScanner {
     }
 
     private record WorldDir(String namespace, String root, int dimension, String dirPath,
-            int spellingRank)
+            int spellingRank, int leadingZeros)
             implements Comparable<WorldDir> {
         @Override
         public int compareTo(WorldDir o) {
@@ -112,7 +112,11 @@ public final class SkyPackScanner {
         // One directory per (namespace, canonical root, dimension): when a
         // pack ships both the canonical lowercase folders and an uppercase
         // twin, the lowercase spelling wins deterministically instead of
-        // whichever path the source enumerates first.
+        // whichever path the source enumerates first. A leading-zero
+        // dimension twin (world01 beside world1) likewise loses to the
+        // canonical dimension spelling: it still loads on its own, but
+        // plain dirPath order seated it ahead of world1 ('0' < '1'), so
+        // the canonical folder was silently ignored when both shipped.
         Map<String, WorldDir> bestDirs = new LinkedHashMap<>();
         for (String raw : source.paths()) {
             String path = raw.replace('\\', '/');
@@ -121,9 +125,11 @@ public final class SkyPackScanner {
             if (wd != null) {
                 String key = wd.namespace() + "/" + wd.root() + "/" + wd.dimension();
                 WorldDir kept = bestDirs.get(key);
-                if (kept == null || wd.spellingRank() < kept.spellingRank()
-                        || (wd.spellingRank() == kept.spellingRank()
-                                && wd.dirPath().compareTo(kept.dirPath()) < 0)) {
+                if (kept == null || wd.leadingZeros() < kept.leadingZeros()
+                        || (wd.leadingZeros() == kept.leadingZeros()
+                                && (wd.spellingRank() < kept.spellingRank()
+                                        || (wd.spellingRank() == kept.spellingRank()
+                                                && wd.dirPath().compareTo(kept.dirPath()) < 0)))) {
                     bestDirs.put(key, wd);
                 }
             }
@@ -442,8 +448,17 @@ public final class SkyPackScanner {
         if (!worldSeg.startsWith("world")) {
             rank++;
         }
+        // Leading zeros in the dimension spelling (world01, world-01):
+        // a lone such folder still loads as that dimension, but it is a
+        // non-canonical twin when the plain spelling also ships, so the
+        // count ranks it behind the canonical folder in scan().
+        int leadingZeros = 0;
+        while (start + leadingZeros < dimText.length() - 1
+                && dimText.charAt(start + leadingZeros) == '0') {
+            leadingZeros++;
+        }
         String dirPath = seg[0] + "/" + seg[1] + "/" + seg[2] + "/" + seg[3] + "/" + worldSeg;
-        return new WorldDir(seg[1], root, dim, dirPath, rank);
+        return new WorldDir(seg[1], root, dim, dirPath, rank, leadingZeros);
     }
 
     // Folder segments and file extensions are fixed ASCII words
