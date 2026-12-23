@@ -57,7 +57,10 @@ class ShaderPropertiesKnownKeyUnicodeCaseFoldContractTest {
                         + "screen.Sub.column\u017f=2\n");
         assertEquals(Optional.empty(), p.getMainScreenColumnCount());
         assertTrue(p.getSubScreenColumnCount().isEmpty());
-        assertTrue(p.getUnknownKeys().contains("\u017fcreen.columns"));
+        // No unknownKeys assertion for the long-s key here: the
+        // screen. prefixed-list handler still claims it on this
+        // base (its Unicode fold is the separate #4161 seat), so
+        // it is handled-but-not-a-column-count, not unknown.
     }
 
     @Test
