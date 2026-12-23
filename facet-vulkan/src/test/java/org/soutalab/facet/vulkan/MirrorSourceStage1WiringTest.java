@@ -37,8 +37,12 @@ final class MirrorSourceStage1WiringTest {
     void mirrorSourceBoundAndWatchArePropertiesAtTheirSeats() throws IOException {
         String source = read(REGISTRY);
 
-        assertTrue(source.contains("Integer.getInteger(\"facet.debug.mirrorSourceLogLimit\""),
+        assertTrue(source.contains(
+                        "mirrorSourceLogLimit(System.getProperty(\"facet.debug.mirrorSourceLogLimit\"))"),
                 "the MIRROR_SOURCE line bound is the facet.debug.mirrorSourceLogLimit property");
+        assertTrue(source.contains("DebugProps.parseInt(raw, MIRROR_SOURCE_LOG_DEFAULT)"),
+                "the bound resolves through the tree numeric-knob grammar, so a padded "
+                        + "value counts instead of silently resolving to the default");
         assertTrue(source.contains("System.getProperty(\"facet.debug.mirrorSourceWatch\""),
                 "the signature watch is the facet.debug.mirrorSourceWatch property");
         assertTrue(source.contains("MIRROR_SOURCE_LOG_DEFAULT = 16"),
