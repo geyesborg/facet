@@ -397,7 +397,20 @@ class HudCacheRuntimeContractTest {
                         "post", "EventBus.java", 3),
                 new StackTraceElement("net.minecraftforge.client.GuiIngameForge",
                         "post", "GuiIngameForge.java", 4)};
-        assertEquals("ModHud@EVENTBUS", HudCacheRuntime.callerKeyForStack(eventBusStack));
+        assertEquals("ModHud@EVENTBUS_OVERLAY", HudCacheRuntime.callerKeyForStack(eventBusStack));
+        // A bus dispatch that never passes through the overlay funnel (here a
+        // tick-style caller side) is the OTHER phase: this split is what the
+        // next census leg reads to place the MiniMapOverlayHandler seat
+        // (q-2575; the Post(ALL) seat itself never runs live).
+        StackTraceElement[] otherBusStack = {
+                new StackTraceElement("org.soutalab.facet.vulkan.Lane2ImmediateRecorder",
+                        "open", "Lane2ImmediateRecorder.java", 1),
+                new StackTraceElement("com.example.ModHud", "draw", "ModHud.java", 2),
+                new StackTraceElement("net.minecraftforge.fml.common.eventhandler.EventBus",
+                        "post", "EventBus.java", 3),
+                new StackTraceElement("net.minecraftforge.fml.common.FMLCommonHandler",
+                        "onRenderTickStart", "FMLCommonHandler.java", 4)};
+        assertEquals("ModHud@EVENTBUS_OTHER", HudCacheRuntime.callerKeyForStack(otherBusStack));
         StackTraceElement[] forgeDirectStack = {
                 new StackTraceElement("org.soutalab.facet.vulkan.Lane2ImmediateRecorder",
                         "open", "Lane2ImmediateRecorder.java", 1),
@@ -437,7 +450,7 @@ class HudCacheRuntimeContractTest {
                         "post", "EventBus.java", 9),
                 new StackTraceElement("net.minecraftforge.client.GuiIngameForge",
                         "post", "GuiIngameForge.java", 10)};
-        assertEquals("ModHudOverlay@EVENTBUS", HudCacheRuntime.callerKeyForStack(productionStack));
+        assertEquals("ModHudOverlay@EVENTBUS_OVERLAY", HudCacheRuntime.callerKeyForStack(productionStack));
         // A bus stack whose caller side is plumbing only keeps the coarse key.
         StackTraceElement[] plumbingOnlyStack = {
                 new StackTraceElement("org.soutalab.facet.vulkan.Lane2ImmediateRecorder",
@@ -446,7 +459,7 @@ class HudCacheRuntimeContractTest {
                         "submitImmediateBatch", "VulkanBackendAdapter.java", 2),
                 new StackTraceElement("net.minecraftforge.fml.common.eventhandler.EventBus",
                         "post", "EventBus.java", 3)};
-        assertEquals("VulkanBackendAdapter@EVENTBUS",
+        assertEquals("VulkanBackendAdapter@EVENTBUS_OTHER",
                 HudCacheRuntime.callerKeyForStack(plumbingOnlyStack));
     }
 

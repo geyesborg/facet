@@ -456,8 +456,10 @@ public final class HudCacheRuntime {
 
     /**
      * {@return the coarse caller key for {@code stack}}: {@code <CallerSimpleName>@<CONTEXT>}
-     * where CONTEXT is EVENTBUS if a Forge event-bus dispatch frame is present,
-     * else FORGE_DIRECT if GuiIngameForge / RenderGameOverlayEvent frames are
+     * where CONTEXT is EVENTBUS_OVERLAY if a Forge event-bus dispatch frame is
+     * present and the stack also passes through GuiIngameForge /
+     * RenderGameOverlayEvent, EVENTBUS_OTHER for any other bus dispatch, else
+     * FORGE_DIRECT if GuiIngameForge / RenderGameOverlayEvent frames are
      * present, else SCREEN if a GuiScreen frame is present, else DIRECT.
      */
     /** Simple class name of {@code className}, with any nested-class suffix stripped. */
@@ -532,7 +534,18 @@ public final class HudCacheRuntime {
                 }
             }
         }
-        String context = eventBus ? "EVENTBUS" : forge ? "FORGE_DIRECT" : screen ? "SCREEN" : "DIRECT";
+        // EVENTBUS keys carry a phase suffix (q-2575): the 2026-12-24 census
+        // legs proved the whole NONE population sits under one Post listener
+        // (MiniMapOverlayHandler), yet the Post(ALL) seat never runs live
+        // (postAllLiveDraws=0 while postAllSkipped+postAllCaptured covered
+        // every headed frame), so that listener's live draws cannot be
+        // inside the overlay dispatch at all. OVERLAY marks a bus stack that
+        // passes through GuiIngameForge / RenderGameOverlayEvent (an overlay
+        // Pre/Post dispatch); OTHER marks any other bus dispatch (tick,
+        // render-last, ...). The suffix is what separates those two seats on
+        // the next census leg without another instrument round.
+        String context = eventBus ? (forge ? "EVENTBUS_OVERLAY" : "EVENTBUS_OTHER")
+                : forge ? "FORGE_DIRECT" : screen ? "SCREEN" : "DIRECT";
         return caller + "@" + context;
     }
 
