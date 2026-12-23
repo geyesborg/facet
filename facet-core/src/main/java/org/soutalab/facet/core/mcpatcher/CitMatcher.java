@@ -875,10 +875,10 @@ public final class CitMatcher {
                     case "b" -> decimal ? null : Byte.parseByte(digits) + "b";
                     case "s" -> decimal ? null : Short.parseShort(digits) + "s";
                     case "l" -> decimal ? null : Long.parseLong(digits) + "L";
-                    case "f" -> Float.toString(Float.parseFloat(digits)) + "f";
-                    case "d" -> Double.toString(Double.parseDouble(digits)) + "d";
+                    case "f" -> rawFloat(digits);
+                    case "d" -> rawDouble(digits);
                     default -> decimal
-                            ? Double.toString(Double.parseDouble(digits)) + "d"
+                            ? rawDouble(digits)
                             : Integer.parseInt(digits) + "";
                 };
             } catch (NumberFormatException e) {
@@ -887,6 +887,24 @@ public final class CitMatcher {
         }
         // Unquoted SNBT string token.
         return body.matches("[A-Za-z0-9._+-]+") ? quoteRawString(body) : null;
+    }
+
+    // An overflowing decimal (1e999f, 1e999, 1e999d) saturates to
+    // Infinity in parseFloat/parseDouble, so distinct literals all
+    // canonicalised to Infinityf/Infinityd and matched an infinite
+    // tag. Integral overflow already refuses the rule whole
+    // (raw:99999999999999999999), and non-finite values refuse in
+    // the neighbouring CemJson/ProgramEnablement/Sky grammars, so a
+    // non-finite raw scalar is not one exact SNBT value either.
+    // Finite values, however large, canonicalise as before.
+    private static String rawFloat(String digits) {
+        float value = Float.parseFloat(digits);
+        return Float.isFinite(value) ? Float.toString(value) + "f" : null;
+    }
+
+    private static String rawDouble(String digits) {
+        double value = Double.parseDouble(digits);
+        return Double.isFinite(value) ? Double.toString(value) + "d" : null;
     }
 
     private static String parseRawString(String body) {
