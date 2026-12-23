@@ -338,7 +338,13 @@ public final class ModGlslTranslator {
     private static final Pattern VERSION_NUMBER = Pattern.compile("^\\s*#\\s*version\\s+(\\d+)", Pattern.MULTILINE);
     private static final Pattern FRAG_COLOR_PATTERN = Pattern.compile("\\bgl_FragColor\\b");
     private static final Pattern FRAG_DATA0_PATTERN = Pattern.compile("\\bgl_FragData\\s*\\[\\s*0\\s*\\]");
-    private static final Pattern FRAG_DATA_PATTERN = Pattern.compile("\\bgl_FragData\\s*\\[\\s*(\\d+)\\s*\\]");
+    // The index is a GLSL integer constant, so it takes the layout-value spellings ({@link #LAYOUT_VALUE}):
+    // hex, octal, a u suffix and plain leading zeros. Capturing only \d+ and echoing the capture into the
+    // lowered name wrote gl_FragData[01] to an undeclared facet_FragData01 (the declaration is emitted under
+    // the parsed index), gl_FragData[00] likewise instead of facet_FragColor, and refused the constant
+    // spellings gl_FragData[0x1] / gl_FragData[1u] as a non-constant index.
+    private static final Pattern FRAG_DATA_PATTERN =
+            Pattern.compile("\\bgl_FragData\\s*\\[\\s*" + LAYOUT_VALUE + "\\s*\\]");
     /** The draw buffers lowered to fragment outputs; Iris's own ceiling, and the mod pipeline's attachment ledger. */
     static final int MAX_FRAG_OUTPUTS = 8;
     private static final Pattern FTRANSFORM_PATTERN = Pattern.compile("\\bftransform\\s*\\(\\s*\\)");
@@ -1653,7 +1659,7 @@ public final class ModGlslTranslator {
         java.util.TreeSet<Integer> fragDataIndices = new java.util.TreeSet<>();
         Matcher fragDataScan = FRAG_DATA_PATTERN.matcher(fragment);
         while (fragDataScan.find()) {
-            int index = Integer.parseInt(fragDataScan.group(1));
+            int index = fragDataIndex(fragDataScan.group(1));
             if (index >= MAX_FRAG_OUTPUTS) {
                 throw new IllegalArgumentException(
                         "gl_FragData[" + index + "] exceeds the " + MAX_FRAG_OUTPUTS + " lowered draw buffers");
@@ -1723,8 +1729,9 @@ public final class ModGlslTranslator {
         Matcher fragData = FRAG_DATA_PATTERN.matcher(fragment);
         StringBuffer lowered = new StringBuffer(fragment.length());
         while (fragData.find()) {
-            fragData.appendReplacement(lowered,
-                    Matcher.quoteReplacement("facet_FragData" + fragData.group(1)));
+            int index = fragDataIndex(fragData.group(1));
+            fragData.appendReplacement(lowered, Matcher.quoteReplacement(
+                    index == 0 ? "facet_FragColor" : "facet_FragData" + index));
         }
         fragData.appendTail(lowered);
         fragment = lowered.toString();
@@ -2562,6 +2569,22 @@ public final class ModGlslTranslator {
             return Integer.parseInt(digits, 8);
         }
         return Integer.parseInt(digits);
+    }
+
+    /**
+     * The draw-buffer index of one captured {@code gl_FragData[...]} constant, read in its
+     * written radix by {@link #layoutQualifierValue}. An invalid octal spelling
+     * ({@code 08}) or an overflowing constant refuses as the same
+     * {@link IllegalArgumentException} the ceiling and dynamic-index refusals use,
+     * instead of escaping as a bare {@link NumberFormatException}.
+     */
+    private static int fragDataIndex(String token) {
+        try {
+            return layoutQualifierValue(token);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(
+                    "gl_FragData[" + token + "] is not a valid constant draw-buffer index", e);
+        }
     }
 
     private static String asciiTrim(String value) {
