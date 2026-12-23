@@ -75,7 +75,10 @@ class FacetLightCacheDynamicLookupContractTest {
                 100.0F, 0.0F, 0.0F, Float.POSITIVE_INFINITY,
         };
         assertSameFractional(0.0, 0.0, 0.0, sources, 5);
-        assertEquals(7.0D, FacetLightCache.fractionalDynamicLevel(
+        // The infinite source wins over the level-10 source's contribution of 7:
+        // in the old loop its contribution is Inf - 100 = Inf, so the pinned
+        // value is +Inf, not 7 (the finite sources alone would give 7).
+        assertEquals(Double.POSITIVE_INFINITY, FacetLightCache.fractionalDynamicLevel(
                 0.0, 0.0, 0.0, sources, 5), 0.0D);
     }
 
