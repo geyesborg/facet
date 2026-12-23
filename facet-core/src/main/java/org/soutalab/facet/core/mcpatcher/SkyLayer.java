@@ -438,6 +438,23 @@ public final class SkyLayer {
         return true;
     }
 
+    // Same ASCII-only rule for a fixed spelling inside a longer
+    // path (the assets/ source prefix, the .properties suffix):
+    // regionMatches(ignoreCase) would also fold a long-s or
+    // dotless-i spelling into the known one.
+    private static boolean regionMatchesAsciiIgnoreCase(
+            String s, int offset, String fixed) {
+        if (offset < 0 || offset + fixed.length() > s.length()) {
+            return false;
+        }
+        for (int i = 0; i < fixed.length(); i++) {
+            if (asciiLower(s.charAt(offset + i)) != asciiLower(fixed.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static char asciiLower(char c) {
         return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
     }
@@ -824,10 +841,9 @@ public final class SkyLayer {
 
         String resolved;
         if (rawSource == null || isAsciiBlank(rawSource)) {
-            if (normalizedProps.length() >= ".properties".length()
-                    && normalizedProps.regionMatches(true,
-                            normalizedProps.length() - ".properties".length(),
-                            ".properties", 0, ".properties".length())) {
+            if (regionMatchesAsciiIgnoreCase(normalizedProps,
+                    normalizedProps.length() - ".properties".length(),
+                    ".properties")) {
                 resolved = normalizedProps.substring(0, normalizedProps.length() - ".properties".length()) + ".png";
             } else {
                 return null;
@@ -838,7 +854,7 @@ public final class SkyLayer {
                 resolved = dir.isEmpty() ? s.substring(2) : dir + "/" + s.substring(2);
             } else if (s.startsWith("~/")) {
                 resolved = assets + "/" + namespace + "/" + root + "/" + s.substring(2);
-            } else if (s.regionMatches(true, 0, "assets/", 0, "assets/".length())) {
+            } else if (regionMatchesAsciiIgnoreCase(s, 0, "assets/")) {
                 // Full pack path in the author's spelling (ASSETS/... too).
                 resolved = s;
             } else if (s.indexOf(':') >= 0) {
@@ -873,19 +889,19 @@ public final class SkyLayer {
     /** The pack's actual {@code assets} segment spelling, or canonical. */
     private static String extractAssets(String path) {
         String[] seg = path.split("/");
-        return (seg.length >= 1 && "assets".equalsIgnoreCase(seg[0])) ? seg[0] : "assets";
+        return (seg.length >= 1 && equalsAsciiIgnoreCase("assets", seg[0])) ? seg[0] : "assets";
     }
 
     private static String extractNamespace(String path) {
         String[] seg = path.split("/");
-        return (seg.length >= 2 && "assets".equalsIgnoreCase(seg[0])) ? seg[1] : "minecraft";
+        return (seg.length >= 2 && equalsAsciiIgnoreCase("assets", seg[0])) ? seg[1] : "minecraft";
     }
 
     private static String extractRoot(String path) {
         String[] seg = path.split("/");
-        if (seg.length >= 3 && "assets".equalsIgnoreCase(seg[0])
-                && ("mcpatcher".equalsIgnoreCase(seg[2])
-                        || "optifine".equalsIgnoreCase(seg[2]))) {
+        if (seg.length >= 3 && equalsAsciiIgnoreCase("assets", seg[0])
+                && (equalsAsciiIgnoreCase("mcpatcher", seg[2])
+                        || equalsAsciiIgnoreCase("optifine", seg[2]))) {
             return seg[2];
         }
         return "mcpatcher";
