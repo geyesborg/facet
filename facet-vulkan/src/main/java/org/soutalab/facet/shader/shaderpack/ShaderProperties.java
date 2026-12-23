@@ -1268,6 +1268,28 @@ public class ShaderProperties {
 		return true;
 	}
 
+	// The integer directives (fallbackTex, screen columns) write plain
+	// integers, like the size.buffer/PackFont-width siblings:
+	// Integer.parseInt alone also accepts a leading + (+3) and
+	// non-ASCII digits (Arabic-Indic, fullwidth), installing each as
+	// the canonical value instead of refusing log-and-drop like other
+	// garbled integers. Optional - then ASCII digits only; plain
+	// forms (3, 03, -1) and overflow refusal are unchanged, and the
+	// column-count range check below still judges the value.
+	private static int parsePlainInt(String text) {
+		String body = text.startsWith("-") ? text.substring(1) : text;
+		if (body.isEmpty()) {
+			throw new NumberFormatException("not a plain integer: " + text);
+		}
+		for (int i = 0; i < body.length(); i++) {
+			char c = body.charAt(i);
+			if (c < '0' || c > '9') {
+				throw new NumberFormatException("not a plain integer: " + text);
+			}
+		}
+		return Integer.parseInt(text);
+	}
+
 	// One screen column count, or null (with the sibling integer warning)
 	// when the value is non-numeric, non-positive, or absurd; see
 	// MAX_SCREEN_COLUMNS. A refused count stores nothing, so the screen
@@ -1792,7 +1814,7 @@ public class ShaderProperties {
 
 			if (parts.length == 7) {
 				// 1D texture: width only
-				int width = Integer.parseInt(parts[6]);
+				int width = parsePlainInt(parts[6]);
 				imageInfo = new ImageInformation(imageName, samplerName, TextureType.TEXTURE_1D, pixelFormat, internalFormat, pixelType, width, 1, 1, clear, false, 1.0f, 1.0f);
 			} else if (parts.length == 8) {
 				if (relative) {
@@ -1802,8 +1824,8 @@ public class ShaderProperties {
 					imageInfo = new ImageInformation(imageName, samplerName, TextureType.TEXTURE_2D, pixelFormat, internalFormat, pixelType, 0, 0, 1, clear, true, relativeWidth, relativeHeight);
 				} else {
 					// Absolute 2D: width height
-					int width = Integer.parseInt(parts[6]);
-					int height = Integer.parseInt(parts[7]);
+					int width = parsePlainInt(parts[6]);
+					int height = parsePlainInt(parts[7]);
 					imageInfo = new ImageInformation(imageName, samplerName, TextureType.TEXTURE_2D, pixelFormat, internalFormat, pixelType, width, height, 1, clear, false, 1.0f, 1.0f);
 				}
 			} else if (parts.length == 9) {
@@ -1812,13 +1834,13 @@ public class ShaderProperties {
 					// (X/Y scale with the view, depth stays absolute)
 					float relativeWidth = Float.parseFloat(parts[6]);
 					float relativeHeight = Float.parseFloat(parts[7]);
-					int depth = Integer.parseInt(parts[8]);
+					int depth = parsePlainInt(parts[8]);
 					imageInfo = new ImageInformation(imageName, samplerName, TextureType.TEXTURE_3D, pixelFormat, internalFormat, pixelType, 0, 0, depth, clear, true, relativeWidth, relativeHeight);
 				} else {
 					// Absolute 3D: width height depth
-					int width = Integer.parseInt(parts[6]);
-					int height = Integer.parseInt(parts[7]);
-					int depth = Integer.parseInt(parts[8]);
+					int width = parsePlainInt(parts[6]);
+					int height = parsePlainInt(parts[7]);
+					int depth = parsePlainInt(parts[8]);
 					imageInfo = new ImageInformation(imageName, samplerName, TextureType.TEXTURE_3D, pixelFormat, internalFormat, pixelType, width, height, depth, clear, false, 1.0f, 1.0f);
 				}
 			} else {
