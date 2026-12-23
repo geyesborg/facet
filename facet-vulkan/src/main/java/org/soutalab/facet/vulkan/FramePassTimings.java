@@ -1250,11 +1250,11 @@ public final class FramePassTimings {
             case 9 -> {
                 if (pass == "particles" || "particles".equals(pass)) WORLD_SECTION_DEPTH[SECTION_PARTICLES]++;
                 else if (pass == "skySunset" || "skySunset".equals(pass)) SKY_SUB_DEPTH[SKY_SUB_SUNSET]++;
-                else if (pass == "beaconBeam" || "beaconBeam".equals(pass)) WORLD_SECTION_DEPTH[SECTION_BEACON_BEAM]++;
             }
             case 10 -> {
                 if (pass == "armorGlint" || "armorGlint".equals(pass)) WORLD_SECTION_DEPTH[SECTION_ARMOR_GLINT]++;
                 else if (pass == "spiderEyes" || "spiderEyes".equals(pass)) WORLD_SECTION_DEPTH[SECTION_SPIDER_EYES]++;
+                else if (pass == "beaconBeam" || "beaconBeam".equals(pass)) WORLD_SECTION_DEPTH[SECTION_BEACON_BEAM]++;
             }
             case 12 -> {
                 if (pass == "particlesLit" || "particlesLit".equals(pass)) WORLD_SECTION_DEPTH[SECTION_PARTICLES]++;
@@ -1301,11 +1301,11 @@ public final class FramePassTimings {
             case 9 -> {
                 if (pass == "particles" || "particles".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_PARTICLES] > 0) WORLD_SECTION_DEPTH[SECTION_PARTICLES]--; }
                 else if (pass == "skySunset" || "skySunset".equals(pass)) { if (SKY_SUB_DEPTH[SKY_SUB_SUNSET] > 0) SKY_SUB_DEPTH[SKY_SUB_SUNSET]--; }
-                else if (pass == "beaconBeam" || "beaconBeam".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_BEACON_BEAM] > 0) WORLD_SECTION_DEPTH[SECTION_BEACON_BEAM]--; }
             }
             case 10 -> {
                 if (pass == "armorGlint" || "armorGlint".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_ARMOR_GLINT] > 0) WORLD_SECTION_DEPTH[SECTION_ARMOR_GLINT]--; }
                 else if (pass == "spiderEyes" || "spiderEyes".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_SPIDER_EYES] > 0) WORLD_SECTION_DEPTH[SECTION_SPIDER_EYES]--; }
+                else if (pass == "beaconBeam" || "beaconBeam".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_BEACON_BEAM] > 0) WORLD_SECTION_DEPTH[SECTION_BEACON_BEAM]--; }
             }
             case 12 -> {
                 if (pass == "particlesLit" || "particlesLit".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_PARTICLES] > 0) WORLD_SECTION_DEPTH[SECTION_PARTICLES]--; }
