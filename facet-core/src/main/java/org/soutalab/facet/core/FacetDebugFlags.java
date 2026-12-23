@@ -21,7 +21,13 @@ public final class FacetDebugFlags {
      * {@code FacetDebugFlagsContractTest} pins this literal to that formula. Manual
      * raises are abolished: registering a key past a 16-key boundary moves the ceiling
      * mechanically, and the basis (the registered count at the time) is recorded here.
-     * Current basis: 137 registered keys -> ceil(137 / 16) * 16 + 16 = 160.
+     * Current basis: 138 registered keys -> ceil(138 / 16) * 16 + 16 = 160.
+     * (138th key: {@code facet.particleCache}: the particle render fast path's
+     * kill switch was documented as {@code -Dfacet.particleCache=false} but read
+     * only through {@link #probeString}, which searches the
+     * {@code facet.debug.probes} token list and never the direct property, so the
+     * documented switch was silently ignored. It is now registered and read
+     * directly in ParticleMixin, following the droppedItemRange precedent.)
      * (137th key: {@code facet.droppedItemRange}: the dropped-item render range's
      * kill switch was documented as {@code -Dfacet.droppedItemRange=false} but read
      * only through {@link #probeString}, which searches the
@@ -136,6 +142,7 @@ public final class FacetDebugFlags {
             "facet.entityLightCache",
             "facet.luxColoredLights",
             "facet.parallelAtlas",
+            "facet.particleCache",
             "facet.f3.fullSummary",
             "facet.releaseTextureCpuData",
             "facet.releaseTextureCpuData.exclude",
