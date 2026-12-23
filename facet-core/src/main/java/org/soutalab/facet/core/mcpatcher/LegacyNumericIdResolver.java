@@ -76,7 +76,7 @@ public interface LegacyNumericIdResolver {
         if (t.startsWith("minecraft:")) {
             t = t.substring("minecraft:".length());
         }
-        if (t.isEmpty() || !t.chars().allMatch(Character::isDigit)) {
+        if (t.isEmpty() || !t.chars().allMatch(LegacyNumericIdResolver::isAsciiDigit)) {
             return null;
         }
         try {
@@ -102,14 +102,24 @@ public interface LegacyNumericIdResolver {
             return false;
         }
         String head = stripSign(seg[0]);
-        if (head.isEmpty() || !head.chars().allMatch(Character::isDigit)) {
+        if (head.isEmpty() || !head.chars().allMatch(LegacyNumericIdResolver::isAsciiDigit)) {
             return false;
         }
         if (seg.length == 2) {
             String meta = stripSign(seg[1]);
-            return !meta.isEmpty() && meta.chars().allMatch(Character::isDigit);
+            return !meta.isEmpty() && meta.chars().allMatch(LegacyNumericIdResolver::isAsciiDigit);
         }
         return numericId(token) == null;
+    }
+
+    // Era ids are ASCII digits: Character.isDigit and Integer.parseInt
+    // both read non-ASCII digits, so an id written with Arabic-Indic
+    // or fullwidth digits resolved to the canonical registry name
+    // (and its signed/metadata forms refused by name as if canonical)
+    // instead of passing through as a named token like a control- or
+    // em-space-padded id already does.
+    private static boolean isAsciiDigit(int c) {
+        return c >= '0' && c <= '9';
     }
 
     private static String stripSign(String s) {
