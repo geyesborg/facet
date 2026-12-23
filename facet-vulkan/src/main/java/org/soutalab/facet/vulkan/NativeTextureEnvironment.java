@@ -1,6 +1,7 @@
 package org.soutalab.facet.vulkan;
 
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
+import org.soutalab.facet.vulkan.lane2.RenderStateTable;
 
 /** Render-thread texture environment owned by Vulkan; the raw GL adapter only forwards setters and queries. */
 public final class NativeTextureEnvironment {
@@ -43,6 +44,16 @@ public final class NativeTextureEnvironment {
     }
     public static NativeTextureEnvironment current() { return CURRENT; }
 
+    /**
+     * The unit the game selected last. In single-table mode {@code GlStateManager.setActiveTexture} moves only the
+     * table's unit and the bindings follow at the next Lane 3 entry, so a texture-env write between the two filed
+     * under the previous unit: the hurt overlay's three units collapsed onto unit 0 and the last one erased it.
+     */
+    private int activeUnit() {
+        return this == CURRENT && RenderStateTable.SINGLE_TABLE
+                ? RenderStateTable.current().activeTextureUnit() : this.bindings.activeUnit();
+    }
+
     /** {@return the version of every parameter and colour this environment holds}; see {@link #version}. */
     public long version() {
         return this.version;
@@ -61,10 +72,10 @@ public final class NativeTextureEnvironment {
         return 0;
     }
     public int activeParameter(int target, int pname) {
-        return target == TARGET ? unitParameter(this.bindings.activeUnit(), pname) : 0;
+        return target == TARGET ? unitParameter(activeUnit(), pname) : 0;
     }
     public void parameter(int target, int pname, int value) {
-        parameter(this.bindings.activeUnit(), target, pname, value);
+        parameter(activeUnit(), target, pname, value);
     }
     /** Unit-explicit form for writers whose active unit is not the bindings unit (the GLSM stub). */
     public void parameter(int unit, int target, int pname, int value) {
@@ -80,7 +91,7 @@ public final class NativeTextureEnvironment {
         this.version++;
     }
     public void color(int target, int pname, float r, float g, float b, float a) {
-        color(this.bindings.activeUnit(), target, pname, r, g, b, a);
+        color(activeUnit(), target, pname, r, g, b, a);
     }
     /** Unit-explicit form for writers whose active unit is not the bindings unit (the GLSM stub). */
     public void color(int unit, int target, int pname, float r, float g, float b, float a) {
@@ -92,7 +103,7 @@ public final class NativeTextureEnvironment {
         this.snapshotValid = false;
         this.version++;
     }
-    public float colorComponent(int component) { return this.colors[this.bindings.activeUnit()][component]; }
+    public float colorComponent(int component) { return this.colors[activeUnit()][component]; }
 
     /** Immutable until the next state mutation; queued draws may retain the previous snapshot through completion. */
     public float[] combinedColor() {
