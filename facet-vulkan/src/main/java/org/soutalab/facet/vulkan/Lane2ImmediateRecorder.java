@@ -3592,6 +3592,25 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     boolean debugResizeAsked;
 
+    /** {@return the debug-resize extent} as width/height, or null when unreadable. */
+    static int[] facet$parseDebugResizeTo(String value) {
+        String[] parts = value.split("x");
+        if (parts.length != 2) {
+            return null;
+        }
+        try {
+            // Property whitespace is ASCII: String.trim also removes
+            // every control at or below space, so a control-padded
+            // extent canonicalised and resized the window; and an
+            // unreadable side threw out of the probe instead of
+            // being refused like a wrong-shape value.
+            return new int[] {Integer.parseInt(facet$asciiTrim(parts[0])),
+                    Integer.parseInt(facet$asciiTrim(parts[1]))};
+        } catch (NumberFormatException unreadable) {
+            return null;
+        }
+    }
+
     void facet$debugMaybeResize() {
         if (DEBUG_RESIZE_AFTER_FRAMES < 0 || this.debugResizeAsked || DEBUG_RESIZE_TO.isEmpty()) {
             return;
@@ -3599,8 +3618,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (++this.debugFramesSeen < DEBUG_RESIZE_AFTER_FRAMES) {
             return;
         }
-        String[] parts = DEBUG_RESIZE_TO.split("x");
-        if (parts.length != 2) {
+        int[] extent = facet$parseDebugResizeTo(DEBUG_RESIZE_TO);
+        if (extent == null) {
             return;
         }
         this.debugResizeAsked = true;
@@ -3608,8 +3627,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (window == 0L) {
             return;
         }
-        int width = Integer.parseInt(parts[0].trim());
-        int height = Integer.parseInt(parts[1].trim());
+        int width = extent[0];
+        int height = extent[1];
         boolean ok = org.lwjgl.sdl.SDLVideo.SDL_SetWindowSize(window, width, height);
         System.out.println("[Facet] FACET_DEBUG_RESIZE frames=" + this.debugFramesSeen + " to=" + width + "x"
                 + height + " ok=" + ok + " (the surface-extent change that rebuilds the swapchain)");
