@@ -34,7 +34,7 @@ import static org.lwjgl.vulkan.VK13.*;
  */
 class PackGpuVertexRepackEquivalenceTest {
 
-    private static final int[] LAYOUT_IDS = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13};
+    private static final int[] LAYOUT_IDS = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14};
     private static final int[] DRAW_MODES = {
             PackVertexRepack.GL_TRIANGLES,
             PackVertexRepack.GL_TRIANGLE_STRIP,
@@ -143,7 +143,7 @@ class PackGpuVertexRepackEquivalenceTest {
     }
 
     @Test
-    void gpuComputeMatchesCpuRepackAcross1729Cases() throws Exception {
+    void gpuComputeMatchesCpuRepackAcross1873Cases() throws Exception {
         VkInstance instance = null;
         VkDevice device = null;
         long cmdPool = 0L;
@@ -336,7 +336,7 @@ class PackGpuVertexRepackEquivalenceTest {
 
             System.out.println("[PackGpuVertexRepackEquivalenceTest] tested=" + tested
                     + " exactShaMatches=" + exactShaMatches + " maxTangentUlp=" + maxUlpDiff);
-            assertEquals(1729, tested);
+            assertEquals(1873, tested);
         } finally {
             if (device != null) {
                 vkDeviceWaitIdle(device);

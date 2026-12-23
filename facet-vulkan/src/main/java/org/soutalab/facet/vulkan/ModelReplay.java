@@ -430,7 +430,8 @@ final class ModelReplay {
     /**
      * Registers one model mesh into the open Lane 2 capture (the ModelReplay entry
      * the ruling names as a capture seat). The mesh bytes are copied out of the
-     * mesh's own vertex buffer - the ITEM layout, 28 bytes a vertex, drawn as quads -
+     * mesh's own vertex buffer - 28 bytes a vertex, drawn as quads, registered as
+     * MODEL_LIST because the mesh's colour bytes are filler, not the draw's colour -
      * under the matrices the enqueue was handed.
      *
      * @return whether the mesh was registered (the session took the input)
@@ -462,7 +463,9 @@ final class ModelReplay {
         }
         // The colour constant is the current glColor, the same feed the native
         // group path makes at this seat (facet$enqueueModelMesh's group colour):
-        // the window seat patches it into the record's colour modulator. The
+        // the repack writes it as every vertex's colour, because the layout below
+        // (MODEL_LIST) declares none of its own, and the window seat patches it
+        // into the record's colour modulator for the programs that read that. The
         // combine constant is NOT the colour: it is the entity overlay (the hurt
         // flash / team colour), which the window seat patches into the record's
         // entityColor field. This seat used to hand the combine over as the
@@ -528,7 +531,7 @@ final class ModelReplay {
                     b.rasterState.blendEnabled(), texture != 0, texture, texture != 0,
                     org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.NONE,
                     byteLength > 0 ? address : 0L, byteLength,
-                    VulkanImmediateFormats.ITEM, 7,
+                    org.soutalab.facet.core.shader.GlVertexLayout.MODEL_LIST, 7,
                     modelView, projection,
                     textureView, textureSampler, b.facet$currentEntityId(),
                     b.facet$currentBlockEntityId(), constants,
@@ -545,7 +548,7 @@ final class ModelReplay {
                 b.rasterState.blendEnabled(), texture != 0, texture, texture != 0,
                 org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.NONE,
                 new org.soutalab.facet.vulkan.pack.Lane2CaptureSession.Payload(
-                        bytes, VulkanImmediateFormats.ITEM, 7,
+                        bytes, org.soutalab.facet.core.shader.GlVertexLayout.MODEL_LIST, 7,
                         modelView.clone(), projection.clone(),
                         // The funnel's open entity-id bracket (hunt L-E D-5), the
                         // same seat the immediate capture reads: a model draw is
