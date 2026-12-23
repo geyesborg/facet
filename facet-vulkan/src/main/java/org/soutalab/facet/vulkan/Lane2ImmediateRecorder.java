@@ -3936,8 +3936,32 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     static final boolean IMMEDIATE_BLEND_EQUATION = !"false".equalsIgnoreCase(
             org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.immediateBlendEquation", "true"));
 
-    static final boolean IMMEDIATE_COLOR_MASK = !"false".equalsIgnoreCase(
-            org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.immediateColorMask", "true"));
+    static final boolean IMMEDIATE_COLOR_MASK =
+            facet$immediateColorMaskEnabled(
+                    org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.immediateColorMask", "true"));
+
+    /**
+     * Pure parse for {@link #IMMEDIATE_COLOR_MASK}: on unless the value is an ASCII
+     * any-case {@code false}. {@code String.equalsIgnoreCase} also folds Unicode
+     * case, so a long-s spelling (fal\u017fe) turned immediate
+     * colour-mask handling off instead of reading as an unrecognised value and
+     * staying on like any other non-{@code false} value.
+     */
+    static boolean facet$immediateColorMaskEnabled(String value) {
+        if (value == null || value.length() != "false".length()) {
+            return true;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                c = (char) (c + ('a' - 'A'));
+            }
+            if (c != "false".charAt(i)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /**
      * How the game's {@code glScissor} box becomes the image's rows.
