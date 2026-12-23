@@ -357,6 +357,60 @@ class HudCacheRuntimeContractTest {
     }
 
     @Test
+    void depthLiveNoneGroupsAreSplitByCallerKey() {
+        HudCacheRuntime.configure(true, 20);
+        int site = HudCacheRuntime.currentSiteTag(false, false);
+        // (a) a mod HUD hook: an event-bus dispatch frame is on the stack.
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, false,
+                HudCacheRuntime.NO_ELEMENT, site, "XaeroMinimap@EVENTBUS");
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, false,
+                HudCacheRuntime.NO_ELEMENT, site, "XaeroMinimap@EVENTBUS");
+        // (b) a direct draw inside GuiIngameForge, outside its element loop.
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, false,
+                HudCacheRuntime.NO_ELEMENT, site, "GuiIngameForge@FORGE_DIRECT");
+        assertEquals(2L, HudCacheRuntime.groupsDepthLiveNoneForCaller("XaeroMinimap@EVENTBUS"));
+        assertEquals(1L, HudCacheRuntime.groupsDepthLiveNoneForCaller("GuiIngameForge@FORGE_DIRECT"));
+        assertEquals(0L, HudCacheRuntime.groupsDepthLiveNoneForCaller("Missing@DIRECT"));
+        // Element-attributed and captured-route groups never enter the NONE caller split.
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, false, 3, site,
+                "XaeroMinimap@EVENTBUS");
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, true,
+                HudCacheRuntime.NO_ELEMENT, site, "XaeroMinimap@EVENTBUS");
+        assertEquals(2L, HudCacheRuntime.groupsDepthLiveNoneForCaller("XaeroMinimap@EVENTBUS"));
+        // A missing snapshot key is filed under UNKNOWN@DIRECT, never dropped.
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, false,
+                HudCacheRuntime.NO_ELEMENT, site, null);
+        assertEquals(1L, HudCacheRuntime.groupsDepthLiveNoneForCaller("UNKNOWN@DIRECT"));
+        String line = HudCacheRuntime.hudCacheLine();
+        assertTrue(line.contains(
+                "depthLiveNoneByCaller=XaeroMinimap@EVENTBUS:2,GuiIngameForge@FORGE_DIRECT:1"
+                        + ",UNKNOWN@DIRECT:1"), line);
+    }
+
+    @Test
+    void callerKeyClassifiesStackContext() {
+        StackTraceElement[] eventBusStack = {
+                new StackTraceElement("org.soutalab.facet.vulkan.Lane2ImmediateRecorder",
+                        "open", "Lane2ImmediateRecorder.java", 1),
+                new StackTraceElement("com.example.ModHud", "draw", "ModHud.java", 2),
+                new StackTraceElement("net.minecraftforge.fml.common.eventhandler.EventBus",
+                        "post", "EventBus.java", 3),
+                new StackTraceElement("net.minecraftforge.client.GuiIngameForge",
+                        "post", "GuiIngameForge.java", 4)};
+        assertEquals("ModHud@EVENTBUS", HudCacheRuntime.callerKeyForStack(eventBusStack));
+        StackTraceElement[] forgeDirectStack = {
+                new StackTraceElement("org.soutalab.facet.vulkan.Lane2ImmediateRecorder",
+                        "open", "Lane2ImmediateRecorder.java", 1),
+                new StackTraceElement("net.minecraftforge.client.GuiIngameForge",
+                        "func_175180_a", "GuiIngameForge.java", 2)};
+        assertEquals("GuiIngameForge@FORGE_DIRECT",
+                HudCacheRuntime.callerKeyForStack(forgeDirectStack));
+        StackTraceElement[] directStack = {
+                new StackTraceElement("com.example.PlainDraw", "draw", "PlainDraw.java", 1)};
+        assertEquals("PlainDraw@DIRECT", HudCacheRuntime.callerKeyForStack(directStack));
+    }
+
+    @Test
     void perGroupClassCounterIsExactAndDoesNotAllocate() {
         // The recorder calls noteGuiGroupClass once per gui group, every frame. The counts are
         // cumulative, so they leave the Long.valueOf cache (-128..127) within a few frames; past that

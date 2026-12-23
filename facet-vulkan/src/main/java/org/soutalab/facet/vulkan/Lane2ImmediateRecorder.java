@@ -1167,6 +1167,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     /** The HUD element window open when the current group opened (q-2510 census snapshot). */
     int currentGroupElement = org.soutalab.facet.vulkan.hud.HudCacheRuntime.NO_ELEMENT;
     int currentGroupSiteTag;
+    String currentGroupCallerKey;
 
     long currentGroupViewport = Long.MIN_VALUE;
 
@@ -10242,7 +10243,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         this.currentGroupState, isMain, samplesTarget),
                 this.hudCacheRedirectActive,
                 this.currentGroupElement,
-                this.currentGroupSiteTag);
+                this.currentGroupSiteTag,
+                this.currentGroupCallerKey);
     }
 
     /** Prints the accumulated frame's census line and folds it into the running totals. */
@@ -12840,6 +12842,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 org.soutalab.facet.vulkan.hud.HudCacheRuntime.currentSiteTag(
                         this.hudCacheRedirectActive,
                         org.soutalab.facet.vulkan.FramePassTimings.screenSectionActive());
+        this.currentGroupCallerKey =
+                org.soutalab.facet.vulkan.hud.HudCacheRuntime.currentCallerKey();
         this.currentGroupStateKey = snapshot.stateKey;
         if (this.currentGroupState.length != snapshot.state.length) {
             this.currentGroupState = new int[snapshot.state.length];
@@ -14347,6 +14351,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         org.soutalab.facet.vulkan.hud.HudCacheRuntime.currentSiteTag(
                                 this.hudCacheRedirectActive,
                                 org.soutalab.facet.vulkan.FramePassTimings.screenSectionActive());
+                this.currentGroupCallerKey =
+                        org.soutalab.facet.vulkan.hud.HudCacheRuntime.currentCallerKey();
                 this.currentGroupStateKey = stateKey;
                 // The group's own copy of the captured state. Without this the field stayed at its initialised
                 // new int[7], closeCurrentImmediateGroup stored that zero array, and every group was drawn with blend,
