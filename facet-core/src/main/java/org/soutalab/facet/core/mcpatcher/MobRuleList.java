@@ -230,19 +230,47 @@ public final class MobRuleList {
             "professions");
 
     /**
-     * The canonical spelling of a supported prefix written in any case
-     * ({@code SKINS.1}, {@code MinHeight.1}), or {@code null} when the
-     * prefix is not a supported key at all. The values beside these keys
-     * already fold case (baby, profession and biome names), so an
+     * The canonical spelling of a supported prefix written in any ASCII
+     * case ({@code SKINS.1}, {@code MinHeight.1}), or {@code null} when
+     * the prefix is not a supported key at all. The values beside these
+     * keys already fold case (baby, profession and biome names), so an
      * uppercase prefix is the same key, not an unsupported condition.
+     * Matching is ASCII-only: {@code equalsIgnoreCase} also folds
+     * Unicode case, so a long-s {@code \u017fkins.1} or dotless-i
+     * {@code sk\u0131ns.1}/{@code b\u0131omes.1} prefix applied as the
+     * known key instead of refusing the entry as an unsupported
+     * condition like any other mistyped key. Prefixes with no Unicode
+     * fold ({@code textures}/{@code weights}/{@code maxHeight}/
+     * {@code baby}) move to the same match for parity.
      */
     private static String canonicalPrefix(String prefix) {
         for (String supported : SUPPORTED_PREFIXES) {
-            if (supported.equalsIgnoreCase(prefix)) {
+            if (asciiEqualsIgnoreCase(prefix, supported)) {
                 return supported;
             }
         }
         return null;
+    }
+
+    /** ASCII-only case-insensitive match; see {@link #canonicalPrefix}. */
+    private static boolean asciiEqualsIgnoreCase(String a, String b) {
+        if (a.length() != b.length()) {
+            return false;
+        }
+        for (int i = 0; i < a.length(); i++) {
+            char x = a.charAt(i);
+            char y = b.charAt(i);
+            if (x >= 'A' && x <= 'Z') {
+                x = (char) (x + ('a' - 'A'));
+            }
+            if (y >= 'A' && y <= 'Z') {
+                y = (char) (y + ('a' - 'A'));
+            }
+            if (x != y) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public static MobRuleList parse(McPatcherProperties props) {
