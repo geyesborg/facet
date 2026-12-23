@@ -32,4 +32,12 @@ public interface NonTerrainPackTarget {
 
     /** The pipeline for a non-terrain program of this stage, or {@link #NO_PIPELINE}. */
     long pipelineHandle(String programName);
+
+    /**
+     * The pipeline for a program under one draw's own blend state, packed by {@link GameBlendState}.
+     * A target that keeps no such variants answers with the program's plain pipeline.
+     */
+    default long pipelineHandle(String programName, int gameBlend) {
+        return pipelineHandle(programName);
+    }
 }

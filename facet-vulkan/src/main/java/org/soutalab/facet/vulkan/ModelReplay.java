@@ -528,14 +528,15 @@ final class ModelReplay {
             }
             long id = session.captureExclusive(
                     kind,
-                    b.rasterState.blendEnabled(), texture != 0, texture, texture != 0,
+                    b.immediateState.blendEnabled(), texture != 0, texture, texture != 0,
                     org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.NONE,
                     byteLength > 0 ? address : 0L, byteLength,
                     org.soutalab.facet.core.shader.GlVertexLayout.MODEL_LIST, 7,
                     modelView, projection,
                     textureView, textureSampler, b.facet$currentEntityId(),
                     b.facet$currentBlockEntityId(), constants,
-                    b.facet$currentEntityIsPlayer(), b.facet$currentRenderedItemId());
+                    b.facet$currentEntityIsPlayer(), b.facet$currentRenderedItemId(),
+                    b.immediateState.packedBlendState());
             if (id >= 0L && b.groupChange.facet$readTextureAffine(b.textureAffineScratch)) {
                 session.transformTexCoords(id, b.textureAffineScratch);
             }
@@ -554,7 +555,7 @@ final class ModelReplay {
         }
         return session.capture(
                 kind,
-                b.rasterState.blendEnabled(), texture != 0, texture, texture != 0,
+                b.immediateState.blendEnabled(), texture != 0, texture, texture != 0,
                 org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.NONE,
                 new org.soutalab.facet.vulkan.pack.Lane2CaptureSession.Payload(
                         bytes, org.soutalab.facet.core.shader.GlVertexLayout.MODEL_LIST, 7,
@@ -565,7 +566,8 @@ final class ModelReplay {
                         // The player flag rides the same bracket pair.
                         textureView, textureSampler, b.facet$currentEntityId(),
                         b.facet$currentBlockEntityId(), constants,
-                        b.facet$currentEntityIsPlayer(), b.facet$currentRenderedItemId())) >= 0L;
+                        b.facet$currentEntityIsPlayer(), b.facet$currentRenderedItemId()),
+                b.immediateState.packedBlendState()) >= 0L;
     }
     private static int handUvLogs;
 

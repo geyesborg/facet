@@ -27,6 +27,11 @@ import java.util.Set;
  */
 public final class NonTerrainProgramCatalog {
 
+    /**
+     * One compiled program and its fixed-function state. {@code gameBlendSlots} is the bit set of
+     * attachments that declare no blend rule of their own and so take the game's, draw by draw
+     * (see {@link BlendStateSpec#underGameState}).
+     */
     public record ProgramSpec(
             String programName,
             SpirvModuleBundle spirv,
@@ -36,7 +41,8 @@ public final class NonTerrainProgramCatalog {
             DescriptorBindingPlan bindings,
             boolean depthWrite,
             boolean faceCullEnabled,
-            DepthCompareOp depthCompareOp) {
+            DepthCompareOp depthCompareOp,
+            int gameBlendSlots) {
         public ProgramSpec {
             Objects.requireNonNull(programName, "programName");
             Objects.requireNonNull(spirv, "spirv");

@@ -42,8 +42,19 @@ class R176ShadowSupplyContractTest {
                         && session.contains("void endShadowSupplySweep()")
                         && session.contains("boolean shadowSupplySweepActive()"),
                 "the session carries the sweep bracket");
-        assertTrue(session.contains("skySubStage, shadowSupplySweepActive)"),
-                "the session's capture passes the sweep flag to the ledger unchanged");
+        Lane2CaptureSession live = new Lane2CaptureSession(1L);
+        for (boolean sweep : new boolean[]{false, true}) {
+            if (sweep) {
+                live.beginShadowSupplySweep();
+            }
+            long id = live.capture(org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.TESR,
+                    false, true, 0, true,
+                    org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.NONE,
+                    new Lane2CaptureSession.Payload(new byte[0], 4, 7, new float[16], new float[16],
+                            0L, 0L, 0, 0, null, false, 0));
+            assertTrue(live.ledger().inputs().get((int) id - 1).shadowOnly() == sweep,
+                    "the session's capture passes the sweep flag to the ledger unchanged");
+        }
     }
 
     @Test

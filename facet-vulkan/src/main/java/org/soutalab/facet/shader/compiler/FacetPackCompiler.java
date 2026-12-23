@@ -682,9 +682,15 @@ public final class FacetPackCompiler {
             // through from the game's own renderer; here nothing flows, so the
             // declared defaults are the only seat it can land in. A pack
             // declaration always wins over the built-in.
+            // The blend is carried per draw, though (GameBlendState), so the
+            // spec below is only what a draw without a captured state gets:
+            // gameBlendSlots names the attachments that take the game's own.
+            int[] blendDrawBuffers = effectiveDrawBuffers(src.getDirectives(), patch.shadow());
             BlendStateSpec blendSpec = buildBlendSpec(src.getDirectives(),
-                    effectiveDrawBuffers(src.getDirectives(), patch.shadow()), defaultBlendOf(id),
+                    blendDrawBuffers, defaultBlendOf(id),
                     id.getBlendModeOverride()).scattered(remap, union.size());
+            int gameBlendSlots = patch.shadow() ? 0
+                    : gameBlendSlots(id, src.getDirectives(), blendDrawBuffers, remap);
             float alphaThreshold = resolveAlphaTest(src.getDirectives().getAlphaTestOverride()
                     .or(() -> Optional.ofNullable(id.getDefaultAlphaTestOverride())))
                     .getReference();
@@ -706,7 +712,8 @@ public final class FacetPackCompiler {
             DepthCompareOp depthCompareOp = resolveDepthCompareOp(id);
             return new CatalogCompiled(new NonTerrainProgramCatalog.ProgramSpec(
                     id.getSourceName(), compiled.spirv(), formats, blendSpec, alphaThreshold,
-                    compiled.bindings(), depthWrite, faceCull, depthCompareOp), compiled);
+                    compiled.bindings(), depthWrite, faceCull, depthCompareOp,
+                    gameBlendSlots), compiled);
             };
             catalogFutures.add(programParallel
                     ? PROGRAM_COMPILE_POOL.submit(task)
@@ -4144,6 +4151,33 @@ public final class FacetPackCompiler {
      * draw are inapplicable and skipped. The caller scatters the result over the
      * stage union before it reaches a pipeline.
      */
+    /**
+     * The attachments of a program that take the game's own blend state, as a bit set over the
+     * stage's attachment slots: none when the pack declares {@code blend.<program>} or the program
+     * id fixes its state, otherwise every drawn slot without a {@code blend.<program>.<buffer>}.
+     * The celestial program's built-in is not a fixed state but a stand-in for the sun and moon
+     * draws; the End sky and mod skies draw through the same program with another function, so
+     * there the draw's own state wins.
+     */
+    static int gameBlendSlots(ProgramId id, ProgramDirectives directives, int[] drawBuffers,
+                              int[] remap) {
+        if (directives.getBlendModeOverride().isPresent()
+                || (id.getBlendModeOverride() != null && id != ProgramId.SkyTextured)) {
+            return 0;
+        }
+        int slots = 0;
+        for (int i = 0; i < remap.length; i++) {
+            boolean declared = false;
+            for (BufferBlendInformation info : directives.getBufferBlendOverrides()) {
+                declared |= i < drawBuffers.length && info.getIndex() == drawBuffers[i];
+            }
+            if (!declared) {
+                slots |= 1 << remap[i];
+            }
+        }
+        return slots;
+    }
+
     /** The pre-EST-02 call form: no built-in default override. */
     private static BlendStateSpec buildBlendSpec(
             ProgramDirectives directives, int[] drawBuffers, @Nullable TerrainPassKind kind) {

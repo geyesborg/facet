@@ -184,9 +184,20 @@ public final class Lane2CaptureSession {
                         boolean samplesTexture, int boundTextureName,
                         boolean texture2dEnabled,
                         Lane2CaptureLedger.SkySubStage skySubStage, Payload payload) {
+        return capture(kind, translucent, samplesTexture, boundTextureName, texture2dEnabled,
+                skySubStage, payload, org.soutalab.facet.core.shader.GameBlendState.UNKNOWN);
+    }
+
+    /** The full form: {@code gameBlend} is the draw's blend state, packed by {@code GameBlendState}. */
+    public long capture(Lane2CaptureLedger.InputKind kind, boolean translucent,
+                        boolean samplesTexture, int boundTextureName,
+                        boolean texture2dEnabled,
+                        Lane2CaptureLedger.SkySubStage skySubStage, Payload payload,
+                        int gameBlend) {
         long id = ledger.capture(kind, translucent, samplesTexture,
                 payload.formatId(), payload.vertexCount(), payload.drawMode(),
-                boundTextureName, texture2dEnabled, skySubStage, shadowSupplySweepActive);
+                boundTextureName, texture2dEnabled, skySubStage, shadowSupplySweepActive,
+                gameBlend);
         if (id < 0L) {
             return -1L;
         }
@@ -243,6 +254,24 @@ public final class Lane2CaptureSession {
                                  int blockEntityId,
                                  PackVertexRepack.DrawConstants constants,
                                  boolean player, int renderedItemId) {
+        return captureExclusive(kind, translucent, samplesTexture, boundTextureName,
+                texture2dEnabled, skySubStage, vertexAddress, byteLength, formatId, drawMode,
+                modelView, projection, textureView, textureSampler, entityId, blockEntityId,
+                constants, player, renderedItemId,
+                org.soutalab.facet.core.shader.GameBlendState.UNKNOWN);
+    }
+
+    /** The full form: {@code gameBlend} is the draw's blend state, packed by {@code GameBlendState}. */
+    public long captureExclusive(Lane2CaptureLedger.InputKind kind, boolean translucent,
+                                 boolean samplesTexture, int boundTextureName,
+                                 boolean texture2dEnabled,
+                                 Lane2CaptureLedger.SkySubStage skySubStage,
+                                 long vertexAddress, int byteLength, int formatId, int drawMode,
+                                 float[] modelView, float[] projection,
+                                 long textureView, long textureSampler, int entityId,
+                                 int blockEntityId,
+                                 PackVertexRepack.DrawConstants constants,
+                                 boolean player, int renderedItemId, int gameBlend) {
         if (!this.exclusiveCapture || this.captureRing == null) {
             return -1L;
         }
@@ -251,7 +280,8 @@ public final class Lane2CaptureSession {
         int vertexCount = stride > 0 ? byteLength / stride : 0;
         long id = ledger.capture(kind, translucent, samplesTexture,
                 formatId, vertexCount, drawMode,
-                boundTextureName, texture2dEnabled, skySubStage, shadowSupplySweepActive);
+                boundTextureName, texture2dEnabled, skySubStage, shadowSupplySweepActive,
+                gameBlend);
         if (id < 0L) {
             return -1L;
         }

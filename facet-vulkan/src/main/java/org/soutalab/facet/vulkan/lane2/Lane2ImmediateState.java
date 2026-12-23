@@ -911,6 +911,13 @@ public final class Lane2ImmediateState {
         // No bump of our own: stateVersion() adds raster.version(), which moves exactly when the raster value changes.
     }
 
+    /** {@return the live blend state and colour mask}, packed for a captured draw. */
+    public int packedBlendState() {
+        return org.soutalab.facet.core.shader.GameBlendState.pack(blendEnabled(),
+                blendSrcRgb(), blendDstRgb(), blendSrcAlpha(), blendDstAlpha(),
+                blendEquationRgb(), blendEquationAlpha(), colorMask());
+    }
+
     public boolean depthTestEnabled() {
         return this.table != null ? this.table.depthTestEnabled() : this.depthTestEnabled;
     }

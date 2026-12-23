@@ -3424,11 +3424,11 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     /** Reusable NonTerrainPackTarget avoiding per-window anonymous object and Map.copyOf allocations. */
-    private static final class ReusableStageTarget implements NonTerrainPackTarget {
+    private final class ReusableStageTarget implements NonTerrainPackTarget {
         private final String passName;
         private ActiveRenderTargets renderTargets;
         private java.lang.foreign.MemorySegment uniformBuffer;
-        private Map<String, Long> handles = Map.of();
+        private StageHandles handles = new StageHandles(Map.of());
 
         ReusableStageTarget(String passName) {
             this.passName = passName;
@@ -3436,7 +3436,7 @@ public final class PackFrameExecutor implements AutoCloseable {
 
         ReusableStageTarget update(ActiveRenderTargets renderTargets,
                                    java.lang.foreign.MemorySegment uniformBuffer,
-                                   Map<String, Long> handles) {
+                                   StageHandles handles) {
             this.renderTargets = renderTargets;
             this.uniformBuffer = uniformBuffer;
             this.handles = handles;
@@ -3460,15 +3460,50 @@ public final class PackFrameExecutor implements AutoCloseable {
 
         @Override
         public long pipelineHandle(String programName) {
-            return handles.getOrDefault(programName, NO_PIPELINE);
+            return handles.plain.getOrDefault(programName, NO_PIPELINE);
+        }
+
+        @Override
+        public long pipelineHandle(String programName, int gameBlend) {
+            if (gameBlend == org.soutalab.facet.core.shader.GameBlendState.UNKNOWN) {
+                return pipelineHandle(programName);
+            }
+            var byBlend = handles.byGameBlend.get(programName);
+            if (byBlend == null) {
+                byBlend = new it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap();
+                handles.byGameBlend.put(programName, byBlend);
+            }
+            long handle = byBlend.get(gameBlend);
+            if (handle == NO_PIPELINE) {
+                handle = pipelineHandle(programName);
+                if (handle != NO_PIPELINE) {
+                    handle = gameBlendPipeline(programName, renderTargets, gameBlend, handle);
+                    byBlend.put(gameBlend, handle);
+                }
+            }
+            return handle;
+        }
+    }
+
+    /**
+     * One target shape's pipelines: the program's plain one, and the ones the game's own blend
+     * states asked for, created the first time a draw needs them.
+     */
+    private static final class StageHandles {
+        final Map<String, Long> plain;
+        final Map<String, it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap> byGameBlend =
+                new java.util.HashMap<>();
+
+        StageHandles(Map<String, Long> plain) {
+            this.plain = plain;
         }
     }
 
     private final ReusableStageTarget shadowStageTarget = new ReusableStageTarget("shadow");
     private final ReusableStageTarget gbuffersStageTarget = new ReusableStageTarget("gbuffers");
-    private final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<Map<String, Long>>
+    private final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<StageHandles>
             shadowStageHandleCache = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
-    private final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<Map<String, Long>>
+    private final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<StageHandles>
             gbuffersStageHandleCache = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
 
     /** The interface-2 target of a stage: cached stage pipelines + this frame's uniform block. */
@@ -3478,7 +3513,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         long shapeKey = stageHandleKeyOf(targets.width(), targets.height(),
                 targets.colorAttachments(), depthFormat, stateSpecEnabled, currentFrameBucket);
         var cache = isShadow ? shadowStageHandleCache : gbuffersStageHandleCache;
-        Map<String, Long> handles = cache.get(shapeKey);
+        StageHandles handles = cache.get(shapeKey);
         if (handles == null) {
             // Miss-only: populate the executor's scratch map and cache an immutable
             // snapshot keyed by target shape so steady-state windows allocate nothing.
@@ -3491,7 +3526,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 }
                 scratch.put(programName, nonTerrainPipeline(programName, targets));
             }
-            handles = Map.copyOf(scratch);
+            handles = new StageHandles(Map.copyOf(scratch));
             cache.put(shapeKey, handles);
         }
         // The stage's own uniform slice: the shadow window's programs read the shadow
@@ -3578,6 +3613,32 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
         }
         var spec = pack.nonTerrainPrograms().program(programName).orElseThrow();
+        long pipeline = createNonTerrainPipeline(programName, targets, spec, spec.blendSpec(), "");
+        if (byShape == null) {
+            byShape = new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap();
+            nonTerrainPipelines.put(programName, byShape);
+        }
+        byShape.put(shapeKey, pipeline);
+        return pipeline;
+    }
+
+    /**
+     * The pipeline of a program under one draw's own blend state, or {@code plain} when that state
+     * changes nothing for it - the common case, so ordinary draws keep sharing one pipeline.
+     */
+    private long gameBlendPipeline(String programName, ActiveRenderTargets targets, int gameBlend,
+                                   long plain) {
+        var spec = pack.nonTerrainPrograms().program(programName).orElseThrow();
+        var blendSpec = spec.blendSpec().underGameState(gameBlend, spec.gameBlendSlots());
+        return blendSpec == spec.blendSpec() ? plain
+                : createNonTerrainPipeline(programName, targets, spec, blendSpec,
+                        "/gameBlend" + Integer.toHexString(gameBlend));
+    }
+
+    private long createNonTerrainPipeline(String programName, ActiveRenderTargets targets,
+            org.soutalab.facet.shader.compiler.NonTerrainProgramCatalog.ProgramSpec spec,
+            org.soutalab.facet.core.shader.BlendStateSpec blendSpec, String blendKeySuffix) {
+        int depthFormat = targets.depthAttachment() != null ? targets.depthAttachment().format() : 0;
         List<Integer> colorFormats = new ArrayList<>();
         for (int viewIdx = 0; viewIdx < targets.colorAttachments().size(); viewIdx++) {
             var view = targets.colorAttachments().get(viewIdx);
@@ -3599,6 +3660,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 + "/" + colorFormats
                 + "/" + depthFormat
                 + (destroyBias ? "/destroyBias" : "")
+                + blendKeySuffix
                 + stateBucketKeySuffix(stateSpecEnabled, currentFrameBucket);
         PackPipelineFactory.GraphicsRequest request = new PackPipelineFactory.GraphicsRequest(
                 cacheKey,
@@ -3612,20 +3674,14 @@ public final class PackFrameExecutor implements AutoCloseable {
                 // no-write (GL draw-buffer selection). Before this the two counts met
                 // unchecked in the factory - a 1-entry spec against the shadow scope's
                 // 2 colours was BSL's IndexOutOfBounds at generation time.
-                colorFormats, depthFormat, spec.blendSpec().covering(colorFormats.size()),
+                colorFormats, depthFormat, blendSpec.covering(colorFormats.size()),
                 depthFormat != 0, spec.depthWrite(), spec.faceCullEnabled(),
                 VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, spec.depthCompareOp(),
                 false, false, 0.0f, 1.0f,
                 context.pipelineFragmentShadingRateSupported(),
                 destroyBias ? PackPipelineFactory.DESTROY_DEPTH_BIAS_CONSTANT_FACTOR : 0.0f,
                 destroyBias ? PackPipelineFactory.DESTROY_DEPTH_BIAS_SLOPE_FACTOR : 0.0f);
-        long pipeline = pipelines.graphicsPipeline(request);
-        if (byShape == null) {
-            byShape = new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap();
-            nonTerrainPipelines.put(programName, byShape);
-        }
-        byShape.put(shapeKey, pipeline);
-        return pipeline;
+        return pipelines.graphicsPipeline(request);
     }
 
     private Lane1CommandStream newLane1Stream(VkCommandBuffer cmd, List<String> outputs,
