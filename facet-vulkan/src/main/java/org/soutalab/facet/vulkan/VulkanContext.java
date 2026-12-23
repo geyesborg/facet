@@ -6504,8 +6504,7 @@ public final class VulkanContext {
                         DeviceSelection.rank(preference, glLessDescriptors);
                 DeviceSelection.Candidate chosen = ranked.get(0);
                 int chosenIndex = glLessDescriptors.indexOf(chosen);
-                if (preference != null && !preference.trim().isEmpty()
-                        && !preference.trim().equalsIgnoreCase("auto")
+                if (!DeviceSelection.isAutoOrBlank(preference)
                         && !DeviceSelection.preferenceMatched(preference, glLessDescriptors)) {
                     System.err.println("[Facet] FACET_GPU_DEVICE_PREFERENCE_UNMATCHED preference=\""
                             + preference + "\" matched no enumerated device; falling back to auto ranking");
