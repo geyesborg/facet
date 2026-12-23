@@ -51,7 +51,7 @@ public final class CemModelParser {
      *   <li>{@code ~/foo} -> relative to {@code assets/<namespace>/optifine/}</li>
      *   <li>path with {@code /} -> relative to {@code assets/<namespace>/}</li>
      * </ul>
-     * Always appends {@code .jpm} if absent (an any-case {@code .JPM}
+     * Always appends {@code .jpm} if absent (an any-ASCII-case {@code .JPM}
      * extension already present is kept as authored) and rejects
      * {@code ..} traversal.
      */
@@ -68,7 +68,7 @@ public final class CemModelParser {
             }
         }
         String withExt = normalizedRef.length() >= 4
-                && normalizedRef.regionMatches(true, normalizedRef.length() - 4, ".jpm", 0, 4)
+                && asciiRegionMatchesIgnoreCase(normalizedRef, normalizedRef.length() - 4, ".jpm")
                 ? normalizedRef : normalizedRef + ".jpm";
         String jemNorm = jemPath.replace('\\', '/');
         int lastSlash = jemNorm.lastIndexOf('/');
@@ -91,11 +91,14 @@ public final class CemModelParser {
     }
 
     private static String extractAssetRoot(String jemNorm) {
-        // The assets segment is recognised in any case (the scanner
-        // carries the pack's actual spelling into jemPath), and the
-        // actual spelling + namespace are preserved so ~/ and folder
-        // .jpm references resolve inside the same tree.
-        if (jemNorm.regionMatches(true, 0, "assets/", 0, "assets/".length())) {
+        // The assets segment is recognised in any ASCII case (the
+        // scanner carries the pack's actual spelling into jemPath), and
+        // the actual spelling + namespace are preserved so ~/ and folder
+        // .jpm references resolve inside the same tree. Matching is
+        // ASCII-only: regionMatches(ignoreCase) also folds Unicode case,
+        // so a long-s a\u017fsets/ tree resolved as the assets root
+        // instead of falling back like any other mistyped segment.
+        if (asciiRegionMatchesIgnoreCase(jemNorm, 0, "assets/")) {
             int nsEnd = jemNorm.indexOf('/', "assets/".length());
             if (nsEnd > "assets/".length()) {
                 return jemNorm.substring(0, nsEnd + 1);
@@ -120,6 +123,31 @@ public final class CemModelParser {
             }
         }
         return sb.toString();
+    }
+
+    /** ASCII-only case-insensitive match for the fixed ASCII spellings above. */
+    private static boolean asciiEqualsIgnoreCase(String a, String b) {
+        return a.length() == b.length() && asciiRegionMatchesIgnoreCase(a, 0, b);
+    }
+
+    private static boolean asciiRegionMatchesIgnoreCase(String s, int offset, String target) {
+        if (offset < 0 || offset + target.length() > s.length()) {
+            return false;
+        }
+        for (int i = 0; i < target.length(); i++) {
+            char x = s.charAt(offset + i);
+            char y = target.charAt(i);
+            if (x >= 'A' && x <= 'Z') {
+                x = (char) (x + ('a' - 'A'));
+            }
+            if (y >= 'A' && y <= 'Z') {
+                y = (char) (y + ('a' - 'A'));
+            }
+            if (x != y) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static final class Session {
@@ -587,16 +615,19 @@ public final class CemModelParser {
         }
 
         private int resolveRootSegment(String seg, PendingEntry pe) {
-            // The reserved this/part roots are recognised in any case,
-            // like the animation variable seat (this.TX) and the
+            // The reserved this/part roots are recognised in any ASCII
+            // case, like the animation variable seat (this.TX) and the
             // axis-letter fields: THIS.tx or Part.tx means that root,
             // not an unresolvable target that rejects the whole model.
+            // Matching is ASCII-only: equalsIgnoreCase also folds Unicode
+            // case, so a long-s thi\u017f.tx resolved as the this root
+            // instead of rejecting like any other mistyped target.
             // Vanilla part names and custom part ids below keep their
             // exact case.
-            if ("this".equalsIgnoreCase(seg)) {
+            if (asciiEqualsIgnoreCase(seg, "this")) {
                 return pe.customPart.index();
             }
-            if ("part".equalsIgnoreCase(seg)) {
+            if (asciiEqualsIgnoreCase(seg, "part")) {
                 return pe.vanillaPartIndex;
             }
             Integer vanillaIdx = vanillaIndices.get(seg);
