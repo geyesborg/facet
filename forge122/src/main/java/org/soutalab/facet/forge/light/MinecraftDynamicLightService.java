@@ -70,15 +70,46 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
 
     /**
      * Optional system-property override for A/B fixture legs ({@code -Dfacet.dynamicLights=true|false}).
-     * When unset, defers to {@code FacetMod.options().lighting.enableDynamicLights} (default ON).
+     * When unset or unrecognised, defers to
+     * {@code FacetMod.options().lighting.enableDynamicLights} (default ON).
      */
     private static final String SYSTEM_OVERRIDE = System.getProperty("facet.dynamicLights");
 
     private static boolean isEnabled() {
-        if (SYSTEM_OVERRIDE != null) {
-            return DebugProps.parse(SYSTEM_OVERRIDE, false);
+        Boolean override = recognisedOverride(SYSTEM_OVERRIDE);
+        if (override != null) {
+            return override;
         }
         return org.soutalab.facet.FacetMod.options().lighting.enableDynamicLights;
+    }
+
+    /**
+     * The override grammar over a raw {@code facet.dynamicLights} value against the
+     * configured setting: a recognised spelling ({@code 1}/{@code true} on,
+     * {@code 0}/{@code false} off, any case, ASCII-padded) wins over the config,
+     * while an unset or unrecognised value (empty, a typo, a control/Unicode pad,
+     * a lookalike letter) resolves to the configured setting - the switch's own
+     * default in {@link DebugProps} terms, not a forced off.
+     */
+    static boolean dynamicLightsEnabled(String rawOverride, boolean configured) {
+        Boolean override = recognisedOverride(rawOverride);
+        return override != null ? override : configured;
+    }
+
+    /**
+     * The recognised override value, or {@code null} when the property is unset or
+     * unrecognised. {@link DebugProps#parse} resolves an unrecognised value to its
+     * default, so parsing against both defaults agrees exactly when the spelling
+     * is recognised. Keeping this separate lets {@link #isEnabled} honour a
+     * recognised override without reading the config, which throws before it loads.
+     */
+    private static Boolean recognisedOverride(String rawOverride) {
+        if (rawOverride == null) {
+            return null;
+        }
+        boolean againstTrue = DebugProps.parse(rawOverride, true);
+        boolean againstFalse = DebugProps.parse(rawOverride, false);
+        return againstTrue == againstFalse ? againstFalse : null;
     }
 
     private final DynamicLightAccumulator accumulator = new DynamicLightAccumulator();
