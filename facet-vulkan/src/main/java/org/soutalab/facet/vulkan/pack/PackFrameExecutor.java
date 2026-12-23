@@ -400,6 +400,8 @@ public final class PackFrameExecutor implements AutoCloseable {
     private long graphBuilds;
     private long graphSeatDrops;
     private long graphPoolRetires;
+    /** {@link #graphPoolRetires} when the frame being recorded began. */
+    private long graphEpochAtFrameHead;
     private long graphRetireChecks;
     private long graphRetireHits;
     /**
@@ -1846,6 +1848,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         org.soutalab.facet.vulkan.FramePassTimings.begin("packExecHead");
         lastFinalCompleted = false;
         currentFrameId = ctx.frameId();
+        graphEpochAtFrameHead = graphPoolRetires;
         cachedEnvTextureOwner = null;
         // The frame's state bucket (q-facet-v040-0487): captured once, at the
         // frame head, from the frame state the runtime already fed - every
@@ -5274,6 +5277,10 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         attachments.flushBarriers(cmd);
 
+        // The upsampler's sets live as long as the graph epoch, so the epoch must already
+        // reflect this frame's retired views. A no-op once the frame has checked.
+        checkGraphRetirements();
+
         // 5. Acquire full-res destination views (updates clearArmed / mipDirty identically to full-res)
         //    and run the graphics upsampler per output target.
         ActiveRenderTargets fullTargets = attachments.activeTargets(outputs, true, flipTargets);
@@ -5317,7 +5324,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                     ActiveRenderTargets.RenderTargetView guidedDst = fullColorViews.get(guidedIdx);
                     ActiveRenderTargets.RenderTargetView auxDst = fullColorViews.get(auxIdx);
                     bilateralUpsampler.recordFusedGuidedBilateralUpsample(
-                            cmd, slot, currentFrameId,
+                            cmd, slot, graphEpochAtFrameHead, graphPoolRetires,
                             guidedDst.format(), guidedDst.imageViewHandle(),
                             auxDst.format(), auxDst.imageViewHandle(),
                             guidedScratch.view, auxScratch.view,
@@ -5363,7 +5370,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                     ActiveRenderTargets.RenderTargetView aux0Dst = fullColorViews.get(aux0Idx);
                     ActiveRenderTargets.RenderTargetView aux1Dst = fullColorViews.get(aux1Idx);
                     bilateralUpsampler.recordFusedGuided2BilateralUpsample(
-                            cmd, slot, currentFrameId,
+                            cmd, slot, graphEpochAtFrameHead, graphPoolRetires,
                             guidedDst.format(), guidedDst.imageViewHandle(),
                             aux0Dst.format(), aux0Dst.imageViewHandle(),
                             aux1Dst.format(), aux1Dst.imageViewHandle(),
@@ -5393,7 +5400,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 mode = PackExecutionPlan.UpsampleMode.BILINEAR;
             }
             bilateralUpsampler.recordUpsample(
-                    cmd, slot, currentFrameId, mode,
+                    cmd, slot, graphEpochAtFrameHead, graphPoolRetires, mode,
                     dstView.format(), dstView.imageViewHandle(),
                     scratch.view, fullDepthView, guideView,
                     scratch.width, scratch.height,

@@ -69,7 +69,8 @@ final class PackBilateralUpsampler implements AutoCloseable {
 
     private static final int PUSH_FLOAT_COUNT = 6;
     private static final int PUSH_BYTES = PUSH_FLOAT_COUNT * Float.BYTES;
-    private static final int SETS_PER_SLOT = 32;
+    /** Descriptor sets one pool holds; a slot that needs more adds another pool. */
+    private static final int SETS_PER_POOL = 32;
 
     private final VulkanContext context;
     private final int framesInFlight;
@@ -89,19 +90,19 @@ final class PackBilateralUpsampler implements AutoCloseable {
     private final it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap fused3PipelinesByFormats =
             new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap();
 
-    private long[] slotPools;
-    private long[][] slotSets;
-    private long[][] slotWrittenViews;
-    private int[] slotCursor;
-    private long[] slotFrameIds;
-    private int lastSlotIndex;
-    private int lastSetIndex;
-    private int cachedFullWidth = -1;
-    private int cachedFullHeight = -1;
+    private final it.unimi.dsi.fastutil.longs.LongArrayList descriptorPools =
+            new it.unimi.dsi.fastutil.longs.LongArrayList();
+    private final it.unimi.dsi.fastutil.longs.LongArrayList[] slotSets;
+    private final PackUpsampleSetLedger setLedger;
 
     PackBilateralUpsampler(VulkanContext context, int framesInFlight) {
         this.context = context;
         this.framesInFlight = Math.max(1, framesInFlight);
+        this.slotSets = new it.unimi.dsi.fastutil.longs.LongArrayList[this.framesInFlight];
+        for (int i = 0; i < this.framesInFlight; i++) {
+            slotSets[i] = new it.unimi.dsi.fastutil.longs.LongArrayList();
+        }
+        this.setLedger = new PackUpsampleSetLedger(this.framesInFlight);
     }
 
     /** Fullscreen triangle vertex shader (VBO-less, gl_VertexIndex 0..2). */
@@ -588,7 +589,8 @@ final class PackBilateralUpsampler implements AutoCloseable {
     void recordUpsample(
             VkCommandBuffer cmd,
             int slot,
-            long frameId,
+            long setEpochAtFrameHead,
+            long setEpoch,
             UpsampleMode mode,
             int dstFormat,
             long dstAttachmentView,
@@ -608,9 +610,9 @@ final class PackBilateralUpsampler implements AutoCloseable {
             long colorSampler = linearSampler;
             long depthView = fullDepthView != VK_NULL_HANDLE ? fullDepthView : halfColorView;
             long guideView = fullGuideView != VK_NULL_HANDLE ? fullGuideView : halfColorView;
-            long set = acquireDescriptorSet(slot, fullWidth, fullHeight, halfColorView, depthView, guideView, 0L, 0L);
+            long set = acquireDescriptorSet(slot, setEpochAtFrameHead, setEpoch, halfColorView, depthView, guideView, 0L, 0L);
 
-            if (lastSetNeedsUpdate) {
+            if (setLedger.needsWrite()) {
                 VkDescriptorImageInfo.Buffer infos = VkDescriptorImageInfo.calloc(3, stack);
                 infos.get(0).sampler(colorSampler).imageView(halfColorView)
                         .imageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -630,7 +632,6 @@ final class PackBilateralUpsampler implements AutoCloseable {
                             .pImageInfo(VkDescriptorImageInfo.create(infos.get(i).address(), 1));
                 }
                 vkUpdateDescriptorSets(device, writes, null);
-                recordDescriptorUpdate(halfColorView, depthView, guideView, 0L, 0L);
             }
 
             VkRenderingAttachmentInfo.Buffer colorAtt = VkRenderingAttachmentInfo.calloc(1, stack);
@@ -681,7 +682,8 @@ final class PackBilateralUpsampler implements AutoCloseable {
     void recordFusedGuidedBilateralUpsample(
             VkCommandBuffer cmd,
             int slot,
-            long frameId,
+            long setEpochAtFrameHead,
+            long setEpoch,
             int guidedDstFormat,
             long guidedDstView,
             int auxDstFormat,
@@ -700,8 +702,8 @@ final class PackBilateralUpsampler implements AutoCloseable {
         long pipeline = fusedPipelineFor(guidedDstFormat, auxDstFormat);
         VkDevice device = context.device();
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            long set = acquireDescriptorSet(slot, fullWidth, fullHeight, halfGuidedView, fullDepthView, fullGuideView, halfAuxView, 0L);
-            if (lastSetNeedsUpdate) {
+            long set = acquireDescriptorSet(slot, setEpochAtFrameHead, setEpoch, halfGuidedView, fullDepthView, fullGuideView, halfAuxView, 0L);
+            if (setLedger.needsWrite()) {
                 VkDescriptorImageInfo.Buffer infos = VkDescriptorImageInfo.calloc(4, stack);
                 infos.get(0).sampler(linearSampler).imageView(halfGuidedView)
                         .imageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -723,7 +725,6 @@ final class PackBilateralUpsampler implements AutoCloseable {
                             .pImageInfo(VkDescriptorImageInfo.create(infos.get(i).address(), 1));
                 }
                 vkUpdateDescriptorSets(device, writes, null);
-                recordDescriptorUpdate(halfGuidedView, fullDepthView, fullGuideView, halfAuxView, 0L);
             }
 
             VkRenderingAttachmentInfo.Buffer colorAtt = VkRenderingAttachmentInfo.calloc(2, stack);
@@ -780,7 +781,8 @@ final class PackBilateralUpsampler implements AutoCloseable {
     void recordFusedGuided2BilateralUpsample(
             VkCommandBuffer cmd,
             int slot,
-            long frameId,
+            long setEpochAtFrameHead,
+            long setEpoch,
             int guidedDstFormat,
             long guidedDstView,
             int aux0DstFormat,
@@ -802,8 +804,8 @@ final class PackBilateralUpsampler implements AutoCloseable {
         long pipeline = fused3PipelineFor(guidedDstFormat, aux0DstFormat, aux1DstFormat);
         VkDevice device = context.device();
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            long set = acquireDescriptorSet(slot, fullWidth, fullHeight, halfGuidedView, fullDepthView, fullGuideView, halfAux0View, halfAux1View);
-            if (lastSetNeedsUpdate) {
+            long set = acquireDescriptorSet(slot, setEpochAtFrameHead, setEpoch, halfGuidedView, fullDepthView, fullGuideView, halfAux0View, halfAux1View);
+            if (setLedger.needsWrite()) {
                 VkDescriptorImageInfo.Buffer infos = VkDescriptorImageInfo.calloc(5, stack);
                 infos.get(0).sampler(linearSampler).imageView(halfGuidedView)
                         .imageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -827,7 +829,6 @@ final class PackBilateralUpsampler implements AutoCloseable {
                             .pImageInfo(VkDescriptorImageInfo.create(infos.get(i).address(), 1));
                 }
                 vkUpdateDescriptorSets(device, writes, null);
-                recordDescriptorUpdate(halfGuidedView, fullDepthView, fullGuideView, halfAux0View, halfAux1View);
             }
 
             VkRenderingAttachmentInfo.Buffer colorAtt = VkRenderingAttachmentInfo.calloc(3, stack);
@@ -882,50 +883,57 @@ final class PackBilateralUpsampler implements AutoCloseable {
         }
     }
 
-    private boolean lastSetNeedsUpdate;
-    private long cachedRetireGeneration = -1L;
-
-    private long acquireDescriptorSet(int slot, int fullWidth, int fullHeight,
+    /**
+     * The descriptor set naming these five views in {@code slot}. When
+     * {@link PackUpsampleSetLedger#needsWrite()} is true afterwards, the caller writes the set
+     * before binding it. {@link PackUpsampleSetLedger} decides which sets may be written.
+     */
+    private long acquireDescriptorSet(int slot, long setEpochAtFrameHead, long setEpoch,
                                       long v0, long v1, long v2, long v3, long v4) {
-        long retireGen = context.imageViewRetireGeneration();
-        if (cachedFullWidth != fullWidth || cachedFullHeight != fullHeight || cachedRetireGeneration != retireGen) {
-            cachedFullWidth = fullWidth;
-            cachedFullHeight = fullHeight;
-            cachedRetireGeneration = retireGen;
-            for (int i = 0; i < framesInFlight; i++) {
-                java.util.Arrays.fill(slotWrittenViews[i], 0L);
-                slotCursor[i] = 0;
-            }
-        }
         int s = Math.floorMod(slot, framesInFlight);
-        long[] cache = slotWrittenViews[s];
-        int used = Math.min(slotCursor[s], SETS_PER_SLOT);
-        for (int i = 0; i < used; i++) {
-            int base = i * 5;
-            if (cache[base] == v0 && cache[base + 1] == v1 && cache[base + 2] == v2
-                    && cache[base + 3] == v3 && cache[base + 4] == v4) {
-                lastSlotIndex = s;
-                lastSetIndex = i;
-                lastSetNeedsUpdate = false;
-                return slotSets[s][i];
-            }
+        int index = setLedger.acquire(s, setEpochAtFrameHead, setEpoch, v0, v1, v2, v3, v4);
+        if (index >= slotSets[s].size()) {
+            allocateSets(slotSets[s]);
         }
-        int idx = slotCursor[s] % SETS_PER_SLOT;
-        slotCursor[s] = slotCursor[s] + 1;
-        lastSlotIndex = s;
-        lastSetIndex = idx;
-        lastSetNeedsUpdate = true;
-        return slotSets[s][idx];
+        return slotSets[s].getLong(index);
     }
 
-    private void recordDescriptorUpdate(long v0, long v1, long v2, long v3, long v4) {
-        long[] cache = slotWrittenViews[lastSlotIndex];
-        int base = lastSetIndex * 5;
-        cache[base] = v0;
-        cache[base + 1] = v1;
-        cache[base + 2] = v2;
-        cache[base + 3] = v3;
-        cache[base + 4] = v4;
+    private void allocateSets(it.unimi.dsi.fastutil.longs.LongArrayList target) {
+        VkDevice device = context.device();
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            LongBuffer out = stack.mallocLong(1);
+            VkDescriptorPoolSize.Buffer poolSize = VkDescriptorPoolSize.calloc(1, stack);
+            poolSize.get(0)
+                    .type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                    .descriptorCount(SETS_PER_POOL * PackUpsampleSetLedger.VIEWS_PER_SET);
+            VkDescriptorPoolCreateInfo poolInfo = VkDescriptorPoolCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO)
+                    .maxSets(SETS_PER_POOL)
+                    .pPoolSizes(poolSize);
+            int res = vkCreateDescriptorPool(device, poolInfo, null, out);
+            if (res != VK_SUCCESS) {
+                throw new IllegalStateException("vkCreateDescriptorPool(PackBilateralUpsampler) failed: " + res);
+            }
+            long pool = out.get(0);
+            descriptorPools.add(pool);
+
+            LongBuffer layouts = stack.mallocLong(SETS_PER_POOL);
+            for (int i = 0; i < SETS_PER_POOL; i++) {
+                layouts.put(i, descriptorSetLayout);
+            }
+            VkDescriptorSetAllocateInfo allocInfo = VkDescriptorSetAllocateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO)
+                    .descriptorPool(pool)
+                    .pSetLayouts(layouts);
+            LongBuffer allocated = stack.mallocLong(SETS_PER_POOL);
+            res = vkAllocateDescriptorSets(device, allocInfo, allocated);
+            if (res != VK_SUCCESS) {
+                throw new IllegalStateException("vkAllocateDescriptorSets(PackBilateralUpsampler) failed: " + res);
+            }
+            for (int i = 0; i < SETS_PER_POOL; i++) {
+                target.add(allocated.get(i));
+            }
+        }
     }
 
     private void ensureSharedObjects() {
@@ -972,46 +980,6 @@ final class PackBilateralUpsampler implements AutoCloseable {
 
             vertexModule = createShaderModule(device, stack,
                     ModShaderCompiler.compile(vertexShaderSource(), true));
-
-            slotPools = new long[framesInFlight];
-            slotSets = new long[framesInFlight][SETS_PER_SLOT];
-            slotWrittenViews = new long[framesInFlight][SETS_PER_SLOT * 5];
-            slotCursor = new int[framesInFlight];
-            slotFrameIds = new long[framesInFlight];
-            java.util.Arrays.fill(slotFrameIds, Long.MIN_VALUE);
-
-            for (int s = 0; s < framesInFlight; s++) {
-                VkDescriptorPoolSize.Buffer poolSize = VkDescriptorPoolSize.calloc(1, stack);
-                poolSize.get(0)
-                        .type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
-                        .descriptorCount(SETS_PER_SLOT * 5);
-                VkDescriptorPoolCreateInfo poolInfo = VkDescriptorPoolCreateInfo.calloc(stack)
-                        .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO)
-                        .maxSets(SETS_PER_SLOT)
-                        .pPoolSizes(poolSize);
-                res = vkCreateDescriptorPool(device, poolInfo, null, out);
-                if (res != VK_SUCCESS) {
-                    throw new IllegalStateException("vkCreateDescriptorPool(PackBilateralUpsampler) failed: " + res);
-                }
-                slotPools[s] = out.get(0);
-
-                LongBuffer layouts = stack.mallocLong(SETS_PER_SLOT);
-                for (int i = 0; i < SETS_PER_SLOT; i++) {
-                    layouts.put(i, descriptorSetLayout);
-                }
-                VkDescriptorSetAllocateInfo allocInfo = VkDescriptorSetAllocateInfo.calloc(stack)
-                        .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO)
-                        .descriptorPool(slotPools[s])
-                        .pSetLayouts(layouts);
-                LongBuffer allocated = stack.mallocLong(SETS_PER_SLOT);
-                res = vkAllocateDescriptorSets(device, allocInfo, allocated);
-                if (res != VK_SUCCESS) {
-                    throw new IllegalStateException("vkAllocateDescriptorSets(PackBilateralUpsampler) failed: " + res);
-                }
-                for (int i = 0; i < SETS_PER_SLOT; i++) {
-                    slotSets[s][i] = allocated.get(i);
-                }
-            }
         }
     }
 
@@ -1353,15 +1321,14 @@ final class PackBilateralUpsampler implements AutoCloseable {
             vkDestroyShaderModule(device, vertexModule, null);
             vertexModule = VK_NULL_HANDLE;
         }
-        if (slotPools != null) {
-            for (int i = 0; i < slotPools.length; i++) {
-                if (slotPools[i] != VK_NULL_HANDLE) {
-                    vkDestroyDescriptorPool(device, slotPools[i], null);
-                    slotPools[i] = VK_NULL_HANDLE;
-                }
-            }
-            slotPools = null;
+        for (int i = 0; i < descriptorPools.size(); i++) {
+            vkDestroyDescriptorPool(device, descriptorPools.getLong(i), null);
         }
+        descriptorPools.clear();
+        for (it.unimi.dsi.fastutil.longs.LongArrayList sets : slotSets) {
+            sets.clear();
+        }
+        setLedger.clear();
         if (linearSampler != VK_NULL_HANDLE) {
             vkDestroySampler(device, linearSampler, null);
             linearSampler = VK_NULL_HANDLE;
