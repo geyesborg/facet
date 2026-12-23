@@ -139,7 +139,9 @@ public class ProfileSet {
 			// entries, including undeclared name=value options, are
 			// unchanged.
 			// The include/disable tokens are fixed known words, recognised
-			// in any case like the PROFILE.<name>= keys and boolean values
+			// in any ASCII case like the PROFILE.<name>= keys and boolean values
+			// (ASCII-only: equalsIgnoreCase/regionMatches also fold Unicode,
+			// so a dotless-i prof\u0131le.High included instead of dropping)
 			// around them: PROFILE.High dropped the include with an
 			// invalid-option warning, and !PROGRAM.composite stored a
 			// phantom PROGRAM.composite=false option entry (counting
@@ -147,9 +149,9 @@ public class ProfileSet {
 			// the token folds; the profile/program name keeps its case,
 			// and the empty-name guard above folds with it so PROFILE. /
 			// !PROGRAM. warn-and-drop like their canonical spellings.
-			if (option.equals("!") || option.equalsIgnoreCase("!program.") || option.equalsIgnoreCase("profile.")) {
+			if (option.equals("!") || equalsAsciiIgnoreCase(option, "!program.") || equalsAsciiIgnoreCase(option, "profile.")) {
 				ShaderLogger.LOGGER.warn("Invalid pack option: " + option);
-			} else if (option.regionMatches(true, 0, "!program.", 0, "!program.".length())) {
+			} else if (startsWithAsciiIgnoreCase(option, "!program.")) {
 				String program = option.substring("!program.".length());
 				// A dotted or slash-edged program name (!program.foo.bar,
 				// !program./composite, !program.composite/,
@@ -165,7 +167,7 @@ public class ProfileSet {
 				} else {
 					frame.builder.disableProgram(program);
 				}
-			} else if (option.regionMatches(true, 0, "profile.", 0, "profile.".length())) {
+			} else if (startsWithAsciiIgnoreCase(option, "profile.")) {
 				String dependency = option.substring("profile.".length());
 				// A dotted or slash-bearing include name
 				// (profile.foo.bar, profile.foo/bar) names no profile:
@@ -256,16 +258,16 @@ public class ProfileSet {
 		}
 		if (optionSet.isBooleanOption(name)) {
 			// The true/false spelling is stripped and recognised in any
-			// case, like the shaders.properties boolean grammar: TRUE is
+			// ASCII case, like the shaders.properties boolean grammar: TRUE is
 			// the same boolean, not an invalid value to warn about and drop.
 			// ASCII whitespace only: String.strip also removes Unicode
 			// whitespace and the FS-GS-RS-US controls, so a profile value
 			// padded with those landed as the canonical boolean even
 			// though properties whitespace is ASCII.
 			String token = stripAsciiWhitespace(value);
-			if (token.equalsIgnoreCase("true") || token.equals("1")) {
+			if (equalsAsciiIgnoreCase(token, "true") || token.equals("1")) {
 				value = "true";
-			} else if (token.equalsIgnoreCase("false") || token.equals("0")) {
+			} else if (equalsAsciiIgnoreCase(token, "false") || token.equals("0")) {
 				value = "false";
 			} else {
 				ShaderLogger.LOGGER.warn("Invalid value for boolean pack option " + name + " in a profile: got " + value
@@ -307,6 +309,30 @@ public class ProfileSet {
 			}
 		}
 		return match != null ? match : value;
+	}
+
+	// Fixed ASCII words recognised in any ASCII case. equalsIgnoreCase and
+	// regionMatches(ignoreCase) also fold Unicode case (long-s, dotless i),
+	// which would let a mistyped token include, disable or apply instead of
+	// warning and dropping like any other invalid token.
+	private static boolean equalsAsciiIgnoreCase(String token, String ascii) {
+		return token.length() == ascii.length() && startsWithAsciiIgnoreCase(token, ascii);
+	}
+
+	private static boolean startsWithAsciiIgnoreCase(String token, String asciiPrefix) {
+		if (token.length() < asciiPrefix.length()) {
+			return false;
+		}
+		for (int i = 0; i < asciiPrefix.length(); i++) {
+			char c = token.charAt(i);
+			if (c >= 'A' && c <= 'Z') {
+				c = (char) (c + ('a' - 'A'));
+			}
+			if (c != asciiPrefix.charAt(i)) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	private static String stripAsciiWhitespace(String value) {
