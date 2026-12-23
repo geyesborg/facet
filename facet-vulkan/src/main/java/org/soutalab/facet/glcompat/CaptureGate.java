@@ -11,6 +11,7 @@ package org.soutalab.facet.glcompat;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.soutalab.facet.core.DebugProps;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -29,11 +30,26 @@ public final class CaptureGate {
     private static final Path PROC_SELF_MAPS = Paths.get("/proc/self/maps");
     private static final String[] CAPTURE_ENV = { "RENDERDOC_CAPTURE_KEYPRESS", "ENABLE_VULKAN_RENDERDOC_CAPTURE", "RENDERDOC_HOOK_EGL" };
     private static final String[] CAPTURE_LIBS = { "renderdoc", "glxtrace", "egltrace", "apitrace" };
-    public static final boolean FORCED = Boolean.getBoolean("angelica.debug.markers") || Boolean.getBoolean("org.lwjgl.util.Debug");
+    public static final boolean FORCED = forcedValue(
+            System.getProperty("angelica.debug.markers"),
+            System.getProperty("org.lwjgl.util.Debug"));
     public static final boolean TOOL_ATTACHED = detectCaptureTool();
     public static boolean markersThisFrame = true;
 
     private CaptureGate() {}
+
+    /**
+     * The startup force switches over their raw property values. The
+     * {@code angelica.debug.markers} key resolves through the tree's switch
+     * grammar ({@link DebugProps}), so {@code =1} and a padded {@code " true "}
+     * force markers as asked instead of raw {@code Boolean.getBoolean}
+     * silently reading them as off. {@code org.lwjgl.util.Debug} deliberately
+     * keeps LWJGL's own exact {@code parseBoolean} grammar: widening it here
+     * would emit markers for a debug mode LWJGL itself reads as off.
+     */
+    static boolean forcedValue(String markers, String lwjglDebug) {
+        return DebugProps.parse(markers, false) || "true".equalsIgnoreCase(lwjglDebug);
+    }
 
     public static void refresh() {
         // No live profiler input: the Tracy integration from upstream is not ported.
