@@ -153,11 +153,25 @@ public final class FramePassTimings {
             // decision and the group open. It sat inside `batch` and inside no named part of it, so the JFR profile's
             // 19.0% `submitGeometryBatch` had its other half (beside the window flush) unattributed.
             "offPreflight",
+            // The two slow-path sections no bracket held (guiBatch seat analysis, facet-guibatch-seat-0515):
+            // `offEntry` is the body's entry checks, from the body's first line to `offCapture` (opened by the
+            // timed wrapper so an early refusal still closes it, closed at `offCapture` or by the wrapper's
+            // finally), and `offGroupOpen` is stage 11 to stage 12 - the slow predicate re-evaluation and the
+            // group open itself, between `offPreflight` and `offAppend`. Both are inclusive INSIDE names:
+            // reported, never subtracted.
+            "offEntry", "offGroupOpen",
             // The HUD's share of the two renderer paths, measured only while the `gui` bracket is open: `guiBatch` is
             // the accept path (which contains `guiFlush`) and `guiFlush` is the window recording it triggers. The
             // `gui` bracket is 0.4 ms of the frame, and without these two names "the HUD costs 0.4 ms" cannot be split
             // into the game's own HUD work and ours - measured, ours is 0.1 of it.
             "guiBatch", "guiFlush",
+            // The GUI-scoped parallels of the offer path's brackets: while the `gui` bracket is open, every
+            // off* bracket also accumulates into its `gui`-prefixed twin (see guiParallelOf), so one run's
+            // INSIDE line splits each offer section into the frame's whole and the HUD's share of it - the
+            // split the guiBatch seat analysis could not read from the frame-wide off* names. Inclusive
+            // INSIDE names like their twins: reported, never subtracted.
+            "guiOffCapture", "guiOffPrepare", "guiOffMerge", "guiOffPreflight", "guiOffAppend",
+            "guiOffEntry", "guiOffGroupOpen",
             // Item 18 (q-1134): the HUD cache composite runs at the gui bracket's tail, outside
             // it, so its whole CPU price (its own window, barriers and submission) sat in the
             // split's residual - measured residual p50 0.1 -> 1.0 ms with the cache ON, exactly
@@ -1363,6 +1377,8 @@ public final class FramePassTimings {
         boolean timingsOn = enabled();
         int counted = timingsOn || COUNT_CALLS ? indexOf(pass) : -1;
         if (counted >= 0) BEGIN_CALLS[counted]++;
+        int countedParallel = counted >= 0 ? guiParallelOf(counted) : -1;
+        if (countedParallel >= 0 && guiActive) BEGIN_CALLS[countedParallel]++;
         if (!timingsOn) return;
         // Off the context thread the bracket is the count above and nothing else: see contextThread.
         if (!onContextThread()) return;
@@ -1378,7 +1394,10 @@ public final class FramePassTimings {
         long now = clockNanos();
         boolean outermost = i < TOP_LEVEL.length ? coverage.begin(i, now)
                 : insideDepth[i - TOP_LEVEL.length]++ == 0;
-        if (outermost) starts[i] = now;
+        if (outermost) {
+            starts[i] = now;
+            beginGuiParallel(i, now);
+        }
     }
 
     /** Closes a pass bracket and adds its time to the current frame. */
@@ -1431,6 +1450,7 @@ public final class FramePassTimings {
         starts[i] = 0L;
         if (i < TOP_LEVEL.length) currentTopLevel[i] += elapsed;
         else currentInside[i - TOP_LEVEL.length] += elapsed;
+        endGuiParallel(i, now);
     }
 
     /**
@@ -1443,6 +1463,49 @@ public final class FramePassTimings {
      * {@code TOP_LEVEL.length + INSIDE.length} string comparisons.
      */
     private static final java.util.Map<String, Integer> INDEX = buildIndex();
+
+    /**
+     * Bracket index to its GUI-scoped parallel's index, or -1: while the {@code gui} bracket is open,
+     * an offer bracket's time is also accumulated under its {@code gui}-prefixed twin, so the INSIDE
+     * line carries both the frame-wide and the HUD-only reading of the same section from one run.
+     */
+    private static final int[] GUI_PARALLEL = buildGuiParallel();
+
+    private static int[] buildGuiParallel() {
+        int[] parallel = new int[TOP_LEVEL.length + INSIDE.length];
+        java.util.Arrays.fill(parallel, -1);
+        String[] offers = {"offCapture", "offPrepare", "offMerge", "offPreflight", "offAppend",
+                "offEntry", "offGroupOpen"};
+        for (String offer : offers) {
+            Integer from = INDEX.get(offer);
+            Integer to = INDEX.get("gui" + Character.toUpperCase(offer.charAt(0)) + offer.substring(1));
+            if (from != null && to != null) parallel[from.intValue()] = to.intValue();
+        }
+        return parallel;
+    }
+
+    private static int guiParallelOf(int index) {
+        return index >= 0 && index < GUI_PARALLEL.length ? GUI_PARALLEL[index] : -1;
+    }
+
+    /** Opens the GUI parallel of bracket {@code i}; called only when the bracket itself timed as outermost. */
+    private static void beginGuiParallel(int i, long now) {
+        int p = guiParallelOf(i);
+        if (p < 0 || !guiActive) return;
+        int pi = p - TOP_LEVEL.length;
+        if (insideDepth[pi]++ == 0) starts[p] = now;
+    }
+
+    /** Closes the GUI parallel of bracket {@code i}; a no-op when it was never opened. */
+    private static void endGuiParallel(int i, long now) {
+        int p = guiParallelOf(i);
+        if (p < 0 || !guiActive) return;
+        int pi = p - TOP_LEVEL.length;
+        if (insideDepth[pi] > 0 && --insideDepth[pi] == 0 && starts[p] != 0L) {
+            currentInside[pi] += now - starts[p];
+            starts[p] = 0L;
+        }
+    }
 
     private static java.util.Map<String, Integer> buildIndex() {
         java.util.Map<String, Integer> index = new java.util.HashMap<String, Integer>();
