@@ -9,6 +9,9 @@ guard by construction: the only-false-opts-out family (form D, pinned by
 BoundTargetRouteDefaultTest), presence checks, value grammars, foreign
 namespaces (angelica / org.lwjgl), and the harness source set's
 master switch (release-21 classpath isolation, see facet-core/build.gradle).
+The bench fixture is scanned too: it is compiled standalone with no facet-core
+on its classpath, so it carries a local mirror of the grammar instead of
+calling DebugProps, and this guard keeps the retired raw reads out of it.
 """
 from pathlib import Path
 import re
@@ -19,6 +22,7 @@ SCAN_DIRS = (
     "facet-vulkan/src/main",
     "forge122/src/main",
     "facet-core/src/main",
+    "scripts/bench-fixture/src",
 )
 
 # Retired facet boolean reads, as regexes over whitespace-collapsed source.
@@ -61,6 +65,18 @@ class DebugFlagParseTests(unittest.TestCase):
         self.assertTrue(helper.exists())
         text = helper.read_text(encoding="utf-8")
         for token in ('"1"', '"true"', '"0"', '"false"'):
+            self.assertIn(token, text)
+
+    def test_bench_fixture_mirror_carries_the_grammar(self):
+        # Standalone compile (no facet-core), so the fixture mirrors DebugProps
+        # locally; pin the grammar tokens and the three switch reads so the
+        # mirror cannot quietly shrink back to a raw getBoolean shape.
+        fixture = (ROOT / "scripts/bench-fixture/src/org/soutalab/facet/bench/BenchFixture.java")
+        text = re.sub(r"\s+", " ", fixture.read_text(encoding="utf-8"))
+        for token in ('"1"', '"true"', '"0"', '"false"',
+                      'switchValue("facet.bench", false)',
+                      'switchValue("facet.bench.vsync", false)',
+                      'switchValue("facet.bench.chunkPhase", true)'):
             self.assertIn(token, text)
 
     def test_named_local_parsers_delegate_to_the_helper(self):
