@@ -42,7 +42,7 @@ import org.soutalab.facet.forge.util.CloudCellIndex;
 @Mixin(value = CloudRenderer.class, remap = false)
 public abstract class ForgeCloudCellsMixin {
     @Unique
-    private static final boolean FACET_CELLS = !"false".equalsIgnoreCase(
+    private static final boolean FACET_CELLS = facet$cloudCellsEnabled(
             org.soutalab.facet.core.FacetDebugFlags.probeString("facet.native.cloudCells"));
     /**
      * Item 672 (0.3 harvest B5): sample the mask through axis indices wrapped once per build
@@ -57,6 +57,41 @@ public abstract class ForgeCloudCellsMixin {
     @Unique
     private static final boolean FACET_FAST_BUILD =
             org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.native.cloudCellsFastBuild");
+    /**
+     * Whether a written {@code facet.native.cloudCells} value leaves Facet's
+     * cloud cells enabled: only an ASCII any-case {@code false} keeps Forge's
+     * whole-field mesh. {@code String.equalsIgnoreCase} also folds Unicode
+     * case, so a long-s spelling (fal\u017fe) kept Forge's mesh instead of
+     * reading as an unrecognised value and staying enabled like any other
+     * mistyped opt-out. Pure; {@code @Unique} and private per the mixin
+     * visibility contract, so the contract test drives it by reflection.
+     */
+    @Unique
+    private static boolean facet$cloudCellsEnabled(String value) {
+        return !facet$asciiEqualsIgnoreCase("false", value);
+    }
+
+    @Unique
+    private static boolean facet$asciiEqualsIgnoreCase(String expected, String value) {
+        if (value == null || value.length() != expected.length()) {
+            return false;
+        }
+        for (int i = 0; i < expected.length(); i++) {
+            char a = expected.charAt(i);
+            char b = value.charAt(i);
+            if (a >= 'A' && a <= 'Z') {
+                a = (char) (a + ('a' - 'A'));
+            }
+            if (b >= 'A' && b <= 'Z') {
+                b = (char) (b + ('a' - 'A'));
+            }
+            if (a != b) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     @Unique
     private static final int FACET_HEIGHT = 4;
     @Unique
