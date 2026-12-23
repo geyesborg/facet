@@ -102,8 +102,21 @@ public class FileNode {
 											 ImmutableList<String> lines) {
 		ImmutableMap.Builder<Integer, AbsolutePackPath> foundIncludes = ImmutableMap.builder();
 		int malformed = 0;
+		boolean inBlockComment = false;
 
 		for (int i = 0; i < lines.size(); i++) {
+			// A directive at the head of a line inside a multi-line block
+			// comment is commented out, not an include: expanding it
+			// pulled in a file the pack disabled (or failed the load
+			// when that file no longer ships). Track the block-comment
+			// state across lines and skip such lines whole, malformed
+			// count included - the text is comment prose.
+			boolean lineStartsInBlockComment = inBlockComment;
+			inBlockComment = blockCommentStateAfter(lines.get(i), inBlockComment);
+			if (lineStartsInBlockComment) {
+				continue;
+			}
+
 			String line = asciiTrim(lines.get(i));
 
 			if (!line.startsWith("#")) {
@@ -180,6 +193,42 @@ public class FileNode {
 		}
 
 		return new IncludeParse(foundIncludes.build(), malformed);
+	}
+
+	/**
+	 * Whether {@code line} ends inside a block comment, given the state
+	 * it starts in. A {@code //} comment runs to end of line, so a
+	 * {@code /*} inside one opens nothing; a {@code //} inside a block
+	 * comment closes nothing. Quoted spans are skipped so a
+	 * {@code /*} inside an include path ({@code #include "lib/*x.glsl"})
+	 * opens no comment either; GLSL has no other quoted text.
+	 */
+	private static boolean blockCommentStateAfter(String line, boolean inBlockComment) {
+		int i = 0;
+		while (i < line.length()) {
+			if (inBlockComment) {
+				if (line.startsWith("*/", i)) {
+					inBlockComment = false;
+					i += 2;
+				} else {
+					i++;
+				}
+			} else if (line.startsWith("//", i)) {
+				break;
+			} else if (line.startsWith("/*", i)) {
+				inBlockComment = true;
+				i += 2;
+			} else if (line.charAt(i) == '"') {
+				int closeQuote = line.indexOf('"', i + 1);
+				if (closeQuote < 0) {
+					break;
+				}
+				i = closeQuote + 1;
+			} else {
+				i++;
+			}
+		}
+		return inBlockComment;
 	}
 
 	private static boolean isAsciiWhitespace(char c) {
