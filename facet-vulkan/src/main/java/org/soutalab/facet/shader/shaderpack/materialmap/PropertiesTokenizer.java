@@ -369,6 +369,18 @@ public final class PropertiesTokenizer {
 					// to that state instead of staying a distinct
 					// unmatched value like any other mistyped one.
 					lastKey = asciiLower(property.substring(0, separator));
+					if (stateProperties.containsKey(lastKey)) {
+						// A repeated property (facing=north,facing=south, in
+						// any case, or again in a later segment) silently
+						// overwrote the first narrowing with the second.
+						// Alternate values already have a spelling
+						// (facing=north,south), so a repeat is malformed
+						// and refuses the whole entry like the neighbouring
+						// malformed state properties; IdMap drops only it.
+						throw new IllegalArgumentException("Malformed state property '" + property
+								+ "' in block entry '" + entry + "'. Property '" + lastKey
+								+ "' is repeated; list alternate values with commas.");
+					}
 					stateProperties.put(lastKey,
 							asciiLower(property.substring(separator + 1)));
 				}
