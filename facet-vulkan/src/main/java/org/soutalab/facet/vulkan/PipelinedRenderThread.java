@@ -73,8 +73,21 @@ final class PipelinedRenderThread {
 
     static final boolean ENABLED = !DebugProps.bool("facet.vulkan.disablePipelinedRender");
 
-    static final int MIN_OFFLOAD_ENTRIES = Math.max(1,
-            Integer.getInteger("facet.vulkan.pipelinedMinEntries", 8));
+    static final int MIN_OFFLOAD_ENTRIES =
+            resolveMinOffloadEntries(System.getProperty("facet.vulkan.pipelinedMinEntries"));
+
+    /**
+     * The offload threshold for a raw {@code facet.vulkan.pipelinedMinEntries} value, through
+     * the tree's numeric-knob grammar ({@link DebugProps#parseInt}): surrounding ASCII
+     * whitespace is ignored, so a padded {@code " 16 "} is the threshold asked for instead of
+     * {@code Integer.getInteger} silently resolving it to the default 8 and offloading batch
+     * segments the leg meant to keep on the client thread (or the reverse below 8). Unset and
+     * unrecognised values keep today's default of 8, the decode grammar (hex/octal/sign) is
+     * unchanged, and the floor of 1 still applies last.
+     */
+    static int resolveMinOffloadEntries(String raw) {
+        return Math.max(1, DebugProps.parseInt(raw, 8));
+    }
 
     static final int FRAME_SLOTS = FrameSubmissionScheduler.FRAME_SLOTS;
     static final int MAX_SLICES_PER_SLOT = 32;
