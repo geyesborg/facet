@@ -1471,14 +1471,18 @@ public class ShaderProperties {
 		handlePassDirective(prefix, key, value, false, handler);
 	}
 
-	// A fixed known prefix in any case (blend., alphaTest.,
+	// A fixed known prefix in any ASCII case (blend., alphaTest.,
 	// indirect., scale. and size.buffer. today): the segment
 	// after the prefix is a program or buffer name and keeps its
-	// case, only the known token itself folds.
+	// case, only the known token itself folds. ASCII only:
+	// regionMatches(ignoreCase) also folds Unicode case, so a
+	// long-s alphaTe\u017ft. or dotless-i \u0131ndirect. prefix
+	// installed as the known directive instead of warning as an
+	// unknown key like any other mistyped prefix.
 	private void handlePassDirective(String prefix, String key, String value,
 			boolean anyCasePrefix, Consumer<String> handler) {
 		boolean matches = anyCasePrefix
-				? key.regionMatches(true, 0, prefix, 0, prefix.length())
+				? asciiPrefixMatchesIgnoreCase(key, prefix)
 				: key.startsWith(prefix);
 		if (matches) {
 			handledKeys.add(key);
@@ -1662,13 +1666,15 @@ public class ShaderProperties {
 	}
 
 	// The two-arg families (texture./flip.) fold their known
-	// prefix in any case like blend.: TEXTURE.deferred.<sampler>
+	// prefix in any ASCII case like blend.: TEXTURE.deferred.<sampler>
 	// and FLIP.composite.<buffer> mean the canonical directives,
 	// while stage/pass/sampler/buffer names keep their case.
+	// ASCII only, like handlePassDirective above: a dotless-i
+	// fl\u0131p. prefix stays an unknown key.
 	private void handleTwoArgDirective(String prefix, String key, String value,
 			boolean anyCasePrefix, BiConsumer<String, String> handler) {
 		boolean matches = anyCasePrefix
-				? key.regionMatches(true, 0, prefix, 0, prefix.length())
+				? asciiPrefixMatchesIgnoreCase(key, prefix)
 				: key.startsWith(prefix);
 		if (matches) {
 			handledKeys.add(key);
