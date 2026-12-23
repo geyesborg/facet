@@ -49,7 +49,40 @@ public final class FacetFrameRelease {
     private static final String RELEASE_PROP =
             org.soutalab.facet.core.FacetDebugFlags.probeString("facet.releaseTextureCpuData", "");
     public static final boolean RELEASE = "true".equalsIgnoreCase(RELEASE_PROP);
-    private static final boolean RELEASE_EXPLICIT_OFF = "false".equalsIgnoreCase(RELEASE_PROP);
+    private static final boolean RELEASE_EXPLICIT_OFF = releaseExplicitOff(RELEASE_PROP);
+
+    /**
+     * Whether a written switch value counts as explicit-off: only an ASCII
+     * any-case {@code false} does. {@code String.equalsIgnoreCase} also folds
+     * Unicode case, so a long-s spelling (fal\u017fe) counted as
+     * explicit-off and blocked the auto-release over the retained-frames
+     * threshold instead of reading as an unrecognised value and staying in
+     * auto mode like any other mistyped value. Pure and package-private so
+     * the contract test can drive it.
+     */
+    static boolean releaseExplicitOff(String prop) {
+        return asciiEqualsIgnoreCase("false", prop);
+    }
+
+    private static boolean asciiEqualsIgnoreCase(String expected, String value) {
+        if (value == null || value.length() != expected.length()) {
+            return false;
+        }
+        for (int i = 0; i < expected.length(); i++) {
+            char a = expected.charAt(i);
+            char b = value.charAt(i);
+            if (a >= 'A' && a <= 'Z') {
+                a = (char) (a + ('a' - 'A'));
+            }
+            if (b >= 'A' && b <= 'Z') {
+                b = (char) (b + ('a' - 'A'));
+            }
+            if (a != b) {
+                return false;
+            }
+        }
+        return true;
+    }
     static final long AUTO_RELEASE_THRESHOLD_BYTES = 64L * 1024L * 1024L;
 
     /** Icon-name substrings that are never released, from {@code -Dfacet.releaseTextureCpuData.exclude}. */
