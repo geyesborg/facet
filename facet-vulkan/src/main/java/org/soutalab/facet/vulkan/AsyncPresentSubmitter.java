@@ -205,9 +205,18 @@ final class AsyncPresentSubmitter<B, E> {
     private final AtomicLong asyncEnqueues = new AtomicLong();
     private final AtomicLong workerCompleted = new AtomicLong();
     private volatile Runnable postDirectPresentHook;
+    private volatile java.util.function.Consumer<B> onBatchDropped;
 
     void setPostDirectPresentHook(Runnable hook) {
         this.postDirectPresentHook = hook;
+    }
+
+    void setOnBatchDropped(java.util.function.Consumer<B> hook) {
+        this.onBatchDropped = hook;
+    }
+
+    boolean isWorkerAlive() {
+        return this.alive.get();
     }
     private final AtomicLong stalls = new AtomicLong();
     private final AtomicLong staleDropped = new AtomicLong();
@@ -678,8 +687,32 @@ final class AsyncPresentSubmitter<B, E> {
             }
         } finally {
             this.alive.set(false);
+            ArrayList<B> orphanedBatches = null;
             synchronized (this.lock) {
+                while (!this.queue.isEmpty()) {
+                    Job<B, E> remaining = this.queue.pollFirst();
+                    if (remaining != null && remaining.batch != null) {
+                        if (orphanedBatches == null) {
+                            orphanedBatches = new ArrayList<>(4);
+                        }
+                        orphanedBatches.add(remaining.batch);
+                    }
+                    if (remaining != null) {
+                        remaining.reset();
+                    }
+                }
                 this.lock.notifyAll();
+            }
+            if (orphanedBatches != null) {
+                java.util.function.Consumer<B> droppedHook = this.onBatchDropped;
+                if (droppedHook != null) {
+                    for (int i = 0; i < orphanedBatches.size(); i++) {
+                        try {
+                            droppedHook.accept(orphanedBatches.get(i));
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
             }
         }
     }
@@ -689,6 +722,7 @@ final class AsyncPresentSubmitter<B, E> {
         int presentResult = VK_SUCCESS;
         boolean recordVerdict = false;
         boolean directPresentSucceeded = false;
+        boolean submitFailureNotified = false;
         try {
             if (job.borrowed != null && job.borrowed.isGenerationRetired()) {
                 // Generation fence (item 23): a recreation retired this borrow's swapchain
@@ -700,6 +734,12 @@ final class AsyncPresentSubmitter<B, E> {
                 // not a submit failure (the device is healthy; the verdict consumer discards
                 // it when the generation has already moved on, and a still-current handle
                 // gets the rebuild the verdict asks for).
+                if (job.batch != null) {
+                    java.util.function.Consumer<B> droppedHook = this.onBatchDropped;
+                    if (droppedHook != null) {
+                        droppedHook.accept(job.batch);
+                    }
+                }
                 if (this.onAbandonBorrow != null) {
                     this.onAbandonBorrow.apply(job.borrowed);
                 }
@@ -718,6 +758,7 @@ final class AsyncPresentSubmitter<B, E> {
             if (submitFailure != null) {
                 reportSubmitFailure(submitFailure, job.batch, job.entries, job);
                 if (this.onSubmitFailure != null) {
+                    submitFailureNotified = true;
                     this.onSubmitFailure.accept(job.batch, job.entries);
                 }
                 if (this.onAbandonBorrow != null && job.borrowed != null) {
@@ -766,6 +807,12 @@ final class AsyncPresentSubmitter<B, E> {
         } catch (Throwable unexpected) {
             submitFailure = unexpected;
             recordVerdict = true;
+            if (!submitFailureNotified && job.batch != null && this.onSubmitFailure != null) {
+                try {
+                    this.onSubmitFailure.accept(job.batch, job.entries);
+                } catch (Throwable ignored) {
+                }
+            }
         } finally {
             if (directPresentSucceeded && submitFailure == null) {
                 Runnable hook = null;

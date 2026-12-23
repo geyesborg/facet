@@ -4026,7 +4026,9 @@ public void setLastFrameReachedQueue(boolean reached) {
                         this.context.facet$flushBatchedSubmits();
                         timelineValue = this.context.facet$timelineValueForDeferredToken(deferredToken);
                     }
-                    if (timelineValue > 0L && timeline.completedValue() < timelineValue) {
+                    if (timelineValue > 0L
+                            && this.context.facet$awaitDeferredTokenSubmitted(deferredToken, "deferred frame slot")
+                            && timeline.completedValue() < timelineValue) {
                         timeline.awaitValue(timelineValue, IDLE_TIMEOUT_NANOS);
                     }
                     if (timelineValue > 0L && timeline.completedValue() >= timelineValue
@@ -4566,6 +4568,10 @@ public void setLastFrameReachedQueue(boolean reached) {
             // list flushes, so the flush has to happen before the wait or the wait blocks on a batch nothing
             // submitted yet.
             this.context.facet$flushBatchedSubmits();
+            // If the batch was detached to AsyncPresentSubmitter and awaitIdle returned early while
+            // Facet-Pack-Worker was still compiling cold shaders, wait for actual vkQueueSubmit before
+            // starting the bounded GPU-execution timeline wait.
+            this.context.facet$awaitDeferredTokenSubmitted(deferredToken, "frame slot wait");
             // Stage 2 + R-56: the batch this slot rode in signalled the frame timeline as it submitted, and on
             // a timeline device that counter value is the batch's only confirmation - the batch carries no
             // fence. The wait is a single counter wait on the value the batch was handed - the frame's one

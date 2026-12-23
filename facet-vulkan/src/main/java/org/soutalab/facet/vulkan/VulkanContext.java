@@ -232,7 +232,19 @@ public final class VulkanContext {
     private long commandPool = VK_NULL_HANDLE;
 
     /** The bound on a submission's fence wait, matching the renderer's frame waits. */
+    /**
+     * Bounded wait for a single already-submitted deferred entry's GPU completion (5s).
+     * Starts only after {@code vkQueueSubmit} has actually accepted the batch; CPU-side
+     * pre-submit work (such as cold-cache shader compilation on {@code Facet-Pack-Worker})
+     * is separated into {@link #PRE_SUBMIT_TIMEOUT_NANOS}.
+     */
     private static final long SUBMIT_TIMEOUT_NANOS = 5_000_000_000L;
+    /**
+     * Safety upper bound for Phase 1 pre-submit wait: waiting for {@code Facet-PresentSubmit}
+     * to finish deferred pack recording ({@code Facet-Pack-Worker} cold pipeline/shader compile)
+     * and issue {@code vkQueueSubmit} before starting the 5s GPU-execution timer.
+     */
+    static final long PRE_SUBMIT_TIMEOUT_NANOS = 60_000_000_000L;
     /**
      * Queue waits on the bootstrap submit path, where the API offers no timeout. Reported at teardown so a run says
      * how often the unbounded path was taken; the frame path never uses it.
@@ -524,20 +536,29 @@ public final class VulkanContext {
      * entries still complete against it. {@link #pending} counts unreclaimed entries, not pending submissions:
      * it starts at the batch's entry count and the reclaim decrements.
      */
-    private static final class SharedBatch {
+    static final class SharedBatch {
+        static final int SUBMIT_STATE_PENDING = 0;
+        static final int SUBMIT_STATE_SUBMITTED = 1;
+        static final int SUBMIT_STATE_FAILED = 2;
+        static final int SUBMIT_STATE_DROPPED = 3;
+
         private long fence;
         /**
-         * The frame-timeline value this batch's submission signals (Stage 2), allocated in
-         * {@link #submitBatch} - the one point every batch passes on its way to the queue - and 0 while the
-         * batch is unsubmitted or the device has no timeline. A reader that sees a value above 0 knows the
-         * submission is armed and that the timeline reaching it confirms this batch exactly as its fence does.
+         * The frame-timeline value this batch's submission signals (Stage 2). Allocated in
+         * submission order (either at async-present detach or in {@link #submitBatch}) and 0 when
+         * the device has no timeline or the batch has not been assigned one yet. On async-present
+         * batches the value is pre-allocated before {@code vkQueueSubmit}, so callers must check
+         * {@link #submitState} (via {@link #awaitSubmitOutcome}) before waiting on the timeline
+         * semaphore to avoid timing CPU-side pre-submit work as a GPU hang.
          */
         private long timelineValue;
         private int pending;
         /** The creating context's serial for this batch (item 529, instrument I3). */
         private long serial;
         /** {@code System.nanoTime()} of the successful queue submission; 0 while the batch is unsubmitted (I4). */
-        private long submittedNanos;
+        private volatile long submittedNanos;
+        /** Lifecycle state separating pre-submit work from actual GPU execution. */
+        private volatile int submitState = SUBMIT_STATE_PENDING;
         /** The batch's composition at submission: frame-slot entries, plain deferred entries, semaphore carriers (I3). */
         private int frameEntries;
         private int deferredEntries;
@@ -552,6 +573,83 @@ public final class VulkanContext {
         private long terrainTicket;
         /** Wave 11: true when at least one DeferredSubmit in this batch carries a deferredCommandBatch. */
         private boolean hasDeferredCommandBatches;
+
+        int submitState() {
+            return this.submitState;
+        }
+
+        boolean isSubmitted() {
+            return this.submitState == SUBMIT_STATE_SUBMITTED;
+        }
+
+        void markSubmitted(long nanos) {
+            synchronized (this) {
+                if (this.submitState == SUBMIT_STATE_PENDING) {
+                    this.submittedNanos = nanos;
+                    this.submitState = SUBMIT_STATE_SUBMITTED;
+                    this.notifyAll();
+                }
+            }
+        }
+
+        void markFailed() {
+            synchronized (this) {
+                if (this.submitState == SUBMIT_STATE_PENDING) {
+                    this.submitState = SUBMIT_STATE_FAILED;
+                    this.notifyAll();
+                }
+            }
+        }
+
+        void markDropped() {
+            synchronized (this) {
+                if (this.submitState == SUBMIT_STATE_PENDING) {
+                    this.submitState = SUBMIT_STATE_DROPPED;
+                    this.notifyAll();
+                }
+            }
+        }
+
+        /**
+         * Blocks until this batch leaves {@link #SUBMIT_STATE_PENDING} (waking immediately on
+         * {@link #markSubmitted}, {@link #markFailed}, or {@link #markDropped}), or returns
+         * {@link #SUBMIT_STATE_PENDING} if {@code canStillSubmit} becomes false, {@code maxWaitNanos}
+         * elapses, or the thread is interrupted.
+         */
+        int awaitSubmitOutcome(java.util.function.BooleanSupplier canStillSubmit,
+                long maxWaitNanos, long pollIntervalMillis) {
+            int state = this.submitState;
+            if (state != SUBMIT_STATE_PENDING) {
+                return state;
+            }
+            long startNanos = System.nanoTime();
+            long interval = Math.max(1L, pollIntervalMillis);
+            synchronized (this) {
+                while ((state = this.submitState) == SUBMIT_STATE_PENDING) {
+                    if (canStillSubmit != null && !canStillSubmit.getAsBoolean()) {
+                        return SUBMIT_STATE_PENDING;
+                    }
+                    long waitMillis = interval;
+                    if (maxWaitNanos > 0L) {
+                        long remainingNanos = maxWaitNanos - (System.nanoTime() - startNanos);
+                        if (remainingNanos <= 0L) {
+                            return SUBMIT_STATE_PENDING;
+                        }
+                        long remainingMillis = (remainingNanos + 999_999L) / 1_000_000L;
+                        if (remainingMillis < waitMillis) {
+                            waitMillis = remainingMillis;
+                        }
+                    }
+                    try {
+                        this.wait(waitMillis);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return this.submitState;
+                    }
+                }
+                return state;
+            }
+        }
     }
 
     /**
@@ -3083,6 +3181,7 @@ public final class VulkanContext {
             } else {
                 batch.pending = 0;
                 batch.submittedNanos = 0L;
+                batch.submitState = SharedBatch.SUBMIT_STATE_PENDING;
                 batch.timelineValue = 0L;
                 batch.frameEntries = 0;
                 batch.deferredEntries = 0;
@@ -3299,6 +3398,9 @@ public final class VulkanContext {
                     this::submitBatch,
                     (borrowed, renderFinished) -> this.presentEngine.present(borrowed, renderFinished),
                     (batch, entries) -> {
+                        if (batch != null) {
+                            batch.markFailed();
+                        }
                         this.usable = false;
                         this.deviceLost = true;
                         abandonFailedBatch(batch, new java.util.ArrayList<>(entries));
@@ -3355,6 +3457,11 @@ public final class VulkanContext {
                             }
                         }
                     });
+            this.asyncPresentSubmitter.setOnBatchDropped(batch -> {
+                if (batch != null) {
+                    batch.markDropped();
+                }
+            });
             Runnable hook = this.asyncPreAcquireHook;
             if (hook != null) {
                 this.asyncPresentSubmitter.setPostDirectPresentHook(hook);
@@ -4270,6 +4377,9 @@ public final class VulkanContext {
                                 && this.asyncComputeQueue.isDeviceLost()) + "}");
                 // A failure after an earlier chunk reached the queue is a device-level error (the same call with the
                 // same kind of entries just succeeded); the caller's free-everything path is then the lost-device one.
+                if (batch != null) {
+                    batch.markFailed();
+                }
                 return failure;
             }
             from = to;
@@ -4282,7 +4392,11 @@ public final class VulkanContext {
         // by submitChunk's per-entry loop above (it reads the same fields to plan the submit groups), so no
         // second pass over the entry list runs here; the ring note is four array writes, and the submission
         // time is what a later loss measures the fence's outstanding time from.
-        batch.submittedNanos = System.nanoTime();
+        if (entries.isEmpty()) {
+            batch.markDropped();
+        } else {
+            batch.markSubmitted(System.nanoTime());
+        }
         this.lastSubmittedBatch = batch;
         this.acceptedBatchRing.record(batch.serial, batch.timelineValue, batch.submittedNanos);
         int frameEntries = this.submitChunkFrameEntries;
@@ -4431,6 +4545,11 @@ public final class VulkanContext {
             if (head.batch != null && head.batch == this.pendingBatch) {
                 // Still in the unflushed batch: its fence is not armed, so it reads NOT_READY - known without the
                 // ioctl a vkGetFenceStatus costs.
+                break;
+            }
+            if (head.batch != null && head.batch.submitState() == SharedBatch.SUBMIT_STATE_PENDING) {
+                // Detached to AsyncPresentSubmitter but vkQueueSubmit has not been issued yet (e.g. awaiting
+                // Facet-Pack-Worker recording/compilation); avoid a futile counter read until submitted.
                 break;
             }
             if (head.batch != null && head.batch.timelineValue > 0L && this.frameTimeline != null) {
@@ -4605,10 +4724,95 @@ public final class VulkanContext {
         return attribution.toString();
     }
 
+    /**
+     * Phase 1 pre-submit barrier: ensures {@code batch} has actually been submitted via
+     * {@code vkQueueSubmit} (or reached a terminal pre-submit failure/drop state) before any
+     * caller starts a bounded GPU-execution wait ({@code vkWaitSemaphores} / {@code vkWaitForFences}).
+     * Prevents cold-cache shader compilation on {@code Facet-Pack-Worker} (which parks
+     * {@code Facet-PresentSubmit} inside {@link #submitBatch} before {@code vkQueueSubmit}) from
+     * tripping the 5s GPU-hang timeout and latching {@code usable = false}.
+     */
+    private int facet$awaitBatchSubmitted(SharedBatch batch) {
+        if (batch == null) {
+            return SharedBatch.SUBMIT_STATE_SUBMITTED;
+        }
+        if (batch == this.pendingBatch) {
+            facet$flushBatchedSubmits();
+        }
+        int state = batch.submitState();
+        if (state != SharedBatch.SUBMIT_STATE_PENDING) {
+            return state;
+        }
+        AsyncPresentSubmitter<SharedBatch, DeferredSubmit> submitter = this.asyncPresentSubmitter;
+        return batch.awaitSubmitOutcome(
+                () -> !this.deviceLost && submitter != null && submitter.isWorkerAlive(),
+                PRE_SUBMIT_TIMEOUT_NANOS,
+                25L);
+    }
+
+    /**
+     * Ensures the batch carrying {@code token} has been submitted to {@code vkQueueSubmit} before
+     * the caller starts a GPU-execution wait on its timeline value or fence.
+     */
+    public boolean facet$awaitDeferredTokenSubmitted(long token, String reason) {
+        if (this.deviceLost) {
+            throw facet$lostDevice("awaitDeferredTokenSubmitted(" + reason + ") after previous loss");
+        }
+        if (token == VK_NULL_HANDLE) {
+            return true;
+        }
+        SharedBatch batch = facet$batchForToken(this.deferredSubmits, token);
+        if (batch == null) {
+            return true;
+        }
+        return facet$awaitBatchSubmitted(batch) == SharedBatch.SUBMIT_STATE_SUBMITTED;
+    }
+
     /** The bounded wait itself, on one tracked entry; only an actually signaled fence is recycled. */
     private void facet$awaitDeferredEntry(DeferredSubmit entry, String reason) {
         if (this.deviceLost) {
             throw facet$lostDevice("awaitDeferredEntry after previous loss");
+        }
+        int submitState = facet$awaitBatchSubmitted(entry.batch);
+        if (submitState != SharedBatch.SUBMIT_STATE_SUBMITTED) {
+            if (this.deviceLost) {
+                throw facet$lostDevice("awaitDeferredEntry(" + reason + ") before vkQueueSubmit");
+            }
+            if (submitState == SharedBatch.SUBMIT_STATE_DROPPED) {
+                // Dropped before vkQueueSubmit (e.g. stale swapchain generation): never owned by the GPU.
+                this.deferredSubmits.remove(entry);
+                facet$reclaimDeferred(entry, false);
+                return;
+            }
+            if (submitState == SharedBatch.SUBMIT_STATE_PENDING) {
+                submitTimeouts++;
+            } else {
+                submitWaitFailures++;
+            }
+            this.usable = false;
+            this.deferredSubmits.remove(entry);
+            this.deferredSubmitsOutstanding--;
+            if (entry.externalBuffer) {
+                quarantineFence(entry.fence);
+            } else {
+                quarantine(entry.commandBuffer, entry.fence);
+            }
+            if (entry.batch != null) {
+                entry.batch.pending--;
+                entry.batch = null;
+            }
+            entry.commandBuffer = null;
+            entry.uploadSlotMask = 0L;
+            if (submitState == SharedBatch.SUBMIT_STATE_FAILED) {
+                throw new IllegalStateException("deferred " + reason
+                        + " batch failed before vkQueueSubmit (submitWaitFailures=" + submitWaitFailures + ")");
+            }
+            boolean workerAlive = this.asyncPresentSubmitter != null
+                    && this.asyncPresentSubmitter.isWorkerAlive();
+            throw new IllegalStateException("deferred " + reason
+                    + " batch was not submitted to vkQueueSubmit within "
+                    + (PRE_SUBMIT_TIMEOUT_NANOS / 1_000_000_000L)
+                    + "s (workerAlive=" + workerAlive + ", submitTimeouts=" + submitTimeouts + ")");
         }
         // A wait that returns has watched completion advance with its own eyes: the poll cache's
         // read predates it and is void from here (see facet$timelineCompletedCached).
