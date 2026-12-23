@@ -109,17 +109,75 @@ public class StringOption extends BaseOption {
 	 * (an FS-padded {@code [0 10 1]}) landed as the canonical range even
 	 * though shaderpack whitespace is ASCII; an em-space pad already
 	 * refused. A token whose edges carry a control or Unicode pad is
-	 * not a slider token.
+	 * not a slider token. Bare {@code Double.parseDouble} also accepts
+	 * the Java-only hex float ({@code 0x1p3} = 8) and {@code f}/{@code F}/
+	 * {@code d}/{@code D} suffixes ({@code 1.0f}) as canonical, so a
+	 * bracket no pack writes as a slider range read as one instead of
+	 * staying a plain value list like other garbled tokens. Only a
+	 * plain decimal spelling (optional sign, ASCII digits with an
+	 * optional fraction or leading-dot fraction, optional exponent)
+	 * is a slider token.
 	 */
 	private static double parseSliderToken(String token) {
 		if (token.isEmpty()
 				|| token.charAt(0) <= ' '
 				|| token.charAt(token.length() - 1) <= ' '
 				|| Character.isWhitespace(token.charAt(0))
-				|| Character.isWhitespace(token.charAt(token.length() - 1))) {
-			throw new NumberFormatException("padded slider token: " + token);
+				|| Character.isWhitespace(token.charAt(token.length() - 1))
+				|| !isDecimalSpelling(token)) {
+			throw new NumberFormatException("not a slider token: " + token);
 		}
 		return Double.parseDouble(token);
+	}
+
+	private static boolean isDecimalSpelling(String token) {
+		int i = 0;
+		int n = token.length();
+
+		if (i < n && (token.charAt(i) == '+' || token.charAt(i) == '-')) {
+			i++;
+		}
+
+		boolean digits = false;
+
+		while (i < n && token.charAt(i) >= '0' && token.charAt(i) <= '9') {
+			i++;
+			digits = true;
+		}
+
+		if (i < n && token.charAt(i) == '.') {
+			i++;
+
+			while (i < n && token.charAt(i) >= '0' && token.charAt(i) <= '9') {
+				i++;
+				digits = true;
+			}
+		}
+
+		if (!digits) {
+			return false;
+		}
+
+		if (i < n && (token.charAt(i) == 'e' || token.charAt(i) == 'E')) {
+			i++;
+
+			if (i < n && (token.charAt(i) == '+' || token.charAt(i) == '-')) {
+				i++;
+			}
+
+			boolean exponentDigits = false;
+
+			while (i < n && token.charAt(i) >= '0' && token.charAt(i) <= '9') {
+				i++;
+				exponentDigits = true;
+			}
+
+			if (!exponentDigits) {
+				return false;
+			}
+		}
+
+		return i == n;
 	}
 
 	/** Whether the bracket tokens are a valid {@code [min max step]} slider range. */
