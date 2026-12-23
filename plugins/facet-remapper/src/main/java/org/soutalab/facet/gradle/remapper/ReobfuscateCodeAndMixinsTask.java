@@ -261,7 +261,7 @@ public abstract class ReobfuscateCodeAndMixinsTask extends DefaultTask {
                 try (InputStream in = zip.getInputStream(entry)) {
                     content = in.readAllBytes();
                 }
-                if (entry.getName().equalsIgnoreCase("META-INF/MANIFEST.MF")) {
+                if (isManifestEntryName(entry.getName())) {
                     manifest = content;
                 } else {
                     // A repeated name overwrites, matching how a reader sees the archive:
@@ -281,6 +281,31 @@ public abstract class ReobfuscateCodeAndMixinsTask extends DefaultTask {
             }
         }
         Files.move(rewritten, archive, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    /**
+     * Whether {@code name} is the manifest entry, in any ASCII case.
+     * {@code String.equalsIgnoreCase} also folds Unicode case, so a long-s
+     * or dotless-i spelling of {@code META-INF/MANIFEST.MF} was treated as
+     * the manifest and rewritten under the canonical name at the front of
+     * the archive, instead of staying a regular entry under its own name
+     * like any other non-manifest entry.
+     */
+    static boolean isManifestEntryName(String name) {
+        String manifest = "META-INF/MANIFEST.MF";
+        if (name == null || name.length() != manifest.length()) {
+            return false;
+        }
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c >= 'a' && c <= 'z') {
+                c = (char) (c - ('a' - 'A'));
+            }
+            if (c != manifest.charAt(i)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static void writeEntry(ZipOutputStream out, String name, byte[] content) throws IOException {
