@@ -271,7 +271,7 @@ public final class FacetLoadingProgress {
                 hex(config, "barBackground", 0xFFFFFF), hex(config, "memoryGood", 0x78CB34),
                 hex(config, "memoryWarn", 0xE6E84A), hex(config, "memoryLow", 0xE42F2F)};
         showMemory = showMemoryValue(config.getProperty("showMemory", "true"));
-        rotate = "true".equalsIgnoreCase(config.getProperty("rotate", "false"));
+        rotate = rotateValue(config.getProperty("rotate", "false"));
         logoOffset = logoOffsetValue(config.getProperty("logoOffset", "0"));
         logo = image(mc, new ResourceLocation("textures/gui/title/mojang.png"));
         font = image(mc, new ResourceLocation(config.getProperty("fontTexture", "textures/font/ascii.png")));
@@ -283,14 +283,28 @@ public final class FacetLoadingProgress {
 
     /**
      * Whether the splash {@code showMemory} value keeps the memory bar shown:
-     * only an ASCII any-case {@code false} hides it. {@code String.equalsIgnoreCase}
+     * only an ASCII any-case {@code false} hides it, ASCII-padded like the
+     * numeric splash values in this file ({@code Properties.load} keeps a
+     * trailing pad, so {@code showMemory=false } used to keep the bar shown). {@code String.equalsIgnoreCase}
      * also folds Unicode case, so a long-s spelling (fal\u017fe) hid the bar
      * instead of reading as an unrecognised value and keeping the default shown
      * like any other mistyped value. Pure and package-private so the contract
      * test can drive it.
      */
     static boolean showMemoryValue(String raw) {
-        return !asciiEqualsIgnoreCase("false", raw);
+        return raw == null || !asciiEqualsIgnoreCase("false", asciiTrim(raw));
+    }
+
+    /**
+     * Whether the splash {@code rotate} value turns rotation on: only an
+     * ASCII any-case {@code true} does. ASCII-padded like the numeric splash
+     * values in this file ({@code Properties.load} keeps a trailing pad, so
+     * {@code rotate=true } used to read as off); a control or Unicode pad
+     * keeps its pad and stays off like any other unrecognised value. Pure and
+     * package-private so the contract test can drive it.
+     */
+    static boolean rotateValue(String raw) {
+        return raw != null && asciiEqualsIgnoreCase("true", asciiTrim(raw));
     }
 
     private static boolean asciiEqualsIgnoreCase(String expected, String value) {
