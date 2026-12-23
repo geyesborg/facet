@@ -671,7 +671,12 @@ public class CompatShaderTransformer {
             case "ifndef" -> "!defined(" + macroOperand(line, directiveOffset) + ")";
             default -> line.substring(directiveOffset + 1 + directiveName.length());
         };
-        return new GlslConditionalExpression(expression, macros, targetVersion).evaluate() != 0;
+        return conditionalExpressionValue(expression, macros, targetVersion) != 0;
+    }
+
+    /** Pure seam so the contract test can judge {@code #if} literal values without a shader. */
+    static long conditionalExpressionValue(String expression, Map<String, String> macros, int targetVersion) {
+        return new GlslConditionalExpression(expression, macros, targetVersion).evaluate();
     }
 
     private static final Pattern MACRO_OPERAND_PATTERN = Pattern.compile("[ \\t]*([A-Za-z_][A-Za-z0-9_]*)");
@@ -898,9 +903,9 @@ public class CompatShaderTransformer {
             }
             // Integer literals before identifiers: parseIdentifier accepts digits, so a literal
             // like 130 would otherwise be treated as an (undefined) macro name and evaluate to 0.
-            final String number = parseIntegerLiteral();
+            final Long number = parseIntegerLiteral();
             if (number != null) {
-                return Long.parseLong(number);
+                return number;
             }
             final String identifier = parseIdentifier();
             if (!identifier.isEmpty()) {
@@ -933,26 +938,48 @@ public class CompatShaderTransformer {
             return source.substring(start, pos);
         }
 
-        private String parseIntegerLiteral() {
+        private Long parseIntegerLiteral() {
             final int start = pos;
-            while (pos < source.length()
-                    && (Character.isLetterOrDigit(source.charAt(pos)) || source.charAt(pos) == '\'')) {
+            // ASCII token characters only, like the macro-name patterns
+            // above: Character.isLetterOrDigit also scans Unicode digits,
+            // and Long.parseLong reads them via Character.digit, so a
+            // Unicode-digit literal (Arabic-Indic, fullwidth) evaluated
+            // as its canonical value instead of refusing as malformed.
+            while (pos < source.length() && isAsciiLiteralChar(source.charAt(pos))) {
                 pos++;
             }
             final String token = source.substring(start, pos);
-            if (token.isEmpty() || !Character.isDigit(token.charAt(0))) {
+            if (token.isEmpty()) {
+                if (pos < source.length() && Character.isDigit(source.charAt(pos))) {
+                    throw new IllegalArgumentException(
+                            "Malformed integer literal '" + source.charAt(pos) + "' in #if expression");
+                }
+                pos = start;
+                return null;
+            }
+            if (token.charAt(0) < '0' || token.charAt(0) > '9') {
                 pos = start;
                 return null;
             }
             // Strip optional integer suffixes (1u, 10l, 0x1Full).
             final String digits = token.replaceAll("[uUlL]+$", "").replace("'", "");
+            final int radix = digits.startsWith("0x") || digits.startsWith("0X") ? 16
+                    : digits.length() > 1 && digits.startsWith("0") ? 8 : 10;
+            // The value is the radix value, not the digit string: the
+            // caller used to re-parse the returned string in decimal, so
+            // a hex literal (0x10) threw out of the whole transform and
+            // an octal literal (010) silently evaluated as decimal 10.
+            final String magnitude = radix == 16 ? digits.substring(2)
+                    : radix == 8 ? digits.substring(1) : digits;
             try {
-                Long.parseLong(digits, token.startsWith("0x") || token.startsWith("0X") ? 16
-                        : token.length() > 1 && token.startsWith("0") ? 8 : 10);
+                return Long.parseLong(magnitude, radix);
             } catch (NumberFormatException e) {
                 throw new IllegalArgumentException("Malformed integer literal '" + token + "' in #if expression");
             }
-            return digits;
+        }
+
+        private static boolean isAsciiLiteralChar(char c) {
+            return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '\'';
         }
 
         private boolean match(String token) {
