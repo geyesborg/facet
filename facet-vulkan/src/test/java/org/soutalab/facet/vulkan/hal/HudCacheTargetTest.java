@@ -37,6 +37,8 @@ class HudCacheTargetTest {
     /** A recording image backing: colour images cost w*h*4, depth w*h*4, alignment 256. */
     private static final class RecordingImages implements HudCacheTarget.Backing {
         final List<String> calls = new ArrayList<>();
+        /** Set to hold releases back, as the retire queue does until the GPU is done. */
+        List<Runnable> retired;
         private long next = 1L;
         private int lastWidth;
         private int lastHeight;
@@ -78,6 +80,15 @@ class HudCacheTargetTest {
         @Override
         public void bindImage(long image, long memory, long offset) {
             this.calls.add("bind:" + offset);
+        }
+
+        @Override
+        public void retire(Runnable release) {
+            if (this.retired == null) {
+                release.run();
+            } else {
+                this.retired.add(release);
+            }
         }
     }
 
@@ -144,6 +155,27 @@ class HudCacheTargetTest {
             assertEquals(6L, target.releasesMade());
             assertEquals(0L, target.allocatedBytes());
             assertFalse(target.allocated());
+        }
+    }
+
+    @Test
+    void imagesAndMemoryStayAliveUntilTheGpuIsDone() {
+        try (TransientAttachmentSlab slab = new TransientAttachmentSlab(new RecordingSlabBacking())) {
+            RecordingImages images = new RecordingImages();
+            images.retired = new ArrayList<>();
+            HudCacheTarget target = target(images, slab);
+            assertTrue(target.allocate(320, 180, 44, 130));
+            // A resize, then a release: the old and the new set are both still in use by the GPU.
+            assertTrue(target.allocate(640, 360, 44, 130));
+            target.releaseImages();
+            assertFalse(target.allocated());
+            assertFalse(images.calls.contains("destroyView"));
+            assertFalse(images.calls.contains("destroyImage"));
+            assertEquals(6, slab.liveAllocations());
+            images.retired.forEach(Runnable::run);
+            assertEquals(6L, images.calls.stream().filter("destroyView"::equals).count());
+            assertEquals(6L, images.calls.stream().filter("destroyImage"::equals).count());
+            assertEquals(0, slab.liveAllocations());
         }
     }
 

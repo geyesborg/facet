@@ -643,7 +643,8 @@ public final class HudCacheRuntime {
         if (releasePending && !enabled) {
             // The deferred disable release: presentation has been closed since the
             // disable, and the frame boundary has flushed any deferred composite
-            // that captured these faces, so destroying them here cannot race it.
+            // that captured these faces, so releasing them here cannot race it. The
+            // target frees the images only after the GPU has finished with them.
             releasePending = false;
             if (target != null) {
                 target.releaseImages();
