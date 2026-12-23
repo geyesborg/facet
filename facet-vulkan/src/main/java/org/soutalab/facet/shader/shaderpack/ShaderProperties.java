@@ -378,11 +378,11 @@ public class ShaderProperties {
 				}
 
 				try {
-					scale = Float.parseFloat(parts[0]);
+					scale = parsePlainFloat(parts[0]);
 
 					if (parts.length == 3) {
-						offsetX = Float.parseFloat(parts[1]);
-						offsetY = Float.parseFloat(parts[2]);
+						offsetX = parsePlainFloat(parts[1]);
+						offsetY = parsePlainFloat(parts[2]);
 					}
 				} catch (NumberFormatException e) {
 					ShaderLogger.LOGGER.error("Unable to parse scale directive for " + pass + ": " + value, e);
@@ -2151,5 +2151,58 @@ public class ShaderProperties {
 
 	private static boolean inUnitRange(float value) {
 		return Float.isFinite(value) && value >= 0.0f && value <= 1.0f;
+	}
+
+	// The scale.<pass> values are plain decimal, like the
+	// size.buffer sibling: Float.parseFloat also accepts Java
+	// spellings - an f/d suffix (0.5f), a hex float (0x1.0p-1)
+	// and a leading + (+0.5) - so a garbled scale installed as
+	// the canonical viewport override instead of refusing
+	// log-and-drop like other garbled values. NaN/Infinity and
+	// negatives still parse here and refuse in inUnitRange
+	// exactly as before; plain forms (.5, 5e-1, 1) are unchanged.
+	private static float parsePlainFloat(String text) {
+		if (!isPlainDecimal(text)) {
+			throw new NumberFormatException("not plain decimal: " + text);
+		}
+		return Float.parseFloat(text);
+	}
+
+	private static boolean isPlainDecimal(String text) {
+		String body = text.startsWith("-") ? text.substring(1) : text;
+		if (body.equals("NaN") || body.equals("Infinity")) {
+			return true;
+		}
+		int i = 0;
+		int digits = 0;
+		while (i < body.length() && body.charAt(i) >= '0' && body.charAt(i) <= '9') {
+			i++;
+			digits++;
+		}
+		if (i < body.length() && body.charAt(i) == '.') {
+			i++;
+			while (i < body.length() && body.charAt(i) >= '0' && body.charAt(i) <= '9') {
+				i++;
+				digits++;
+			}
+		}
+		if (digits == 0) {
+			return false;
+		}
+		if (i < body.length() && (body.charAt(i) == 'e' || body.charAt(i) == 'E')) {
+			i++;
+			if (i < body.length() && (body.charAt(i) == '+' || body.charAt(i) == '-')) {
+				i++;
+			}
+			int exponentDigits = 0;
+			while (i < body.length() && body.charAt(i) >= '0' && body.charAt(i) <= '9') {
+				i++;
+				exponentDigits++;
+			}
+			if (exponentDigits == 0) {
+				return false;
+			}
+		}
+		return i == body.length();
 	}
 }
