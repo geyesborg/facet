@@ -21,7 +21,13 @@ public final class FacetDebugFlags {
      * {@code FacetDebugFlagsContractTest} pins this literal to that formula. Manual
      * raises are abolished: registering a key past a 16-key boundary moves the ceiling
      * mechanically, and the basis (the registered count at the time) is recorded here.
-     * Current basis: 136 registered keys -> ceil(136 / 16) * 16 + 16 = 160.
+     * Current basis: 137 registered keys -> ceil(137 / 16) * 16 + 16 = 160.
+     * (137th key: {@code facet.droppedItemRange}: the dropped-item render range's
+     * kill switch was documented as {@code -Dfacet.droppedItemRange=false} but read
+     * only through {@link #probeString}, which searches the
+     * {@code facet.debug.probes} token list and never the direct property, so the
+     * documented switch was silently ignored. It is now registered and read
+     * directly in EntityItemRangeMixin, following the parallelAtlas precedent.)
      * (136th key: {@code facet.releaseTextureCpuData.exclude}: the texture CPU-data
      * release's exclusion list was documented as
      * {@code -Dfacet.releaseTextureCpuData.exclude=name,name} but read only through
@@ -126,6 +132,7 @@ public final class FacetDebugFlags {
             "facet.1878.worldStateCensus",
             "facet.early.gpuDevice",
             "facet.dynamicLights",
+            "facet.droppedItemRange",
             "facet.entityLightCache",
             "facet.luxColoredLights",
             "facet.parallelAtlas",

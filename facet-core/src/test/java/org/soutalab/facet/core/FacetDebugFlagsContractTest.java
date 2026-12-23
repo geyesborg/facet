@@ -166,6 +166,19 @@ final class FacetDebugFlagsContractTest {
     }
 
     @Test
+    void droppedItemRangeKeyIsARegisteredDirectProperty() {
+        // The dropped-item render range kill switch is documented as
+        // -Dfacet.droppedItemRange=false and read directly with System.getProperty
+        // in EntityItemRangeMixin.facet$droppedItemRangeEnabled. It was previously
+        // read only through probeString, which searches the -Dfacet.debug.probes
+        // token list, so a standalone -Dfacet.droppedItemRange=false never took
+        // effect. Registration is what keeps the direct read inside the minimal
+        // set this contract enforces.
+        assertTrue(FacetDebugFlags.REGISTERED_PROPERTIES.contains("facet.droppedItemRange"),
+                "facet.droppedItemRange must be registered");
+    }
+
+    @Test
     void hudFrontFaceReadbackKeyIsARegisteredDirectProperty() {
         // #1608 / q-facet-v040-1747: the HUD front-face readback's arming key is a direct
         // property read with DebugProps.bool in HudFrontFaceReadback, following the
