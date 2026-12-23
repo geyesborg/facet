@@ -2,6 +2,7 @@ package org.soutalab.facet.core;
 
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -47,6 +48,58 @@ class DebugPropsTest {
     void surroundingWhitespaceIsIgnored() {
         assertTrue(DebugProps.parse(" 1 ", false), "a padded 1 still arms");
         assertFalse(DebugProps.parse(" false ", true), "a padded false still disarms");
+    }
+
+    @Test
+    void integerKeepsTheGetIntegerDecodeGrammar() {
+        assertEquals(64, DebugProps.parseInt("64", 16), "decimal");
+        assertEquals(64, DebugProps.parseInt("+64", 16), "leading plus");
+        assertEquals(-5, DebugProps.parseInt("-5", 16), "negative still parses; clamping is the caller's seat");
+        assertEquals(64, DebugProps.parseInt("0x40", 16), "0x hex, as Integer.getInteger read it");
+        assertEquals(64, DebugProps.parseInt("#40", 16), "# hex, as Integer.getInteger read it");
+        assertEquals(64, DebugProps.parseInt("0100", 16), "leading-0 octal, as Integer.getInteger read it");
+        assertEquals(-16, DebugProps.parseInt("-0x10", 16), "signed hex");
+    }
+
+    @Test
+    void paddedIntegerIsTheValueAskedFor() {
+        assertEquals(0, DebugProps.parseInt(" 0 ", 16),
+                "a padded 0 silences bounded tags instead of silently keeping 16");
+        assertEquals(64, DebugProps.parseInt("\t64\n", 16), "tab/newline pad");
+        assertEquals(64, DebugProps.parseInt("\u000b64\f", 16), "VT/FF are switch whitespace, as for booleans");
+        assertEquals(0, DebugProps.parseInt(" -0x0 ", 16), "padded signed hex");
+    }
+
+    @Test
+    void unsetAndUnrecognisedIntegerResolvesToTheDefault() {
+        assertEquals(16, DebugProps.parseInt(null, 16), "unset");
+        assertEquals(16, DebugProps.parseInt("", 16), "empty");
+        assertEquals(16, DebugProps.parseInt("   ", 16), "whitespace only");
+        assertEquals(16, DebugProps.parseInt("64x", 16), "trailing garbage");
+        assertEquals(16, DebugProps.parseInt("0x", 16), "hex prefix with no digits");
+        assertEquals(16, DebugProps.parseInt("99999999999999999999", 16), "out of range");
+        assertEquals(16, DebugProps.parseInt("\u000164", 16), "a control pad is not switch whitespace");
+        assertEquals(16, DebugProps.parseInt("\u00a064", 16), "a NBSP pad is not switch whitespace");
+        assertEquals(16, DebugProps.parseInt("\u200364", 16), "an em-space pad is not switch whitespace");
+    }
+
+    @Test
+    void integerReadsTheNamedProperty() {
+        String previous = System.getProperty(NAME);
+        try {
+            System.clearProperty(NAME);
+            assertEquals(16, DebugProps.integer(NAME, 16), "unset reads the default");
+            System.setProperty(NAME, " 0 ");
+            assertEquals(0, DebugProps.integer(NAME, 16), "padded 0 through the named read");
+            System.setProperty(NAME, "64");
+            assertEquals(64, DebugProps.integer(NAME, 16), "canonical value through the named read");
+        } finally {
+            if (previous == null) {
+                System.clearProperty(NAME);
+            } else {
+                System.setProperty(NAME, previous);
+            }
+        }
     }
 
     @Test

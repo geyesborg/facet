@@ -1,5 +1,7 @@
 package org.soutalab.facet.vulkan;
 
+import org.soutalab.facet.core.DebugProps;
+
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -30,7 +32,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * disables the bound entirely.
  */
 public final class FacetLogLimiter {
-    static final int LIMIT = resolveLimit(Integer.getInteger("facet.debug.logLinesPerTag", 16));
+    static final int LIMIT = resolveLimit(DebugProps.integer("facet.debug.logLinesPerTag", 16));
 
     /**
      * The per-tag limit a configured value resolves to: negative values clamp to 0, the

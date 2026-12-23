@@ -20,7 +20,9 @@ package org.soutalab.facet.core;
  * default. Surrounding whitespace is ignored. The deliberate exception is the
  * mod-programs family of default-on switches, whose rule is "on unless the
  * value reads {@code false}" (pinned by {@code BoundTargetRouteDefaultTest});
- * those do not resolve through here.
+ * those do not resolve through here. Numeric {@code -Dfacet.*} knobs resolve
+ * through {@link #integer(String, int)}, which keeps {@link Integer#getInteger}'s
+ * decode grammar and adds the same surrounding-whitespace rule.
  */
 public final class DebugProps {
 
@@ -50,6 +52,32 @@ public final class DebugProps {
             return false;
         }
         return defaultValue;
+    }
+
+    /** Reads the named numeric knob, resolving unset/unrecognised to the given default. */
+    public static int integer(String name, int defaultValue) {
+        return parseInt(System.getProperty(name), defaultValue);
+    }
+
+    /**
+     * The numeric-knob grammar over a raw property value; {@code null} resolves to
+     * the default. This is {@link Integer#getInteger}'s own grammar - it decodes,
+     * so decimal, {@code 0x}/{@code #} hex, leading-{@code 0} octal and a leading
+     * sign all keep the values they have today - with the one repair the boolean
+     * switches already carry: surrounding ASCII whitespace is ignored, so a padded
+     * {@code " 0 "} is the value asked for instead of silently resolving to the
+     * default. A control or Unicode pad is not switch whitespace and stays
+     * unrecognised, as do empty, garbled and out-of-range values.
+     */
+    public static int parseInt(String raw, int defaultValue) {
+        if (raw == null) {
+            return defaultValue;
+        }
+        try {
+            return Integer.decode(asciiTrim(raw)).intValue();
+        } catch (NumberFormatException unrecognised) {
+            return defaultValue;
+        }
     }
 
     /**
