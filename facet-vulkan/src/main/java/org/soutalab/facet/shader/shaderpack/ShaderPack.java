@@ -12,6 +12,7 @@ import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import lombok.Getter;
+import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.shader.ShaderLogger;
 import org.soutalab.facet.shader.features.FeatureFlags;
 import org.soutalab.facet.shader.model.ShaderStorageInfo;
@@ -78,10 +79,21 @@ public class ShaderPack {
 	// Configurable via -Diris.dimensionCacheSize=X (default: 12)
 	// Set to 0 to disable caching entirely (only vanilla dimensions kept)
 	// Minimum effective cache size is 3
-	private static final int MAX_DIMENSION_CACHE;
-	static {
-		int configured = Math.max(0, Integer.getInteger("iris.dimensionCacheSize", 12));
-		MAX_DIMENSION_CACHE = configured == 0 ? 0 : Math.max(PINNED_DIMENSIONS.size(), configured);
+	private static final int MAX_DIMENSION_CACHE =
+			resolveDimensionCacheSize(System.getProperty("iris.dimensionCacheSize"));
+
+	/**
+	 * Resolves the raw {@code iris.dimensionCacheSize} value through the tree's
+	 * numeric-knob grammar ({@link DebugProps#parseInt}): surrounding ASCII
+	 * whitespace is ignored, so a padded {@code " 0 "} disables the cache as
+	 * asked instead of {@code Integer.getInteger} silently resolving it to the
+	 * default 12. The decode grammar, the unset/unrecognised default of 12, the
+	 * 0-disables rule and the minimum effective size of the pinned dimensions
+	 * are exactly as before.
+	 */
+	static int resolveDimensionCacheSize(String raw) {
+		int configured = Math.max(0, DebugProps.parseInt(raw, 12));
+		return configured == 0 ? 0 : Math.max(PINNED_DIMENSIONS.size(), configured);
 	}
 
 	// Aggregate bound on the per-sampler texture copies retained in
