@@ -43,6 +43,7 @@ import org.soutalab.facet.forge.util.CloudCellIndex;
 public abstract class ForgeCloudCellsMixin {
     @Unique
     private static final boolean FACET_CELLS = facet$cloudCellsEnabled(
+            System.getProperty("facet.native.cloudCells"),
             org.soutalab.facet.core.FacetDebugFlags.probeString("facet.native.cloudCells"));
     /**
      * Item 672 (0.3 harvest B5): sample the mask through axis indices wrapped once per build
@@ -58,38 +59,26 @@ public abstract class ForgeCloudCellsMixin {
     private static final boolean FACET_FAST_BUILD =
             org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.native.cloudCellsFastBuild");
     /**
-     * Whether a written {@code facet.native.cloudCells} value leaves Facet's
-     * cloud cells enabled: only an ASCII any-case {@code false} keeps Forge's
-     * whole-field mesh. {@code String.equalsIgnoreCase} also folds Unicode
-     * case, so a long-s spelling (fal\u017fe) kept Forge's mesh instead of
-     * reading as an unrecognised value and staying enabled like any other
-     * mistyped opt-out. Pure; {@code @Unique} and private per the mixin
+     * Pure parse for {@link #FACET_CELLS}: the direct
+     * {@code -Dfacet.native.cloudCells} property wins over the
+     * {@code -Dfacet.debug.probes} token. This key was previously read only
+     * through {@code FacetDebugFlags.probeString}, which searches the probes
+     * token list and never the direct property, so the documented
+     * {@code -Dfacet.native.cloudCells=false} switch was silently ignored and
+     * Forge's whole-field cloud mesh could not be kept. The key is now
+     * registered in {@code FacetDebugFlags.REGISTERED_PROPERTIES} and read
+     * directly here, following the itemMeshCache precedent; the probes-token
+     * spelling stays as a fallback so existing leg args keep working. The
+     * value resolves through the shared {@code DebugProps} grammar with an on
+     * default: {@code false} (any ASCII case, ASCII-padded) and {@code 0}
+     * keep Forge's mesh, while absent, {@code true}/{@code 1}, unrecognised
+     * and Unicode-fold spellings (fal\u017fe) leave Facet's cloud cells on
+     * exactly as before. Pure; {@code @Unique} and private per the mixin
      * visibility contract, so the contract test drives it by reflection.
      */
     @Unique
-    private static boolean facet$cloudCellsEnabled(String value) {
-        return !facet$asciiEqualsIgnoreCase("false", value);
-    }
-
-    @Unique
-    private static boolean facet$asciiEqualsIgnoreCase(String expected, String value) {
-        if (value == null || value.length() != expected.length()) {
-            return false;
-        }
-        for (int i = 0; i < expected.length(); i++) {
-            char a = expected.charAt(i);
-            char b = value.charAt(i);
-            if (a >= 'A' && a <= 'Z') {
-                a = (char) (a + ('a' - 'A'));
-            }
-            if (b >= 'A' && b <= 'Z') {
-                b = (char) (b + ('a' - 'A'));
-            }
-            if (a != b) {
-                return false;
-            }
-        }
-        return true;
+    private static boolean facet$cloudCellsEnabled(String directValue, String probeValue) {
+        return DebugProps.parse(directValue != null ? directValue : probeValue, true);
     }
 
     @Unique

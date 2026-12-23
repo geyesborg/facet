@@ -205,6 +205,20 @@ final class FacetDebugFlagsContractTest {
     }
 
     @Test
+    void cloudCellsKeyIsARegisteredDirectProperty() {
+        // The cloud-cell mesh kill switch is documented as
+        // -Dfacet.native.cloudCells=false and read directly with
+        // System.getProperty in ForgeCloudCellsMixin.facet$cloudCellsEnabled.
+        // It was previously read only through probeString, which searches the
+        // -Dfacet.debug.probes token list, so a standalone
+        // -Dfacet.native.cloudCells=false never took effect. Registration is
+        // what keeps the direct read inside the minimal set this contract
+        // enforces.
+        assertTrue(FacetDebugFlags.REGISTERED_PROPERTIES.contains("facet.native.cloudCells"),
+                "facet.native.cloudCells must be registered");
+    }
+
+    @Test
     void hudFrontFaceReadbackKeyIsARegisteredDirectProperty() {
         // #1608 / q-facet-v040-1747: the HUD front-face readback's arming key is a direct
         // property read with DebugProps.bool in HudFrontFaceReadback, following the

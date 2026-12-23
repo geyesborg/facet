@@ -21,7 +21,13 @@ public final class FacetDebugFlags {
      * {@code FacetDebugFlagsContractTest} pins this literal to that formula. Manual
      * raises are abolished: registering a key past a 16-key boundary moves the ceiling
      * mechanically, and the basis (the registered count at the time) is recorded here.
-     * Current basis: 139 registered keys -> ceil(139 / 16) * 16 + 16 = 160.
+     * Current basis: 140 registered keys -> ceil(140 / 16) * 16 + 16 = 160.
+     * (140th key: {@code facet.native.cloudCells}: the cloud-cell mesh's
+     * kill switch was documented as {@code -Dfacet.native.cloudCells=false} but read
+     * only through {@link #probeString}, which searches the
+     * {@code facet.debug.probes} token list and never the direct property, so the
+     * documented switch was silently ignored. It is now registered and read
+     * directly in ForgeCloudCellsMixin, following the itemMeshCache precedent.)
      * (139th key: {@code facet.itemMeshCache}: the item mesh cache's
      * kill switch was documented as {@code -Dfacet.itemMeshCache=false} but read
      * only through {@link #probeString}, which searches the
@@ -150,6 +156,7 @@ public final class FacetDebugFlags {
             "facet.parallelAtlas",
             "facet.particleCache",
             "facet.itemMeshCache",
+            "facet.native.cloudCells",
             "facet.f3.fullSummary",
             "facet.releaseTextureCpuData",
             "facet.releaseTextureCpuData.exclude",
