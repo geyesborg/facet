@@ -166,12 +166,35 @@ public final class FontGlyphProbe {
             return null;
         }
         try {
-            int w = Integer.parseInt(asciiTrim(token.substring(0, x)));
-            int h = Integer.parseInt(asciiTrim(token.substring(x + 1)));
+            int w = parseAsciiInt(asciiTrim(token.substring(0, x)));
+            int h = parseAsciiInt(asciiTrim(token.substring(x + 1)));
             return w > 0 && h > 0 ? new int[]{w, h} : null;
         } catch (NumberFormatException ignored) {
             return null;
         }
+    }
+
+    /**
+     * Parses an ASCII decimal token. {@code Integer.parseInt} alone also
+     * accepts Unicode digits ({@code Character.digit}: fullwidth,
+     * Arabic-Indic, Devanagari), so a garbled {@code WxH} extent seated as
+     * the canonical framebuffer/atlas size instead of refusing like a
+     * control-padded extent; token digits are ASCII, like the token
+     * whitespace below. The optional ASCII sign and leading zeros parse
+     * as before, and overflow still throws into the not-a-number catch.
+     */
+    private static int parseAsciiInt(String value) {
+        int start = value.startsWith("+") || value.startsWith("-") ? 1 : 0;
+        if (start == value.length()) {
+            throw new NumberFormatException(value);
+        }
+        for (int i = start; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < '0' || c > '9') {
+                throw new NumberFormatException(value);
+            }
+        }
+        return Integer.parseInt(value);
     }
 
     // Token whitespace is ASCII: String.trim would also strip control
