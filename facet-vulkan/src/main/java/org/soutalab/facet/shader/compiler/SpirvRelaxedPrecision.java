@@ -238,6 +238,7 @@ public final class SpirvRelaxedPrecision {
             }
         }
 
+        Set<Integer> matrixElementPointers = SpirvMatrixAccess.elementPointers(words);
         Set<Integer> protectedIds = new HashSet<>();
         Set<Integer> taintedVars = new HashSet<>();
         // Seeds.
@@ -259,7 +260,8 @@ public final class SpirvRelaxedPrecision {
                     int resultType = words[off + 1];
                     int pointer = words[off + 3];
                     if (depthVars.contains(pointer) || fragCoordVars.contains(pointer)
-                            || typeOpcode.getOrDefault(resultType, -1) == OP_TYPE_MATRIX) {
+                            || typeOpcode.getOrDefault(resultType, -1) == OP_TYPE_MATRIX
+                            || matrixElementPointers.contains(pointer)) {
                         protectedIds.add(words[off + 2]);
                     }
                 }

@@ -177,7 +177,7 @@ public final class SpirvFp16Convert {
         }
 
         Set<Integer> protectedIds = computeProtectedIds(insns, depthBindings,
-                typeOpcode, bindingOf, builtInOf);
+                SpirvMatrixAccess.elementPointers(words), typeOpcode, bindingOf, builtInOf);
 
         // Ids consumed as phi incoming values: a converted value may not
         // feed a phi in v1 (no legal spot for the boundary convert).
@@ -486,6 +486,7 @@ public final class SpirvFp16Convert {
      * FP32, and the shared fixtures in the tests pin that agreement).
      */
     private static Set<Integer> computeProtectedIds(List<int[]> insns, Set<Integer> depthBindings,
+                                                    Set<Integer> matrixElementPointers,
                                                     Map<Integer, Integer> typeOpcode,
                                                     Map<Integer, Integer> bindingOf,
                                                     Map<Integer, Integer> builtInOf) {
@@ -567,7 +568,8 @@ public final class SpirvFp16Convert {
                     int resultType = insn[1];
                     int pointer = insn[3];
                     if (depthVars.contains(pointer) || fragCoordVars.contains(pointer)
-                            || typeOpcode.getOrDefault(resultType, -1) == OP_TYPE_MATRIX) {
+                            || typeOpcode.getOrDefault(resultType, -1) == OP_TYPE_MATRIX
+                            || matrixElementPointers.contains(pointer)) {
                         protectedIds.add(insn[2]);
                     }
                 }
