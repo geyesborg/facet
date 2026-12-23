@@ -402,6 +402,110 @@ public final class HudCacheRuntime {
     }
 
     /**
+     * Caller census for the NONE bucket (q-2522): the site split (q-2517) proved
+     * MID_MAIN dominates the NONE live DEPTH population (68,264 of 83,679, 81.6%),
+     * but a site tag cannot tell (a) a mod HUD hook that draws without going through
+     * an element event from (b) a direct draw inside GuiIngameForge outside its
+     * element loop. This split snapshots the calling stack at group open (the
+     * recorder's two open sites, same seat as the site tag) and reduces it to a
+     * coarse key: the first non-infrastructure frame's simple class name, plus a
+     * context flag derived from the whole stack. EVENTBUS means an event-bus
+     * dispatch frame is on the stack (a listener drew: case (a)); FORGE_DIRECT
+     * means GuiIngameForge is on the stack with no bus dispatch (its own code
+     * drew outside the element loop: case (b)); SCREEN / DIRECT are the residue.
+     * Keys are bounded in practice by the set of drawing callers; the map is only
+     * touched for NONE live DEPTH groups and only while the census is enabled.
+     */
+    private static final java.util.Map<String, Long> DEPTH_LIVE_NONE_BY_CALLER =
+            new java.util.LinkedHashMap<>();
+
+    /** Infrastructure frames skipped when picking the caller frame of a stack. */
+    private static boolean isCallerInfraFrame(String className) {
+        return className.startsWith("java.")
+                || className.startsWith("jdk.")
+                || className.startsWith("sun.")
+                || className.equals("java.lang.Thread")
+                || className.endsWith("HudCacheRuntime")
+                || className.contains("Lane2ImmediateRecorder");
+    }
+
+    /**
+     * {@return the coarse caller key for {@code stack}}: {@code <CallerSimpleName>@<CONTEXT>}
+     * where CONTEXT is EVENTBUS if a Forge event-bus dispatch frame is present,
+     * else FORGE_DIRECT if GuiIngameForge / RenderGameOverlayEvent frames are
+     * present, else SCREEN if a GuiScreen frame is present, else DIRECT.
+     */
+    static String callerKeyForStack(StackTraceElement[] stack) {
+        boolean eventBus = false;
+        boolean forge = false;
+        boolean screen = false;
+        String caller = "UNKNOWN";
+        if (stack != null) {
+            for (StackTraceElement frame : stack) {
+                String className = frame.getClassName();
+                if (className.contains("eventhandler") || className.contains("EventBus")) {
+                    eventBus = true;
+                }
+                if (className.contains("GuiIngameForge")
+                        || className.contains("RenderGameOverlayEvent")) {
+                    forge = true;
+                }
+                if (className.contains("client.gui.GuiScreen")
+                        || className.contains("client.gui.GuiIngame")) {
+                    screen = true;
+                }
+                if (caller.equals("UNKNOWN") && !isCallerInfraFrame(className)) {
+                    int dot = className.lastIndexOf('.');
+                    caller = dot >= 0 ? className.substring(dot + 1) : className;
+                    int dollar = caller.lastIndexOf('$');
+                    if (dollar > 0) {
+                        caller = caller.substring(0, dollar);
+                    }
+                }
+            }
+        }
+        String context = eventBus ? "EVENTBUS" : forge ? "FORGE_DIRECT" : screen ? "SCREEN" : "DIRECT";
+        return caller + "@" + context;
+    }
+
+    /**
+     * {@return the caller key for a gui group opening now}, snapshotted from the
+     * current thread's stack, or {@code null} while the census is disabled (the
+     * recorder calls this at group open; the stack then describes the draw, not
+     * the flush that closes the group).
+     */
+    public static synchronized String currentCallerKey() {
+        if (!enabled) {
+            return null;
+        }
+        return callerKeyForStack(Thread.currentThread().getStackTrace());
+    }
+
+    /** {@return how many NONE live DEPTH groups opened under {@code callerKey}}. */
+    public static synchronized long groupsDepthLiveNoneForCaller(String callerKey) {
+        Long count = DEPTH_LIVE_NONE_BY_CALLER.get(callerKey);
+        return count == null ? 0L : count;
+    }
+
+    /** {@return the census rendering of the NONE caller split, largest first}. */
+    static synchronized String depthLiveNoneByCallerLine() {
+        java.util.List<java.util.Map.Entry<String, Long>> entries =
+                new java.util.ArrayList<>(DEPTH_LIVE_NONE_BY_CALLER.entrySet());
+        entries.sort((a, b) -> {
+            int byCount = Long.compare(b.getValue(), a.getValue());
+            return byCount != 0 ? byCount : a.getKey().compareTo(b.getKey());
+        });
+        StringBuilder out = new StringBuilder();
+        for (java.util.Map.Entry<String, Long> entry : entries) {
+            if (out.length() > 0) {
+                out.append(',');
+            }
+            out.append(entry.getKey()).append(':').append(entry.getValue());
+        }
+        return out.toString();
+    }
+
+    /**
      * {@return the element slot whose draw window is currently open}. The recorder
      * snapshots this when a gui group opens: groups routinely close after the element's
      * Post event (the frame-boundary flush drains them), so reading the window at close
@@ -585,6 +689,18 @@ public final class HudCacheRuntime {
     public static synchronized void noteGuiGroupClass(HudGroupClass.Category category,
                                                       boolean capturedRoute, int elementSlot,
                                                       int siteTag) {
+        noteGuiGroupClass(category, capturedRoute, elementSlot, siteTag, null);
+    }
+
+    /**
+     * Caller form: {@code callerKey} is the key snapshotted by the recorder when
+     * the group opened (see {@link #currentCallerKey}). Only live DEPTH groups
+     * attributed to NONE are split by caller: they are the population the site
+     * split left between a mod HUD hook and a direct GuiIngameForge draw.
+     */
+    public static synchronized void noteGuiGroupClass(HudGroupClass.Category category,
+                                                      boolean capturedRoute, int elementSlot,
+                                                      int siteTag, String callerKey) {
         if (!enabled) {
             return;
         }
@@ -605,6 +721,8 @@ public final class HudCacheRuntime {
                     if (slot == NO_ELEMENT) {
                         DEPTH_LIVE_NONE_BY_SITE[siteTag >= 0 && siteTag < SITE_TAG_COUNT
                                 ? siteTag : 0]++;
+                        String key = callerKey == null ? "UNKNOWN@DIRECT" : callerKey;
+                        DEPTH_LIVE_NONE_BY_CALLER.merge(key, 1L, Long::sum);
                     }
                 }
             }
@@ -1052,6 +1170,7 @@ public final class HudCacheRuntime {
                 + " groupsDepthCaptured=" + groupsDepthCaptured
                 + " depthLiveByElement=" + depthLiveByElementLine()
                 + " depthLiveNoneBySite=" + depthLiveNoneBySiteLine()
+                + " depthLiveNoneByCaller=" + depthLiveNoneByCallerLine()
                 + " groupsMask=" + GROUP_CLASSES[HudGroupClass.Category.MASK.ordinal()]
                 + " groupsTarget=" + GROUP_CLASSES[HudGroupClass.Category.TARGET.ordinal()]
                 + " groupsBlend=" + GROUP_CLASSES[HudGroupClass.Category.BLEND.ordinal()]
@@ -1110,6 +1229,7 @@ public final class HudCacheRuntime {
         groupsDepthCaptured = 0L;
         java.util.Arrays.fill(DEPTH_LIVE_BY_ELEMENT, 0L);
         java.util.Arrays.fill(DEPTH_LIVE_NONE_BY_SITE, 0L);
+        DEPTH_LIVE_NONE_BY_CALLER.clear();
         elementWindowOpened = false;
         java.util.Arrays.fill(ELEMENT_NAMES, null);
         ELEMENT_NAMES[NO_ELEMENT] = "NONE";
