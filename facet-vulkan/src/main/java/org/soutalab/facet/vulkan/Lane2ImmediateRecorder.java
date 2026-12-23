@@ -4597,9 +4597,17 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     static final boolean[] ACCEPTED_FORMAT_TABLE = buildAcceptedFormats();
 
     static boolean[] buildAcceptedFormats() {
+        return buildAcceptedFormats(ACCEPTED_FORMATS);
+    }
+
+    static boolean[] buildAcceptedFormats(String formats) {
         boolean[] table = new boolean[VulkanImmediateFormats.COUNT + 1];
-        for (String entry : ACCEPTED_FORMATS.split(",")) {
-            String trimmed = entry.trim();
+        for (String entry : formats.split(",")) {
+            // Property whitespace is ASCII: String.trim also removes every
+            // control at or below space, so a control-padded id
+            // canonicalised and admitted that format instead of reading
+            // as an unreadable entry that admits nothing.
+            String trimmed = facet$asciiTrim(entry);
             if (trimmed.isEmpty()) {
                 continue;
             }
