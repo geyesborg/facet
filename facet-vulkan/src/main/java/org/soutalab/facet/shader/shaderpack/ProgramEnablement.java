@@ -288,18 +288,18 @@ public final class ProgramEnablement {
 				double negated = -operand.numeric();
 				return new Operand(negated, negated != 0.0);
 			}
-			boolean startsNumber = Character.isDigit(first)
-					|| (first == '.' && pos + 1 < input.length() && Character.isDigit(input.charAt(pos + 1)))
+			boolean startsNumber = isAsciiDigit(first)
+					|| (first == '.' && pos + 1 < input.length() && isAsciiDigit(input.charAt(pos + 1)))
 					|| ((first == '-' || first == '+') && pos + 1 < input.length()
-							&& (Character.isDigit(input.charAt(pos + 1))
+							&& (isAsciiDigit(input.charAt(pos + 1))
 									|| (input.charAt(pos + 1) == '.' && pos + 2 < input.length()
-											&& Character.isDigit(input.charAt(pos + 2)))));
+											&& isAsciiDigit(input.charAt(pos + 2)))));
 			if (startsNumber) {
 				Double literal = parseNumber();
 				return literal == null ? null : new Operand(literal, literal != 0.0);
 			}
 			if ((first == '-' || first == '+') && pos + 1 < input.length()
-					&& (Character.isLetter(input.charAt(pos + 1)) || input.charAt(pos + 1) == '_')) {
+					&& (isAsciiLetter(input.charAt(pos + 1)) || input.charAt(pos + 1) == '_')) {
 				// A signed option reference: -OPT negates the option's numeric
 				// value. The sign is an operator, never part of the name —
 				// scanning it into the identifier would look up an option
@@ -485,7 +485,7 @@ public final class ProgramEnablement {
 			int start = pos;
 			while (pos < input.length()) {
 				char c = input.charAt(pos);
-				if (Character.isLetterOrDigit(c) || c == '_' || c == '.') {
+				if (isNameCharacter(c)) {
 					pos++;
 				} else {
 					break;
@@ -496,7 +496,7 @@ public final class ProgramEnablement {
 			}
 			String identifier = input.substring(start, pos);
 			// A leading digit means this was a number, not an identifier.
-			if (Character.isDigit(identifier.charAt(0))) {
+			if (isAsciiDigit(identifier.charAt(0))) {
 				pos = start;
 				return null;
 			}
@@ -521,8 +521,8 @@ public final class ProgramEnablement {
 			}
 			boolean digits = false;
 			while (pos < input.length()
-					&& (Character.isDigit(input.charAt(pos)) || input.charAt(pos) == '.')) {
-				digits = digits || Character.isDigit(input.charAt(pos));
+					&& (isAsciiDigit(input.charAt(pos)) || input.charAt(pos) == '.')) {
+				digits = digits || isAsciiDigit(input.charAt(pos));
 				pos++;
 			}
 			if (!digits) {
@@ -539,8 +539,8 @@ public final class ProgramEnablement {
 				if (p < input.length() && (input.charAt(p) == '-' || input.charAt(p) == '+')) {
 					p++;
 				}
-				if (p < input.length() && Character.isDigit(input.charAt(p))) {
-					while (p < input.length() && Character.isDigit(input.charAt(p))) {
+				if (p < input.length() && isAsciiDigit(input.charAt(p))) {
+					while (p < input.length() && isAsciiDigit(input.charAt(p))) {
 						p++;
 					}
 					end = p;
@@ -569,8 +569,24 @@ public final class ProgramEnablement {
 			}
 		}
 
+		// Gate identifiers and numeric literals are ASCII: the
+		// Character.isLetter/isDigit checks also accept Unicode
+		// letters and decimal digits, so a name with one glued on
+		// (MOTION_BLUR\u00e9) scanned as one longer undeclared
+		// identifier, and !MOTION_BLUR\u00e9, MOTION_BLUR\u00e9 != true
+		// and !defined(MOTION_BLUR\u00e9) opened the gate. With ASCII
+		// scans the glued character is trailing garbage: malformed,
+		// so the program stays off, like a Unicode space in the gate.
+		private static boolean isAsciiDigit(char c) {
+			return c >= '0' && c <= '9';
+		}
+
+		private static boolean isAsciiLetter(char c) {
+			return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+		}
+
 		private static boolean isNameCharacter(char c) {
-			return Character.isLetterOrDigit(c) || c == '_' || c == '.';
+			return isAsciiLetter(c) || isAsciiDigit(c) || c == '_' || c == '.';
 		}
 
 		private void skipWhitespace() {
