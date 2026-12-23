@@ -713,8 +713,12 @@ public final class VulkanDynamicMesh {
         // The alpha-aware count is the classic one for every mode but the two line modes, and
         // for them it is the count with the fade-out segments removed - so the reservation, the
         // write and the bookkeeping below all move by the number of indices actually written.
+        long alphaScanStart = AppendCensus.start();
         TopologyIndexEmitter.VertexAlpha alpha = alphaOffset >= 0
                 ? TopologyIndexEmitter.nativeAlpha(sourceAddress, stride, alphaOffset) : null;
+        if (alphaOffset >= 0) {
+            AppendCensus.end(AppendCensus.APP_ALPHA_SCAN, alphaScanStart, count, (long) stride * count);
+        }
         int indices = TopologyIndexEmitter.indexCount(glMode, count, alpha);
         if (indices <= 0) {
             // Every segment of a line strip/loop faded out: the batch expands to nothing, and
@@ -726,6 +730,7 @@ public final class VulkanDynamicMesh {
         long requiredVertices = this.vertexBytes + addedVertices;
         long requiredIndices = this.indexBytes + (long) indices * 4;
         boolean borrowed = this.frameRegion != null;
+        long reserveStart = AppendCensus.start();
         long vertexTarget = vertexWriteAddress(this.vertexBytes, addedVertices, stride);
         long indexTarget = indexWriteAddress(this.indexBytes, (long) indices * 4);
         if (borrowed && this.frameRegion == null) {
@@ -734,15 +739,21 @@ public final class VulkanDynamicMesh {
             // the buffers the mesh owns now.
             vertexTarget = vertexWriteAddress(this.vertexBytes, addedVertices, stride);
         }
+        AppendCensus.end(AppendCensus.APP_RESERVE, reserveStart, count,
+                addedVertices + (long) indices * 4);
         if (vertexTarget == 0L || indexTarget == 0L) {
             return false;
         }
         if (modelView != null) {
             facet$copyTransformedVertices(sourceAddress, vertexTarget, stride, count, modelView);
         } else if (sourceAddress != vertexTarget) {
+            long copyStart = AppendCensus.start();
             MemoryUtil.memCopy(sourceAddress, vertexTarget, addedVertices);
+            AppendCensus.end(AppendCensus.APP_COPY_PLAIN, copyStart, count, addedVertices);
         }
+        long indexStart = AppendCensus.start();
         TopologyIndexEmitter.writeIndices(glMode, count, baseVertex, indexTarget, alpha);
+        AppendCensus.end(AppendCensus.APP_INDEX, indexStart, count, (long) indices * 4);
         this.layout = Layout.positionOnly(stride);
         this.vertexBytes = requiredVertices;
         this.indexBytes = requiredIndices;
@@ -760,14 +771,18 @@ public final class VulkanDynamicMesh {
             return facet$appendStreamed(sourceAddress, stride, count, GL11.GL_QUADS, modelView, -1);
         }
         long addedVertices = (long) stride * count;
+        long reserveStart = AppendCensus.start();
         long vertexTarget = vertexWriteAddress(this.vertexBytes, addedVertices, stride);
+        AppendCensus.end(AppendCensus.APP_RESERVE, reserveStart, count, addedVertices);
         if (vertexTarget == 0L) {
             return false;
         }
         if (modelView != null) {
             facet$copyTransformedVertices(sourceAddress, vertexTarget, stride, count, modelView);
         } else if (sourceAddress != vertexTarget) {
+            long copyStart = AppendCensus.start();
             MemoryUtil.memCopy(sourceAddress, vertexTarget, addedVertices);
+            AppendCensus.end(AppendCensus.APP_COPY_PLAIN, copyStart, count, addedVertices);
         }
         this.sharedQuadIndexing = true;
         this.layout = Layout.positionOnly(stride);
@@ -793,7 +808,10 @@ public final class VulkanDynamicMesh {
         if (indexTarget == 0L) {
             return false;
         }
+        long indexStart = AppendCensus.start();
         TopologyIndexEmitter.writeIndices(GL11.GL_QUADS, this.vertexCount, 0, indexTarget);
+        AppendCensus.end(AppendCensus.APP_INDEX, indexStart, this.vertexCount,
+                (long) this.indexCount * 4L);
         this.indexBytes = (long) this.indexCount * 4L;
         this.sharedQuadIndexing = false;
         sealFrameSlice();
@@ -812,6 +830,7 @@ public final class VulkanDynamicMesh {
      */
     static void facet$copyTransformedVertices(long sourceAddress, long vertexTarget, int stride, int count,
             float[] modelView) {
+        long censusStart = AppendCensus.start();
         long addedVertices = (long) stride * count;
         float m00 = modelView[0], m01 = modelView[4], m02 = modelView[8], tx = modelView[12];
         float m10 = modelView[1], m11 = modelView[5], m12 = modelView[9], ty = modelView[13];
@@ -877,6 +896,7 @@ public final class VulkanDynamicMesh {
                 MemoryUtil.memCopy(stage, vertexTarget + (long) offset * stride, chunkBytes);
             }
         }
+        AppendCensus.endXform(censusStart, count, addedVertices, identity);
     }
 
     /** Bytes of cached scratch {@link #facet$copyTransformedVertices} stages one chunk through. */
