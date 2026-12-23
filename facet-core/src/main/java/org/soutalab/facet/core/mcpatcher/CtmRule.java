@@ -104,6 +104,17 @@ public record CtmRule(
         return true;
     }
 
+    /** ASCII-only lowercasing: {@code String.toLowerCase} also folds the
+     * Kelvin sign (U+212A) to {@code k}. */
+    private static String asciiLower(String s) {
+        StringBuilder out = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            out.append(c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c);
+        }
+        return out.toString();
+    }
+
     public static List<String> tokens(McPatcherProperties props, String key) {
         String v = value(props, key);
         if (v == null || asciiTrim(v).isEmpty()) {
@@ -248,7 +259,10 @@ public record CtmRule(
             if (s == null) {
                 return BLOCK;
             }
-            return switch (asciiTrim(s).toLowerCase(Locale.ROOT)) {
+            // ASCII-only: String.toLowerCase also folds the Kelvin sign
+            // (U+212A) to k, so a kelvin-spelled blocK installed as BLOCK
+            // instead of refusing as an unrecognised connect=.
+            return switch (asciiLower(asciiTrim(s))) {
                 case "block" -> BLOCK;
                 case "material" -> MATERIAL;
                 case "state" -> STATE;
