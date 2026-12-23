@@ -89,11 +89,35 @@ final class PackCenterDepthSampler implements AutoCloseable {
      */
     void pollSample(int slot, ShaderFrameState state) {
         if (!pending[slot]) {
+            // Issue #4290: a non-pending slot (resize, aborted frame,
+            // skipped hiz stage, sync fallback) must not leave the state
+            // at the value it was reset to. On the pack worker path the
+            // frozen state is copied from the live state every frame and
+            // the live state's centerDepthSmooth is never updated, so
+            // without this publish the frozen value snaps back to the
+            // 0.5f placeholder for one frame - a depth-of-field focus
+            // jump. The legacy sync path kept the previous value in the
+            // live state itself; publishing the series' current value
+            // here preserves exactly that behaviour.
+            publishSmoothed(smoothing, state);
             return;
         }
         pending[slot] = false;
         float sample = readback.mapped().get(ValueLayout.JAVA_FLOAT, slot * SLOT_BYTES);
         applySample(smoothing, sample, state, halfLifeSeconds);
+    }
+
+    /**
+     * The value path of {@link #pollSample} for a non-pending slot,
+     * separated from the buffer read so it is testable without a device:
+     * publish the smoothing series' current value into the state, if the
+     * series has one. An uninitialized series publishes nothing, so a
+     * state that has never seen a sample keeps its placeholder.
+     */
+    static void publishSmoothed(CenterDepthSmoothing smoothing, ShaderFrameState state) {
+        if (smoothing.initialized()) {
+            state.centerDepthSmooth = smoothing.value();
+        }
     }
 
     /**
