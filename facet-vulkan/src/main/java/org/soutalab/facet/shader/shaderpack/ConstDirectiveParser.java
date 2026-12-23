@@ -231,6 +231,60 @@ public class ConstDirectiveParser {
 		return (int) value;
 	}
 
+	/**
+	 * Parses a float literal as GLSL spells it, for const directive
+	 * values: an optional sign, plain decimal digits with an optional
+	 * fraction and exponent ({@code 0.5}, {@code .5}, {@code 5.},
+	 * {@code 5e-1}), or the integer form a constructor converts
+	 * ({@code vec2(1)}). {@link Float#parseFloat} alone also accepts
+	 * Java-only spellings - an {@code f}/{@code d} suffix
+	 * ({@code 0.5f}) and hex floats ({@code 0x1.0p-1}) - landing each
+	 * as the canonical value instead of refusing like the other
+	 * non-GLSL spellings {@link #parseGlslInt} refuses. Callers
+	 * already log and drop a {@link NumberFormatException}, and judge
+	 * finiteness and sign themselves.
+	 */
+	public static float parseGlslFloat(String text) {
+		String digits = trimAscii(text);
+		int i = 0;
+		if (i < digits.length() && (digits.charAt(i) == '+' || digits.charAt(i) == '-')) {
+			i++;
+		}
+		boolean mantissaDigits = false;
+		while (i < digits.length() && digits.charAt(i) >= '0' && digits.charAt(i) <= '9') {
+			i++;
+			mantissaDigits = true;
+		}
+		if (i < digits.length() && digits.charAt(i) == '.') {
+			i++;
+			while (i < digits.length() && digits.charAt(i) >= '0' && digits.charAt(i) <= '9') {
+				i++;
+				mantissaDigits = true;
+			}
+		}
+		if (!mantissaDigits) {
+			throw new NumberFormatException("invalid float literal: " + text);
+		}
+		if (i < digits.length() && (digits.charAt(i) == 'e' || digits.charAt(i) == 'E')) {
+			i++;
+			if (i < digits.length() && (digits.charAt(i) == '+' || digits.charAt(i) == '-')) {
+				i++;
+			}
+			boolean exponentDigits = false;
+			while (i < digits.length() && digits.charAt(i) >= '0' && digits.charAt(i) <= '9') {
+				i++;
+				exponentDigits = true;
+			}
+			if (!exponentDigits) {
+				throw new NumberFormatException("invalid float literal: " + text);
+			}
+		}
+		if (i != digits.length()) {
+			throw new NumberFormatException("invalid float literal: " + text);
+		}
+		return Float.parseFloat(digits);
+	}
+
 	private static boolean startsWithWhitespace(String text) {
 		return !text.isEmpty() && isAsciiWhitespace(text.charAt(0));
 	}
