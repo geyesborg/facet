@@ -939,6 +939,16 @@ public final class HudCacheController {
      * (the tail of {@code func_175180_a}) always restores main-target recording afterwards.
      * HOTBAR Post additionally commits the animated/glint observation gathered from the
      * element's actual item draws; redirect behaviour is unchanged.
+     * <p>
+     * This seat deliberately no longer closes the element draw window: the window
+     * stays open for the whole Post dispatch and is closed by
+     * {@link #onOverlayPostClose} at LOWEST, after every other mod's Post listener
+     * for this element has drawn. Closing here at HIGHEST attributed all of those
+     * draws to NONE instead of the element they post-process: the q-2569 census
+     * leg attributed all 63,682 depth-live NONE groups to a single Post listener
+     * (Xaero's Minimap {@code MiniMapOverlayHandler}, gate condition 2, q-2571).
+     * The redirect is untouched by either seat, so Post listeners observe exactly
+     * the same redirect state as before; only the attribution window moved.
      */
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void onOverlayPost(RenderGameOverlayEvent.Post event) {
@@ -949,6 +959,20 @@ public final class HudCacheController {
                 noteHotbarObservation(this.hotbarDrawAnimated);
             }
         }
+    }
+
+    /**
+     * The closing half of the per-element Post boundary (see {@link #onOverlayPost}):
+     * runs at LOWEST, after every other Post listener for this element has drawn, so
+     * groups those listeners open are attributed to this element (the recorder
+     * snapshots the element slot at group open) instead of NONE. A listener that
+     * itself runs at LOWEST and was registered before this controller may still
+     * close its groups after this seat; the next element's {@code Pre} overwrites
+     * the slot and {@link #frameHead()} clears it at the frame boundary, so no
+     * attribution can leak across elements or frames.
+     */
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onOverlayPostClose(RenderGameOverlayEvent.Post event) {
         // BOSSINFO posts nest inside BOSSHEALTH's window; clearing there would
         // re-attribute the outer element's remaining groups to NONE.
         if (event.getType() != RenderGameOverlayEvent.ElementType.BOSSINFO) {
