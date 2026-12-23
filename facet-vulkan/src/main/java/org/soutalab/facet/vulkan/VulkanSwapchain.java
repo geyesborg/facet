@@ -622,7 +622,7 @@ public final class VulkanSwapchain {
     /** {@code -Dfacet.debug.flickerDump=true}: write the two frames the flicker count compares. */
     private static final boolean FLICKER_DUMP = DebugProps.bool("facet.debug.flickerDump");
     /** The present after which flicker pairs are sampled ({@code -Dfacet.debug.flickerFrom}, default 150). */
-    private static final int FLICKER_FROM = Integer.getInteger("facet.debug.flickerFrom", 150);
+    private static final int FLICKER_FROM = flickerSizing(System.getProperty("facet.debug.flickerFrom"), 150);
     /**
      * How many consecutive-frame pairs are compared ({@code -Dfacet.debug.flickerPairs}, default 1).
      * Read as a direct property like the other sizing keys: these three were previously routed
@@ -631,9 +631,23 @@ public final class VulkanSwapchain {
      * passes never reached here and the sampler silently kept the defaults (1 pair) - the
      * instrument ceiling recorded by leg q-facet-v040-1039 and removed by q-facet-v040-1082.
      */
-    private static final int FLICKER_PAIRS = Integer.getInteger("facet.debug.flickerPairs", 1);
+    private static final int FLICKER_PAIRS = flickerSizing(System.getProperty("facet.debug.flickerPairs"), 1);
     /** Presents between sampled pairs ({@code -Dfacet.debug.flickerEvery}, default 30). */
-    private static final int FLICKER_EVERY = Integer.getInteger("facet.debug.flickerEvery", 30);
+    private static final int FLICKER_EVERY = flickerSizing(System.getProperty("facet.debug.flickerEvery"), 30);
+
+    /**
+     * One flicker sizing key ({@code flickerFrom}/{@code flickerPairs}/{@code flickerEvery})
+     * through the tree's numeric-knob grammar ({@link DebugProps#parseInt}), like
+     * {@code facet.vulkan.swapchainImages} above: surrounding ASCII whitespace is ignored, so a
+     * padded {@code -Dfacet.debug.flickerPairs=" 64 "} is the pair count asked for instead of
+     * {@code Integer.getInteger} silently resolving it to the default 1 and the sampler stopping
+     * after a single pair. Unset and unrecognised values keep each key's default, the decode
+     * grammar (hex/octal/sign) is unchanged, and no clamping is added - the due rule's own
+     * {@code Math.max(1, every)} still bounds the interval.
+     */
+    static int flickerSizing(String raw, int defaultValue) {
+        return DebugProps.parseInt(raw, defaultValue);
+    }
     private long flickerWorstChanged = -1L;
     /** Whether the one-time flicker configuration line has printed (see {@link #facet$presentDiagnostics}). */
     private boolean flickerConfigLogged;
