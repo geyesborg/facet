@@ -569,8 +569,13 @@ public final class McPatcherPackScanner {
      * {@code Water.PNG}).
      */
     private static boolean isChannelColormap(String fileName, CustomColors.Channel channel) {
+        // ASCII-only stem match: regionMatches(ignoreCase) also folds
+        // Unicode case, so a long-s gra\u017f\u017f.png or dotless-i
+        // fol\u0131age.png installed as the grass/foliage palette (and
+        // stayed out of the unsupported list) instead of staying dead
+        // like any other mistyped stem.
         return fileName.length() == channel.key.length() + 4
-                && fileName.regionMatches(true, 0, channel.key, 0, channel.key.length())
+                && asciiEqualsIgnoreCase(fileName.substring(0, channel.key.length()), channel.key)
                 && fileName.charAt(channel.key.length()) == '.'
                 && hasPngExtension(fileName);
     }
