@@ -109,15 +109,21 @@ public class FileNode {
 			// comment is commented out, not an include: expanding it
 			// pulled in a file the pack disabled (or failed the load
 			// when that file no longer ships). Track the block-comment
-			// state across lines and skip such lines whole, malformed
-			// count included - the text is comment prose.
+			// state across lines; only the text after any leading block
+			// comment closes is live, malformed count included - the
+			// commented text is prose. A block comment is whitespace
+			// before the directive, so /* note */ #include "x" and a
+			// multi-line comment closing before #include on its last
+			// line are live directives, while code or a line comment
+			// before the # still is not one.
 			boolean lineStartsInBlockComment = inBlockComment;
 			inBlockComment = blockCommentStateAfter(lines.get(i), inBlockComment);
-			if (lineStartsInBlockComment) {
+
+			String line = directiveLine(lines.get(i), lineStartsInBlockComment);
+
+			if (line == null) {
 				continue;
 			}
-
-			String line = asciiTrim(lines.get(i));
 
 			if (!line.startsWith("#")) {
 				continue;
@@ -229,6 +235,46 @@ public class FileNode {
 			}
 		}
 		return inBlockComment;
+	}
+
+
+	/**
+	 * The live text of a line once leading block comments are removed,
+	 * or {@code null} when the whole line is comment. A line starting
+	 * inside a multi-line block comment is live only after its closing
+	 * {@code *}{@code /}; a line starting outside one may still open
+	 * with closed block comments before the directive. Anything else
+	 * (code, a line comment) is returned as written for the caller to
+	 * refuse as a non-directive.
+	 */
+	private static String directiveLine(String line, boolean startsInBlockComment) {
+		String rest = line;
+
+		if (startsInBlockComment) {
+			int close = rest.indexOf("*/");
+
+			if (close < 0) {
+				return null;
+			}
+
+			rest = rest.substring(close + 2);
+		}
+
+		while (true) {
+			rest = asciiTrim(rest);
+
+			if (!rest.startsWith("/*")) {
+				return rest;
+			}
+
+			int close = rest.indexOf("*/", 2);
+
+			if (close < 0) {
+				return null;
+			}
+
+			rest = rest.substring(close + 2);
+		}
 	}
 
 	private static boolean isAsciiWhitespace(char c) {
