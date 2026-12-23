@@ -21,7 +21,14 @@ public final class FacetDebugFlags {
      * {@code FacetDebugFlagsContractTest} pins this literal to that formula. Manual
      * raises are abolished: registering a key past a 16-key boundary moves the ceiling
      * mechanically, and the basis (the registered count at the time) is recorded here.
-     * Current basis: 135 registered keys -> ceil(135 / 16) * 16 + 16 = 160.
+     * Current basis: 136 registered keys -> ceil(136 / 16) * 16 + 16 = 160.
+     * (136th key: {@code facet.releaseTextureCpuData.exclude}: the texture CPU-data
+     * release's exclusion list was documented as
+     * {@code -Dfacet.releaseTextureCpuData.exclude=name,name} but read only through
+     * {@link #probeString}, which searches the {@code facet.debug.probes} token list
+     * and never the direct property, so the documented exclusion list was silently
+     * ignored and the named sprites were released anyway. It is now registered and
+     * read directly in FacetFrameRelease, following its parent switch's precedent.)
      * (135th key: {@code facet.shaderc.maxConcurrent}: the shaderc compile cap was read only
      * through {@link #probeInt}, which searches the {@code facet.debug.probes} token list and
      * never the direct property, so a standalone {@code -Dfacet.shaderc.maxConcurrent=1} was
@@ -124,6 +131,7 @@ public final class FacetDebugFlags {
             "facet.parallelAtlas",
             "facet.f3.fullSummary",
             "facet.releaseTextureCpuData",
+            "facet.releaseTextureCpuData.exclude",
             "facet.vulkan.asyncCompute",
             "facet.vulkan.crashBreadcrumbs",
             "facet.vulkan.asyncPresent",
