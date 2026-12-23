@@ -1819,8 +1819,8 @@ public class ShaderProperties {
 			} else if (parts.length == 8) {
 				if (relative) {
 					// Relative 2D: relativeWidth relativeHeight
-					float relativeWidth = Float.parseFloat(parts[6]);
-					float relativeHeight = Float.parseFloat(parts[7]);
+					float relativeWidth = parsePlainFloat(parts[6]);
+					float relativeHeight = parsePlainFloat(parts[7]);
 					imageInfo = new ImageInformation(imageName, samplerName, TextureType.TEXTURE_2D, pixelFormat, internalFormat, pixelType, 0, 0, 1, clear, true, relativeWidth, relativeHeight);
 				} else {
 					// Absolute 2D: width height
@@ -1832,8 +1832,8 @@ public class ShaderProperties {
 				if (relative) {
 					// Relative 3D: relativeWidth relativeHeight depth
 					// (X/Y scale with the view, depth stays absolute)
-					float relativeWidth = Float.parseFloat(parts[6]);
-					float relativeHeight = Float.parseFloat(parts[7]);
+					float relativeWidth = parsePlainFloat(parts[6]);
+					float relativeHeight = parsePlainFloat(parts[7]);
 					int depth = parsePlainInt(parts[8]);
 					imageInfo = new ImageInformation(imageName, samplerName, TextureType.TEXTURE_3D, pixelFormat, internalFormat, pixelType, 0, 0, depth, clear, true, relativeWidth, relativeHeight);
 				} else {
@@ -2257,14 +2257,16 @@ public class ShaderProperties {
 		return Float.isFinite(value) && value >= 0.0f && value <= 1.0f;
 	}
 
-	// The scale.<pass> values are plain decimal, like the
+	// The scale.<pass> values and the relative width/height of
+	// an image.<name> directive are plain decimal, like the
 	// size.buffer sibling: Float.parseFloat also accepts Java
 	// spellings - an f/d suffix (0.5f), a hex float (0x1.0p-1)
-	// and a leading + (+0.5) - so a garbled scale installed as
-	// the canonical viewport override instead of refusing
+	// and a leading + (+0.5) - so a garbled value installed as
+	// the canonical override/image instead of refusing
 	// log-and-drop like other garbled values. NaN/Infinity and
-	// negatives still parse here and refuse in inUnitRange
-	// exactly as before; plain forms (.5, 5e-1, 1) are unchanged.
+	// negatives still parse here and refuse in the callers'
+	// range/dimension checks exactly as before; plain forms
+	// (.5, 5e-1, 1) are unchanged.
 	private static float parsePlainFloat(String text) {
 		if (!isPlainDecimal(text)) {
 			throw new NumberFormatException("not plain decimal: " + text);
