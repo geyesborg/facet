@@ -21,7 +21,13 @@ public final class FacetDebugFlags {
      * {@code FacetDebugFlagsContractTest} pins this literal to that formula. Manual
      * raises are abolished: registering a key past a 16-key boundary moves the ceiling
      * mechanically, and the basis (the registered count at the time) is recorded here.
-     * Current basis: 133 registered keys -> ceil(133 / 16) * 16 + 16 = 160.
+     * Current basis: 134 registered keys -> ceil(134 / 16) * 16 + 16 = 160.
+     * (134th key: {@code facet.vulkan.crashBreadcrumbs}: the crash breadcrumb ring's kill
+     * switch was documented as {@code -Dfacet.vulkan.crashBreadcrumbs=false} but read only
+     * through {@link #probeString}, which searches the {@code facet.debug.probes} token
+     * list and never the direct property, so the documented switch was silently ignored.
+     * It is now registered and read directly in CrashBreadcrumbs, following the vsync
+     * precedent below.)
      * (133rd key: {@code facet.parallelAtlas}: the parallel atlas loader's kill switch was
      * documented as {@code -Dfacet.parallelAtlas=false} but read only through
      * {@link #probeString}, which searches the {@code facet.debug.probes} token list and
@@ -113,6 +119,7 @@ public final class FacetDebugFlags {
             "facet.f3.fullSummary",
             "facet.releaseTextureCpuData",
             "facet.vulkan.asyncCompute",
+            "facet.vulkan.crashBreadcrumbs",
             "facet.vulkan.asyncPresent",
             "facet.vulkan.asyncPresentWaitBoundMillis",
             "facet.vulkan.loadingThread",
