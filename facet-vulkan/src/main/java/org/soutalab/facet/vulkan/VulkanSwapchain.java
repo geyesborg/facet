@@ -389,10 +389,16 @@ public final class VulkanSwapchain {
                 org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.vsync"));
     }
 
-    /** Pure parse for {@link #parseVsyncOverride()}: the direct property wins over the probes token. */
+    /**
+     * Pure parse for {@link #parseVsyncOverride()}: the direct property wins over the probes token.
+     * Only an ASCII any-case {@code false} forces vsync off, through the same ASCII-only
+     * comparison as the present-transfer-only switch above: {@code String.equalsIgnoreCase}
+     * also folds Unicode case, so a long-s spelling (fal\u017fe) forced vsync off instead of
+     * reading as an unrecognised value and forcing on like any other non-{@code false} value.
+     */
     static Boolean parseVsyncOverride(String directValue, String probeValue) {
         String value = directValue != null ? directValue : probeValue;
-        return value == null ? null : Boolean.valueOf(!"false".equalsIgnoreCase(value));
+        return value == null ? null : Boolean.valueOf(!asciiEqualsIgnoreCase("false", value));
     }
 
     /**
