@@ -213,10 +213,18 @@ public final class CemPackScanner {
             return null;
         }
         String suffix = modelName.substring(i);
-        // Long suffixes are still variants; only the >= 2 test matters.
-        boolean atLeastTwo = suffix.length() > 1
-                ? suffix.chars().anyMatch(c -> c != '0')
-                : suffix.charAt(0) >= '2';
+        // The test is on the suffix value, not its spelling: leading
+        // zeros do not make a variant, so wolf01/wolf001 (value 1) load
+        // under their exact stem like wolf1, while wolf02/wolf010
+        // (values 2 and 10) stay variants. Long suffixes are still
+        // variants; only the >= 2 value test matters.
+        int firstSignificant = 0;
+        while (firstSignificant < suffix.length() && suffix.charAt(firstSignificant) == '0') {
+            firstSignificant++;
+        }
+        int significantLength = suffix.length() - firstSignificant;
+        boolean atLeastTwo = significantLength > 1
+                || (significantLength == 1 && suffix.charAt(firstSignificant) >= '2');
         return atLeastTwo ? modelName.substring(0, i) : null;
     }
 }
