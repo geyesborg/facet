@@ -1258,7 +1258,7 @@ public class ShaderProperties {
 		handledKeys.add(key);
 
 		try {
-            final int result = Integer.parseInt(asciiStrip(value));
+            final int result = parsePlainInt(asciiStrip(value));
 
 			handler.accept(result);
 		} catch (NumberFormatException nex) {
@@ -1297,7 +1297,7 @@ public class ShaderProperties {
 	private static Integer parseColumnCount(String key, String value) {
 		final int result;
 		try {
-            result = Integer.parseInt(asciiStrip(value));
+            result = parsePlainInt(asciiStrip(value));
 		} catch (NumberFormatException nex) {
 			ShaderLogger.LOGGER.warn("Unexpected value for integer key " + key + " in shaders.properties: got " + value + ", but expected an integer");
 			return null;
