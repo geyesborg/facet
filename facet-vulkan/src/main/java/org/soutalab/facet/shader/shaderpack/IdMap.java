@@ -14,6 +14,7 @@ import org.soutalab.facet.shader.shaderpack.materialmap.BlockRenderType;
 import org.soutalab.facet.shader.shaderpack.materialmap.EntityFlatteningMap;
 import org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId;
 import org.soutalab.facet.shader.shaderpack.materialmap.TagEntry;
+import org.soutalab.facet.shader.shaderpack.materialmap.VanillaBlockTags;
 import org.soutalab.facet.shader.shaderpack.option.ShaderPackOptions;
 import org.soutalab.facet.shader.shaderpack.preprocessor.PropertiesPreprocessor;
 import java.util.Collection;
@@ -577,14 +578,44 @@ public class IdMap {
             }
 
             for (String part : parseIdentifierList(value, fileName, key)) {
-                NamespacedId id = new NamespacedId(part);
-                BlockRenderType previous = overrides.get(id);
-                if (previous != null && previous != renderType) {
-                    ShaderLogger.LOGGER.warn("Duplicate identifier in " + fileName + " [" + key + "]: "
-                            + id.getNamespace() + ":" + id.getName() + " is already in layer "
-                            + previous + "; the later layer " + renderType + " wins");
+                if (part.isEmpty()) {
+                    continue;
                 }
-                overrides.put(id, renderType);
+
+                // Layer lists are defined like block ids, so state/meta
+                // suffixes and %tag entries are legal pack syntax. Register
+                // the base id only: the pass-override seat is keyed by block
+                // id, so narrowing widens to the whole block, the same
+                // widening the flattening seat already applies. A verbatim
+                // NamespacedId would be a dead key no registry name matches.
+                List<NamespacedId> ids;
+                try {
+                    if (part.startsWith("%")) {
+                        List<BlockEntry> members = VanillaBlockTags.expand(TagEntry.parse(part), false);
+                        if (members == null) {
+                            ShaderLogger.LOGGER.warn("Ignoring unknown material tag in " + fileName
+                                    + " [" + key + "]: " + part);
+                            continue;
+                        }
+                        ids = members.stream().map(BlockEntry::getId).distinct().toList();
+                    } else {
+                        ids = List.of(BlockEntry.parse(part).getId());
+                    }
+                } catch (Exception e) {
+                    ShaderLogger.LOGGER.warn("Failed to parse layer entry in " + fileName
+                            + " for key " + key + ": " + part, e);
+                    continue;
+                }
+
+                for (NamespacedId id : ids) {
+                    BlockRenderType previous = overrides.get(id);
+                    if (previous != null && previous != renderType) {
+                        ShaderLogger.LOGGER.warn("Duplicate identifier in " + fileName + " [" + key + "]: "
+                                + id.getNamespace() + ":" + id.getName() + " is already in layer "
+                                + previous + "; the later layer " + renderType + " wins");
+                    }
+                    overrides.put(id, renderType);
+                }
             }
         });
 
