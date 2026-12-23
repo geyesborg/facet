@@ -45,8 +45,41 @@ import org.soutalab.facet.core.DebugProps;
  * against the live state.
  */
 public final class FacetFramePacing {
-    private static final boolean ENABLED = !"false".equalsIgnoreCase(
+    private static final boolean ENABLED = facet$switchEnabled(
             System.getProperty("facet.vulkan.paceToRefresh", "true"));
+
+    /**
+     * Whether a written switch value leaves the seat enabled: only an ASCII
+     * any-case {@code false} disables it. {@code String.equalsIgnoreCase}
+     * also folds Unicode case, so a long-s spelling (fal\u017fe) disabled
+     * frame pacing instead of reading as an unrecognised value and staying
+     * enabled like any other mistyped opt-out. Pure and package-private so
+     * the contract test can drive it; the switch itself is read once into
+     * {@link #ENABLED} at class load.
+     */
+    static boolean facet$switchEnabled(String value) {
+        return !asciiEqualsIgnoreCase("false", value);
+    }
+
+    private static boolean asciiEqualsIgnoreCase(String expected, String value) {
+        if (value == null || value.length() != expected.length()) {
+            return false;
+        }
+        for (int i = 0; i < expected.length(); i++) {
+            char a = expected.charAt(i);
+            char b = value.charAt(i);
+            if (a >= 'A' && a <= 'Z') {
+                a = (char) (a + ('a' - 'A'));
+            }
+            if (b >= 'A' && b <= 'Z') {
+                b = (char) (b + ('a' - 'A'));
+            }
+            if (a != b) {
+                return false;
+            }
+        }
+        return true;
+    }
 
     /**
      * The video settings screen's pace-to-refresh override, or null when unset: the
