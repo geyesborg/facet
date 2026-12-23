@@ -65,6 +65,11 @@ public final class GameBlendState {
                 | op << OP_RGB_SHIFT | opA << OP_ALPHA_SHIFT;
     }
 
+    /** Whether the game had blending on; false when no state was captured. */
+    public static boolean blends(int key) {
+        return (key & ENABLED) != 0;
+    }
+
     /** The colour channels the draw may write. */
     public static int colorWriteMask(int key) {
         return key >>> WRITE_MASK_SHIFT & AttachmentBlendSpec.WRITE_RGBA;

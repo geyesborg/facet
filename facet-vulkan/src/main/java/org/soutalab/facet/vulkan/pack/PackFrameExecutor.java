@@ -3616,7 +3616,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
         }
         var spec = pack.nonTerrainPrograms().program(programName).orElseThrow();
-        long pipeline = createNonTerrainPipeline(programName, targets, spec, spec.blendSpec(), "");
+        long pipeline = createNonTerrainPipeline(programName, targets, spec, spec.blendSpec(),
+                spec.depthWrite(), "");
         if (byShape == null) {
             byShape = new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap();
             nonTerrainPipelines.put(programName, byShape);
@@ -3633,14 +3634,26 @@ public final class PackFrameExecutor implements AutoCloseable {
                                    long plain) {
         var spec = pack.nonTerrainPrograms().program(programName).orElseThrow();
         var blendSpec = spec.blendSpec().underGameState(gameBlend, spec.gameBlendSlots());
-        return blendSpec == spec.blendSpec() ? plain
-                : createNonTerrainPipeline(programName, targets, spec, blendSpec,
+        boolean depthWrite = writesDepth(programName, spec.depthWrite(), gameBlend);
+        return blendSpec == spec.blendSpec() && depthWrite == spec.depthWrite() ? plain
+                : createNonTerrainPipeline(programName, targets, spec, blendSpec, depthWrite,
                         "/gameBlend" + Integer.toHexString(gameBlend));
+    }
+
+    /**
+     * Whether one draw of a program writes depth. {@code beacon.beam.depth} speaks of the beam's
+     * opaque core only: the game draws the blended glow around it with depth writes off, and a glow
+     * that writes depth cuts out whatever is drawn behind it afterwards.
+     */
+    static boolean writesDepth(String programName, boolean programWritesDepth, int gameBlend) {
+        return programWritesDepth && !("gbuffers_beaconbeam".equals(programName)
+                && org.soutalab.facet.core.shader.GameBlendState.blends(gameBlend));
     }
 
     private long createNonTerrainPipeline(String programName, ActiveRenderTargets targets,
             org.soutalab.facet.shader.compiler.NonTerrainProgramCatalog.ProgramSpec spec,
-            org.soutalab.facet.core.shader.BlendStateSpec blendSpec, String blendKeySuffix) {
+            org.soutalab.facet.core.shader.BlendStateSpec blendSpec, boolean depthWrite,
+            String gameStateKeySuffix) {
         int depthFormat = targets.depthAttachment() != null ? targets.depthAttachment().format() : 0;
         List<Integer> colorFormats = new ArrayList<>();
         for (int viewIdx = 0; viewIdx < targets.colorAttachments().size(); viewIdx++) {
@@ -3663,7 +3676,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 + "/" + colorFormats
                 + "/" + depthFormat
                 + (destroyBias ? "/destroyBias" : "")
-                + blendKeySuffix
+                + gameStateKeySuffix
                 + stateBucketKeySuffix(stateSpecEnabled, currentFrameBucket);
         PackPipelineFactory.GraphicsRequest request = new PackPipelineFactory.GraphicsRequest(
                 cacheKey,
@@ -3678,7 +3691,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 // unchecked in the factory - a 1-entry spec against the shadow scope's
                 // 2 colours was BSL's IndexOutOfBounds at generation time.
                 colorFormats, depthFormat, blendSpec.covering(colorFormats.size()),
-                depthFormat != 0, spec.depthWrite(), spec.faceCullEnabled(),
+                depthFormat != 0, depthWrite, spec.faceCullEnabled(),
                 VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, spec.depthCompareOp(),
                 false, false, 0.0f, 1.0f,
                 context.pipelineFragmentShadingRateSupported(),
