@@ -150,8 +150,8 @@ class DeferredBatchTokenContractTest {
     @Test
     void bothResolutionsShareTheOneMatchingRule() throws IOException {
         String source = Files.readString(findRepoFile(CONTEXT_SOURCE));
-        assertEquals(2, countOccurrences(source, "facet$batchForToken(this.deferredSubmits, token)"),
-                "timelineValueForDeferredToken and fenceForDeferredToken share facet$batchForToken");
+        assertEquals(3, countOccurrences(source, "facet$batchForToken(this.deferredSubmits, token)"),
+                "timelineValueForDeferredToken, fenceForDeferredToken, and awaitDeferredTokenSubmitted share facet$batchForToken");
         assertFalse(source.contains("facet$timelineValueForFence"),
                 "the fence-keyed resolution is gone");
     }
