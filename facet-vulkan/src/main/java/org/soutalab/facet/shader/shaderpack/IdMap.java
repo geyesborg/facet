@@ -407,6 +407,14 @@ public class IdMap {
         return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
     }
 
+    private static String asciiLower(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            out.append(asciiLower(text.charAt(i)));
+        }
+        return out.toString();
+    }
+
     private static ParsedIdMap parseIdMap(Properties properties, String keyPrefix, String fileName) {
         Object2IntMap<NamespacedId> idMap = new Object2IntOpenHashMap<>();
         idMap.defaultReturnValue(-1);
@@ -543,8 +551,12 @@ public class IdMap {
             // NamespacedId normalises Minecraft:Leaves, bare leaves and
             // :leaves to the same block, so the expansion must recognise
             // those spellings too; the suffix check still keeps
-            // leaves2/leaves_fence out.
-            String token = part.toLowerCase(Locale.ROOT);
+            // leaves2/leaves_fence out. ASCII-only: String.toLowerCase
+            // also folds the Kelvin sign to k, so a minecraf\u212a:leaves
+            // token triggered the widening as if it named
+            // minecraft:leaves instead of missing like any other
+            // non-ASCII spelling.
+            String token = asciiLower(part);
             if (token.equals("leaves") || token.startsWith("leaves:") || token.startsWith("leaves[")
                     || token.equals(":leaves") || token.startsWith(":leaves:")
                     || token.startsWith(":leaves[")
