@@ -2781,10 +2781,22 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (GROUP_BOUNDS_FORMAT < 0) {
             return null;
         }
+        return groupBoundsFormats(
+                org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.groupBoundsFormat", ""));
+    }
+
+    static boolean[] groupBoundsFormats(String spec) {
+        if (spec == null) {
+            return null;
+        }
         boolean[] wanted = new boolean[VulkanImmediateFormats.COUNT + 1];
-        for (String part : org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.groupBoundsFormat", "").split(",")) {
+        for (String part : spec.split(",")) {
             try {
-                int id = Integer.parseInt(part.trim());
+                // Property whitespace is ASCII: String.trim also removes
+                // every control at or below space, so a control-padded id
+                // canonicalised and narrowed the report to that layout
+                // instead of reading as an unreadable entry.
+                int id = Integer.parseInt(facet$asciiTrim(part));
                 if (id >= 0 && id < wanted.length) {
                     wanted[id] = true;
                 }
