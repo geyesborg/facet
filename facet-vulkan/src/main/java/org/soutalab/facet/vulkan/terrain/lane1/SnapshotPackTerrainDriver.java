@@ -8,6 +8,7 @@ import org.soutalab.facet.core.frame.BlockEntitySink;
 import org.soutalab.facet.core.frame.CameraPose;
 import org.soutalab.facet.core.frame.FrustumPlanes;
 import org.soutalab.facet.core.frame.VulkanCommandStream;
+import org.soutalab.facet.core.geometry.GeneralQuad;
 import org.soutalab.facet.core.geometry.SectionDesc;
 import org.soutalab.facet.core.shader.PackTerrainDriver;
 import org.soutalab.facet.core.shader.ShadowCulling;
@@ -235,12 +236,7 @@ public final class SnapshotPackTerrainDriver implements PackTerrainDriver {
             if (!visible) {
                 continue;
             }
-            if (axisQuads > 0) {
-                drawCount = appendPacked(drawCount, axisQuads * 6, range.axisQuadOffset(), slot, 0);
-            }
-            if (generalQuads > 0) {
-                drawCount = appendPacked(drawCount, generalQuads * 6, range.generalQuadOffset(), slot, 1);
-            }
+            drawCount = appendSection(drawCount, desc, range, slot);
         }
         this.lastEmittedDrawCount = drawCount;
         if (drawCount == 0 || drawSink == null) {
@@ -290,6 +286,25 @@ public final class SnapshotPackTerrainDriver implements PackTerrainDriver {
                 + ",active=" + t.activeCount()
                 + ",translucent=" + t.translucentCount()
                 + ",lastDraws=" + lastEmittedDrawCount + "]";
+    }
+
+    /**
+     * Appends one section's axis and general commands. A layer range counts quads from the
+     * start of the section's slab allocation while the draw addresses the whole slab, so the
+     * descriptor's slab base is added here exactly as {@link TerrainDrawStage} adds it.
+     */
+    private int appendSection(int drawCount, SectionDesc desc,
+                              TerrainSectionStore.LayerRange range, int slot) {
+        if (range.axisQuadCount() > 0) {
+            int firstQuad = (int) (desc.axisSlabOffset() / 16L) + range.axisQuadOffset();
+            drawCount = appendPacked(drawCount, range.axisQuadCount() * 6, firstQuad, slot, 0);
+        }
+        if (range.generalQuadCount() > 0) {
+            int firstQuad = (int) (desc.generalSlabOffset() / GeneralQuad.BYTE_SIZE)
+                    + range.generalQuadOffset();
+            drawCount = appendPacked(drawCount, range.generalQuadCount() * 6, firstQuad, slot, 1);
+        }
+        return drawCount;
     }
 
     private int appendPacked(int drawCount, int indexCount, int firstQuad, int slot, int stream) {
