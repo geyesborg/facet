@@ -2024,6 +2024,9 @@ public class ShaderProperties {
 	 * - Raw 3D: path type format sizeX sizeY sizeZ pixelFormat pixelType
 	 */
 	private TextureDefinition parseTextureDefinition(String key, String value) {
+		// Format/type tokens fold ASCII-only below (asciiUpper):
+		// String.toUpperCase also folds dotless-i/long-s, so a
+		// Unicode spelling installed instead of dropping as invalid.
 		// Any run of whitespace separates the tokens, as in parseCustomImage and
 		// parseBufferObject: a double space or a tab no longer shifts the fields.
 		final String[] parts = asciiStrip(value).split("\\s+");
@@ -2061,7 +2064,7 @@ public class ShaderProperties {
 		// mismatch here, log-and-drop like the size seats below. An
 		// unknown type name falls through to the branches' own error.
 		if (parts.length >= 6 && parts.length <= 8) {
-			final Optional<TextureType> declared = TextureType.fromString(parts[1].toUpperCase(Locale.ROOT));
+			final Optional<TextureType> declared = TextureType.fromString(asciiUpper(parts[1]));
 			if (declared.isPresent() && !rawTextureArityMatches(parts.length, declared.get())) {
 				ShaderLogger.LOGGER.error("Invalid texture type for {}: {} does not match {} dimension(s) in {}",
 						key, parts[1], parts.length - 5, value);
@@ -2072,25 +2075,25 @@ public class ShaderProperties {
 		try {
 			if (parts.length == 6) {
 				// 1D raw texture: path type format sizeX pixelFormat pixelType
-				final Optional<TextureType> targetOpt = TextureType.fromString(parts[1].toUpperCase(Locale.ROOT));
+				final Optional<TextureType> targetOpt = TextureType.fromString(asciiUpper(parts[1]));
 				if (!targetOpt.isPresent()) {
 					ShaderLogger.LOGGER.error("Invalid texture type for {}: {}", key, parts[1]);
 					return null;
 				}
 
-				final Optional<InternalTextureFormat> internalFormatOpt = InternalTextureFormat.fromString(parts[2].toUpperCase(Locale.ROOT));
+				final Optional<InternalTextureFormat> internalFormatOpt = InternalTextureFormat.fromString(asciiUpper(parts[2]));
 				if (!internalFormatOpt.isPresent()) {
 					ShaderLogger.LOGGER.error("Invalid internal format for {}: {}", key, parts[2]);
 					return null;
 				}
 
-				final Optional<PixelFormat> formatOpt = PixelFormat.fromString(parts[4].toUpperCase(Locale.ROOT));
+				final Optional<PixelFormat> formatOpt = PixelFormat.fromString(asciiUpper(parts[4]));
 				if (!formatOpt.isPresent()) {
 					ShaderLogger.LOGGER.error("Invalid pixel format for {}: {}", key, parts[4]);
 					return null;
 				}
 
-				final Optional<PixelType> pixelTypeOpt = PixelType.fromString(parts[5].toUpperCase(Locale.ROOT));
+				final Optional<PixelType> pixelTypeOpt = PixelType.fromString(asciiUpper(parts[5]));
 				if (!pixelTypeOpt.isPresent()) {
 					ShaderLogger.LOGGER.error("Invalid pixel type for {}: {}", key, parts[5]);
 					return null;
@@ -2107,25 +2110,25 @@ public class ShaderProperties {
 
 			} else if (parts.length == 7) {
 				// 2D raw texture: path type format sizeX sizeY pixelFormat pixelType
-				final Optional<TextureType> targetOpt = TextureType.fromString(parts[1].toUpperCase(Locale.ROOT));
+				final Optional<TextureType> targetOpt = TextureType.fromString(asciiUpper(parts[1]));
 				if (!targetOpt.isPresent()) {
 					ShaderLogger.LOGGER.error("Invalid texture type for {}: {}", key, parts[1]);
 					return null;
 				}
 
-				final Optional<InternalTextureFormat> internalFormatOpt = InternalTextureFormat.fromString(parts[2].toUpperCase(Locale.ROOT));
+				final Optional<InternalTextureFormat> internalFormatOpt = InternalTextureFormat.fromString(asciiUpper(parts[2]));
 				if (!internalFormatOpt.isPresent()) {
 					ShaderLogger.LOGGER.error("Invalid internal format for {}: {}", key, parts[2]);
 					return null;
 				}
 
-				final Optional<PixelFormat> formatOpt = PixelFormat.fromString(parts[5].toUpperCase(Locale.ROOT));
+				final Optional<PixelFormat> formatOpt = PixelFormat.fromString(asciiUpper(parts[5]));
 				if (!formatOpt.isPresent()) {
 					ShaderLogger.LOGGER.error("Invalid pixel format for {}: {}", key, parts[5]);
 					return null;
 				}
 
-				final Optional<PixelType> pixelTypeOpt = PixelType.fromString(parts[6].toUpperCase(Locale.ROOT));
+				final Optional<PixelType> pixelTypeOpt = PixelType.fromString(asciiUpper(parts[6]));
 				if (!pixelTypeOpt.isPresent()) {
 					ShaderLogger.LOGGER.error("Invalid pixel type for {}: {}", key, parts[6]);
 					return null;
@@ -2143,25 +2146,25 @@ public class ShaderProperties {
 
 			} else if (parts.length == 8) {
 				// 3D raw texture: path type format sizeX sizeY sizeZ pixelFormat pixelType
-				final Optional<TextureType> targetOpt = TextureType.fromString(parts[1].toUpperCase(Locale.ROOT));
+				final Optional<TextureType> targetOpt = TextureType.fromString(asciiUpper(parts[1]));
 				if (!targetOpt.isPresent()) {
 					ShaderLogger.LOGGER.error("Invalid texture type for {}: {}", key, parts[1]);
 					return null;
 				}
 
-				final Optional<InternalTextureFormat> internalFormatOpt = InternalTextureFormat.fromString(parts[2].toUpperCase(Locale.ROOT));
+				final Optional<InternalTextureFormat> internalFormatOpt = InternalTextureFormat.fromString(asciiUpper(parts[2]));
 				if (!internalFormatOpt.isPresent()) {
 					ShaderLogger.LOGGER.error("Invalid internal format for {}: {}", key, parts[2]);
 					return null;
 				}
 
-				final Optional<PixelFormat> formatOpt = PixelFormat.fromString(parts[6].toUpperCase(Locale.ROOT));
+				final Optional<PixelFormat> formatOpt = PixelFormat.fromString(asciiUpper(parts[6]));
 				if (!formatOpt.isPresent()) {
 					ShaderLogger.LOGGER.error("Invalid pixel format for {}: {}", key, parts[6]);
 					return null;
 				}
 
-				final Optional<PixelType> pixelTypeOpt = PixelType.fromString(parts[7].toUpperCase(Locale.ROOT));
+				final Optional<PixelType> pixelTypeOpt = PixelType.fromString(asciiUpper(parts[7]));
 				if (!pixelTypeOpt.isPresent()) {
 					ShaderLogger.LOGGER.error("Invalid pixel type for {}: {}", key, parts[7]);
 					return null;
