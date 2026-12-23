@@ -373,6 +373,16 @@ GATE_TICK_HARNESS_DEFAULTS = {
     "tickTimingsTo": "650",
     # FrameTailTimings only measures on a run that already pays for the frame budget.
     "frameBudget": "true",
+    # FramePassTimings prints FACET_FRAME_TICK_PERCENTILES only when its percentile buffer
+    # fills, and the buffer size defaults to 4 096 frames (tickPercentileFrames). A gate leg
+    # presents fewer frames than that - gateleg-0430 (tip def570940f, 2026-12-24) presented
+    # 2 329 - so with the shipping default the report can never print and the gate postcheck
+    # fails the leg for a missing line the run was never able to produce. The bundle therefore
+    # arms the report itself and sizes the buffer to a population a gate leg actually files:
+    # the percentile computation is untouched, only the population it runs over is the
+    # harness's own tickPercentileFrames parameter set to a reachable size.
+    "tickPercentiles": "true",
+    "tickPercentileFrames": "1024",
 }
 # FrameTailTimings is armed by a probe token, not a harness key; its warm-tick is aligned to
 # the gate window's first tick so warm rows draw on the dedicated warm line budget.

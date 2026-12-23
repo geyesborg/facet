@@ -25,6 +25,17 @@ class GateBundleArming(unittest.TestCase):
         self.assertEqual("true", harness["frameBudget"])
         self.assertIn("-Dfacet.debug.probes=" + runner.GATE_FRAME_TAIL_PROBES, extras)
 
+    def test_gate_leg_arms_tick_percentiles_with_reachable_buffer(self):
+        # Regression for gateleg-0430: FramePassTimings prints the percentile report only
+        # when its buffer fills, the buffer defaults to 4 096 frames, and that leg presented
+        # 2 329 frames in total - the required console line was unreachable. The bundle must
+        # arm the report and size the buffer below a gate leg's frame count.
+        harness, extras = {}, []
+        runner.apply_gate_instruments("e2e-fly-valoff-gateleg-0430", harness, extras)
+        self.assertEqual("true", harness["tickPercentiles"])
+        self.assertLess(int(harness["tickPercentileFrames"]), 2329)
+        self.assertGreaterEqual(int(harness["tickPercentileFrames"]), 64)
+
     def test_caller_key_wins_over_bundle(self):
         harness = {"tickTimingsTo": "600"}
         runner.apply_gate_instruments("gate-x", harness, [])
