@@ -81,7 +81,7 @@ public final class CitArmorTextures {
         String authoredOverlay = null;
         int overlayStart = base.length() - "_overlay".length();
         if (overlayStart > 0
-                && base.regionMatches(true, overlayStart, "_overlay", 0, "_overlay".length())
+                && regionMatchesAsciiIgnoreCase(base, overlayStart, "_overlay")
                 && layerSuffixStart(base.substring(0, overlayStart)) >= 0) {
             authoredOverlay = base.substring(overlayStart);
             base = base.substring(0, overlayStart);
@@ -116,7 +116,7 @@ public final class CitArmorTextures {
     private static int layerSuffixStart(String base) {
         int start = base.length() - "_layer_1".length();
         return start >= 0
-                && base.regionMatches(true, start, "_layer_", 0, "_layer_".length())
+                && regionMatchesAsciiIgnoreCase(base, start, "_layer_")
                 && (base.charAt(base.length() - 1) == '1'
                         || base.charAt(base.length() - 1) == '2')
                 ? start : -1;
@@ -143,7 +143,7 @@ public final class CitArmorTextures {
      */
     private static String pngExtension(String name) {
         int start = name.length() - ".png".length();
-        return start >= 0 && name.regionMatches(true, start, ".png", 0, ".png".length())
+        return start >= 0 && regionMatchesAsciiIgnoreCase(name, start, ".png")
                 ? name.substring(start)
                 : null;
     }
@@ -157,7 +157,7 @@ public final class CitArmorTextures {
         // in any case: an exact match would fall through to a dead
         // minecraft:ASSETS/minecraft/... location. Namespace and path
         // spelling are the author's and stay untouched.
-        if (seg.length == 3 && "assets".equalsIgnoreCase(seg[0])) {
+        if (seg.length == 3 && equalsAsciiIgnoreCase(seg[0], "assets")) {
             return seg[1] + ":" + seg[2];
         }
         return "minecraft:" + resolved;
@@ -196,5 +196,34 @@ public final class CitArmorTextures {
     private static boolean isAsciiWhitespace(char c) {
         return c == ' ' || c == '\t' || c == '\r' || c == '\n'
                 || c == '\u000B' || c == '\f';
+    }
+
+    // The assets segment, layer/overlay suffixes and .png extension
+    // are fixed ASCII words recognised in any ASCII case
+    // (Windows-authored packs). equalsIgnoreCase and
+    // regionMatches(ignoreCase) also fold Unicode case, so a long-s
+    // a\u017fsets segment converted to the live namespace location
+    // instead of staying dead like any other mistyped segment.
+    // Match ASCII-only; _overlay, _layer_ and .png have no Unicode
+    // fold and move for parity.
+    private static boolean equalsAsciiIgnoreCase(String value, String word) {
+        return value.length() == word.length()
+                && regionMatchesAsciiIgnoreCase(value, 0, word);
+    }
+
+    private static boolean regionMatchesAsciiIgnoreCase(String value, int offset, String word) {
+        if (offset < 0 || offset + word.length() > value.length()) {
+            return false;
+        }
+        for (int i = 0; i < word.length(); i++) {
+            if (asciiLower(value.charAt(offset + i)) != asciiLower(word.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static char asciiLower(char c) {
+        return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
     }
 }
