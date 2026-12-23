@@ -42,12 +42,19 @@ public class ShaderPackSourceNames {
 		}
 
 		for (String candidate : candidates) {
-			// A Windows-authored pack can ship composite.FSH inside a zip or on a
-			// case-sensitive file system: the stem-exact uppercase-extension
-			// spelling is the same program, so it enumerates as a fallback. The
-			// canonical lowercase spelling wins when both ship.
-			String actual = found.contains(candidate) ? candidate : uppercaseExtension(candidate);
-			if (!found.contains(actual)) {
+			// A Windows-authored pack can ship composite.FSH (or a mixed-case
+			// composite.Fsh) inside a zip or on a case-sensitive file system:
+			// the stem-exact extension-case spelling is the same program, so
+			// it enumerates as a fallback. The canonical lowercase spelling
+			// wins when several ship, then the all-uppercase one.
+			String actual = null;
+			for (String spelling : extensionSpellings(candidate)) {
+				if (found.contains(spelling)) {
+					actual = spelling;
+					break;
+				}
+			}
+			if (actual == null) {
 				continue;
 			}
 
@@ -70,14 +77,67 @@ public class ShaderPackSourceNames {
 		return anyFound;
 	}
 
-	/** {@code composite.fsh} -> {@code composite.FSH}; a name with no extension is unchanged. */
-	private static String uppercaseExtension(String candidate) {
+	/**
+	 * Every ASCII case spelling of {@code candidate}'s extension, stem
+	 * exact, in preference order: the candidate itself (canonical
+	 * lowercase), then the all-uppercase extension ({@code composite.FSH}),
+	 * then the mixed-case spellings ({@code composite.Fsh},
+	 * {@code composite.fSh}, ...) by uppercase-letter mask. Enumeration
+	 * here and {@code ProgramSet}'s read-back share this list so a
+	 * spelling one seat admits is the spelling the other seat reads; a
+	 * name with no extension (or no ASCII letters in it) spells only
+	 * itself.
+	 */
+	public static ImmutableList<String> extensionSpellings(String candidate) {
 		int dot = candidate.lastIndexOf('.');
-		if (dot < 0) {
-			return candidate;
+		if (dot < 0 || dot == candidate.length() - 1) {
+			return ImmutableList.of(candidate);
 		}
-		return candidate.substring(0, dot + 1)
-				+ candidate.substring(dot + 1).toUpperCase(java.util.Locale.ROOT);
+		String stem = candidate.substring(0, dot + 1);
+		String extension = candidate.substring(dot + 1);
+		int letters = 0;
+		for (int i = 0; i < extension.length(); i++) {
+			char c = extension.charAt(i);
+			if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+				letters++;
+			}
+		}
+		if (letters == 0) {
+			return ImmutableList.of(candidate);
+		}
+		if (letters > 4) {
+			// Program extensions are three letters; a longer extension keeps
+			// the old two spellings instead of enumerating 2^n case variants.
+			String upper = stem + extension.toUpperCase(java.util.Locale.ROOT);
+			return upper.equals(candidate) ? ImmutableList.of(candidate)
+					: ImmutableList.of(candidate, upper);
+		}
+		ImmutableList.Builder<String> spellings = ImmutableList.builder();
+		java.util.List<String> seen = new java.util.ArrayList<>();
+		int allUpper = (1 << letters) - 1;
+		for (int pass = 0; pass <= allUpper; pass++) {
+			// Preference order: mask 0 (as authored), all-uppercase, then
+			// the remaining mixed masks in increasing order.
+			int mask = pass == 0 ? 0 : pass == 1 ? allUpper : pass - 1;
+			StringBuilder spelling = new StringBuilder(stem);
+			int letter = 0;
+			for (int i = 0; i < extension.length(); i++) {
+				char c = extension.charAt(i);
+				if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+					boolean upper = (mask & (1 << letter)) != 0;
+					spelling.append(upper ? Character.toUpperCase(c) : Character.toLowerCase(c));
+					letter++;
+				} else {
+					spelling.append(c);
+				}
+			}
+			String built = spelling.toString();
+			if (!seen.contains(built)) {
+				seen.add(built);
+				spellings.add(built);
+			}
+		}
+		return spellings.build();
 	}
 
 	private static ImmutableList<String> findPotentialStarts() {
