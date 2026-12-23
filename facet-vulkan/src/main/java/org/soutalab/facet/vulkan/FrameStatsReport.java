@@ -183,6 +183,9 @@ final class FrameStatsReport {
             funnel.bufferCensusVertexBuffers.clear();
             funnel.bufferCensusIndexBuffers.clear();
         }
+        if (AppendCensus.TIMING) {
+            System.out.println(AppendCensus.summaryLineAndReset(funnel.frameIntervalCount));
+        }
         if (Lane2ImmediateRecorder.GROUP_CENSUS) {
             StringBuilder census = new StringBuilder();
             String[] families = {"texture", "litItem", "unlitItem", "colour", "other"};
