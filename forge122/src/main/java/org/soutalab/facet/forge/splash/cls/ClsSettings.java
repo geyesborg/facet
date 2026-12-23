@@ -27,7 +27,7 @@ record ClsSettings(boolean enabled, String root, List<String> random, int fps) {
             String key = asciiStrip(line.substring(0, separator));
             String value = asciiStrip(line.substring(separator + 1));
             switch (key) {
-                case "B:use_custom" -> enabled = Boolean.parseBoolean(value);
+                case "B:use_custom" -> enabled = useCustomValue(value, enabled);
                 case "S:screen_config" -> root = value;
                 case "I:fps_limit" -> fps = fpsValue(value, fps);
                 default -> { }
@@ -58,6 +58,32 @@ record ClsSettings(boolean enabled, String root, List<String> random, int fps) {
             if (c < '0' || c > '9') return fallback;
         }
         return value.startsWith("-") ? 2 : 300;
+    }
+
+    /**
+     * Parses {@code B:use_custom} with the tree's boolean grammar
+     * ({@code 1}/{@code true} on, {@code 0}/{@code false} off, ASCII
+     * case-insensitive; the splash package stays dependency-free, so the
+     * grammar is mirrored here rather than imported). {@code
+     * Boolean.parseBoolean} read {@code 1} and every unrecognised value as
+     * off, so a typo silently disabled the custom splash; an unrecognised
+     * value now keeps the previous setting, as a malformed
+     * {@code I:fps_limit} already does.
+     */
+    static boolean useCustomValue(String value, boolean fallback) {
+        if (value.equals("1") || asciiEqualsIgnoreCase(value, "true")) return true;
+        if (value.equals("0") || asciiEqualsIgnoreCase(value, "false")) return false;
+        return fallback;
+    }
+
+    private static boolean asciiEqualsIgnoreCase(String value, String canonical) {
+        if (value.length() != canonical.length()) return false;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c >= 'A' && c <= 'Z') c = (char) (c + ('a' - 'A'));
+            if (c != canonical.charAt(i)) return false;
+        }
+        return true;
     }
 
     /**
