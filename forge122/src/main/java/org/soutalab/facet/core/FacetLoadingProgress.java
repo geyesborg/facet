@@ -331,10 +331,35 @@ public final class FacetLoadingProgress {
         return hexValue(config.getProperty(key, "0x" + Integer.toHexString(fallback)), fallback);
     }
 
-    /** A control-padded value keeps its pad and falls back, like an em-space pad; only ASCII whitespace trims. */
+    /**
+     * The splash {@code logoOffset} value: plain ASCII digits, with a
+     * leading {@code -} only before a non-zero value. A control-padded
+     * value keeps its pad and falls back, like an em-space pad; only
+     * ASCII whitespace trims. {@link Integer#parseInt} alone also accepts
+     * a leading {@code +} and non-ASCII digits (Arabic-Indic, fullwidth,
+     * through {@code Character.digit}), landing {@code logoOffset=+12} or
+     * a Unicode-digit spelling as the canonical offset instead of falling
+     * back like every other garbled value in this file.
+     */
     static int logoOffsetValue(String raw) {
+        String value = asciiTrim(raw);
+        int start = value.startsWith("-") ? 1 : 0;
+        if (start == value.length()) {
+            return 0;
+        }
+        boolean nonZero = false;
+        for (int i = start; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < '0' || c > '9') {
+                return 0;
+            }
+            nonZero |= c != '0';
+        }
+        if (start == 1 && !nonZero) {
+            return 0;
+        }
         try {
-            return Integer.parseInt(asciiTrim(raw));
+            return Integer.parseInt(value);
         } catch (NumberFormatException ignored) {
             return 0;
         }
