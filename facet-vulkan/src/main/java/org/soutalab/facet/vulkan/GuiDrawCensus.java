@@ -128,7 +128,7 @@ public final class GuiDrawCensus {
             if (parts.length == 4) {
                 try {
                     for (int i = 0; i < 4; i++) {
-                        rect[i] = Integer.parseInt(asciiTrim(parts[i]));
+                        rect[i] = parseAsciiInt(asciiTrim(parts[i]));
                     }
                 } catch (NumberFormatException ignored) {
                     rect = new int[] {520, 5, 585, 205};
@@ -137,6 +137,26 @@ public final class GuiDrawCensus {
         }
         return new int[] {Math.min(rect[0], rect[2]), Math.min(rect[1], rect[3]),
                 Math.max(rect[0], rect[2]), Math.max(rect[1], rect[3])};
+    }
+
+    // Coordinate digits are ASCII: Integer.parseInt alone also accepts
+    // Unicode digits (Character.digit: fullwidth, Arabic-Indic,
+    // Devanagari), so a garbled rect landed as canonical instead of
+    // falling back to the default like a control-padded coordinate.
+    // The optional ASCII sign and leading zeros parse as before, and
+    // overflow still throws into the malformed catch.
+    private static int parseAsciiInt(String value) {
+        int start = value.startsWith("+") || value.startsWith("-") ? 1 : 0;
+        if (start == value.length()) {
+            throw new NumberFormatException(value);
+        }
+        for (int i = start; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < '0' || c > '9') {
+                throw new NumberFormatException(value);
+            }
+        }
+        return Integer.parseInt(value);
     }
 
     // Token whitespace is ASCII: String.trim would also strip control
