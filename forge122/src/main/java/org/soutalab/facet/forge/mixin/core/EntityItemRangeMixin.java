@@ -4,6 +4,7 @@ import net.minecraft.entity.Entity;
 import net.minecraft.entity.item.EntityItem;
 import net.minecraft.world.World;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
@@ -30,7 +31,31 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class EntityItemRangeMixin {
 
     /** Kill flag: {@code -Dfacet.droppedItemRange=false} restores the vanilla 16-ish blocks. */
-    private static final boolean FACET_RANGE = !"false".equals(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.droppedItemRange", "true"));
+    private static final boolean FACET_RANGE = facet$droppedItemRangeEnabled(
+            System.getProperty("facet.droppedItemRange"),
+            org.soutalab.facet.core.FacetDebugFlags.probeString("facet.droppedItemRange"));
+
+    /**
+     * Pure parse for {@link #FACET_RANGE}: the direct {@code -Dfacet.droppedItemRange}
+     * property wins over the {@code -Dfacet.debug.probes} token. This key was previously
+     * read only through {@code FacetDebugFlags.probeString}, which searches the probes
+     * token list and never the direct property, so the documented
+     * {@code -Dfacet.droppedItemRange=false} kill switch was silently ignored and the
+     * widened dropped-item range could not be turned off. The key is now registered in
+     * {@code FacetDebugFlags.REGISTERED_PROPERTIES} and read directly here, following
+     * the parallelAtlas precedent; the probes-token spelling stays as a fallback so
+     * existing leg args keep working. The value resolves through the shared
+     * {@code DebugProps} grammar with an on default: {@code false} (any case,
+     * ASCII-padded) and {@code 0} disable, while absent, {@code true}/{@code 1} and
+     * unrecognised values leave the widened range on exactly as before. Pure;
+     * {@code @Unique} and private per the mixin visibility contract, so the contract
+     * test drives it by reflection.
+     */
+    @Unique
+    private static boolean facet$droppedItemRangeEnabled(String directValue, String probeValue) {
+        return org.soutalab.facet.core.DebugProps.parse(directValue != null ? directValue : probeValue, true);
+    }
+
     /** Angelica's base range for a dropped item, in blocks. */
     private static final double FACET_BASE_BLOCKS =
             Double.parseDouble(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.droppedItemRangeBlocks", "32"));
