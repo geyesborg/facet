@@ -4458,7 +4458,31 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * {@code -Dfacet.native.modelInstances=false}, and only on a device with the shared texture array.
      */
     static final boolean MODEL_INSTANCES =
-            !"false".equalsIgnoreCase(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.native.modelInstances"));
+            facet$modelInstancesEnabled(
+                    org.soutalab.facet.core.FacetDebugFlags.probeString("facet.native.modelInstances"));
+
+    /**
+     * Pure parse for {@link #MODEL_INSTANCES}: on unless the value is an ASCII
+     * any-case {@code false}. {@code String.equalsIgnoreCase} also folds Unicode
+     * case, so a long-s spelling (fal\u017fe) turned
+     * lit model instance runs off instead of reading as an unrecognised value and
+     * staying on like any other non-{@code false} value.
+     */
+    static boolean facet$modelInstancesEnabled(String value) {
+        if (value == null || value.length() != "false".length()) {
+            return true;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                c = (char) (c + ('a' - 'A'));
+            }
+            if (c != "false".charAt(i)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     VulkanModelInstances modelInstances;
 
