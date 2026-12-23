@@ -253,9 +253,13 @@ public final class ModGlslTranslator {
      */
     private static final Pattern CONSTRUCTOR_INITIALIZER = Pattern.compile(
             "(\\w+)\\s*(?:\\[\\s*(\\d*)\\s*\\])?\\s*\\((.*)\\)", Pattern.DOTALL);
-    /** One numeric literal of an initializer (a trailing {@code f} is GLSL's float suffix). */
+    /**
+     * One numeric literal of an initializer (a trailing {@code f} is GLSL's float suffix, a trailing
+     * {@code u} its unsigned suffix, which only an integer form - hex or plain digits - may carry).
+     */
     private static final Pattern NUMBER_LITERAL = Pattern.compile(
-            "[+-]?(?:0[xX][0-9a-fA-F]+|(?:\\d+\\.\\d*|\\.\\d+|\\d+)(?:[eE][+-]?\\d+)?)[fF]?");
+            "[+-]?(?:0[xX][0-9a-fA-F]+[uU]?|\\d+[uU]"
+                    + "|(?:\\d+\\.\\d*|\\.\\d+|\\d+)(?:[eE][+-]?\\d+)?[fF]?)");
     /**
      * A modern global input/output declaration: an optional {@code layout(... location = N ...)}, an optional
      * qualifier run (group 2, as on {@link #DECLARATION}), {@code in}/{@code out}, optional precision, type,
