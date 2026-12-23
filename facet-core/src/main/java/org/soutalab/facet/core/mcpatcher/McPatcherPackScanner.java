@@ -809,8 +809,14 @@ public final class McPatcherPackScanner {
      * even reported unsupported).
      */
     private static boolean isStemProperties(String fileName, String stem) {
+        // ASCII-only stem match: regionMatches(ignoreCase) also folds
+        // Unicode case, so a dotless-i em\u0131ss\u0131ve.properties or
+        // long-s emi\u017f\u017five.properties declared the emissive
+        // suffix (honoured, silent) and a c\u0131t.properties installed
+        // as the CIT global config, instead of staying dead like any
+        // other mistyped stem.
         return fileName.length() == stem.length() + ".properties".length()
-                && fileName.regionMatches(true, 0, stem, 0, stem.length())
+                && asciiEqualsIgnoreCase(fileName.substring(0, stem.length()), stem)
                 && fileName.charAt(stem.length()) == '.'
                 && hasPropertiesExtension(fileName);
     }
