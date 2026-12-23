@@ -102,6 +102,7 @@ public class ParsedString {
 
 		int position = 0;
 		int digitsBefore = 0;
+		int digitsAfter = 0;
 
 		if (text.charAt(0) == '-') {
 			position += 1;
@@ -112,57 +113,40 @@ public class ParsedString {
 			digitsBefore += 1;
 		}
 
-		if (digitsBefore == 0) {
+		// A GLSL fractional constant may omit the digits on either side
+		// of the dot (.5, 5.), the same spellings StringOption's slider
+		// grammar already accepts in a bracket. Requiring digits before
+		// the dot and after it stopped the value at the mantissa (or
+		// took no number at all for .5) and the option line was rejected
+		// for the trailing fraction, so the option never landed. A dot
+		// with no digits on either side (., -., .e3) is still no number.
+		if (position < text.length() && text.charAt(position) == '.') {
+			position += 1;
+
+			while (position < text.length() && isAsciiDigit(text.charAt(position))) {
+				position += 1;
+				digitsAfter += 1;
+			}
+		}
+
+		if (digitsBefore == 0 && digitsAfter == 0) {
 			return null;
 		}
 
-		// An exponent part (1e3, 1.5e-2, 2E+1) is part of the number:
-		// without it the value stopped at the mantissa and the option
-		// line was rejected for the trailing e3. Only consumed when
-		// digits actually follow the optional sign, so a word-like
-		// suffix (1e, 1else) still ends the number at the mantissa.
+		// An exponent part (1e3, 1.5e-2, 2E+1, .5e2, 1.e1) is part of
+		// the number: without it the value stopped at the mantissa and
+		// the option line was rejected for the trailing e3. Only
+		// consumed when digits actually follow the optional sign, so a
+		// word-like suffix (1e, 1else) still ends the number at the
+		// mantissa.
 		int exponentEnd = exponentEnd(position);
 		if (exponentEnd > position) {
 			position = exponentEnd;
-			if (position < text.length()
-					&& (text.charAt(position) == 'f' || text.charAt(position) == 'F')) {
-				position += 1;
-			}
-			return takeCharacters(position);
 		}
 
-		if (position < text.length()) {
-			char next = text.charAt(position);
-
-			if (next == '.') {
-				position += 1;
-
-				int digitsAfter = 0;
-
-				while (position < text.length() && isAsciiDigit(text.charAt(position))) {
-					position += 1;
-					digitsAfter += 1;
-				}
-
-				if (digitsAfter == 0) {
-					return null;
-				}
-
-				int fractionExponentEnd = exponentEnd(position);
-				if (fractionExponentEnd > position) {
-					position = fractionExponentEnd;
-				}
-
-				if (position < text.length()) {
-					next = text.charAt(position);
-
-					if (next == 'f' || next == 'F') {
-						position += 1;
-					}
-				}
-			} else if (next == 'f' || next == 'F') {
-				position += 1;
-			}
+		if (position < text.length()
+				&& (text.charAt(position) == 'f' || text.charAt(position) == 'F')) {
+			position += 1;
 		}
 
 		return takeCharacters(position);
