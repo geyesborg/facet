@@ -1333,6 +1333,28 @@ public final class VulkanTextureRegistry {
     }
 
     /**
+     * As {@link #existing(int)}, for a draw that is about to sample the mirror.
+     * <p>
+     * A mirror is created before the game records the texture's wrap and filter, so its first
+     * sampler is a guess (clamp to edge) until {@code confirmSamplerStateFromRecord} replaces it.
+     * {@link #get(int)} confirms on every lookup; {@code existing} does not, so a texture drawn
+     * only through a shader pack's capture kept the guess for good and a repeating texture (the
+     * world border) was stretched instead of tiled. When nothing changed this costs one version
+     * compare.
+     */
+    public VulkanGlTexture existingForSampling(int glTextureId) {
+        Entry entry = facet$liveEntry(glTextureId);
+        if (entry == null) {
+            traceSamplingResolve("existing-sampling", glTextureId, null);
+            return null;
+        }
+        entry.texture.confirmSamplerStateFromRecord(glTextureId);
+        facet$bindlessRefresh(glTextureId, entry);
+        traceSamplingResolve("existing-sampling", glTextureId, entry.texture);
+        return entry.texture;
+    }
+
+    /**
      * The #1646 sampling-resolution trace's one seat in this class: when the
      * trace is armed, every bare-name door below reports the name it was asked
      * for, the entry it answered with and the source filed under that name, so

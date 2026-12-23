@@ -455,7 +455,7 @@ final class ModelReplay {
                 b.textureRegistry = b.owner.facet$registry();
             }
             VulkanGlTexture image = b.textureRegistry != null
-                    ? b.textureRegistry.existing(texture) : null;
+                    ? b.textureRegistry.existingForSampling(texture) : null;
             if (image != null) {
                 textureView = image.view();
                 textureSampler = image.sampler();

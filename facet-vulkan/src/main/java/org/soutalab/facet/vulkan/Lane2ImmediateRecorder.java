@@ -15536,7 +15536,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 this.textureRegistry = this.owner.facet$registry();
             }
             VulkanGlTexture texture = this.textureRegistry != null
-                    ? this.textureRegistry.existing(boundTexture) : null;
+                    ? this.textureRegistry.existingForSampling(boundTexture) : null;
             if (texture == null && samplesTexture && this.textureRegistry != null
                     && facet$supplyMirror(boundTexture, null)) {
                 // q-facet-v040-1076 (item 6-kei, resplit ITEM6KEI-RESPLIT): a
@@ -15556,7 +15556,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // sampling alone, not on the input kind, so any other
                 // capture-only texture (the cloud texture among them) is
                 // covered by the same form.
-                texture = this.textureRegistry.existing(boundTexture);
+                texture = this.textureRegistry.existingForSampling(boundTexture);
             }
             if (texture != null) {
                 textureView = texture.view();
