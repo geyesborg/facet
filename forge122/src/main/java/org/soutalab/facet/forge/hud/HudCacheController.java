@@ -70,6 +70,12 @@ public final class HudCacheController {
         long cyclesCompleted();
         void invalidateStructural();
         void noteLiveElementDraw();
+        /** Opens an element draw window for the per-element DEPTH-live census (q-2510). */
+        default void noteCurrentElement(int slot, String name) {
+        }
+        /** Closes the element draw window opened by {@link #noteCurrentElement}. */
+        default void clearCurrentElement() {
+        }
         void noteCachedElementCapture();
         void noteCachedElementSkip();
         void noteGatedElementSkip();
@@ -144,6 +150,16 @@ public final class HudCacheController {
         @Override
         public void noteLiveElementDraw() {
             HudCacheRuntime.noteLiveElementDraw();
+        }
+
+        @Override
+        public void noteCurrentElement(int slot, String name) {
+            HudCacheRuntime.noteCurrentElement(slot, name);
+        }
+
+        @Override
+        public void clearCurrentElement() {
+            HudCacheRuntime.clearCurrentElement();
         }
 
         @Override
@@ -708,6 +724,10 @@ public final class HudCacheController {
             return;
         }
         this.frameAborted = false;
+        // Post(ALL) listeners draw under the ALL type: attribute their groups to it.
+        this.bridge.noteCurrentElement(
+                RenderGameOverlayEvent.ElementType.ALL.ordinal(),
+                RenderGameOverlayEvent.ElementType.ALL.name());
         boolean capture = isPostAllCached() && this.bridge.rebuilding() && !slotGatedOut(POST_ALL_SLOT);
         if (capture) {
             this.bridge.notePostAllCaptured();
@@ -754,6 +774,9 @@ public final class HudCacheController {
         // An element event proves the overlay proceeded past Pre(ALL), so any abort
         // mark from a cancellation a still-later listener undid no longer applies.
         this.frameAborted = false;
+        // Per-element DEPTH-live census (q-2510): this element's draw window runs until
+        // its Post event; groups closed inside it are attributed to this element.
+        this.bridge.noteCurrentElement(event.getType().ordinal(), event.getType().name());
         boolean hotbar = event.getType() == RenderGameOverlayEvent.ElementType.HOTBAR;
         boolean classifiedLive = isLiveElement(event.getType(), LIVE_BY_NAME);
         if (hotbar && !classifiedLive && this.pendingHotbarLive != null) {
@@ -870,6 +893,11 @@ public final class HudCacheController {
                 noteHotbarObservation(this.hotbarDrawAnimated);
             }
         }
+        // BOSSINFO posts nest inside BOSSHEALTH's window; clearing there would
+        // re-attribute the outer element's remaining groups to NONE.
+        if (event.getType() != RenderGameOverlayEvent.ElementType.BOSSINFO) {
+            this.bridge.clearCurrentElement();
+        }
     }
 
     /** Frame head, called from GuiIngameMixin at the head of func_175180_a. */
@@ -885,6 +913,7 @@ public final class HudCacheController {
         this.hotbarDrawDepth = 0;
         this.hotbarDrawAnimated = false;
         this.bridge.setRedirectToBackFace(false);
+        this.bridge.clearCurrentElement();
         if (!Boolean.TRUE.equals(enabledOverride)) {
             // A disable defers the face-image release to the next frame head; this
             // seat is that head, and it must still run while disabled or the
