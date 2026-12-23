@@ -4349,11 +4349,10 @@ public final class FacetPackCompiler {
      * follow: {@code rain.depth} (OptiFine default false, matching vanilla's
      * {@code depthMask(false)} weather draws) drives the weather program's
      * depth write, and {@code beacon.beam.depth} (default false) drives the
-     * beacon beam's. Iris's finer split - rain writes only depthtex0, and
-     * beacon.beam.depth reaches only the beam's opaque inner pass - has no
-     * seat here: the gbuffer keeps a single depth target and Facet draws the
-     * beam as one program, so the directives resolve to the program-wide
-     * write mask.
+     * beacon beam's. The answer here is program-wide; the executor drops the
+     * write again for the beam's blended glow, which Iris and vanilla keep out
+     * of depth. Iris's other split, rain writing only depthtex0, has no seat:
+     * the gbuffer keeps a single depth target.
      */
     private static boolean resolveDepthWrite(ProgramId id, PackDirectives directives) {
         if (isSkyStage(id)) {
