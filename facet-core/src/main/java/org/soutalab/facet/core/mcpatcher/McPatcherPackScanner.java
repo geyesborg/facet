@@ -366,7 +366,7 @@ public final class McPatcherPackScanner {
                         inferred,
                         path, TileRange.expand(CtmRule.tokens(props, "metadata")),
                         cutoutOverlay,
-                        "vertical+horizontal".equalsIgnoreCase(CtmRule.value(props, "method"))));
+                        verticalFirstMethod(CtmRule.value(props, "method"))));
                 // Only for a rule that actually applies: an unknown key on
                 // a refused/skipped rule is moot, and warning about it
                 // would bury the refusal reason. ASCII case only, like
@@ -881,8 +881,21 @@ public final class McPatcherPackScanner {
     }
 
     /**
+     * Whether a CTM {@code method=} value is {@code vertical+horizontal}
+     * (the rule's {@code verticalFirst}). ASCII case only, like the
+     * folder/key reads below: {@code equalsIgnoreCase} also folds Unicode
+     * case, so a dotless-i {@code vert\u0131cal+hor\u0131zontal} folded
+     * onto this method instead of reading as some other method. Null
+     * (no {@code method=}) is not this method, as before. Package-private
+     * so the contract test can drive the seat the scanner reads.
+     */
+    static boolean verticalFirstMethod(String method) {
+        return method != null && asciiEqualsIgnoreCase(method, "vertical+horizontal");
+    }
+
+    /**
      * ASCII-only case-insensitive match for the fixed assets/root/kind
-     * folder names and the known CTM keys: {@code equalsIgnoreCase}
+     * folder names, the known CTM keys and the CTM method value: {@code equalsIgnoreCase}
      * also folds Unicode case, so a long-s {@code a\u017fsets/} top
      * folder, a dotless-i {@code opt\u0131fine/} root or a
      * {@code c\u0131t/} kind folder loaded as the known folder instead
