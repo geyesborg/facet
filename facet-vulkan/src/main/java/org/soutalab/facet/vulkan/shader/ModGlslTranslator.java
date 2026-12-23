@@ -5284,7 +5284,7 @@ public final class ModGlslTranslator {
             return false;
         }
         try {
-            return Double.parseDouble(text.replaceAll("[fF]$", "")) == target;
+            return Double.parseDouble(text.replaceAll("(?:lf|LF|[fF])$", "")) == target;
         } catch (NumberFormatException notDecimal) {
             return false;
         }
@@ -5319,7 +5319,7 @@ public final class ModGlslTranslator {
         }
         double value;
         try {
-            value = Double.parseDouble(text.replaceAll("[fF]$", ""));
+            value = Double.parseDouble(text.replaceAll("(?:lf|LF|[fF])$", ""));
         } catch (NumberFormatException notDecimal) {
             // A hex literal: an integer by construction, never a fractional exponent this pass rewrites.
             return false;
