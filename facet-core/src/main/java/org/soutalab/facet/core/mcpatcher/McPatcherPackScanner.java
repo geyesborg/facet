@@ -441,7 +441,13 @@ public final class McPatcherPackScanner {
             // canonical lowercase spelling wins when both ship, so
             // exact names are claimed before other cases (assets rank,
             // then root rank, then folder rank, then stem, then
-            // extension).
+            // extension). ASCII case only for the root and colormap
+            // folders, like canonicalRoot for rule files:
+            // equalsIgnoreCase also folds Unicode case, so a dotless-i
+            // opt\u0131fine/ root installed its fixed-name palettes
+            // while every rule file under that root stayed dead. The
+            // colormap segment has no Unicode fold and moves to the
+            // same match for parity.
             for (boolean exactAssets : List.of(true, false)) {
                 for (boolean exactRoot : List.of(true, false)) {
                     for (boolean exactFolder : List.of(true, false)) {
@@ -451,9 +457,9 @@ public final class McPatcherPackScanner {
                                     String[] seg = path.split("/");
                                     if (seg.length != 5 || !asciiEqualsIgnoreCase(seg[0], "assets")
                                             || seg[0].equals("assets") != exactAssets
-                                            || !seg[2].equalsIgnoreCase(root)
+                                            || !asciiEqualsIgnoreCase(seg[2], root)
                                             || seg[2].equals(root) != exactRoot
-                                            || !seg[3].equalsIgnoreCase("colormap")
+                                            || !asciiEqualsIgnoreCase(seg[3], "colormap")
                                             || seg[3].equals("colormap") != exactFolder
                                             || seg[4].endsWith(".png") != exactPng) {
                                         continue;
