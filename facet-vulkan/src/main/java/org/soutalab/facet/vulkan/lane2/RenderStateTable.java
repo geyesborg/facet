@@ -195,6 +195,11 @@ public final class RenderStateTable {
     private int matrixMode = GL_MODELVIEW;
     private final float[] modelviewStack = new float[MAX_MATRIX_DEPTH * MATRIX_FLOATS];
     private int modelviewDepth = 1;
+    /**
+     * The x, y and z of each modelview level's translation column before rounding to float. Every writer but
+     * {@link #translate} leaves it alone: an entry counts only while it still rounds to the float in the stack.
+     */
+    private final double[] modelviewOrigin = new double[MAX_MATRIX_DEPTH * 3];
     private final float[] projectionStack = new float[MAX_MATRIX_DEPTH * MATRIX_FLOATS];
     private int projectionDepth = 1;
     // Per-unit texture stacks for the two units the fixed pipeline uses (SM-1: textureStack0 /
@@ -1243,6 +1248,10 @@ public final class RenderStateTable {
     }
 
     public void translate(float x, float y, float z) {
+        if (this.matrixMode == GL_MODELVIEW) {
+            translateModelview(x, y, z);
+            return;
+        }
         float[] stack = activeStack();
         int top = (activeDepth() - 1) * MATRIX_FLOATS;
         for (int row = 0; row < 4; row++) {
@@ -1252,6 +1261,34 @@ public final class RenderStateTable {
             float m12 = stack[top + 12 + row];
             stack[top + 12 + row] = (m0 * x) + (m4 * y) + (m8 * z) + m12;
         }
+        markMatrixDirty();
+    }
+
+    /**
+     * Accumulates the modelview translation in double precision, so moving a model part out and back
+     * ({@code ModelRenderer.render} on an unrotated part) ends on the matrix it started from. In float the round trip
+     * left the last bit off, and a layer drawn after the body (spider eyes, glint) missed the body's depth.
+     */
+    private void translateModelview(float x, float y, float z) {
+        float[] stack = this.modelviewStack;
+        int level = this.modelviewDepth - 1;
+        int top = level * MATRIX_FLOATS;
+        double dx = x;
+        double dy = y;
+        double dz = z;
+        for (int row = 0; row < 3; row++) {
+            int at = level * 3 + row;
+            float rounded = stack[top + 12 + row];
+            double origin = this.modelviewOrigin[at];
+            if ((float) origin != rounded) {
+                origin = rounded;
+            }
+            origin += stack[top + row] * dx + stack[top + 4 + row] * dy + stack[top + 8 + row] * dz;
+            this.modelviewOrigin[at] = origin;
+            stack[top + 12 + row] = (float) origin;
+        }
+        // The bottom row of an affine matrix is 0 0 0 1; a projective modelview still composes.
+        stack[top + 15] += stack[top + 3] * x + stack[top + 7] * y + stack[top + 11] * z;
         markMatrixDirty();
     }
 
