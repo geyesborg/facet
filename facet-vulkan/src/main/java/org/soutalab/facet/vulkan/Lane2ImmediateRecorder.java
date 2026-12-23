@@ -4688,14 +4688,22 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     final it.unimi.dsi.fastutil.ints.IntOpenHashSet dumpedTextureIds = new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
 
     static it.unimi.dsi.fastutil.ints.IntOpenHashSet dumpTextureIds() {
-        String spec = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.debug.dumpTextureIds");
-        if (spec == null || spec.trim().isEmpty()) {
+        return dumpTextureIds(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.debug.dumpTextureIds"));
+    }
+
+    // Property whitespace is ASCII (see facet$asciiTrim): String.trim also
+    // removes every control at or below space, so a control-padded id
+    // canonicalised and activated the debug dump instead of reading as a
+    // malformed entry selecting nothing. Package-private spec seat so the
+    // contract test can drive the parse the static initializer reads.
+    static it.unimi.dsi.fastutil.ints.IntOpenHashSet dumpTextureIds(String spec) {
+        if (spec == null || facet$asciiTrim(spec).isEmpty()) {
             return null;
         }
         it.unimi.dsi.fastutil.ints.IntOpenHashSet ids = new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
         for (String part : spec.split(",")) {
             try {
-                ids.add(Integer.parseInt(part.trim()));
+                ids.add(Integer.parseInt(facet$asciiTrim(part)));
             } catch (NumberFormatException ignored) {
                 // A malformed entry selects nothing.
             }
@@ -4712,8 +4720,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     static final it.unimi.dsi.fastutil.ints.Int2IntMap REPLACE_TEXTURE_IDS = replaceTextureIds();
 
     static it.unimi.dsi.fastutil.ints.Int2IntMap replaceTextureIds() {
-        String spec = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.debug.replaceTextures");
-        if (spec == null || spec.trim().isEmpty()) {
+        return replaceTextureIds(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.debug.replaceTextures"));
+    }
+
+    // ASCII property whitespace only, as in dumpTextureIds(String): a
+    // control-padded pair is malformed and selects nothing.
+    static it.unimi.dsi.fastutil.ints.Int2IntMap replaceTextureIds(String spec) {
+        if (spec == null || facet$asciiTrim(spec).isEmpty()) {
             return null;
         }
         it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap pairs = new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();
@@ -4725,8 +4738,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 continue;
             }
             try {
-                pairs.put(Integer.parseInt(part.substring(0, colon).trim()),
-                        Integer.parseInt(part.substring(colon + 1).trim()));
+                pairs.put(Integer.parseInt(facet$asciiTrim(part.substring(0, colon))),
+                        Integer.parseInt(facet$asciiTrim(part.substring(colon + 1))));
             } catch (NumberFormatException ignored) {
                 // A malformed pair selects nothing.
             }
@@ -4745,14 +4758,19 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     static final it.unimi.dsi.fastutil.ints.IntOpenHashSet SKIP_TEXTURE_IDS = skipTextureIds();
 
     static it.unimi.dsi.fastutil.ints.IntOpenHashSet skipTextureIds() {
-        String spec = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.debug.skipTextures");
-        if (spec == null || spec.trim().isEmpty()) {
+        return skipTextureIds(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.debug.skipTextures"));
+    }
+
+    // ASCII property whitespace only, as in dumpTextureIds(String): a
+    // control-padded id is malformed and selects nothing.
+    static it.unimi.dsi.fastutil.ints.IntOpenHashSet skipTextureIds(String spec) {
+        if (spec == null || facet$asciiTrim(spec).isEmpty()) {
             return null;
         }
         it.unimi.dsi.fastutil.ints.IntOpenHashSet ids = new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
         for (String part : spec.split(",")) {
             try {
-                ids.add(Integer.parseInt(part.trim()));
+                ids.add(Integer.parseInt(facet$asciiTrim(part)));
             } catch (NumberFormatException ignored) {
                 // A malformed entry simply does not select a texture.
             }
