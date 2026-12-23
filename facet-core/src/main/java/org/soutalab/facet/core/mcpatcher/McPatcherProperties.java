@@ -271,8 +271,25 @@ public final class McPatcherProperties {
         if (v == null) {
             return fallback;
         }
+        String text = trimUnescapedPadding(v);
+        // Plain integers only: Integer.parseInt alone also accepts a
+        // leading + and non-ASCII digits (Arabic-Indic, fullwidth),
+        // landing each as the canonical value instead of falling back
+        // like other garbled values. Optional - then ASCII digits
+        // only; plain forms (5, 05, -3) and overflow fallback are
+        // unchanged.
+        String body = text.startsWith("-") ? text.substring(1) : text;
+        if (body.isEmpty()) {
+            return fallback;
+        }
+        for (int i = 0; i < body.length(); i++) {
+            char c = body.charAt(i);
+            if (c < '0' || c > '9') {
+                return fallback;
+            }
+        }
         try {
-            return Integer.parseInt(trimUnescapedPadding(v));
+            return Integer.parseInt(text);
         } catch (NumberFormatException e) {
             return fallback;
         }
