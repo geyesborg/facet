@@ -9,6 +9,8 @@ import java.util.List;
 import java.util.TreeSet;
 import java.util.zip.GZIPOutputStream;
 
+import org.soutalab.facet.core.DebugProps;
+
 /**
  * quickbench corpus capture (forge122 terrain instrument; landed via q-facet-v040-0198).
  *
@@ -37,7 +39,19 @@ public final class QuickBenchCapture {
 
     private static final int MAGIC = 0x51424331; // "QBC1"
     private static final String PATH = System.getProperty("facet.quickbench.capture");
-    private static final int MAX = Integer.getInteger("facet.quickbench.captureMax", 64);
+    private static final int MAX =
+            captureMaxFromProperty(System.getProperty("facet.quickbench.captureMax"));
+
+    /**
+     * The corpus cap over a raw {@code facet.quickbench.captureMax} value, in the tree's
+     * numeric-knob grammar ({@link DebugProps#parseInt}): unset/unrecognised resolves to
+     * the default 64 sections, and surrounding ASCII whitespace is ignored, so a padded
+     * {@code " 8 "} caps the corpus at 8 instead of silently capturing the default 64.
+     */
+    static int captureMaxFromProperty(String raw) {
+        return DebugProps.parseInt(raw, 64);
+    }
+
     private static final boolean ENABLED = PATH != null && !PATH.isEmpty();
 
     private static final List<int[]> COORDS = new ArrayList<>();
