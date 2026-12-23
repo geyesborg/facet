@@ -96,8 +96,7 @@ public record CitRule(
                     && layerKey(e.getKey().substring("texture.".length())) != null) {
                 String value = asciiTrim(e.getValue().get(e.getValue().size() - 1));
                 if (!isAsciiBlank(value)) {
-                    layerTextures.put(e.getKey().substring("texture.".length())
-                            .toLowerCase(Locale.ROOT), value);
+                    layerTextures.put(asciiLower(e.getKey().substring("texture.".length())), value);
                 }
             }
         }
@@ -332,7 +331,11 @@ public record CitRule(
      * material, so the seat is what a named sheet is keyed by downstream.
      */
     static String layerKey(String name) {
-        String n = name.toLowerCase(Locale.ROOT);
+        // ASCII-only: String.toLowerCase also folds the Kelvin sign
+        // (U+212A) to k, so a kelvin-spelled material
+        // (texture.dar\u212a_layer_1=) installed as the plain dark
+        // sheet instead of refusing as a non-layer name.
+        String n = asciiLower(name);
         for (String seat : List.of("layer_1_overlay", "layer_2_overlay", "layer_1", "layer_2")) {
             if (n.endsWith("_" + seat) && n.length() > seat.length() + 1
                     && n.substring(0, n.length() - seat.length() - 1)
@@ -351,8 +354,7 @@ public record CitRule(
                     && layerKey(e.getKey().substring("texture.".length())) != null) {
                 String value = asciiTrim(e.getValue().get(e.getValue().size() - 1));
                 if (!isAsciiBlank(value)) {
-                    sheets.put(e.getKey().substring("texture.".length())
-                            .toLowerCase(Locale.ROOT), value);
+                    sheets.put(asciiLower(e.getKey().substring("texture.".length())), value);
                 }
             }
         }
@@ -385,8 +387,8 @@ public record CitRule(
             if (hasControlEdge(e.getValue().get(e.getValue().size() - 1))) {
                 return key + "= has a control-padded sheet value";
             }
-            String owner = seatOwner.putIfAbsent(seat, name.toLowerCase(Locale.ROOT));
-            if (owner != null && !owner.equals(name.toLowerCase(Locale.ROOT))) {
+            String owner = seatOwner.putIfAbsent(seat, asciiLower(name));
+            if (owner != null && !owner.equals(asciiLower(name))) {
                 return key + "= and texture." + owner + "= both name the " + seat
                         + " sheet, and the armor consumer cannot tell materials apart";
             }
