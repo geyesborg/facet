@@ -1930,14 +1930,18 @@ public class ShaderProperties {
 				// Absolute: size only
 				info = new ShaderStorageInfo(size, false, 1.0f, 1.0f);
 			} else if (parts.length == 4 && "true".equalsIgnoreCase(parts[1])) {
-				// Relative: size true scaleX scaleY. parseFloat accepts
+				// Relative: size true scaleX scaleY. The scales are
+				// plain decimal, like the scale.<pass> sibling:
+				// parsePlainFloat refuses Java spellings (0.5f,
+				// 0x1.0p-1, +0.5) log-and-drop instead of installing
+				// them as canonical. parseFloat also accepts
 				// NaN/Infinity (and overflow such as 1e999 becomes
 				// Infinity); a non-finite or non-positive scale stored
 				// as-is only fails later at allocation, like the custom
 				// image relative dimensions refused above. Refuse it
 				// here, log-and-drop. Scales above 1 stay accepted.
-				float scaleX = Float.parseFloat(parts[2]);
-				float scaleY = Float.parseFloat(parts[3]);
+				float scaleX = parsePlainFloat(parts[2]);
+				float scaleY = parsePlainFloat(parts[3]);
 				if (!Float.isFinite(scaleX) || scaleX <= 0.0f
 						|| !Float.isFinite(scaleY) || scaleY <= 0.0f) {
 					ShaderLogger.LOGGER.error("Invalid relative scale for bufferObject." + index
@@ -1948,8 +1952,8 @@ public class ShaderProperties {
 				info = new ShaderStorageInfo(size, true, scaleX, scaleY);
 			} else if (parts.length == 4 && "false".equalsIgnoreCase(parts[1])) {
 				// Absolute with explicit relative=false; scales parsed but unused
-				Float.parseFloat(parts[2]);
-				Float.parseFloat(parts[3]);
+				parsePlainFloat(parts[2]);
+				parsePlainFloat(parts[3]);
 				info = new ShaderStorageInfo(size, false, 1.0f, 1.0f);
 			} else {
 				ShaderLogger.LOGGER.error("Unsupported bufferObject." + index + " value '" + value
