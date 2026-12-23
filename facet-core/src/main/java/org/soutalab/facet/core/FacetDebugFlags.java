@@ -21,14 +21,17 @@ public final class FacetDebugFlags {
      * {@code FacetDebugFlagsContractTest} pins this literal to that formula. Manual
      * raises are abolished: registering a key past a 16-key boundary moves the ceiling
      * mechanically, and the basis (the registered count at the time) is recorded here.
-     * Current basis: 130 registered keys -> ceil(130 / 16) * 16 + 16 = 160.
+     * Current basis: 133 registered keys -> ceil(133 / 16) * 16 + 16 = 160.
+     * (133rd key: {@code facet.parallelAtlas}: the parallel atlas loader's kill switch was
+     * documented as {@code -Dfacet.parallelAtlas=false} but read only through
+     * {@link #probeString}, which searches the {@code facet.debug.probes} token list and
+     * never the direct property, so the documented switch was silently ignored. It is now
+     * registered and read directly in FacetAtlasLoader, following the vsync precedent below.)
      * (130th key: {@code facet.entityLightCache}: it was read only through
      * {@link #probeString}, which searches the {@code facet.debug.probes} token list and
      * never the direct property, so the documented {@code -Dfacet.entityLightCache=false}
      * kill switch on FacetLightCache was silently ignored. It is now registered and read
-     * directly there, following the vsync/asyncCompute precedents. Open PRs #4438/#4440
-     * likewise register a 130th key on this main; whichever merges later rebases this
-     * basis count, ceiling unchanged.)
+     * directly there, following the vsync/asyncCompute precedents.)
      * (129th key: {@code facet.vulkan.asyncCompute}, #1878: it was read only through
      * {@link #probeString}, which searches the {@code facet.debug.probes} token list and
      * never the direct property, so a standalone {@code -Dfacet.vulkan.asyncCompute=false}
@@ -106,6 +109,7 @@ public final class FacetDebugFlags {
             "facet.dynamicLights",
             "facet.entityLightCache",
             "facet.luxColoredLights",
+            "facet.parallelAtlas",
             "facet.f3.fullSummary",
             "facet.releaseTextureCpuData",
             "facet.vulkan.asyncCompute",
