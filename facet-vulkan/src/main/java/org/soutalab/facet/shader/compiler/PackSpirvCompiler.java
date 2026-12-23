@@ -643,6 +643,24 @@ public interface PackSpirvCompiler {
      * so the seat is another program in the sky/composite chain); a program is
      * admitted to the static set only on the evidence that hunt produces.
      */
+    /**
+     * Whether the {@code facet.pack.noFp16} FP16 kill switch is on. The key is
+     * registered in {@code FacetDebugFlags.REGISTERED_PROPERTIES} as a direct
+     * property, but it was read only through {@code FacetDebugFlags.probeBool},
+     * which searches the {@code facet.debug.probes} token list and never the
+     * direct property - so {@code -Dfacet.pack.noFp16=true} was silently
+     * ignored and FP16 lowering still ran. A non-blank direct value now wins,
+     * an ASCII-blank direct value falls through to the probe token (the
+     * shadow-cache {@code propertyOrProbe} precedent), and probe-only
+     * configurations resolve exactly as before, through the same
+     * {@code DebugProps.parse} grammar {@code probeBool} used. Pure and
+     * package-visible so the contract test can drive it.
+     */
+    static boolean noFp16(String direct, String probe) {
+        String selected = direct != null && !asciiTrim(direct).isEmpty() ? direct : probe;
+        return org.soutalab.facet.core.DebugProps.parse(selected, false);
+    }
+
     private static boolean isFp16Excluded(String programName) {
         if (FP16_EXCLUDED_PROGRAMS.contains(programName)) {
             return true;
@@ -883,7 +901,8 @@ public interface PackSpirvCompiler {
                     || org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.fp16All")
                     || (fragWords.length >= 5_000 && fragWords.length <= 10_500);
             boolean fp16Excluded = isFp16Excluded(programName);
-            boolean fp16Disabled = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.noFp16");
+            boolean fp16Disabled = noFp16(System.getProperty("facet.pack.noFp16"),
+                    org.soutalab.facet.core.FacetDebugFlags.probeString("facet.pack.noFp16"));
             int fragWordsIn = fragWords.length;
             int fp16LoweredIds = -1;
             // FP16 lowering stack (#646 gating + #643 forms): the exclusion set
