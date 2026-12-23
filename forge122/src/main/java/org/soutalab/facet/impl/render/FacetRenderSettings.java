@@ -8,7 +8,6 @@ import org.soutalab.facet.impl.render.particle.FacetParticleSpawnBudget;
 import org.soutalab.facet.impl.render.particle.FacetParticleTickPolicy;
 
 import java.util.LinkedHashMap;
-import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -125,10 +124,13 @@ public final class FacetRenderSettings {
                 }
                 // Registry ids are namespace:path and case-insensitive in configuration; a
                 // class simple-name fallback keeps its case so distinct mod classes are not
-                // folded together.
+                // folded together. ASCII-only: String.toLowerCase also folds the Kelvin
+                // sign to k, so a minecraf\u212a:zombie key landed as the minecraft:zombie
+                // rule and culled real zombies instead of missing like any other
+                // non-ASCII key spelling.
                 String key = asciiTrim(entry.getKey());
                 if (key.indexOf(':') >= 0) {
-                    key = key.toLowerCase(Locale.ROOT);
+                    key = asciiLower(key);
                 }
                 rules.put(key,
                         new FacetRenderDistanceTable.Rule(entry.getValue().doubleValue(),
@@ -166,6 +168,15 @@ public final class FacetRenderSettings {
      * control-padded config key would land as the canonical entity rule or particle rate even though key
      * whitespace is ASCII; keeping the pad makes it miss like an em-space pad.
      */
+    private static String asciiLower(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            out.append(c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c);
+        }
+        return out.toString();
+    }
+
     private static String asciiTrim(String value) {
         int start = 0;
         int end = value.length();
