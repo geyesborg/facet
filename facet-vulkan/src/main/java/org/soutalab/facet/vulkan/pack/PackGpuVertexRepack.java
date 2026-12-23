@@ -551,7 +551,39 @@ final class PackGpuVertexRepack implements AutoCloseable {
 
     static boolean isEnabledByProperty() {
         String prop = System.getProperty("facet.pack.gpuVertexRepack", "true");
-        return !"false".equalsIgnoreCase(prop);
+        return gpuVertexRepackPropertyEnabled(prop);
+    }
+
+    /**
+     * Whether a written switch value leaves GPU vertex repack enabled: only
+     * an ASCII any-case {@code false} disables it. {@code String.equalsIgnoreCase}
+     * also folds Unicode case, so a long-s spelling (fal\u017fe) disabled
+     * GPU vertex repack instead of reading as an unrecognised value and
+     * staying enabled like any other mistyped opt-out. Pure and
+     * package-private so the contract test can drive it.
+     */
+    static boolean gpuVertexRepackPropertyEnabled(String prop) {
+        return !asciiEqualsIgnoreCase("false", prop);
+    }
+
+    private static boolean asciiEqualsIgnoreCase(String expected, String value) {
+        if (value == null || value.length() != expected.length()) {
+            return false;
+        }
+        for (int i = 0; i < expected.length(); i++) {
+            char a = expected.charAt(i);
+            char b = value.charAt(i);
+            if (a >= 'A' && a <= 'Z') {
+                a = (char) (a + ('a' - 'A'));
+            }
+            if (b >= 'A' && b <= 'Z') {
+                b = (char) (b + ('a' - 'A'));
+            }
+            if (a != b) {
+                return false;
+            }
+        }
+        return true;
     }
 
     static boolean isGrowthLogEnabledByProperty() {
