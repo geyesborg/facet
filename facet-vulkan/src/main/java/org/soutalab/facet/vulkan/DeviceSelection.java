@@ -79,6 +79,24 @@ final class DeviceSelection {
                 || asciiLowerCase(candidate.name()).contains(wanted);
     }
 
+    /**
+     * Whether {@code preference} is the automatic choice ({@code auto}, blank or
+     * null), so the caller owes no unmatched-preference warning. ASCII trim and
+     * case only, like {@link #preferenceMatches}: {@code String.trim} also
+     * removes every control at or below space, so a control-padded
+     * {@code auto} (or a lone control) read as automatic at the warning gate
+     * while matching nothing here and silently falling back to the automatic
+     * ranking. Package-private so the contract test can drive the seat the
+     * warning gate reads.
+     */
+    static boolean isAutoOrBlank(String preference) {
+        if (preference == null) {
+            return true;
+        }
+        String wanted = asciiLowerCase(asciiTrim(preference));
+        return wanted.isEmpty() || wanted.equals("auto");
+    }
+
     /** Whether any candidate matches the preference (false for {@code auto}/blank/null). */
     static boolean preferenceMatched(String preference, List<Candidate> candidates) {
         for (Candidate candidate : candidates) {
