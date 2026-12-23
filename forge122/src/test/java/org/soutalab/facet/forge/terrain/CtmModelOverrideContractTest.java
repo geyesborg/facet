@@ -104,4 +104,23 @@ class CtmModelOverrideContractTest {
         assertEquals("chisel:block/cube_ctm", CtmAtlas.blockModelName("chisel:cube_ctm"));
         assertEquals("chisel:block/cube_ctm", CtmAtlas.blockModelName("chisel:block/cube_ctm"));
     }
+
+    /** Only the plain decimal spelling of a tint joins its faces; lookalike keys are skipped. */
+    @Test
+    void lookalikeTintKeysDoNotJoinARealTint() {
+        var model = json("""
+                {"elements": [{"faces": {
+                    "up": {"texture": "#all", "tintindex": 0},
+                    "down": {"texture": "#side", "tintindex": -1}}}],
+                 "ctm_overrides": {
+                    "+0": {"type": "ctm", "textures": ["#plus"]},
+                    "-0": {"type": "ctm", "textures": ["#signed_zero"]},
+                    "\u0660": {"type": "ctm", "textures": ["#arabic_indic"]},
+                    "\uff10": {"type": "ctm", "textures": ["#fullwidth"]},
+                    " 0": {"type": "ctm", "textures": ["#padded"]},
+                    "00": {"type": "ctm", "textures": ["#leading_zero"]},
+                    "-1": {"type": "ctm", "textures": ["#untinted"]}}}""");
+        assertEquals(List.of(new CtmAtlas.OverrideRef("#all", "#leading_zero", true),
+                new CtmAtlas.OverrideRef("#side", "#untinted", true)), CtmAtlas.overrideRefs(model));
+    }
 }

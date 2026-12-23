@@ -1867,10 +1867,8 @@ public final class CtmAtlas {
             return out;
         }
         for (var entry : overrides.entrySet()) {
-            int tint;
-            try {
-                tint = Integer.parseInt(entry.getKey());
-            } catch (NumberFormatException e) {
+            Integer tint = parseTintKey(entry.getKey());
+            if (tint == null) {
                 continue;
             }
             if (!(entry.getValue() instanceof JsonObject override) || !override.has("type")
@@ -1894,6 +1892,37 @@ public final class CtmAtlas {
             }
         }
         return out;
+    }
+
+    /**
+     * A {@code ctm_overrides} key as a tint index, or null when it is not one. Model files key
+     * overrides by the plain decimal tint ({@code "0"}, {@code "-1"}); bare
+     * {@code Integer.parseInt} also lands {@code "+0"}, {@code "-0"} and Arabic-Indic/fullwidth
+     * digit keys on a real tint, so a second entry under such a spelling would join (or refuse)
+     * that tint's faces alongside the canonical entry. Those spellings are skipped like a
+     * garbled key already was, leaving the block with the CTM mod; leading zeros keep working.
+     */
+    private static Integer parseTintKey(String key) {
+        int start = key.startsWith("-") ? 1 : 0;
+        if (start == key.length()) {
+            return null;
+        }
+        boolean zero = true;
+        for (int i = start; i < key.length(); i++) {
+            char c = key.charAt(i);
+            if (c < '0' || c > '9') {
+                return null;
+            }
+            zero &= c == '0';
+        }
+        if (start == 1 && zero) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(key);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     /**
