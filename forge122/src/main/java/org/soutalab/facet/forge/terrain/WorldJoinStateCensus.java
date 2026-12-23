@@ -40,7 +40,19 @@ public final class WorldJoinStateCensus {
 
     /** Whether the census runs: read once at class load; a launch argument, not a toggle. */
     public static final boolean ENABLED =
-            "true".equals(System.getProperty("facet.1878.worldStateCensus"));
+            censusEnabled(System.getProperty("facet.1878.worldStateCensus"));
+
+    /**
+     * The opt-in parse, through the shared switch grammar with an off default:
+     * {@code 1} and {@code true} (any case, ASCII-padded) arm the census - the
+     * spellings legs arm instruments with - while absent, {@code 0}/{@code false}
+     * and unrecognised values leave it off. The previous exact-{@code "true"}
+     * read silently kept the census off for {@code =1}, so a leg could run
+     * believing the U4 pole was recorded when no census line was ever emitted.
+     */
+    static boolean censusEnabled(String raw) {
+        return org.soutalab.facet.core.DebugProps.parse(raw, false);
+    }
 
     /** Join-relative emission marks (ms): join, the disc2182 loss interval, the burst window close. */
     static final long[] MARK_MS = {0L, 10_000L, 30_000L};
