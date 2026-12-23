@@ -83,6 +83,88 @@ public final class ForgeSectionScanner {
     private static ForgeBlockFaceData rawCacheTable;
     private static long rawCacheEpoch = Long.MIN_VALUE;
 
+    // Trial-local warm-to-capture palette scratch (render thread only): within one
+    // scheduleBuilds attempt, warmNeighbourhoodStates scans the palette of every
+    // cache-miss section, and captureSectionInto immediately afterwards scanned the
+    // same palettes a second time. The warm scan now records the states it read here,
+    // and the capture reuses them only when the section's storage, container, palette
+    // and bits are all identity-identical to the recorded ones; any mismatch falls
+    // back to the capture's own full palette scan, exactly as before. The scratch is
+    // cleared at the start of every warm scan and consumed at the end of captureRaw,
+    // so it can never outlive the attempt that filled it. Nothing between the warm
+    // scan and the capture writes to the world, chunks, storages or palettes, and the
+    // capture's validation, fallback, light-clone and backing-clone work is unchanged:
+    // only the duplicate palette.getBlockState walk is skipped.
+    private static final int WARM_SCRATCH_CAPACITY = 27;
+    private static final net.minecraft.world.chunk.storage.ExtendedBlockStorage[] WARM_SCRATCH_STORAGES =
+            new net.minecraft.world.chunk.storage.ExtendedBlockStorage[WARM_SCRATCH_CAPACITY];
+    private static final BlockStateContainer[] WARM_SCRATCH_DATA =
+            new BlockStateContainer[WARM_SCRATCH_CAPACITY];
+    private static final IBlockStatePalette[] WARM_SCRATCH_PALETTES =
+            new IBlockStatePalette[WARM_SCRATCH_CAPACITY];
+    private static final int[] WARM_SCRATCH_BITS = new int[WARM_SCRATCH_CAPACITY];
+    private static final int[] WARM_SCRATCH_SCANS = new int[WARM_SCRATCH_CAPACITY];
+    private static final IBlockState[][] WARM_SCRATCH_STATES =
+            new IBlockState[WARM_SCRATCH_CAPACITY][];
+    private static int warmScratchCount;
+
+    /** Drops every recorded warm palette scan; the next capture scans its palettes itself. */
+    static void clearWarmPaletteScratch() {
+        for (int i = 0; i < warmScratchCount; i++) {
+            WARM_SCRATCH_STORAGES[i] = null;
+            WARM_SCRATCH_DATA[i] = null;
+            WARM_SCRATCH_PALETTES[i] = null;
+            WARM_SCRATCH_STATES[i] = null;
+        }
+        warmScratchCount = 0;
+    }
+
+    /**
+     * Reads {@code paletteScan} states out of {@code palette} once, records them in the
+     * trial-local scratch under the section's identity, and returns the recorded array
+     * (the warm scan prices the rows off this same array, so the warm pass itself pays
+     * no extra read). When the scratch is full the states are still read and returned,
+     * just not recorded, and the later capture falls back to its own scan.
+     */
+    static IBlockState[] recordWarmPaletteScan(
+            net.minecraft.world.chunk.storage.ExtendedBlockStorage storage,
+            BlockStateContainer data, IBlockStatePalette palette, int bits, int paletteScan) {
+        IBlockState[] states = new IBlockState[paletteScan];
+        for (int i = 0; i < paletteScan; i++) {
+            states[i] = palette.getBlockState(i);
+        }
+        if (storage != null && warmScratchCount < WARM_SCRATCH_CAPACITY) {
+            int slot = warmScratchCount++;
+            WARM_SCRATCH_STORAGES[slot] = storage;
+            WARM_SCRATCH_DATA[slot] = data;
+            WARM_SCRATCH_PALETTES[slot] = palette;
+            WARM_SCRATCH_BITS[slot] = bits;
+            WARM_SCRATCH_SCANS[slot] = paletteScan;
+            WARM_SCRATCH_STATES[slot] = states;
+        }
+        return states;
+    }
+
+    /**
+     * The states the warm scan recorded for this exact section, or {@code null} when the
+     * storage, container, palette, bits or scan length differ in any way from what was
+     * recorded - the caller then runs its own full palette scan unchanged.
+     */
+    static IBlockState[] warmPaletteScratchFor(
+            net.minecraft.world.chunk.storage.ExtendedBlockStorage storage,
+            BlockStateContainer data, IBlockStatePalette palette, int bits, int paletteScan) {
+        for (int i = 0; i < warmScratchCount; i++) {
+            if (WARM_SCRATCH_STORAGES[i] == storage
+                    && WARM_SCRATCH_DATA[i] == data
+                    && WARM_SCRATCH_PALETTES[i] == palette
+                    && WARM_SCRATCH_BITS[i] == bits
+                    && WARM_SCRATCH_SCANS[i] == paletteScan) {
+                return WARM_SCRATCH_STATES[i];
+            }
+        }
+        return null;
+    }
+
     static {
         MethodHandle hStorage = null;
         MethodHandle hPalette = null;
@@ -414,6 +496,10 @@ public final class ForgeSectionScanner {
             // pooled reuse never looks at the held arrays again.
             cache.releaseAll(raw);
             throw failure;
+        } finally {
+            // The warm palette scratch is trial-local: whichever way this capture
+            // ends, the next attempt's warm scan records a fresh one.
+            clearWarmPaletteScratch();
         }
     }
 
@@ -460,6 +546,9 @@ public final class ForgeSectionScanner {
      */
     static boolean warmNeighbourhoodStates(RawSectionCache cache, IBlockAccess world,
             ForgeBlockFaceData table, int sectionX, int sectionY, int sectionZ) {
+        // A new attempt records a fresh palette scratch; a previous attempt's
+        // recordings are never carried over.
+        clearWarmPaletteScratch();
         if (!RAW_CAPTURE_AVAILABLE || !(world instanceof net.minecraft.world.World realWorld)) {
             return true;
         }
@@ -503,8 +592,11 @@ public final class ForgeSectionScanner {
                     continue;
                 }
                 int paletteScan = paletteScanLength(palette, bits);
+                // Record the states this scan reads so the capture that follows in
+                // the same attempt does not walk the same palette a second time.
+                IBlockState[] scanned = recordWarmPaletteScan(storage, data, palette, bits, paletteScan);
                 for (int i = 0; i < paletteScan; i++) {
-                    IBlockState state = palette.getBlockState(i);
+                    IBlockState state = scanned[i];
                     if (state == null) {
                         continue;
                     }
@@ -712,11 +804,16 @@ public final class ForgeSectionScanner {
             return false;
         }
         int paletteScan = paletteScanLength(palette, bits);
+        // The warm scan of this same attempt already walked this palette: reuse its
+        // recorded states when the section's identity matches exactly, and run the
+        // full scan below unchanged when it does not. Every validation, fallback and
+        // flag decision after this read is the capture's own, as before.
+        IBlockState[] warmStates = warmPaletteScratchFor(storage, data, palette, bits, paletteScan);
         IBlockState[] pStates = slice.paletteStates;
         int[] pIds = slice.paletteDenseIds;
         boolean[] pDyn = slice.paletteDynamic;
         for (int p = 0; p < paletteScan; p++) {
-            IBlockState s = palette.getBlockState(p);
+            IBlockState s = warmStates != null ? warmStates[p] : palette.getBlockState(p);
             if (s == null) {
                 pStates[p] = null;
                 pIds[p] = 0;
