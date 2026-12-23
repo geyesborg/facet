@@ -3910,6 +3910,27 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     Lane2StencilState currentGroupStencil = Lane2StencilState.DISABLED;
 
     /**
+     * The {@link NativeRasterState#version()} the open group's clip/offset/blend/stencil/depth-range
+     * capture was taken under, or -1 when the group's capture did not come through
+     * {@link #facet$captureOfferClipOffsetBlend()} (the fast-path row install). Every input that
+     * capture reads is owned by that version (the invariant the GUI capture cache beside it already
+     * relies on), so while the live version still equals it, the scissor comparison and
+     * {@code facet$blendColorOrStencilMoved()} are provably false and the merge predicates skip
+     * them instead of re-reading the ledger on every offered batch.
+     */
+    long currentGroupRasterVersion = -1L;
+
+    /**
+     * {@return whether the raster-owned group terms may have moved since the group opened}: true
+     * unless the group's capture version is known and the live version still equals it. Static and
+     * package-private so the table is pinned without a device, beside
+     * {@link #facet$groupTextureUnchanged(boolean, int, long, long)}.
+     */
+    static boolean facet$rasterMoved(long groupVersion, long liveVersion) {
+        return groupVersion < 0L || groupVersion != liveVersion;
+    }
+
+    /**
      * GL's depth range captured with the open group (#1822), beside the stencil state. GL's initial
      * [0,1] until the first capture; every group open (facet$captureOfferClipOffsetBlend, the fast-path
      * row install) overwrites both, so the group-creation block carries no reset of its own.
@@ -13144,6 +13165,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.currentGroupTexGen = null;
         this.currentGroupColor = snapshot.color;
         this.currentGroupUnit1Tint = snapshot.unit1Tint;
+        // The snapshot carries no raster version, so this group's raster gate stays unknown and
+        // the merge predicates run their comparisons as before.
+        this.currentGroupRasterVersion = -1L;
         this.currentGroupScissor = snapshot.scissorBox;
         this.currentGroupScissorEnabled = snapshot.scissorEnabled;
         this.currentGroupPolygonOffsetEnabled = snapshot.polygonOffsetEnabled;
@@ -13587,6 +13611,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * batch's (BH-09/OPT-10, BH-11, #1822).
      */
     private void facet$captureOfferClipOffsetBlend() {
+        // The version this capture is taken under, for the merge predicates' raster gate: both the
+        // live capture below and a GUI-cache hit install exactly the values this version owns.
+        this.currentGroupRasterVersion = this.rasterState.version();
         // GUI-section dedupe: inside the GUI bracket the same clip/offset/blend/stencil/depth-range
         // state is re-captured at every group open, and consecutive opens overwhelmingly read the
         // same values. When the raster state's version is the one the cached capture was taken
@@ -14383,6 +14410,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             boolean liveScissorApplies = this.rasterState.scissorTest()
                     && this.rasterState.scissorCalled();
             boolean scissorMoved = this.currentImmediateMesh != null
+                    && facet$rasterMoved(this.currentGroupRasterVersion, this.rasterState.version())
                     && !this.groupChange.facet$sameScissor(liveScissorApplies);
             if (scissorMoved) {
                 this.immediateStatistics.noteScissorBoundarySplits();
@@ -14504,7 +14532,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     || this.groupChange.facet$fogMoved()
                     || !java.util.Arrays.equals(this.currentGroupUnit1Tint, offerUnit1Tint)
                     || lightParamsMoved
-                    || facet$blendColorOrStencilMoved()
+                    || (facet$rasterMoved(this.currentGroupRasterVersion, this.rasterState.version())
+                            && facet$blendColorOrStencilMoved())
                     || facet$openGroupLightmapMoved()
                     // R-118, the fast predicate's stream-boundary term on this side: a primitive-stream
                     // batch offered to a group that already holds a batch starts a new group, so a group's
@@ -16044,8 +16073,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 || this.currentGroupViewport != this.currentViewportKey) {
             return false;
         }
+        // The raster-owned terms (scissor here, blend/stencil/depth-range/polygon-offset below)
+        // are skipped while the live raster version still equals the group's capture version:
+        // every input they read is owned by that version, so none of them can have moved.
+        boolean rasterMoved = facet$rasterMoved(this.currentGroupRasterVersion, this.rasterState.version());
         // BH-09: the clip rectangle is per-draw state, compared against the group's opening capture.
-        if (!this.groupChange.facet$sameScissor(
+        if (rasterMoved && !this.groupChange.facet$sameScissor(
                 this.rasterState.scissorTest()
                         && this.rasterState.scissorCalled())) {
             return false;
@@ -16077,7 +16110,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // state splits only while the test is on, the enable being the gate. A moved
         // depth range always splits: the viewport's depth mapping has no gate. A moved polygon
         // offset splits on the stencil gate (the mode's enable, then factor/units).
-        if (facet$blendColorOrStencilMoved()) {
+        if (rasterMoved && facet$blendColorOrStencilMoved()) {
             return false;
         }
         // BH-05: a moved light payload splits only a lit group - the enable is in the state key already.
