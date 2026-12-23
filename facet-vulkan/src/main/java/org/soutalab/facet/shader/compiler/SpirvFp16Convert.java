@@ -74,6 +74,8 @@ public final class SpirvFp16Convert {
     private static final int OP_VARIABLE = 59;
     private static final int OP_LOAD = 61;
     private static final int OP_STORE = 62;
+    private static final int OP_ACCESS_CHAIN = 65;
+    private static final int OP_IN_BOUNDS_ACCESS_CHAIN = 66;
     private static final int OP_DECORATE = 71;
     private static final int OP_COMPOSITE_CONSTRUCT = 80;
     private static final int OP_COMPOSITE_EXTRACT = 81;
@@ -555,6 +557,12 @@ public final class SpirvFp16Convert {
                 currentLabelOrdinal = n;
             }
             switch (opcode) {
+                case OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN -> {
+                    // gl_FragCoord.z loads through a chain into the built-in.
+                    if (fragCoordVars.contains(insn[3])) {
+                        fragCoordVars.add(insn[2]);
+                    }
+                }
                 case OP_LOAD -> {
                     int resultType = insn[1];
                     int pointer = insn[3];
