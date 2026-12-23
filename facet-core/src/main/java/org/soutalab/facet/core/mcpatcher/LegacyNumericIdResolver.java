@@ -2,7 +2,6 @@ package org.soutalab.facet.core.mcpatcher;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 
 /**
  * The one shared resolver for legacy numeric block/item ids (#2768).
@@ -72,7 +71,7 @@ public interface LegacyNumericIdResolver {
 
     /** The numeric id a bare or {@code minecraft:}-prefixed token names, else null. */
     static Integer numericId(String token) {
-        String t = asciiTrim(token).toLowerCase(Locale.ROOT);
+        String t = asciiLower(asciiTrim(token));
         if (t.startsWith("minecraft:")) {
             t = t.substring("minecraft:".length());
         }
@@ -93,7 +92,7 @@ public interface LegacyNumericIdResolver {
      * as written, so it refuses by name rather than installing dead.
      */
     static boolean isNumericForm(String token) {
-        String t = asciiTrim(token).toLowerCase(Locale.ROOT);
+        String t = asciiLower(asciiTrim(token));
         if (t.startsWith("minecraft:")) {
             t = t.substring("minecraft:".length());
         }
@@ -110,6 +109,21 @@ public interface LegacyNumericIdResolver {
             return !meta.isEmpty() && meta.chars().allMatch(LegacyNumericIdResolver::isAsciiDigit);
         }
         return numericId(token) == null;
+    }
+
+    // The minecraft: prefix is a fixed ASCII spelling recognised in
+    // any ASCII case. String.toLowerCase also folds the Kelvin sign
+    // to k, so a minecraf\u212a:20 token resolved as minecraft:20
+    // (and its signed/metadata forms refused as canonical) instead
+    // of passing through as a named token like any other differing
+    // namespace. Lower-case ASCII only.
+    private static String asciiLower(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            out.append(c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c);
+        }
+        return out.toString();
     }
 
     // Era ids are ASCII digits: Character.isDigit and Integer.parseInt
