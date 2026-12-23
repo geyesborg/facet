@@ -69,6 +69,16 @@ public final class PropertiesTokenizer {
 		return text.substring(start, end);
 	}
 
+	/** ASCII-only lower-casing: {@code String.toLowerCase} also folds the Kelvin sign to {@code k}. */
+	private static String asciiLower(String value) {
+		StringBuilder out = new StringBuilder(value.length());
+		for (int i = 0; i < value.length(); i++) {
+			char c = value.charAt(i);
+			out.append(c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c);
+		}
+		return out.toString();
+	}
+
 	private static List<String> tokenizeFull(String input, char delimiter) {
 		boolean whitespaceDelimiter = Character.isWhitespace(delimiter);
 		List<String> result = new ArrayList<>();
@@ -326,9 +336,14 @@ public final class PropertiesTokenizer {
 					// widens the entry to every state. lastKey follows the
 					// stored (lowercased) key so a bare alternate-value token
 					// continues this entry, not a differently-cased twin.
-					lastKey = property.substring(0, separator).toLowerCase(java.util.Locale.ROOT);
+					// ASCII case only: String.toLowerCase also folds the
+					// Kelvin sign to k, so a kelvin-spelled value
+					// (type=dar\u212aoak) stored as dark_oak and narrowed
+					// to that state instead of staying a distinct
+					// unmatched value like any other mistyped one.
+					lastKey = asciiLower(property.substring(0, separator));
 					stateProperties.put(lastKey,
-							property.substring(separator + 1).toLowerCase(java.util.Locale.ROOT));
+							asciiLower(property.substring(separator + 1)));
 				}
 			} else {
 				for (String metaPart : segment.split(",", -1)) {
