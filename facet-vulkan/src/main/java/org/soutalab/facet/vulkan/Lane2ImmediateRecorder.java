@@ -4234,11 +4234,25 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /** {@return the darkness property parsed and clamped to [0, 1]}, 0.45 when absent or malformed. Pure. */
     static float facet$shadowDarkness(String property) {
-        if (property == null || property.isBlank()) {
+        if (property == null) {
             return 0.45f;
         }
+        // Property whitespace is ASCII: String.trim also removes every
+        // control at or below space, and Float.parseFloat trims the same
+        // way itself, so a control-padded value canonicalised and applied
+        // that darkness instead of reading as malformed. Refuse any
+        // remaining character at or below space before parsing.
+        String trimmed = facet$asciiTrim(property);
+        if (trimmed.isEmpty()) {
+            return 0.45f;
+        }
+        for (int i = 0; i < trimmed.length(); i++) {
+            if (trimmed.charAt(i) <= ' ') {
+                return 0.45f;
+            }
+        }
         try {
-            float value = Float.parseFloat(property.trim());
+            float value = Float.parseFloat(trimmed);
             return Float.isNaN(value) ? 0.45f : Math.max(0.0f, Math.min(1.0f, value));
         } catch (NumberFormatException malformed) {
             return 0.45f;
