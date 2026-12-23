@@ -29,18 +29,35 @@ record ClsSettings(boolean enabled, String root, List<String> random, int fps) {
             switch (key) {
                 case "B:use_custom" -> enabled = Boolean.parseBoolean(value);
                 case "S:screen_config" -> root = value;
-                case "I:fps_limit" -> {
-                    try {
-                        fps = Math.clamp(Integer.parseInt(value), 2, 300);
-                    } catch (NumberFormatException ignored) {
-                        // Keep the default for a malformed optional field.
-                    }
-                }
+                case "I:fps_limit" -> fps = fpsValue(value, fps);
                 default -> { }
             }
         }
         if (list) throw ClsExpression.invalid("unterminated random_configs");
         return new ClsSettings(enabled, root, List.copyOf(random), fps);
+    }
+
+    /**
+     * Parses {@code I:fps_limit} clamped to 2..300. An ASCII integer literal
+     * past {@code int} range (for example {@code 9999999999}) makes
+     * {@code Integer.parseInt} throw, so it used to fall back to the default
+     * 75 even though {@code 1000} clamps to 300; such a literal now clamps by
+     * sign. Anything that is not an ASCII integer literal keeps the previous
+     * value, as a malformed optional field did before.
+     */
+    static int fpsValue(String value, int fallback) {
+        try {
+            return Math.clamp(Integer.parseInt(value), 2, 300);
+        } catch (NumberFormatException ignored) {
+            // Fall through to the overflow check below.
+        }
+        int start = value.startsWith("+") || value.startsWith("-") ? 1 : 0;
+        if (start == value.length()) return fallback;
+        for (int i = start; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < '0' || c > '9') return fallback;
+        }
+        return value.startsWith("-") ? 2 : 300;
     }
 
     /**
