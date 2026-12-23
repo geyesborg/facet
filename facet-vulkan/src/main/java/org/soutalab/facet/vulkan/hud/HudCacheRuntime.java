@@ -310,6 +310,62 @@ public final class HudCacheRuntime {
     private static long groupsDepthLive;
     private static long groupsDepthCaptured;
     /**
+     * Per-element DEPTH-live counts (q-2510): the route split alone showed live DEPTH is
+     * 31.17/frame across only 4.00 live element draws/frame, but could not say which element
+     * owns the groups, so no reduction could be sized. The forge controller publishes the
+     * element whose draw is in flight (its {@code ElementType} ordinal + name) and every live
+     * DEPTH group closed in that window lands in that element's slot. Primitive arrays again:
+     * the per-group feed must not box. Slot {@link #NO_ELEMENT} collects groups closed outside
+     * any element window (frame head/tail draws).
+     */
+    static final int MAX_ELEMENT_SLOTS = 32;
+    static final int NO_ELEMENT = MAX_ELEMENT_SLOTS - 1;
+    private static final long[] DEPTH_LIVE_BY_ELEMENT = new long[MAX_ELEMENT_SLOTS];
+    private static final String[] ELEMENT_NAMES = new String[MAX_ELEMENT_SLOTS];
+    private static int currentElement = NO_ELEMENT;
+
+    static {
+        ELEMENT_NAMES[NO_ELEMENT] = "NONE";
+    }
+
+    /** The forge controller's feed: an overlay element's draw window opens. */
+    public static synchronized void noteCurrentElement(int slot, String name) {
+        if (slot < 0 || slot >= MAX_ELEMENT_SLOTS - 1) {
+            currentElement = NO_ELEMENT;
+            return;
+        }
+        currentElement = slot;
+        if (name != null) {
+            ELEMENT_NAMES[slot] = name;
+        }
+    }
+
+    /** The forge controller's feed: the element draw window closed (or a frame boundary). */
+    public static synchronized void clearCurrentElement() {
+        currentElement = NO_ELEMENT;
+    }
+
+    /** {@return how many live DEPTH groups closed inside {@code slot}'s element window}. */
+    public static synchronized long groupsDepthLiveForElement(int slot) {
+        return slot < 0 || slot >= MAX_ELEMENT_SLOTS ? 0L : DEPTH_LIVE_BY_ELEMENT[slot];
+    }
+
+    /** {@return the census rendering of the per-element live DEPTH split, nonzero slots only}. */
+    static synchronized String depthLiveByElementLine() {
+        StringBuilder out = new StringBuilder();
+        for (int slot = 0; slot < MAX_ELEMENT_SLOTS; slot++) {
+            if (DEPTH_LIVE_BY_ELEMENT[slot] == 0L) {
+                continue;
+            }
+            if (out.length() > 0) {
+                out.append(',');
+            }
+            out.append(ELEMENT_NAMES[slot] == null ? "slot" + slot : ELEMENT_NAMES[slot])
+                    .append(':').append(DEPTH_LIVE_BY_ELEMENT[slot]);
+        }
+        return out.toString();
+    }
+    /**
      * Per-category counts indexed by {@link HudGroupClass.Category#ordinal()}. Incremented once per gui
      * group, so it is a primitive array: an EnumMap merge boxed a fresh {@code Long} per group once a
      * category's count left the {@code Long.valueOf} cache.
@@ -454,6 +510,7 @@ public final class HudCacheRuntime {
                     groupsDepthCaptured++;
                 } else {
                     groupsDepthLive++;
+                    DEPTH_LIVE_BY_ELEMENT[currentElement]++;
                 }
             }
         }
@@ -926,6 +983,7 @@ public final class HudCacheRuntime {
                 + " groupsDepth=" + GROUP_CLASSES[HudGroupClass.Category.DEPTH.ordinal()]
                 + " groupsDepthLive=" + groupsDepthLive
                 + " groupsDepthCaptured=" + groupsDepthCaptured
+                + " depthLiveByElement=" + depthLiveByElementLine()
                 + " groupsMask=" + GROUP_CLASSES[HudGroupClass.Category.MASK.ordinal()]
                 + " groupsTarget=" + GROUP_CLASSES[HudGroupClass.Category.TARGET.ordinal()]
                 + " groupsBlend=" + GROUP_CLASSES[HudGroupClass.Category.BLEND.ordinal()]
@@ -986,6 +1044,10 @@ public final class HudCacheRuntime {
         groupsCacheable = 0L;
         groupsDepthLive = 0L;
         groupsDepthCaptured = 0L;
+        java.util.Arrays.fill(DEPTH_LIVE_BY_ELEMENT, 0L);
+        java.util.Arrays.fill(ELEMENT_NAMES, null);
+        ELEMENT_NAMES[NO_ELEMENT] = "NONE";
+        currentElement = NO_ELEMENT;
         java.util.Arrays.fill(GROUP_CLASSES, 0L);
         postAllSkipped = 0L;
         postAllCaptured = 0L;

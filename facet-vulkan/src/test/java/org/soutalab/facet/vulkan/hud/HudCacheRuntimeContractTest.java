@@ -293,6 +293,29 @@ class HudCacheRuntimeContractTest {
     }
 
     @Test
+    void depthLiveGroupsAreAttributedToTheElementInFlight() {
+        HudCacheRuntime.configure(true, 20);
+        // No element window open: groups land in the NONE slot.
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, false);
+        HudCacheRuntime.noteCurrentElement(3, "HEALTH");
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, false);
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, false);
+        // Captured-route groups are not live and must not be attributed.
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, true);
+        HudCacheRuntime.clearCurrentElement();
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, false);
+        assertEquals(2L, HudCacheRuntime.groupsDepthLiveForElement(3));
+        assertEquals(2L, HudCacheRuntime.groupsDepthLiveForElement(HudCacheRuntime.NO_ELEMENT));
+        // The per-element split sums exactly to the live total.
+        assertEquals(HudCacheRuntime.groupsDepthLive(),
+                HudCacheRuntime.groupsDepthLiveForElement(3)
+                        + HudCacheRuntime.groupsDepthLiveForElement(HudCacheRuntime.NO_ELEMENT));
+        String line = HudCacheRuntime.hudCacheLine();
+        assertTrue(line.contains("depthLiveByElement=NONE:2,HEALTH:2")
+                || line.contains("depthLiveByElement=HEALTH:2,NONE:2"), line);
+    }
+
+    @Test
     void perGroupClassCounterIsExactAndDoesNotAllocate() {
         // The recorder calls noteGuiGroupClass once per gui group, every frame. The counts are
         // cumulative, so they leave the Long.valueOf cache (-128..127) within a few frames; past that
