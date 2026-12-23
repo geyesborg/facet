@@ -25647,6 +25647,22 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         DEBUG_MIRROR_GL_ID = glTextureId;
     }
 
+    /** {@return the announce-repeat target count}, or 0 for an unreadable value. */
+    static int facet$parseAnnounceRepeat(String repeat) {
+        if (repeat == null) {
+            return 0;
+        }
+        try {
+            // Property whitespace is ASCII: String.trim also removes
+            // every control at or below space, so a control-padded count
+            // canonicalised and ran the memory-pressure probe instead of
+            // reading as unreadable and targeting zero.
+            return Integer.parseInt(facet$asciiTrim(repeat));
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
+    }
+
     void facet$debugMirrorRequest() {
         if (!DEBUG_ANNOUNCE_ANY && DEBUG_MIRROR_GL_ID <= 0) {
             return;
@@ -25655,12 +25671,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (repeat != null && !repeat.isEmpty()) {
             // Memory pressure: announce one atlas-sized image a frame until N of them exist, so the mirror path runs
             // while the device's memory is short. -Dfacet.debug.announceRepeat=32
-            int target;
-            try {
-                target = Integer.parseInt(repeat.trim());
-            } catch (NumberFormatException ignored) {
-                target = 0;
-            }
+            int target = facet$parseAnnounceRepeat(repeat);
             if (this.debugRepeatDone < target) {
                 this.debugRepeatDone++;
                 try {
