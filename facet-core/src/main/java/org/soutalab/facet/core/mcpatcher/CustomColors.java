@@ -31,8 +31,9 @@ import java.util.Map;
  *       only that PNG needs no {@code color.properties} at all.</li>
  *   <li>{@code grass.<biome>}, {@code foliage.<biome>},
  *       {@code water.<biome>} — a fixed hex colour that wins over the
- *       colormap for that biome (biome name without namespace,
- *       lower case).</li>
+ *       colormap for that biome (biome name lower case, with or
+ *       without a namespace: the namespace is dropped, as
+ *       {@link #resolve} drops it from the name it looks up).</li>
  *   <li>{@code lilypad} — the real OptiFine fixed hex colour for lily
  *       pads (round 23 F39, follow-up named in #2151), consumed at the
  *       existing block-colour seat, which the held/inventory item form
@@ -98,10 +99,11 @@ public final class CustomColors {
                     continue;
                 }
                 Integer biomeColour = parseHex(e.getValue().get(e.getValue().size() - 1));
-                String biome = asciiLowerCase(asciiTrim(e.getKey().substring(prefix.length())));
-                // An empty biome segment (grass.=RRGGBB) can never match
-                // the name resolve() looks up; storing it under "" would
-                // count the key honoured while the colour stays dead.
+                String biome = perBiomeName(e.getKey().substring(prefix.length()));
+                // An empty biome segment (grass.=RRGGBB, or a namespace
+                // with nothing after it) can never match the name
+                // resolve() looks up; storing it under "" would count
+                // the key honoured while the colour stays dead.
                 if (biomeColour != null && !biome.isEmpty()) {
                     perBiome.put(biome, biomeColour);
                 }
@@ -322,6 +324,23 @@ public final class CustomColors {
         return List.copyOf(unsupportedKeys);
     }
 
+    /**
+     * The biome name a per-biome key segment names: trimmed, ASCII
+     * lower-cased, and any {@code namespace:} prefix dropped, exactly
+     * as {@link #resolve} normalises the name it looks up. A segment
+     * carrying a namespace (written with an escaped colon,
+     * {@code grass.minecraft\:plains}, since a bare colon separates
+     * key from value) was stored whole, so it never matched the
+     * namespace-free lookup and the colour stayed dead while the key
+     * counted as honoured; a namespace with nothing after it names
+     * no biome at all.
+     */
+    private static String perBiomeName(String segment) {
+        String name = asciiLowerCase(asciiTrim(segment));
+        int colon = name.indexOf(':');
+        return colon >= 0 ? name.substring(colon + 1) : name;
+    }
+
     private void collectUnsupportedKeys(McPatcherProperties props) {
         LinkedHashSet<String> unsupported = new LinkedHashSet<>();
         for (Map.Entry<String, List<String>> e : props.asMap().entrySet()) {
@@ -361,7 +380,7 @@ public final class CustomColors {
             }
             String prefix = channel.key + ".";
             if (startsWithAsciiIgnoreCase(key, prefix)) {
-                return !isAsciiBlank(key.substring(channel.key.length() + 1))
+                return !perBiomeName(key.substring(channel.key.length() + 1)).isEmpty()
                         && parseHex(value) != null;
             }
         }
