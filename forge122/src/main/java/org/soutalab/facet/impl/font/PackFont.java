@@ -118,7 +118,7 @@ public final class PackFont {
                 boolean canonical = key.startsWith("width.");
                 if ((pass == 0) != canonical) continue;
                 try {
-                    int index = Integer.parseInt(key.substring("width.".length()));
+                    int index = parseWidthIndex(key.substring("width.".length()));
                     if (index < 0 || index >= overrides.length) continue;
                     if (canonical) {
                         canonicalWidth[index] = true;
@@ -134,7 +134,7 @@ public final class PackFont {
                                     || isPad(widthValue.charAt(widthValue.length() - 1)))) {
                         throw new NumberFormatException("padded width");
                     }
-                    float width = Float.parseFloat(widthValue);
+                    float width = parseWidthValue(widthValue);
                     if (Float.isFinite(width) && width >= 0 && width <= 64) {
                         overrides[index] = Math.round(width);
                         hasOverrides = true;
@@ -176,6 +176,65 @@ public final class PackFont {
             advances[index] = overrides[index] >= 0 ? overrides[index] : index == 32 ? 4 : Math.round(measured) + 1;
         }
         return new Metrics(ink, advances, linear);
+    }
+
+    // The width.<index>=<width> grammar writes plain numbers:
+    // Integer.parseInt/Float.parseFloat alone would also accept Java
+    // spellings (width.+65, width.66=+3, width.67=3f, width.68=0x1.0p1),
+    // installing each as the glyph advance instead of ignoring the
+    // garbled entry like other bad entries, unlike the plain-number
+    // grammars beside it (tile indices refuse a leading +). Plain
+    // digits for the index, a plain decimal for the width; .5, 5. and
+    // a decimal exponent stay accepted, a sign does not (widths are
+    // non-negative, refused by the range check either way).
+    private static int parseWidthIndex(String value) {
+        if (value.isEmpty()) {
+            throw new NumberFormatException("empty width index");
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < '0' || c > '9') {
+                throw new NumberFormatException("not a plain width index: " + value);
+            }
+        }
+        return Integer.parseInt(value);
+    }
+
+    private static float parseWidthValue(String value) {
+        int i = 0;
+        boolean digits = false;
+        while (i < value.length() && value.charAt(i) >= '0' && value.charAt(i) <= '9') {
+            i++;
+            digits = true;
+        }
+        if (i < value.length() && value.charAt(i) == '.') {
+            i++;
+            while (i < value.length() && value.charAt(i) >= '0' && value.charAt(i) <= '9') {
+                i++;
+                digits = true;
+            }
+        }
+        if (!digits) {
+            throw new NumberFormatException("not a plain width: " + value);
+        }
+        if (i < value.length() && (value.charAt(i) == 'e' || value.charAt(i) == 'E')) {
+            i++;
+            if (i < value.length() && (value.charAt(i) == '+' || value.charAt(i) == '-')) {
+                i++;
+            }
+            boolean exponentDigits = false;
+            while (i < value.length() && value.charAt(i) >= '0' && value.charAt(i) <= '9') {
+                i++;
+                exponentDigits = true;
+            }
+            if (!exponentDigits) {
+                throw new NumberFormatException("not a plain width: " + value);
+            }
+        }
+        if (i != value.length()) {
+            throw new NumberFormatException("not a plain width: " + value);
+        }
+        return Float.parseFloat(value);
     }
 
     // Sidecar keys/values are ASCII: regionMatches(true)/equalsIgnoreCase
