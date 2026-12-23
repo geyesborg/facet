@@ -322,6 +322,42 @@ class HudCacheRuntimeContractTest {
     }
 
     @Test
+    void dispatchSurroundDefersTheElementClearUntilTheDispatchEnds() {
+        HudCacheRuntime.configure(true, 20);
+        // A Post dispatch in flight (q-2580): the element window opened at Pre,
+        // the LOWEST Post seat clears it mid-dispatch, and a listener running
+        // after that seat in the same dispatch still draws under the element.
+        HudCacheRuntime.noteOverlayDispatchBegin();
+        HudCacheRuntime.noteCurrentElement(3, "HEALTH");
+        HudCacheRuntime.clearCurrentElement();
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, false);
+        assertEquals(1L, HudCacheRuntime.groupsDepthLiveForElement(3));
+        assertEquals(0L, HudCacheRuntime.groupsDepthLiveForElement(HudCacheRuntime.NO_ELEMENT));
+        // The dispatch returning applies the deferred clear: later groups are NONE.
+        HudCacheRuntime.noteOverlayDispatchEnd();
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, false);
+        assertEquals(1L, HudCacheRuntime.groupsDepthLiveForElement(HudCacheRuntime.NO_ELEMENT));
+        // Nested dispatches (an element Post inside the ALL bracket) apply the
+        // clear only when the outermost surround ends.
+        HudCacheRuntime.noteOverlayDispatchBegin();
+        HudCacheRuntime.noteOverlayDispatchBegin();
+        HudCacheRuntime.noteCurrentElement(5, "TEXT");
+        HudCacheRuntime.clearCurrentElement();
+        HudCacheRuntime.noteOverlayDispatchEnd();
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, false);
+        assertEquals(1L, HudCacheRuntime.groupsDepthLiveForElement(5));
+        HudCacheRuntime.noteOverlayDispatchEnd();
+        // A leaked surround (cancelled dispatch, throwing listener) is reset
+        // at the frame boundary instead of deferring clears forever.
+        HudCacheRuntime.noteOverlayDispatchBegin();
+        HudCacheRuntime.noteCurrentElement(3, "HEALTH");
+        HudCacheRuntime.resetOverlayDispatch();
+        HudCacheRuntime.clearCurrentElement();
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, false);
+        assertEquals(2L, HudCacheRuntime.groupsDepthLiveForElement(HudCacheRuntime.NO_ELEMENT));
+    }
+
+    @Test
     void depthLiveNoneGroupsAreSplitByCallSiteTag() {
         HudCacheRuntime.configure(true, 20);
         // HEAD_MAIN: no element window has opened yet this frame, no redirect, no screen.
