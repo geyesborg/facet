@@ -1951,7 +1951,7 @@ public class ShaderProperties {
 			if (parts.length == 1) {
 				// Absolute: size only
 				info = new ShaderStorageInfo(size, false, 1.0f, 1.0f);
-			} else if (parts.length == 4 && "true".equalsIgnoreCase(parts[1])) {
+			} else if (parts.length == 4 && asciiEqualsIgnoreCase("true", parts[1])) {
 				// Relative: size true scaleX scaleY. The scales are
 				// plain decimal, like the scale.<pass> sibling:
 				// parsePlainFloat refuses Java spellings (0.5f,
@@ -1972,7 +1972,12 @@ public class ShaderProperties {
 					return;
 				}
 				info = new ShaderStorageInfo(size, true, scaleX, scaleY);
-			} else if (parts.length == 4 && "false".equalsIgnoreCase(parts[1])) {
+			} else if (parts.length == 4 && asciiEqualsIgnoreCase("false", parts[1])) {
+				// ASCII case only, like the known keys above:
+				// equalsIgnoreCase also folds Unicode case, so a
+				// long-s fal\u017fe installed an absolute buffer
+				// instead of dropping as an unsupported value like
+				// any other mistyped flag.
 				// Absolute with explicit relative=false; scales parsed but unused
 				parsePlainFloat(parts[2]);
 				parsePlainFloat(parts[3]);
