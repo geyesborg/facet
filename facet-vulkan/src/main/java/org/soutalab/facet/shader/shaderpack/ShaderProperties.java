@@ -1787,24 +1787,28 @@ public class ShaderProperties {
 				return;
 			}
 
-			// Locale.ROOT on all three parses (MO-4): the format names are ASCII,
-			// and a locale-sensitive uppercase breaks them (tr-TR turns the 'i'
-			// of "unsigned_int" into 'İ' and the parse fails).
-			final Optional<PixelFormat> pixelFormatOpt = PixelFormat.fromString(parts[1].toUpperCase(Locale.ROOT));
+			// ASCII-only upper-casing on all three parses: the format names
+			// are ASCII, and String.toUpperCase also folds Unicode case, so a
+			// dotless-i spelling (red_\u0131nteger) or a long-s spelling
+			// (rgba8_\u017fnorm, un\u017figned_byte) installed as the canonical
+			// format instead of dropping as invalid like any other mistyped
+			// token. InternalTextureFormat.fromString already ASCII-folds
+			// internally; upper-casing here first defeated that.
+			final Optional<PixelFormat> pixelFormatOpt = PixelFormat.fromString(asciiUpper(parts[1]));
 			if (!pixelFormatOpt.isPresent()) {
 				ShaderLogger.LOGGER.error("Invalid pixel format for custom image {}: {}", imageName, parts[1]);
 				return;
 			}
 			final PixelFormat pixelFormat = pixelFormatOpt.get();
 
-			final Optional<InternalTextureFormat> internalFormatOpt = InternalTextureFormat.fromString(parts[2].toUpperCase(Locale.ROOT));
+			final Optional<InternalTextureFormat> internalFormatOpt = InternalTextureFormat.fromString(asciiUpper(parts[2]));
 			if (!internalFormatOpt.isPresent()) {
 				ShaderLogger.LOGGER.error("Invalid internal format for custom image {}: {}", imageName, parts[2]);
 				return;
 			}
 			final InternalTextureFormat internalFormat = internalFormatOpt.get();
 
-			final Optional<PixelType> pixelTypeOpt = PixelType.fromString(parts[3].toUpperCase(Locale.ROOT));
+			final Optional<PixelType> pixelTypeOpt = PixelType.fromString(asciiUpper(parts[3]));
 			if (!pixelTypeOpt.isPresent()) {
 				ShaderLogger.LOGGER.error("Invalid pixel type for custom image {}: {}", imageName, parts[3]);
 				return;
