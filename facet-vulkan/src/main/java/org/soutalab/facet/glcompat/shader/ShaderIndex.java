@@ -124,25 +124,39 @@ public final class ShaderIndex {
         return args < 0 ? text : text.substring(0, args);
     }
 
-    private static void collectIdentifiers(String text, Set<String> out) {
+    // GLSL identifiers write ASCII letters, digits and underscores.
+    // Character.isLetter/isLetterOrDigit also accept Unicode letters
+    // and decimal digits, so a directive reference spelled with one
+    // glued to the name ("myFunc\u00e9", "myFunc\u0662") was collected
+    // whole and never matched the ASCII prototype it references: the
+    // rename guard in GlslVulkanPreprocess missed it and renamed the
+    // function while the macro body still called the old name, where
+    // the same reference ending at ASCII punctuation blocks the rename.
+    static void collectIdentifiers(String text, Set<String> out) {
         if (text == null) return;
         final int len = text.length();
         int i = 0;
         while (i < len) {
             final char c = text.charAt(i);
-            if (c != '_' && !Character.isLetter(c)) {
+            if (!isAsciiIdentifierStart(c)) {
                 i++;
                 continue;
             }
             int end = i + 1;
-            while (end < len) {
-                final char n = text.charAt(end);
-                if (n != '_' && !Character.isLetterOrDigit(n)) break;
+            while (end < len && isAsciiIdentifierPart(text.charAt(end))) {
                 end++;
             }
             out.add(text.substring(i, end));
             i = end;
         }
+    }
+
+    private static boolean isAsciiIdentifierStart(char c) {
+        return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    }
+
+    private static boolean isAsciiIdentifierPart(char c) {
+        return isAsciiIdentifierStart(c) || (c >= '0' && c <= '9');
     }
 
     public static String calleeName(GLSLParser.Postfix_expressionContext call) {
