@@ -125,6 +125,21 @@ class HudCacheControllerBatchingTest {
 
         @Override public long cyclesCompleted() { return this.cycles; }
         @Override public void invalidateStructural() { this.structuralInvalidations++; }
+        int currentElementSlot = -1;
+        String currentElementName;
+        int elementClears;
+
+        @Override public void noteCurrentElement(int slot, String name) {
+            this.currentElementSlot = slot;
+            this.currentElementName = name;
+        }
+
+        @Override public void clearCurrentElement() {
+            this.currentElementSlot = -1;
+            this.currentElementName = null;
+            this.elementClears++;
+        }
+
         @Override public void noteLiveElementDraw() { this.liveDraws++; }
         @Override public void noteCachedElementCapture() { this.captures++; }
         @Override public void noteCachedElementSkip() { this.cachedSkips++; }
@@ -1169,6 +1184,58 @@ class HudCacheControllerBatchingTest {
         SubscribeEvent annotation = postMethod.getAnnotation(SubscribeEvent.class);
         assertEquals(EventPriority.HIGHEST, annotation.priority(),
                 "per-element Post handlers keep HIGHEST priority so no Post event can observe a stale redirect state");
+    }
+
+    // The annotation's priority is the contract here: Forge's bus orders Post
+    // listeners by it, and the attribution extension (q-2571) is exactly the
+    // statement that the element window outlives every ordinary Post listener.
+    @Test
+    void onOverlayPostCloseRunsAtLowestPriority() throws Exception {
+        Method closeMethod = HudCacheController.class.getMethod(
+                "onOverlayPostClose", RenderGameOverlayEvent.Post.class);
+        SubscribeEvent annotation = closeMethod.getAnnotation(SubscribeEvent.class);
+        assertEquals(EventPriority.LOWEST, annotation.priority(),
+                "the element window must close only after all Post listeners for the element drew");
+    }
+
+    @Test
+    void postListenersDrawInsideTheElementWindowUntilPostClose() {
+        // Bus order simulated by hand: Facet's HIGHEST Post seat, then another
+        // mod's Post listener draw (the MiniMapOverlayHandler seat), then
+        // Facet's LOWEST close. The mod draw must still see the element window
+        // open, so the recorder attributes its groups to ALL, not NONE.
+        RecordingBridge bridge = new RecordingBridge();
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+
+        controller.beforePostAll();
+        assertEquals(ElementType.ALL.ordinal(), bridge.currentElementSlot,
+                "beforePostAll opens the ALL window");
+
+        controller.onOverlayPost(post(ElementType.ALL));
+        assertEquals(ElementType.ALL.ordinal(), bridge.currentElementSlot,
+                "the HIGHEST Post seat must not close the window before mod Post listeners draw");
+        assertEquals(0, bridge.elementClears);
+
+        controller.onOverlayPostClose(post(ElementType.ALL));
+        assertEquals(-1, bridge.currentElementSlot,
+                "the LOWEST close ends the element window after the Post dispatch");
+        assertEquals(1, bridge.elementClears);
+    }
+
+    @Test
+    void bossInfoPostCloseDoesNotClearTheOuterBossHealthWindow() {
+        RecordingBridge bridge = new RecordingBridge();
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+
+        controller.onOverlayPre(pre(ElementType.BOSSHEALTH));
+        assertEquals(ElementType.BOSSHEALTH.ordinal(), bridge.currentElementSlot);
+        controller.onOverlayPostClose(post(ElementType.BOSSINFO));
+        assertEquals(ElementType.BOSSHEALTH.ordinal(), bridge.currentElementSlot,
+                "a nested BOSSINFO Post must not re-attribute the outer element's groups to NONE");
+        controller.onOverlayPostClose(post(ElementType.BOSSHEALTH));
+        assertEquals(-1, bridge.currentElementSlot);
     }
 
     /**
