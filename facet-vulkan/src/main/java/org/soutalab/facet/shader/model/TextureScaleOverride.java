@@ -11,7 +11,7 @@ public class TextureScaleOverride {
 			this.isXRelative = true;
 			requirePositive(this.relativeX > 0.0f && Float.isFinite(this.relativeX), xValue);
 		} else {
-			this.sizeX = Integer.parseInt(xValue);
+			this.sizeX = parseAbsolute(xValue);
 			this.isXRelative = false;
 			requirePositive(this.sizeX > 0, xValue);
 		}
@@ -21,7 +21,7 @@ public class TextureScaleOverride {
 			this.isYRelative = true;
 			requirePositive(this.relativeY > 0.0f && Float.isFinite(this.relativeY), yValue);
 		} else {
-			this.sizeY = Integer.parseInt(yValue);
+			this.sizeY = parseAbsolute(yValue);
 			this.isYRelative = false;
 			requirePositive(this.sizeY > 0, yValue);
 		}
@@ -42,7 +42,71 @@ public class TextureScaleOverride {
 						|| isPad(trimmed.charAt(trimmed.length() - 1)))) {
 			throw new NumberFormatException("padded relative size: " + value);
 		}
+		if (!isPlainDecimal(trimmed)) {
+			throw new NumberFormatException("not a plain relative size: " + value);
+		}
 		return Float.parseFloat(trimmed);
+	}
+
+	/**
+	 * The absolute form is plain digits: {@link Integer#parseInt} alone
+	 * would also accept a leading {@code +}, landing {@code +512} as the
+	 * canonical size even though the {@code size.buffer} grammar writes
+	 * plain digits, like the tile-index and CIT list-index grammars
+	 * beside it. A signed or padded spelling is garbled and refuses.
+	 */
+	private static int parseAbsolute(String value) {
+		for (int i = 0; i < value.length(); i++) {
+			char c = value.charAt(i);
+			if (c < '0' || c > '9') {
+				throw new NumberFormatException("not a plain absolute size: " + value);
+			}
+		}
+		return Integer.parseInt(value);
+	}
+
+	/**
+	 * The relative form is a plain decimal: {@link Float#parseFloat}
+	 * alone would also accept hex floats ({@code 0x1.0p1}), an
+	 * {@code f}/{@code d} suffix ({@code 0.5f}) and a leading {@code +},
+	 * landing each as the canonical relative size. Digits with one dot
+	 * and an optional decimal exponent only; {@code .5} and {@code 5.}
+	 * stay accepted, a sign does not (sizes are positive, refused
+	 * below either way).
+	 */
+	private static boolean isPlainDecimal(String value) {
+		int i = 0;
+		boolean digits = false;
+		while (i < value.length() && value.charAt(i) >= '0' && value.charAt(i) <= '9') {
+			i++;
+			digits = true;
+		}
+		if (i >= value.length() || value.charAt(i) != '.') {
+			return false;
+		}
+		i++;
+		while (i < value.length() && value.charAt(i) >= '0' && value.charAt(i) <= '9') {
+			i++;
+			digits = true;
+		}
+		if (!digits) {
+			return false;
+		}
+		if (i < value.length() && (value.charAt(i) == 'e' || value.charAt(i) == 'E')) {
+			i++;
+			if (i < value.length() && (value.charAt(i) == '+' || value.charAt(i) == '-')) {
+				i++;
+			}
+			boolean exponentDigits = false;
+			while (i < value.length() && value.charAt(i) >= '0' && value.charAt(i) <= '9') {
+				i++;
+				exponentDigits = true;
+			}
+			if (!exponentDigits) {
+				return false;
+			}
+		}
+		return i == value.length();
 	}
 
 	private static boolean isPad(char c) {
