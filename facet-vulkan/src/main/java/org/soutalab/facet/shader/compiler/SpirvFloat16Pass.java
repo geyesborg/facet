@@ -966,10 +966,16 @@ public final class SpirvFloat16Pass {
         };
     }
 
+    /**
+     * {@code Fract} is absent on purpose. Its result is bounded but its argument is not: a dither
+     * pattern such as {@code fract(y * y * 0.75)} passes 65504 by screen row 296, and converting it
+     * to FP16 first turns it into infinity and the result into NaN. Below that the conversion
+     * already rounds away the fraction. The result still feeds FP16 maths downstream.
+     */
     private static boolean isTier1GlslFp16(int extOp) {
         return switch (extOp) {
             case GLSL_ROUND, GLSL_ROUND_EVEN, GLSL_TRUNC, GLSL_FABS, GLSL_FSIGN,
-                    GLSL_FLOOR, GLSL_CEIL, GLSL_FRACT, GLSL_RADIANS, GLSL_DEGREES,
+                    GLSL_FLOOR, GLSL_CEIL, GLSL_RADIANS, GLSL_DEGREES,
                     GLSL_SQRT, GLSL_INVERSE_SQRT,
                     GLSL_FMIN, GLSL_FMAX, GLSL_FCLAMP, GLSL_FMIX,
                     GLSL_STEP, GLSL_SMOOTHSTEP, GLSL_FMA,
