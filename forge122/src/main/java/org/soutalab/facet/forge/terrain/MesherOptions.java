@@ -1,5 +1,6 @@
 package org.soutalab.facet.forge.terrain;
 
+import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.core.shader.TerrainVertexRequirements;
 
 import java.util.Objects;
@@ -35,13 +36,29 @@ public record MesherOptions(
             new MesherOptions(NativeLeafCulling.Mode.DEFAULT, false,
                     TerrainVertexRequirements.NONE, true);
 
+    /** The K2 diagnostic-arm switch: greedy merging on unless this reads off. */
+    static final String GREEDY_PROPERTY = "facet.terrain.greedy";
+
+    /**
+     * Whether {@code -Dfacet.terrain.greedy} disables greedy merging, in the shared
+     * {@link DebugProps} switch grammar: {@code 0} and {@code false} (any case, surrounding
+     * ASCII whitespace ignored) disable; absent, {@code 1}/{@code true} and unrecognised
+     * values do not, so the leg arm can only turn merging off, never force it on over the
+     * settings seat. Both readers (here and the driver's build options) ask this one
+     * question, so the two cannot drift onto different spellings again.
+     */
+    static boolean greedyPropertyDisables() {
+        return !DebugProps.bool(GREEDY_PROPERTY, true);
+    }
+
     /**
      * The driver's pack-OFF options, with the K2 switch read from
-     * {@code -Dfacet.terrain.greedy}: only the exact value {@code false} disables greedy
-     * merging; an absent or unreadable property is {@link #PACK_OFF} itself.
+     * {@code -Dfacet.terrain.greedy}: a value that reads off in the {@link DebugProps}
+     * grammar disables greedy merging; an absent or unreadable property is
+     * {@link #PACK_OFF} itself.
      */
     public static MesherOptions packOffFromProperty() {
-        if (!"false".equals(System.getProperty("facet.terrain.greedy"))) {
+        if (!greedyPropertyDisables()) {
             return PACK_OFF;
         }
         return new MesherOptions(PACK_OFF.leafMode(), PACK_OFF.packInUse(),
