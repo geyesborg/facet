@@ -322,6 +322,41 @@ class HudCacheRuntimeContractTest {
     }
 
     @Test
+    void depthLiveNoneGroupsAreSplitByCallSiteTag() {
+        HudCacheRuntime.configure(true, 20);
+        // HEAD_MAIN: no element window has opened yet this frame, no redirect, no screen.
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, false,
+                HudCacheRuntime.NO_ELEMENT, HudCacheRuntime.currentSiteTag(false, false));
+        // MID_MAIN: an element window opened and closed before this group opened.
+        HudCacheRuntime.noteCurrentElement(3, "HEALTH");
+        HudCacheRuntime.clearCurrentElement();
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, false,
+                HudCacheRuntime.NO_ELEMENT, HudCacheRuntime.currentSiteTag(false, false));
+        // A second clear with no window open is the frame-head clear: HEAD again,
+        // now under redirect + screen.
+        HudCacheRuntime.clearCurrentElement();
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, false,
+                HudCacheRuntime.NO_ELEMENT, HudCacheRuntime.currentSiteTag(true, true));
+        assertEquals(1L, HudCacheRuntime.groupsDepthLiveNoneForSite(0));
+        assertEquals(1L, HudCacheRuntime.groupsDepthLiveNoneForSite(1));
+        assertEquals(1L, HudCacheRuntime.groupsDepthLiveNoneForSite(6));
+        // Element-attributed and captured-route groups never enter the NONE site split.
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, false, 3,
+                HudCacheRuntime.currentSiteTag(false, false));
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, true,
+                HudCacheRuntime.NO_ELEMENT, HudCacheRuntime.currentSiteTag(false, false));
+        long siteSum = 0L;
+        for (int tag = 0; tag < 8; tag++) {
+            siteSum += HudCacheRuntime.groupsDepthLiveNoneForSite(tag);
+        }
+        assertEquals(3L, siteSum);
+        assertEquals(siteSum, HudCacheRuntime.groupsDepthLiveForElement(HudCacheRuntime.NO_ELEMENT));
+        String line = HudCacheRuntime.hudCacheLine();
+        assertTrue(line.contains(
+                "depthLiveNoneBySite=HEAD_MAIN:1,MID_MAIN:1,HEAD_SCREEN_REDIR:1"), line);
+    }
+
+    @Test
     void perGroupClassCounterIsExactAndDoesNotAllocate() {
         // The recorder calls noteGuiGroupClass once per gui group, every frame. The counts are
         // cumulative, so they leave the Long.valueOf cache (-128..127) within a few frames; past that

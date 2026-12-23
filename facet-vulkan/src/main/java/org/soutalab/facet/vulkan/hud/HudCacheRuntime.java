@@ -322,6 +322,26 @@ public final class HudCacheRuntime {
     private static final String[] ELEMENT_NAMES = new String[MAX_ELEMENT_SLOTS];
     private static int currentElement = NO_ELEMENT;
 
+    /**
+     * Call-site census for the NONE bucket (q-2517): the per-element split attributed
+     * 99.4% of live DEPTH groups to NONE at both attribution points (close time and
+     * group-open snapshot), so the population is not drawn inside any overlay element
+     * window at all. This split says where a NONE group opened instead, from three
+     * coarse facts snapshotted by the recorder at group open: whether an element
+     * window had already opened this frame (MID) or not (HEAD), whether the back-face
+     * redirect was active (REDIR), and whether a GuiScreen bracket was open (SCREEN).
+     * HEAD_MAIN/MID_MAIN groups are the direct-draw population (mod hooks that bypass
+     * the element event, or GuiIngameForge draws outside its element loop); REDIR
+     * groups opened under the redirect but still closed live on main, which is the
+     * capture/composite-adjacent population. Primitive array again, indexed by tag.
+     */
+    static final int SITE_TAG_COUNT = 8;
+    private static final long[] DEPTH_LIVE_NONE_BY_SITE = new long[SITE_TAG_COUNT];
+    private static final String[] SITE_TAG_NAMES = {
+            "HEAD_MAIN", "MID_MAIN", "HEAD_SCREEN", "MID_SCREEN",
+            "HEAD_REDIR", "MID_REDIR", "HEAD_SCREEN_REDIR", "MID_SCREEN_REDIR"};
+    private static boolean elementWindowOpened;
+
     static {
         ELEMENT_NAMES[NO_ELEMENT] = "NONE";
     }
@@ -333,6 +353,7 @@ public final class HudCacheRuntime {
             return;
         }
         currentElement = slot;
+        elementWindowOpened = true;
         if (name != null) {
             ELEMENT_NAMES[slot] = name;
         }
@@ -340,7 +361,44 @@ public final class HudCacheRuntime {
 
     /** The forge controller's feed: the element draw window closed (or a frame boundary). */
     public static synchronized void clearCurrentElement() {
+        if (currentElement == NO_ELEMENT) {
+            // A clear with no window open is the frame-head clear (the controller
+            // calls this at the head of func_175180_a as well as at each Post):
+            // the next NONE group opens before this frame's first element window.
+            elementWindowOpened = false;
+        }
         currentElement = NO_ELEMENT;
+    }
+
+    /**
+     * {@return the call-site tag for a gui group opening now}: bit 0 MID (an element
+     * window already opened this frame), bit 1 SCREEN (a GuiScreen bracket is open),
+     * bit 2 REDIR (the back-face redirect is active). The recorder snapshots this at
+     * group open alongside the element slot, for the same reason: the facts at close
+     * time describe the flush, not the draw.
+     */
+    public static synchronized int currentSiteTag(boolean redirect, boolean screenSection) {
+        return (elementWindowOpened ? 1 : 0) | (screenSection ? 2 : 0) | (redirect ? 4 : 0);
+    }
+
+    /** {@return how many live DEPTH groups attributed to NONE opened under {@code siteTag}}. */
+    public static synchronized long groupsDepthLiveNoneForSite(int siteTag) {
+        return siteTag < 0 || siteTag >= SITE_TAG_COUNT ? 0L : DEPTH_LIVE_NONE_BY_SITE[siteTag];
+    }
+
+    /** {@return the census rendering of the NONE call-site split, nonzero tags only}. */
+    static synchronized String depthLiveNoneBySiteLine() {
+        StringBuilder out = new StringBuilder();
+        for (int tag = 0; tag < SITE_TAG_COUNT; tag++) {
+            if (DEPTH_LIVE_NONE_BY_SITE[tag] == 0L) {
+                continue;
+            }
+            if (out.length() > 0) {
+                out.append(',');
+            }
+            out.append(SITE_TAG_NAMES[tag]).append(':').append(DEPTH_LIVE_NONE_BY_SITE[tag]);
+        }
+        return out.toString();
     }
 
     /**
@@ -513,6 +571,20 @@ public final class HudCacheRuntime {
      */
     public static synchronized void noteGuiGroupClass(HudGroupClass.Category category,
                                                       boolean capturedRoute, int elementSlot) {
+        // No recorder snapshot: fall back to the facts readable now (the runtime's own
+        // redirect state; the screen bracket is the recorder's to know).
+        noteGuiGroupClass(category, capturedRoute, elementSlot,
+                currentSiteTag(redirectActive, false));
+    }
+
+    /**
+     * Call-site form: {@code siteTag} is the tag snapshotted by the recorder when the
+     * group opened (see {@link #currentSiteTag}). Only live DEPTH groups attributed to
+     * NONE are split by site: they are the population the element split could not name.
+     */
+    public static synchronized void noteGuiGroupClass(HudGroupClass.Category category,
+                                                      boolean capturedRoute, int elementSlot,
+                                                      int siteTag) {
         if (!enabled) {
             return;
         }
@@ -527,8 +599,13 @@ public final class HudCacheRuntime {
                     groupsDepthCaptured++;
                 } else {
                     groupsDepthLive++;
-                    DEPTH_LIVE_BY_ELEMENT[elementSlot >= 0 && elementSlot < MAX_ELEMENT_SLOTS
-                            ? elementSlot : NO_ELEMENT]++;
+                    int slot = elementSlot >= 0 && elementSlot < MAX_ELEMENT_SLOTS
+                            ? elementSlot : NO_ELEMENT;
+                    DEPTH_LIVE_BY_ELEMENT[slot]++;
+                    if (slot == NO_ELEMENT) {
+                        DEPTH_LIVE_NONE_BY_SITE[siteTag >= 0 && siteTag < SITE_TAG_COUNT
+                                ? siteTag : 0]++;
+                    }
                 }
             }
         }
@@ -973,6 +1050,7 @@ public final class HudCacheRuntime {
                 + " groupsDepthLive=" + groupsDepthLive
                 + " groupsDepthCaptured=" + groupsDepthCaptured
                 + " depthLiveByElement=" + depthLiveByElementLine()
+                + " depthLiveNoneBySite=" + depthLiveNoneBySiteLine()
                 + " groupsMask=" + GROUP_CLASSES[HudGroupClass.Category.MASK.ordinal()]
                 + " groupsTarget=" + GROUP_CLASSES[HudGroupClass.Category.TARGET.ordinal()]
                 + " groupsBlend=" + GROUP_CLASSES[HudGroupClass.Category.BLEND.ordinal()]
@@ -1030,6 +1108,8 @@ public final class HudCacheRuntime {
         groupsDepthLive = 0L;
         groupsDepthCaptured = 0L;
         java.util.Arrays.fill(DEPTH_LIVE_BY_ELEMENT, 0L);
+        java.util.Arrays.fill(DEPTH_LIVE_NONE_BY_SITE, 0L);
+        elementWindowOpened = false;
         java.util.Arrays.fill(ELEMENT_NAMES, null);
         ELEMENT_NAMES[NO_ELEMENT] = "NONE";
         currentElement = NO_ELEMENT;
