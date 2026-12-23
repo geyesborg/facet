@@ -534,6 +534,10 @@ public final class SpirvFloat16Pass {
 
         // Forward propagation from hard FP32 sources (depth, FragCoord, matrices, loop phis).
         // Stops at range-clamping barriers (FClamp, SmoothStep, Step, Fract, Normalize) and bool comparisons.
+        // The walk keeps its own visited set: fp32Protected also holds what the backward walk marked, and
+        // stopping there leaves the other uses of a depth that is also a matrix or coordinate operand in FP16.
+        boolean[] forwardVisited = new boolean[bound];
+        for (int id : fwdQueue) forwardVisited[id] = true;
         while (!fwdQueue.isEmpty()) {
             int id = fwdQueue.poll();
             List<Integer> useList = uses[id];
@@ -549,7 +553,11 @@ public final class SpirvFloat16Pass {
                 if (op == OP_EXT_INST && ins[3] == glslExtId && isRangeBarrierGlsl(ins[4])) {
                     continue; // Clamped/normalized output is bounded -> safe for FP16 downstream!
                 }
-                markQueue(rid, fp32Protected, fwdQueue);
+                if (op == OP_EXT_INST && ins[3] == glslExtId && !isTier1GlslFp16(ins[4])) {
+                    continue; // Tier-2/Tier-3 ops are FP32 themselves and do not taint downstream (see seeds).
+                }
+                fp32Protected[rid] = true;
+                markQueue(rid, forwardVisited, fwdQueue);
             }
         }
 
