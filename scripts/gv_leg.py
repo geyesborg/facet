@@ -193,6 +193,7 @@ HARNESS_KEYS = {
     "facet.vulkan.controlProbeCount": "controlProbeCount",
     "facet.vulkan.controlProbeDir": "controlProbeDir",
     "facet.vulkan.controlProbeLong": "controlProbeLong",
+    "facet.vulkan.oneProbeBool": "oneProbeBool",
     "facet.debug.markTrace": "markTrace",
 }
 
