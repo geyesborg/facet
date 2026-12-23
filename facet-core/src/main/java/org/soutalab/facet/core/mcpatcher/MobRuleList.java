@@ -193,11 +193,15 @@ public final class MobRuleList {
     }
 
     /**
-     * Canonicalizes a biome identifier: lowercase (root locale) with
+     * Canonicalizes a biome identifier: ASCII lowercase with
      * whitespace, {@code _}, and {@code -} removed, so the legacy pack
      * spelling {@code ExtremeHills} and the registry id
      * {@code minecraft:extreme_hills} compare equal once the namespace is
-     * stripped (see {@link #stripNamespace}).
+     * stripped (see {@link #stripNamespace}). ASCII-only:
+     * {@link Character#toLowerCase} also folds the Kelvin sign
+     * (U+212A) to {@code k}, so a Kelvin-sign {@code darkforest} token landed
+     * as {@code darkforest} instead of staying a differing name like
+     * other Unicode spellings.
      */
     public static String normalizeBiome(String biome) {
         if (biome == null) {
@@ -207,7 +211,7 @@ public final class MobRuleList {
         for (int i = 0; i < biome.length(); i++) {
             char c = biome.charAt(i);
             if (!isAsciiWhitespace(c) && c != '_' && c != '-') {
-                out.append(Character.toLowerCase(c));
+                out.append(c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c);
             }
         }
         return out.toString();
