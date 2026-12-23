@@ -359,8 +359,61 @@ public final class HudCacheRuntime {
         }
     }
 
+    /**
+     * Overlay dispatch surround (q-2580): the depth of {@code GuiIngameForge.pre} /
+     * {@code post} bus dispatches currently in flight, driven by the forge
+     * controller from the mixin seats on those funnels. The 2026-12-24 census leg
+     * (facet-4564census-leg-0523) proved the whole NONE live DEPTH population
+     * (75,057 groups) opens under one overlay Post listener
+     * ({@code MiniMapOverlayHandler@EVENTBUS_OVERLAY}), yet the per-element
+     * window closed mid-dispatch at the controller's LOWEST Post seat, so any
+     * listener running after that seat in the same dispatch attributed to NONE.
+     * While a dispatch surround is open, an element clear is therefore deferred
+     * until the outermost dispatch ends: the window covers the whole dispatch,
+     * not just the part before the LOWEST seat.
+     */
+    private static int overlayDispatchDepth;
+    private static boolean pendingElementClear;
+
+    /** The forge controller's feed: one overlay bus dispatch began. */
+    public static synchronized void noteOverlayDispatchBegin() {
+        overlayDispatchDepth++;
+    }
+
+    /** The forge controller's feed: one overlay bus dispatch ended. */
+    public static synchronized void noteOverlayDispatchEnd() {
+        if (overlayDispatchDepth > 0) {
+            overlayDispatchDepth--;
+        }
+        if (overlayDispatchDepth == 0 && pendingElementClear) {
+            pendingElementClear = false;
+            clearCurrentElementNow();
+        }
+    }
+
+    /**
+     * Frame-boundary reset of the dispatch surround: a dispatch whose end seat
+     * never ran (a cancelled Post(ALL), a throwing listener) must not leak its
+     * depth or a deferred clear into the next frame.
+     */
+    public static synchronized void resetOverlayDispatch() {
+        overlayDispatchDepth = 0;
+        pendingElementClear = false;
+    }
+
     /** The forge controller's feed: the element draw window closed (or a frame boundary). */
     public static synchronized void clearCurrentElement() {
+        if (overlayDispatchDepth > 0) {
+            // Inside a dispatch surround the close is deferred to the surround's
+            // end (see noteOverlayDispatchBegin): listeners still to run in this
+            // dispatch draw under the element they post-process.
+            pendingElementClear = true;
+            return;
+        }
+        clearCurrentElementNow();
+    }
+
+    private static void clearCurrentElementNow() {
         if (currentElement == NO_ELEMENT) {
             // A clear with no window open is the frame-head clear (the controller
             // calls this at the head of func_175180_a as well as at each Post):
@@ -1321,6 +1374,8 @@ public final class HudCacheRuntime {
         java.util.Arrays.fill(depthLiveNoneCallerCounts, 0L);
         depthLiveNoneCallerSize = 0;
         elementWindowOpened = false;
+        overlayDispatchDepth = 0;
+        pendingElementClear = false;
         java.util.Arrays.fill(ELEMENT_NAMES, null);
         ELEMENT_NAMES[NO_ELEMENT] = "NONE";
         currentElement = NO_ELEMENT;

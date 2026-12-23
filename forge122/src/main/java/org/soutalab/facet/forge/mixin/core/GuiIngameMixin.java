@@ -47,6 +47,39 @@ public abstract class GuiIngameMixin {
      * immediately before the listeners run. {@code RenderGameOverlayEvent.Post} is not
      * {@code @Cancelable}, so this mixin seat is the only place the skip is possible.
      */
+    /**
+     * HUD cache dispatch surround (q-2580): {@code GuiIngameForge.pre} and
+     * {@code post} are the two funnels every {@code RenderGameOverlayEvent}
+     * dispatch runs through, so bracketing them brackets the dispatch whole -
+     * including listeners that run before the controller's HIGHEST Pre seat or
+     * after its LOWEST Post seat, whose draws the per-element window previously
+     * missed and the census filed under NONE (75,057 groups, all
+     * {@code MiniMapOverlayHandler@EVENTBUS_OVERLAY}, facet-4564census-leg-0523).
+     */
+    @Inject(method = "pre", at = @At("HEAD"), remap = false, require = 0)
+    private void facet$hudCachePreSurroundBegin(RenderGameOverlayEvent.ElementType type,
+            org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<Boolean> info) {
+        org.soutalab.facet.forge.hud.HudCacheController.INSTANCE.overlayDispatchBegin(type);
+    }
+
+    @Inject(method = "pre", at = @At("RETURN"), remap = false, require = 0)
+    private void facet$hudCachePreSurroundEnd(RenderGameOverlayEvent.ElementType type,
+            org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<Boolean> info) {
+        org.soutalab.facet.forge.hud.HudCacheController.INSTANCE.overlayDispatchEnd(type);
+    }
+
+    @Inject(method = "post", at = @At("HEAD"), remap = false, require = 0)
+    private void facet$hudCachePostSurroundBegin(RenderGameOverlayEvent.ElementType type,
+            org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
+        org.soutalab.facet.forge.hud.HudCacheController.INSTANCE.overlayDispatchBegin(type);
+    }
+
+    @Inject(method = "post", at = @At("RETURN"), remap = false, require = 0)
+    private void facet$hudCachePostSurroundEnd(RenderGameOverlayEvent.ElementType type,
+            org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
+        org.soutalab.facet.forge.hud.HudCacheController.INSTANCE.overlayDispatchEnd(type);
+    }
+
     @Inject(method = "post", at = @At("HEAD"), cancellable = true, remap = false, require = 0)
     private void facet$hudCachePostAll(RenderGameOverlayEvent.ElementType type,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {

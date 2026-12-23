@@ -77,6 +77,15 @@ public final class HudCacheController {
         /** Closes the element draw window opened by {@link #noteCurrentElement}. */
         default void clearCurrentElement() {
         }
+        /** Opens an overlay dispatch surround (q-2580, see HudCacheRuntime). */
+        default void noteOverlayDispatchBegin() {
+        }
+        /** Closes an overlay dispatch surround opened by {@link #noteOverlayDispatchBegin}. */
+        default void noteOverlayDispatchEnd() {
+        }
+        /** Resets a leaked overlay dispatch surround at the frame boundary. */
+        default void resetOverlayDispatch() {
+        }
         void noteCachedElementCapture();
         void noteCachedElementSkip();
         void noteGatedElementSkip();
@@ -177,6 +186,21 @@ public final class HudCacheController {
         @Override
         public void clearCurrentElement() {
             HudCacheRuntime.clearCurrentElement();
+        }
+
+        @Override
+        public void noteOverlayDispatchBegin() {
+            HudCacheRuntime.noteOverlayDispatchBegin();
+        }
+
+        @Override
+        public void noteOverlayDispatchEnd() {
+            HudCacheRuntime.noteOverlayDispatchEnd();
+        }
+
+        @Override
+        public void resetOverlayDispatch() {
+            HudCacheRuntime.resetOverlayDispatch();
         }
 
         @Override
@@ -749,6 +773,39 @@ public final class HudCacheController {
     }
 
     /**
+     * Overlay dispatch surround, opened by {@code GuiIngameMixin} at the head of
+     * every {@code GuiIngameForge.pre} / {@code post} bus dispatch (q-2580): the
+     * element window opens before the dispatch's first listener runs - a Pre
+     * listener at HIGHEST registered before this controller previously drew
+     * before {@link #onOverlayPre} opened it - and, through the runtime's
+     * deferred clear, stays open until the dispatch returns, so a Post listener
+     * running after {@link #onOverlayPostClose}'s LOWEST seat still attributes
+     * to the element it post-processes instead of NONE. The census leg of
+     * 2026-12-24 (facet-4564census-leg-0523) showed the entire NONE population
+     * (75,057 groups, {@code MiniMapOverlayHandler@EVENTBUS_OVERLAY}) lives in
+     * an overlay dispatch the old window did not cover whole. Attribution
+     * only: no cancel, redirect or skip decision changes here. BOSSINFO is
+     * nested inside BOSSHEALTH's dispatch and must not re-surround it.
+     */
+    public void overlayDispatchBegin(RenderGameOverlayEvent.ElementType type) {
+        if (type == RenderGameOverlayEvent.ElementType.BOSSINFO) {
+            return;
+        }
+        this.bridge.noteOverlayDispatchBegin();
+        if (this.active) {
+            this.bridge.noteCurrentElement(type.ordinal(), type.name());
+        }
+    }
+
+    /** The closing half of {@link #overlayDispatchBegin}. */
+    public void overlayDispatchEnd(RenderGameOverlayEvent.ElementType type) {
+        if (type == RenderGameOverlayEvent.ElementType.BOSSINFO) {
+            return;
+        }
+        this.bridge.noteOverlayDispatchEnd();
+    }
+
+    /**
      * Called by {@code GuiIngameMixin} immediately before a non-skipped {@code Post(ALL)} bus
      * post: on a MISS (rebuilding) frame the redirect (re-)enters the back face so Post(ALL)
      * listeners drawing to the main target are captured; when Post(ALL) is user-excluded or the
@@ -994,6 +1051,7 @@ public final class HudCacheController {
         this.hotbarDrawDepth = 0;
         this.hotbarDrawAnimated = false;
         this.bridge.setRedirectToBackFace(false);
+        this.bridge.resetOverlayDispatch();
         this.bridge.clearCurrentElement();
         if (!Boolean.TRUE.equals(enabledOverride)) {
             // A disable defers the face-image release to the next frame head; this
