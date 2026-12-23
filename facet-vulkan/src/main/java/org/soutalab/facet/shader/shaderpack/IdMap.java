@@ -373,12 +373,32 @@ public class IdMap {
      * garbled like the signed-zero CIT/CTM/Mob values: parseInt lands it
      * as id 0, so the negative-id refusal below, which reads the parsed
      * value, never sees it. Plain {@code 0} and the deliberate
-     * {@code +100} alternate spelling keep parsing.
+     * {@code +100} alternate spelling keep parsing. Digits are ASCII
+     * only, like the key prefixes: a Unicode-digit spelling drops as
+     * garbled instead of installing as the canonical id.
      */
     private static Integer parseMaterialId(String text) {
         if (text.startsWith("-") && text.length() > 1
                 && text.substring(1).chars().allMatch(c -> c == '0')) {
             return null;
+        }
+        // ASCII digits only: Integer.parseInt alone also accepts Unicode
+        // decimal digits (Character.digit: Arabic-Indic, fullwidth,
+        // Devanagari), so a Properties-escaped block.\u0661\u0660\u0660
+        // installed as id 100 and block.-\u0660 slipped past the
+        // signed-zero refusal above as id 0, instead of dropping as
+        // garbled like any other mistyped id. The optional ASCII sign
+        // and leading zeros parse as before, and overflow still throws
+        // into the malformed catch.
+        int start = text.startsWith("+") || text.startsWith("-") ? 1 : 0;
+        if (start == text.length()) {
+            return null;
+        }
+        for (int i = start; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c < '0' || c > '9') {
+                return null;
+            }
         }
         try {
             return Integer.parseInt(text);
