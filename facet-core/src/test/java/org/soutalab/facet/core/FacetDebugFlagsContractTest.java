@@ -192,6 +192,19 @@ final class FacetDebugFlagsContractTest {
     }
 
     @Test
+    void itemMeshCacheKeyIsARegisteredDirectProperty() {
+        // The item mesh cache kill switch is documented as
+        // -Dfacet.itemMeshCache=false and read directly with System.getProperty
+        // in RenderItemMixin.facet$itemMeshCacheEnabled. It was previously read
+        // only through probeString, which searches the -Dfacet.debug.probes
+        // token list, so a standalone -Dfacet.itemMeshCache=false never took
+        // effect. Registration is what keeps the direct read inside the
+        // minimal set this contract enforces.
+        assertTrue(FacetDebugFlags.REGISTERED_PROPERTIES.contains("facet.itemMeshCache"),
+                "facet.itemMeshCache must be registered");
+    }
+
+    @Test
     void hudFrontFaceReadbackKeyIsARegisteredDirectProperty() {
         // #1608 / q-facet-v040-1747: the HUD front-face readback's arming key is a direct
         // property read with DebugProps.bool in HudFrontFaceReadback, following the
