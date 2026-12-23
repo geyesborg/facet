@@ -41,6 +41,18 @@ final class GuiAbaMergeGateTest {
     }
 
     @Test
+    void emptyInterveningUnionIsDisjointFromEverything() {
+        // The reopen path (q-facet-v040-2582) unions the intervening batches into a
+        // rectangle that starts empty in the facet$rectEmpty form; with nothing drawn
+        // in between, any offered batch is disjoint from it.
+        float[] empty = {Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE};
+        float[] batch = {0.25f, 0.25f, 0.5f, 0.5f};
+        assertTrue(GuiAbaMergeGate.rectsDisjoint(batch, empty));
+        assertTrue(GuiAbaMergeGate.canMergeIntoSecondSlot(true, true, true, false,
+                GuiAbaMergeGate.rectsDisjoint(batch, empty)));
+    }
+
+    @Test
     void gateNeedsGuiSectionSwitchKeyAndInvisibility() {
         // Order-free path.
         assertTrue(GuiAbaMergeGate.canMergeIntoSecondSlot(true, true, true, true, false));

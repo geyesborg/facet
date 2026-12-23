@@ -4502,6 +4502,44 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     static final boolean GUI_ABA_SECOND_SLOT =
             org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.guiAbaSecondSlot");
 
+    /**
+     * The second slot itself (q-facet-v040-2582): the most recent group closed inside the GUI
+     * section while the kill switch above is on, parked beside the state its reopening needs
+     * that {@link ImmediateGroup} does not carry (the pre-remap projection, the clip depth mode,
+     * the light generation, the texture serial, the lightmap image). The parked group stays in
+     * {@code immediateGroups} until a reopen takes it back out; a flush that drains it first
+     * makes the reopen attempt fail at the removal, so a submitted group is never resurrected.
+     * {@code secondSlotInterveningRect} is the screen-rectangle union of every batch appended
+     * after the park - the B side of the A-B-A the gate judges against.
+     */
+    ImmediateGroup secondSlotGroup;
+
+    final float[] secondSlotProjection = new float[16];
+
+    int secondSlotClipDepthMode;
+
+    long secondSlotLightGeneration;
+
+    long secondSlotRasterVersion;
+
+    long secondSlotTextureSerial;
+
+    long secondSlotViewportKey;
+
+    org.soutalab.facet.vulkan.VulkanGlTexture secondSlotLightmapImage;
+
+    String secondSlotCensusStack;
+
+    int secondSlotElement;
+
+    int secondSlotSiteTag;
+
+    String secondSlotCallerKey;
+
+    final float[] secondSlotInterveningRect = {Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE};
+
+    final float[] secondSlotBatchRect = new float[4];
+
     /** The key of the group before the current one, kept only for the merge census's A-B-A count. */
     int censusPrevGroupFormatId = -1;
 
@@ -14600,6 +14638,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         this.groupChange.facet$textureAffineMoved(), this.groupChange.facet$fogMoved(), lightParamsMoved));
                 // A new matrix pair means a new group: mixing them is what placed geometry off-screen.
                 closeCurrentImmediateGroup();
+                // Phase 1 reopen (q-facet-v040-2582): when the parked second slot takes this
+                // offer, the whole creation block below is skipped - the group already exists.
+                boolean abaReopened = facet$tryReopenSecondSlot(formatId, boundTexture, stateKey, drawMode,
+                        offerPointSize, drawnLineWidth, prepared, state, retained, vertexAddress, vertexStride,
+                        vertexCount, offerUnit1Tint);
+                if (!abaReopened) {
                 if (GuiDrawCensus.ENABLED || GuiTexTrace.ENABLED) {
                     // The R-118 census's caller stack for the group opening here: this offer is its
                     // first batch, so the stack above the accept path names the drawing caller.
@@ -14960,6 +15004,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 this.currentGroupTextureIndex = -1;
                 this.currentGroupLightmapImage = this.lightmapTexture;
             }
+                }
             // Stage 12 marks the end of the block that prepares the batch and opens its group.
             facet$offerStage(12);
             if (offerBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("offGroupOpen");
@@ -15011,6 +15056,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // question it answers (how much of this work repeats frame to frame) is about the offers, not about which
             // of the two append paths they take.
             if (offerBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("offAppend");
+            if (this.secondSlotGroup != null) {
+                // The parked second slot's intervening union: every batch appended since the park
+                // is part of B for the reopen gate (q-facet-v040-2582).
+                facet$censusBatchRect(vertexAddress, vertexStride, vertexCount, this.secondSlotBatchRect);
+                facet$rectUnion(this.secondSlotInterveningRect, this.secondSlotBatchRect);
+            }
             if (MERGE_CENSUS && retained == null) {
                 // The open group's screen rectangle, the union of every batch it took (fast merge or not): what an
                 // A-B-A opening has to stay clear of to be merged back into A without changing the picture.
@@ -22613,6 +22664,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             facet$noteJmBracketGroup(group, groupVertices);
             facet$attachDeferredMainPreClear(group);
                     this.immediateGroups.add(group);
+            facet$stashSecondSlot(group);
             facet$offerToAsyncStream(group);
             if (this.currentGroupTarget != this.targetRegistry.mainIdentity()
                     && this.groupCloseDebugLines < 12) {
@@ -25161,10 +25213,159 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     /**
      * Phase 1 (q-facet-v040-2579): the production gate over the same terms the census
      * counts, so the census run also measures how many openings the second slot would
-     * have taken. The reopen itself is not wired yet; this count is its pre-registration
-     * evidence, not a behaviour change. Extracted from {@code submitImmediateBatchBody}
+     * have taken. The reopen is wired in {@code facet$tryReopenSecondSlot}
+     * (q-facet-v040-2582); this count remains the census-side evidence. Extracted from {@code submitImmediateBatchBody}
      * because that method is at the HugeMethodLimit (8000 bytes of bytecode).
      */
+    /**
+     * Parks the just-closed group as the second slot (q-facet-v040-2582), beside the reopen
+     * state {@link ImmediateGroup} does not carry. Called on every close; parks only inside the
+     * GUI section, only under the kill switch, and never for a group whose geometry is leased
+     * (retained) or carried by the async stream - those are not this recorder's to reopen.
+     */
+    void facet$stashSecondSlot(ImmediateGroup group) {
+        if (!GUI_ABA_SECOND_SLOT || this.asyncStream != null
+                || !org.soutalab.facet.vulkan.FramePassTimings.guiSectionActive()
+                || group.geometryLease != null || group.modelRun != null) {
+            return;
+        }
+        this.secondSlotGroup = group;
+        System.arraycopy(this.currentGroupProjection, 0, this.secondSlotProjection, 0, 16);
+        this.secondSlotClipDepthMode = this.currentGroupClipDepthMode;
+        this.secondSlotLightGeneration = this.currentGroupLightGeneration;
+        this.secondSlotRasterVersion = this.currentGroupRasterVersion;
+        this.secondSlotTextureSerial = this.currentGroupTextureSerial;
+        this.secondSlotViewportKey = this.currentGroupViewport;
+        this.secondSlotLightmapImage = this.currentGroupLightmapImage;
+        this.secondSlotCensusStack = this.currentGroupCensusStack;
+        this.secondSlotElement = this.currentGroupElement;
+        this.secondSlotSiteTag = this.currentGroupSiteTag;
+        this.secondSlotCallerKey = this.currentGroupCallerKey;
+        facet$rectEmpty(this.secondSlotInterveningRect);
+    }
+
+    /**
+     * The reopen itself (q-facet-v040-2582): if the parked second slot's group matches this
+     * offer on every term the creation block would have keyed the new group by, and
+     * {@link GuiAbaMergeGate} passes against the intervening batches' rectangle union, the
+     * parked group becomes the open group again and this offer appends to it. Any term that
+     * cannot be shown equal refuses - the fallback is the ordinary new group, never a guess.
+     * Extracted from {@code submitImmediateBatchBody} for the HugeMethodLimit, like the gate
+     * probe below.
+     */
+    boolean facet$tryReopenSecondSlot(int formatId, int boundTexture, long stateKey, int drawMode,
+            float offerPointSize, float drawnLineWidth, PreparedImmediate prepared, int[] state,
+            Object retained, long vertexAddress, int vertexStride, int vertexCount, float[] offerUnit1Tint) {
+        ImmediateGroup slot = this.secondSlotGroup;
+        if (slot == null || retained != null || prepared == null || state == null || slot.state == null
+                || slot.prepared == null) {
+            return false;
+        }
+        if (!GuiAbaMergeGate.keyMatches(slot.formatId, slot.texture, slot.stateKey,
+                formatId, boundTexture, stateKey)
+                || slot.drawMode != drawMode
+                || facet$pointSizesDiffer(slot.pointSize, offerPointSize)
+                || slot.lineWidth != drawnLineWidth
+                || slot.target != this.targetRegistry.currentIdentity()
+                || slot.prepared.pipeline != prepared.pipeline
+                || slot.prepared.descriptor != prepared.descriptor
+                || !java.util.Arrays.equals(slot.state, state)
+                || !java.util.Arrays.equals(this.secondSlotProjection, this.glProjection)
+                || (!slot.preTransformed && !java.util.Arrays.equals(slot.modelView, this.glModelView))
+                || this.secondSlotLightGeneration != this.immediateState.lightGeneration()
+                || this.secondSlotViewportKey != this.currentViewportKey
+                || !java.util.Arrays.equals(slot.unit1Tint, offerUnit1Tint)
+                || this.fog.movedFrom(slot.fog)
+                || (VulkanImmediateFormats.samplesTexture(formatId)
+                        && this.secondSlotTextureSerial != (boundTexture == 0 ? Long.MIN_VALUE
+                                : VulkanTextureRegistry.captureStore().textureUploadSerial(boundTexture, 0)))) {
+            return false;
+        }
+        facet$censusBatchRect(vertexAddress, vertexStride, vertexCount, this.secondSlotBatchRect);
+        boolean orderFree = GuiAbaMergeGate.orderFree(this.immediateState.blendEnabled(),
+                this.immediateState.depthTestEnabled(), this.immediateState.depthMask());
+        boolean disjoint = GuiAbaMergeGate.rectsDisjoint(this.secondSlotBatchRect,
+                this.secondSlotInterveningRect);
+        if (!GuiAbaMergeGate.canMergeIntoSecondSlot(
+                org.soutalab.facet.vulkan.FramePassTimings.guiSectionActive(),
+                GUI_ABA_SECOND_SLOT, true, orderFree, disjoint)) {
+            return false;
+        }
+        if (!this.immediateGroups.remove(slot)) {
+            // The flush drained the parked group first: it may already be recorded or
+            // submitted, so it is gone for reopen purposes.
+            this.secondSlotGroup = null;
+            return false;
+        }
+        facet$restoreSecondSlot(slot);
+        this.secondSlotGroup = null;
+        if (MERGE_CENSUS) this.mergeRefusal("xtab-aba-reopened");
+        return true;
+    }
+
+    /** Restores the parked group's open-group state; the counterpart of the creation block. */
+    void facet$restoreSecondSlot(ImmediateGroup slot) {
+        this.currentImmediateMesh = slot.mesh;
+        this.currentGeometryLease = null;
+        this.currentPreparedImmediate = slot.prepared;
+        System.arraycopy(this.secondSlotProjection, 0, this.currentGroupProjection, 0, 16);
+        System.arraycopy(slot.modelView, 0, this.currentGroupModelView, 0, 16);
+        this.currentGroupClipDepthMode = this.secondSlotClipDepthMode;
+        this.currentGroupFormatId = slot.formatId;
+        this.currentGroupTexture = slot.texture;
+        this.currentGroupStateKey = slot.stateKey;
+        if (this.currentGroupState.length != slot.state.length) {
+            this.currentGroupState = new int[slot.state.length];
+        }
+        System.arraycopy(slot.state, 0, this.currentGroupState, 0, slot.state.length);
+        this.currentGroupTarget = slot.target;
+        this.currentGroupViewport = this.secondSlotViewportKey;
+        this.currentGroupViewportValues = slot.viewportValues;
+        this.currentGroupDrawMode = slot.drawMode;
+        this.currentGroupPointSize = slot.pointSize;
+        this.currentGroupLineWidth = slot.lineWidth;
+        this.currentGroupBatches = slot.batches;
+        this.currentGroupUsed = true;
+        this.currentGroupPreTransformed = slot.preTransformed;
+        this.currentGroupOfferMvNonIdentityBatches = slot.offerMvNonIdentityBatches;
+        this.currentGroupIndexFlushExempt = slot.indexFlushExempt;
+        this.currentGroupColor = slot.color;
+        this.currentGroupFog = slot.fog;
+        this.currentGroupUnit1Tint = slot.unit1Tint;
+        // The group carries texGen rows in the texMatrix slot for its one format, exactly as
+        // the close stamped them; split them back the way the creation block assigns them.
+        this.currentGroupTexMatrix = slot.formatId == VulkanImmediateFormats.POSITION_COLOR_TEXGEN
+                ? null : slot.texMatrix;
+        this.currentGroupTexGen = slot.formatId == VulkanImmediateFormats.POSITION_COLOR_TEXGEN
+                ? slot.texMatrix : null;
+        this.currentGroupLightParams = slot.lightParams;
+        this.currentGroupLightmapCoords = slot.lightmapCoords;
+        this.currentGroupLightGeneration = this.secondSlotLightGeneration;
+        this.currentGroupScissor = slot.scissorBox;
+        this.currentGroupScissorEnabled = slot.scissorEnabled;
+        this.currentGroupPolygonOffsetEnabled = slot.polygonOffsetEnabled;
+        this.currentGroupPolygonOffsetFactor = slot.polygonOffsetFactor;
+        this.currentGroupPolygonOffsetUnits = slot.polygonOffsetUnits;
+        this.currentGroupBlendColorR = slot.blendColorR;
+        this.currentGroupBlendColorG = slot.blendColorG;
+        this.currentGroupBlendColorB = slot.blendColorB;
+        this.currentGroupBlendColorA = slot.blendColorA;
+        this.currentGroupBlendSrc = slot.blendSrc;
+        this.currentGroupBlendDst = slot.blendDst;
+        this.currentGroupStencil = slot.stencil;
+        this.currentGroupDepthRangeNear = slot.depthRangeNear;
+        this.currentGroupDepthRangeFar = slot.depthRangeFar;
+        this.currentGroupTextureImage = slot.textureImage;
+        this.currentGroupTextureIndex = slot.textureArrayIndex;
+        this.currentGroupTextureSerial = this.secondSlotTextureSerial;
+        this.currentGroupLightmapImage = this.secondSlotLightmapImage;
+        this.currentGroupRasterVersion = this.secondSlotRasterVersion;
+        this.currentGroupElement = this.secondSlotElement;
+        this.currentGroupSiteTag = this.secondSlotSiteTag;
+        this.currentGroupCallerKey = this.secondSlotCallerKey;
+        this.currentGroupCensusStack = this.secondSlotCensusStack;
+    }
+
     void facet$abaGateProbe(boolean orderFree, boolean disjoint) {
         if (GuiAbaMergeGate.canMergeIntoSecondSlot(
                 org.soutalab.facet.vulkan.FramePassTimings.guiSectionActive(),
