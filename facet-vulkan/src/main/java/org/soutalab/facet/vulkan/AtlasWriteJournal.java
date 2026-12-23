@@ -97,7 +97,7 @@ final class AtlasWriteJournal {
             return -1;
         }
         try {
-            return Integer.parseInt(asciiTrim(raw));
+            return parseAsciiInt(asciiTrim(raw));
         } catch (NumberFormatException notANumber) {
             return -1;
         }
@@ -175,8 +175,8 @@ final class AtlasWriteJournal {
                 return null;
             }
             try {
-                int u = Integer.parseInt(asciiTrim(coords[0]));
-                int v = Integer.parseInt(asciiTrim(coords[1]));
+                int u = parseAsciiInt(asciiTrim(coords[0]));
+                int v = parseAsciiInt(asciiTrim(coords[1]));
                 if (u < 0 || v < 0) {
                     return null;
                 }
@@ -186,6 +186,29 @@ final class AtlasWriteJournal {
             }
         }
         return cells;
+    }
+
+    /**
+     * Parses an ASCII decimal token. {@code Integer.parseInt} alone also
+     * accepts Unicode digits ({@code Character.digit}: fullwidth,
+     * Arabic-Indic, Devanagari), so a garbled arming id or poison coord
+     * canonicalised onto the real texture/cells instead of refusing like
+     * a control-padded value; token digits are ASCII, like the token
+     * whitespace below. The optional ASCII sign and leading zeros parse
+     * as before, and overflow still throws into the not-a-number catch.
+     */
+    private static int parseAsciiInt(String value) {
+        int start = value.startsWith("+") || value.startsWith("-") ? 1 : 0;
+        if (start == value.length()) {
+            throw new NumberFormatException(value);
+        }
+        for (int i = start; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < '0' || c > '9') {
+                throw new NumberFormatException(value);
+            }
+        }
+        return Integer.parseInt(value);
     }
 
     /**
