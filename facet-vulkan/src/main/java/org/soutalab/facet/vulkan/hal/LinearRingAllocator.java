@@ -151,6 +151,27 @@ public final class LinearRingAllocator {
         return offset;
     }
 
+    /**
+     * Gives back the unwritten tail of the newest slice: the cursor moves from {@code end} down to
+     * {@code newEnd}. Only the newest slice can be shortened, so a call naming any other end changes
+     * nothing. The caller must never have written, bound or published a byte at or past
+     * {@code newEnd}, because the next allocation hands those bytes out again.
+     *
+     * @param end    the end offset (exclusive) of the slice being shortened
+     * @param newEnd the end offset (exclusive) the slice keeps
+     * @return whether the tail was given back
+     */
+    public synchronized boolean trimTail(long end, long newEnd) {
+        if (newEnd > end || newEnd < this.floor) {
+            throw new IllegalArgumentException("ring trim must shorten a slice, was " + end + " to " + newEnd);
+        }
+        if (this.cursor != end) {
+            return false;
+        }
+        this.cursor = newEnd;
+        return true;
+    }
+
     /** Rounds {@code value} up to a multiple of {@code alignment}; any positive alignment, not only a power of two. */
     static long alignUp(long value, long alignment) {
         return (value + alignment - 1L) / alignment * alignment;

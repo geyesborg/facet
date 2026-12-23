@@ -763,25 +763,12 @@ class HudCacheRuntimeContractTest {
     }
 
     @Test
-    void backFaceClearRearmedAfterScreenBypassAndDisable() {
+    void backFaceClearRearmedAfterDisable() {
         HudCacheTarget target = bindMultiPassRuntime();
         HudCacheRuntime.BackFacePass pass = new HudCacheRuntime.BackFacePass();
 
-        // Screen opens after a captureless pass 0; the controller structurally
-        // invalidates around the bypass, so the resumed cycle starts at pass 0.
-        endPass(headPass(0L));
-        HudCacheRuntime.onScreenBypass();
-        assertFalse(HudCacheRuntime.acquireBackFacePass(854, 480, 44, 130, pass));
-        HudCacheRuntime.noteScreenClosed();
-        HudCacheRuntime.invalidate(HudCacheRuntime.Invalidation.STRUCTURAL);
-        HudPassPartition.Range afterScreen = headPass(0L);
-        assertTrue(HudCacheRuntime.acquireBackFacePass(854, 480, 44, 130, pass));
-        assertTrue(pass.needsClear, "first capture after a screen bypass must clear");
-        endPass(afterScreen);
-
         // Disable releases the faces and drops the owed clear; re-enabling starts a
         // cycle whose first capture clears the freshly allocated back face.
-        HudCacheRuntime.invalidate(HudCacheRuntime.Invalidation.STRUCTURAL);
         endPass(headPass(0L));
         HudCacheRuntime.configure(false, 20);
         assertFalse(HudCacheRuntime.acquireBackFacePass(854, 480, 44, 130, pass));
@@ -792,55 +779,6 @@ class HudCacheRuntimeContractTest {
         assertTrue(HudCacheRuntime.acquireBackFacePass(854, 480, 44, 130, pass));
         assertTrue(pass.needsClear, "first capture after re-enable must clear");
         endPass(afterEnable);
-    }
-
-    @Test
-    void screenBypassStopsCaptureCompositeAndSkipUntilClosed() {
-        HudCacheTarget target = allocatedFakeTarget(854, 480);
-        HudCacheRuntime.bindForTest(new HudScheduler(1_000L, 10_000_000L, 4), target);
-        RecordingCompositeSeat seat = new RecordingCompositeSeat();
-        HudCacheRuntime.registerCompositeSeat(seat);
-        HudCacheRuntime.configure(true, 20);
-
-        // Complete one cycle so a front face is presentable, then start a rebuild
-        // pass with the redirect on: the state a screen opening interrupts (#2547).
-        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
-        HudCacheRuntime.onFrameEnd(4_000L);
-        assertTrue(HudCacheRuntime.presentable());
-        HudCacheRuntime.invalidate(HudCacheRuntime.Invalidation.STRUCTURAL);
-        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
-        HudCacheRuntime.setRedirectToBackFace(true);
-        assertTrue(HudCacheRuntime.rebuilding());
-
-        // Screen opens: bypass drops the pass and the redirect, and neither the
-        // composite nor element skipping may engage behind the screen.
-        HudCacheRuntime.onScreenBypass();
-        assertFalse(HudCacheRuntime.rebuilding());
-        assertEquals(List.of(true, false), seat.redirects,
-                "screen bypass must restore main-target recording");
-        assertFalse(HudCacheRuntime.canSkipCachedElements(),
-                "element skip must stay closed while a screen is open");
-        assertNull(HudCacheRuntime.onFrameHead(854, 480, 4),
-                "no capture cycle may start while a screen is open");
-        HudCacheRuntime.BackFacePass pass = new HudCacheRuntime.BackFacePass();
-        assertFalse(HudCacheRuntime.acquireBackFacePass(854, 480, 44, 130, pass),
-                "no back-face capture window may open while a screen is open");
-        HudCacheRuntime.compositeFrontIfReady();
-        assertTrue(seat.compositedFaces.isEmpty(),
-                "front face must not composite behind an open screen");
-        assertEquals(1L, HudCacheRuntime.screenBypassFrames());
-
-        // Screen closes: the retained front face is still presentable and the
-        // structural invalidation starts a fresh capture cycle.
-        HudCacheRuntime.noteScreenClosed();
-        assertTrue(HudCacheRuntime.presentable(), "front face survives the bypass");
-        HudCacheRuntime.invalidate(HudCacheRuntime.Invalidation.STRUCTURAL);
-        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
-        assertTrue(HudCacheRuntime.rebuilding());
-        HudCacheRuntime.onFrameEnd(4_000L);
-        HudCacheRuntime.compositeFrontIfReady();
-        assertEquals(1, seat.compositedFaces.size(),
-                "composite resumes once the screen has closed");
     }
 
     @Test

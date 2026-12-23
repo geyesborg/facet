@@ -128,6 +128,14 @@ final class InstanceDataStore {
         /** {@return the buffer-relative offset of a fresh slice, or -1 when it does not fit} */
         long alloc(int slot, long size, long alignment);
 
+        /**
+         * Gives back the unwritten tail of the slot's newest slice, so the next slice starts at
+         * {@code newEnd}. Offsets are the ones {@link #alloc} returns. A source that cannot
+         * shorten a slice keeps the tail until its next rewind.
+         */
+        default void trimTail(int slot, long end, long newEnd) {
+        }
+
         long mappedAddress(int slot, long offset);
 
         long buffer(int slot);
@@ -194,6 +202,11 @@ final class InstanceDataStore {
         }
 
         @Override
+        public void trimTail(int slot, long end, long newEnd) {
+            this.ring.trimRecordsTail(slot, end, newEnd);
+        }
+
+        @Override
         public long mappedAddress(int slot, long offset) {
             return this.ring.mappedAddress(slot, offset);
         }
@@ -254,6 +267,11 @@ final class InstanceDataStore {
         }
 
         @Override
+        public void trimTail(int slot, long end, long newEnd) {
+            this.pool.trimTail(slot, end, newEnd);
+        }
+
+        @Override
         public long mappedAddress(int slot, long offset) {
             return this.pool.mappedAddress(slot, offset);
         }
@@ -302,6 +320,8 @@ final class InstanceDataStore {
      * {@link #record} call, which is the per-record seat PR #1594's follow-on named.
      */
     private final long[] sliceBases;
+    /** The current slice's end offset per slot; -1 when there is no slice this frame can trim. */
+    private final long[] sliceEnds;
     /** Records that fit the current slice, per slot. */
     private final int[] capacities;
     private final int[] records;
@@ -350,6 +370,7 @@ final class InstanceDataStore {
         this.slots = ring.slots();
         this.offsets = new long[this.slots];
         this.sliceBases = new long[this.slots];
+        this.sliceEnds = new long[this.slots];
         this.capacities = new int[this.slots];
         this.records = new int[this.slots];
         this.demand = new long[this.slots];
@@ -366,6 +387,7 @@ final class InstanceDataStore {
         this.descriptorSets = new long[this.slots];
         for (int slot = 0; slot < this.slots; slot++) {
             this.offsets[slot] = -1L;
+            this.sliceEnds[slot] = -1L;
             this.demand[slot] = (long) INITIAL_RECORDS * RECORD_BYTES;
         }
     }
@@ -507,16 +529,26 @@ final class InstanceDataStore {
 
     /** Carves one selection of {@code bytes} in {@code slot}, replacing whatever it held. */
     private void select(int slot, long bytes) {
+        if (this.sliceEnds[slot] >= 0L) {
+            // Every window asks for the largest window's size, so a small one leaves most of its
+            // slice unwritten. Without giving that tail back, a frame with many small windows
+            // runs the region out and its last window loses most of its draws (#2547). The written
+            // records keep their bytes: only offsets past the last record are handed out again.
+            this.ring.trimTail(slot, this.sliceEnds[slot],
+                    this.offsets[slot] + (long) this.records[slot] * RECORD_BYTES);
+        }
         this.records[slot] = 0;
         this.growFailed[slot] = false;
         long offset = this.ring.alloc(slot, bytes, this.alignment);
         if (offset < 0L) {
             this.offsets[slot] = -1L;
             this.sliceBases[slot] = 0L;
+            this.sliceEnds[slot] = -1L;
             this.capacities[slot] = 0;
             this.selectFailures[slot]++;
         } else {
             this.offsets[slot] = offset;
+            this.sliceEnds[slot] = offset + bytes;
             this.sliceBases[slot] = this.ring.mappedAddress(slot, offset);
             this.capacities[slot] = (int) (bytes / RECORD_BYTES);
         }
@@ -644,6 +676,8 @@ final class InstanceDataStore {
         // actually served: inside a frame it still grows on demand, but one busy phase no
         // longer taxes every later frame of the slot at its peak size.
         this.ring.beginSlot(slot);
+        // The last selection's slice belongs to the finished frame: nothing may trim it now.
+        this.sliceEnds[slot] = -1L;
         long servedBytes = (long) this.servedMaxRecords[slot] * RECORD_BYTES;
         this.demand[slot] = Math.max((long) INITIAL_RECORDS * RECORD_BYTES, servedBytes);
         this.servedMaxRecords[slot] = 0;
@@ -748,6 +782,7 @@ final class InstanceDataStore {
         long to = this.ring.mappedAddress(slot, offset);
         MemoryUtil.memCopy(from, to, (long) this.records[slot] * RECORD_BYTES);
         this.offsets[slot] = offset;
+        this.sliceEnds[slot] = offset + wanted;
         this.sliceBases[slot] = to;
         this.demand[slot] = Math.max(this.demand[slot], wanted);
         this.capacities[slot] = (int) (wanted / RECORD_BYTES);

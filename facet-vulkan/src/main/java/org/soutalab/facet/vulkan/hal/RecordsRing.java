@@ -220,6 +220,18 @@ public final class RecordsRing {
         return local < 0L ? -1L : slot * this.regionBytes + local;
     }
 
+    /**
+     * Gives back the unwritten tail of {@code slot}'s newest slice; offsets are from the pool
+     * buffer's base, as {@link #alloc} returns them. See {@link LinearRingAllocator#trimTail}.
+     */
+    public void trimTail(int slot, long end, long newEnd) {
+        requireSlot(slot);
+        if (!this.deleted) {
+            long base = slot * this.regionBytes;
+            this.allocators[slot].trimTail(end - base, newEnd - base);
+        }
+    }
+
     /** {@return the mapped host address of the buffer base plus {@code offset}}. */
     public long mappedAddress(int slot, long offset) {
         requireSlot(slot);
