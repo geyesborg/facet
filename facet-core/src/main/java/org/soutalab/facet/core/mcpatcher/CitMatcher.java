@@ -230,7 +230,7 @@ public final class CitMatcher {
             // the prefix: EXISTS:TRUE means exists:true, as CIT
             // type/hand/boolean values already accept any case).
             boolean present = !values.isEmpty();
-            boolean wanted = want.substring("exists:".length()).equalsIgnoreCase("true");
+            boolean wanted = asciiEqualsIgnoreCase("true", want.substring("exists:".length()));
             return negate != (present == wanted);
         }
         boolean any = false;
@@ -261,7 +261,7 @@ public final class CitMatcher {
             // a list reads it this way: a COUNT key on a compound
             // stays a literal key lookup above, and every other
             // path segment keeps its exact case.
-            if (part.equalsIgnoreCase("count")) {
+            if (asciiEqualsIgnoreCase("count", part)) {
                 collect(list.size(), parts, depth + 1, out);
             } else if (part.equals("*")) {
                 for (Object element : list) {
@@ -330,7 +330,7 @@ public final class CitMatcher {
         }
         if (hasExistsPrefix(want)) {
             String body = want.substring("exists:".length());
-            if (!body.equalsIgnoreCase("true") && !body.equalsIgnoreCase("false")) {
+            if (!asciiEqualsIgnoreCase("true", body) && !asciiEqualsIgnoreCase("false", body)) {
                 return "invalid exists (" + body + ")";
             }
         }
@@ -343,14 +343,48 @@ public final class CitMatcher {
     }
 
     /**
-     * Whether {@code s} carries a value-form prefix in any case.
+     * Whether {@code s} carries a value-form prefix in any ASCII case.
      * The prefixes are reserved spellings like {@code exists:}
      * (REGEX: means regex:, as CIT type/hand/boolean values
      * already accept any case); the body after the prefix and
-     * plain values keep their exact case.
+     * plain values keep their exact case. ASCII-only:
+     * {@code regionMatches(ignoreCase)} also folds Unicode case,
+     * so a dotless-i or long-s spelling of a prefix installed as
+     * that value form instead of staying a plain mistyped value.
      */
     private static boolean hasPrefix(String s, String prefix) {
-        return s.regionMatches(true, 0, prefix, 0, prefix.length());
+        if (s.length() < prefix.length()) {
+            return false;
+        }
+        for (int i = 0; i < prefix.length(); i++) {
+            if (asciiLower(prefix.charAt(i)) != asciiLower(s.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * ASCII case-insensitive comparison only: {@code String.equalsIgnoreCase}
+     * also folds Unicode case, so a long-s spelling of {@code false}
+     * (or a dotless-i spelling of a value-form prefix, via
+     * {@link #hasPrefix}) canonicalised to the known spelling instead
+     * of refusing / staying plain like other mistyped values.
+     */
+    private static boolean asciiEqualsIgnoreCase(String expected, String value) {
+        if (expected.length() != value.length()) {
+            return false;
+        }
+        for (int i = 0; i < expected.length(); i++) {
+            if (asciiLower(expected.charAt(i)) != asciiLower(value.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static char asciiLower(char c) {
+        return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
     }
 
     private static boolean valueMatches(Object value, String want) {
