@@ -69,7 +69,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 		for (Map.Entry<String, IntConsumer> entry : intCommentVariables.entrySet()) {
 			CommentDirectiveParser.findCommentValue(source, entry.getKey()).ifPresent(value -> {
 				try {
-					entry.getValue().accept(Integer.parseInt(value));
+					entry.getValue().accept(parsePlainInt(value));
 				} catch (NumberFormatException e) {
 					if (commentRejectionWarnOnce(entry.getKey())) {
 						ShaderLogger.LOGGER.error("Failed to process comment directive "
@@ -458,6 +458,28 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 		}
 
 		return -1;
+	}
+
+	// Comment-directive integers (/* SHADOWRES:2048 */) write plain
+	// decimal, like the shaders.properties integer directives.
+	// Integer.parseInt alone also accepts a leading + and non-ASCII
+	// digits (Arabic-Indic/fullwidth, via Character.digit), landing
+	// each as the canonical value instead of refusing log-and-drop
+	// like other garbled directives. Optional minus and ASCII digits
+	// only; decimal is kept (010 stays 10, unlike the GLSL const-int
+	// octal seat), and overflow still refuses in parseInt.
+	private static int parsePlainInt(String value) {
+		int start = value.startsWith("-") ? 1 : 0;
+		if (value.length() == start) {
+			throw new NumberFormatException("invalid integer value: " + value);
+		}
+		for (int i = start; i < value.length(); i++) {
+			char character = value.charAt(i);
+			if (character < '0' || character > '9') {
+				throw new NumberFormatException("invalid integer value: " + value);
+			}
+		}
+		return Integer.parseInt(value);
 	}
 
 	private static Float parseComponent(String part) {
