@@ -614,6 +614,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     // MemorySegment.copy per run, instead of 5-6 bounds/alignment-checked
     // FFM setAtIndex writes per command/quad. Grow-on-demand, retained.
     private int[] tdsIndirectScratch = new int[0];
+    // Reused peak/vertex-sum out-scratch for the fused sink staging pass
+    // (compactIndirectStage totals overload): preset from the run's running
+    // totals before the call, read back after. Same seat/thread discipline
+    // as tdsIndirectScratch above; retained, so no per-frame allocation.
+    private final long[] sinkStageTotals = new long[2];
     private short[] tdsSortedScratch = new short[0];
     private int coalescedCmdCount;
     private long coalescedVertexSum;
@@ -2666,18 +2671,27 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     // recorded draw; the seat tag and staged-command
                     // identity noted at the issue seat below let the
                     // successor acceptance leg read what this seat staged
-                    // directly. The scan totals are accumulated over the
-                    // same words the old loop read: zero commands
-                    // contribute 0 to both, so largestIndexCount and
-                    // vertexSum are unchanged.
+                    // directly. When the run stages in full (fuseScan),
+                    // the staging loop itself accumulates the run peak
+                    // and vertex sum over the same indexCount words it
+                    // already reads - zero commands contribute 0 to both,
+                    // so largestIndexCount and vertexSum are exactly the
+                    // totals the separate scan loop produced, with one
+                    // pass over the commands instead of two. A run with
+                    // a direct remainder keeps the scan above, because
+                    // its peak/sum must cover commands staging never
+                    // touches, and passes no totals here.
+                    int staged;
                     if (fuseScan) {
-                        for (int i = 0; i < count; i++) {
-                            int indexCount = packed[(index + i) * 4];
-                            largestIndexCount = Math.max(largestIndexCount, indexCount);
-                            vertexSum += indexCount;
-                        }
+                        sinkStageTotals[0] = largestIndexCount;
+                        sinkStageTotals[1] = vertexSum;
+                        staged = compactIndirectStage(packed, index, count, stage,
+                                sinkStageTotals);
+                        largestIndexCount = (int) sinkStageTotals[0];
+                        vertexSum = sinkStageTotals[1];
+                    } else {
+                        staged = compactIndirectStage(packed, index, count, stage);
                     }
-                    int staged = compactIndirectStage(packed, index, count, stage);
                     issuedCount = staged;
                     if (staged > 0) {
                         if (base == 0) {
@@ -2896,10 +2910,33 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * Discrim1494SinkFixContractTest.
      */
     static int compactIndirectStage(int[] packed, int index, int count, int[] stage) {
+        return compactIndirectStage(packed, index, count, stage, null);
+    }
+
+    /**
+     * As {@link #compactIndirectStage(int[], int, int, int[])}, optionally
+     * accumulating the run peak and vertex sum in the same pass:
+     * {@code peakAndVertexSum[0]} takes the max indexCount seen (preset by
+     * the caller, widened to long) and {@code peakAndVertexSum[1]} the
+     * running sum of every indexCount in the range, zero-vertex commands
+     * included (they add 0 and never raise a non-negative peak) - exactly
+     * the totals a separate scan over {@code packed[index, index + count)}
+     * produced. Pass {@code null} when the caller already scanned a wider
+     * range (a run with a direct remainder). Pure; contract tested by
+     * SinkStageTotalsFoldContractTest.
+     */
+    static int compactIndirectStage(int[] packed, int index, int count, int[] stage,
+                                    long[] peakAndVertexSum) {
         int staged = 0;
         for (int i = 0; i < count; i++) {
             int command = (index + i) * 4;
             int indexCount = packed[command];
+            if (peakAndVertexSum != null) {
+                if (indexCount > peakAndVertexSum[0]) {
+                    peakAndVertexSum[0] = indexCount;
+                }
+                peakAndVertexSum[1] += indexCount;
+            }
             if (indexCount == 0) {
                 continue;
             }
