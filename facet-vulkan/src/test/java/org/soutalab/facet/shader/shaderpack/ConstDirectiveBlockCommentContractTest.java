@@ -8,10 +8,11 @@ import org.junit.jupiter.api.Test;
 import org.soutalab.facet.shader.shaderpack.ConstDirectiveParser.ConstDirective;
 
 /**
- * Block comments are whitespace in GLSL: a const directive after one is
- * live, and a directive wrapped in a multi-line block comment to disable
- * it is not. Line comments and non-directive content still hide what
- * follows them, exactly as before.
+ * A block comment before a const directive on the same line, or a
+ * directive after the closing delimiter of a multi-line comment, is
+ * live and must be found. Directives declared inside a multi-line
+ * block comment - the form packs use so the GLSL compiler never sees
+ * them - must keep being honoured, exactly as before.
  */
 class ConstDirectiveBlockCommentContractTest {
 
@@ -31,11 +32,13 @@ class ConstDirectiveBlockCommentContractTest {
     }
 
     @Test
-    void directiveWrappedInABlockCommentStaysHidden() {
-        assertEquals(List.of("b"), keys(
+    void directiveDeclaredInsideAMultiLineBlockCommentStaysHonoured() {
+        assertEquals(List.of("shadowMapResolution"), keys(
+                "/*\nconst int shadowMapResolution = 1024;\n*/\n"));
+        assertEquals(List.of("a", "b"), keys(
                 "/*\nconst int a = 1;\n*/\nconst int b = 2;\n"));
         assertEquals(List.of("a"), keys("const int a = 1; /* const int b = 2; */\n"));
-        assertEquals(List.of(), keys("/* unterminated\nconst int a = 1;\n"));
+        assertEquals(List.of("a"), keys("/* unterminated\nconst int a = 1;\n"));
     }
 
     @Test

@@ -75,16 +75,20 @@ public class ConstDirectiveParser {
 	}
 
 	/**
-	 * Block comments are whitespace in GLSL, so a directive after one
+	 * A block comment before a directive on the same line
 	 * ({@code /* note *}{@code / const int shadowMapResolution = 1024;},
-	 * or after the closing line of a multi-line comment) is live, and a
-	 * directive wrapped in a multi-line block comment to disable it is
-	 * not. Mask every block comment to spaces - line breaks kept, so
-	 * line-head detection below is unchanged - before scanning. A
-	 * {@code /*} inside a line comment opens nothing, and an
-	 * unterminated block comment masks to the end of the source.
-	 * Comment directives ({@code /* DRAWBUFFERS:012 *}{@code /}) are
-	 * read from the raw source by their own parser, not here.
+	 * or after the closing delimiter of a multi-line comment) hid the
+	 * directive, because only a directive at the head of a line is
+	 * read. Mask a same-line block comment to spaces, and the
+	 * delimiters of a multi-line one, before scanning. The content of
+	 * a multi-line block comment is left alone on purpose: packs
+	 * declare const directives inside one
+	 * ({@code /*} newline {@code const int shadowMapResolution = 1024;}
+	 * newline {@code *}{@code /}) so the GLSL compiler never sees them,
+	 * and those declarations must keep being honoured. A {@code /*}
+	 * inside a line comment opens nothing. Comment directives
+	 * ({@code /* DRAWBUFFERS:012 *}{@code /}) are read from the raw
+	 * source by their own parser, not here.
 	 */
 	private static String maskBlockComments(String source) {
 		if (!source.contains("/*")) {
@@ -101,9 +105,23 @@ public class ConstDirectiveParser {
 			} else if (source.charAt(i) == '/' && source.charAt(i + 1) == '*') {
 				int close = source.indexOf("*/", i + 2);
 				int end = close < 0 ? source.length() : close + 2;
+				boolean sameLine = true;
 				for (int j = i; j < end; j++) {
-					if (!isLineBreak(masked[j])) {
+					if (isLineBreak(source.charAt(j))) {
+						sameLine = false;
+						break;
+					}
+				}
+				if (sameLine && close >= 0) {
+					for (int j = i; j < end; j++) {
 						masked[j] = ' ';
+					}
+				} else {
+					masked[i] = ' ';
+					masked[i + 1] = ' ';
+					if (close >= 0) {
+						masked[close] = ' ';
+						masked[close + 1] = ' ';
 					}
 				}
 				i = end;
