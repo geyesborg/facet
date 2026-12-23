@@ -922,7 +922,12 @@ public record CitRule(
         if (LegacyNumericIdResolver.isNumericForm(token)) {
             return false;
         }
-        String name = asciiTrim(token).toLowerCase(Locale.ROOT);
+        // ASCII-only: String.toLowerCase also folds the Kelvin sign
+        // (U+212A) to k, so a kelvin-spelled item name passed these
+        // checks and installed, but the matcher ASCII-lowers, so it
+        // could never match any item and the rule was dead with no
+        // diagnostic instead of refusing as a garbled token.
+        String name = asciiLower(asciiTrim(token));
         if (name.endsWith(":props")) {
             String head = name.substring(0, name.length() - ":props".length());
             if (head.indexOf(':') >= 0) {
