@@ -53,7 +53,10 @@ public class CommentDirectiveParser {
 		// live one that is complete. A candidate is complete when a "*/"
 		// follows its key, which is exactly when its key ends at or before
 		// the last "*/" in the source; its value then runs to the first
-		// "*/" after the key. The lexical scanner classifies each opener
+		// "*/" after the key, or to a later "/*" inside the same comment:
+		// block comments do not nest, so such an opener is prose after
+		// the value, not part of it (#4600). The lexical scanner
+		// classifies each opener
 		// once, carrying its line-comment / block-comment / string state
 		// forward, instead of rescanning from offset 0 per candidate:
 		// that rescan made the scan quadratic in line-commented-out
@@ -90,8 +93,13 @@ public class CommentDirectiveParser {
 		if (best == -1) {
 			return Optional.empty();
 		}
-		int indexOfSuffix = haystack.indexOf("*/", best + prefix.length());
-		String value = trimAsciiWhitespace(haystack.substring(best + prefix.length(), indexOfSuffix));
+		int valueStart = best + prefix.length();
+		int indexOfSuffix = haystack.indexOf("*/", valueStart);
+		int innerOpener = haystack.indexOf("/*", valueStart);
+		if (innerOpener != -1 && innerOpener < indexOfSuffix) {
+			indexOfSuffix = innerOpener;
+		}
+		String value = trimAsciiWhitespace(haystack.substring(valueStart, indexOfSuffix));
 		return Optional.of(new CommentScan(value, best));
 	}
 
