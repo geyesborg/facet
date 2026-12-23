@@ -406,6 +406,12 @@ public final class SpirvFloat16Pass {
             int[] ins = insns.get(i);
             int op = ins[0] & 0xFFFF;
             switch (op) {
+                case OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN -> {
+                    // gl_FragCoord.z loads through a chain into the built-in.
+                    if (fragCoordVars.contains(ins[3])) {
+                        fragCoordVars.add(ins[2]);
+                    }
+                }
                 case OP_LOAD -> {
                     int ptr = ins[3];
                     int rid = ins[2];
