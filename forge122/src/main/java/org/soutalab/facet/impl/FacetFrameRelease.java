@@ -49,10 +49,31 @@ public final class FacetFrameRelease {
      * {@link #AUTO_RELEASE_THRESHOLD_BYTES} (preventing 500 MiB - 1 GiB heap retention in
      * 250-mod packs while leaving small vanilla atlases untouched).
      */
-    private static final String RELEASE_PROP =
-            org.soutalab.facet.core.FacetDebugFlags.probeString("facet.releaseTextureCpuData", "");
+    private static final String RELEASE_PROP = selectReleaseProp(
+            System.getProperty("facet.releaseTextureCpuData"),
+            org.soutalab.facet.core.FacetDebugFlags.probeString("facet.releaseTextureCpuData"));
     public static final boolean RELEASE = releaseExplicitOn(RELEASE_PROP);
     private static final boolean RELEASE_EXPLICIT_OFF = releaseExplicitOff(RELEASE_PROP);
+
+    /**
+     * Which written form of the switch counts: the documented direct
+     * {@code -Dfacet.releaseTextureCpuData} property wins, and the
+     * {@code facet.debug.probes} token is only the fallback. Reading the
+     * probe token alone searched just the token list, so the documented
+     * direct form was silently ignored - {@code =false} never blocked the
+     * auto-release and {@code =true} never forced it on a small atlas.
+     * An ASCII-blank direct value is no written switch and falls through
+     * to the probe token (the shadow-cache {@code propertyOrProbe}
+     * precedent); a present-but-unrecognised direct value still wins and
+     * stays in auto mode. Pure and package-private so the contract test
+     * can drive it.
+     */
+    static String selectReleaseProp(String direct, String probe) {
+        if (direct != null && !asciiTrim(direct).isEmpty()) {
+            return direct;
+        }
+        return probe == null ? "" : probe;
+    }
 
     /**
      * Whether a written switch value counts as explicit-on, through
