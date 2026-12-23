@@ -11,8 +11,28 @@ package org.soutalab.facet.vulkan;
  */
 public final class CrashBreadcrumbs {
     /** {@code -Dfacet.vulkan.crashBreadcrumbs=false} turns the ring off; it is on by default. */
-    private static final boolean ENABLED =
-            !"false".equals(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.crashBreadcrumbs", "true"));
+    private static final boolean ENABLED = crashBreadcrumbsEnabled(
+            System.getProperty("facet.vulkan.crashBreadcrumbs"),
+            org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.crashBreadcrumbs"));
+
+    /**
+     * Pure parse for {@link #ENABLED}: the direct {@code -Dfacet.vulkan.crashBreadcrumbs}
+     * property wins over the {@code -Dfacet.debug.probes} token. This key was previously
+     * read only through {@code FacetDebugFlags.probeString}, which searches the probes
+     * token list and never the direct property, so the documented
+     * {@code -Dfacet.vulkan.crashBreadcrumbs=false} kill switch was silently ignored and
+     * the ring could not be turned off. The key is now registered in
+     * {@code FacetDebugFlags.REGISTERED_PROPERTIES} and read directly here, following the
+     * vsync/asyncCompute precedents; the probes-token spelling stays as a fallback so
+     * existing leg args keep working. The value resolves through the shared
+     * {@code DebugProps} grammar with an on default: {@code false} (any case,
+     * ASCII-padded) and {@code 0} disable, while absent, {@code true}/{@code 1} and
+     * unrecognised values leave the ring on exactly as before.
+     */
+    static boolean crashBreadcrumbsEnabled(String directValue, String probeValue) {
+        return org.soutalab.facet.core.DebugProps.parse(directValue != null ? directValue : probeValue, true);
+    }
+
     private static final int CAPACITY = 128;
     private static final int[] CODES = new int[CAPACITY];
     private static final long[] FIRST = new long[CAPACITY];
