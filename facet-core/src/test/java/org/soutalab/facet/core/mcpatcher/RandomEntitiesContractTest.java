@@ -584,14 +584,15 @@ class RandomEntitiesContractTest {
                 0, "base.png", List.of("base.png", "v2.png", "v3.png"), andBiome,
                 0, 64, 0, "minecraft:desert", 3));
 
-        // Anything that is not a 1.12.2 profession fails closed with a
-        // diagnostic instead of broadening or narrowing the entry:
-        // out-of-range ids, modern names, name:level, blank, garbage
-        // beside a valid token.
+        // Anything that is not a 1.12.2 profession (or cleric, the
+        // exact 1.14 rename of priest) fails closed with a diagnostic
+        // instead of broadening or narrowing the entry: out-of-range
+        // ids, modern career names, name:level, blank, garbage beside
+        // a valid token.
         for (String props : List.of(
                 "skins.1=2\nprofessions.1=6\nskins.2=3\n",
                 "skins.1=2\nprofessions.1=-1\nskins.2=3\n",
-                "skins.1=2\nprofessions.1=cleric\nskins.2=3\n",
+                "skins.1=2\nprofessions.1=toolsmith\nskins.2=3\n",
                 "skins.1=2\nprofessions.1=farmer:1\nskins.2=3\n",
                 "skins.1=2\nprofessions.1=\nskins.2=3\n",
                 "skins.1=2\nprofessions.1=farmer bogus\nskins.2=3\n")) {
@@ -602,7 +603,7 @@ class RandomEntitiesContractTest {
                     props + ": refused entry falls through even for a farmer");
         }
         MobRuleList invalid = MobRuleList.parse(McPatcherProperties.parse(
-                "skins.1=2\nprofessions.1=cleric\n"));
+                "skins.1=2\nprofessions.1=toolsmith\n"));
         assertEquals(List.of("entry .1 never matches: 'professions.1' has an unparseable profession"),
                 invalid.diagnostics());
     }
