@@ -12,7 +12,8 @@ import org.soutalab.facet.shader.shaderpack.ConstDirectiveParser.ConstDirective;
  * directive after the closing delimiter of a multi-line comment, is
  * live and must be found. Directives declared inside a multi-line
  * block comment - the form packs use so the GLSL compiler never sees
- * them - must keep being honoured, exactly as before.
+ * them - must keep being honoured, exactly as before, while one on
+ * the opening line of the comment stays ignored, also as before.
  */
 class ConstDirectiveBlockCommentContractTest {
 
@@ -39,6 +40,27 @@ class ConstDirectiveBlockCommentContractTest {
                 "/*\nconst int a = 1;\n*/\nconst int b = 2;\n"));
         assertEquals(List.of("a"), keys("const int a = 1; /* const int b = 2; */\n"));
         assertEquals(List.of("a"), keys("/* unterminated\nconst int a = 1;\n"));
+        assertEquals(List.of("shadowDistanceRenderMul", "colortex0MipmapEnabled",
+                "centerDepthHalflife"), keys(
+                "/*\nconst float shadowDistanceRenderMul = 0.5;\n"
+                        + "const bool colortex0MipmapEnabled = true;\n"
+                        + "const float centerDepthHalflife = 1.0;\n*/\n"));
+        assertEquals(List.of("a", "b"), keys(
+                "/*\nconst int a = 1; */ const int b = 2;\n"));
+    }
+
+    @Test
+    void directiveOnTheOpeningLineStaysIgnored() {
+        assertEquals(List.of(), keys("/* const int a = 1;\n*/\n"));
+        assertEquals(List.of(), keys("/*const int a = 1;\n*/\n"));
+        assertEquals(List.of("c"), keys(
+                "/* const int a = 1; const int b = 2;\nmore\n*/\nconst int c = 3;\n"));
+        assertEquals(List.of("b"), keys(
+                "/* const int a = 1;\nconst int b = 2;\n*/\n"));
+        assertEquals(List.of(), keys("/* const int a = 1;\n"));
+        assertEquals(List.of(), keys("/*const int a = 1;"));
+        assertEquals(List.of("b"), keys(
+                "/* const int a = 1;\r\nconst int b = 2;\r\n*/\r\n"));
     }
 
     @Test

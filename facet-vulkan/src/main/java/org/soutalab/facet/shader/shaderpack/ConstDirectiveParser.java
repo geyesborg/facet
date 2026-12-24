@@ -80,12 +80,16 @@ public class ConstDirectiveParser {
 	 * or after the closing delimiter of a multi-line comment) hid the
 	 * directive, because only a directive at the head of a line is
 	 * read. Mask a same-line block comment to spaces, and the
-	 * delimiters of a multi-line one, before scanning. The content of
-	 * a multi-line block comment is left alone on purpose: packs
-	 * declare const directives inside one
+	 * closing delimiter of a multi-line one, before scanning. The
+	 * content of a multi-line block comment is left alone on
+	 * purpose: packs declare const directives inside one
 	 * ({@code /*} newline {@code const int shadowMapResolution = 1024;}
 	 * newline {@code *}{@code /}) so the GLSL compiler never sees them,
-	 * and those declarations must keep being honoured. A {@code /*}
+	 * and those declarations must keep being honoured. The opening
+	 * delimiter is left alone too, so a directive on the opening
+	 * line of a multi-line (or unterminated) comment stays ignored,
+	 * exactly as it was before same-line comments were masked;
+	 * blanking it as well briefly honoured that form. A {@code /*}
 	 * inside a line comment opens nothing. Comment directives
 	 * ({@code /* DRAWBUFFERS:012 *}{@code /}) are read from the raw
 	 * source by their own parser, not here.
@@ -117,8 +121,9 @@ public class ConstDirectiveParser {
 						masked[j] = ' ';
 					}
 				} else {
-					masked[i] = ' ';
-					masked[i + 1] = ' ';
+					// Only the closing delimiter: blanking the
+					// opening one would honour a directive on the
+					// opening line, which was ignored before.
 					if (close >= 0) {
 						masked[close] = ' ';
 						masked[close + 1] = ' ';
