@@ -1057,8 +1057,12 @@ public final class FramePassTimings {
      * filed that way) read as zero.
      */
     static String wallSummaryBody(long[][] rows, int count) {
+        return wallSummaryBody(rows, count, "all frames");
+    }
+
+    private static String wallSummaryBody(long[][] rows, int count, String scope) {
         StringBuilder text = new StringBuilder("frames=").append(count)
-                .append(" (us; warm wall split, all frames)");
+                .append(" (us; warm wall split, ").append(scope).append(')');
         if (count == 0) {
             return text.append(" unmeasured").toString();
         }
@@ -1106,6 +1110,63 @@ public final class FramePassTimings {
             rows = warmPercentileRows.toArray(new long[n][]);
         }
         return wallSummaryBody(rows, rows.length);
+    }
+
+    /**
+     * {@return the tick population's wall split, then the plain population's, each in
+     * {@link #wallSummaryBody} shape}.
+     * <p>
+     * The all-frames body cannot separate the two candidate seats of the inter-frame part:
+     * a tick frame's inter-frame span carries the client tick itself, while a plain frame's
+     * carries the present path's acquire wait. The filed rows already record which class
+     * each frame is, so this split is aggregation only; each class closes under the same
+     * per-frame identity as the whole population. A class with no filed rows reports its
+     * own unmeasured marker instead of borrowing the other class's numbers.
+     */
+    static String wallClassSummaryBody(long[][] rows, boolean[] isTick, int count) {
+        int tickCount = 0;
+        for (int i = 0; i < count; i++) {
+            if (isTick[i]) tickCount++;
+        }
+        long[][] tickRows = new long[tickCount][];
+        long[][] plainRows = new long[count - tickCount][];
+        int t = 0;
+        int p = 0;
+        for (int i = 0; i < count; i++) {
+            if (isTick[i]) {
+                tickRows[t++] = rows[i];
+            } else {
+                plainRows[p++] = rows[i];
+            }
+        }
+        return "tick " + wallSummaryBody(tickRows, tickCount, "tick frames")
+                + " | plain " + wallSummaryBody(plainRows, plainRows.length, "plain frames");
+    }
+
+    /**
+     * {@return the warm window's wall-clock split separated into tick and plain frames, in
+     * {@link #wallClassSummaryBody} shape}.
+     * <p>
+     * Read reflectively by the validation fixture and carried into {@code facet-validation.json}
+     * beside {@link #warmWallSummary()}, whose value and shape are unchanged, so the next gate
+     * leg reads which frame class owns the inter-frame part from the KPI artifact. The window
+     * and the unmeasured convention are the same as {@link #warmPlainPassP95Summary()}.
+     */
+    public static String warmWallClassSummary() {
+        long[][] rows;
+        boolean[] isTick;
+        synchronized (warmPercentileRows) {
+            int n = warmPercentileRows.size();
+            if (n == 0) {
+                return "unmeasured (no percentile rows filed in the warm window)";
+            }
+            rows = warmPercentileRows.toArray(new long[n][]);
+            isTick = new boolean[n];
+            for (int i = 0; i < n; i++) {
+                isTick[i] = warmPercentileIsTick.get(i).booleanValue();
+            }
+        }
+        return wallClassSummaryBody(rows, isTick, rows.length);
     }
 
     /**
