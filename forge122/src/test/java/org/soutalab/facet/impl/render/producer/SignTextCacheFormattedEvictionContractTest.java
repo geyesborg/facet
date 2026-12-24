@@ -151,13 +151,16 @@ class SignTextCacheFormattedEvictionContractTest {
      * keying, limit, eviction) executes for real.
      */
     private static final class StubComponent extends TextComponentString {
+        private final String text;
+
         StubComponent(String text) {
             super(text);
+            this.text = text;
         }
 
         @Override
         public String getFormattedText() {
-            return getUnformattedComponentText();
+            return text;
         }
     }
 
