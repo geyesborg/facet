@@ -13,9 +13,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * What these tests prove: the wall body reads the row's wall columns (frameWall,
  * interFrameWall, frameIntervalWall) at their p50/p95/worst ranks and reports means that
  * close under the per-frame identity {@code interval(i) == frameWall(i-1) +
- * interFrameWall(i)}, and the plain summary reports the plain population's p50 beside its
- * p95 for every bracket column. They prove nothing about a measured frame: the rows here
- * are synthetic, and a green test is not evidence about any seat.
+ * interFrameWall(i)} - against the predecessor frameWall each row files, including when a
+ * class split's predecessors belong to the other class - and the plain summary reports
+ * the plain population's p50 beside its p95 for every bracket column. They prove nothing
+ * about a measured frame: the rows here are synthetic, and a green test is not evidence
+ * about any seat.
  */
 class FramePassTimingsWallSplitTest {
 
@@ -30,6 +32,7 @@ class FramePassTimingsWallSplitTest {
             rows[i][FramePassTimings.WALL_COLUMN_INTER] = inter;
             // interval(i) = frameWall(i-1) + interFrameWall(i); frame 0 has no predecessor.
             rows[i][FramePassTimings.WALL_COLUMN_INTERVAL] = (i == 0 ? inter : frameWall - 1_000_000L + inter);
+            rows[i][FramePassTimings.WALL_COLUMN_PREV_FRAME] = i == 0 ? 0L : frameWall - 1_000_000L;
         }
         return rows;
     }
@@ -41,11 +44,14 @@ class FramePassTimingsWallSplitTest {
         // frameWall values are 1/2/3/4 ms: p50 rank 4/2=2 -> 3 ms, p95 rank 3 -> 4 ms, worst 4 ms.
         assertTrue(body.contains("frameWall[p50=3000 p95=4000 worst=4000]"), body);
         assertTrue(body.contains("interFrameWall[p50=1000 p95=1000 worst=1000]"), body);
-        // Means: frameWall 2500 us, interFrameWall 1000 us, frameIntervalWall 2500 us. The
-        // interval mean trails frameWall+inter by exactly the last frame's share of the mean
-        // (4000/4 = 1000 us; the identity shifts frameWall by one frame), which is the
-        // one-frame closure the format documents.
-        assertTrue(body.contains("wallMean[frameWall=2500 interFrameWall=1000 frameIntervalWall=2500]"), body);
+        // Means: frameWall 2500 us, interFrameWall 1000 us, frameIntervalWall 2500 us, and
+        // the predecessor population's frameWall (0/1/2/3 ms) 1500 us. The interval mean
+        // closes against inter + prevFrameWall exactly (1000 + 1500 = 2500), so the printed
+        // closure delta is zero - against the population's own frameWall mean it would
+        // trail by the last frame's share (1000 us), which is the shift the identity makes.
+        assertTrue(body.contains(
+                "wallMean[frameWall=2500 interFrameWall=1000 frameIntervalWall=2500 prevFrameWall=1500]"
+                        + " closureDelta=0"), body);
     }
 
     @Test
@@ -66,23 +72,73 @@ class FramePassTimingsWallSplitTest {
         rows[1][FramePassTimings.WALL_COLUMN_FRAME] = 20_000_000L;
         rows[0][FramePassTimings.WALL_COLUMN_INTER] = 5_000_000L;
         rows[1][FramePassTimings.WALL_COLUMN_INTER] = 5_000_000L;
-        rows[0][FramePassTimings.WALL_COLUMN_INTERVAL] = 15_000_000L;
-        rows[1][FramePassTimings.WALL_COLUMN_INTERVAL] = 25_000_000L;
         // Plain frames: frameWall 1/2/3/4 ms, interFrameWall 1 ms (the acquire wait).
         for (int i = 2; i < 6; i++) {
             rows[i][FramePassTimings.WALL_COLUMN_FRAME] = (long) (i - 1) * 1_000_000L;
             rows[i][FramePassTimings.WALL_COLUMN_INTER] = 1_000_000L;
-            rows[i][FramePassTimings.WALL_COLUMN_INTERVAL] = (long) (i - 1) * 1_000_000L;
+        }
+        // The predecessor term and the interval it closes, per the identity: row 1's
+        // predecessor is tick row 0, row 2's is tick row 1 (20 ms - the cross-class term
+        // that used to read as a plain-class gap), the rest are the plain frame before.
+        long[] prev = {0L, 10_000_000L, 20_000_000L, 1_000_000L, 2_000_000L, 3_000_000L};
+        for (int i = 0; i < 6; i++) {
+            rows[i][FramePassTimings.WALL_COLUMN_PREV_FRAME] = prev[i];
+            rows[i][FramePassTimings.WALL_COLUMN_INTERVAL] =
+                    prev[i] + rows[i][FramePassTimings.WALL_COLUMN_INTER];
         }
         String body = FramePassTimings.wallClassSummaryBody(rows, isTick, 6);
         // Tick class: 2 frames, frameWall p50 rank 1 -> 20 ms, interFrameWall flat 5 ms.
         assertTrue(body.startsWith("tick frames=2 (us; warm wall split, tick frames)"), body);
         assertTrue(body.contains("frameWall[p50=20000 p95=20000 worst=20000]"), body);
         assertTrue(body.contains("interFrameWall[p50=5000 p95=5000 worst=5000]"), body);
+        // Tick means close against the predecessor term (0/10 ms -> 5000 us), not against
+        // the class's own frameWall mean (15000 us): interval 10000 = inter 5000 + prev 5000.
+        assertTrue(body.contains(
+                "wallMean[frameWall=15000 interFrameWall=5000 frameIntervalWall=10000 prevFrameWall=5000]"
+                        + " closureDelta=0"), body);
         // Plain class: 4 frames, frameWall 1/2/3/4 ms -> p50 3 ms, interFrameWall flat 1 ms.
         assertTrue(body.contains("| plain frames=4 (us; warm wall split, plain frames)"), body);
         assertTrue(body.contains("frameWall[p50=3000 p95=4000 worst=4000]"), body);
         assertTrue(body.contains("interFrameWall[p50=1000 p95=1000 worst=1000]"), body);
+        // Plain means: interval 7500 = inter 1000 + prev 6500 (the 20 ms tick predecessor
+        // of row 2 is inside the plain prev mean, where the identity puts it).
+        assertTrue(body.contains(
+                "wallMean[frameWall=2500 interFrameWall=1000 frameIntervalWall=7500 prevFrameWall=6500]"
+                        + " closureDelta=0"), body);
+    }
+
+    @Test
+    void wallClassSummaryClosesWhenTickPredecessorsAreTheSlowPlainFrames() {
+        // The gate leg7 shape (2026-12-24): tick frames are each preceded by a plain frame
+        // slower than the tick frames themselves, so the naive closure (the class's own
+        // frameWall mean) shows a large positive gap for the tick class while no time is
+        // lost. Plain 10 ms frames and tick 6 ms frames alternate in fours; every row's
+        // interval satisfies the identity exactly.
+        int frames = 8;
+        boolean[] isTick = new boolean[frames];
+        long[][] rows = new long[frames][];
+        for (int i = 0; i < frames; i++) {
+            rows[i] = new long[256];
+            isTick[i] = i % 4 == 3;
+            rows[i][FramePassTimings.WALL_COLUMN_FRAME] = isTick[i] ? 6_000_000L : 10_000_000L;
+            rows[i][FramePassTimings.WALL_COLUMN_INTER] = isTick[i] ? 4_000_000L : 1_000_000L;
+            long prevFrameWall = i == 0 ? 0L : rows[i - 1][FramePassTimings.WALL_COLUMN_FRAME];
+            rows[i][FramePassTimings.WALL_COLUMN_PREV_FRAME] = prevFrameWall;
+            rows[i][FramePassTimings.WALL_COLUMN_INTERVAL] =
+                    prevFrameWall + rows[i][FramePassTimings.WALL_COLUMN_INTER];
+        }
+        String body = FramePassTimings.wallClassSummaryBody(rows, isTick, frames);
+        // Tick class (rows 3 and 7): own frameWall mean 6000, inter 4000, but the interval
+        // mean is 14000 - the naive gap is +4000 us, exactly the predecessor mean (10000)
+        // minus the class's own (6000). Against prevFrameWall the closure is exact.
+        assertTrue(body.contains(
+                "wallMean[frameWall=6000 interFrameWall=4000 frameIntervalWall=14000 prevFrameWall=10000]"
+                        + " closureDelta=0"), body);
+        // Plain class (the other six): interval mean 8666 = inter 1000 + prev 7666, where
+        // the prev mean mixes plain (10 ms) and tick (6 ms) predecessors and row 0's zero.
+        assertTrue(body.contains(
+                "wallMean[frameWall=10000 interFrameWall=1000 frameIntervalWall=8666 prevFrameWall=7666]"
+                        + " closureDelta=0"), body);
     }
 
     @Test

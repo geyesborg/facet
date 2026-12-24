@@ -774,11 +774,20 @@ public final class FramePassTimings {
     static final int WALL_COLUMN_FRAME = PERCENTILE_COLUMNS;
     static final int WALL_COLUMN_INTER = PERCENTILE_COLUMNS + 1;
     static final int WALL_COLUMN_INTERVAL = PERCENTILE_COLUMNS + 2;
-    private static final int ROW_COLUMNS = PERCENTILE_COLUMNS + 3;
+    // The predecessor's frameWall (q-facet-v040-2594): the interval identity is
+    // interval(i) == frameWall(i-1) + interFrameWall(i), so the frameWall term of a row's
+    // interval belongs to the frame before it. Filing that term with the row lets a
+    // class-split summary close each class exactly instead of borrowing the class's own
+    // frameWall mean for a term that is not its own (see wallClassSummaryBody).
+    static final int WALL_COLUMN_PREV_FRAME = PERCENTILE_COLUMNS + 3;
+    private static final int ROW_COLUMNS = PERCENTILE_COLUMNS + 4;
     /** The frame being filed's wall spans, set by {@link #endFrame()} before the filing below runs. */
     private static long currentFrameWall;
     private static long currentInterFrameWall;
     private static long currentFrameIntervalWall;
+    private static long currentPrevFrameWall;
+    /** The most recently filed frame's frameWall; the next frame's {@link #WALL_COLUMN_PREV_FRAME}. */
+    private static long previousFrameWall;
     private static long[][] percentileRows;
     private static boolean[] percentileIsTick;
     private static int percentileCount;
@@ -803,6 +812,7 @@ public final class FramePassTimings {
         row[WALL_COLUMN_FRAME] = currentFrameWall;
         row[WALL_COLUMN_INTER] = currentInterFrameWall;
         row[WALL_COLUMN_INTERVAL] = currentFrameIntervalWall;
+        row[WALL_COLUMN_PREV_FRAME] = currentPrevFrameWall;
         percentileIsTick[percentileCount] = tickSinceLastFrame;
         fileWarmPercentileRow(row, tickSinceLastFrame);
         if (++percentileCount < PERCENTILE_FRAMES) {
@@ -1049,12 +1059,17 @@ public final class FramePassTimings {
      * spans' p50, p95 and worst in {@link #summary()}'s wall shape, and their means}.
      * <p>
      * The population is every filed row, tick and plain alike: the wall identity
-     * {@code interval(i) == frameWall(i-1) + interFrameWall(i)} holds per frame over the whole
-     * population, so the means close - {@code wallMean[frameIntervalWall]} equals
-     * {@code wallMean[frameWall] + wallMean[interFrameWall]} up to one frame's share of the mean -
-     * and a reader can check that closure from this string alone. Percentile ranks use the same
-     * index shapes as {@link #plainP95Body}. Rows too short to carry the wall columns (none are
-     * filed that way) read as zero.
+     * {@code interval(i) == frameWall(i-1) + interFrameWall(i)} holds per frame, so the means
+     * close against the <em>predecessor</em> population's frameWall, which each row files as
+     * {@code prevFrameWall} - {@code wallMean[frameIntervalWall]} equals
+     * {@code wallMean[interFrameWall] + wallMean[prevFrameWall]} exactly, and the printed
+     * {@code closureDelta} (the interval mean minus that sum, computed from the untruncated
+     * sums) says so in the string itself. The population's own {@code frameWall} mean is
+     * printed beside it, not in its place: over the whole population the two frameWall means
+     * differ by at most one frame's share, but over a class split they can differ by far more
+     * (see {@link #wallClassSummaryBody}). Percentile ranks use the same index shapes as
+     * {@link #plainP95Body}. Rows too short to carry a wall column (none are filed that way)
+     * read as zero for it.
      */
     static String wallSummaryBody(long[][] rows, int count) {
         return wallSummaryBody(rows, count, "all frames");
@@ -1070,12 +1085,14 @@ public final class FramePassTimings {
         String[] names = {"frameWall", "interFrameWall", "frameIntervalWall"};
         long[] values = new long[count];
         long[] means = new long[3];
+        long[] sums = new long[3];
         for (int c = 0; c < columns.length; c++) {
             long sum = 0L;
             for (int i = 0; i < count; i++) {
                 values[i] = rows[i].length > columns[c] ? rows[i][columns[c]] : 0L;
                 sum += values[i];
             }
+            sums[c] = sum;
             means[c] = sum / count / 1000L;
             Arrays.sort(values);
             long p50 = values[count / 2] / 1000L;
@@ -1085,9 +1102,20 @@ public final class FramePassTimings {
                     .append(" p95=").append(p95)
                     .append(" worst=").append(worst).append(']');
         }
+        long prevSum = 0L;
+        for (int i = 0; i < count; i++) {
+            prevSum += rows[i].length > WALL_COLUMN_PREV_FRAME ? rows[i][WALL_COLUMN_PREV_FRAME] : 0L;
+        }
+        long prevMean = prevSum / count / 1000L;
+        // From the untruncated sums, so the printed delta is the identity's own residue
+        // (zero when every row's predecessor term was filed) and not a rounding artifact
+        // of the three truncated means above.
+        long closureDelta = (sums[2] - sums[1] - prevSum) / count / 1000L;
         text.append(" wallMean[frameWall=").append(means[0])
                 .append(" interFrameWall=").append(means[1])
-                .append(" frameIntervalWall=").append(means[2]).append(']');
+                .append(" frameIntervalWall=").append(means[2])
+                .append(" prevFrameWall=").append(prevMean).append(']')
+                .append(" closureDelta=").append(closureDelta);
         return text.toString();
     }
 
@@ -1119,9 +1147,17 @@ public final class FramePassTimings {
      * The all-frames body cannot separate the two candidate seats of the inter-frame part:
      * a tick frame's inter-frame span carries the client tick itself, while a plain frame's
      * carries the present path's acquire wait. The filed rows already record which class
-     * each frame is, so this split is aggregation only; each class closes under the same
-     * per-frame identity as the whole population. A class with no filed rows reports its
-     * own unmeasured marker instead of borrowing the other class's numbers.
+     * each frame is, so this split is aggregation only. A class is <em>not</em> closed
+     * under the per-frame identity on its own, though: the identity's frameWall term is
+     * the <em>previous</em> frame's, and a tick frame's predecessor is a plain frame, so
+     * closing a class against its own frameWall mean misfiles the predecessor population's
+     * wall as a gap in the class. Gate leg7 (2026-12-24) read exactly that shape: the tick
+     * class's interval mean exceeded its own frameWall + interFrameWall means by 1416 us,
+     * which is precisely its predecessor frames' frameWall mean (10014 us) minus its own
+     * (8598 us) - no measured time was lost or double-counted. Each class therefore closes
+     * against the {@code prevFrameWall} its rows file, and its {@code closureDelta} is the
+     * check. A class with no filed rows reports its own unmeasured marker instead of
+     * borrowing the other class's numbers.
      */
     static String wallClassSummaryBody(long[][] rows, boolean[] isTick, int count) {
         int tickCount = 0;
@@ -1267,6 +1303,8 @@ public final class FramePassTimings {
         currentFrameWall = frameWalls[slot];
         currentInterFrameWall = interFrameWalls[slot];
         currentFrameIntervalWall = frameIntervalWalls[slot];
+        currentPrevFrameWall = previousFrameWall;
+        previousFrameWall = currentFrameWall;
         lastEndWallNanos = endWallNanos;
         frameStartWallNanos = 0L;
         pendingInterFrameWall = 0L;
