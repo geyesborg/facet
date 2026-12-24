@@ -116,6 +116,13 @@ public final class ItemFlatteningMap {
         simple("gold_chestplate", "golden_chestplate");
         simple("gold_leggings", "golden_leggings");
         simple("gold_boots", "golden_boots");
+
+        // Wheat seed was the plain seeds item in 1.12.2 (the melon,
+        // pumpkin and beetroot seeds already carried their modern
+        // names), and the popped chorus fruit was chorus_fruit_popped
+        // until the flattening swapped the participle to the front.
+        simple("seeds", "wheat_seeds");
+        simple("chorus_fruit_popped", "popped_chorus_fruit");
     }
 
     private ItemFlatteningMap() {
