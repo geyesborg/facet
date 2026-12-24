@@ -3,6 +3,7 @@ package org.soutalab.facet.shader.shaderpack;
 import org.soutalab.facet.shader.ShaderLogger;
 import org.soutalab.facet.shader.model.BlendModeOverride;
 import org.soutalab.facet.shader.shaderpack.include.AbsolutePackPath;
+import org.soutalab.facet.shader.shaderpack.include.ShaderPackSourceNames;
 import org.soutalab.facet.shader.shaderpack.loading.ProgramId;
 
 import java.util.ArrayList;
@@ -625,21 +626,26 @@ public class ProgramSet {
 
 	/**
 	 * One program stage's source: the canonical lowercase extension first,
-	 * then the stem-exact uppercase-extension spelling a Windows-authored
-	 * pack can ship ({@code composite.FSH}), which enumeration already
-	 * admitted into the include graph under its actual name. Lowercase wins
-	 * when both ship; a disabled program stays null on both spellings
-	 * because the provider keys enablement on the program name.
+	 * then the stem-exact extension-case spellings a Windows-authored pack
+	 * can ship ({@code composite.FSH}, {@code composite.Fsh}), which
+	 * enumeration already admitted into the include graph under its actual
+	 * name. The spelling list and preference order are
+	 * {@link ShaderPackSourceNames#extensionSpellings(String)}'s, shared
+	 * with enumeration so the two seats cannot drift: lowercase wins when
+	 * several ship, then all-uppercase. A disabled program stays null on
+	 * every spelling because the provider keys enablement on the program
+	 * name.
 	 */
 	private static String readSource(AbsolutePackPath directory,
 									 Function<AbsolutePackPath, String> sourceProvider,
 									 String program, String extension) {
-		String source = sourceProvider.apply(directory.resolve(program + extension));
-		if (source == null) {
-			source = sourceProvider.apply(
-					directory.resolve(program + extension.toUpperCase(java.util.Locale.ROOT)));
+		for (String spelling : ShaderPackSourceNames.extensionSpellings(program + extension)) {
+			String source = sourceProvider.apply(directory.resolve(spelling));
+			if (source != null) {
+				return source;
+			}
 		}
-		return source;
+		return null;
 	}
 
 	private static ComputeSource readComputeSource(AbsolutePackPath directory,
