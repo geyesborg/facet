@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -481,5 +482,20 @@ public final class PropertiesTokenizer {
 		Map<String, String> stateProperties,
 		Map<String, NbtValue> nbtProperties
 	) {
+		public ParsedBlockIdentifier {
+			// Freeze the tables at construction: splitBaseEntry hands
+			// over its live HashSet/LinkedHashMaps (and the NBT map
+			// parseBlockIdentifier filled), so a caller mutating a
+			// table it was handed - or the producer tables after the
+			// fact - moved the parsed entry BlockEntry installed from
+			// it. LinkedHash copies keep the producer's iteration
+			// order (state/NBT declaration order; Set/Map.copyOf
+			// would scramble it per run), and the NBT copy must
+			// tolerate the null value a bare nbt.<path> predicate
+			// stores, which Map.copyOf refuses.
+			metas = Collections.unmodifiableSet(new LinkedHashSet<>(metas));
+			stateProperties = Collections.unmodifiableMap(new LinkedHashMap<>(stateProperties));
+			nbtProperties = Collections.unmodifiableMap(new LinkedHashMap<>(nbtProperties));
+		}
 	}
 }
