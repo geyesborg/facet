@@ -1,8 +1,11 @@
 package org.soutalab.facet.vulkan.terrain.lane1;
 
-import java.util.Map;
-import java.util.TreeMap;
-import java.util.TreeSet;
+import it.unimi.dsi.fastutil.longs.Long2LongRBTreeMap;
+import it.unimi.dsi.fastutil.longs.Long2LongSortedMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectRBTreeMap;
+import it.unimi.dsi.fastutil.longs.LongIterator;
+import it.unimi.dsi.fastutil.longs.LongRBTreeSet;
 
 /**
  * A first-fit sub-allocator over one fixed byte range of a resident slab (design V040-FINAL-PLAN
@@ -24,13 +27,25 @@ import java.util.TreeSet;
  * so allocation consults only buckets at or above the request size and takes the lowest
  * offset that fits - the identical placement first fit would have chosen.
  * <p>
+ * Both tables are primitive (#1822 seat 96): every allocation removes one run and reinserts up
+ * to two remainders, and every collected or immediate release coalesces through both tables, so
+ * the boxed {@code TreeMap<Long, Long>} / {@code TreeMap<Long, TreeSet<Long>>} pair allocated a
+ * {@code Long} per offset and size on the LOD tile residency path ({@code LodTileStore} carves
+ * and returns two ranges per tile) - offsets and sizes are slab-scale byte counts far outside
+ * the {@code Long} cache. Run sizes are always positive (the region starts whole, splits keep
+ * only positive remainders, releases are validated positive), so the run map's 0 default return
+ * is an exact absent answer in {@link #removeRun}. fastutil 7.1's sorted maps have no
+ * {@code ceilingEntry}/{@code lowerEntry}, so the neighbour probes read the tail/head maps'
+ * first/last keys.
+ * <p>
  * Pure ledger: no memory, no Vulkan. Thread confinement is the caller's (the store synchronizes).
  */
 public final class SlabRegion implements SlabAllocator {
 
     private final long capacity;
-    private final TreeMap<Long, Long> freeRuns = new TreeMap<>(); // offset -> size, ordered by offset
-    private final TreeMap<Long, TreeSet<Long>> runsBySize = new TreeMap<>(); // size -> offsets, both ordered
+    private final Long2LongRBTreeMap freeRuns = new Long2LongRBTreeMap(); // offset -> size, ordered by offset
+    private final Long2ObjectRBTreeMap<LongRBTreeSet> runsBySize =
+            new Long2ObjectRBTreeMap<LongRBTreeSet>(); // size -> offsets, both ordered
     // Deferred releases as primitive parallel arrays (offset / size / timelineValue),
     // grown geometrically: the release path runs per slab range of every section
     // residency teardown, so it must not allocate a long[3] per release.
@@ -58,8 +73,9 @@ public final class SlabRegion implements SlabAllocator {
 
     public long freeBytes() {
         long free = 0L;
-        for (Long size : freeRuns.values()) {
-            free += size.longValue();
+        LongIterator sizes = freeRuns.values().iterator();
+        while (sizes.hasNext()) {
+            free += sizes.nextLong();
         }
         return free;
     }
@@ -88,10 +104,12 @@ public final class SlabRegion implements SlabAllocator {
         long fitStart = 0L;
         long fitEnd = 0L;
         long fitRunEnd = 0L;
-        for (Map.Entry<Long, TreeSet<Long>> bucket : runsBySize.tailMap(sizeBytes).entrySet()) {
-            long runSize = bucket.getKey().longValue();
-            for (Long offsetBoxed : bucket.getValue()) {
-                long runOffset = offsetBoxed.longValue();
+        for (Long2ObjectMap.Entry<LongRBTreeSet> bucket
+                : runsBySize.tailMap(sizeBytes).long2ObjectEntrySet()) {
+            long runSize = bucket.getLongKey();
+            LongIterator offsets = bucket.getValue().iterator();
+            while (offsets.hasNext()) {
+                long runOffset = offsets.nextLong();
                 if (fitOffset >= 0L && runOffset >= fitOffset) {
                     break;
                 }
@@ -178,30 +196,42 @@ public final class SlabRegion implements SlabAllocator {
     }
 
     private void insertRun(long offset, long size) {
-        // Coalesce with the following run.
-        Map.Entry<Long, Long> following = freeRuns.ceilingEntry(offset);
-        if (following != null && offset + size == following.getKey().longValue()) {
-            size += following.getValue().longValue();
-            removeRun(following.getKey().longValue());
+        // Coalesce with the following run: the ceiling run is the tail map's first key.
+        Long2LongSortedMap following = freeRuns.tailMap(offset);
+        if (!following.isEmpty()) {
+            long followingOffset = following.firstLongKey();
+            if (offset + size == followingOffset) {
+                size += freeRuns.get(followingOffset);
+                removeRun(followingOffset);
+            }
         }
-        // Coalesce with the preceding run.
-        Map.Entry<Long, Long> preceding = freeRuns.lowerEntry(offset);
-        if (preceding != null
-                && preceding.getKey().longValue() + preceding.getValue().longValue() == offset) {
-            offset = preceding.getKey().longValue();
-            size += preceding.getValue().longValue();
-            removeRun(offset);
+        // Coalesce with the preceding run: the lower run is the head map's last key.
+        Long2LongSortedMap preceding = freeRuns.headMap(offset);
+        if (!preceding.isEmpty()) {
+            long precedingOffset = preceding.lastLongKey();
+            long precedingSize = freeRuns.get(precedingOffset);
+            if (precedingOffset + precedingSize == offset) {
+                offset = precedingOffset;
+                size += precedingSize;
+                removeRun(offset);
+            }
         }
         freeRuns.put(offset, size);
-        runsBySize.computeIfAbsent(size, k -> new TreeSet<>()).add(offset);
+        LongRBTreeSet bucket = runsBySize.get(size);
+        if (bucket == null) {
+            bucket = new LongRBTreeSet();
+            runsBySize.put(size, bucket);
+        }
+        bucket.add(offset);
     }
 
     private void removeRun(long offset) {
-        Long size = freeRuns.remove(offset);
-        if (size == null) {
+        // Run sizes are always positive, so the 0 default return is an exact absent answer.
+        long size = freeRuns.remove(offset);
+        if (size == 0L) {
             return;
         }
-        TreeSet<Long> bucket = runsBySize.get(size);
+        LongRBTreeSet bucket = runsBySize.get(size);
         if (bucket != null) {
             bucket.remove(offset);
             if (bucket.isEmpty()) {
