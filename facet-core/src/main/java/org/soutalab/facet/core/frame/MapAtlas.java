@@ -1,7 +1,6 @@
 package org.soutalab.facet.core.frame;
 
-import java.util.HashMap;
-import java.util.Map;
+import java.util.Arrays;
 
 /**
  * Aggregation seat for map textures (issue #429 section 2, q-facet-v040-1505).
@@ -26,7 +25,22 @@ public final class MapAtlas {
     private final int capacity;
     private final int[] slotByFreeList;
     private int freeCount;
-    private final Map<Integer, Integer> slotByMap = new HashMap<>();
+    /**
+     * Map id to owned slot, as a primitive open-addressing table (#1822 seat 92).
+     * {@code slotOf} answers on the map draw path (per map quad through the wiring's
+     * UV remap), and the boxed map it replaces boxed the map id on every ask once
+     * ids left the {@code Integer} cache. The table is sized once from
+     * {@link #capacity} - live entries can never exceed it, so at twice the
+     * capacity the load stays at or below one half and the table never grows or
+     * rehashes. {@code tableSlots} holds -1 for an empty cell (owned slots are
+     * never negative); deletion shifts the probe cluster back over the hole
+     * instead of leaving tombstones, so churn cannot lengthen probes. facet-core
+     * is JDK-only, so no fastutil table is available here.
+     */
+    private final int[] tableKeys;
+    private final int[] tableSlots;
+    private final int tableMask;
+    private int liveCount;
     private final int[] versionBySlot;
     private final boolean[] dirtyBySlot;
 
@@ -44,6 +58,14 @@ public final class MapAtlas {
         this.freeCount = capacity;
         this.versionBySlot = new int[capacity];
         this.dirtyBySlot = new boolean[capacity];
+        int tableLength = 4;
+        while (tableLength < capacity * 2) {
+            tableLength <<= 1;
+        }
+        this.tableKeys = new int[tableLength];
+        this.tableSlots = new int[tableLength];
+        Arrays.fill(this.tableSlots, -1);
+        this.tableMask = tableLength - 1;
     }
 
     /** Default atlas: 16x16 tiles, a 2048x2048 texture holding 256 maps. */
@@ -56,7 +78,76 @@ public final class MapAtlas {
     }
 
     public int liveCount() {
-        return slotByMap.size();
+        return liveCount;
+    }
+
+    /** Home cell for a map id; the multiply spreads sequential vanilla map ids. */
+    private int tableHome(int mapId) {
+        int hash = mapId * 0x9E3779B1;
+        hash ^= hash >>> 16;
+        return hash & tableMask;
+    }
+
+    /** The slot {@code mapId} owns in the table, or -1 when it owns none. */
+    private int tableGet(int mapId) {
+        int cell = tableHome(mapId);
+        while (tableSlots[cell] >= 0) {
+            if (tableKeys[cell] == mapId) {
+                return tableSlots[cell];
+            }
+            cell = (cell + 1) & tableMask;
+        }
+        return -1;
+    }
+
+    /** Records {@code mapId} as owning {@code slot}; the caller has checked it owns none. */
+    private void tablePut(int mapId, int slot) {
+        int cell = tableHome(mapId);
+        while (tableSlots[cell] >= 0) {
+            cell = (cell + 1) & tableMask;
+        }
+        tableKeys[cell] = mapId;
+        tableSlots[cell] = slot;
+        liveCount++;
+    }
+
+    /**
+     * Drops {@code mapId}'s entry, returning its slot or -1. Backward-shift deletion:
+     * each following entry in the probe cluster whose home is not inside the shifted
+     * span moves back over the hole, so every remaining entry stays reachable from
+     * its home cell and no tombstone is left behind.
+     */
+    private int tableRemove(int mapId) {
+        int cell = tableHome(mapId);
+        while (tableSlots[cell] >= 0) {
+            if (tableKeys[cell] == mapId) {
+                int slot = tableSlots[cell];
+                int hole = cell;
+                while (true) {
+                    tableSlots[hole] = -1;
+                    int next = hole;
+                    while (true) {
+                        next = (next + 1) & tableMask;
+                        if (tableSlots[next] < 0) {
+                            liveCount--;
+                            return slot;
+                        }
+                        int home = tableHome(tableKeys[next]);
+                        // The entry may move into the hole only when its home is not
+                        // cyclically inside (hole, next]; otherwise its probe path
+                        // would no longer reach it.
+                        if (((next - home) & tableMask) > ((hole - home) & tableMask)) {
+                            break;
+                        }
+                    }
+                    tableKeys[hole] = tableKeys[next];
+                    tableSlots[hole] = tableSlots[next];
+                    hole = next;
+                }
+            }
+            cell = (cell + 1) & tableMask;
+        }
+        return -1;
     }
 
     /** Atlas edge length in pixels. */
@@ -71,15 +162,15 @@ public final class MapAtlas {
      * of live maps never move).
      */
     public int acquire(int mapId) {
-        Integer owned = slotByMap.get(mapId);
-        if (owned != null) {
+        int owned = tableGet(mapId);
+        if (owned >= 0) {
             return owned;
         }
         if (freeCount == 0) {
             return -1;
         }
         int slot = slotByFreeList[--freeCount];
-        slotByMap.put(mapId, slot);
+        tablePut(mapId, slot);
         versionBySlot[slot]++;
         dirtyBySlot[slot] = true;
         return slot;
@@ -87,8 +178,8 @@ public final class MapAtlas {
 
     /** Releases the map's slot, or does nothing when the map owns none. */
     public void release(int mapId) {
-        Integer slot = slotByMap.remove(mapId);
-        if (slot == null) {
+        int slot = tableRemove(mapId);
+        if (slot < 0) {
             return;
         }
         dirtyBySlot[slot] = false;
@@ -97,7 +188,7 @@ public final class MapAtlas {
 
     /** The slot owned by {@code mapId}, or -1 when it owns none. */
     public int slotOf(int mapId) {
-        return slotByMap.getOrDefault(mapId, -1);
+        return tableGet(mapId);
     }
 
     /** Pixel x origin of the slot's tile inside the atlas. */
@@ -164,7 +255,8 @@ public final class MapAtlas {
 
     /** Drops every map (resource reload): all slots free, versions keep counting. */
     public void clear() {
-        slotByMap.clear();
+        Arrays.fill(tableSlots, -1);
+        liveCount = 0;
         freeCount = 0;
         for (int s = capacity - 1; s >= 0; s--) {
             slotByFreeList[freeCount++] = s;
