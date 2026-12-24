@@ -79,6 +79,18 @@ class BiomeCategoryMappingTest {
     }
 
     @Test
+    void undergroundOutranksItsSurfaceTypesButNotItsDimension() {
+        // A modded cave biome carries UNDERGROUND alongside copied
+        // surface types; it must not read as forest/plains/hills.
+        assertEquals(BiomeCategories.UNDERGROUND.ordinal(),
+                category("UNDERGROUND", "FOREST", "PLAINS", "HILLS"));
+        assertEquals(BiomeCategories.UNDERGROUND.ordinal(), category("UNDERGROUND"));
+        // The dimension identity still wins over the cave form.
+        assertEquals(BiomeCategories.NETHER.ordinal(), category("UNDERGROUND", "NETHER", "HOT", "DRY"));
+        assertEquals(BiomeCategories.THE_END.ordinal(), category("UNDERGROUND", "END"));
+    }
+
+    @Test
     void unclassifiedIsNone() {
         assertEquals(BiomeCategories.NONE.ordinal(), category());
         assertEquals(BiomeCategories.NONE.ordinal(), category("VOID"));
