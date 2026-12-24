@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -67,7 +68,8 @@ public final class McPatcherPackScanner {
 
     /**
      * {@code refusals} maps the path of each rule that was refused to the reason, so a
-     * caller can log it; every refused path is also in {@code skipped}. {@code unsupported}
+     * caller can log it, iterating in the alphabetical scan order the refusals were found
+     * in; every refused path is also in {@code skipped}, in that same order. {@code unsupported}
      * lists the known-but-unimplemented pack features found in the pack, aggregated per
      * feature and root, so a caller can warn about them once per reload.
      */
@@ -425,7 +427,13 @@ public final class McPatcherPackScanner {
         return new Result(new McPatcherPackIndex(
                 List.copyOf(ctm), List.copyOf(cit), List.copyOf(scanned), colors,
                 EmissiveTextures.pairs(allPaths, emissive.suffix())),
-                List.copyOf(skipped), Map.copyOf(refusals),
+                // Not Map.copyOf: its iteration order is unspecified and
+                // varies per run, so the caller's one-warning-per-refusal
+                // log lines came out scrambled against the alphabetical
+                // scan order (and against skipped, which keeps it), and
+                // two reloads of one pack warned in different orders.
+                List.copyOf(skipped),
+                Collections.unmodifiableMap(new LinkedHashMap<>(refusals)),
                 List.copyOf(unsupported));
     }
 
