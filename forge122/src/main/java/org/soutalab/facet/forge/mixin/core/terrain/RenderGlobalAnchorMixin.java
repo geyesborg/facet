@@ -271,6 +271,15 @@ public abstract class RenderGlobalAnchorMixin {
                 org.soutalab.facet.impl.render.entity.EntityShadowBatch.instance();
         facet$shadowBatch.begin();
         org.soutalab.facet.vulkan.FramePassTimings.begin("entCull");
+        // Guarded like TerrainDrawStage's per-section brackets: the per-entity entDraw
+        // bracket open/close pay the gui/screen identity checks and an enabled() re-read
+        // (five volatile fields) per drawn entity even with the timings off. Both switches
+        // that can make it do anything - the timings and the opt-in call counts - are
+        // latched harness flags, so reading them once before the loop and skipping the
+        // pair when both are off is behaviour-identical: with either on, every bracket
+        // runs exactly as before.
+        boolean facet$entDrawBracket = org.soutalab.facet.vulkan.FramePassTimings.enabled()
+                || org.soutalab.facet.vulkan.FramePassTimings.countsCallsEnabled();
         try {
         for(Entity entity : celeritas$collectedEntities[pass]) {
             boolean facet$isItemFrame = org.soutalab.facet.vulkan.UpstreamArrivalCensus.ENABLED
@@ -299,7 +308,7 @@ public abstract class RenderGlobalAnchorMixin {
                 if (facet$isItemFrame) {
                     org.soutalab.facet.vulkan.UpstreamArrivalCensus.noteDispatch();
                 }
-                org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("entDraw");
+                if (facet$entDrawBracket) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("entDraw");
                 facet$shadowBatch.setTopLevelEntity(entity);
                 try {
                     this.renderManager.renderEntityStatic(entity, partialTicks, false);
@@ -307,7 +316,7 @@ public abstract class RenderGlobalAnchorMixin {
                     facet$shadowBatch.setTopLevelEntity(null);
                 }
                 renderer.noteMainPassEntityDriven(entity);
-                org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("entDraw");
+                if (facet$entDrawBracket) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("entDraw");
 
                 if (this.isOutlineActive(entity, renderViewEntity, camera))
                 {
