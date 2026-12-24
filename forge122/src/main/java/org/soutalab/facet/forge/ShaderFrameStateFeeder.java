@@ -1316,6 +1316,7 @@ public final class ShaderFrameStateFeeder {
         java.util.Map<String, String> m = new java.util.HashMap<>();
         // Plains / desert / forest family.
         m.put("snowy_plains", "minecraft:ice_plains");
+        m.put("snowy_tundra", "minecraft:ice_plains");
         m.put("snowy_mountains", "minecraft:ice_mountains");
         m.put("sunflower_plains", "minecraft:mutated_plains");
         m.put("desert_lakes", "minecraft:mutated_desert");
@@ -1326,12 +1327,14 @@ public final class ShaderFrameStateFeeder {
         m.put("tall_birch_hills", "minecraft:mutated_birch_forest_hills");
         // Mountain family.
         m.put("windswept_hills", "minecraft:extreme_hills");
+        m.put("mountains", "minecraft:extreme_hills");
         m.put("mountain_edge", "minecraft:smaller_extreme_hills");
         m.put("windswept_forest", "minecraft:extreme_hills_plus");
         m.put("wooded_mountains", "minecraft:extreme_hills_plus");
         m.put("gravelly_mountains", "minecraft:mutated_extreme_hills");
         m.put("windswept_gravelly_hills", "minecraft:mutated_extreme_hills");
         m.put("gravelly_mountains+", "minecraft:mutated_extreme_hills");
+        m.put("modified_gravelly_mountains", "minecraft:mutated_extreme_hills_plus");
         // Swamp / river / ocean family.
         m.put("swamp", "minecraft:swampland");
         m.put("swamp_hills", "minecraft:mutated_swampland");
@@ -1340,11 +1343,13 @@ public final class ShaderFrameStateFeeder {
         m.put("cold_ocean", "minecraft:ocean");
         m.put("deep_lukewarm_ocean", "minecraft:deep_ocean");
         m.put("deep_cold_ocean", "minecraft:deep_ocean");
+        m.put("deep_warm_ocean", "minecraft:deep_ocean");
         m.put("deep_frozen_ocean", "minecraft:frozen_ocean");
         // Beach family.
         m.put("beach", "minecraft:beaches");
         m.put("snowy_beach", "minecraft:cold_beach");
         m.put("stony_shore", "minecraft:stone_beach");
+        m.put("stone_shore", "minecraft:stone_beach");
         // Taiga family.
         m.put("snowy_taiga", "minecraft:cold_taiga");
         m.put("snowy_taiga_hills", "minecraft:cold_taiga_hills");
