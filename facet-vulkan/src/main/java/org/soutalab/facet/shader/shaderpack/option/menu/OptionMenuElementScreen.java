@@ -5,11 +5,17 @@ import org.soutalab.facet.shader.shaderpack.ShaderProperties;
 import org.soutalab.facet.shader.shaderpack.option.ShaderPackOptions;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
 public class OptionMenuElementScreen {
-	public final List<OptionMenuElement> elements = new ArrayList<>();
+	// Built during construction (including the container's unused-options dump
+	// into a "*" screen, which inserts through the backing list below), then
+	// read for the pack menu's whole life: the public table is an unmodifiable
+	// view, so a holder cannot clear or reorder a built screen's rows.
+	private final List<OptionMenuElement> mutableElements = new ArrayList<>();
+	public final List<OptionMenuElement> elements = Collections.unmodifiableList(mutableElements);
 
 	private final Optional<Integer> columnCount;
 
@@ -18,7 +24,7 @@ public class OptionMenuElementScreen {
 
 		for (String elementString : elementStrings) {
 			if ("*".equals(elementString)) {
-				container.queueForUnusedOptionDump(this.elements.size(), this.elements);
+				container.queueForUnusedOptionDump(this.mutableElements.size(), this.mutableElements);
 
 				continue;
 			}
@@ -27,7 +33,7 @@ public class OptionMenuElementScreen {
 				OptionMenuElement element = OptionMenuElement.create(elementString, container, shaderProperties, shaderPackOptions);
 
 				if (element != null) {
-					this.elements.add(element);
+					this.mutableElements.add(element);
 
 					if (element instanceof OptionMenuOptionElement) {
 						container.notifyOptionAdded(elementString, (OptionMenuOptionElement) element);
@@ -36,7 +42,7 @@ public class OptionMenuElementScreen {
 			} catch (IllegalArgumentException error) {
 				ShaderLogger.LOGGER.warn(error.getMessage());
 
-				this.elements.add(OptionMenuElement.EMPTY);
+				this.mutableElements.add(OptionMenuElement.EMPTY);
 			}
 		}
 	}
