@@ -51,15 +51,37 @@ public final class GLSMVertexInput {
 
     // ---- cleanroom helpers (q-1347): substantive-core plumbing, own expression ----
 
-    private static volatile int lastWarnedUntrackedClientCap = Integer.MIN_VALUE;
+    /**
+     * Caps already warned about, scanned before the warning text is built. A set rather than the last cap seen:
+     * vanilla brackets every mob with several untracked caps in turn (colour material, normalize, rescale normal),
+     * and remembering one of them rebuilt the text on every toggle. Copied on write; it only ever holds the few
+     * distinct caps a session names.
+     */
+    private static volatile int[] warnedUntrackedClientCaps = new int[0];
+
+    /** {@return whether {@code cap} has not been warned about yet}, recording it when so. */
+    static boolean firstUntrackedClientCapWarning(int cap) {
+        for (int warned : warnedUntrackedClientCaps) {
+            if (warned == cap) return false;
+        }
+        synchronized (GLSMVertexInput.class) {
+            final int[] current = warnedUntrackedClientCaps;
+            for (int warned : current) {
+                if (warned == cap) return false;
+            }
+            final int[] grown = java.util.Arrays.copyOf(current, current.length + 1);
+            grown[current.length] = cap;
+            warnedUntrackedClientCaps = grown;
+        }
+        return true;
+    }
 
     /** Shared enable/disable body for a conventional client array. */
     private static void setClientState(int cap, boolean enabled, String verb) {
         rejectExitCapture();
         final int conv = VAOManager.pnameToConventional(cap, ctx().clientActiveTextureUnit);
         if (conv < 0) {
-            if (cap != lastWarnedUntrackedClientCap) {
-                lastWarnedUntrackedClientCap = cap;
+            if (firstUntrackedClientCapWarning(cap)) {
                 warnOnce("client-state-" + cap, verb + "(0x{}) is not a client array GLSM tracks; ignoring",
                     Integer.toHexString(cap));
             }
