@@ -5846,6 +5846,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     int litFogSkipLogs;
 
+    /**
+     * COMBINE4 groups that carried fog but were drawn unfogged because their projection is not perspective:
+     * the unlit counterpart of {@link #litFogSkippedNonPerspective}. The lit writer has always skipped a
+     * non-perspective projection; the unlit writer behind {@code facet$writeFogPush} had no such guard, so a
+     * COMBINE4 group offered under a GUI/orthographic projection with a live fog snapshot (Xaero's World Map
+     * tiles are drawn in pixel space into its own framebuffer) applied world fog to GUI geometry - the latent
+     * asymmetry recorded on issue #3654. Counted rather than silent, like the lit side.
+     */
+    long combine4FogSkippedNonPerspective;
+
+    int combine4FogSkipLogs;
+
     public void setFogEnabled(boolean enabled) {
         this.fog.enabled(enabled);
         this.immediateStatistics.noteImmediateStateCalls();
@@ -5965,10 +5977,51 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * products in the vertex shader. The selector is written even when the group has no fog, because the push buffer is
      * shared by every group in a flush and a stale selector from the previous group would fog this draw.
      */
+    /**
+     * {@return whether {@code projection} is the symmetric perspective shape both fog writers key on}:
+     * P00 and P11 scale the eye's x and y, P[11] = -1 makes clip.w the eye depth, and P02/P12/P03/P13 are
+     * zero. Shared by the lit writer (whose eye-space reconstruction reads exactly this shape) and the
+     * COMBINE4 guard in the unlit writer, so the two sides cannot drift on what "perspective" means.
+     */
+    static boolean facet$isPerspectiveProjection(float[] projection) {
+        return projection != null && projection.length >= 16
+                && Math.abs(projection[11] + 1.0f) < 1.0e-3f
+                && Math.abs(projection[8]) < 1.0e-6f && Math.abs(projection[9]) < 1.0e-6f
+                && Math.abs(projection[12]) < 1.0e-6f && Math.abs(projection[13]) < 1.0e-6f
+                && projection[0] != 0.0f && projection[5] != 0.0f;
+    }
+
+    /** {@return the COMBINE4 groups drawn unfogged because their projection is not perspective}. */
+    long combine4FogSkipCount() {
+        return this.combine4FogSkippedNonPerspective;
+    }
+
     void facet$writeFogPush(ImmediateGroup group, ByteBuffer push) {
         float[] fog = group.fog;
         if (fog == null) {
             push.putFloat(144 + 12, 0.0f); // u_FogParams.w: 0 = mode NONE
+            return;
+        }
+        if (group.formatId == VulkanImmediateFormats.COMBINE4
+                && !facet$isPerspectiveProjection(group.projection)) {
+            // The lit writer's non-perspective guard, mirrored for the one unlit family whose draws are
+            // offered in pixel space under an orthographic projection: fog is a world-space effect, and a
+            // COMBINE4 group under a non-perspective projection (the GUI / Xaero map shape) is written with
+            // selector 0 and counted, exactly as facet$writeLitFogPush treats its non-perspective groups.
+            // Perspective COMBINE4 world draws keep the fog they were offered with. This closes a latent
+            // static asymmetry recorded on issue #3654; it is not a fix for that issue's main symptom,
+            // whose fog seat was rejected by leg under the reporter's own conditions.
+            push.putFloat(144 + 12, 0.0f); // u_FogParams.w: 0 = mode NONE
+            this.combine4FogSkippedNonPerspective++;
+            if (this.combine4FogSkipLogs < 4) {
+                this.combine4FogSkipLogs++;
+                System.out.println("[Facet] FACET_COMBINE4_FOG_SKIPPED frame=" + this.frame.frameId
+                        + " format=" + group.formatId + " batches=" + group.batches
+                        + " reason=the projection is not perspective, so world fog does not apply"
+                        + " proj00=" + (group.projection == null ? Float.NaN : group.projection[0])
+                        + " proj11=" + (group.projection == null ? Float.NaN : group.projection[11])
+                        + " (drawn unfogged)");
+            }
             return;
         }
         float[] mv = group.modelView;
@@ -6043,15 +6096,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     void facet$writeLitFogPush(ImmediateGroup group, ByteBuffer push) {
         float[] projection = group.projection;
-        // The exact shape the reconstruction reads: a symmetric perspective. P00 and P11 scale the eye's x and y,
-        // P[11] = -1 makes clip.w the eye depth, and P02/P12/P03/P13 must be zero or clip.x/clip.y would carry an
-        // eye.z or translation term the two scales cannot undo. A projection outside this set is drawn unfogged and
+        // The exact shape the reconstruction reads: a symmetric perspective (see
+        // facet$isPerspectiveProjection). A projection outside this set is drawn unfogged and
         // counted rather than reconstructed approximately.
-        boolean perspective = projection != null && projection.length >= 16
-                && Math.abs(projection[11] + 1.0f) < 1.0e-3f
-                && Math.abs(projection[8]) < 1.0e-6f && Math.abs(projection[9]) < 1.0e-6f
-                && Math.abs(projection[12]) < 1.0e-6f && Math.abs(projection[13]) < 1.0e-6f
-                && projection[0] != 0.0f && projection[5] != 0.0f;
+        boolean perspective = facet$isPerspectiveProjection(projection);
         float[] fog = group.fog;
         if (fog == null || !perspective) {
             push.putFloat(240 + 12, 0.0f); // u_FogParams.w: 0 = mode NONE
