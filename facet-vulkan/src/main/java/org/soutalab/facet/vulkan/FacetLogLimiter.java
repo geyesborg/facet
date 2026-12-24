@@ -179,7 +179,20 @@ public final class FacetLogLimiter {
         if (tag == null || !isBounded(tag) || PeriodicLog.enabled() || VulkanDiagnostics.enabled()) {
             return true;
         }
-        return COUNTS.computeIfAbsent(tag, ignored -> new AtomicLong()).incrementAndGet() <= limit();
+        // Get first, computeIfAbsent only on a tag's first sight: a bounded tag's
+        // lines keep arriving for the whole session (FACET_ACQ_SUBMIT once per
+        // async submission, the per-draw tags once per draw) long after the limit
+        // cut them, and ConcurrentHashMap.computeIfAbsent synchronizes on the
+        // bin head even when the key is already present, so every suppressed
+        // line paid a monitor enter/exit to find the counter it already had.
+        // get() is the lock-free read; racing first sights still meet in
+        // computeIfAbsent, so one counter per tag and the counts, admission
+        // boundary and suppression summary are exactly as before.
+        AtomicLong count = COUNTS.get(tag);
+        if (count == null) {
+            count = COUNTS.computeIfAbsent(tag, ignored -> new AtomicLong());
+        }
+        return count.incrementAndGet() <= limit();
     }
 
     /**
