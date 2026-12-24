@@ -97,33 +97,22 @@ public final class EntityFlatteningMap {
         simple("MinecartSpawner", "spawner_minecart");
         simple("MinecartTNT", "tnt_minecart");
 
-        MODERN_TO_LEGACY_NBT.put("skeleton", new BlockEntry(
-                new NamespacedId("Skeleton"), Collections.emptySet(), Collections.emptyMap(),
-                Map.of("SkeletonType", new PropertiesTokenizer.NbtValue("0", false))));
-        MODERN_TO_LEGACY_NBT.put("wither_skeleton", new BlockEntry(
-                new NamespacedId("Skeleton"), Collections.emptySet(), Collections.emptyMap(),
-                Map.of("SkeletonType", new PropertiesTokenizer.NbtValue("1", false))));
-
-        MODERN_TO_LEGACY_NBT.put("horse", new BlockEntry(
-                new NamespacedId("EntityHorse"), Collections.emptySet(), Collections.emptyMap(),
-                Map.of("Type", new PropertiesTokenizer.NbtValue("0", false))));
-        MODERN_TO_LEGACY_NBT.put("donkey", new BlockEntry(
-                new NamespacedId("EntityHorse"), Collections.emptySet(), Collections.emptyMap(),
-                Map.of("Type", new PropertiesTokenizer.NbtValue("1", false))));
-        MODERN_TO_LEGACY_NBT.put("mule", new BlockEntry(
-                new NamespacedId("EntityHorse"), Collections.emptySet(), Collections.emptyMap(),
-                Map.of("Type", new PropertiesTokenizer.NbtValue("2", false))));
-        MODERN_TO_LEGACY_NBT.put("zombie_horse", new BlockEntry(
-                new NamespacedId("EntityHorse"), Collections.emptySet(), Collections.emptyMap(),
-                Map.of("Type", new PropertiesTokenizer.NbtValue("3", false))));
-        MODERN_TO_LEGACY_NBT.put("skeleton_horse", new BlockEntry(
-                new NamespacedId("EntityHorse"), Collections.emptySet(), Collections.emptyMap(),
-                Map.of("Type", new PropertiesTokenizer.NbtValue("4", false))));
-
-        MODERN_TO_LEGACY_NBT.put("zombie_villager", new BlockEntry(
-                new NamespacedId("Zombie"), Collections.emptySet(), Collections.emptyMap(),
-                Map.of("IsVillager", new PropertiesTokenizer.NbtValue("1", false))));
-
+        // Only the elder guardian keeps an NBT row. Skeleton/wither
+        // skeleton, the horse family and zombie villager split into
+        // separate registry entities in 1.11, so in 1.12.2 the runtime
+        // lookup already asks for skeleton, donkey, zombie_villager
+        // and friends by name and the pack's plain entry resolves
+        // each one (the same way stray and husk, which never had
+        // rows, resolve). Their old pre-split rows (Skeleton with
+        // SkeletonType, EntityHorse with Type, Zombie with
+        // IsVillager) could never change a resolution: no runtime
+        // entity is named entityhorse, and the skeleton/zombie
+        // bases only ever re-derived the plain entry's own id.
+        // They were not free, though: registering them made
+        // hasEntityNbtEntries() true for any pack naming those
+        // common entities, which disables the render seat's
+        // per-class id memo and serializes every rendered entity
+        // to NBT instead. Removing them changes no resolution.
         // The elder guardian split off in 1.13: in 1.12.2 it is the
         // one "guardian" entity carrying Elder=1, so a pack naming
         // the modern "elder_guardian" mapped nothing while the
