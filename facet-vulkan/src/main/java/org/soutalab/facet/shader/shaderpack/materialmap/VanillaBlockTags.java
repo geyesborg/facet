@@ -147,6 +147,12 @@ public final class VanillaBlockTags {
                 "polished_granite", "diorite", "polished_diorite", "andesite",
                 "polished_andesite");
         putEach(tags, "base_stone_nether", "netherrack");
+        // Vanilla beacon-base tag: the metal storage blocks a beacon
+        // pyramid accepts. Netherite block is also a member in modern
+        // vanilla but has no 1.12.2 equivalent, so it is omitted the
+        // way blue_ice is omitted from the ice tag above.
+        putEach(tags, "beacon_base_blocks", "iron_block", "gold_block",
+                "emerald_block", "diamond_block");
         putEach(tags, "dragon_immune", "barrier", "bedrock", "end_portal",
                 "end_portal_frame", "end_gateway", "command_block",
                 "repeating_command_block", "chain_command_block", "structure_block",
