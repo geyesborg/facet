@@ -1,0 +1,90 @@
+package org.soutalab.facet.shader.shaderpack.materialmap;
+
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * Maps modern item names to their 1.12-era runtime equivalents used by
+ * this project, the item.properties counterpart of
+ * {@link EntityFlatteningMap}. Only plain renames live here: names whose
+ * 1.12.2 form is a metadata variant of another item (the dye, bed,
+ * banner and skull colour/type families) cannot be told apart by the
+ * name-only held-item lookup, so they stay out rather than collapsing
+ * onto whichever variant registers first.
+ */
+public final class ItemFlatteningMap {
+    private static final Map<String, String> MODERN_TO_LEGACY = new HashMap<>();
+
+    static {
+        // The twelve music discs were record_* items in 1.12.2.
+        simple("record_13", "music_disc_13");
+        simple("record_cat", "music_disc_cat");
+        simple("record_blocks", "music_disc_blocks");
+        simple("record_chirp", "music_disc_chirp");
+        simple("record_far", "music_disc_far");
+        simple("record_mall", "music_disc_mall");
+        simple("record_mellohi", "music_disc_mellohi");
+        simple("record_stal", "music_disc_stal");
+        simple("record_strad", "music_disc_strad");
+        simple("record_ward", "music_disc_ward");
+        simple("record_11", "music_disc_11");
+        simple("record_wait", "music_disc_wait");
+
+        simple("fireworks", "firework_rocket");
+        simple("fireworks_charge", "firework_star");
+        // Oak was the unmarked wood in 1.12.2: its door, sign, fence,
+        // fence gate, trapdoor, pressure plate and button carry the
+        // plain or wooden_* names, while the other species already
+        // carry their modern names.
+        simple("wooden_door", "oak_door");
+        simple("sign", "oak_sign");
+        simple("fence", "oak_fence");
+        simple("fence_gate", "oak_fence_gate");
+        simple("trapdoor", "oak_trapdoor");
+        simple("wooden_pressure_plate", "oak_pressure_plate");
+        simple("wooden_button", "oak_button");
+        simple("stone_stairs", "cobblestone_stairs");
+
+        simple("reeds", "sugar_cane");
+        // The slice is the plain melon item and the block is
+        // melon_block in 1.12.2; the modern names swap which one is
+        // unmarked. A pack naming only one of the pair resolves
+        // exactly, and an explicit legacy entry still wins.
+        simple("melon", "melon_slice");
+        simple("melon_block", "melon");
+        simple("speckled_melon", "glistering_melon_slice");
+        simple("waterlily", "lily_pad");
+        simple("deadbush", "dead_bush");
+        simple("yellow_flower", "dandelion");
+        simple("web", "cobweb");
+        simple("snow_layer", "snow");
+        simple("pumpkin", "carved_pumpkin");
+        simple("lit_pumpkin", "jack_o_lantern");
+        simple("grass", "grass_block");
+
+        simple("magma", "magma_block");
+        simple("red_nether_brick", "red_nether_bricks");
+        // The block is nether_brick and the ingredient is netherbrick
+        // in 1.12.2; modern spelling marks the block plural and gives
+        // the ingredient the block's old name.
+        simple("nether_brick", "nether_bricks");
+        simple("netherbrick", "nether_brick");
+        simple("stonebrick", "stone_bricks");
+        simple("end_bricks", "end_stone_bricks");
+        simple("brick_block", "bricks");
+        simple("hardened_clay", "terracotta");
+        simple("noteblock", "note_block");
+        simple("mob_spawner", "spawner");
+    }
+
+    private ItemFlatteningMap() {
+    }
+
+    public static String toLegacy(String modernName) {
+        return MODERN_TO_LEGACY.get(modernName);
+    }
+
+    private static void simple(String legacy, String modern) {
+        MODERN_TO_LEGACY.put(modern, legacy);
+    }
+}

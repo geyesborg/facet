@@ -12,6 +12,7 @@ import org.soutalab.facet.shader.ShaderLogger;
 import org.soutalab.facet.shader.shaderpack.materialmap.BlockEntry;
 import org.soutalab.facet.shader.shaderpack.materialmap.BlockRenderType;
 import org.soutalab.facet.shader.shaderpack.materialmap.EntityFlatteningMap;
+import org.soutalab.facet.shader.shaderpack.materialmap.ItemFlatteningMap;
 import org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId;
 import org.soutalab.facet.shader.shaderpack.materialmap.TagEntry;
 import org.soutalab.facet.shader.shaderpack.materialmap.VanillaBlockTags;
@@ -118,7 +119,7 @@ public class IdMap {
         ParsedIdMap parsedItems = loadProperties(shaderPath, "item.properties", shaderPackOptions, resolvedDefines)
                 .map(properties -> parseIdMap(properties, "item.", "item.properties"))
                 .orElse(new ParsedIdMap(Object2IntMaps.emptyMap(), new Int2ObjectOpenHashMap<>()));
-        itemIdMap = parsedItems.simpleMap();
+        itemIdMap = augmentItemIdMap(parsedItems.simpleMap());
         itemNbtEntries = parsedItems.nbtEntries();
 
         ParsedIdMap parsedEntities = loadProperties(shaderPath, "entity.properties", shaderPackOptions, resolvedDefines)
@@ -234,6 +235,27 @@ public class IdMap {
             ShaderLogger.LOGGER.error("An IOException occurred reading " + name + " from the current shaderpack", e);
             return null;
         }
+    }
+
+    private static Object2IntMap<NamespacedId> augmentItemIdMap(
+            Object2IntMap<NamespacedId> idMap
+    ) {
+        Object2IntMap<NamespacedId> augmented = new Object2IntOpenHashMap<>(idMap);
+        augmented.defaultReturnValue(-1);
+
+        for (Object2IntMap.Entry<NamespacedId> entry : idMap.object2IntEntrySet()) {
+            NamespacedId id = entry.getKey();
+            if (!"minecraft".equals(id.getNamespace())) {
+                continue;
+            }
+
+            String legacyName = ItemFlatteningMap.toLegacy(id.getName());
+            if (legacyName != null) {
+                augmented.putIfAbsent(new NamespacedId(legacyName), entry.getIntValue());
+            }
+        }
+
+        return Object2IntMaps.unmodifiable(augmented);
     }
 
     private static Object2IntMap<NamespacedId> augmentEntityIdMap(
