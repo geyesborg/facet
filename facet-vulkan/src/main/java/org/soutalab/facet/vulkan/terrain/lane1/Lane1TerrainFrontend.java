@@ -1315,6 +1315,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             if (appliedRequirements != snapshot) {
                 replacement.setRequirements(appliedRequirements, 0L);
             }
+            this.clusterBoundsBuffer.mappedSegment(CLUSTER_BOUNDS_BYTES).fill((byte) 0);
             this.store = replacement;
             invalidateSlotSync();
             this.descCount = 0;

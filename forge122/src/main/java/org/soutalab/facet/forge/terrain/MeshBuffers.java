@@ -70,6 +70,7 @@ public final class MeshBuffers {
     private int distinctTextureCount;
 
     private TerrainSectionStore.TranslucentMeta translucentMeta;
+    private int[] precomputedClusterBounds;
     private final int[] preparedFaceCounts = new int[12];
     private boolean faceBucketsPrepared;
     // Worker-local scratch for prepareFaceBuckets() (zero GC once pooled buffers are warm).
@@ -112,6 +113,7 @@ public final class MeshBuffers {
         Arrays.fill(axisCounts, 0);
         Arrays.fill(generalCounts, 0);
         translucentMeta = null;
+        precomputedClusterBounds = null;
         faceBucketsPrepared = false;
         this.auxEnabled = aux;
         this.midEnabled = mid;
@@ -249,6 +251,7 @@ public final class MeshBuffers {
             mb[base + 3] = midBlock[3];
         }
         axisCounts[layer] = count + 1;
+        precomputedClusterBounds = null;
         if (layer == TerrainSectionStore.LAYER_TRANSLUCENT) {
             // A post-build append (the LittleTiles drain append) invalidates the
             // worker-prepared translucent reduction; toRaw re-prepares on demand.
@@ -600,6 +603,32 @@ public final class MeshBuffers {
 
     void clearTranslucentMeta() {
         translucentMeta = null;
+    }
+
+    /**
+     * Pre-packs 64-quad cluster AABBs from the worker-side axis quad arrays (after
+     * {@link #prepareFaceBuckets()}) when cluster culling is enabled, so UMA / raw
+     * uploads avoid reading back from {@code VulkanSlabSpace} on the client thread.
+     */
+    void prepareClusterBounds() {
+        prepareClusterBounds(org.soutalab.facet.vulkan.terrain.lane1.ClusterBoundsPacker.CLUSTER_CULL_ENABLED);
+    }
+
+    void prepareClusterBounds(boolean enabled) {
+        if (enabled) {
+            precomputedClusterBounds = org.soutalab.facet.vulkan.terrain.lane1.ClusterBoundsPacker
+                    .packSectionToArray(axisWords, axisCounts);
+        } else {
+            precomputedClusterBounds = null;
+        }
+    }
+
+    int[] precomputedClusterBounds() {
+        return precomputedClusterBounds;
+    }
+
+    void clearPrecomputedClusterBounds() {
+        precomputedClusterBounds = null;
     }
 
     // The zero-copy staged form of this build (final-form Step 5): the same bytes,

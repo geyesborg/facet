@@ -534,7 +534,7 @@ public final class TerrainSectionStore {
         }
         return doUpload(sectionX, sectionY, sectionZ, raw.sectionFlags(), raw.axisCounts(), raw.generalCounts(),
                 raw.concatenatedAux(), raw.midTexCoords(),
-                raw.midBlockColumn(), raw.preparedFaceCounts(), new LegacyUploadIO(lightWriter, new LayerWriter() {
+                raw.midBlockColumn(), raw.preparedFaceCounts(), new LegacyUploadIO(lightWriter, raw.precomputedClusterBounds(), new LayerWriter() {
                     @Override
                     public void writeAxis(MemorySegment segment, int layer, int quadCursor, int count) {
                         if (count == 0) {
@@ -775,13 +775,19 @@ public final class TerrainSectionStore {
     private final class LegacyUploadIO implements UploadIO {
         private final LightWriter lightWriter;
         private final LayerWriter writer;
+        private final int[] precomputedClusterBounds;
         private MemorySegment axisSegment;
         private MemorySegment generalSegment;
         private MemorySegment lightSegment;
 
         LegacyUploadIO(LightWriter lightWriter, LayerWriter writer) {
+            this(lightWriter, null, writer);
+        }
+
+        LegacyUploadIO(LightWriter lightWriter, int[] precomputedClusterBounds, LayerWriter writer) {
             this.lightWriter = lightWriter;
             this.writer = writer;
+            this.precomputedClusterBounds = precomputedClusterBounds;
         }
 
         @Override
@@ -815,6 +821,11 @@ public final class TerrainSectionStore {
         @Override
         public MemorySegment axisReadbackSegment() {
             return axisSegment;
+        }
+
+        @Override
+        public int[] precomputedClusterBounds() {
+            return precomputedClusterBounds;
         }
 
         @Override
@@ -1308,7 +1319,8 @@ public final class TerrainSectionStore {
         // when the mesh worker already bucketed the arrays (preparedFaceCounts != null), skip
         // render-thread bucketing and WC slab readbacks completely.
         if (axisBytes > 0L) {
-            if (preparedFaceCounts != null && preparedFaceCounts.length >= 12) {
+            boolean usedPreparedFaceBuckets = preparedFaceCounts != null && preparedFaceCounts.length >= 12;
+            if (usedPreparedFaceBuckets) {
                 System.arraycopy(preparedFaceCounts, 0, resident.axisFaceCounts, 0, 12);
             } else {
                 MemorySegment bucketAxis = io.bucketAxisSegment();
@@ -1331,7 +1343,7 @@ public final class TerrainSectionStore {
             }
             ClusterBoundsSink cbSink = this.clusterBoundsSink;
             if (cbSink != null && axisAlignment == ClusterBoundsPacker.CLUSTER_ALIGNMENT_BYTES) {
-                int[] precomputed = io.precomputedClusterBounds();
+                int[] precomputed = usedPreparedFaceBuckets ? io.precomputedClusterBounds() : null;
                 if (precomputed != null) {
                     cbSink.publishPrecomputed(axisOffset, precomputed);
                 } else {

@@ -645,7 +645,9 @@ public final class Lane1Shaders {
             layout(std430, set = 0, binding = 6) readonly buffer ShadowVisMask { uint shadowVisMask[]; };
             """ + (regions ? REGION_RECORDS_SHADOW_GLSL : "")
             + "            layout(std430, set = 0, binding = " + (regions ? 8 : 7)
-            + ") readonly buffer ClusterBounds { uint clusterBounds[]; };\n" + """
+            + ") readonly buffer ClusterBounds { uint clusterBounds[]; };\n"
+            + "            const bool CLUSTER_CULL_ACTIVE = "
+            + ClusterBoundsPacker.CLUSTER_CULL_ENABLED + ";\n" + """
             layout(push_constant) uniform ShadowCullPush {
                 uint sectionCount;
                 uint regionStride;
@@ -718,7 +720,7 @@ public final class Lane1Shaders {
                 uint runStart = axisBase;
                 uint runQuads = 0u;
                 uint gapQuads = 0u;
-                if (shadowInside && sweptInside && silInside) {
+                if (!CLUSTER_CULL_ACTIVE || (shadowInside && sweptInside && silInside)) {
                     for (uint face = 0u; face < 6u; face++) {
                         uint quads = faceCounts[slot * 12u + faceBase + face];
                         if (quads == 0u) continue;

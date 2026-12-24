@@ -59,7 +59,22 @@ public record SectionGeometryRaw(
         int[][] generalWords,
         TerrainSectionStore.TranslucentMeta preparedTranslucent,
         int[] preparedFaceCounts,
-        int sectionFlags) {
+        int sectionFlags,
+        int[] precomputedClusterBounds) {
+
+    /** Raw geometry with prepared face counts and section flags, without precomputed cluster bounds. */
+    public SectionGeometryRaw(int[][] axisWords, int[] axisCounts, short[][] axisAux,
+            boolean auxEnabled, float[][] generalPositions, int[][] generalMeta, int[] generalCounts,
+            int[][] axisLight, int[][] generalLight, float[][] axisMid, float[][] generalMid,
+            boolean midEnabled, short[][] generalAux, int[][] axisMidBlock, int[][] generalMidBlock,
+            boolean midBlockEnabled, int[][] generalWords,
+            TerrainSectionStore.TranslucentMeta preparedTranslucent,
+            int[] preparedFaceCounts, int sectionFlags) {
+        this(axisWords, axisCounts, axisAux, auxEnabled, generalPositions, generalMeta, generalCounts,
+                axisLight, generalLight, axisMid, generalMid, midEnabled, generalAux, axisMidBlock,
+                generalMidBlock, midBlockEnabled, generalWords, preparedTranslucent,
+                preparedFaceCounts, sectionFlags, null);
+    }
 
     /** Raw geometry with prepared translucent meta and section flags, without pre-bucketed face counts. */
     public SectionGeometryRaw(int[][] axisWords, int[] axisCounts, short[][] axisAux,

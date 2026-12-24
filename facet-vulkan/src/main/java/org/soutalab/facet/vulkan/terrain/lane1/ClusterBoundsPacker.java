@@ -178,4 +178,87 @@ public final class ClusterBoundsPacker {
         }
         return packed;
     }
+
+    /**
+     * Pre-packs every 64-quad cluster of a section's per-layer axis quad arrays
+     * (concatenated in layer order {@code 0..axisCounts.length - 1}, matching the
+     * axis slab layout) into a compact {@code int[]} on the mesh worker thread so
+     * UMA / raw uploads in {@code TerrainSectionStore.doUpload} never read back
+     * from {@code VulkanSlabSpace} on the client thread.
+     */
+    public static int[] packSectionToArray(int[][] axisWords, int[] axisCounts) {
+        if (axisWords == null || axisCounts == null) {
+            return null;
+        }
+        int layers = Math.min(axisWords.length, axisCounts.length);
+        int totalQuads = 0;
+        for (int layer = 0; layer < layers; layer++) {
+            int count = axisCounts[layer];
+            if (count > 0) {
+                totalQuads += count;
+            }
+        }
+        if (totalQuads <= 0) {
+            return null;
+        }
+        int clusterCount = (totalQuads + CLUSTER_QUADS - 1) >>> CLUSTER_SHIFT;
+        int[] packed = new int[clusterCount];
+        int globalQuad = 0;
+        int minX = Integer.MAX_VALUE;
+        int minY = Integer.MAX_VALUE;
+        int minZ = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE;
+        int maxY = Integer.MIN_VALUE;
+        int maxZ = Integer.MIN_VALUE;
+        for (int layer = 0; layer < layers; layer++) {
+            int count = axisCounts[layer];
+            if (count <= 0) {
+                continue;
+            }
+            int[] words = axisWords[layer];
+            for (int q = 0; q < count; q++) {
+                if ((globalQuad & (CLUSTER_QUADS - 1)) == 0) {
+                    minX = Integer.MAX_VALUE;
+                    minY = Integer.MAX_VALUE;
+                    minZ = Integer.MAX_VALUE;
+                    maxX = Integer.MIN_VALUE;
+                    maxY = Integer.MIN_VALUE;
+                    maxZ = Integer.MIN_VALUE;
+                }
+                int base = q << 2;
+                int w0 = words[base];
+                int w1 = words[base + 1];
+                int x0 = w0 & 63;
+                int y0 = (w0 >>> 6) & 63;
+                int z0 = (w0 >>> 12) & 63;
+                int axis = (w0 >>> 18) & 3;
+                int extU = (w1 & 15) + 1;
+                int extV = ((w1 >>> 6) & 15) + 1;
+                int x1 = x0;
+                int y1 = y0;
+                int z1 = z0;
+                if (axis == 0) {
+                    z1 += extU;
+                    y1 += extV;
+                } else if (axis == 1) {
+                    x1 += extU;
+                    z1 += extV;
+                } else {
+                    x1 += extU;
+                    y1 += extV;
+                }
+                if (x0 < minX) minX = x0;
+                if (y0 < minY) minY = y0;
+                if (z0 < minZ) minZ = z0;
+                if (x1 > maxX) maxX = x1;
+                if (y1 > maxY) maxY = y1;
+                if (z1 > maxZ) maxZ = z1;
+                globalQuad++;
+                if ((globalQuad & (CLUSTER_QUADS - 1)) == 0 || globalQuad == totalQuads) {
+                    packed[(globalQuad - 1) >>> CLUSTER_SHIFT] = pack(minX, minY, minZ, maxX, maxY, maxZ);
+                }
+            }
+        }
+        return packed;
+    }
 }
