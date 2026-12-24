@@ -63,7 +63,12 @@ public final class FlatteningMap {
         rename("spawner", "mob_spawner");
         rename("oak_door", "wooden_door");
         rename("cobblestone_stairs", "stone_stairs");
-        rename("oak_pressure_plate", "wooden_pressure_plate");
+        // 1.12.2 has a single wooden_pressure_plate; the species pressure
+        // plates arrived with the flattening, so every species name
+        // collapses onto it, the same way the species buttons collapse.
+        for (String wood : WOOD_TYPES) {
+            rename(wood + "_pressure_plate", "wooden_pressure_plate");
+        }
         rename("snow_block", "snow");
         rename("sugar_cane", "reeds");
         rename("oak_fence", "fence");
@@ -434,6 +439,14 @@ public final class FlatteningMap {
         for (String wood : WOOD_TYPES) {
             buttonStates(wood + "_button", "wooden_button");
         }
+        for (String wood : WOOD_TYPES) {
+            pressurePlateStates(wood + "_pressure_plate", "wooden_pressure_plate");
+        }
+        // stone_pressure_plate kept its name in 1.12.2, so a plain entry
+        // already resolves by identity; without a state row a predicate
+        // entry (stone_pressure_plate:powered=true) fell back to that
+        // identity entry and silently widened to both metadata values.
+        pressurePlateStates("stone_pressure_plate", "stone_pressure_plate");
         pumpkinFacingStates("carved_pumpkin", "pumpkin");
         pumpkinFacingStates("jack_o_lantern", "lit_pumpkin");
         anvilFacingStates("anvil", 0);
@@ -854,6 +867,12 @@ public final class FlatteningMap {
         state(modern, "facing", "west", entryMetas(legacy, 2, 10));
         state(modern, "facing", "south", entryMetas(legacy, 3, 11));
         state(modern, "facing", "north", entryMetas(legacy, 4, 12));
+    }
+
+    private static void pressurePlateStates(String modern, String legacy) {
+        // Pressure plate metadata is just the powered bit.
+        state(modern, "powered", "false", entryMetas(legacy, 0));
+        state(modern, "powered", "true", entryMetas(legacy, 1));
     }
 
     private static void trapdoorStates(String modern, String legacy) {
