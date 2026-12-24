@@ -201,6 +201,8 @@ public final class FlatteningMap {
             meta(color + "_terracotta", "stained_hardened_clay", i);
             meta(color + "_stained_hardened_clay", "stained_hardened_clay", i);
             rename(color + "_bed", "bed");
+            rename(color + "_banner", "standing_banner");
+            rename(color + "_wall_banner", "wall_banner");
         }
 
         // Blocks that are two runtime blocks in 1.12.2, split by their
