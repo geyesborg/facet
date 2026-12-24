@@ -7087,6 +7087,15 @@ public final class ValidationClient {
     /** The reflective handle to {@code FramePassTimings.warmWallSummary}, resolved once. */
     private static java.lang.reflect.Method facet$wallSummaryMethod;
     private static boolean facet$wallSummaryResolved;
+    /** The reflective handle to {@code FramePassTimings.warmWallClassSummary}, resolved once. */
+    private static java.lang.reflect.Method facet$wallClassSummaryMethod;
+    private static boolean facet$wallClassSummaryResolved;
+    /** The reflective handle to {@code VulkanSwapchain.presentModeSummary}, resolved once. */
+    private static java.lang.reflect.Method facet$presentModeSummaryMethod;
+    private static boolean facet$presentModeSummaryResolved;
+    /** The reflective handle to {@code VulkanSwapchain.presentStageSummary}, resolved once. */
+    private static java.lang.reflect.Method facet$presentStageSummaryMethod;
+    private static boolean facet$presentStageSummaryResolved;
     /** The reflective handle to {@code FrameTailTimings.warmTailSummary}, resolved once. */
     private static java.lang.reflect.Method facet$warmTailSummaryMethod;
     private static boolean facet$warmTailSummaryResolved;
@@ -7152,6 +7161,65 @@ public final class ValidationClient {
                             .getMethod("warmPlainPassSummary");
                 }
                 method = facet$plainPassSummaryMethod;
+            }
+            if (method == null) {
+                return "no-renderer";
+            }
+            Object summary = method.invoke(null);
+            return summary == null ? "empty" : summary.toString();
+        } catch (Throwable error) {
+            return "unreadable:" + error.getClass().getSimpleName();
+        }
+    }
+
+    /**
+     * {@return the pass instrument's warm-window wall split separated into tick and plain
+     * frames, or a marker when it cannot be read}.
+     * <p>
+     * Reflective for the same reason as {@link #facet$framePassExtraSummary}.
+     */
+    private static String facet$wallClassSummary() {
+        try {
+            if (!facet$wallClassSummaryResolved) {
+                facet$wallClassSummaryResolved = true;
+                facet$wallClassSummaryMethod = Class.forName("org.soutalab.facet.vulkan.FramePassTimings")
+                        .getMethod("warmWallClassSummary");
+            }
+            if (facet$wallClassSummaryMethod == null) {
+                return "no-renderer";
+            }
+            Object summary = facet$wallClassSummaryMethod.invoke(null);
+            return summary == null ? "empty" : summary.toString();
+        } catch (Throwable error) {
+            return "unreadable:" + error.getClass().getSimpleName();
+        }
+    }
+
+    /**
+     * {@return one of the swapchain's present readings (the chosen present mode, or the
+     * per-stage present costs), or a marker when it cannot be read}.
+     * <p>
+     * Reflective for the same reason as {@link #facet$warmSummary}: a baseline leg ships no
+     * facet-vulkan classes. The stage costs are run-cumulative totals at report time, not a
+     * warm-window reading; the report says so beside the field.
+     */
+    private static String facet$presentSummary(boolean stage) {
+        try {
+            java.lang.reflect.Method method;
+            if (stage) {
+                if (!facet$presentStageSummaryResolved) {
+                    facet$presentStageSummaryResolved = true;
+                    facet$presentStageSummaryMethod = Class.forName("org.soutalab.facet.vulkan.VulkanSwapchain")
+                            .getMethod("presentStageSummary");
+                }
+                method = facet$presentStageSummaryMethod;
+            } else {
+                if (!facet$presentModeSummaryResolved) {
+                    facet$presentModeSummaryResolved = true;
+                    facet$presentModeSummaryMethod = Class.forName("org.soutalab.facet.vulkan.VulkanSwapchain")
+                            .getMethod("presentModeSummary");
+                }
+                method = facet$presentModeSummaryMethod;
             }
             if (method == null) {
                 return "no-renderer";
@@ -9140,6 +9208,19 @@ public final class ValidationClient {
         // console ring window. A renderer without the instrument reports the marker, as above.
         report.addProperty("frameIntervalWarmPlainPassSummary", facet$framePassExtraSummary(false));
         report.addProperty("frameIntervalWarmWallSummary", facet$framePassExtraSummary(true));
+        // The class-separated wall split (q-facet-v040-2591): the all-frames split above cannot
+        // tell the tick frames' inter-frame part (the client tick itself) from the plain frames'
+        // (the present path's acquire wait), and the two seats take opposite fixes. The present
+        // readings ride beside it because the acquire seat's size needs the mode that was
+        // actually chosen and the stage costs; the stage summary is a run-cumulative total at
+        // report time, not a warm-window reading, and presentStageSummaryScope says so in the
+        // artifact itself.
+        report.addProperty("frameIntervalWarmWallClassSummary", facet$wallClassSummary());
+        report.addProperty("presentMode", facet$presentSummary(false));
+        report.addProperty("presentStageSummary", facet$presentSummary(true));
+        report.addProperty("presentStageSummaryScope",
+                "run-cumulative totals at report time (the swapchain's whole-run stage counters),"
+                        + " not a warm-window reading");
         report.addProperty("warmTickCount", warmTickMillis.size());
         report.addProperty("warmTickP50Ms", percentile(warmTickMillis, 0.50));
         report.addProperty("warmTickP95Ms", percentile(warmTickMillis, 0.95));

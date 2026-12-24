@@ -55,6 +55,49 @@ class FramePassTimingsWallSplitTest {
     }
 
     @Test
+    void wallClassSummarySeparatesTickAndPlainPopulations() {
+        boolean[] isTick = {true, true, false, false, false, false};
+        long[][] rows = new long[6][];
+        for (int i = 0; i < 6; i++) {
+            rows[i] = new long[256];
+        }
+        // Tick frames: frameWall 10/20 ms, interFrameWall 5 ms (the tick rides inside it).
+        rows[0][FramePassTimings.WALL_COLUMN_FRAME] = 10_000_000L;
+        rows[1][FramePassTimings.WALL_COLUMN_FRAME] = 20_000_000L;
+        rows[0][FramePassTimings.WALL_COLUMN_INTER] = 5_000_000L;
+        rows[1][FramePassTimings.WALL_COLUMN_INTER] = 5_000_000L;
+        rows[0][FramePassTimings.WALL_COLUMN_INTERVAL] = 15_000_000L;
+        rows[1][FramePassTimings.WALL_COLUMN_INTERVAL] = 25_000_000L;
+        // Plain frames: frameWall 1/2/3/4 ms, interFrameWall 1 ms (the acquire wait).
+        for (int i = 2; i < 6; i++) {
+            rows[i][FramePassTimings.WALL_COLUMN_FRAME] = (long) (i - 1) * 1_000_000L;
+            rows[i][FramePassTimings.WALL_COLUMN_INTER] = 1_000_000L;
+            rows[i][FramePassTimings.WALL_COLUMN_INTERVAL] = (long) (i - 1) * 1_000_000L;
+        }
+        String body = FramePassTimings.wallClassSummaryBody(rows, isTick, 6);
+        // Tick class: 2 frames, frameWall p50 rank 1 -> 20 ms, interFrameWall flat 5 ms.
+        assertTrue(body.startsWith("tick frames=2 (us; warm wall split, tick frames)"), body);
+        assertTrue(body.contains("frameWall[p50=20000 p95=20000 worst=20000]"), body);
+        assertTrue(body.contains("interFrameWall[p50=5000 p95=5000 worst=5000]"), body);
+        // Plain class: 4 frames, frameWall 1/2/3/4 ms -> p50 3 ms, interFrameWall flat 1 ms.
+        assertTrue(body.contains("| plain frames=4 (us; warm wall split, plain frames)"), body);
+        assertTrue(body.contains("frameWall[p50=3000 p95=4000 worst=4000]"), body);
+        assertTrue(body.contains("interFrameWall[p50=1000 p95=1000 worst=1000]"), body);
+    }
+
+    @Test
+    void wallClassSummaryOfAbsentClassIsUnmeasured() {
+        boolean[] isTick = {true, true};
+        long[][] rows = new long[2][];
+        for (int i = 0; i < 2; i++) {
+            rows[i] = new long[256];
+            rows[i][FramePassTimings.WALL_COLUMN_FRAME] = 1_000_000L;
+        }
+        String body = FramePassTimings.wallClassSummaryBody(rows, isTick, 2);
+        assertTrue(body.contains("plain frames=0 (us; warm wall split, plain frames) unmeasured"), body);
+    }
+
+    @Test
     void plainSummaryReportsP50BesideP95AndSkipsTickFrames() {
         boolean[] isTick = {true, false, false, false, false};
         long[][] rows = new long[5][];
