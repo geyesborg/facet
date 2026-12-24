@@ -2,6 +2,7 @@ package org.soutalab.facet.impl.render.producer;
 
 import net.minecraft.util.text.ITextComponent;
 import net.minecraft.util.text.TextComponentString;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -27,12 +28,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * reflective read {@code SignTextCacheTest} already uses for the report flag): exactly the eldest
  * quarter must be gone, every younger entry and the triggering entry must stay, and a second cycle
  * after re-inserting an evicted component must evict the next eldest quarter - proving the order
- * record stays in sync across evictions, re-insertions and {@link SignTextCache#invalidate}.
+ * record stays in sync across evictions, re-insertions and {@link SignTextCache#invalidate}. Cached
+ * answers are asserted against each component's own {@code getFormattedText()} oracle, never against
+ * plain text: vanilla wraps formatting/reset codes around the text, and that wrapping is not what
+ * this contract pins.
  */
 class SignTextCacheFormattedEvictionContractTest {
 
     @BeforeEach
     void clearCache() {
+        SignTextCache.invalidate();
+    }
+
+    @AfterEach
+    void leaveCacheClean() {
+        // The cache is static and this class fills it past its limit; do not hand that
+        // state to whichever test class runs next in the same JVM.
         SignTextCache.invalidate();
     }
 
@@ -42,8 +53,8 @@ class SignTextCacheFormattedEvictionContractTest {
         int quarter = limit / 4;
         List<ITextComponent> components = fill(limit);
 
-        ITextComponent trigger = new StubComponent("trigger");
-        assertEquals("trigger", SignTextCache.formatted(trigger));
+        ITextComponent trigger = new TextComponentString("trigger");
+        assertEquals(trigger.getFormattedText(), SignTextCache.formatted(trigger));
 
         Map<?, ?> formatted = formattedTable();
         assertEquals(limit - quarter + 1, formatted.size());
@@ -63,23 +74,23 @@ class SignTextCacheFormattedEvictionContractTest {
         int limit = limit();
         int quarter = limit / 4;
         List<ITextComponent> components = fill(limit);
-        ITextComponent trigger = new StubComponent("trigger");
+        ITextComponent trigger = new TextComponentString("trigger");
         SignTextCache.formatted(trigger);
 
         // An evicted component asked again is a miss and re-enters as the youngest entry; it must
         // not be evicted by the next cycle ahead of entries older than its re-insertion.
         ITextComponent reinserted = components.get(0);
-        assertEquals("sign 0", SignTextCache.formatted(reinserted));
+        assertEquals(reinserted.getFormattedText(), SignTextCache.formatted(reinserted));
 
         // Refill to the limit, then trigger the second eviction.
         Map<?, ?> formatted = formattedTable();
         List<ITextComponent> refill = new ArrayList<>();
         while (formatted.size() < limit) {
-            ITextComponent extra = new StubComponent("refill " + refill.size());
+            ITextComponent extra = new TextComponentString("refill " + refill.size());
             refill.add(extra);
             SignTextCache.formatted(extra);
         }
-        ITextComponent secondTrigger = new StubComponent("second trigger");
+        ITextComponent secondTrigger = new TextComponentString("second trigger");
         SignTextCache.formatted(secondTrigger);
 
         assertEquals(limit - quarter + 1, formatted.size());
@@ -110,7 +121,7 @@ class SignTextCacheFormattedEvictionContractTest {
         // Refilling after invalidation must evict by the new insertion order alone: no stale order
         // record may evict a live entry early or spare an eldest one.
         List<ITextComponent> secondFill = fill(limit);
-        ITextComponent trigger = new StubComponent("trigger");
+        ITextComponent trigger = new TextComponentString("trigger");
         SignTextCache.formatted(trigger);
 
         Map<?, ?> formatted = formattedTable();
@@ -131,11 +142,11 @@ class SignTextCacheFormattedEvictionContractTest {
 
     @Test
     void sameTextDistinctComponentsKeepSeparateEntries() throws ReflectiveOperationException {
-        ITextComponent first = new StubComponent("same");
-        ITextComponent second = new StubComponent("same");
+        ITextComponent first = new TextComponentString("same");
+        ITextComponent second = new TextComponentString("same");
 
-        assertEquals("same", SignTextCache.formatted(first));
-        assertEquals("same", SignTextCache.formatted(second));
+        assertEquals(first.getFormattedText(), SignTextCache.formatted(first));
+        assertEquals(second.getFormattedText(), SignTextCache.formatted(second));
 
         Map<?, ?> formatted = formattedTable();
         assertEquals(2, formatted.size(), "identity keying: equal text, distinct components, two entries");
@@ -143,33 +154,12 @@ class SignTextCacheFormattedEvictionContractTest {
         assertTrue(formatted.containsKey(second));
     }
 
-    /**
-     * A component whose formatted answer is its plain text. Vanilla
-     * {@code getFormattedText} appends formatting/reset codes around the text, which is
-     * not what this contract pins - eviction order is - so the stub keeps the cached
-     * answer exactly the text the assertions name, while the cache itself (identity
-     * keying, limit, eviction) executes for real.
-     */
-    private static final class StubComponent extends TextComponentString {
-        private final String text;
-
-        StubComponent(String text) {
-            super(text);
-            this.text = text;
-        }
-
-        @Override
-        public String getFormattedText() {
-            return text;
-        }
-    }
-
     private static List<ITextComponent> fill(int count) {
         List<ITextComponent> components = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
-            ITextComponent component = new StubComponent("sign " + i);
+            ITextComponent component = new TextComponentString("sign " + i);
             components.add(component);
-            assertEquals("sign " + i, SignTextCache.formatted(component));
+            assertEquals(component.getFormattedText(), SignTextCache.formatted(component));
         }
         return components;
     }
