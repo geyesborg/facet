@@ -658,11 +658,18 @@ public final class Lane2CaptureLedger {
                 skippedShadowMap.put(SKIP_REASONS[i], skippedShadow[i]);
             }
         }
+        // The skipped maps keep the EnumMap shape their siblings above use:
+        // Map.copyOf would discard the SkipReason ordinal order the loop just
+        // built, so the verification summary that prints these maps would list
+        // the reasons in a per-run order instead of the enum's. The EnumMaps
+        // are built fresh here and never escape unwrapped, so the wrapper is
+        // the same point-in-time snapshot the other counters carry.
         return new Counters(inputs.size(), java.util.Collections.unmodifiableMap(byKind),
                 java.util.Collections.unmodifiableMap(byProgram),
                 java.util.Collections.unmodifiableMap(bySkySubStage),
                 drawnMain, drawnShadow,
-                Map.copyOf(skippedMainMap), Map.copyOf(skippedShadowMap),
+                java.util.Collections.unmodifiableMap(skippedMainMap),
+                java.util.Collections.unmodifiableMap(skippedShadowMap),
                 duplicateConsume, consumeBeforeSeal, unmatchedConsume, captureAfterSeal,
                 inputs.size() - shadowOnlyCount, shadowOnlyCount, eligible);
     }
