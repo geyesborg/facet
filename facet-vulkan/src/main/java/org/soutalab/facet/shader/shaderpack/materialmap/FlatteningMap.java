@@ -77,7 +77,12 @@ public final class FlatteningMap {
         rename("oak_fence_gate", "fence_gate");
         rename("lily_pad", "waterlily");
         rename("nether_bricks", "nether_brick");
-        rename("oak_button", "wooden_button");
+        // 1.12.2 has a single wooden_button; the species buttons arrived
+        // with the flattening, so every species name collapses onto it,
+        // the same way the species signs collapse.
+        for (String wood : WOOD_TYPES) {
+            rename(wood + "_button", "wooden_button");
+        }
         rename("nether_quartz_ore", "quartz_ore");
         rename("terracotta", "hardened_clay");
         metas("wall_torch", "torch", 1, 2, 3, 4);
@@ -426,7 +431,9 @@ public final class FlatteningMap {
         state("lever", "facing", "north", entryMetas("lever", 4, 5, 7, 12, 13, 15));
 
         buttonStates("stone_button", "stone_button");
-        buttonStates("oak_button", "wooden_button");
+        for (String wood : WOOD_TYPES) {
+            buttonStates(wood + "_button", "wooden_button");
+        }
         pumpkinFacingStates("carved_pumpkin", "pumpkin");
         pumpkinFacingStates("jack_o_lantern", "lit_pumpkin");
         anvilFacingStates("anvil", 0);
