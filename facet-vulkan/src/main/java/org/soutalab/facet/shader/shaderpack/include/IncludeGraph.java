@@ -20,6 +20,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -141,11 +143,16 @@ public class IncludeGraph {
 		Map<AbsolutePackPath, AbsolutePackPath> cameFrom = new HashMap<>();
 		Map<AbsolutePackPath, Integer> lineNumberInclude = new HashMap<>();
 
-		Map<AbsolutePackPath, FileNode> nodes = new HashMap<>();
-		Map<AbsolutePackPath, RusticError> failures = new HashMap<>();
+		// LinkedHashMap, not HashMap: getNodes()/getFailures() iteration
+		// order is observable - ShaderPackOptions merges each file's
+		// option set in getNodes() order and ShaderPack reports load
+		// failures in getFailures() order - so both tables are assembled
+		// in discovery order below instead of hash-bucket order.
+		Map<AbsolutePackPath, FileNode> nodes = new LinkedHashMap<>();
+		Map<AbsolutePackPath, RusticError> failures = new LinkedHashMap<>();
 
 		List<AbsolutePackPath> queue = new ArrayList<>(startingPaths);
-		Set<AbsolutePackPath> seen = new HashSet<>(startingPaths);
+		Set<AbsolutePackPath> seen = new LinkedHashSet<>(startingPaths);
 
 		// Load budget accounting (#429 section 8-5, see LoadBudget). A breach stops the walk and is
 		// recorded in failures like any other unresolvable include, so the caller fails the pack load.
@@ -309,8 +316,8 @@ public class IncludeGraph {
 		// should stop at their next chunk instead of reading on in the background.
 		readBudget.stop();
 
-		this.nodes = ImmutableMap.copyOf(nodes);
-		this.failures = ImmutableMap.copyOf(failures);
+		this.nodes = ImmutableMap.copyOf(inDiscoveryOrder(nodes, seen));
+		this.failures = ImmutableMap.copyOf(inDiscoveryOrder(failures, seen));
 		this.startingPaths = startingPaths;
 
 		// On a budget breach the load is already failing through failures, and the graph is partial;
@@ -336,6 +343,27 @@ public class IncludeGraph {
 		return new RusticError("error", message,
 			"pack exceeds the loader's total-work budget (#429 section 8-5); loading stops here",
 			errorFile, errorLine, badLine);
+	}
+
+	/**
+	 * {@code table} reordered to discovery order: the seeded starting
+	 * paths in the order they were given, then each included file in
+	 * the order the walk first discovered it (include line order within
+	 * a file). Entries the walk never discovered - a budget refusal
+	 * naming the file past the cap - keep their insertion order at the
+	 * end. Contents are unchanged; only iteration order is pinned.
+	 */
+	private static <V> Map<AbsolutePackPath, V> inDiscoveryOrder(
+			Map<AbsolutePackPath, V> table, Set<AbsolutePackPath> discoveryOrder) {
+		Map<AbsolutePackPath, V> ordered = new LinkedHashMap<>();
+		for (AbsolutePackPath path : discoveryOrder) {
+			V value = table.get(path);
+			if (value != null) {
+				ordered.put(path, value);
+			}
+		}
+		ordered.putAll(table);
+		return ordered;
 	}
 
 	private void detectCycle() {
