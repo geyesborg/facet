@@ -3,7 +3,11 @@ package org.soutalab.facet.vulkan;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.PrintStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -271,5 +275,62 @@ class FacetLogLimiterTest {
         assertTrue(err.contains("probe-0"), "a bounded tag's early lines are printed");
         assertFalse(err.contains("probe-" + (FacetLogLimiter.LIMIT + 4)),
                 "a bounded tag's lines past the limit are not printed");
+    }
+
+    @Test
+    void suppressedBoundedLinesFindTheirCounterWithoutComputeIfAbsent() throws IOException {
+        // #1822 seat 52: a bounded tag's lines keep arriving for the whole
+        // session after the limit cuts them (FACET_ACQ_SUBMIT once per async
+        // submission, FACET_ACCEPTED once per accepted draw), and admit()
+        // found the tag's counter through ConcurrentHashMap.computeIfAbsent,
+        // which synchronizes on the bin head even when the key is already
+        // present - a monitor enter/exit per suppressed line. The counter is
+        // now read with the lock-free get() and computeIfAbsent runs only on
+        // a tag's first sight. Behaviour first: FACET_ACCEPTED is a bounded
+        // tag no other test admits, so a thousand lines past the limit admit
+        // exactly limit() and the summary's overrun stays exact. The source
+        // pin is labelled structural: lock-freedom is not observable from
+        // admit()'s answers, so the get-before-computeIfAbsent order is the
+        // contract a refactor must not quietly undo.
+        String tag = "FACET_ACCEPTED";
+        assertTrue(FacetLogLimiter.isBounded(tag), tag + " is a bounded tag");
+        int total = FacetLogLimiter.LIMIT + 1000;
+        int admitted = 0;
+        for (int i = 0; i < total; i++) {
+            if (FacetLogLimiter.admit("[Facet] " + tag + " draw=" + i)) {
+                admitted++;
+            }
+        }
+        assertEquals(Math.min(FacetLogLimiter.limit(), total), admitted,
+                tag + " passes its limit and no more");
+        if (FacetLogLimiter.limit() < total) {
+            assertTrue(FacetLogLimiter.suppressionSummary()
+                            .contains(tag + "=" + (total - FacetLogLimiter.limit())),
+                    tag + " overrun stays exact: " + FacetLogLimiter.suppressionSummary());
+        }
+        String source = Files.readString(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FacetLogLimiter.java"))
+                .replace("\r\n", "\n");
+        int method = source.indexOf("static boolean admit(String line)");
+        assertTrue(method > 0, "admit must exist");
+        String body = source.substring(method);
+        int get = body.indexOf("COUNTS.get(tag)");
+        int compute = body.indexOf("COUNTS.computeIfAbsent(tag");
+        assertTrue(get >= 0, "admit must read the counter with get()");
+        assertTrue(compute > get,
+                "computeIfAbsent must sit behind the get() fast path, for first sight only");
+    }
+
+    private static Path findRepoFile(String repoRelative) {
+        Path direct = Paths.get(repoRelative);
+        if (Files.exists(direct)) {
+            return direct;
+        }
+        Path fromModule = Paths.get("..").resolve(repoRelative);
+        if (Files.exists(fromModule)) {
+            return fromModule;
+        }
+        throw new IllegalStateException("cannot locate " + repoRelative + " from "
+                + Paths.get("").toAbsolutePath());
     }
 }
