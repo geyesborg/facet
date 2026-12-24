@@ -113,7 +113,13 @@ public interface PackResourceSource {
 
     /** An in-memory pack; the shape tests and embedded fixtures use. */
     static PackResourceSource ofMap(Map<String, byte[]> files) {
-        Map<String, byte[]> copy = new TreeMap<>(files);
+        // Clone each array in, matching the clone read() hands out:
+        // copying only the map left the source sharing the caller's
+        // arrays, so a caller reusing or mutating a buffer after
+        // construction silently rewrote the pack's bytes.
+        Map<String, byte[]> copy = new TreeMap<>();
+        files.forEach((path, bytes) ->
+                copy.put(path, bytes == null ? null : bytes.clone()));
         return new PackResourceSource() {
             @Override
             public List<String> paths() {
