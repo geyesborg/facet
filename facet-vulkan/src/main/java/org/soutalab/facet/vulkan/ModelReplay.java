@@ -569,6 +569,20 @@ final class ModelReplay {
                         b.facet$currentEntityIsPlayer(), b.facet$currentRenderedItemId()),
                 b.immediateState.packedBlendState()) >= 0L;
     }
+    /**
+     * Perf seat 42 under #1822: the hand-UV census arming switch, latched once
+     * at class init. {@link #facet$noteHandUv} runs on every hand-section model
+     * mesh enqueue, so re-resolving the launch-time
+     * {@code facet.vulkan.textureDiagnostics} probes token there paid a
+     * synchronized {@code System.getProperty} lookup, the cached-token-map
+     * comparison and the switch parse per call - flag off and the 64-line
+     * budget spent included. Same latch shape as the sibling item-bind census
+     * ({@code VulkanImmediateItemRecordsPipeline.ITEM_BIND_DIAGNOSTICS}), which
+     * already latches this exact probe.
+     */
+    private static final boolean TEXTURE_DIAGNOSTICS_ARMED =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.textureDiagnostics");
+
     private static int handUvLogs;
 
     /**
@@ -577,8 +591,7 @@ final class ModelReplay {
      * matched against the exact texel range the hand draw samples. Bounded; probe-gated.
      */
     private static void facet$noteHandUv(VulkanDynamicMesh mesh, int texture) {
-        if (mesh == null || mesh.isEmpty()
-                || !org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.textureDiagnostics")) {
+        if (mesh == null || mesh.isEmpty() || !TEXTURE_DIAGNOSTICS_ARMED) {
             return;
         }
         if (handUvLogs >= 64) {
