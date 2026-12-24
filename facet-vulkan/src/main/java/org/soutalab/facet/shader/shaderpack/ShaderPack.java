@@ -298,7 +298,11 @@ public class ShaderPack {
 				.map(source -> new ShaderProperties(source, shaderPackOptions, finalEnvironmentDefines, () -> PackCompilerCapabilities.active().supportsBufferBlending()))
 				.orElseGet(ShaderProperties::empty);
 
-		this.activeFeatures = new HashSet<>();
+		// Frozen once built, like disabledPrograms below: getActiveFeatures()
+		// hands this set out and hasFeature() gates on it (tessellation in
+		// ProgramSet), so a holder must not be able to add a flag the pack
+		// never declared or remove one it required.
+		Set<FeatureFlags> activeFeatures = new HashSet<>();
 		for (String flag : shaderProperties.getRequiredFeatureFlags()) {
             final FeatureFlags resolved = FeatureFlags.getValue(flag);
 			if (resolved != FeatureFlags.UNKNOWN) {
@@ -311,6 +315,7 @@ public class ShaderPack {
 				activeFeatures.add(resolved);
 			}
 		}
+		this.activeFeatures = Collections.unmodifiableSet(activeFeatures);
 
 		// A required flag the renderer cannot supply must refuse the pack:
 		// Iris halts the load, while this used to warn and load the pack with
