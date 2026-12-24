@@ -524,6 +524,15 @@ public final class FlatteningMap {
             stairStates(stair[0], stair[1]);
         }
         doorStates("oak_door", "wooden_door");
+        // The other wooden doors kept their species name in 1.12.2, so a
+        // plain entry already resolves by identity; without a state row a
+        // predicate entry (spruce_door:facing=north) fell back to that
+        // identity entry and silently widened to every metadata value.
+        doorStates("spruce_door", "spruce_door");
+        doorStates("birch_door", "birch_door");
+        doorStates("jungle_door", "jungle_door");
+        doorStates("acacia_door", "acacia_door");
+        doorStates("dark_oak_door", "dark_oak_door");
         doorStates("iron_door", "iron_door");
         sixDirectionalStates("piston", "piston", "extended", "false", "true");
         sixDirectionalStates("sticky_piston", "sticky_piston", "extended", "false", "true");
