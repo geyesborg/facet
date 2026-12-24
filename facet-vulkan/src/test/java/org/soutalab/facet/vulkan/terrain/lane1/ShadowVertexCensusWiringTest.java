@@ -172,6 +172,38 @@ class ShadowVertexCensusWiringTest {
     }
 
     @Test
+    void passVerticesLineFormatsOnlyWhenPrinted() throws IOException {
+        // Perf seat 50: the cadence bookkeeping runs whether or not the line
+        // prints, but the 11-field string must only be built for a line that
+        // will print (first report, or PeriodicLog opted in) - building it
+        // first discarded it on every cadence frame of a shipping run.
+        String census = read(CENSUS);
+        int method = census.indexOf("static boolean reportPassVerticesIfDue(long frameId)");
+        assertTrue(method > 0, "reportPassVerticesIfDue must exist");
+        int end = census.indexOf("static boolean reportShadowPassIfDue", method);
+        assertTrue(end > method, "reportShadowPassIfDue must follow");
+        String body = census.substring(method, end);
+        int printCheck = body.indexOf("PeriodicLog.enabled()");
+        int format = body.indexOf("formatLine(frameId, frames, delta)");
+        assertTrue(printCheck > 0, "the PeriodicLog print check must stay");
+        assertTrue(format > printCheck,
+                "formatLine must sit inside the print check, not before it");
+        assertEquals(1, occurrences(body, "formatLine(frameId"),
+                "exactly one formatLine call, inside the print check");
+        // A suppressed cadence frame still advances the bookkeeping: the same
+        // frame never reports twice, printed or not.
+        ShadowVertexCensus.resetForTest();
+        try {
+            assertTrue(ShadowVertexCensus.reportPassVerticesIfDue(200L));
+            assertTrue(ShadowVertexCensus.reportPassVerticesIfDue(400L));
+            assertFalse(ShadowVertexCensus.reportPassVerticesIfDue(400L),
+                    "suppressed cadence frame still counts as reported");
+        } finally {
+            ShadowVertexCensus.resetForTest();
+        }
+    }
+
+    @Test
     void resetSeamIsTestOnly() throws IOException {
         for (String main : new String[]{CENSUS, DRAW_STAGE, FRONTEND, ADAPTER}) {
             assertEquals(0, occurrences(read(main), "ShadowVertexCensus.resetForTest"),
