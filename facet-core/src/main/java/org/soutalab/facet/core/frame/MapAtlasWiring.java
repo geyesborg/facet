@@ -1,9 +1,8 @@
 package org.soutalab.facet.core.frame;
 
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.Arrays;
 import java.util.List;
-import java.util.Map;
 
 /**
  * Renderer wiring for the map atlas (issue #429 section 2, q-facet-v040-1505 /
@@ -41,8 +40,21 @@ public final class MapAtlasWiring {
     }
 
     private final MapAtlas atlas;
-    private final Map<Integer, Integer> mapByTextureId = new HashMap<>();
-    private final Map<Integer, Integer> textureByMap = new HashMap<>();
+    /**
+     * Texture id to map id and its inverse, as primitive open-addressing
+     * tables (#1822 seat 93). {@code mapOfTexture} answers on the map draw
+     * path (per map quad through the UV remap, and again for the slot ask),
+     * and the boxed maps they replace boxed the GL texture id on every ask
+     * once ids left the {@code Integer} cache, plus the map id on every
+     * registration change. Registration is not bounded by atlas capacity -
+     * a map registers before it ever takes a slot - so each table grows by
+     * doubling past half load instead of being sized once. Occupancy is a
+     * separate flag, so every {@code int} id, -1 included, keeps the exact
+     * meaning the boxed maps gave it. facet-core is JDK-only, so no
+     * fastutil table is available here.
+     */
+    private final IntIntTable mapByTextureId = new IntIntTable();
+    private final IntIntTable textureByMap = new IntIntTable();
     private int[] atlasPixels;
     private MapAtlasUploadScheduler scheduler;
     private MapAtlasDrawConsumer drawConsumer;
@@ -84,14 +96,18 @@ public final class MapAtlasWiring {
      * leaves a slot owned by a map that no longer presents through it.
      */
     public synchronized void registerMapTexture(int glTextureId, int mapId) {
-        Integer oldMap = mapByTextureId.get(glTextureId);
-        if (oldMap != null && oldMap != mapId) {
-            atlas.release(oldMap);
-            textureByMap.remove(oldMap);
+        if (mapByTextureId.contains(glTextureId)) {
+            int oldMap = mapByTextureId.get(glTextureId);
+            if (oldMap != mapId) {
+                atlas.release(oldMap);
+                textureByMap.remove(oldMap);
+            }
         }
-        Integer oldTexture = textureByMap.get(mapId);
-        if (oldTexture != null && oldTexture != glTextureId) {
-            mapByTextureId.remove(oldTexture);
+        if (textureByMap.contains(mapId)) {
+            int oldTexture = textureByMap.get(mapId);
+            if (oldTexture != glTextureId) {
+                mapByTextureId.remove(oldTexture);
+            }
         }
         mapByTextureId.put(glTextureId, mapId);
         textureByMap.put(mapId, glTextureId);
@@ -99,8 +115,9 @@ public final class MapAtlasWiring {
 
     /** Drops a map's registration and slot (its texture was deleted). */
     public synchronized void unregisterMap(int mapId) {
-        Integer texture = textureByMap.remove(mapId);
-        if (texture != null) {
+        if (textureByMap.contains(mapId)) {
+            int texture = textureByMap.get(mapId);
+            textureByMap.remove(mapId);
             mapByTextureId.remove(texture);
         }
         atlas.release(mapId);
@@ -215,5 +232,131 @@ public final class MapAtlasWiring {
         atlasPixels = null;
         scheduler = null;
         drawConsumer = null;
+    }
+
+    /**
+     * One primitive int-to-int open-addressing table: linear probing,
+     * doubling growth past half load, and backward-shift deletion (each
+     * following entry in the probe cluster whose home is not inside the
+     * shifted span moves back over the hole), so churn leaves no tombstones
+     * and every remaining entry stays reachable from its home cell.
+     */
+    private static final class IntIntTable {
+        private int[] keys = new int[16];
+        private int[] values = new int[16];
+        private boolean[] occupied = new boolean[16];
+        private int size;
+
+        /** Home cell for a key; the multiply spreads sequential ids. */
+        private int home(int key) {
+            int hash = key * 0x9E3779B1;
+            hash ^= hash >>> 16;
+            return hash & (keys.length - 1);
+        }
+
+        /** The cell holding {@code key}, or -1 when the table has no such key. */
+        private int find(int key) {
+            int mask = keys.length - 1;
+            int cell = home(key);
+            while (occupied[cell]) {
+                if (keys[cell] == key) {
+                    return cell;
+                }
+                cell = (cell + 1) & mask;
+            }
+            return -1;
+        }
+
+        boolean contains(int key) {
+            return find(key) >= 0;
+        }
+
+        /** The value for {@code key}; the caller has checked it is present. */
+        int get(int key) {
+            return values[find(key)];
+        }
+
+        int getOrDefault(int key, int fallback) {
+            int cell = find(key);
+            return cell < 0 ? fallback : values[cell];
+        }
+
+        void put(int key, int value) {
+            int cell = find(key);
+            if (cell >= 0) {
+                values[cell] = value;
+                return;
+            }
+            if (size + 1 > keys.length / 2) {
+                grow();
+            }
+            int mask = keys.length - 1;
+            cell = home(key);
+            while (occupied[cell]) {
+                cell = (cell + 1) & mask;
+            }
+            keys[cell] = key;
+            values[cell] = value;
+            occupied[cell] = true;
+            size++;
+        }
+
+        private void grow() {
+            int[] oldKeys = keys;
+            int[] oldValues = values;
+            boolean[] oldOccupied = occupied;
+            keys = new int[oldKeys.length * 2];
+            values = new int[oldKeys.length * 2];
+            occupied = new boolean[oldKeys.length * 2];
+            int mask = keys.length - 1;
+            for (int i = 0; i < oldKeys.length; i++) {
+                if (!oldOccupied[i]) {
+                    continue;
+                }
+                int cell = home(oldKeys[i]);
+                while (occupied[cell]) {
+                    cell = (cell + 1) & mask;
+                }
+                keys[cell] = oldKeys[i];
+                values[cell] = oldValues[i];
+                occupied[cell] = true;
+            }
+        }
+
+        void remove(int key) {
+            int cell = find(key);
+            if (cell < 0) {
+                return;
+            }
+            size--;
+            int mask = keys.length - 1;
+            int hole = cell;
+            while (true) {
+                occupied[hole] = false;
+                int next = hole;
+                while (true) {
+                    next = (next + 1) & mask;
+                    if (!occupied[next]) {
+                        return;
+                    }
+                    int home = home(keys[next]);
+                    // The entry may move into the hole only when its home is
+                    // not cyclically inside (hole, next]; otherwise its probe
+                    // path would no longer reach it.
+                    if (((next - home) & mask) > ((hole - home) & mask)) {
+                        break;
+                    }
+                }
+                keys[hole] = keys[next];
+                values[hole] = values[next];
+                occupied[hole] = true;
+                hole = next;
+            }
+        }
+
+        void clear() {
+            Arrays.fill(occupied, false);
+            size = 0;
+        }
     }
 }
