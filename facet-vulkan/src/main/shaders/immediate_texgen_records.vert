@@ -22,7 +22,7 @@ struct DrawRecord {
     vec4 u_FogRow2;            // 192
     vec4 u_RecordPad;          // 208: padding to the array's 256-byte stride
     vec4 u_RecordPad2;         // 224
-    vec4 u_RecordPad3;         // 240
+    vec4 u_RecordPad3;         // 240: y alpha-test selector (244), z combine displaced reference (248)
 };
 
 layout(std430, set = 1, binding = 0) readonly buffer DrawRecords {
@@ -39,6 +39,11 @@ layout(location = 2) out float v_FogDistance;
 // the family's other record-reading pairs.
 layout(location = 3) flat out vec4 v_FogColour;
 layout(location = 4) flat out vec4 v_FogParams;
+// The alpha reference / current colour (record 112) and the texgen alpha pair (record pad
+// 244/248: x selector, y displaced combine reference) vary per record, so they reach the
+// fragment stage as flat outputs too. Their usual slots (100/104) are inside GenRowQ.
+layout(location = 5) flat out vec4 v_AlphaColour;
+layout(location = 6) flat out vec2 v_TexGenAlpha;
 
 /** The fog coordinate in eye space, the same computation the push-block variant performs. */
 float facetFogDistance(in DrawRecord record, vec3 position) {
@@ -57,6 +62,8 @@ void main() {
     v_Color = a_Color;
     v_FogColour = record.u_FogColor;
     v_FogParams = record.u_FogParams;
+    v_AlphaColour = record.u_AlphaColour;
+    v_TexGenAlpha = record.u_RecordPad3.yz;
     v_FogDistance = (int(record.u_FogParams.w + 0.5) & 7) == 0 ? 0.0 : facetFogDistance(record, a_Position);
     gl_Position = record.u_ProjectionMatrix * position;
 }

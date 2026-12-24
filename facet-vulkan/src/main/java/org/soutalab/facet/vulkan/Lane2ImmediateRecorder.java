@@ -29957,6 +29957,20 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 } else {
                     facet$writeLitFogPush(group, push);
                 }
+                if (texMat != null && texMat.length == 12) {
+                    // #1822 seat 29: the texgen rows at 64..111 overwrote the alpha selector (100) and the
+                    // combine's displaced reference (104), and the texgen fragment stages applied neither the
+                    // alpha test nor the combine mix. Both values ride the record pad at 244/248 instead -
+                    // free for this family, whose layout carries no normal, so the lit fog block that owns
+                    // 224..255 for normal-carrying layouts never writes here, and the unit-1 tint above ends
+                    // at its 240 flag. Written per texgen group because the push buffer is shared by the
+                    // whole flush and the record is copied from it; the push-block key already hashes the
+                    // state (selector and reference) and the combine colour, so a cached block cannot serve
+                    // a stale pair. The alpha reference / combine marker at 112 and the colour at 116..124
+                    // survive the rows and need no second copy.
+                    push.putFloat(244, alphaSelector);
+                    push.putFloat(248, group.combineColor != null ? Float.intBitsToFloat(state[6]) : 0.0f);
+                }
                 }
                 if (skyGroup && SKY_NO_FOG) {
                     push.putFloat(156, 0.0f); // u_FogParams.w: 0 = mode NONE
