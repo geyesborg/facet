@@ -552,6 +552,20 @@ final class PresentSwapchain {
     /** Bounded FACET_BLOOM_CENSUS lines (issue #1560 diagnostic, q-facet-v040-1952). */
     private int BLOOM_CENSUS_LINES;
 
+    /**
+     * The borrow census's arming value, latched once at class init. The borrow
+     * decision consults it on every {@code facet$ensureBorrowedFrameImage} call
+     * (render path, per frame that reaches the borrow conditions), so re-reading
+     * {@code facet.debug.bloomCensus} there paid a synchronized
+     * {@code System.getProperty} lookup plus the switch parse on every call,
+     * flag off and line budget spent included. Arming is a launch-time
+     * {@code -D} switch, so the latched value is the value every call would
+     * have read; while off the only cost is this static-final read, the same
+     * shape as {@code BloomContentCensus.ENABLED}.
+     */
+    private static final boolean BLOOM_CENSUS_ARMED =
+            org.soutalab.facet.core.DebugProps.bool("facet.debug.bloomCensus");
+
     /** Prints why a borrow was bypassed, a bounded number of times per run (see the conditions above). */
     private void facet$noteBorrowBypass(String reason) {
         if (this.borrowBypassLines < 4) {
@@ -644,8 +658,7 @@ final class PresentSwapchain {
         // main-sampled demand latch stands, the frame target keeps drawing into its owned
         // image while the present side stays on the borrow chain. Name the latch and the
         // target's colour image per borrow decision. Default OFF; bounded.
-        if (org.soutalab.facet.core.DebugProps.bool("facet.debug.bloomCensus")
-                && BLOOM_CENSUS_LINES++ < 1024) {
+        if (BLOOM_CENSUS_ARMED && BLOOM_CENSUS_LINES++ < 1024) {
             System.out.println("[Facet] FACET_BLOOM_CENSUS src=borrow"
                     + " mainColorSampled=" + funnel.mainColorSampled
                     + " targetColor=0x" + Long.toHexString(target.colorImage()));
