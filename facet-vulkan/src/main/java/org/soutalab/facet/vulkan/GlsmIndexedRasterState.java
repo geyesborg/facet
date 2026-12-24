@@ -1,5 +1,8 @@
 package org.soutalab.facet.vulkan;
 
+import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+
 /**
  * Indexed raster state record (q-1182): glViewportIndexedf / glScissorIndexed /
  * glDepthRangeIndexed / glSampleMaski / glMinSampleShading had no seat at all, so
@@ -15,14 +18,16 @@ public final class GlsmIndexedRasterState {
 
     public static GlsmIndexedRasterState current() { return CURRENT; }
 
-    private final java.util.Map<Integer, float[]> viewports = new java.util.HashMap<>();
-    private final java.util.Map<Integer, int[]> scissors = new java.util.HashMap<>();
-    private final java.util.Map<Integer, double[]> depthRanges = new java.util.HashMap<>();
-    private final java.util.Map<Integer, Integer> sampleMasks = new java.util.HashMap<>();
+    private final Int2ObjectOpenHashMap<float[]> viewports = new Int2ObjectOpenHashMap<>();
+    private final Int2ObjectOpenHashMap<int[]> scissors = new Int2ObjectOpenHashMap<>();
+    private final Int2ObjectOpenHashMap<double[]> depthRanges = new Int2ObjectOpenHashMap<>();
+    private final Int2IntOpenHashMap sampleMasks = new Int2IntOpenHashMap();
     private float minSampleShading;
     private long version;
 
     private GlsmIndexedRasterState() {
+        // An index with no recorded mask answers the GL default, all ones.
+        this.sampleMasks.defaultReturnValue(~0);
     }
 
     public void viewportIndexed(int index, float x, float y, float width, float height) {
@@ -70,8 +75,7 @@ public final class GlsmIndexedRasterState {
 
     /** Sample mask word for {@code index}; GL default is all ones. */
     public int sampleMask(int index) {
-        Integer mask = this.sampleMasks.get(index);
-        return mask == null ? ~0 : mask;
+        return this.sampleMasks.get(index);
     }
 
     public void minSampleShading(float value) {
