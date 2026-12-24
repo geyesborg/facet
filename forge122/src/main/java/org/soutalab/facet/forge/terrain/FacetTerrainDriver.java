@@ -3554,6 +3554,13 @@ public final class FacetTerrainDriver {
             // it, so re-prepare against the final counts before the raw is built.
             buffers.prepareTranslucentMeta();
         }
+        if (org.soutalab.facet.vulkan.terrain.lane1.ClusterBoundsPacker.CLUSTER_CULL_ENABLED
+                && buffers.precomputedClusterBounds() == null
+                && buffers.axisTotal() > 0) {
+            // Worker already precomputed cluster bounds for unstaged builds; a null here
+            // means a post-build append (LittleTiles) or direct caller invalidated them.
+            buffers.prepareClusterBounds();
+        }
         // The carrier's per-layer components are the buffers' own wrapper arrays,
         // handed over by reference through the ByLayer accessors: re-wrapping them
         // here used to allocate twelve small arrays (~0.5 KB) per section upload
@@ -3580,7 +3587,8 @@ public final class FacetTerrainDriver {
                 buffers.generalWordsByLayer(),
                 buffers.translucentMeta(),
                 buffers.preparedFaceCounts(),
-                buffers.sectionFlags());
+                buffers.sectionFlags(),
+                buffers.precomputedClusterBounds());
     }
 
     // ------------------------------------------------------------------

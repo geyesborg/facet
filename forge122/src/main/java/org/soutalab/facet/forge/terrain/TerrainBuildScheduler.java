@@ -186,6 +186,12 @@ public final class TerrainBuildScheduler implements AutoCloseable {
                 if (stager != null) {
                     stager.accept(out);
                 }
+                if (out.stagedUpload() == null) {
+                    // UMA / unstaged raw upload path: precompute 64-quad cluster bounds
+                    // on the mesh worker thread (non-UMA staged path computes them inside
+                    // StagedSectionUpload and stays unchanged).
+                    out.prepareClusterBounds();
+                }
             } catch (RuntimeException | Error failure) {
                 // A build that throws after the checkout returns its buffers here
                 // (BH7-2): the future completes exceptionally and the drain has no
@@ -254,6 +260,7 @@ public final class TerrainBuildScheduler implements AutoCloseable {
             // returns its chunk here; a consumed one is a no-op (Step 5, UO-2).
             buffers.discardStagedUpload();
             buffers.clearTranslucentMeta();
+            buffers.clearPrecomputedClusterBounds();
             if (pooledBuffers.incrementAndGet() <= maxPooledBuffers) {
                 bufferPool.offer(buffers);
             } else {
