@@ -7,6 +7,7 @@ import static org.lwjgl.vulkan.VK10.VK_NULL_HANDLE;
 import static org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
 import static org.lwjgl.vulkan.VK10.vkEndCommandBuffer;
 import org.soutalab.facet.vulkan.lane2.Lane2ImmediateState;
+import it.unimi.dsi.fastutil.objects.Object2LongLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2LongMap;
 import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Reference2ObjectMap;
@@ -2638,9 +2639,13 @@ public void setLastFrameReachedQueue(boolean reached) {
      * coordinator-owned scratch cleared at each use is behaviour-identical. The drain runs only
      * on the render thread from beginFrame and never re-enters, so the sharing is safe.
      */
-    final java.util.Map<String, Long> framePackNanosScratch = new java.util.LinkedHashMap<>();
+    // Primitive values: the drain folds every measured slot into these by name, and the boxed
+    // merge paid a Long.valueOf plus a Long::sum result per slot per frame. addTo sums in place
+    // with no box; the linked form keeps first-seen name order for the putAll into the persistent
+    // maps exactly as the LinkedHashMap scratch did.
+    final Object2LongLinkedOpenHashMap<String> framePackNanosScratch = new Object2LongLinkedOpenHashMap<>();
 
-    final java.util.Map<String, Long> frameNativeNanosScratch = new java.util.LinkedHashMap<>();
+    final Object2LongLinkedOpenHashMap<String> frameNativeNanosScratch = new Object2LongLinkedOpenHashMap<>();
 
     final java.util.Map<String, long[]> markLabelScratch = new java.util.LinkedHashMap<>();
 
@@ -3135,8 +3140,8 @@ public void setLastFrameReachedQueue(boolean reached) {
                 }
                 consumed = true;
                 long terrainGpuNanos = 0L;
-                java.util.Map<String, Long> framePackNanos = this.framePackNanosScratch;
-                java.util.Map<String, Long> frameNativeNanos = this.frameNativeNanosScratch;
+                Object2LongLinkedOpenHashMap<String> framePackNanos = this.framePackNanosScratch;
+                Object2LongLinkedOpenHashMap<String> frameNativeNanos = this.frameNativeNanosScratch;
                 framePackNanos.clear();
                 frameNativeNanos.clear();
                 for (int slot = 0; slot < snapshot.passSlots; slot++) {
@@ -3160,12 +3165,12 @@ public void setLastFrameReachedQueue(boolean reached) {
                         if (packName != null) {
                             // A pack stage's subpasses share one name: the stage's frame total is their sum,
                             // filed under the name once, beside the native passes' own entries.
-                            framePackNanos.merge(packName, Long.valueOf(passNanos), Long::sum);
+                            framePackNanos.addTo(packName, passNanos);
                         } else if (passName != null) {
                             // A native stage can record several slots under one name in a frame
                             // (segmented recording revisits a layer): the name's frame total is
                             // their sum, filed into the persistent map once, like the pack branch.
-                            frameNativeNanos.merge(passName, Long.valueOf(passNanos), Long::sum);
+                            frameNativeNanos.addTo(passName, passNanos);
                         }
                         // The frame budget's terrain column is this frame's passes summed fresh from the readback:
                         // the maps above keep a pass's last measured value across frames, so summing them would file
@@ -3179,11 +3184,13 @@ public void setLastFrameReachedQueue(boolean reached) {
                         }
                     }
                 }
-                if (!framePackNanos.isEmpty()) {
-                    this.packPassTimings.putAll(framePackNanos);
+                // One box per distinct name into the persistent maps, as putAll paid; the per-slot
+                // fold above is the part that no longer boxes.
+                for (Object2LongMap.Entry<String> entry : framePackNanos.object2LongEntrySet()) {
+                    this.packPassTimings.put(entry.getKey(), entry.getLongValue());
                 }
-                if (!frameNativeNanos.isEmpty()) {
-                    this.passTimings.putAll(frameNativeNanos);
+                for (Object2LongMap.Entry<String> entry : frameNativeNanos.object2LongEntrySet()) {
+                    this.passTimings.put(entry.getKey(), entry.getLongValue());
                 }
                 FrameBudgetTimings.setTerrainGpuPass(terrainGpuNanos);
                 if (snapshot.frameTimed) {
