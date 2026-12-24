@@ -210,6 +210,29 @@ class IdMapBlockTagsContractTest {
     }
 
     @Test
+    void woolCarpetsTagUsesTheVanillaTagName(@TempDir Path tempDir)
+            throws IOException {
+        Files.writeString(tempDir.resolve("block.properties"), """
+                block.17=%minecraft:wool_carpets
+                """, StandardCharsets.UTF_8);
+
+        BlockRenderingSettings settings = BlockRenderingSettings.fromIdMap(
+                load(tempDir), 1.0f, false, true, true);
+
+        // Vanilla's carpet tag is wool_carpets (there is no vanilla
+        // "carpets" tag). Members flatten onto the legacy carpet
+        // block, meta = colour index (white 0, red 14, black 15);
+        // the wool blocks themselves are not members.
+        assertEquals(17, settings.resolveBlockId(new NamespacedId("minecraft", "carpet"), 0));
+        assertEquals(17, settings.resolveBlockId(new NamespacedId("minecraft", "carpet"), 14));
+        assertEquals(17, settings.resolveBlockId(new NamespacedId("minecraft", "carpet"), 15));
+        assertEquals(BlockRenderingSettings.UNMAPPED_ID,
+                settings.resolveBlockId(new NamespacedId("minecraft", "wool"), 0));
+        assertEquals(BlockRenderingSettings.UNMAPPED_ID,
+                settings.resolveBlockId(new NamespacedId("minecraft", "stone"), 0));
+    }
+
+    @Test
     void unknownTagMapsNothingInsteadOfWidening(@TempDir Path tempDir) throws IOException {
         Files.writeString(tempDir.resolve("block.properties"), """
                 block.4=%minecraft:no_such_tag %minecraft:sand

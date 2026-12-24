@@ -63,6 +63,11 @@ public final class VanillaBlockTags {
         // glazed variants are not members.
         putEach(tags, "terracotta", flatten(
                 List.of("terracotta"), suffixed(COLORS, "_terracotta")));
+        // Vanilla's carpet tag is wool_carpets; there is no vanilla
+        // "carpets" tag, so a pack using the real name hit the
+        // unknown-tag path and mapped nothing. Keep the old spelling
+        // as an alias so packs that already resolved keep resolving.
+        putEach(tags, "wool_carpets", suffixed(COLORS, "_carpet"));
         putEach(tags, "carpets", suffixed(COLORS, "_carpet"));
         putEach(tags, "stained_glass", suffixed(COLORS, "_stained_glass"));
         putEach(tags, "stained_glass_panes", suffixed(COLORS, "_stained_glass_pane"));
