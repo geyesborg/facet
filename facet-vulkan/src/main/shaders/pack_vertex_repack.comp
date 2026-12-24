@@ -157,8 +157,9 @@ vec4 readTexCoord(uint srcBase, uint strideWords, uint vertIdx, int texWord, vec
 
 bool readVertexNormal(uint srcBase, uint strideWords, uint vertIdx, int nrmWord, bool nrmFloat, out vec3 outN) {
     if (nrmWord < 0) {
-        outN = vec3(0.0);
-        return false;
+        // No normal field: the same GL default the normal attribute reads below.
+        outN = vec3(0.0, 0.0, 1.0);
+        return true;
     }
     uint base = srcBase + vertIdx * strideWords + uint(nrmWord);
     vec3 n;
@@ -451,6 +452,11 @@ void main() {
                         0.0
                     );
                 }
+            } else {
+                // GL's initial current normal. A zero vector here became NaN in
+                // every pack that normalises gl_Normal, and the draw came out black
+                // (the flames on a burning entity, POSITION_TEX).
+                val = vec4(0.0, 0.0, 1.0, 0.0);
             }
         } else if (semantic == SEM_MID_TEXCOORD) {
             if (drawMode == MODE_QUADS && jobs[jobIdx].vertexCount >= 4u) {

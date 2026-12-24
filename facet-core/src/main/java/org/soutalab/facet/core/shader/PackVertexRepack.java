@@ -946,9 +946,10 @@ public final class PackVertexRepack {
                 GlVertexLayout.FieldSpec spec = layout.field(GlVertexLayout.Field.NORMAL);
                 tmp[3] = 0.0f;
                 if (spec == null) {
+                    // GL's initial current normal; see vertexNormalInto.
                     tmp[0] = 0.0f;
                     tmp[1] = 0.0f;
-                    tmp[2] = 0.0f;
+                    tmp[2] = 1.0f;
                     fillConstantComponents(dst, out, fieldBase, stride, expanded, scalar, tmp, components);
                     return true;
                 }
@@ -1037,8 +1038,16 @@ public final class PackVertexRepack {
                 float[] normal = work.normal;
                 for (int v = 0; v < expanded; v++) {
                     int sourceVertex = expandedIndex(drawMode, vertexCount, v);
-                    boolean hasNormal = normalSpec != null && vertexNormalSrc(src, srcOffset,
-                            layoutStride, normalSpec, sourceVertex, normal);
+                    boolean hasNormal;
+                    if (normalSpec != null) {
+                        hasNormal = vertexNormalSrc(src, srcOffset,
+                                layoutStride, normalSpec, sourceVertex, normal);
+                    } else {
+                        normal[0] = 0.0f;
+                        normal[1] = 0.0f;
+                        normal[2] = 1.0f;
+                        hasNormal = true;
+                    }
                     tangentSrc(src, srcOffset, layoutStride, uvSpec, v, drawMode, vertexCount,
                             work, hasNormal ? normal : null, tmp);
                     writeComponents(dst, out, fieldBase + v * stride, scalar, tmp, components);
@@ -1353,6 +1362,9 @@ public final class PackVertexRepack {
                             out[c] = Math.max(-1.0f, Math.min(1.0f, value));
                         }
                     }
+                } else {
+                    // GL's initial current normal; see vertexNormalInto.
+                    out[2] = 1.0f;
                 }
             }
             case MID_TEXCOORD -> {
@@ -1450,7 +1462,8 @@ public final class PackVertexRepack {
      * from the expanded triangle the vertex belongs to: {@code T} and {@code B} come
      * from the triangle's position/UV Jacobian, {@code T} is Gram-Schmidt
      * orthogonalised against the vertex normal {@code N} (the layout's smooth normal
-     * when it carries one, else the triangle's geometric normal), and {@code w} is
+     * when it carries one, GL's default {@code (0, 0, 1)} when the layout has no normal
+     * field, the triangle's geometric normal when the field holds a zero vector), and {@code w} is
      * the handedness the packs' TBN reconstruction
      * ({@code cross(T, N) * w} parallel to {@code +B}) requires:
      * {@code w = -1} exactly when {@code (T x N) . B < 0}.
@@ -1795,14 +1808,21 @@ public final class PackVertexRepack {
     /**
      * Writes one source vertex's normal, normalised, into {@code out}, in the same
      * decode the NORMAL semantic reads (float storage verbatim, byte storage
-     * signed /127 clamped); returns false when the layout carries no normal field
-     * or the stored vector is zero.
+     * signed /127 clamped); returns false when the stored vector is zero.
+     * <p>
+     * A layout with no normal field answers GL's initial current normal
+     * {@code (0, 0, 1)}, as the NORMAL semantic does. Zeros there turned into NaN in
+     * every pack that normalises {@code gl_Normal}, and the draw came out black (the
+     * flames on a burning entity, {@code POSITION_TEX}).
      */
     private static boolean vertexNormalInto(ByteBuffer in, GlVertexLayout.Layout layout,
                                             int sourceVertex, float[] out) {
         GlVertexLayout.FieldSpec spec = layout.field(GlVertexLayout.Field.NORMAL);
         if (spec == null) {
-            return false;
+            out[0] = 0.0f;
+            out[1] = 0.0f;
+            out[2] = 1.0f;
+            return true;
         }
         int at = sourceVertex * layout.strideBytes() + spec.offsetBytes();
         float x;
