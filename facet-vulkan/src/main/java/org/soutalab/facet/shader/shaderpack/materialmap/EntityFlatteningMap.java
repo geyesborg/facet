@@ -49,7 +49,6 @@ public final class EntityFlatteningMap {
         simple("ItemFrame", "item_frame");
         simple("LavaSlime", "magma_cube");
         simple("LeashKnot", "leash_knot");
-        simple("MushroomCow", "mooshroom");
         simple("Ozelot", "ocelot");
         simple("PigZombie", "zombie_pigman");
         simple("PrimedTnt", "tnt");
@@ -75,6 +74,13 @@ public final class EntityFlatteningMap {
         simple("vindication_illager", "vindicator");
         simple("illusion_illager", "illusioner");
         simple("evocation_fangs", "evoker_fangs");
+        // The 1.13 rename of the mooshroom: the 1.12.2 registry
+        // name is "mushroom_cow", so a pack naming the modern
+        // "mooshroom" mapped nothing while the runtime lookup
+        // (EntityList.getKey) only ever asks for "mushroom_cow".
+        // The old row pointed at "MushroomCow", a name no runtime
+        // lookup asks for, so it never resolved either.
+        simple("mushroom_cow", "mooshroom");
         // The 1.13 rename of the fishing bobber: the 1.12.2 registry
         // name is "fishing_hook", so a pack naming the modern
         // "fishing_bobber" (the Iris spelling) mapped nothing while
