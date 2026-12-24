@@ -33,6 +33,17 @@ public final class BiomeCategoryMapping {
         if (typeNames.contains("END")) {
             return BiomeCategories.THE_END.ordinal();
         }
+        if (typeNames.contains("UNDERGROUND")) {
+            // A modded cave biome carries UNDERGROUND alongside the
+            // surface types its author copied (FOREST, PLAINS, HILLS),
+            // so without this row it read as that surface category -
+            // or NONE - and the UNDERGROUND ordinal the packs compare
+            // against was unreachable. The dimension types above still
+            // win: a Nether or End cave is that dimension first. No
+            // vanilla biome carries UNDERGROUND, so vanilla categories
+            // are unchanged.
+            return BiomeCategories.UNDERGROUND.ordinal();
+        }
         if (typeNames.contains("MUSHROOM")) {
             return BiomeCategories.MUSHROOM.ordinal();
         }
