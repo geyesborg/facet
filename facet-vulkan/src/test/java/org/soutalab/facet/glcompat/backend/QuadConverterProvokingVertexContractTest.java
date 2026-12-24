@@ -159,6 +159,45 @@ final class QuadConverterProvokingVertexContractTest {
         assertScratchInts(QUAD_ROTATION);
     }
 
+    @Test
+    void intBufferVariantRotatesEveryQuadOfAMultiQuadDraw() throws Exception {
+        // Perf seat 48 (#1822): the provoking mode is snapshotted once per
+        // draw instead of re-read per quad; every quad of the draw must
+        // still get the same rotation the per-quad read produced.
+        int[] quads = {10, 11, 12, 13, 20, 21, 22, 23, 30, 31, 32, 33};
+        IntBuffer indices = ByteBuffer.allocateDirect(quads.length * 4)
+                .order(ByteOrder.nativeOrder()).asIntBuffer();
+        indices.put(quads);
+        indices.flip();
+
+        QuadConverter.drawQuadElementsAsTriangles(indices);
+
+        assertScratchInts(new int[] {13, 10, 11, 13, 11, 12,
+                23, 20, 21, 23, 21, 22, 33, 30, 31, 33, 31, 32});
+    }
+
+    @Test
+    void shortBufferVariantRotatesEveryQuadOfAMultiQuadDraw() throws Exception {
+        int[] quads = {10, 11, 12, 13, 20, 21, 22, 23};
+        ShortBuffer indices = ByteBuffer.allocateDirect(quads.length * 2)
+                .order(ByteOrder.nativeOrder()).asShortBuffer();
+        for (int v : quads) {
+            indices.put((short) v);
+        }
+        indices.flip();
+
+        QuadConverter.drawQuadElementsAsTriangles(indices);
+
+        int scratch = scratchEboId();
+        GLSMBuffers.glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, scratch);
+        ByteBuffer out = ByteBuffer.allocateDirect(24).order(ByteOrder.nativeOrder());
+        executor.getBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0L, out);
+        int[] expected = {13, 10, 11, 13, 11, 12, 23, 20, 21, 23, 21, 22};
+        for (int i = 0; i < expected.length; i++) {
+            assertEquals(expected[i], out.getShort(i * 2) & 0xFFFF, "scratch index " + i);
+        }
+    }
+
     // -- triangulateQuads ----------------------------------------------------------
 
     @Test
