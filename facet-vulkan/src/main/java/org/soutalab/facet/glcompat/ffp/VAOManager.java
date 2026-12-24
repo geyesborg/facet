@@ -1055,6 +1055,12 @@ public final class VAOManager {
     private static final Int2IntOpenHashMap CLIENT_ARRAY_CAPS = new Int2IntOpenHashMap();
 
     static {
+        // Every stored value is a slot, a field, or slot|field, all >= 0 (the size
+        // fields store a plain 0), so -1 is free to mean "absent": the readers below
+        // answer with one get per map instead of a containsKey probe plus a get probe.
+        CLIENT_ARRAY_FIELDS.defaultReturnValue(-1);
+        TEXCOORD_FIELDS.defaultReturnValue(-1);
+        CLIENT_ARRAY_CAPS.defaultReturnValue(-1);
         CLIENT_ARRAY_FIELDS.put(GL11.GL_VERTEX_ARRAY_SIZE, CONV_POSITION | FIELD_SIZE);
         CLIENT_ARRAY_FIELDS.put(GL11.GL_VERTEX_ARRAY_TYPE, CONV_POSITION | FIELD_TYPE);
         CLIENT_ARRAY_FIELDS.put(GL11.GL_VERTEX_ARRAY_STRIDE, CONV_POSITION | FIELD_STRIDE);
@@ -1104,10 +1110,11 @@ public final class VAOManager {
      * (low byte slot, upper bits field), or -1 for non-conventional pnames.
      */
     public static int clientArrayField(int pname, int clientActiveTextureUnit) {
-        if (TEXCOORD_FIELDS.containsKey(pname)) {
-            return texCoordConventional(clientActiveTextureUnit) | TEXCOORD_FIELDS.get(pname);
+        int texCoordField = TEXCOORD_FIELDS.get(pname);
+        if (texCoordField >= 0) {
+            return texCoordConventional(clientActiveTextureUnit) | texCoordField;
         }
-        return CLIENT_ARRAY_FIELDS.containsKey(pname) ? CLIENT_ARRAY_FIELDS.get(pname) : -1;
+        return CLIENT_ARRAY_FIELDS.get(pname);
     }
 
     /**
@@ -1130,7 +1137,7 @@ public final class VAOManager {
     /** Maps a client-array enable cap (e.g. {@code GL_VERTEX_ARRAY}) to its conventional slot, or -1. */
     public static int pnameToConventional(int cap, int clientActiveTextureUnit) {
         if (cap == GL11.GL_TEXTURE_COORD_ARRAY) return texCoordConventional(clientActiveTextureUnit);
-        return CLIENT_ARRAY_CAPS.containsKey(cap) ? CLIENT_ARRAY_CAPS.get(cap) : -1;
+        return CLIENT_ARRAY_CAPS.get(cap);
     }
 
     public static final class Attrib {
