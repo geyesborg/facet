@@ -1,14 +1,13 @@
 package org.soutalab.facet.vulkan;
 
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -29,7 +28,7 @@ class VanillaPostChainContractTest {
         var outline = target(1);
         var next = new AtomicLong(2);
         var specs = List.of(pass("entity_outline", 10, 11), pass("blur", 11, 12), pass("blit", 12, 10));
-        var resolved = VanillaPostExecutor.resolvePasses(specs, new HashMap<>(Map.of(10, outline)),
+        var resolved = VanillaPostExecutor.resolvePasses(specs, supplied(10, outline),
                 (width, height) -> fail("outline must never use the game image"), false,
                 (width, height) -> target(next.getAndIncrement()));
         assertSame(outline, resolved.getFirst().inputs()[0]);
@@ -45,7 +44,7 @@ class VanillaPostChainContractTest {
         var reused = new java.util.ArrayList<VanillaPostExecutor.PassTargets>();
         reused.add(null);
         var firstIds = new AtomicLong(2);
-        var first = VanillaPostExecutor.resolvePassesInto(reused, specs, new HashMap<>(Map.of(10, outline)),
+        var first = VanillaPostExecutor.resolvePassesInto(reused, specs, supplied(10, outline),
                 (width, height) -> fail("outline must never use the game image"), false,
                 (width, height) -> target(firstIds.getAndIncrement()));
         assertSame(reused, first, "the fill variant returns the caller's list, not a fresh one");
@@ -53,7 +52,7 @@ class VanillaPostChainContractTest {
         assertEquals(2, first.get(0).output().image());
         assertEquals(3, first.get(1).output().image());
         var secondIds = new AtomicLong(20);
-        var second = VanillaPostExecutor.resolvePassesInto(reused, specs, new HashMap<>(Map.of(10, outline)),
+        var second = VanillaPostExecutor.resolvePassesInto(reused, specs, supplied(10, outline),
                 (width, height) -> fail("outline must never use the game image"), false,
                 (width, height) -> target(secondIds.getAndIncrement()));
         assertSame(reused, second);
@@ -65,7 +64,7 @@ class VanillaPostChainContractTest {
         assertSame(second.get(1).output(), second.get(2).inputs()[0]);
         assertSame(outline, second.getLast().output());
         var freshIds = new AtomicLong(20);
-        var fresh = VanillaPostExecutor.resolvePasses(specs, new HashMap<>(Map.of(10, outline)),
+        var fresh = VanillaPostExecutor.resolvePasses(specs, supplied(10, outline),
                 (width, height) -> fail("outline must never use the game image"), false,
                 (width, height) -> target(freshIds.getAndIncrement()));
         assertEquals(fresh.size(), second.size());
@@ -80,7 +79,7 @@ class VanillaPostChainContractTest {
     void unsuppliedInputRefusesBeforeAllocatingScratch() {
         var specs = List.of(pass("entity_outline", 10, 11));
         var refusal = assertThrows(VanillaPostExecutor.Unsupported.class,
-                () -> VanillaPostExecutor.resolvePasses(specs, new HashMap<>(), (width, height) -> fail(), false,
+                () -> VanillaPostExecutor.resolvePasses(specs, new Int2ObjectOpenHashMap<>(), (width, height) -> fail(), false,
                         (width, height) -> fail()));
         assertEquals("unsupplied framebuffer input 10", refusal.getMessage());
     }
@@ -198,6 +197,13 @@ class VanillaPostChainContractTest {
         }
         throw new IllegalStateException("cannot locate " + repoRelative + " from "
                 + Paths.get("").toAbsolutePath());
+    }
+
+    private static Int2ObjectOpenHashMap<VanillaPostExecutor.Target> supplied(
+            int id, VanillaPostExecutor.Target target) {
+        var supplied = new Int2ObjectOpenHashMap<VanillaPostExecutor.Target>();
+        supplied.put(id, target);
+        return supplied;
     }
 
     private static VanillaPostExecutor.Target target(long image) {
