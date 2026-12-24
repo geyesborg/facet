@@ -118,6 +118,7 @@ public final class VanillaBlockTags {
         putEach(tags, "portals", "nether_portal", "end_portal", "end_gateway");
         putEach(tags, "climbable", "ladder", "vine");
         putEach(tags, "flower_pots", "flower_pot");
+        putEach(tags, "anvil", "anvil", "chipped_anvil", "damaged_anvil");
         putEach(tags, "stone_bricks", "stone_bricks", "mossy_stone_bricks",
                 "cracked_stone_bricks", "chiseled_stone_bricks");
         putEach(tags, "base_stone_overworld", "stone", "granite",
