@@ -6,6 +6,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
@@ -39,8 +40,43 @@ public final class CitMatcher {
             Comparator.comparingInt(CitRule::weight).reversed()
                     .thenComparing(r -> r.sourceName() == null ? "" : r.sourceName());
 
-    /** An unmodifiable rule list and its {@link #PRIORITY} order, published as one pair. */
-    private record SortedRules(List<CitRule> source, CitRule[] order) {
+    /**
+     * An unmodifiable rule list, its {@link #PRIORITY} order and each
+     * rule's item ids already {@link #normalizeId normalized}, published
+     * as one triple. The normalized ids are the identical transform
+     * {@code itemMatches} used to redo per rule per call, done once for
+     * the memoised list; rule order and matching are unchanged.
+     */
+    private record SortedRules(List<CitRule> source, CitRule[] order, String[][] normalizedItems) {
+    }
+
+    /**
+     * Compiled {@code regex:}/{@code iregex:} (and glob-derived) patterns
+     * by exact pattern text and flags. A rule's regex was recompiled on
+     * every evaluation that reached it — once per armor layer per entity
+     * per frame for a matching rule. {@link Pattern} is immutable and
+     * the key is the exact compile input, so a cached pattern matches
+     * identically; a pattern that fails to compile is not cached, so
+     * the invalid-regex refusal (and its description) is produced by
+     * the same compile attempt as before, at the same seat. The cap
+     * only bounds accumulation across pack switches: clearing costs a
+     * recompile, never a different result.
+     */
+    private static final ConcurrentHashMap<String, Pattern> COMPILED_PATTERNS =
+            new ConcurrentHashMap<>();
+
+    private static Pattern compileCached(String regex, int flags) {
+        String key = flags + "\0" + regex;
+        Pattern cached = COMPILED_PATTERNS.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        Pattern compiled = Pattern.compile(regex, flags);
+        if (COMPILED_PATTERNS.size() >= 512) {
+            COMPILED_PATTERNS.clear();
+        }
+        COMPILED_PATTERNS.putIfAbsent(key, compiled);
+        return compiled;
     }
 
     /**
@@ -57,8 +93,10 @@ public final class CitMatcher {
     public static CitRule resolve(List<CitRule> rules, CitRule.Type type, CitItemView stack) {
         SortedRules memo = lastSorted;
         CitRule[] sorted;
+        String[][] normalizedItems = null;
         if (memo != null && memo.source() == rules) {
             sorted = memo.order();
+            normalizedItems = memo.normalizedItems();
         } else {
             List<CitRule> frozen = List.copyOf(rules);
             sorted = frozen.toArray(new CitRule[0]);
@@ -66,11 +104,23 @@ public final class CitMatcher {
             // rules keep their list order.
             Arrays.sort(sorted, PRIORITY);
             if (frozen == rules) {
-                lastSorted = new SortedRules(rules, sorted);
+                normalizedItems = new String[sorted.length][];
+                for (int i = 0; i < sorted.length; i++) {
+                    List<String> items = sorted[i].items();
+                    String[] normalized = new String[items.size()];
+                    for (int j = 0; j < items.size(); j++) {
+                        normalized[j] = normalizeId(items.get(j));
+                    }
+                    normalizedItems[i] = normalized;
+                }
+                lastSorted = new SortedRules(rules, sorted, normalizedItems);
             }
         }
-        for (CitRule rule : sorted) {
-            if (rule.type() == type && matches(rule, stack)) {
+        String stackId = normalizedItems == null ? null : normalizeId(stack.itemId());
+        for (int i = 0; i < sorted.length; i++) {
+            CitRule rule = sorted[i];
+            if (rule.type() == type && matches(rule, stack,
+                    normalizedItems == null ? null : normalizedItems[i], stackId)) {
                 return rule;
             }
         }
@@ -78,18 +128,32 @@ public final class CitMatcher {
     }
 
     public static boolean matches(CitRule rule, CitItemView stack) {
-        return itemMatches(rule, stack)
+        return matches(rule, stack, null, null);
+    }
+
+    private static boolean matches(CitRule rule, CitItemView stack,
+            String[] normalizedItems, String normalizedStackId) {
+        return itemMatches(rule, stack, normalizedItems, normalizedStackId)
                 && damageMatches(rule, stack)
                 && rule.stackMatches(stack.stackSize())
                 && enchantmentsMatch(rule, stack)
                 && nbtMatches(rule, stack);
     }
 
-    private static boolean itemMatches(CitRule rule, CitItemView stack) {
+    private static boolean itemMatches(CitRule rule, CitItemView stack,
+            String[] normalizedItems, String normalizedStackId) {
         if (rule.items().isEmpty()) {
             return true;
         }
-        String id = normalizeId(stack.itemId());
+        String id = normalizedStackId == null ? normalizeId(stack.itemId()) : normalizedStackId;
+        if (normalizedItems != null) {
+            for (String want : normalizedItems) {
+                if (want.equals(id)) {
+                    return true;
+                }
+            }
+            return false;
+        }
         for (String want : rule.items()) {
             if (normalizeId(want).equals(id)) {
                 return true;
@@ -319,7 +383,7 @@ public final class CitMatcher {
         for (String regexForm : new String[]{"regex:", "iregex:"}) {
             if (hasPrefix(want, regexForm)) {
                 try {
-                    Pattern.compile(want.substring(regexForm.length()));
+                    compileCached(want.substring(regexForm.length()), 0);
                 } catch (PatternSyntaxException e) {
                     return "invalid regex (" + e.getDescription() + ")";
                 }
@@ -411,10 +475,10 @@ public final class CitMatcher {
         }
         String actual = stringForm(value);
         if (hasPrefix(want, "regex:")) {
-            return Pattern.compile(want.substring("regex:".length())).matcher(actual).matches();
+            return compileCached(want.substring("regex:".length()), 0).matcher(actual).matches();
         }
         if (hasPrefix(want, "iregex:")) {
-            return Pattern.compile(want.substring("iregex:".length()),
+            return compileCached(want.substring("iregex:".length()),
                     Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(actual).matches();
         }
         if (hasPrefix(want, "pattern:")) {
@@ -451,7 +515,7 @@ public final class CitMatcher {
                 String inner = body.substring(prefix.length());
                 if (prefix.contains("regex")) {
                     try {
-                        Pattern.compile(inner);
+                        compileCached(inner, 0);
                     } catch (PatternSyntaxException e) {
                         return "invalid regex (" + e.getDescription() + ")";
                     }
@@ -478,10 +542,10 @@ public final class CitMatcher {
             return globMatches(body.substring("ipattern:".length()), raw, true);
         }
         if (hasPrefix(body, "regex:")) {
-            return Pattern.compile(body.substring("regex:".length())).matcher(raw).matches();
+            return compileCached(body.substring("regex:".length()), 0).matcher(raw).matches();
         }
         if (hasPrefix(body, "iregex:")) {
-            return Pattern.compile(body.substring("iregex:".length()),
+            return compileCached(body.substring("iregex:".length()),
                     Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(raw).matches();
         }
         String want = parseRawValue(body);
@@ -1065,6 +1129,6 @@ public final class CitMatcher {
         // at line terminators and left multi-line values unmatchable.
         int flags = Pattern.DOTALL
                 | (caseInsensitive ? Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE : 0);
-        return Pattern.compile(regex.toString(), flags).matcher(value).matches();
+        return compileCached(regex.toString(), flags).matcher(value).matches();
     }
 }

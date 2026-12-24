@@ -23,6 +23,15 @@ import org.soutalab.facet.core.mcpatcher.CitItemView;
  * matcher consumes. NBT is flattened recursively — compounds to maps,
  * lists to lists, strings to strings, numeric tags to {@link Number}s —
  * matching the shape {@code CitMatcher}'s {@code nbt.*} walk expects.
+ *
+ * <p>The enchantment walk and the NBT flatten are handed over as lazy
+ * halves: this runs once per armor layer per entity per frame, and a
+ * resolve in which no evaluated rule carries enchantment (or NBT)
+ * conditions — or every such rule already failed on item, damage or
+ * stack size — never builds that half. When a half is built it is
+ * exactly the map the eager form built. The view reads the live stack
+ * through its suppliers, so it is for the one resolve that asked for
+ * it, never retained across frames.</p>
  */
 public final class ForgeCitItemView {
 
@@ -34,6 +43,13 @@ public final class ForgeCitItemView {
         }
         var registryName = stack.getItem().getRegistryName();
         String itemId = registryName == null ? "" : registryName.toString();
+        return CitItemView.lazy(itemId, stack.getItemDamage(), stack.getMaxDamage(),
+                stack.getCount(),
+                () -> enchantmentsOf(stack),
+                () -> nbtOf(stack));
+    }
+
+    private static CitItemView.Enchantments enchantmentsOf(ItemStack stack) {
         Map<Integer, Integer> enchantments = new LinkedHashMap<>();
         Map<String, Integer> enchantmentNames = new LinkedHashMap<>();
         for (Map.Entry<Enchantment, Integer> e : EnchantmentHelper.getEnchantments(stack).entrySet()) {
@@ -48,13 +64,12 @@ public final class ForgeCitItemView {
                 enchantmentNames.put(name.toString(), e.getValue());
             }
         }
-        Map<String, Object> nbt = Map.of();
+        return new CitItemView.Enchantments(enchantments, enchantmentNames);
+    }
+
+    private static Map<String, Object> nbtOf(ItemStack stack) {
         NBTTagCompound tag = stack.getTagCompound();
-        if (tag != null) {
-            nbt = flattenCompound(tag);
-        }
-        return new CitItemView(itemId, stack.getItemDamage(), stack.getMaxDamage(),
-                stack.getCount(), enchantments, nbt, enchantmentNames);
+        return tag == null ? Map.of() : flattenCompound(tag);
     }
 
     static Map<String, Object> flattenCompound(NBTTagCompound compound) {
