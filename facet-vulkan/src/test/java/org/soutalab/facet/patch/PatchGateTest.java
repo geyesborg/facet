@@ -37,7 +37,7 @@ class PatchGateTest {
 
         assertEquals(snapshot, registered);
         assertEquals(snapshot, discovered, "the input list is not modified");
-        assertEquals(109, registered.size());
+        assertEquals(110, registered.size());
     }
 
     @Test
@@ -48,13 +48,13 @@ class PatchGateTest {
     }
 
     @Test
-    void skippingTweaksRemovesExactlyItsFourteenMembers() {
+    void skippingTweaksRemovesExactlyItsFifteenMembers() {
         List<String> discovered = allMembers();
         PatchLedger ledger = ledger(new Properties(), Map.of("facet.patch.tweaks", "off"));
 
         List<String> registered = PatchGate.register(discovered, ledger);
 
-        assertEquals(discovered.size() - 14, registered.size());
+        assertEquals(discovered.size() - 15, registered.size());
         for (String member : PatchGroups.get("tweaks").members()) {
             assertFalse(registered.contains(member), member + " should have been filtered with its group");
         }
