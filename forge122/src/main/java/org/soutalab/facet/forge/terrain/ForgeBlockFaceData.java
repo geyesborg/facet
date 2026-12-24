@@ -7,6 +7,7 @@ import it.unimi.dsi.fastutil.floats.FloatArrayList;
 import it.unimi.dsi.fastutil.floats.FloatList;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.ints.IntList;
+import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockBreakable;
 import net.minecraft.block.BlockLeaves;
@@ -114,7 +115,12 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final AtlasSpriteIndex sprites;
     private final TerrainCtm terrainCtm;
     private final List<IBlockState> states;
-    private final Map<IBlockState, Integer> stateIds;
+    // Identity-keyed with primitive values (#1822 seat 107): the scanner asks idOfState per
+    // palette/actual state on the meshing path, and the IdentityHashMap form answered with a
+    // boxed Integer to dereference per lookup. Reference2Int keeps identity semantics
+    // (an equals-keyed map would merge distinct-but-equal states onto one row); absent
+    // reads as the -1 default, exactly the old null answer. LodPalette is the precedent.
+    private final Reference2IntOpenHashMap<IBlockState> stateIds;
     private final boolean[] resolvesActual;
     private final int stateCount;
     private final boolean[] air;
@@ -367,8 +373,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     /** The dense id of each state of {@link #denseStates()}, by identity. */
-    static Map<IBlockState, Integer> denseStateIds(List<IBlockState> states) {
-        Map<IBlockState, Integer> ids = new IdentityHashMap<>();
+    static Reference2IntOpenHashMap<IBlockState> denseStateIds(List<IBlockState> states) {
+        Reference2IntOpenHashMap<IBlockState> ids = new Reference2IntOpenHashMap<>(states.size());
+        ids.defaultReturnValue(-1);
         for (int id = 0; id < states.size(); id++) {
             ids.put(states.get(id), id);
         }
@@ -608,11 +615,10 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      * stored state's row for those, never to air.
      */
     public int idOfState(IBlockState state) {
-        Integer boxed = stateIds.get(state);
-        if (boxed == null) {
+        int id = stateIds.getInt(state);
+        if (id < 0) {
             return -1;
         }
-        int id = boxed.intValue();
         ensurePopulated(id);
         return id;
     }
@@ -626,8 +632,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      * the mesher relies on.
      */
     int denseIdOfState(IBlockState state) {
-        Integer boxed = stateIds.get(state);
-        return boxed == null ? -1 : boxed.intValue();
+        return stateIds.getInt(state);
     }
 
     /** Whether state {@code id}'s lazy row is already populated. */
@@ -1032,9 +1037,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 net.minecraft.init.Blocks.ICE, net.minecraft.init.Blocks.WATER,
                 net.minecraft.init.Blocks.STONE, net.minecraft.init.Blocks.STONE_SLAB};
         for (Block probe : probes) {
-            Integer probeId = tables.stateIds.get(probe.getDefaultState());
-            if (probeId != null) {
-                data.ensurePopulated(probeId.intValue());
+            int probeId = tables.stateIds.getInt(probe.getDefaultState());
+            if (probeId >= 0) {
+                data.ensurePopulated(probeId);
             }
         }
         printOccludesCensus(tables);
@@ -1104,8 +1109,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 net.minecraft.init.Blocks.STONE, net.minecraft.init.Blocks.STONE_SLAB};
         StringBuilder line = new StringBuilder("[Facet] FACET_OCCLUDES_CENSUS");
         for (Block probe : probes) {
-            Integer boxed = tables.stateIds.get(probe.getDefaultState());
-            int id = boxed == null ? -1 : boxed;
+            int id = tables.stateIds.getInt(probe.getDefaultState());
             line.append(' ').append(Block.REGISTRY.getNameForObject(probe).getPath()).append('=');
             if (id < 0 || id >= tables.size) {
                 line.append("absent");
@@ -4235,7 +4239,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         int size;
         List<IBlockState> statesList;
         List<org.soutalab.facet.core.mcpatcher.ScannedCtmRule> ctmGeneralRules = List.of();
-        Map<IBlockState, Integer> stateIds;
+        Reference2IntOpenHashMap<IBlockState> stateIds;
         boolean[] resolvesActual;
         boolean[] air;
         boolean[] fullCube;
