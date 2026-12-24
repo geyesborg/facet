@@ -30,7 +30,24 @@ public final class RandomEntityVariants {
             "_collar",
             "_fur",
             "_invulnerable",
-            "_shooting"
+            "_shooting",
+            // The remaining 1.12.2 auxiliary layers of a mob that
+            // already has a base texture: the charged creeper's
+            // energy overlay (creeper_armor), the saddled pig's
+            // saddle (pig_saddle), the vex's charging state
+            // (vex_charging) and the dying dragon's exploding
+            // overlay (dragon_exploding). Without these rows a pack
+            // that randomises the parent mob (creeper.properties
+            // with skins/weights) left those layers on skin 1,
+            // because their missing .properties had no parent to
+            // fall back to, unlike spider_eyes or wolf_collar.
+            // Distinct-mob stems that merely share a parent prefix
+            // (guardian_elder, evoker_fangs, horse_armor_iron) are
+            // not auxiliary layers and stay out.
+            "_armor",
+            "_saddle",
+            "_charging",
+            "_exploding"
     );
 
     private RandomEntityVariants() {
@@ -167,7 +184,8 @@ public final class RandomEntityVariants {
      * Returns the parent {@code .properties} fallback path by stripping one
      * known auxiliary suffix ({@code _eyes}, {@code _overlay}, {@code _tame},
      * {@code _angry}, {@code _collar}, {@code _fur}, {@code _invulnerable},
-     * {@code _shooting}) from the filename stem, or {@code null} if no
+     * {@code _shooting}, {@code _armor}, {@code _saddle}, {@code _charging},
+     * {@code _exploding}) from the filename stem, or {@code null} if no
      * suffix matches.
      */
     public static String fallbackPropertiesPath(String propertiesPath) {
