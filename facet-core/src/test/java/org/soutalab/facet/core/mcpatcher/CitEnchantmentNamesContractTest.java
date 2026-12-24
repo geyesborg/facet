@@ -65,6 +65,21 @@ class CitEnchantmentNamesContractTest {
     }
 
     @Test
+    void modernSpellingsOfRenamedEnchantmentsResolveToTheSameIds() {
+        // 1.13 renamed sweeping/binding_curse/vanishing_curse; a modern
+        // pack naming sweeping_edge/curse_of_binding/curse_of_vanishing
+        // refused the whole rule as not a vanilla name.
+        CitRule rule = rule(
+                "enchantments=minecraft:sweeping_edge curse_of_binding curse_of_vanishing\n");
+        assertEquals(List.of(22, 10, 71), rule.enchantmentIds());
+        assertTrue(CitMatcher.matches(rule, chest(Map.of(22, 3, 10, 1, 71, 1))));
+        assertFalse(CitMatcher.matches(rule, chest(Map.of(22, 3, 10, 1))),
+                "curse_of_vanishing missing");
+        CitRule alias = rule("enchantmentIDs=sweeping_edge\n");
+        assertEquals(List.of(22), alias.enchantmentIds());
+    }
+
+    @Test
     void unknownBareAndBlankNamesRefuseWhole() {
         for (String extra : List.of(
                 "enchantments=protection warding\n",

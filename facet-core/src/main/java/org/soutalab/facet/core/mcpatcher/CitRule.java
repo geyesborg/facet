@@ -851,6 +851,13 @@ public record CitRule(
      * name has no fixed id, so it is carried by registry name instead
      * ({@link #enchantmentNameLevels}) and matched against the names the
      * consumer resolves through the live registry.
+     *
+     * <p>Three enchantments were renamed in 1.13 (sweeping to
+     * sweeping_edge, binding_curse to curse_of_binding, vanishing_curse
+     * to curse_of_vanishing), so a modern pack naming the current
+     * spelling refused the whole rule as not a vanilla name while the
+     * 1.12.2 spelling resolved. Both spellings map onto the same fixed
+     * id, the way the entity/item flattening maps carry both names.</p>
      */
     private static final Map<String, Integer> VANILLA_ENCHANTMENT_IDS = Map.ofEntries(
             Map.entry("protection", 0), Map.entry("fire_protection", 1),
@@ -867,7 +874,9 @@ public record CitRule(
             Map.entry("power", 48), Map.entry("punch", 49),
             Map.entry("flame", 50), Map.entry("infinity", 51),
             Map.entry("luck_of_the_sea", 61), Map.entry("lure", 62),
-            Map.entry("mending", 70), Map.entry("vanishing_curse", 71));
+            Map.entry("mending", 70), Map.entry("vanishing_curse", 71),
+            Map.entry("sweeping_edge", 22), Map.entry("curse_of_binding", 10),
+            Map.entry("curse_of_vanishing", 71));
 
     /** The fixed vanilla id a name token names (short or {@code minecraft:}-full), or null. */
     private static Integer vanillaEnchantmentId(String token) {
