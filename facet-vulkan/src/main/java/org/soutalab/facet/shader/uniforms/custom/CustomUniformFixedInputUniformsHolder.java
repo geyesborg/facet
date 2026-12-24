@@ -4,7 +4,7 @@
  */
 package org.soutalab.facet.shader.uniforms.custom;
 
-import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Object2ObjectLinkedOpenHashMap;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.joml.Vector2f;
@@ -68,7 +68,10 @@ public class CustomUniformFixedInputUniformsHolder {
     }
 
     public static class Builder implements UniformHolder {
-        private final Map<String, CachedUniform> uniforms = new Object2ObjectOpenHashMap<>();
+        // Registration order, like CustomUniforms' variable tables beside this holder:
+        // getAll() seeds CustomUniforms' update order, so a hash table would run the
+        // fixed inputs in bucket order instead of the order suppliers registered them.
+        private final Map<String, CachedUniform> uniforms = new Object2ObjectLinkedOpenHashMap<>();
 
         private UniformHolder add(CachedUniform uniform) {
             uniforms.put(uniform.getName(), uniform);
@@ -191,7 +194,10 @@ public class CustomUniformFixedInputUniformsHolder {
         }
 
         public CustomUniformFixedInputUniformsHolder build() {
-            return new CustomUniformFixedInputUniformsHolder(uniforms);
+            // Snapshot: later registrations on this builder (or a second build) must not
+            // move a holder already handed out.
+            return new CustomUniformFixedInputUniformsHolder(
+                    new Object2ObjectLinkedOpenHashMap<>(uniforms));
         }
     }
 }
