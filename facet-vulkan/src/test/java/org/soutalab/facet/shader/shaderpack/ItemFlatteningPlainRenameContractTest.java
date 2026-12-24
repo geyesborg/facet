@@ -24,7 +24,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * {@code book_and_quill}, {@code dragon_breath} was
  * {@code dragons_breath}, and the block-side renames
  * {@code dirt_path}/{@code nether_quartz_ore}/{@code snow_block} had
- * no item counterpart. The map pair swaps which name is unmarked,
+ * no item counterpart, and {@code slime_block} (plain {@code slime}
+ * in 1.12.2) had neither side. The map pair swaps which name is unmarked,
  * like the existing melon pair. The gold tools and armour were
  * {@code gold_*} in 1.12.2 and became {@code golden_*} with the
  * flattening, and likewise had no rows.
@@ -63,7 +64,8 @@ class ItemFlatteningPlainRenameContractTest {
         IdMap idMap = idMap(tempDir,
                 "item.10031=minecraft:dirt_path\n"
                         + "item.10032=minecraft:nether_quartz_ore\n"
-                        + "item.10033=minecraft:snow_block\n");
+                        + "item.10033=minecraft:snow_block\n"
+                        + "item.10041=minecraft:slime_block\n");
 
         assertEquals(10031, itemId(idMap, "grass_path"));
         assertEquals(10032, itemId(idMap, "quartz_ore"));
@@ -71,6 +73,10 @@ class ItemFlatteningPlainRenameContractTest {
         // The layer keeps its own legacy name; naming the block must
         // not claim it.
         assertEquals(-1, itemId(idMap, "snow_layer"));
+        assertEquals(10041, itemId(idMap, "slime"));
+        // The ball keeps its own name; naming the block must not
+        // claim it.
+        assertEquals(-1, itemId(idMap, "slime_ball"));
     }
 
     @Test

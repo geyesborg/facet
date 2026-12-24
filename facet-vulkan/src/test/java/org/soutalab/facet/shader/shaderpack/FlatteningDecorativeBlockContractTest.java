@@ -20,7 +20,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 /**
  * {@code FlatteningMap} had no rows for several modern decorative
  * block names whose 1.12.2 form differs: {@code magma_block} was
- * {@code magma}, {@code red_nether_bricks} was {@code red_nether_brick},
+ * {@code magma}, {@code slime_block} was {@code slime},
+ * {@code red_nether_bricks} was {@code red_nether_brick},
  * {@code end_stone_bricks} was {@code end_bricks}, the prismarine and
  * chiseled-quartz variants are metadata splits, and every concrete /
  * concrete-powder colour is a metadata variant. A pack naming the
@@ -47,11 +48,16 @@ class FlatteningDecorativeBlockContractTest {
     void modernRenamesResolveToLegacyNames(@TempDir Path tempDir) throws IOException {
         BlockRenderingSettings settings = settings(tempDir,
                 "block.10020=minecraft:magma_block minecraft:red_nether_bricks "
-                        + "minecraft:end_stone_bricks\n");
+                        + "minecraft:end_stone_bricks minecraft:slime_block\n");
 
         assertEquals(10020, settings.resolveBlockId(id("magma"), 0));
         assertEquals(10020, settings.resolveBlockId(id("red_nether_brick"), 0));
         assertEquals(10020, settings.resolveBlockId(id("end_bricks"), 0));
+        assertEquals(10020, settings.resolveBlockId(id("slime"), 0));
+        // The ball is a different item; naming the block must not
+        // claim it on the block side either.
+        assertEquals(BlockRenderingSettings.UNMAPPED_ID,
+                settings.resolveBlockId(id("slime_ball"), 0));
         assertEquals(BlockRenderingSettings.UNMAPPED_ID,
                 settings.resolveBlockId(id("stone"), 0));
     }
