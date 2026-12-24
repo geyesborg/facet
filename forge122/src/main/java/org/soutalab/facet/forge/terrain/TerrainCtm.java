@@ -2,6 +2,9 @@ package org.soutalab.facet.forge.terrain;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.function.IntUnaryOperator;
@@ -98,9 +101,9 @@ final class TerrainCtm {
      * so a CTM replacement face glows only when the pack ships an emissive
      * sheet for the tile itself, never one borrowed from the replaced base.
      */
-    private final Map<Integer, Tile> emissive;
+    private final Int2ObjectOpenHashMap<Tile> emissive;
     /** CTM mod textures by original sprite index, looked up directly rather than walked as rules. */
-    private final Map<Integer, ModTexture> mods;
+    private final Int2ObjectOpenHashMap<ModTexture> mods;
     /**
      * Joined textures a CTM model sets for some of its quads ({@code ctm_overrides}), by
      * {@code base|sheet}. The base sprite may be plain on other blocks, so these are bound per
@@ -168,8 +171,8 @@ final class TerrainCtm {
         this.blockMetadata = blockMetadata;
         this.materials = materials;
         this.tiles = Map.copyOf(tiles);
-        this.emissive = Map.copyOf(emissive);
-        this.mods = Map.copyOf(mods);
+        this.emissive = primitiveCopy(emissive);
+        this.mods = primitiveCopy(mods);
         this.pairs = Map.copyOf(pairs);
         this.modTiles = modTiles;
         this.modSettings = modSettings;
@@ -178,6 +181,23 @@ final class TerrainCtm {
         usesBiomes = rules.ctmRules().stream().anyMatch(rule -> !rule.rule().biomes().isEmpty());
         hasPillars = mods.values().stream()
                 .anyMatch(mod -> mod.texture().type() == ModCtmTexture.Type.PILLAR);
+    }
+
+    /**
+     * The sprite-index tables keyed primitively: {@code replacement} and
+     * {@code emissiveFor} probe them per face with sprite indices past the
+     * Integer cache, so a boxed copy allocated the key on every probe. The
+     * copy keeps {@code Map.copyOf}'s contract - a snapshot the producer
+     * cannot move afterwards, null keys and values refused - and is never
+     * mutated or handed out after construction.
+     */
+    private static <V> Int2ObjectOpenHashMap<V> primitiveCopy(Map<Integer, V> source) {
+        Int2ObjectOpenHashMap<V> copy = new Int2ObjectOpenHashMap<V>(source.size());
+        for (Map.Entry<Integer, V> entry : source.entrySet()) {
+            copy.put(Objects.requireNonNull(entry.getKey()).intValue(),
+                    Objects.requireNonNull(entry.getValue()));
+        }
+        return copy;
     }
 
     /**
