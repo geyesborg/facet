@@ -4,7 +4,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import org.soutalab.facet.shader.ShaderLogger;
 
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -49,8 +49,14 @@ public class OptionSet {
 		private final Set<String> ambiguousStringOptions;
 
 		public Builder() {
-			this.booleanOptions = new HashMap<>();
-			this.stringOptions = new HashMap<>();
+			// Linked, not hashed: OptionMenuContainer fills its unused-option pool from
+			// these maps' key sets into a LinkedHashSet so the "*" dump keeps insertion
+			// order, but a HashMap here scrambled that order into hash-bucket order
+			// before the pool ever saw it. ImmutableMap.copyOf preserves the source
+			// iteration order, so the built set now answers in first-defined order;
+			// re-putting a merged duplicate keeps its first position, as before.
+			this.booleanOptions = new LinkedHashMap<>();
+			this.stringOptions = new LinkedHashMap<>();
 			this.ambiguousBooleanOptions = new HashSet<>();
 			this.ambiguousStringOptions = new HashSet<>();
 		}
