@@ -86,6 +86,7 @@ public final class CustomColors {
                 }
             }
             Map<String, Integer> perBiome = new HashMap<>();
+            java.util.Set<String> canonicalBiomes = new java.util.HashSet<>();
             for (Map.Entry<String, java.util.List<String>> e : props.asMap().entrySet()) {
                 String prefix = channel.key + ".";
                 // The channel segment is a known key, recognised in any
@@ -105,7 +106,19 @@ public final class CustomColors {
                 // resolve() looks up; storing it under "" would count
                 // the key honoured while the colour stays dead.
                 if (biomeColour != null && !biome.isEmpty()) {
-                    perBiome.put(biome, biomeColour);
+                    // The exact lowercase spelling wins when both ship,
+                    // as value() already rules for the bare keys: a
+                    // later WATER.PLAINS (or namespaced/trimmed segment)
+                    // must not override water.plains just by coming
+                    // after it in the file. Non-canonical spellings
+                    // among themselves keep last-in-file order.
+                    boolean canonical = e.getKey().equals(channel.key + "." + biome);
+                    if (canonical || !canonicalBiomes.contains(biome)) {
+                        perBiome.put(biome, biomeColour);
+                        if (canonical) {
+                            canonicalBiomes.add(biome);
+                        }
+                    }
                 }
             }
             if (!perBiome.isEmpty()) {
