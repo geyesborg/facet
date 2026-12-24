@@ -83,6 +83,9 @@ public final class ItemFlatteningMap {
         simple("grass_path", "dirt_path");
         simple("quartz_ore", "nether_quartz_ore");
         simple("snow", "snow_block");
+        // The powered rail was golden_rail as block and item in
+        // 1.12.2; the other rails already carry their modern names.
+        simple("golden_rail", "powered_rail");
 
         // Oak was the unmarked boat too: the other species already
         // carry their modern names.
