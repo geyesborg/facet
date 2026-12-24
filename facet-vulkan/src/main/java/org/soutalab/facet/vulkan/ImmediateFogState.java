@@ -547,8 +547,15 @@ public final class ImmediateFogState {
      * the other periodic lines; the cadence and line counters advance either way, and the bounded lines stay.
      */
     void tracePeriodically(long frameId) {
+        // The cap is terminal for this instance (periodicLines never resets), so once it is
+        // reached - or before the first presented frame - the cadence clock cannot change the
+        // answer; skip the per-frame nanoTime read the frame boundary would otherwise pay for
+        // the rest of the session.
+        if (frameId <= 0 || this.periodicLines >= 24) {
+            return;
+        }
         long now = System.nanoTime();
-        if (frameId > 0 && now - this.periodicNanos > 5_000_000_000L && this.periodicLines < 24) {
+        if (now - this.periodicNanos > 5_000_000_000L) {
             this.periodicNanos = now;
             this.periodicLines++;
             if (PeriodicLog.enabled()) {
