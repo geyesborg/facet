@@ -326,6 +326,44 @@ public class CustomUniforms implements FunctionContext {
             return variables.size();
         }
 
+        /**
+         * Whether any declared variable's defining expression mentions the
+         * identifier {@code name} directly. Compile-time detection helpers
+         * (e.g. the centerDepthSmooth usage scan) need this because a pack
+         * can consume a built-in input only through a custom uniform
+         * definition in shaders.properties, without any GLSL source or
+         * descriptor binding ever naming it. Transitive use through another
+         * custom variable is covered by that variable's own definition,
+         * which is scanned here as well. The walk is iterative, like
+         * {@link #expressionDepth}, so hostile trees cannot overflow it.
+         */
+        public boolean referencesIdentifier(String name) {
+            ArrayDeque<ExpressionElement> stack = new ArrayDeque<>();
+            for (Variable variable : variables.values()) {
+                stack.push(variable.expression());
+                while (!stack.isEmpty()) {
+                    ExpressionElement element = stack.pop();
+                    if (element instanceof org.soutalab.facet.shader.stareval.element.token.IdToken id) {
+                        if (id.getId().equals(name)) {
+                            return true;
+                        }
+                    } else if (element instanceof UnaryExpressionElement unary) {
+                        stack.push(unary.inner());
+                    } else if (element instanceof BinaryExpressionElement binary) {
+                        stack.push(binary.left());
+                        stack.push(binary.right());
+                    } else if (element instanceof FunctionCall call) {
+                        for (ExpressionElement arg : call.args()) {
+                            stack.push(arg);
+                        }
+                    } else if (element instanceof AccessExpressionElement access) {
+                        stack.push(access.base());
+                    }
+                }
+            }
+            return false;
+        }
+
         @SafeVarargs
         public final CustomUniforms build(Consumer<UniformHolder>... inputSuppliers) {
             CustomUniformFixedInputUniformsHolder.Builder holderBuilder = new CustomUniformFixedInputUniformsHolder.Builder();
