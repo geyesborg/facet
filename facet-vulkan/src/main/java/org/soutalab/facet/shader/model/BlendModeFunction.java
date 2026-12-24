@@ -36,14 +36,18 @@ public enum BlendModeFunction {
         } catch (IllegalArgumentException e) {
             // Not an enum name. Some packs spell blend factors in the camelCase form used by the
             // GLSL / OptiFine documentation (srcAlpha, oneMinusSrcAlpha, ...); accept those too by
-            // normalizing to the enum spelling before giving up.
-            final String normalized = toEnumSpelling(name);
-
-            if (!normalized.equals(name)) {
-                try {
-                    return Optional.of(BlendModeFunction.valueOf(normalized));
-                } catch (IllegalArgumentException ignored) {
-                    // Fall through to the warning below.
+            // normalizing to the enum spelling before giving up. The underscore spelling folds
+            // case the same way (src_alpha already resolved): camel-normalizing it inserted a
+            // second underscore before a capital after one, so Src_Alpha became SRC__ALPHA and
+            // the whole blend directive dropped, while SRC_ALPHA, src_alpha and srcAlpha all
+            // named the same factor.
+            for (final String normalized : new String[] {toEnumSpelling(name), asciiUpper(name)}) {
+                if (!normalized.equals(name)) {
+                    try {
+                        return Optional.of(BlendModeFunction.valueOf(normalized));
+                    } catch (IllegalArgumentException ignored) {
+                        // Try the next spelling, then fall through to the warning below.
+                    }
                 }
             }
 
@@ -67,6 +71,18 @@ public enum BlendModeFunction {
                 builder.append('_');
             }
 
+            builder.append(c >= 'a' && c <= 'z' ? (char) (c - ('a' - 'A')) : c);
+        }
+
+        return builder.toString();
+    }
+
+    /** ASCII-only upper-casing, for the underscore spelling: see {@link #toEnumSpelling}. */
+    private static String asciiUpper(String name) {
+        final StringBuilder builder = new StringBuilder(name.length());
+
+        for (int i = 0; i < name.length(); i++) {
+            final char c = name.charAt(i);
             builder.append(c >= 'a' && c <= 'z' ? (char) (c - ('a' - 'A')) : c);
         }
 
