@@ -88,6 +88,22 @@ public final class EntityFlatteningMap {
         // an explicit potion entry still wins (putIfAbsent).
         simple("potion", "splash_potion");
         simple("potion", "lingering_potion");
+        // The six modern species boats are the one 1.12.2 "boat"
+        // entity (species is its Type NBT, not a registry name): a
+        // pack naming oak_boat and friends mapped nothing, while
+        // the runtime lookup only ever asks for "boat". They
+        // collapse onto it the way the thrown potions collapse
+        // onto "potion"; an explicit boat entry still wins
+        // (putIfAbsent). A per-species Type split would need the
+        // NBT seat, which serializes every rendered entity for
+        // any pack naming a boat, so the collapse keeps the
+        // common same-id-for-all-boats pack exact and free.
+        simple("boat", "oak_boat");
+        simple("boat", "spruce_boat");
+        simple("boat", "birch_boat");
+        simple("boat", "jungle_boat");
+        simple("boat", "acacia_boat");
+        simple("boat", "dark_oak_boat");
 
         simple("MinecartRideable", "minecart");
         simple("MinecartChest", "chest_minecart");
