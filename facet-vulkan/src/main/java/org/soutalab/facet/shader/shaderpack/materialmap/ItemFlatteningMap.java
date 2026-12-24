@@ -63,6 +63,7 @@ public final class ItemFlatteningMap {
         simple("grass", "grass_block");
 
         simple("magma", "magma_block");
+        simple("slime", "slime_block");
         simple("red_nether_brick", "red_nether_bricks");
         // The block is nether_brick and the ingredient is netherbrick
         // in 1.12.2; modern spelling marks the block plural and gives

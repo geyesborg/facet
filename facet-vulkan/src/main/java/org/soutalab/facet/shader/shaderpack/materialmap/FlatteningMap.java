@@ -89,10 +89,11 @@ public final class FlatteningMap {
         rename("lily_pad", "waterlily");
         rename("nether_bricks", "nether_brick");
         // Same singular/plural and suffix shape: 1.12.2 registered
-        // these as red_nether_brick, magma and end_bricks, so the
-        // modern names registered by identity and matched nothing.
+        // these as red_nether_brick, magma, slime and end_bricks, so
+        // the modern names registered by identity and matched nothing.
         rename("red_nether_bricks", "red_nether_brick");
         rename("magma_block", "magma");
+        rename("slime_block", "slime");
         rename("end_stone_bricks", "end_bricks");
         // 1.12.2 has a single wooden_button; the species buttons arrived
         // with the flattening, so every species name collapses onto it,
