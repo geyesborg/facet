@@ -51,7 +51,13 @@ public final class EntityFlatteningMap {
         simple("LeashKnot", "leash_knot");
         simple("Ozelot", "ocelot");
         simple("PigZombie", "zombie_pigman");
-        simple("PrimedTnt", "tnt");
+        // The 1.13 rename of primed TNT: the 1.12.2 registry name
+        // is "primed_tnt", so a pack naming the modern "tnt" must
+        // land there. The old row pointed at "PrimedTnt", which
+        // NamespacedId lowercases to "primedtnt" - a name no
+        // runtime lookup asks for, so it never resolved (the
+        // same dead-row shape the mooshroom row had).
+        simple("primed_tnt", "tnt");
         simple("SmallFireball", "small_fireball");
         simple("SnowMan", "snowman");
         simple("ThrownEnderpearl", "ender_pearl");
