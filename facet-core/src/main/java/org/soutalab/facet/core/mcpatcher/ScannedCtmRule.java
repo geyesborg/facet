@@ -24,6 +24,21 @@ public record ScannedCtmRule(
         boolean cutoutOverlay,
         boolean verticalFirst) {
 
+    public ScannedCtmRule {
+        // File frozen snapshots, not the caller's tables: the scanner
+        // hands in the mutable lists TileRef.expand/TileRange.expand
+        // built, and ModCtmTexture.rule hands in a subList view of the
+        // caller's stitched tiles, so retaining either by reference
+        // let a producer write (or a holder writing through an
+        // accessor) move an installed rule's tiles, inferred match
+        // blocks or metadata after the fact. Contents and order are
+        // unchanged; a null table stays null.
+        tiles = tiles == null ? null : List.copyOf(tiles);
+        inferredMatchBlocks =
+                inferredMatchBlocks == null ? null : List.copyOf(inferredMatchBlocks);
+        metadata = metadata == null ? null : List.copyOf(metadata);
+    }
+
     public ScannedCtmRule(CtmRule rule, List<TileRef> tiles, int repeatWidth, int repeatHeight,
                           List<String> inferredMatchBlocks, String propertiesPath) {
         this(rule, tiles, repeatWidth, repeatHeight, inferredMatchBlocks, propertiesPath, List.of(), false, false);
