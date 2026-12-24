@@ -1,6 +1,7 @@
 package org.soutalab.facet.glcompat.backend;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.soutalab.facet.glcompat.gtnh.bytebuf.MemoryUtilities.memAddress0;
 import static org.soutalab.facet.glcompat.gtnh.bytebuf.MemoryUtilities.memAlloc;
@@ -295,6 +296,104 @@ final class QuadConverterProvokingVertexContractTest {
             assertTrue(mesa1 > 0 && mesa2 > 0, "the fixture quad is CCW");
             assertEquals(mesa1, emitted1, 0.0, "first triangle keeps the Mesa triangle's area and sign");
             assertEquals(mesa2, emitted2, 0.0, "second triangle keeps the Mesa triangle's area and sign");
+        } finally {
+            memFree(src);
+            memFree(dst);
+        }
+    }
+
+
+    // -- widenIndices / scanMinMaxIndex / type validation ---------------------
+    // Perf seat 53 hoisted the per-index readIndex/writeIndex type dispatch
+    // in triangulateQuads, widenIndices and scanMinMaxIndex to once per
+    // call/quad. These cases pin the exactness that hoist must keep: every
+    // source/destination pair, rebasing, the unsigned scan (including the
+    // > 2^31 rejection), unsupported types throwing src-before-dst before
+    // any write, and empty calls staying silent as before.
+
+    @Test
+    void widenIndicesCopiesAcrossTypesWithRebase() {
+        ByteBuffer src = memAlloc(8);
+        ByteBuffer dst = memAlloc(16);
+        try {
+            long srcAddr = memAddress0(src);
+            long dstAddr = memAddress0(dst);
+            for (int i = 0; i < 4; i++) {
+                memPutShort(srcAddr + i * 2L, (short) (100 + i * 7));
+            }
+            QuadConverter.widenIndices(srcAddr, GL_UNSIGNED_SHORT, dstAddr, GL_UNSIGNED_INT, 4, 100);
+            int[] expected = {0, 7, 14, 21};
+            for (int i = 0; i < expected.length; i++) {
+                assertEquals(expected[i], memGetInt(dstAddr + i * 4L), "widened index " + i);
+            }
+            // INT source -> SHORT destination truncates exactly as writeIndex did.
+            for (int i = 0; i < 4; i++) {
+                memPutInt(dstAddr + i * 4L, 0x1_0000 + i);
+            }
+            QuadConverter.widenIndices(dstAddr, GL_UNSIGNED_INT, srcAddr, GL_UNSIGNED_SHORT, 4);
+            for (int i = 0; i < 4; i++) {
+                assertEquals(i, memGetShort(srcAddr + i * 2L) & 0xFFFF, "narrowed index " + i);
+            }
+        } finally {
+            memFree(src);
+            memFree(dst);
+        }
+    }
+
+    @Test
+    void scanMinMaxIndexReadsEachTypeUnsigned() {
+        ByteBuffer buf = memAlloc(16);
+        try {
+            long addr = memAddress0(buf);
+            memPutByte(addr, (byte) 200);
+            memPutByte(addr + 1, (byte) 3);
+            memPutByte(addr + 2, (byte) 255);
+            assertEquals((255L << 32) | 3L,
+                    QuadConverter.scanMinMaxIndex(addr, GL_UNSIGNED_BYTE, 3));
+            memPutShort(addr, (short) 60_000);
+            memPutShort(addr + 2, (short) 5);
+            assertEquals((60_000L << 32) | 5L,
+                    QuadConverter.scanMinMaxIndex(addr, GL_UNSIGNED_SHORT, 2));
+            memPutInt(addr, 7);
+            memPutInt(addr + 4, Integer.MAX_VALUE);
+            assertEquals(((long) Integer.MAX_VALUE << 32) | 7L,
+                    QuadConverter.scanMinMaxIndex(addr, GL_UNSIGNED_INT, 2));
+            // Above 2^31-1 the scan still rejects rather than going negative.
+            memPutInt(addr + 4, Integer.MIN_VALUE);
+            assertEquals(-1L, QuadConverter.scanMinMaxIndex(addr, GL_UNSIGNED_INT, 2));
+            assertEquals(-1L, QuadConverter.scanMinMaxIndex(addr, GL_UNSIGNED_INT, 0));
+            assertEquals(-1L, QuadConverter.scanMinMaxIndex(addr, 0x1400, 2));
+        } finally {
+            memFree(buf);
+        }
+    }
+
+    @Test
+    void unsupportedIndexTypesThrowSrcBeforeDstAndWriteNothing() {
+        ByteBuffer src = memAlloc(16);
+        ByteBuffer dst = memAlloc(24);
+        try {
+            long srcAddr = memAddress0(src);
+            long dstAddr = memAddress0(dst);
+            for (int i = 0; i < 4; i++) {
+                memPutInt(srcAddr + i * 4L, 10 + i);
+            }
+            for (int i = 0; i < 6; i++) {
+                memPutInt(dstAddr + i * 4L, -77);
+            }
+            IllegalArgumentException both = assertThrows(IllegalArgumentException.class,
+                    () -> QuadConverter.triangulateQuads(srcAddr, 0x1400, dstAddr, GL_UNSIGNED_BYTE, 1));
+            assertTrue(both.getMessage().contains("0x1400"), "src type named first: " + both.getMessage());
+            assertThrows(IllegalArgumentException.class,
+                    () -> QuadConverter.triangulateQuads(srcAddr, GL_UNSIGNED_INT, dstAddr, GL_UNSIGNED_BYTE, 1));
+            assertThrows(IllegalArgumentException.class,
+                    () -> QuadConverter.widenIndices(srcAddr, GL_UNSIGNED_INT, dstAddr, GL_UNSIGNED_BYTE, 4));
+            for (int i = 0; i < 6; i++) {
+                assertEquals(-77, memGetInt(dstAddr + i * 4L), "nothing written at " + i);
+            }
+            // Empty calls never dispatched before and still do not throw.
+            QuadConverter.triangulateQuads(srcAddr, 0x1400, dstAddr, GL_UNSIGNED_BYTE, 0);
+            QuadConverter.widenIndices(srcAddr, 0x1400, dstAddr, GL_UNSIGNED_BYTE, 0);
         } finally {
             memFree(src);
             memFree(dst);
