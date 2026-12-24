@@ -161,13 +161,19 @@ public final class FlatteningMap {
         // Prismarine and quartz variants are metadata splits in
         // 1.12.2. The base names are pinned to meta 0 (like cauldron)
         // so naming prismarine/quartz_block does not also claim the
-        // brick/dark/chiseled/pillar metas; quartz_pillar states
-        // already cover metas 2-4.
+        // brick/dark/chiseled/pillar metas; the pillar metas belong
+        // to quartz_pillar below.
         meta("prismarine", "prismarine", 0);
         meta("prismarine_bricks", "prismarine", 1);
         meta("dark_prismarine", "prismarine", 2);
         meta("quartz_block", "quartz_block", 0);
         meta("chiseled_quartz_block", "quartz_block", 1);
+        // quartz_pillar is the axis split of the same block (metas
+        // 2-4). Its axis state rows narrow a predicate entry, but a
+        // plain entry needs this name row: without it the modern name
+        // registers by identity, and 1.12.2 has no quartz_pillar block
+        // for the runtime lookup to match.
+        metas("quartz_pillar", "quartz_block", 2, 3, 4);
 
         meta("chiseled_sandstone", "sandstone", 1);
         metas("cut_sandstone", "sandstone", 2);
