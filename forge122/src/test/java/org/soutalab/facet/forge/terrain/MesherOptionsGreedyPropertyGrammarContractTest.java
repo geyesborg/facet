@@ -12,42 +12,23 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code false} (any case, ASCII-padded) disable greedy merging; absent, on-spellings and
  * unrecognised values leave it on, so the leg arm can only turn merging off and never
  * forces it on over the settings seat. Both production readers ask
- * {@link MesherOptions#greedyPropertyDisables()}; this drives that question and the
- * pack-OFF options built from it.
+ * {@link MesherOptions#greedyPropertyDisables()}; this drives the pure grammar seam that
+ * question latches at class init, and the pack-OFF options built from one arm answer.
  */
 class MesherOptionsGreedyPropertyGrammarContractTest {
-
-    private static void withProperty(String value, Runnable body) {
-        String previous = System.getProperty(MesherOptions.GREEDY_PROPERTY);
-        try {
-            if (value == null) {
-                System.clearProperty(MesherOptions.GREEDY_PROPERTY);
-            } else {
-                System.setProperty(MesherOptions.GREEDY_PROPERTY, value);
-            }
-            body.run();
-        } finally {
-            if (previous == null) {
-                System.clearProperty(MesherOptions.GREEDY_PROPERTY);
-            } else {
-                System.setProperty(MesherOptions.GREEDY_PROPERTY, previous);
-            }
-        }
-    }
 
     @Test
     void offSpellingsDisableGreedyMerging() {
         for (String value : new String[]{"false", "FALSE", "False", "0", " false ",
                 "\tfalse\n", "\u000b0\f"}) {
-            withProperty(value, () -> {
-                assertTrue(MesherOptions.greedyPropertyDisables(),
-                        "'" + value + "' must disable greedy merging");
-                MesherOptions off = MesherOptions.packOffFromProperty();
-                assertFalse(off.greedyEnabled(), "'" + value + "'");
-                assertEquals(MesherOptions.PACK_OFF.leafMode(), off.leafMode());
-                assertEquals(MesherOptions.PACK_OFF.packInUse(), off.packInUse());
-                assertEquals(MesherOptions.PACK_OFF.requirements(), off.requirements());
-            });
+            assertTrue(MesherOptions.greedyPropertyDisables(value),
+                    "'" + value + "' must disable greedy merging");
+            MesherOptions off = MesherOptions.packOffForGreedyArm(
+                    MesherOptions.greedyPropertyDisables(value));
+            assertFalse(off.greedyEnabled(), "'" + value + "'");
+            assertEquals(MesherOptions.PACK_OFF.leafMode(), off.leafMode());
+            assertEquals(MesherOptions.PACK_OFF.packInUse(), off.packInUse());
+            assertEquals(MesherOptions.PACK_OFF.requirements(), off.requirements());
         }
     }
 
@@ -56,12 +37,35 @@ class MesherOptionsGreedyPropertyGrammarContractTest {
         for (String value : new String[]{null, "true", "TRUE", "1", " true ", "yes",
                 "garbage", "", "  ", "01", "2", "\u0001false", "false\u0001",
                 "\u00a0false\u00a0", "fal\u017fe"}) {
-            withProperty(value, () -> {
-                assertFalse(MesherOptions.greedyPropertyDisables(),
-                        "'" + value + "' must not disable greedy merging");
-                assertSame(MesherOptions.PACK_OFF, MesherOptions.packOffFromProperty(),
-                        "'" + value + "'");
-            });
+            assertFalse(MesherOptions.greedyPropertyDisables(value),
+                    "'" + value + "' must not disable greedy merging");
+            assertSame(MesherOptions.PACK_OFF, MesherOptions.packOffForGreedyArm(
+                    MesherOptions.greedyPropertyDisables(value)),
+                    "'" + value + "'");
         }
+    }
+
+    @Test
+    void armAnswerIsLatchedOnceNotReReadPerSectionBuild() throws Exception {
+        // #1822 seat 39: the driver asks greedyPropertyDisables() for
+        // every section build it issues, so the launch-time arm must
+        // resolve once into a static-final latch instead of a
+        // synchronized System.getProperty lookup plus parse per section.
+        // Structural pin (the seat is the driver's build issue): the
+        // latch field exists, is static final, and is exactly what
+        // greedyPropertyDisables() returns.
+        java.lang.reflect.Field latch =
+                MesherOptions.class.getDeclaredField("GREEDY_PROPERTY_DISABLES");
+        int modifiers = latch.getModifiers();
+        assertTrue(java.lang.reflect.Modifier.isStatic(modifiers),
+                "GREEDY_PROPERTY_DISABLES must be static");
+        assertTrue(java.lang.reflect.Modifier.isFinal(modifiers),
+                "GREEDY_PROPERTY_DISABLES must be final");
+        latch.setAccessible(true);
+        assertEquals(latch.getBoolean(null), MesherOptions.greedyPropertyDisables(),
+                "greedyPropertyDisables() must return the latched value");
+        assertEquals(MesherOptions.packOffForGreedyArm(latch.getBoolean(null)),
+                MesherOptions.packOffFromProperty(),
+                "packOffFromProperty() must build from the same latch");
     }
 }

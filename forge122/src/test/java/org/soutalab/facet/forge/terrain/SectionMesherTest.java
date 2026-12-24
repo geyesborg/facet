@@ -1997,24 +1997,17 @@ class SectionMesherTest {
 
     @Test
     void greedyPropertySelectsTheOffArm() {
-        String previous = System.getProperty("facet.terrain.greedy");
-        try {
-            System.clearProperty("facet.terrain.greedy");
-            assertSame(MesherOptions.PACK_OFF, MesherOptions.packOffFromProperty());
-            System.setProperty("facet.terrain.greedy", "true");
-            assertSame(MesherOptions.PACK_OFF, MesherOptions.packOffFromProperty());
-            System.setProperty("facet.terrain.greedy", "false");
-            MesherOptions off = MesherOptions.packOffFromProperty();
-            assertFalse(off.greedyEnabled());
-            assertEquals(MesherOptions.PACK_OFF.leafMode(), off.leafMode());
-            assertEquals(MesherOptions.PACK_OFF.packInUse(), off.packInUse());
-            assertEquals(MesherOptions.PACK_OFF.requirements(), off.requirements());
-        } finally {
-            if (previous == null) {
-                System.clearProperty("facet.terrain.greedy");
-            } else {
-                System.setProperty("facet.terrain.greedy", previous);
-            }
-        }
+        // The arm answer latches at class init (#1822 seat 39), so this
+        // drives the pure grammar seam the latch resolves through.
+        assertSame(MesherOptions.PACK_OFF, MesherOptions.packOffForGreedyArm(
+                MesherOptions.greedyPropertyDisables(null)));
+        assertSame(MesherOptions.PACK_OFF, MesherOptions.packOffForGreedyArm(
+                MesherOptions.greedyPropertyDisables("true")));
+        MesherOptions off = MesherOptions.packOffForGreedyArm(
+                MesherOptions.greedyPropertyDisables("false"));
+        assertFalse(off.greedyEnabled());
+        assertEquals(MesherOptions.PACK_OFF.leafMode(), off.leafMode());
+        assertEquals(MesherOptions.PACK_OFF.packInUse(), off.packInUse());
+        assertEquals(MesherOptions.PACK_OFF.requirements(), off.requirements());
     }
 }

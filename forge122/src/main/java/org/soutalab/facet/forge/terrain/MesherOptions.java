@@ -40,6 +40,18 @@ public record MesherOptions(
     static final String GREEDY_PROPERTY = "facet.terrain.greedy";
 
     /**
+     * The K2 arm's answer, latched once at class init. The driver asks
+     * {@link #greedyPropertyDisables()} for every section build it issues
+     * (and {@link #packOffFromProperty()} asked again on the same seat
+     * before the settings push), so the per-call form paid a synchronized
+     * {@code System.getProperty} lookup plus the switch parse per section
+     * in flight/join for a launch-time {@code -D} that cannot change
+     * under a running game - the same latch shape the census gates use.
+     */
+    private static final boolean GREEDY_PROPERTY_DISABLES =
+            greedyPropertyDisables(System.getProperty(GREEDY_PROPERTY));
+
+    /**
      * Whether {@code -Dfacet.terrain.greedy} disables greedy merging, in the shared
      * {@link DebugProps} switch grammar: {@code 0} and {@code false} (any case, surrounding
      * ASCII whitespace ignored) disable; absent, {@code 1}/{@code true} and unrecognised
@@ -48,7 +60,12 @@ public record MesherOptions(
      * question, so the two cannot drift onto different spellings again.
      */
     static boolean greedyPropertyDisables() {
-        return !DebugProps.bool(GREEDY_PROPERTY, true);
+        return GREEDY_PROPERTY_DISABLES;
+    }
+
+    /** The switch grammar over one raw property value; pure, so the contract test drives it. */
+    static boolean greedyPropertyDisables(String rawValue) {
+        return !DebugProps.parse(rawValue, true);
     }
 
     /**
@@ -58,7 +75,12 @@ public record MesherOptions(
      * {@link #PACK_OFF} itself.
      */
     public static MesherOptions packOffFromProperty() {
-        if (!greedyPropertyDisables()) {
+        return packOffForGreedyArm(GREEDY_PROPERTY_DISABLES);
+    }
+
+    /** The pack-OFF options for one K2-arm answer; pure, so the contract test drives it. */
+    static MesherOptions packOffForGreedyArm(boolean greedyDisables) {
+        if (!greedyDisables) {
             return PACK_OFF;
         }
         return new MesherOptions(PACK_OFF.leafMode(), PACK_OFF.packInUse(),
