@@ -97,10 +97,12 @@ public final class FacetParticleLightCache {
         long key = packBlockPos(bx, by, bz);
         int stripe = stripeIndex(key);
         synchronized (stripeLocks[stripe]) {
-            Long2IntOpenHashMap map = stripes[stripe];
-            if (map.containsKey(key)) {
+            // Single probe: stripes default to MISS and negative values are never
+            // stored, so get() returning MISS is exactly "absent" (stored 0 is a hit).
+            int value = stripes[stripe].get(key);
+            if (value != MISS) {
                 hits.incrementAndGet();
-                return map.get(key);
+                return value;
             }
         }
         misses.incrementAndGet();
