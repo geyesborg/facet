@@ -67,6 +67,26 @@ public final class SkyPackScanner {
 
         public static final Result EMPTY = new Result(Map.of(), Map.of(), Map.of(), List.of(), List.of());
 
+        public Result {
+            // Freeze every table at construction, like the sibling
+            // CemPackScanner.Result: scan() already hands over frozen
+            // tables, but the record retained whatever a direct caller
+            // passed, so mutating the producer's maps or layer lists
+            // after install moved the held result (and its accessors
+            // handed those same mutable tables back out). Copies keep
+            // the producer's iteration order - scan()'s dimension
+            // order included - and each dimension's layer list is
+            // copied too, not just the outer map.
+            Map<Integer, List<SkyLayer>> frozenLayers = new LinkedHashMap<>();
+            layersByDimension.forEach((dimension, layers) ->
+                    frozenLayers.put(dimension, List.copyOf(layers)));
+            layersByDimension = Collections.unmodifiableMap(frozenLayers);
+            sunByDimension = Collections.unmodifiableMap(new LinkedHashMap<>(sunByDimension));
+            moonByDimension = Collections.unmodifiableMap(new LinkedHashMap<>(moonByDimension));
+            rejected = List.copyOf(rejected);
+            warnings = List.copyOf(warnings);
+        }
+
         public Result(
                 Map<Integer, List<SkyLayer>> layersByDimension,
                 Map<Integer, CelestialOverride> sunByDimension,
