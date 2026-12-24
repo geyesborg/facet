@@ -75,6 +75,7 @@ public final class VanillaBlockTags {
                         "red_sandstone_slab", "cobblestone_slab", "brick_slab",
                         "stone_brick_slab", "nether_brick_slab", "quartz_slab",
                         "purpur_slab")));
+        putEach(tags, "wooden_slabs", suffixed(WOODS, "_slab"));
         putEach(tags, "wooden_stairs", suffixed(WOODS, "_stairs"));
         putEach(tags, "stairs", flatten(
                 tags.get("wooden_stairs"),
@@ -95,11 +96,14 @@ public final class VanillaBlockTags {
         putEach(tags, "walls", "cobblestone_wall", "mossy_cobblestone_wall");
         putEach(tags, "buttons", flatten(
                 List.of("stone_button"), suffixed(WOODS, "_button")));
+        putEach(tags, "wooden_buttons", suffixed(WOODS, "_button"));
         putEach(tags, "pressure_plates", "stone_pressure_plate",
                 "light_weighted_pressure_plate", "heavy_weighted_pressure_plate",
                 "oak_pressure_plate", "spruce_pressure_plate", "birch_pressure_plate",
                 "jungle_pressure_plate", "acacia_pressure_plate",
                 "dark_oak_pressure_plate");
+        putEach(tags, "wooden_pressure_plates",
+                suffixed(WOODS, "_pressure_plate"));
         putEach(tags, "standing_signs", suffixed(WOODS, "_sign"));
         putEach(tags, "wall_signs", suffixed(WOODS, "_wall_sign"));
         putEach(tags, "signs", flatten(
