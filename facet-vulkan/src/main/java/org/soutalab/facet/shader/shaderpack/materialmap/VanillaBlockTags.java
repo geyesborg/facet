@@ -86,6 +86,7 @@ public final class VanillaBlockTags {
                         "dark_prismarine_stairs")));
         putEach(tags, "fences", flatten(
                 suffixed(WOODS, "_fence"), List.of("nether_brick_fence")));
+        putEach(tags, "wooden_fences", suffixed(WOODS, "_fence"));
         putEach(tags, "fence_gates", suffixed(WOODS, "_fence_gate"));
         putEach(tags, "wooden_doors", suffixed(WOODS, "_door"));
         putEach(tags, "doors", flatten(

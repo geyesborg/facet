@@ -104,6 +104,25 @@ class IdMapBlockTagsContractTest {
     }
 
     @Test
+    void woodenFencesTagExcludesNetherBrickFence(@TempDir Path tempDir) throws IOException {
+        Files.writeString(tempDir.resolve("block.properties"), """
+                block.12=%minecraft:wooden_fences
+                """, StandardCharsets.UTF_8);
+
+        BlockRenderingSettings settings = BlockRenderingSettings.fromIdMap(
+                load(tempDir), 1.0f, false, true, true);
+
+        // Oak flattens to the legacy "fence" id; the other species keep their 1.12.2 names.
+        assertEquals(12, settings.resolveBlockId(new NamespacedId("minecraft", "fence"), 0));
+        assertEquals(12, settings.resolveBlockId(new NamespacedId("minecraft", "spruce_fence"), 0));
+        assertEquals(12, settings.resolveBlockId(new NamespacedId("minecraft", "dark_oak_fence"), 0));
+        assertEquals(BlockRenderingSettings.UNMAPPED_ID,
+                settings.resolveBlockId(new NamespacedId("minecraft", "nether_brick_fence"), 0));
+        assertEquals(BlockRenderingSettings.UNMAPPED_ID,
+                settings.resolveBlockId(new NamespacedId("minecraft", "stone"), 0));
+    }
+
+    @Test
     void unknownTagMapsNothingInsteadOfWidening(@TempDir Path tempDir) throws IOException {
         Files.writeString(tempDir.resolve("block.properties"), """
                 block.4=%minecraft:no_such_tag %minecraft:sand
