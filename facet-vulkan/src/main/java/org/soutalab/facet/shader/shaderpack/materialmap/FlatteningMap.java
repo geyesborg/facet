@@ -75,7 +75,13 @@ public final class FlatteningMap {
         rename("carved_pumpkin", "pumpkin");
         rename("nether_portal", "portal");
         rename("jack_o_lantern", "lit_pumpkin");
-        rename("oak_trapdoor", "trapdoor");
+        // 1.12.2 has a single wooden trapdoor; the species trapdoors
+        // arrived with the flattening (unlike the species doors and
+        // fence gates, which already existed), so every species name
+        // collapses onto it, the same way the species buttons collapse.
+        for (String wood : WOOD_TYPES) {
+            rename(wood + "_trapdoor", "trapdoor");
+        }
         rename("melon", "melon_block");
         rename("attached_pumpkin_stem", "pumpkin_stem");
         rename("attached_melon_stem", "melon_stem");
@@ -603,13 +609,19 @@ public final class FlatteningMap {
             bedStates(color + "_bed");
         }
 
+        // The species trapdoor state rows pointed at species legacy
+        // names that never existed in 1.12.2, so a predicate entry
+        // (spruce_trapdoor:facing=east) registered under a name the
+        // runtime lookup never asks for and mapped nothing; they
+        // collapse onto the one trapdoor like the plain renames.
+        // Iron kept its name, so its row is unchanged.
         String[][] trapdoors = {
                 {"oak_trapdoor", "trapdoor"},
-                {"spruce_trapdoor", "spruce_trapdoor"},
-                {"birch_trapdoor", "birch_trapdoor"},
-                {"jungle_trapdoor", "jungle_trapdoor"},
-                {"acacia_trapdoor", "acacia_trapdoor"},
-                {"dark_oak_trapdoor", "dark_oak_trapdoor"},
+                {"spruce_trapdoor", "trapdoor"},
+                {"birch_trapdoor", "trapdoor"},
+                {"jungle_trapdoor", "trapdoor"},
+                {"acacia_trapdoor", "trapdoor"},
+                {"dark_oak_trapdoor", "trapdoor"},
                 {"iron_trapdoor", "iron_trapdoor"},
         };
         for (String[] trapdoor : trapdoors) {
