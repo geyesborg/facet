@@ -2973,6 +2973,20 @@ public final class FacetTerrainDriver {
      * distance per key, no boxing; the window holds at most {@code limit} entries, so
      * the pass stays linear in the dirty set however large it grows. Ties keep
      * set-iteration order, as the stable sort over the same iteration order did.
+     * <p>
+     * Once the window is full, a key whose raw squared distance is already at or
+     * past the window's worst rank is pruned before the in-flight/cooldown probes
+     * and the frustum test: the rank is the raw distance plus a non-negative
+     * off-frustum penalty and nothing else, and a full window only ever replaces
+     * its worst entry with a strictly smaller rank, so such a key could not have
+     * entered however the skipped checks came out (a tie at the threshold keeps
+     * the earlier-iterated entry, exactly as before). Both probes are pure reads
+     * with no expiry or cleanup side effect to preserve, and excluded keys never
+     * occupy the window, so the selected set and order are unchanged; a backlog
+     * far larger than the window (join, teleport) stops paying two hash probes
+     * and a frustum box test for every far key on every frame. While the worst
+     * entry is itself off-frustum its rank carries the penalty and almost
+     * nothing prunes, which is the exact bound without testing the frustum.
      */
     static int pickNearestBuilds(LongOpenHashSet dirty, Long2LongOpenHashMap starvedUntil,
                                  LongSet inFlight, long frameCounter,
@@ -3004,6 +3018,19 @@ public final class FacetTerrainDriver {
         LongIterator it = dirty.iterator();
         while (it.hasNext()) {
             long k = it.nextLong();
+            // Exact pruning once the window is full: rank is raw distance plus
+            // a non-negative off-frustum penalty, and replacement needs a rank
+            // strictly below the worst entry, so a raw distance at or past
+            // that worst rank cannot enter. Skip both hash probes and the
+            // frustum test for it. Before the window fills the probes run
+            // first as before, so excluded keys pay no distance either.
+            double rawDistance = -1.0;
+            if (picks == limit) {
+                rawDistance = distanceSq(k, cameraX, cameraY, cameraZ);
+                if (rawDistance >= outDistances[limit - 1]) {
+                    continue;
+                }
+            }
             if (inFlight.contains(k)) {
                 continue;
             }
@@ -3012,7 +3039,9 @@ public final class FacetTerrainDriver {
             if (starvedUntil.get(k) > frameCounter) {
                 continue;
             }
-            double d = distanceSq(k, cameraX, cameraY, cameraZ);
+            double d = rawDistance >= 0.0
+                    ? rawDistance
+                    : distanceSq(k, cameraX, cameraY, cameraZ);
             if (inFrustum != null && !inFrustum.test(k)) {
                 d += OFF_FRUSTUM_DISTANCE_PENALTY;
             }
