@@ -60,7 +60,17 @@ public final class EntityFlatteningMap {
         simple("primed_tnt", "tnt");
         simple("SmallFireball", "small_fireball");
         simple("SnowMan", "snowman");
-        simple("ThrownEnderpearl", "ender_pearl");
+        // The 1.13 rename of the thrown ender pearl: the 1.12.2
+        // registry name is "thrown_enderpearl", so a pack naming
+        // the modern "ender_pearl" must land there. The old row
+        // pointed at "ThrownEnderpearl", which NamespacedId
+        // lowercases to "thrownenderpearl" - a name no runtime
+        // lookup asks for, so it never resolved (the same
+        // dead-row shape the primed TNT row had). The other
+        // CamelCase rows above are harmless extras: their modern
+        // name already equals the runtime name, so the pack entry
+        // itself resolves and the alias is never consulted.
+        simple("thrown_enderpearl", "ender_pearl");
         simple("ThrownExpBottle", "xp_bottle");
         simple("xp_bottle", "experience_bottle");
         simple("ThrownPotion", "potion");
