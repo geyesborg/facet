@@ -328,6 +328,12 @@ public final class FlatteningMap {
             state("melon_stem", "age", String.valueOf(age), entryMetas("melon_stem", age));
         }
 
+        // Beetroots is the fourth field crop but only grows through
+        // age 0-3, in both the modern state and the 1.12.2 metadata.
+        for (int age = 0; age <= 3; age++) {
+            state("beetroots", "age", String.valueOf(age), entryMetas("beetroots", age));
+        }
+
         state("cocoa", "facing", "south", entryMetas("cocoa", metasMatching(0b0011, 0b0000, 12)));
         state("cocoa", "facing", "west", entryMetas("cocoa", metasMatching(0b0011, 0b0001, 12)));
         state("cocoa", "facing", "north", entryMetas("cocoa", metasMatching(0b0011, 0b0010, 12)));
