@@ -2,6 +2,7 @@ package org.soutalab.facet.vulkan;
 
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -28,5 +29,22 @@ class VulkanDiagnosticsResolveTest {
     @Test
     void absentValueIsOff() {
         assertFalse(VulkanDiagnostics.facet$resolveEnabled(null));
+    }
+
+    @Test
+    void propertyPresenceIsLatchedOnceNotReReadPerCall() throws Exception {
+        // #1822 seat 38: enabled() is consulted on census and bounded-log-line
+        // paths, so whether the launch line named the property must latch
+        // once into a static-final field - the PeriodicLog.PROPERTY_SET
+        // shape - instead of a synchronized System.getProperty lookup per
+        // call. Structural pin: the latch exists, is static final, and holds
+        // the launch-time presence fact.
+        java.lang.reflect.Field latch = VulkanDiagnostics.class.getDeclaredField("PROPERTY_SET");
+        int modifiers = latch.getModifiers();
+        assertTrue(java.lang.reflect.Modifier.isStatic(modifiers), "PROPERTY_SET must be static");
+        assertTrue(java.lang.reflect.Modifier.isFinal(modifiers), "PROPERTY_SET must be final");
+        latch.setAccessible(true);
+        assertEquals(System.getProperty(VulkanDiagnostics.PROPERTY) != null, latch.getBoolean(null),
+                "the latch must hold the launch-time property presence");
     }
 }
