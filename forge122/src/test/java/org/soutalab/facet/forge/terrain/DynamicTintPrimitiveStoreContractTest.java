@@ -1,5 +1,7 @@
 package org.soutalab.facet.forge.terrain;
 
+import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
+
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import net.minecraft.block.Block;
 import net.minecraft.block.material.Material;
@@ -9,7 +11,6 @@ import org.junit.jupiter.api.Test;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReferenceArray;
@@ -97,7 +98,8 @@ class DynamicTintPrimitiveStoreContractTest {
         allocate.setAccessible(true);
         allocate.invoke(tables);
         setField(tables, "statesList", List.of(states));
-        Map<IBlockState, Integer> ids = new IdentityHashMap<>();
+        Reference2IntOpenHashMap<IBlockState> ids = new Reference2IntOpenHashMap<>();
+        ids.defaultReturnValue(-1);
         for (int i = 0; i < states.length; i++) {
             ids.put(states[i], i);
         }
