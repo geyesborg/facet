@@ -116,6 +116,18 @@ public final class EntityFlatteningMap {
         simple("boat", "jungle_boat");
         simple("boat", "acacia_boat");
         simple("boat", "dark_oak_boat");
+        // The species added after the original six collapse the
+        // same way: mangrove (1.19), cherry and the bamboo raft
+        // (1.20) and pale oak (1.21.4) are plain boats/rafts in
+        // the modern registry, so a pack naming them mapped
+        // nothing while the runtime lookup only asks for "boat".
+        // The chest boats/raft stay out: they are a distinct
+        // modern entity with no 1.12.2 counterpart, so collapsing
+        // them onto "boat" is a maintainer call, not a rename.
+        simple("boat", "mangrove_boat");
+        simple("boat", "cherry_boat");
+        simple("boat", "pale_oak_boat");
+        simple("boat", "bamboo_raft");
 
         simple("MinecartRideable", "minecart");
         simple("MinecartChest", "chest_minecart");

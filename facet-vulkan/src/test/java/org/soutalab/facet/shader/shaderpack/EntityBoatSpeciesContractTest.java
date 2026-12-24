@@ -18,7 +18,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * The six modern species boats are the one 1.12.2 {@code boat} entity
+ * The modern species boats/raft are the one 1.12.2 {@code boat} entity
  * (species is its {@code Type} NBT, not a registry name), so a pack
  * naming {@code oak_boat} and friends in entity.properties mapped
  * nothing while the runtime lookup only ever asks for {@code boat}.
@@ -45,13 +45,25 @@ class EntityBoatSpeciesContractTest {
     @Test
     void eachSpeciesBoatResolvesToTheLegacyBoat(@TempDir Path tempDir) throws IOException {
         List<String> species = List.of("oak_boat", "spruce_boat", "birch_boat",
-                "jungle_boat", "acacia_boat", "dark_oak_boat");
+                "jungle_boat", "acacia_boat", "dark_oak_boat",
+                "mangrove_boat", "cherry_boat", "pale_oak_boat", "bamboo_raft");
         for (String name : species) {
             BlockRenderingSettings settings = settings(tempDir.resolve(name),
                     "entity.10=minecraft:" + name + "\nentity.14=minecraft:zombie\n");
             assertEquals(10, settings.resolveEntityId(id("boat")), name);
             assertEquals(14, settings.resolveEntityId(id("zombie")), name);
         }
+    }
+
+    @Test
+    void chestBoatStaysUnmapped(@TempDir Path tempDir) throws IOException {
+        // Distinct modern entity, no 1.12.2 counterpart: collapsing
+        // it onto "boat" is a maintainer call, so for now a pack
+        // naming only oak_chest_boat must not claim the boat id.
+        BlockRenderingSettings settings = settings(tempDir,
+                "entity.10=minecraft:oak_chest_boat\nentity.14=minecraft:zombie\n");
+        assertEquals(-1, settings.resolveEntityId(id("boat")));
+        assertEquals(14, settings.resolveEntityId(id("zombie")));
     }
 
     @Test
