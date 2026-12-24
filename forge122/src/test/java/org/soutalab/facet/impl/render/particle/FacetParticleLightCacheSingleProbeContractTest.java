@@ -54,10 +54,10 @@ class FacetParticleLightCacheSingleProbeContractTest {
         String source = particleLightCache();
         assertEquals(1, occurrences(source, "stripes[stripe].get(key)"),
                 "lookup must read the stripe map with a single get");
-        // The one remaining containsKey is putIfAbsent on the store path
-        // (once per cell per tick), not the per-particle lookup hit path.
-        assertEquals(1, occurrences(source, "containsKey"),
-                "containsKey must not return to the lookup hit path");
+        // Seat 65 removed the last containsKey (putIfAbsent on the store
+        // path, once per cell per tick) the same way, so none remain.
+        assertEquals(0, occurrences(source, "containsKey"),
+                "containsKey must not return to the lookup or store path");
         assertEquals(1, occurrences(source, "defaultReturnValue(MISS)"),
                 "the MISS default the single probe relies on must stay");
     }
