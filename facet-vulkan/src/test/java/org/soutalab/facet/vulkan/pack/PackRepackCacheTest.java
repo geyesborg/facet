@@ -199,4 +199,41 @@ class PackRepackCacheTest {
             }
         }
     }
+
+    @Test
+    void belowFloorDrawsSkipAdmissionBookkeeping() {
+        try (PackRepackCache cache = new PackRepackCache(null, null, 2,
+                PackRepackCache.DEFAULT_MIN_PERSISTENT_VERTICES,
+                PackRepackCache.DEFAULT_MAX_PERSISTENT_BYTES,
+                PackRepackCache.DEFAULT_MAX_PERSISTENT_ENTRIES,
+                PackRepackCache.PersistentMode.HOST_VISIBLE)) {
+            byte[] src = new byte[28 * 64];
+            for (int i = 0; i < src.length; i++) src[i] = (byte) (i * 17 + 3);
+            var attrs = cloudsAttrs();
+            var key = cache.buildKey(src, 8, PackVertexRepack.GL_QUADS, -1, -1,
+                    PackVertexRepack.DrawConstants.NONE, attrs);
+            int floor = PackRepackCache.DEFAULT_MIN_PERSISTENT_VERTICES;
+
+            cache.beginFrame();
+            // Below the floor the draw can never be stored, so it records no
+            // admission hash for the next frame to admit on.
+            assertNull(cache.storePersistentIfAdmitted(key, floor - 1, 1024L, null));
+            assertEquals(0, cache.admissionHashesThisFrame());
+
+            // At the floor the two-hit filter records exactly as before:
+            // first sighting is not admitted, but the hash is recorded.
+            assertNull(cache.storePersistentIfAdmitted(key, floor, 1024L, null));
+            assertEquals(1, cache.admissionHashesThisFrame());
+
+            // Next frame the recorded hash admits (the store itself still
+            // answers null here: no device), and a below-floor repeat of the
+            // same key records nothing new.
+            cache.beginFrame();
+            assertNull(cache.storePersistentIfAdmitted(key, floor, 1024L, null));
+            assertEquals(1, cache.admissionHashesThisFrame());
+            cache.beginFrame();
+            assertNull(cache.storePersistentIfAdmitted(key, floor - 1, 1024L, null));
+            assertEquals(0, cache.admissionHashesThisFrame());
+        }
+    }
 }

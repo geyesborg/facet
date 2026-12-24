@@ -554,7 +554,13 @@ final class PackRepackCache implements AutoCloseable {
      */
     Hit storePersistentIfAdmitted(CacheKey key, int expandedVertexCount, long byteSize,
                                   MemorySegment repackedSource) {
-        if (persistentMode == PersistentMode.DISABLED) {
+        if (persistentMode == PersistentMode.DISABLED
+                || expandedVertexCount < minPersistentVertices) {
+            // Below the persistent floor storePersistent refuses
+            // unconditionally, so the two-hit admission probes are dead work
+            // for this draw - and its hash in the current-frame set could
+            // seed next-frame admission for an unrelated eligible draw that
+            // shares the fast hash. Eligible draws keep the filter as-is.
             return null;
         }
         boolean admitted = prevFrameHashes.contains(key.fastHash);
@@ -706,6 +712,11 @@ final class PackRepackCache implements AutoCloseable {
 
     int pendingUploadCount() {
         return pendingUploads.size();
+    }
+
+    /** Distinct admission hashes recorded this frame (two-hit filter census). */
+    int admissionHashesThisFrame() {
+        return currFrameHashes.size();
     }
 
     @Override
