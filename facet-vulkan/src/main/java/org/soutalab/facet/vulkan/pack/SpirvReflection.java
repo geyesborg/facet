@@ -4,10 +4,12 @@
 package org.soutalab.facet.vulkan.pack;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -378,8 +380,31 @@ public final class SpirvReflection {
             inputs = List.copyOf(inputs);
             outputs = List.copyOf(outputs);
             computeLocalSize = computeLocalSize == null ? null : computeLocalSize.clone();
-            structMemberNames = Map.copyOf(structMemberNames);
-            structMemberOffsets = Map.copyOf(structMemberOffsets);
+            structMemberNames = copyMemberMaps(structMemberNames);
+            structMemberOffsets = copyMemberMaps(structMemberOffsets);
+        }
+
+        /**
+         * Deep copy of one struct-member table. {@link Map#copyOf} copied only
+         * the outer map, so each inner per-struct map stayed a mutable alias:
+         * a caller keeping the source maps (or any holder reaching an inner
+         * map through the record accessor) could rewrite a member name or
+         * offset after construction, while the outer map refused the same
+         * write. The copy keeps the built order {@code reflect} recorded --
+         * structs in module order, members in the order their
+         * OpMemberName/OpMemberDecorate appeared -- and keeps
+         * {@link Map#copyOf}'s refusal of a null struct id or a null inner
+         * map. Inner entries are copied as built.
+         */
+        private static <V> Map<Integer, Map<Integer, V>> copyMemberMaps(
+                Map<Integer, Map<Integer, V>> source) {
+            Map<Integer, Map<Integer, V>> copy = new LinkedHashMap<>(source.size());
+            for (Map.Entry<Integer, Map<Integer, V>> entry : source.entrySet()) {
+                copy.put(Objects.requireNonNull(entry.getKey()),
+                        Collections.unmodifiableMap(new LinkedHashMap<>(
+                                Objects.requireNonNull(entry.getValue()))));
+            }
+            return Collections.unmodifiableMap(copy);
         }
 
         /** The OpMemberName of one struct member, or null when the module does not name it. */
