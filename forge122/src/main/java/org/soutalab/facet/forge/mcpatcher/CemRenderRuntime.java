@@ -53,6 +53,7 @@ public final class CemRenderRuntime {
     public static synchronized void invalidateAll() {
         STATES.clear();
         PART_CACHE.clear();
+        CemAdapterRegistry.clearSharedAdapters();
     }
 
     /** Pure seat decision: adapter registered AND program loaded for this entity kind. */

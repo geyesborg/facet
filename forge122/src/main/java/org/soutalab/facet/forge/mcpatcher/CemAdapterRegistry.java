@@ -6,6 +6,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 import net.minecraft.client.model.ModelBase;
@@ -73,6 +75,24 @@ public final class CemAdapterRegistry {
      * honoured on the next lookup exactly as the uncached walk honoured it.
      */
     private static final Map<Class<?>, List<String>> MODEL_NAMES_BY_CLASS = new ConcurrentHashMap<>();
+
+    /**
+     * Model class -> field name -> the field, or empty when the class chain has none. A class never
+     * gains or loses fields, so a miss is as final as a hit. Remembering the misses matters most:
+     * layer propagation asks every adapter about every layer model, nearly all of those lookups miss,
+     * and each miss used to throw one exception per superclass and write a debug line, per frame.
+     */
+    private static final Map<Class<?>, Map<String, Optional<Field>>> FIELDS_BY_CLASS = new ConcurrentHashMap<>();
+
+    /** Stands for "these two models share no part" in {@link #SHARED_ADAPTERS}. */
+    private static final Adapter NO_SHARED_ADAPTER = new Adapter("", Map.of());
+
+    /**
+     * First model -> second model -> the adapter {@link #sharedAdapter} picked. Keyed weakly by
+     * instance, so discarded models are not kept alive; guarded by itself. Cleared when
+     * {@link #register} adds a candidate and on resource reload.
+     */
+    private static final Map<ModelBase, Map<ModelBase, Adapter>> SHARED_ADAPTERS = new WeakHashMap<>();
 
     static {
         Map<String, String> biped = new LinkedHashMap<>();
@@ -219,6 +239,14 @@ public final class CemAdapterRegistry {
         BY_MODEL_NAME.put(modelName, new Adapter(modelName, partFields));
         MODEL_NAME_BY_ENTITY.put(entityClass, modelName);
         MODEL_NAMES_BY_CLASS.clear();
+        clearSharedAdapters();
+    }
+
+    /** Forgets the adapters picked for model pairs (resource reload hook). */
+    static void clearSharedAdapters() {
+        synchronized (SHARED_ADAPTERS) {
+            SHARED_ADAPTERS.clear();
+        }
     }
 
     public static Adapter adapterForModel(String modelName) {
@@ -267,7 +295,8 @@ public final class CemAdapterRegistry {
     /**
      * Resolves an adapter's part table against a live model instance: CEM part id -&gt;
      * {@link ModelRenderer}. Parts whose field is missing or not a {@code ModelRenderer} are
-     * skipped (logged once at debug level); the rest still resolve.
+     * skipped (logged once per model class at debug level); the rest still resolve. The field
+     * lookup is remembered per class, the renderer is read from the live instance every time.
      */
     public static Map<String, ModelRenderer> resolveParts(ModelBase model, Adapter adapter) {
         Map<String, ModelRenderer> out = new LinkedHashMap<>();
@@ -290,12 +319,9 @@ public final class CemAdapterRegistry {
             }
             Field field = findField(model.getClass(), fieldName);
             if (field == null) {
-                LOGGER.debug("CEM adapter {}: no field {} on {}", adapter.modelName(), e.getValue(),
-                        model.getClass().getName());
                 continue;
             }
             try {
-                field.setAccessible(true);
                 Object value = field.get(model);
                 if (index >= 0 && value instanceof ModelRenderer[] renderers
                         && index < renderers.length && renderers[index] != null) {
@@ -314,13 +340,25 @@ public final class CemAdapterRegistry {
      * Picks the adapter under which two model instances (typically a main model and one of
      * its layer models) share the most resolvable part ids, or {@code null} when they share
      * none. Used by layer propagation, where the layer model's kind is not known from the
-     * entity — only from the model class pair.
+     * entity — only from the two models. The pick is remembered per model pair.
      */
     public static Adapter sharedAdapter(ModelBase first, ModelBase second) {
         if (first == null || second == null) {
             return null;
         }
-        Adapter best = null;
+        synchronized (SHARED_ADAPTERS) {
+            Map<ModelBase, Adapter> bySecond = SHARED_ADAPTERS.computeIfAbsent(first, m -> new WeakHashMap<>());
+            Adapter picked = bySecond.get(second);
+            if (picked == null) {
+                picked = pickSharedAdapter(first, second);
+                bySecond.put(second, picked);
+            }
+            return picked == NO_SHARED_ADAPTER ? null : picked;
+        }
+    }
+
+    private static Adapter pickSharedAdapter(ModelBase first, ModelBase second) {
+        Adapter best = NO_SHARED_ADAPTER;
         int bestShared = 0;
         for (Adapter adapter : BY_MODEL_NAME.values()) {
             Map<String, ModelRenderer> a = resolveParts(first, adapter);
@@ -340,14 +378,22 @@ public final class CemAdapterRegistry {
     }
 
     private static Field findField(Class<?> cls, String name) {
+        return FIELDS_BY_CLASS.computeIfAbsent(cls, c -> new ConcurrentHashMap<>())
+                .computeIfAbsent(name, n -> Optional.ofNullable(lookUpField(cls, n))).orElse(null);
+    }
+
+    private static Field lookUpField(Class<?> cls, String name) {
         Class<?> cur = cls;
         while (cur != null) {
             try {
-                return cur.getDeclaredField(name);
+                Field field = cur.getDeclaredField(name);
+                field.setAccessible(true);
+                return field;
             } catch (NoSuchFieldException ignored) {
                 cur = cur.getSuperclass();
             }
         }
+        LOGGER.debug("CEM: no field {} on {}", name, cls.getName());
         return null;
     }
 }
