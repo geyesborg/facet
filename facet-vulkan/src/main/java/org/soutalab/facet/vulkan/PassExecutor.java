@@ -16,7 +16,39 @@ import static org.lwjgl.vulkan.VK13.*;
 /** Records registered native fullscreen passes into the frame command stream. */
 final class PassExecutor {
 
-    private record PipelineKey(String passName, byte[] vertexSpirv, byte[] fragmentSpirv, int format, boolean depth) {
+    /**
+     * The pipeline cache key: pass name, the exact SPIR-V arrays (identity, so a
+     * re-registered pass with fresh bytecode misses), output format and depth form.
+     * Mutable so one probe instance can answer every lookup - {@link #ensurePipeline}
+     * runs once per registered pass recorded, and a fresh key per call allocated even
+     * on a hit, the case the cache exists for. Stored map keys are dedicated instances
+     * that are never re-set after insertion, so re-setting the probe cannot move an
+     * installed entry. Equality and hashing are the record's, unchanged. Render thread
+     * only, like the rest of this class; {@code VulkanModelInstances}' pipeline key
+     * already answers its lookups this way.
+     */
+    private static final class PipelineKey {
+        String passName;
+        byte[] vertexSpirv;
+        byte[] fragmentSpirv;
+        int format;
+        boolean depth;
+
+        PipelineKey() {
+        }
+
+        PipelineKey(String passName, byte[] vertexSpirv, byte[] fragmentSpirv, int format, boolean depth) {
+            this.set(passName, vertexSpirv, fragmentSpirv, format, depth);
+        }
+
+        void set(String passName, byte[] vertexSpirv, byte[] fragmentSpirv, int format, boolean depth) {
+            this.passName = passName;
+            this.vertexSpirv = vertexSpirv;
+            this.fragmentSpirv = fragmentSpirv;
+            this.format = format;
+            this.depth = depth;
+        }
+
         @Override
         public boolean equals(Object other) {
             return other instanceof PipelineKey k
@@ -45,6 +77,8 @@ final class PassExecutor {
     private final NamedRenderTargetAllocator targetAllocator;
 
     private final Map<PipelineKey, FullscreenPassPipeline> pipelines = new HashMap<>();
+    /** Reusable lookup probe for {@link #pipelines}; never stored in the map. */
+    private final PipelineKey pipelineProbe = new PipelineKey();
     private VulkanDynamicMesh quadMesh;
     private ByteBuffer scratchZeroUniforms;
 
@@ -314,13 +348,24 @@ final class PassExecutor {
 
     private FullscreenPassPipeline ensurePipeline(NativePassRegistry.RegisteredPass pass, int samplerCount,
                                                   int format, boolean depth) {
-        PipelineKey key = new PipelineKey(pass.spec().name(), pass.vertexSpirv(), pass.fragmentSpirv(), format, depth);
+        String passName = pass.spec().name();
+        byte[] vertexSpirv = pass.vertexSpirv();
+        byte[] fragmentSpirv = pass.fragmentSpirv();
+        this.pipelineProbe.set(passName, vertexSpirv, fragmentSpirv, format, depth);
+        FullscreenPassPipeline cached = this.pipelines.get(this.pipelineProbe);
+        if (cached != null) {
+            return cached;
+        }
         NativePassRegistry.PassState state = pass.spec().state();
         VulkanColorBlendState blend = state.colorBlend() == null ? VulkanColorBlendState.legacy() : state.colorBlend();
-        return this.pipelines.computeIfAbsent(key, ignored -> new FullscreenPassPipeline(
-                this.context, pass.vertexSpirv(), pass.fragmentSpirv(), samplerCount, state.pushBytes(), false, true,
+        FullscreenPassPipeline pipeline = new FullscreenPassPipeline(
+                this.context, vertexSpirv, fragmentSpirv, samplerCount, state.pushBytes(), false, true,
                 depth ? VK_FORMAT_UNDEFINED : format, depth ? format : VK_FORMAT_UNDEFINED, blend,
-                state.depthTest(), state.depthWrite(), state.depthCompareOp(), state.cull()));
+                state.depthTest(), state.depthWrite(), state.depthCompareOp(), state.cull());
+        // The stored key is a dedicated instance, never the probe: the next lookup
+        // re-sets the probe, and that must not move this entry.
+        this.pipelines.put(new PipelineKey(passName, vertexSpirv, fragmentSpirv, format, depth), pipeline);
+        return pipeline;
     }
 
     private void ensureQuadMesh() {
