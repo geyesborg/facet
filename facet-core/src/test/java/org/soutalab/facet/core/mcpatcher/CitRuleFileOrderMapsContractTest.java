@@ -78,8 +78,10 @@ class CitRuleFileOrderMapsContractTest {
 
     @Test
     void emptyMapsStayEmpty() {
-        CitRule rule = rule("type=item\nitems=minecraft:diamond_sword\n"
-                + "texture=sword\n");
+        // type=armor: it is the only supported type, so an item rule would
+        // be refused before its (empty) maps could be read.
+        CitRule rule = rule("type=armor\nitems=minecraft:diamond_chestplate\n"
+                + "texture=diamond\n");
         assertEquals(List.of(), List.copyOf(rule.nbt().keySet()));
         assertEquals(List.of(), List.copyOf(rule.layerTextures().keySet()));
         assertEquals(List.of(),
