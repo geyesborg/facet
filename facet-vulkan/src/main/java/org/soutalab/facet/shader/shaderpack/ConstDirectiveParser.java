@@ -6,6 +6,7 @@ import java.util.Optional;
 
 public class ConstDirectiveParser {
 	public static List<ConstDirective> findDirectives(String source) {
+		source = maskBlockComments(source);
 		List<ConstDirective> directives = new ArrayList<>();
 
 		// Walk the "const" occurrences and widen each to its containing line, instead of splitting the whole
@@ -71,6 +72,64 @@ public class ConstDirectiveParser {
 		}
 
 		return directives;
+	}
+
+	/**
+	 * A block comment before a directive on the same line
+	 * ({@code /* note *}{@code / const int shadowMapResolution = 1024;},
+	 * or after the closing delimiter of a multi-line comment) hid the
+	 * directive, because only a directive at the head of a line is
+	 * read. Mask a same-line block comment to spaces, and the
+	 * delimiters of a multi-line one, before scanning. The content of
+	 * a multi-line block comment is left alone on purpose: packs
+	 * declare const directives inside one
+	 * ({@code /*} newline {@code const int shadowMapResolution = 1024;}
+	 * newline {@code *}{@code /}) so the GLSL compiler never sees them,
+	 * and those declarations must keep being honoured. A {@code /*}
+	 * inside a line comment opens nothing. Comment directives
+	 * ({@code /* DRAWBUFFERS:012 *}{@code /}) are read from the raw
+	 * source by their own parser, not here.
+	 */
+	private static String maskBlockComments(String source) {
+		if (!source.contains("/*")) {
+			return source;
+		}
+		char[] masked = source.toCharArray();
+		int i = 0;
+		while (i + 1 < source.length()) {
+			if (source.charAt(i) == '/' && source.charAt(i + 1) == '/') {
+				i += 2;
+				while (i < source.length() && !isLineBreak(source.charAt(i))) {
+					i++;
+				}
+			} else if (source.charAt(i) == '/' && source.charAt(i + 1) == '*') {
+				int close = source.indexOf("*/", i + 2);
+				int end = close < 0 ? source.length() : close + 2;
+				boolean sameLine = true;
+				for (int j = i; j < end; j++) {
+					if (isLineBreak(source.charAt(j))) {
+						sameLine = false;
+						break;
+					}
+				}
+				if (sameLine && close >= 0) {
+					for (int j = i; j < end; j++) {
+						masked[j] = ' ';
+					}
+				} else {
+					masked[i] = ' ';
+					masked[i + 1] = ' ';
+					if (close >= 0) {
+						masked[close] = ' ';
+						masked[close + 1] = ' ';
+					}
+				}
+				i = end;
+			} else {
+				i++;
+			}
+		}
+		return new String(masked);
 	}
 
 	private static boolean isLineBreak(char c) {
