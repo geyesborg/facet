@@ -887,12 +887,19 @@ public final class FlatteningMap {
     }
 
     private static void fenceGateStates(String modern, String legacy) {
-        state(modern, "facing", "south", entryMetas(legacy, 0, 4));
-        state(modern, "facing", "west", entryMetas(legacy, 1, 5));
-        state(modern, "facing", "north", entryMetas(legacy, 2, 6));
-        state(modern, "facing", "east", entryMetas(legacy, 3, 7));
-        state(modern, "open", "false", entryMetas(legacy, 0, 1, 2, 3));
-        state(modern, "open", "true", entryMetas(legacy, 4, 5, 6, 7));
+        // Legacy metadata: facing in bits 0-1, open in bit 2, powered in
+        // bit 3. The old rows stopped at meta 7, so a facing/open
+        // predicate missed every powered gate (metas 8-15) and a
+        // powered predicate had no row at all and widened to all metas.
+        // in_wall has no legacy bit, so it stays unmapped on purpose.
+        state(modern, "facing", "south", entryMetas(legacy, metasMatching(0b0011, 0b0000)));
+        state(modern, "facing", "west", entryMetas(legacy, metasMatching(0b0011, 0b0001)));
+        state(modern, "facing", "north", entryMetas(legacy, metasMatching(0b0011, 0b0010)));
+        state(modern, "facing", "east", entryMetas(legacy, metasMatching(0b0011, 0b0011)));
+        state(modern, "open", "false", entryMetas(legacy, metasMatching(0b0100, 0b0000)));
+        state(modern, "open", "true", entryMetas(legacy, metasMatching(0b0100, 0b0100)));
+        state(modern, "powered", "false", entryMetas(legacy, metasMatching(0b1000, 0b0000)));
+        state(modern, "powered", "true", entryMetas(legacy, metasMatching(0b1000, 0b1000)));
     }
 
     private static void stairStates(String modern, String legacy) {

@@ -89,4 +89,44 @@ class FlatteningFenceGateSpeciesContractTest {
         assertEquals(BlockRenderingSettings.UNMAPPED_ID,
                 settings.resolveBlockId(id("fence_gate"), 1));
     }
+
+    @Test
+    void poweredFenceGatesKeepTheirFacingAndOpenPredicates(@TempDir Path tempDir)
+            throws IOException {
+        BlockRenderingSettings settings = settings(tempDir, """
+                block.100=minecraft:oak_fence_gate:facing=north
+                block.101=minecraft:spruce_fence_gate:open=true
+                block.102=minecraft:birch_fence_gate:powered=true
+                block.103=minecraft:jungle_fence_gate:powered=false
+                block.104=minecraft:dark_oak_fence_gate:facing=east:open=true:powered=true
+                """);
+
+        // Facing bits 0-1 (south 0, west 1, north 2, east 3), +4 open,
+        // +8 powered: a powered north gate is meta 10 closed, 14 open.
+        assertEquals(100, settings.resolveBlockId(id("fence_gate"), 2));
+        assertEquals(100, settings.resolveBlockId(id("fence_gate"), 6));
+        assertEquals(100, settings.resolveBlockId(id("fence_gate"), 10));
+        assertEquals(100, settings.resolveBlockId(id("fence_gate"), 14));
+        assertEquals(BlockRenderingSettings.UNMAPPED_ID,
+                settings.resolveBlockId(id("fence_gate"), 8));
+        assertEquals(101, settings.resolveBlockId(id("spruce_fence_gate"), 4));
+        assertEquals(101, settings.resolveBlockId(id("spruce_fence_gate"), 12));
+        assertEquals(101, settings.resolveBlockId(id("spruce_fence_gate"), 15));
+        assertEquals(BlockRenderingSettings.UNMAPPED_ID,
+                settings.resolveBlockId(id("spruce_fence_gate"), 11));
+        assertEquals(102, settings.resolveBlockId(id("birch_fence_gate"), 8));
+        assertEquals(102, settings.resolveBlockId(id("birch_fence_gate"), 15));
+        assertEquals(BlockRenderingSettings.UNMAPPED_ID,
+                settings.resolveBlockId(id("birch_fence_gate"), 7));
+        assertEquals(103, settings.resolveBlockId(id("jungle_fence_gate"), 0));
+        assertEquals(103, settings.resolveBlockId(id("jungle_fence_gate"), 7));
+        assertEquals(BlockRenderingSettings.UNMAPPED_ID,
+                settings.resolveBlockId(id("jungle_fence_gate"), 8));
+        // All three predicates intersect to the single meta 15.
+        assertEquals(104, settings.resolveBlockId(id("dark_oak_fence_gate"), 15));
+        assertEquals(BlockRenderingSettings.UNMAPPED_ID,
+                settings.resolveBlockId(id("dark_oak_fence_gate"), 7));
+        assertEquals(BlockRenderingSettings.UNMAPPED_ID,
+                settings.resolveBlockId(id("dark_oak_fence_gate"), 14));
+    }
 }
