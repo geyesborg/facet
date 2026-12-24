@@ -871,7 +871,13 @@ public final class MobRuleList {
         return switch (t) {
             case "farmer" -> 0;
             case "librarian" -> 1;
-            case "priest" -> 2;
+            // The 1.14 rename of the priest profession: a modern pack
+            // naming "cleric" refused the whole entry as an unparseable
+            // profession, though it is the same fixed id 2. The career
+            // splits (toolsmith, fisherman, cartographer, ...) stay out:
+            // they name one career of a 1.12.2 profession, so mapping
+            // them onto the profession id would widen the entry.
+            case "priest", "cleric" -> 2;
             case "blacksmith" -> 3;
             case "butcher" -> 4;
             case "nitwit" -> 5;
