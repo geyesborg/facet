@@ -35,6 +35,37 @@ public record CtmRule(
         int randomLoops) {
 
     /**
+     * The record is documented immutable, so its tables are filed as
+     * frozen snapshots: a producer keeping (and later writing) a list
+     * or the weights array it handed in cannot move an installed
+     * rule's tiles, match targets or random-pick weights, and a holder
+     * cannot rewrite them through an accessor either. Contents and
+     * order are unchanged; a {@code null} table stays {@code null}
+     * (an unparseable {@code heights=} is filed that way and
+     * {@link #heightMatches} reads it as matching nothing).
+     */
+    public CtmRule {
+        tiles = frozen(tiles);
+        connectValues = frozen(connectValues);
+        matchTiles = frozen(matchTiles);
+        matchBlocks = frozen(matchBlocks);
+        faces = frozen(faces);
+        biomes = frozen(biomes);
+        heights = frozen(heights);
+        weights = weights == null ? null : weights.clone();
+    }
+
+    private static <T> List<T> frozen(List<T> table) {
+        return table == null ? null : List.copyOf(table);
+    }
+
+    /** A copy, so writing the handed-out array cannot reweight this rule. */
+    @Override
+    public int[] weights() {
+        return weights == null ? null : weights.clone();
+    }
+
+    /**
      * Largest accepted {@code randomLoops=}. Each loop is one more hash round per
      * random pick, which the documentation warns costs chunk-load time; Facet
      * refuses a larger value instead of silently capping it.
