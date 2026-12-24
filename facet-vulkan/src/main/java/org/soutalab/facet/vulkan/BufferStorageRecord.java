@@ -46,6 +46,9 @@ public final class BufferStorageRecord {
 
     public BufferStorageRecord(it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<ByteBuffer> store) {
         this.store = store;
+        // Every recorded size is 0 or positive (bufferDataFor refuses negative sizes), so -1 is a
+        // safe absent sentinel: logicalSizeOf answers with one get instead of containsKey + get.
+        this.logicalSize.defaultReturnValue(-1);
     }
 
     /** The one buffer-data producer: the dispatch case and the transformer's route both land here. */
@@ -104,8 +107,10 @@ public final class BufferStorageRecord {
      * @param capacity the backing storage's size
      */
     public int logicalSizeOf(int name, int capacity) {
-        // containsKey, not get: a buffer redefined to zero is a recorded size, not an absent one.
-        return this.logicalSize.containsKey(name) ? this.logicalSize.get(name) : capacity;
+        // One probe: a recorded size is 0 or positive, so only the -1 absent sentinel falls back
+        // to the capacity. A buffer redefined to zero still answers 0, not the capacity (#387).
+        int recorded = this.logicalSize.get(name);
+        return recorded >= 0 ? recorded : capacity;
     }
 
     /**
