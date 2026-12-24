@@ -86,6 +86,28 @@ class BloomContentCensusTest {
     }
 
     @Test
+    void armingValueIsLatchedOnceNotReReadPerCall() throws Exception {
+        // #1822 seat 36: isEnabled() sits on the sink latch seat (per
+        // main-colour sampler resolve) and the adapter read seat (per
+        // present), so the launch-time arming property must resolve once
+        // into a static-final latch - the GuiDrawCensus.ENABLED shape -
+        // instead of a System.getProperty lookup plus parse per call.
+        // Structural pin (the seats are device-bound): the latch field
+        // exists, is static final, and is exactly what isEnabled() returns,
+        // which in turn matches the property grammar's reading.
+        java.lang.reflect.Field latch = BloomContentCensus.class.getDeclaredField("ENABLED");
+        int modifiers = latch.getModifiers();
+        assertTrue(java.lang.reflect.Modifier.isStatic(modifiers), "ENABLED must be static");
+        assertTrue(java.lang.reflect.Modifier.isFinal(modifiers), "ENABLED must be final");
+        latch.setAccessible(true);
+        assertEquals(latch.getBoolean(null), BloomContentCensus.isEnabled(),
+                "isEnabled() must return the latched value");
+        assertEquals(org.soutalab.facet.core.DebugProps.bool(BloomContentCensus.PROPERTY),
+                BloomContentCensus.isEnabled(),
+                "the latch must hold the arming property's launch-time value");
+    }
+
+    @Test
     void lineNamesSeatImageAndLitFraction() {
         BloomContentCensus.Census c = BloomContentCensus.compute(new int[] {0xFF804020});
         String line = BloomContentCensus.formatLine(7L, "bloom", 0x1234L, c);

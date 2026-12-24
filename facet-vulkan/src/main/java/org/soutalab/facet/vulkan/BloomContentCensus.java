@@ -52,11 +52,23 @@ public final class BloomContentCensus {
     /** A pixel counts as "lit" when its max RGB channel reaches this value. */
     public static final int LIT_CHANNEL = 32;
 
+    /**
+     * The arming value, latched once at class init. The seats call
+     * {@link #isEnabled()} per main-colour sampler resolve (sink latch seat)
+     * and per present (adapter read seat), so re-reading the property there
+     * paid a synchronized {@code System.getProperty} lookup plus the switch
+     * parse on every call, flag off included. Arming is a launch-time
+     * {@code -D} switch, so the latched value is the value every seat would
+     * have read; while off the only cost per seat is this static-final read,
+     * the same shape as {@code GuiDrawCensus.ENABLED}.
+     */
+    private static final boolean ENABLED = org.soutalab.facet.core.DebugProps.bool(PROPERTY);
+
     private BloomContentCensus() {
     }
 
     public static boolean isEnabled() {
-        return org.soutalab.facet.core.DebugProps.bool(PROPERTY);
+        return ENABLED;
     }
 
     // ---- Latch: the sink seat records handles/extents mid-draw; the read seat
