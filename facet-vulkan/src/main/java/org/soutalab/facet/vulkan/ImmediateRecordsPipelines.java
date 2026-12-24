@@ -2,6 +2,8 @@ package org.soutalab.facet.vulkan;
 
 import java.util.concurrent.ConcurrentHashMap;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+
 import static org.lwjgl.vulkan.VK10.VK_NULL_HANDLE;
 
 /**
@@ -14,9 +16,12 @@ import static org.lwjgl.vulkan.VK10.VK_NULL_HANDLE;
  * moved out of {@link Lane2ImmediateRecorder} when the per-group forms were deleted. The
  * branch key is the backend's own fold ({@code facet$immediateBranchKey}: the prepared key
  * folded with the target formats and color count, preserving topology bits), so an entry
- * for one attachment signature never answers under another (the R-06 format-axis contract), and the caches are concurrent
- * because the prewarm compiler thread runs the same creation path the render thread does -
- * the particle family's cache already had to be, for exactly that reason.
+ * for one attachment signature never answers under another (the R-06 format-axis contract), and the caches are safe for
+ * concurrent use because the prewarm compiler thread runs the same creation path the render thread does -
+ * the particle family's cache already had to be, for exactly that reason. The branch-keyed caches key
+ * primitively ({@link BranchCache}): every prepare resolved its pipeline through a boxed
+ * {@code ConcurrentHashMap<Long, ?>} get, allocating a {@code Long} per lookup for branch keys outside
+ * the cache.
  *
  * <p>The particle family's dedicated accessor keeps the shape it had in its previous host:
  * the family has no per-group original to twin from, so its state arrives as creation
@@ -36,35 +41,23 @@ final class ImmediateRecordsPipelines {
     // textured variants sharing a state and target would fold to the same key: the textured
     // family keeps one cache per variant, as the backend's dispatch did. The colour family's
     // three forms share one cache because the topology bits are part of the key itself.
-    private final ConcurrentHashMap<Long, VulkanImmediateTextureRecordsPipeline> texturePipelines =
-            new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Long, VulkanImmediateTextureRecordsPipeline> positionTexPipelines =
-            new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Long, VulkanImmediateTextureRecordsPipeline> positionOnlyPipelines =
-            new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Long, VulkanImmediateTextureRecordsPipeline> positionTexColorNormalPipelines =
-            new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Long, VulkanImmediateTextureRecordsPipeline> positionTexNormalPipelines =
-            new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Long, VulkanImmediateTextureRecordsPipeline> positionNormalPipelines =
-            new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Long, VulkanImmediateTextureRecordsPipeline> texGenPipelines =
-            new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Long, VulkanImmediateTextureRecordsPipeline> combine4Pipelines =
-            new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Long, VulkanImmediateColourRecordsPipeline> colourPipelines =
-            new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Long, VulkanImmediateItemRecordsPipeline> itemPipelines =
-            new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Long, VulkanImmediateBlockRecordsPipeline> blockPipelines =
-            new ConcurrentHashMap<>();
+    private final BranchCache<VulkanImmediateTextureRecordsPipeline> texturePipelines = new BranchCache<>();
+    private final BranchCache<VulkanImmediateTextureRecordsPipeline> positionTexPipelines = new BranchCache<>();
+    private final BranchCache<VulkanImmediateTextureRecordsPipeline> positionOnlyPipelines = new BranchCache<>();
+    private final BranchCache<VulkanImmediateTextureRecordsPipeline> positionTexColorNormalPipelines = new BranchCache<>();
+    private final BranchCache<VulkanImmediateTextureRecordsPipeline> positionTexNormalPipelines = new BranchCache<>();
+    private final BranchCache<VulkanImmediateTextureRecordsPipeline> positionNormalPipelines = new BranchCache<>();
+    private final BranchCache<VulkanImmediateTextureRecordsPipeline> texGenPipelines = new BranchCache<>();
+    private final BranchCache<VulkanImmediateTextureRecordsPipeline> combine4Pipelines = new BranchCache<>();
+    private final BranchCache<VulkanImmediateColourRecordsPipeline> colourPipelines = new BranchCache<>();
+    private final BranchCache<VulkanImmediateItemRecordsPipeline> itemPipelines = new BranchCache<>();
+    private final BranchCache<VulkanImmediateBlockRecordsPipeline> blockPipelines = new BranchCache<>();
     /**
      * The particle family's record-reading pipelines, by the backend's branch key. Concurrent,
      * as the other families' caches are: the creation path is the backend's generic one, which
      * the prewarm compiler thread also runs.
      */
-    private final ConcurrentHashMap<Long, VulkanImmediateParticleRecordsPipeline> particlePipelines =
-            new ConcurrentHashMap<>();
+    private final BranchCache<VulkanImmediateParticleRecordsPipeline> particlePipelines = new BranchCache<>();
     /**
      * The bindless array twins of base-texture record-reading pipelines, keyed by the records
      * twin they twin (the pipeline class keeps identity equality, so the key is the instance).
@@ -90,6 +83,38 @@ final class ImmediateRecordsPipelines {
 
     ImmediateRecordsPipelines(Lane2ImmediateRecorder backend) {
         this.b = backend;
+    }
+
+    /**
+     * One family's branch-keyed pipeline cache, keyed by the primitive branch key (#1822 seat 99).
+     * The prewarm compiler thread puts while the render thread gets, so every operation holds this
+     * cache's own monitor - uncontended on the prepare path, and held only for the table probe,
+     * never across pipeline creation. Semantics match the boxed concurrent map it replaces: a miss
+     * answers null, a null pipeline is refused, and a racing second creation for one key replaces
+     * the first exactly as the concurrent map's put did. Census and teardown take a snapshot (or
+     * drain) under the monitor and walk it outside, so no delete runs under the lock.
+     */
+    private static final class BranchCache<T> {
+        private final Long2ObjectOpenHashMap<T> byBranchKey = new Long2ObjectOpenHashMap<>();
+
+        synchronized T get(long branchKey) {
+            return this.byBranchKey.get(branchKey);
+        }
+
+        synchronized void put(long branchKey, T pipeline) {
+            this.byBranchKey.put(branchKey, java.util.Objects.requireNonNull(pipeline));
+        }
+
+        synchronized java.util.List<T> valuesSnapshot() {
+            return new java.util.ArrayList<>(this.byBranchKey.values());
+        }
+
+        /** Empties the cache, answering what it held, for teardown to delete outside the monitor. */
+        synchronized java.util.List<T> drain() {
+            java.util.List<T> held = new java.util.ArrayList<>(this.byBranchKey.values());
+            this.byBranchKey.clear();
+            return held;
+        }
     }
 
     /** Wave 8C: fast O(1) check whether a bindless array twin is already cached for {@code pipe}. */
@@ -123,7 +148,7 @@ final class ImmediateRecordsPipelines {
     }
 
     /** {@return the textured variant's cache for a format} - see the field note on why they are separate. */
-    private ConcurrentHashMap<Long, VulkanImmediateTextureRecordsPipeline> textureCache(int format) {
+    private BranchCache<VulkanImmediateTextureRecordsPipeline> textureCache(int format) {
         switch (format) {
             case VulkanImmediateFormats.POSITION_COLOR_TEXGEN:
                 return this.texGenPipelines;
@@ -148,15 +173,15 @@ final class ImmediateRecordsPipelines {
     Object facet$cachedPipeline(int format, long branchKey) {
         switch (format) {
             case VulkanImmediateFormats.PARTICLE:
-                return this.particlePipelines.get(Long.valueOf(branchKey));
+                return this.particlePipelines.get(branchKey);
             case VulkanImmediateFormats.ITEM:
-                return this.itemPipelines.get(Long.valueOf(branchKey));
+                return this.itemPipelines.get(branchKey);
             case VulkanImmediateFormats.BLOCK:
-                return this.blockPipelines.get(Long.valueOf(branchKey));
+                return this.blockPipelines.get(branchKey);
             case VulkanImmediateFormats.POSITION_COLOR:
-                return this.colourPipelines.get(Long.valueOf(branchKey));
+                return this.colourPipelines.get(branchKey);
             default:
-                return textureCache(format).get(Long.valueOf(branchKey));
+                return textureCache(format).get(branchKey);
         }
     }
 
@@ -164,23 +189,23 @@ final class ImmediateRecordsPipelines {
     void facet$cachePipeline(int format, long branchKey, Object pipeline) {
         switch (format) {
             case VulkanImmediateFormats.PARTICLE:
-                this.particlePipelines.put(Long.valueOf(branchKey),
+                this.particlePipelines.put(branchKey,
                         (VulkanImmediateParticleRecordsPipeline) pipeline);
                 break;
             case VulkanImmediateFormats.ITEM:
-                this.itemPipelines.put(Long.valueOf(branchKey),
+                this.itemPipelines.put(branchKey,
                         (VulkanImmediateItemRecordsPipeline) pipeline);
                 break;
             case VulkanImmediateFormats.BLOCK:
-                this.blockPipelines.put(Long.valueOf(branchKey),
+                this.blockPipelines.put(branchKey,
                         (VulkanImmediateBlockRecordsPipeline) pipeline);
                 break;
             case VulkanImmediateFormats.POSITION_COLOR:
-                this.colourPipelines.put(Long.valueOf(branchKey),
+                this.colourPipelines.put(branchKey,
                         (VulkanImmediateColourRecordsPipeline) pipeline);
                 break;
             default:
-                textureCache(format).put(Long.valueOf(branchKey),
+                textureCache(format).put(branchKey,
                         (VulkanImmediateTextureRecordsPipeline) pipeline);
                 break;
         }
@@ -338,7 +363,7 @@ final class ImmediateRecordsPipelines {
             VulkanColorBlendState colorBlend, int depthCompareOp, int polygonMode, int logicOp) {
         long branchKey = Lane2ImmediateRecorder.facet$immediateBranchKey(format, key, targetKey);
         VulkanImmediateParticleRecordsPipeline twin =
-                this.particlePipelines.get(Long.valueOf(branchKey));
+                this.particlePipelines.get(branchKey);
         if (twin == null) {
             if (b.drawRecords == null) {
                 return null;
@@ -349,7 +374,7 @@ final class ImmediateRecordsPipelines {
             twin = VulkanImmediateParticleRecordsPipeline.create(b.context, colorFormat, depthFormat, colorBlend,
                     true, false, VulkanCullState.NONE, polygonMode, logicOp, depthCompareOp,
                     b.drawRecords.descriptorSetLayout(), colorAttachments);
-            this.particlePipelines.put(Long.valueOf(branchKey), twin);
+            this.particlePipelines.put(branchKey, twin);
         }
         return twin;
     }
@@ -456,7 +481,7 @@ final class ImmediateRecordsPipelines {
     /** {@return the particle pipelines' summed descriptor-set count, for the backend's descriptor census}. */
     long facet$particleSetsCreated() {
         long total = 0;
-        for (VulkanImmediateParticleRecordsPipeline twin : this.particlePipelines.values()) {
+        for (VulkanImmediateParticleRecordsPipeline twin : this.particlePipelines.valuesSnapshot()) {
             total += twin.setsCreated;
         }
         return total;
@@ -465,7 +490,7 @@ final class ImmediateRecordsPipelines {
     /** {@return the block pipelines' summed descriptor-set count, for the backend's descriptor census}. */
     long facet$blockSetsCreated() {
         long total = 0;
-        for (VulkanImmediateBlockRecordsPipeline twin : this.blockPipelines.values()) {
+        for (VulkanImmediateBlockRecordsPipeline twin : this.blockPipelines.valuesSnapshot()) {
             total += twin.setsCreated;
         }
         return total;
@@ -480,16 +505,15 @@ final class ImmediateRecordsPipelines {
      */
     int facet$releaseAll() {
         int released = 0;
-        for (ConcurrentHashMap<Long, VulkanImmediateTextureRecordsPipeline> cache
+        for (BranchCache<VulkanImmediateTextureRecordsPipeline> cache
                 : java.util.List.of(this.texturePipelines, this.positionTexPipelines,
                         this.positionOnlyPipelines, this.positionTexColorNormalPipelines,
                         this.positionTexNormalPipelines, this.positionNormalPipelines,
                         this.texGenPipelines, this.combine4Pipelines)) {
-            for (VulkanImmediateTextureRecordsPipeline pipeline : cache.values()) {
+            for (VulkanImmediateTextureRecordsPipeline pipeline : cache.drain()) {
                 pipeline.delete();
                 released++;
             }
-            cache.clear();
         }
         for (VulkanImmediateTextureRecordsPipeline pipeline : this.textureArrayPipelines.values()) {
             pipeline.delete();
@@ -511,26 +535,22 @@ final class ImmediateRecordsPipelines {
             released++;
         }
         this.itemArrayPipelines.clear();
-        for (VulkanImmediateColourRecordsPipeline pipeline : this.colourPipelines.values()) {
+        for (VulkanImmediateColourRecordsPipeline pipeline : this.colourPipelines.drain()) {
             pipeline.delete();
             released++;
         }
-        this.colourPipelines.clear();
-        for (VulkanImmediateItemRecordsPipeline pipeline : this.itemPipelines.values()) {
+        for (VulkanImmediateItemRecordsPipeline pipeline : this.itemPipelines.drain()) {
             pipeline.delete();
             released++;
         }
-        this.itemPipelines.clear();
-        for (VulkanImmediateBlockRecordsPipeline pipeline : this.blockPipelines.values()) {
+        for (VulkanImmediateBlockRecordsPipeline pipeline : this.blockPipelines.drain()) {
             pipeline.delete();
             released++;
         }
-        this.blockPipelines.clear();
-        for (VulkanImmediateParticleRecordsPipeline pipeline : this.particlePipelines.values()) {
+        for (VulkanImmediateParticleRecordsPipeline pipeline : this.particlePipelines.drain()) {
             pipeline.delete();
             released++;
         }
-        this.particlePipelines.clear();
         return released;
     }
 }
