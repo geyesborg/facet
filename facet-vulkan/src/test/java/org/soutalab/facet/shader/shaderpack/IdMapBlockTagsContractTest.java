@@ -175,6 +175,41 @@ class IdMapBlockTagsContractTest {
     }
 
     @Test
+    void speciesLogTagsCoverOnlyTheirOwnSpecies(@TempDir Path tempDir)
+            throws IOException {
+        Files.writeString(tempDir.resolve("block.properties"), """
+                block.15=%minecraft:oak_logs
+                block.16=%minecraft:dark_oak_logs
+                """, StandardCharsets.UTF_8);
+
+        BlockRenderingSettings settings = BlockRenderingSettings.fromIdMap(
+                load(tempDir), 1.0f, false, true, true);
+
+        // Oak is log type 0: axis metas 0/4/8 from oak_log and the
+        // bark meta 12 from oak_wood (the stripped pair flattens onto
+        // the same metas). Spruce (type 1) and jungle (type 3) logs
+        // are not oak_logs members.
+        assertEquals(15, settings.resolveBlockId(new NamespacedId("minecraft", "log"), 0));
+        assertEquals(15, settings.resolveBlockId(new NamespacedId("minecraft", "log"), 8));
+        assertEquals(15, settings.resolveBlockId(new NamespacedId("minecraft", "log"), 12));
+        assertEquals(BlockRenderingSettings.UNMAPPED_ID,
+                settings.resolveBlockId(new NamespacedId("minecraft", "log"), 1));
+        assertEquals(BlockRenderingSettings.UNMAPPED_ID,
+                settings.resolveBlockId(new NamespacedId("minecraft", "log"), 3));
+        // Dark oak is log2 type 1 (bark meta 13); acacia is log2
+        // type 0 and must not widen into the dark_oak tag.
+        assertEquals(16, settings.resolveBlockId(new NamespacedId("minecraft", "log2"), 1));
+        assertEquals(16, settings.resolveBlockId(new NamespacedId("minecraft", "log2"), 9));
+        assertEquals(16, settings.resolveBlockId(new NamespacedId("minecraft", "log2"), 13));
+        assertEquals(BlockRenderingSettings.UNMAPPED_ID,
+                settings.resolveBlockId(new NamespacedId("minecraft", "log2"), 0));
+        assertEquals(BlockRenderingSettings.UNMAPPED_ID,
+                settings.resolveBlockId(new NamespacedId("minecraft", "log2"), 2));
+        assertEquals(BlockRenderingSettings.UNMAPPED_ID,
+                settings.resolveBlockId(new NamespacedId("minecraft", "planks"), 0));
+    }
+
+    @Test
     void unknownTagMapsNothingInsteadOfWidening(@TempDir Path tempDir) throws IOException {
         Files.writeString(tempDir.resolve("block.properties"), """
                 block.4=%minecraft:no_such_tag %minecraft:sand

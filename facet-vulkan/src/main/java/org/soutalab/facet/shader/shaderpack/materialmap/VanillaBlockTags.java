@@ -41,6 +41,15 @@ public final class VanillaBlockTags {
                 suffixed(WOODS, "_log"), suffixed(WOODS, "_wood")));
         putEach(tags, "logs_that_burn", flatten(
                 suffixed(WOODS, "_log"), suffixed(WOODS, "_wood")));
+        // Vanilla also carries one tag per species (oak_logs and
+        // friends), each holding the log, the bark block and the
+        // stripped pair. There is no stripped block in 1.12.2, so the
+        // stripped members flatten onto the same legacy log metas and
+        // ride along, the way the crops tag carries the stems.
+        for (String wood : WOODS) {
+            putEach(tags, wood + "_logs", wood + "_log", wood + "_wood",
+                    "stripped_" + wood + "_log", "stripped_" + wood + "_wood");
+        }
         putEach(tags, "planks", suffixed(WOODS, "_planks"));
         putEach(tags, "saplings", suffixed(WOODS, "_sapling"));
         putEach(tags, "small_flowers", "dandelion", "poppy", "blue_orchid", "allium",
