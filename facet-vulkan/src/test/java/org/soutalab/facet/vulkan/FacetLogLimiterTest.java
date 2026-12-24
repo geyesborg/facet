@@ -101,6 +101,24 @@ class FacetLogLimiterTest {
     }
 
     @Test
+    void propertyPresenceIsLatchedOnceNotReReadPerCall() throws Exception {
+        // #1822 seat 38: admit() consults limit() on every bounded-tag line
+        // (the per-frame/per-draw tags), so whether the launch line named
+        // logLinesPerTag must latch once into a static-final field - the
+        // PeriodicLog.PROPERTY_SET shape - instead of a synchronized
+        // System.getProperty lookup per line. Structural pin: the latch
+        // exists, is static final, and holds the launch-time presence fact;
+        // limit() itself stays covered by the override tests above.
+        java.lang.reflect.Field latch = FacetLogLimiter.class.getDeclaredField("PROPERTY_SET");
+        int modifiers = latch.getModifiers();
+        assertTrue(java.lang.reflect.Modifier.isStatic(modifiers), "PROPERTY_SET must be static");
+        assertTrue(java.lang.reflect.Modifier.isFinal(modifiers), "PROPERTY_SET must be final");
+        latch.setAccessible(true);
+        assertEquals(System.getProperty("facet.debug.logLinesPerTag") != null, latch.getBoolean(null),
+                "the latch must hold the launch-time property presence");
+    }
+
+    @Test
     void boundedTagPassesItsLimitAndNoMore() {
         // FACET_DRAWS is in the measured bounded set (137 suppressed lines in the
         // recorded session): its lines pass up to the limit in force and no further.

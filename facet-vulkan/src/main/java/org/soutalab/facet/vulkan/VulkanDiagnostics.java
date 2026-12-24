@@ -32,6 +32,17 @@ public final class VulkanDiagnostics {
     private static final boolean ENABLED = facet$resolveEnabled(System.getProperty(PROPERTY));
 
     /**
+     * Whether the launch line named the property, latched once like
+     * {@code PeriodicLog.PROPERTY_SET}: {@link #enabled()} is consulted on
+     * census and bounded-log-line paths, so re-checking presence with a
+     * synchronized {@code System.getProperty} lookup per call paid for a
+     * launch-time fact. A property appearing after class init never changed
+     * {@link #ENABLED} anyway; it only froze the settings override out, and
+     * that decision is now taken once here.
+     */
+    private static final boolean PROPERTY_SET = System.getProperty(PROPERTY) != null;
+
+    /**
      * The launch-time resolution: an explicit property value decides; absent
      * means off. Resolved through the {@code DebugProps} switch grammar -
      * {@code 1}/{@code true} on, {@code 0}/{@code false} off, surrounding
@@ -68,7 +79,7 @@ public final class VulkanDiagnostics {
         // bridge pushes the config's value (default off) at startup, and that push
         // must not silently cancel a -D a leg or a support launch set on purpose.
         // With no property named, the settings switch decides; unset means off.
-        if (System.getProperty(PROPERTY) != null) {
+        if (PROPERTY_SET) {
             return ENABLED;
         }
         Boolean override = enabledOverride;

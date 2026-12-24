@@ -35,6 +35,18 @@ public final class FacetLogLimiter {
     static final int LIMIT = resolveLimit(DebugProps.integer("facet.debug.logLinesPerTag", 16));
 
     /**
+     * Whether the launch line named the limit property, latched once like
+     * {@code PeriodicLog.PROPERTY_SET}: {@link #admit(String)} consults
+     * {@link #limit()} on every bounded-tag line (the per-frame/per-draw
+     * tags), so re-checking presence with a synchronized
+     * {@code System.getProperty} lookup per line paid for a launch-time
+     * fact. A property appearing after class init never changed
+     * {@link #LIMIT} anyway; it only froze the settings override out, and
+     * that decision is now taken once here.
+     */
+    private static final boolean PROPERTY_SET = System.getProperty("facet.debug.logLinesPerTag") != null;
+
+    /**
      * The per-tag limit a configured value resolves to: negative values clamp to 0, the
      * seat that admits no bounded lines. The settings routes already clamp this way
      * ({@code FacetConfig} to {@code 0..1024}, {@link #setLimitOverride(Integer)} to
@@ -64,7 +76,7 @@ public final class FacetLogLimiter {
         Integer next = limit == null ? null : Integer.valueOf(resolveLimit(limit.intValue()));
         if (!java.util.Objects.equals(limitOverride, next)) {
             limitOverride = next;
-            if (System.getProperty("facet.debug.logLinesPerTag") == null) {
+            if (!PROPERTY_SET) {
                 COUNTS.clear();
             }
         }
@@ -74,7 +86,7 @@ public final class FacetLogLimiter {
     static int limit() {
         // The property keeps the last word while it is named, over the settings
         // value the bridge pushes at startup.
-        if (System.getProperty("facet.debug.logLinesPerTag") != null) {
+        if (PROPERTY_SET) {
             return LIMIT;
         }
         Integer override = limitOverride;
