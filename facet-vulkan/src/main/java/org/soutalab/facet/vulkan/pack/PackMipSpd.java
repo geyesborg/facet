@@ -3,6 +3,8 @@
  */
 package org.soutalab.facet.vulkan.pack;
 
+import it.unimi.dsi.fastutil.ints.Int2BooleanOpenHashMap;
+import it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.VkCommandBuffer;
@@ -29,9 +31,7 @@ import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
 import java.nio.LongBuffer;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 import static org.lwjgl.vulkan.VK13.*;
 
@@ -65,8 +65,19 @@ final class PackMipSpd implements AutoCloseable {
     private int descriptorPoolCapacity;
     private int descriptorPoolUsed;
     private final List<Long> retiredPools = new ArrayList<>();
-    private final Map<Integer, Long> pipelinesByFormat = new HashMap<>();
-    private final Map<Integer, Boolean> linearFilterByFormat = new HashMap<>();
+    // Primitive tables: recordPass reads both on every SPD pass of every dirty
+    // mipmapped target, and the boxed maps boxed the VkFormat key (and unboxed
+    // the Long/Boolean answer) on each of those reads. The pipeline table's
+    // absent sentinel is -1, never a handle, so even a recorded VK_NULL_HANDLE
+    // would answer exactly as the boxed table answered it.
+    private final Int2LongOpenHashMap pipelinesByFormat = newPipelineTable();
+    private final Int2BooleanOpenHashMap linearFilterByFormat = new Int2BooleanOpenHashMap();
+
+    private static Int2LongOpenHashMap newPipelineTable() {
+        Int2LongOpenHashMap table = new Int2LongOpenHashMap();
+        table.defaultReturnValue(-1L);
+        return table;
+    }
 
     PackMipSpd(VulkanContext context) {
         this.context = context;
@@ -289,9 +300,10 @@ final class PackMipSpd implements AutoCloseable {
     }
 
     private boolean supportsLinearFilter(int vkFormat) {
-        Boolean cached = linearFilterByFormat.get(vkFormat);
-        if (cached != null) {
-            return cached;
+        // containsKey separates "not yet probed" from a probed false, exactly
+        // as the boxed table's null did.
+        if (linearFilterByFormat.containsKey(vkFormat)) {
+            return linearFilterByFormat.get(vkFormat);
         }
         boolean supported;
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -415,8 +427,8 @@ final class PackMipSpd implements AutoCloseable {
     }
 
     private long pipelineForFormat(int vkFormat) {
-        Long cached = pipelinesByFormat.get(vkFormat);
-        if (cached != null) {
+        long cached = pipelinesByFormat.get(vkFormat);
+        if (cached != -1L) {
             return cached;
         }
         ensureSharedObjects();
