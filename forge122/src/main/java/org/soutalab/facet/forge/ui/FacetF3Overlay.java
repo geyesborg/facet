@@ -40,6 +40,17 @@ public final class FacetF3Overlay {
     private static final int SECTION_REFRESH_FRAMES =
             Math.max(1, org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.f3.sectionRefreshFrames", 20).intValue());
 
+    // Whether the launch line named each property above, latched with the
+    // values: fullSummary() runs on every F3 frame and sectionRefreshFrames()
+    // on every cached-section check, so re-asking presence per call paid a
+    // synchronized System.getProperty lookup (and, for the probes token, the
+    // cached-token-map comparison) per F3 frame for an answer that cannot
+    // change after launch. The settings overrides below stay live.
+    private static final boolean FULL_SUMMARY_PROPERTY_PRESENT =
+            System.getProperty("facet.f3.fullSummary") != null;
+    private static final boolean SECTION_REFRESH_PROPERTY_PRESENT =
+            org.soutalab.facet.core.FacetDebugFlags.probeString("facet.f3.sectionRefreshFrames") != null;
+
     // The video settings screen's overrides, or null when unset: the properties above
     // stay the launch-time seats, and the settings win while they are pushed (through
     // EngineSettingsBridge, at config load and on apply).
@@ -69,7 +80,7 @@ public final class FacetF3Overlay {
     private static boolean fullSummary() {
         // A launch line that named the property keeps the last word over the
         // settings value pushed at startup.
-        if (System.getProperty("facet.f3.fullSummary") != null) {
+        if (FULL_SUMMARY_PROPERTY_PRESENT) {
             return FULL_SUMMARY;
         }
         Boolean override = fullSummaryOverride;
@@ -77,7 +88,7 @@ public final class FacetF3Overlay {
     }
 
     private static int sectionRefreshFrames() {
-        if (org.soutalab.facet.core.FacetDebugFlags.probeString("facet.f3.sectionRefreshFrames") != null) {
+        if (SECTION_REFRESH_PROPERTY_PRESENT) {
             return SECTION_REFRESH_FRAMES;
         }
         Integer override = sectionRefreshFramesOverride;
