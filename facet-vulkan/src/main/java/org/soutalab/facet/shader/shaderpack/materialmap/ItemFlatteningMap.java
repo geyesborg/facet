@@ -70,6 +70,9 @@ public final class ItemFlatteningMap {
         // the ingredient the block's old name.
         simple("nether_brick", "nether_bricks");
         simple("netherbrick", "nether_brick");
+        // Held-item side of the same rename: the wall item was
+        // nether_brick_fence in 1.12.2 (see FlatteningMap).
+        simple("nether_brick_fence", "nether_brick_wall");
         simple("stonebrick", "stone_bricks");
         simple("end_bricks", "end_stone_bricks");
         simple("brick_block", "bricks");

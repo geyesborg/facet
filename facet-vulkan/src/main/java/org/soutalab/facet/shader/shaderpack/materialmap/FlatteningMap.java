@@ -88,6 +88,13 @@ public final class FlatteningMap {
         rename("oak_fence_gate", "fence_gate");
         rename("lily_pad", "waterlily");
         rename("nether_bricks", "nether_brick");
+        // The nether brick wall was the nether_brick_fence in
+        // 1.12.2; 1.14 renamed the fence to a wall when the other
+        // wall variants arrived, so the modern name registered by
+        // identity and matched no runtime block. The other 1.14
+        // walls (brick_wall, stone_brick_wall, ...) have no 1.12.2
+        // block at all and stay unmapped.
+        rename("nether_brick_wall", "nether_brick_fence");
         // Same singular/plural and suffix shape: 1.12.2 registered
         // these as red_nether_brick, magma, slime and end_bricks, so
         // the modern names registered by identity and matched nothing.
