@@ -1,5 +1,7 @@
 package org.soutalab.facet.forge.terrain;
 
+import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
+
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.init.Blocks;
 import net.minecraft.init.Bootstrap;
@@ -12,7 +14,6 @@ import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicIntegerArray;
@@ -102,7 +103,8 @@ class ColdFillWarmSplitContractTest {
      */
     private static ForgeBlockFaceData coldTable() throws Exception {
         ForgeBlockFaceData table = TestInstances.allocate(ForgeBlockFaceData.class);
-        Map<IBlockState, Integer> ids = new HashMap<>();
+        Reference2IntOpenHashMap<IBlockState> ids = new Reference2IntOpenHashMap<>();
+        ids.defaultReturnValue(-1);
         ids.put(Blocks.STONE.getDefaultState(), 0);
         ids.put(Blocks.GLASS.getDefaultState(), 1);
         setField(table, "stateIds", ids);
