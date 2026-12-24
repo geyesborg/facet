@@ -123,6 +123,11 @@ public final class VanillaBlockTags {
                 "dark_oak_pressure_plate");
         putEach(tags, "wooden_pressure_plates",
                 suffixed(WOODS, "_pressure_plate"));
+        // Vanilla stone-plate tag: stone plus polished blackstone in
+        // modern vanilla. Polished blackstone has no 1.12.2 equivalent,
+        // so it is omitted the way netherite block is omitted from
+        // beacon_base_blocks below; the weighted plates are not members.
+        putEach(tags, "stone_pressure_plates", "stone_pressure_plate");
         putEach(tags, "standing_signs", suffixed(WOODS, "_sign"));
         putEach(tags, "wall_signs", suffixed(WOODS, "_wall_sign"));
         putEach(tags, "signs", flatten(
