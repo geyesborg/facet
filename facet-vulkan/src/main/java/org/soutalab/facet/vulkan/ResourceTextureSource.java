@@ -20,7 +20,19 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class ResourceTextureSource {
 
-    /** One resolved resource texture: PNG bytes plus its mcmeta filtering. */
+    /**
+     * One resolved resource texture: PNG bytes plus its mcmeta filtering.
+     * <p>
+     * Ownership contract, the same one {@code CustomTextureData} states: the
+     * record <em>takes ownership</em> of {@code pngBytes} - the provider must
+     * not retain or mutate the array after handoff - and {@code pngBytes()}
+     * answers a <em>borrowed read-only view</em> consumers must not mutate.
+     * Nothing is cloned: the installed provider hands over a fresh
+     * {@code IOUtils.toByteArray} result it does not retain, and the bytes are
+     * read once, at pack-load time, into the {@code PngData} handoff. If a
+     * future provider is genuinely untrusted or retains its array, clone once
+     * at that boundary rather than at every layer.
+     */
     public record ResourceTexture(byte[] pngBytes, boolean blur, boolean clamp) {
     }
 
