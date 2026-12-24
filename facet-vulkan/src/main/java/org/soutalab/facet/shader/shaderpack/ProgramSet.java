@@ -362,23 +362,23 @@ public class ProgramSet {
 	}
 
 	public ProgramSource[] getShadowComposite() {
-		return shadowcomp;
+		return copyOf(shadowcomp);
 	}
 
 	public ComputeSource[] getSetup() {
-		return setup;
+		return copyOf(setup);
 	}
 
 	public ProgramSource[] getBegin() {
-		return begin;
+		return copyOf(begin);
 	}
 
 	public ComputeSource[][] getBeginCompute() {
-		return beginCompute;
+		return copyOfRows(beginCompute);
 	}
 
 	public ProgramSource[] getPrepare() {
-		return prepare;
+		return copyOf(prepare);
 	}
 
 	public Optional<ProgramSource> getGbuffersBasic() {
@@ -536,7 +536,7 @@ public class ProgramSet {
 	}
 
 	public ProgramSource[] getDeferred() {
-		return deferred;
+		return copyOf(deferred);
 	}
 
 	public Optional<ProgramSource> getGbuffersWater() {
@@ -548,7 +548,7 @@ public class ProgramSet {
 	}
 
 	public ProgramSource[] getComposite() {
-		return composite;
+		return copyOf(composite);
 	}
 
 	public Optional<ProgramSource> getCompositeFinal() {
@@ -556,27 +556,47 @@ public class ProgramSet {
 	}
 
 	public ComputeSource[] getShadowCompute() {
-		return shadowCompute;
+		return copyOf(shadowCompute);
 	}
 
 	public ComputeSource[][] getShadowCompCompute() {
-		return shadowCompCompute;
+		return copyOfRows(shadowCompCompute);
 	}
 
 	public ComputeSource[][] getPrepareCompute() {
-		return prepareCompute;
+		return copyOfRows(prepareCompute);
 	}
 
 	public ComputeSource[][] getDeferredCompute() {
-		return deferredCompute;
+		return copyOfRows(deferredCompute);
 	}
 
 	public ComputeSource[][] getCompositeCompute() {
-		return compositeCompute;
+		return copyOfRows(compositeCompute);
 	}
 
 	public ComputeSource[] getFinalCompute() {
-		return finalCompute;
+		return copyOf(finalCompute);
+	}
+
+	// The array getters above hand out copies, never the tables themselves:
+	// a holder writing a slot (or, for the compute tables, a whole row or a
+	// slot inside a row) must not rewrite the loaded program set every later
+	// compile reads. The elements are shared - ProgramSource/ComputeSource
+	// are the loaded programs, not copies to clone - and the getters are
+	// asked at pack-compile time, so the shallow copy is not a frame cost.
+	private static <T> T[] copyOf(T[] table) {
+		return table.clone();
+	}
+
+	private static <T> T[][] copyOfRows(T[][] table) {
+		T[][] copy = table.clone();
+		for (int i = 0; i < copy.length; i++) {
+			if (copy[i] != null) {
+				copy[i] = copy[i].clone();
+			}
+		}
+		return copy;
 	}
 
 	/**
