@@ -23,8 +23,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * {@code oak_boat} was {@code boat}, {@code writable_book} was
  * {@code book_and_quill}, {@code dragon_breath} was
  * {@code dragons_breath}, and the block-side renames
- * {@code dirt_path}/{@code nether_quartz_ore}/{@code snow_block} had
- * no item counterpart, and {@code slime_block} (plain {@code slime}
+ * {@code dirt_path}/{@code nether_quartz_ore}/{@code snow_block}/
+ * {@code powered_rail} had no item counterpart, and
+ * {@code slime_block} (plain {@code slime}
  * in 1.12.2) had neither side. The map pair swaps which name is unmarked,
  * like the existing melon pair. The gold tools and armour were
  * {@code gold_*} in 1.12.2 and became {@code golden_*} with the
@@ -65,7 +66,8 @@ class ItemFlatteningPlainRenameContractTest {
                 "item.10031=minecraft:dirt_path\n"
                         + "item.10032=minecraft:nether_quartz_ore\n"
                         + "item.10033=minecraft:snow_block\n"
-                        + "item.10041=minecraft:slime_block\n");
+                        + "item.10041=minecraft:slime_block\n"
+                        + "item.10042=minecraft:powered_rail\n");
 
         assertEquals(10031, itemId(idMap, "grass_path"));
         assertEquals(10032, itemId(idMap, "quartz_ore"));
@@ -77,6 +79,13 @@ class ItemFlatteningPlainRenameContractTest {
         // The ball keeps its own name; naming the block must not
         // claim it.
         assertEquals(-1, itemId(idMap, "slime_ball"));
+        // 1.12.2 registered the powered rail as golden_rail, block
+        // and item; the other rails kept their names, so naming
+        // powered_rail must not claim them.
+        assertEquals(10042, itemId(idMap, "golden_rail"));
+        assertEquals(-1, itemId(idMap, "detector_rail"));
+        assertEquals(-1, itemId(idMap, "activator_rail"));
+        assertEquals(-1, itemId(idMap, "rail"));
     }
 
     @Test
