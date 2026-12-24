@@ -244,12 +244,18 @@ public final class FfpExtendedAttribs {
             return;
         }
         if (!dropDerivedFrom(vboId)) return;
-        final boolean sameRun = respecCounts.containsKey(vboId) && frame - respecFrames.get(vboId) <= RESPEC_DECAY_FRAMES;
+        // One probe answers both questions: a run count is only ever stored as 1
+        // (startRespecRun) or one more than a stored count, and the streaming and
+        // restart gates below end a run long before its count could wrap to the
+        // map's absent value 0, so get() == 0 is exactly "no run in progress".
+        // A continuing run then reuses the count instead of probing the map again.
+        final int priorRespecs = respecCounts.get(vboId);
+        final boolean sameRun = priorRespecs != 0 && frame - respecFrames.get(vboId) <= RESPEC_DECAY_FRAMES;
         if (!sameRun) {
             startRespecRun(vboId);
             return;
         }
-        final int respecs = respecCounts.get(vboId) + 1;
+        final int respecs = priorRespecs + 1;
         final int span = frame - respecRunStart.get(vboId);
         if (respecs >= MAX_RESPECS && span >= MIN_STREAM_SPAN_FRAMES && span <= respecs) {
             markStreaming(vboId);
@@ -463,6 +469,14 @@ public final class FfpExtendedAttribs {
         Key key = new Key();
         key.posVBO = posVbo;
         putExtBuffer(key, new ExtBuffer());
+    }
+
+    static int respecCountForTest(int vboId) {
+        return respecCounts.get(vboId);
+    }
+
+    static boolean isStreamingForTest(int vboId) {
+        return isStreaming(vboId);
     }
 
     private static boolean ensureCapacity(ExtBuffer buf, int neededVerts) {
