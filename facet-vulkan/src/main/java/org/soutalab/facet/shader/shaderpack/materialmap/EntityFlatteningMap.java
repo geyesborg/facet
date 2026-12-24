@@ -123,6 +123,15 @@ public final class EntityFlatteningMap {
         MODERN_TO_LEGACY_NBT.put("zombie_villager", new BlockEntry(
                 new NamespacedId("Zombie"), Collections.emptySet(), Collections.emptyMap(),
                 Map.of("IsVillager", new PropertiesTokenizer.NbtValue("1", false))));
+
+        // The elder guardian split off in 1.13: in 1.12.2 it is the
+        // one "guardian" entity carrying Elder=1, so a pack naming
+        // the modern "elder_guardian" mapped nothing while the
+        // runtime lookup only ever asks for "guardian". The plain
+        // guardian entry is unchanged and still wins for Elder=0.
+        MODERN_TO_LEGACY_NBT.put("elder_guardian", new BlockEntry(
+                new NamespacedId("guardian"), Collections.emptySet(), Collections.emptyMap(),
+                Map.of("Elder", new PropertiesTokenizer.NbtValue("1", false))));
     }
 
     private EntityFlatteningMap() {
