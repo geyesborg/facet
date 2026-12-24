@@ -107,6 +107,8 @@ public final class FlatteningMap {
         head("player_wall_head", 3);
         head("creeper_head", 4);
         head("creeper_wall_head", 4);
+        head("dragon_head", 5);
+        head("dragon_wall_head", 5);
 
         meta("granite", "stone", 1);
         meta("polished_granite", "stone", 2);
@@ -420,7 +422,8 @@ public final class FlatteningMap {
             wallFacing(wood + "_wall_sign", "wall_sign");
         }
         for (String skull : new String[]{"skeleton_wall_skull", "wither_skeleton_wall_skull",
-                "zombie_wall_head", "player_wall_head", "creeper_wall_head"}) {
+                "zombie_wall_head", "player_wall_head", "creeper_wall_head",
+                "dragon_wall_head"}) {
             wallFacing(skull, "skull");
         }
 
