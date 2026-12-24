@@ -239,6 +239,33 @@ class FontBatchContractTest {
         }
     }
 
+    /**
+     * Perf seat 45 (#1822): the per-append {@code System.nanoTime()} pair only fed the summary's
+     * {@code appendMillis} census field, so it sits behind the {@code facet.fontAppend.timing}
+     * probe token (off by default, the {@code PacketCost}/{@code AppendCensus} shape) instead of
+     * taxing every glyph quad in default play. Unarmed, appends still land and the field reads 0;
+     * the summary's keys and order are pinned by the neighbouring test either way.
+     */
+    @Test
+    void appendsLandAndAppendMillisStaysZeroWhileTimingIsUnarmed() {
+        FontBatch batch = new FontBatch();
+        batch.facet$setFontRunState(new State());
+        batch.facet$setFontRunSink(new Sink());
+        java.nio.ByteBuffer buffer = MemoryUtil.memAlloc(VERTICES * STRIDE);
+        try {
+            long address = filledAddress(buffer);
+            for (int i = 0; i < 64; i++) {
+                assertTrue(append(batch, address), "append " + i + " is taken");
+            }
+            String summary = batch.facet$fontBatchSummary();
+            assertEquals(64L, field(summary, "fontQuadsAppended"), "every quad landed: " + summary);
+            assertEquals(0L, field(summary, "appendMillis"),
+                    "no clock pair runs while facet.fontAppend.timing is unarmed: " + summary);
+        } finally {
+            MemoryUtil.memFree(buffer);
+        }
+    }
+
     @Test
     void theSummaryFieldNamesAndOrderArePinned() {
         String summary = new FontBatch().facet$fontBatchSummary();

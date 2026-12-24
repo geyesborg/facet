@@ -382,6 +382,16 @@ public final class FontBatch {
     /** The cheap state witnesses a run was started with: a change in any of them flushes it through the normal path. */
     private int pendingTexture = -1;
     private static final boolean APPEND_DEBUG = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.fontAppend.debug");
+    /**
+     * Whether the per-append clock pair runs: the {@code facet.fontAppend.timing} probe token, off by
+     * default. {@link #facet$fontAppend} is one call per glyph quad, so an always-on
+     * {@code System.nanoTime()} pair there is the stacked-pair cost {@code AppendCensus} records at
+     * 1.3-1.9ms per frame for its own brackets; the pair only ever fed the summary's
+     * {@code appendMillis} census field, so it runs only while a leg arms it, like
+     * {@code PacketCost}'s brackets. The summary key and order are unchanged; unarmed it reads 0,
+     * the same value the no-coalescing-backend summary already reports.
+     */
+    private static final boolean APPEND_TIMING = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.fontAppend.timing");
     private int appendLogged;
     private long pendingColorBits;
     /**
@@ -548,7 +558,7 @@ public final class FontBatch {
      */
     public boolean facet$fontAppend(Object vertexFormat, int vertexStride, int formatId, long vertexAddress,
                                       int vertexCount, int drawMode) {
-        long started = System.nanoTime();
+        long started = APPEND_TIMING ? System.nanoTime() : 0L;
         try {
             if (vertexAddress == 0L || vertexCount <= 0 || vertexStride <= 0) {
                 return false;
@@ -698,7 +708,7 @@ public final class FontBatch {
             // The caller names the refusal; the run's state is left as it was so the bytes are not lost.
             return false;
         } finally {
-            this.appendNanos += System.nanoTime() - started;
+            if (APPEND_TIMING) this.appendNanos += System.nanoTime() - started;
         }
     }
 
