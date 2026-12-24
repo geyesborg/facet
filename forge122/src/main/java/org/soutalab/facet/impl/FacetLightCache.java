@@ -509,7 +509,7 @@ public final class FacetLightCache {
 
     /** {@code Entity#getBrightness}: same column check, {@code getLightBrightness} at eye height. */
     public static float entityBrightness(World world, double posX, double posYEye, double posZ) {
-        org.soutalab.facet.vulkan.FramePassTimings.begin("lightCache");
+        org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("lightCache");
         try {
             if (!ENABLED || world == null || !world.isRemote || !isClientMainThread()) {
                 BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos(
@@ -549,7 +549,7 @@ public final class FacetLightCache {
             }
             return value;
         } finally {
-            org.soutalab.facet.vulkan.FramePassTimings.end("lightCache");
+            org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("lightCache");
         }
     }
 
