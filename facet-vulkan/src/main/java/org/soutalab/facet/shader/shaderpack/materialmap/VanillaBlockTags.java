@@ -76,6 +76,12 @@ public final class VanillaBlockTags {
         putEach(tags, "sand", "sand", "red_sand");
         putEach(tags, "dirt", "dirt", "grass_block", "coarse_dirt", "podzol",
                 "mycelium", "farmland");
+        // Vanilla valid_spawn is only grass_block and podzol; plain
+        // dirt, coarse_dirt and mycelium are dirt-tag members above
+        // but are not valid_spawn members, so they stay out. Podzol
+        // flattens to dirt meta 2 only, so the tag must not widen
+        // onto every dirt meta.
+        putEach(tags, "valid_spawn", "grass_block", "podzol");
         putEach(tags, "ice", "ice", "packed_ice", "frosted_ice");
         putEach(tags, "snow", "snow", "snow_block");
         putEach(tags, "rails", "rail", "powered_rail", "detector_rail",
