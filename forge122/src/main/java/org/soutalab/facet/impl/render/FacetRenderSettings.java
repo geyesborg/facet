@@ -18,6 +18,10 @@ import java.util.Map;
  * keep their own pre-configured instances and never touch the config file from those paths. The instances are
  * re-derived from {@link FacetConfig.ElementsSettings} at most once a second: a settings screen edit is
  * visible to the next second of play without a restart, and the per-call cost stays a few field reads.
+ * The clock behind that once-a-second check is itself sampled (see {@link #refreshIfDue()}): these
+ * accessors run per particle per render pass, per entity visibility test, per particle spawn and per
+ * block-entity render, so an unsampled {@code System.nanoTime()} on every call would cost more than
+ * the field reads it guards.
  * <p>
  * The defaults are the vanilla behaviour in both directions (every particle admitted, no entity rule), so a
  * player who never opens the settings screen plays exactly the game they played before this class existed.
@@ -27,6 +31,18 @@ public final class FacetRenderSettings {
     /** How long a configured instance is trusted before the settings file is re-read. */
     static final long REFRESH_INTERVAL_NANOS = 1_000_000_000L;
 
+    /**
+     * Hot accesses between clock reads in {@link #refreshIfDue()}. The refresh
+     * interval is a whole second, so reading the clock on every access buys
+     * nothing: the sampled check still re-reads the settings at the first
+     * clock read after the interval, at most this many hot accesses later -
+     * under a frame in any scene busy enough for the accessors to matter,
+     * and bounded by access count rather than time in a quiet one.
+     * {@link #invalidate()} bypasses the sampling and forces the next access
+     * to re-read, exactly as before.
+     */
+    static final int CLOCK_CHECK_EVERY_CALLS = 256;
+
     private static final FacetRenderDistanceTable DISTANCE = new FacetRenderDistanceTable();
     private static final FacetParticleSpawnBudget PARTICLES = new FacetParticleSpawnBudget();
     private static final FacetParticleTickPolicy PARTICLE_TICK_POLICY = new FacetParticleTickPolicy();
@@ -34,6 +50,8 @@ public final class FacetRenderSettings {
 
     private static long lastRefreshNanos;
     private static boolean configured;
+    /** Hot accesses since the last clock read; see {@link #CLOCK_CHECK_EVERY_CALLS}. */
+    private static int callsSinceClockCheck;
     private static boolean drawParticles = true;
     private static boolean drawBlockEntities = true;
 
@@ -79,9 +97,15 @@ public final class FacetRenderSettings {
     /** Forces the next access to re-read the settings; a settings screen calls this after a save. */
     public static void invalidate() {
         lastRefreshNanos = 0L;
+        configured = false;
+        callsSinceClockCheck = CLOCK_CHECK_EVERY_CALLS;
     }
 
     private static void refreshIfDue() {
+        if (configured && ++callsSinceClockCheck < CLOCK_CHECK_EVERY_CALLS) {
+            return;
+        }
+        callsSinceClockCheck = 0;
         long now = System.nanoTime();
         if (configured && now - lastRefreshNanos < REFRESH_INTERVAL_NANOS) {
             return;
@@ -104,6 +128,7 @@ public final class FacetRenderSettings {
         // rather than triggering a second refresh (a test drives apply() directly).
         configured = true;
         lastRefreshNanos = System.nanoTime();
+        callsSinceClockCheck = 0;
         if (config == null || config.elements == null) {
             DISTANCE.configure(true, -1.0, -1.0, Map.of());
             PARTICLES.configure(1.0, Map.of());
