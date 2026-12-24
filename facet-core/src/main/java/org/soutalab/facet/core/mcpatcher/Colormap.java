@@ -1,5 +1,7 @@
 package org.soutalab.facet.core.mcpatcher;
 
+import java.util.Arrays;
+
 /**
  * A Custom Colors colormap image (q-facet-v041-0044): the pack PNG
  * (conventionally 256x256) sampled by biome temperature and rainfall
@@ -19,7 +21,11 @@ public final class Colormap {
         if (argb == null || width <= 0 || height <= 0 || (long) width * (long) height > argb.length) {
             throw new IllegalArgumentException("colormap pixels do not cover " + width + "x" + height);
         }
-        this.argb = argb;
+        // Snapshot only the width*height prefix colorAt can sample:
+        // retaining the caller's array would let a producer writing
+        // into it after install move the palette, and would keep an
+        // oversized backing array alive whole.
+        this.argb = Arrays.copyOf(argb, (int) ((long) width * (long) height));
         this.width = width;
         this.height = height;
     }
