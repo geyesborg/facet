@@ -113,10 +113,58 @@ final class MaskedClearDraw {
     private boolean retireRegistered;
     private final boolean retireOnIdle;
 
-    private record DynamicKey(int colorFormat, int attachmentCount, int depthFormat, int channelMask, int activeSlot) {
+    /**
+     * The dynamic-flavour pipeline key: colour format, attachment count, depth format,
+     * channel mask and active slot, all by value - the record this replaces. Mutable so
+     * one probe instance can answer every lookup (see {@link #dynamicProbe}); a stored
+     * key is never re-set after insertion, so its hash cannot move under the map.
+     */
+    private static final class DynamicKey {
+        int colorFormat;
+        int attachmentCount;
+        int depthFormat;
+        int channelMask;
+        int activeSlot;
+
+        DynamicKey() {
+        }
+
+        DynamicKey(int colorFormat, int attachmentCount, int depthFormat, int channelMask, int activeSlot) {
+            this.set(colorFormat, attachmentCount, depthFormat, channelMask, activeSlot);
+        }
+
+        void set(int colorFormat, int attachmentCount, int depthFormat, int channelMask, int activeSlot) {
+            this.colorFormat = colorFormat;
+            this.attachmentCount = attachmentCount;
+            this.depthFormat = depthFormat;
+            this.channelMask = channelMask;
+            this.activeSlot = activeSlot;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof DynamicKey k
+                    && this.colorFormat == k.colorFormat
+                    && this.attachmentCount == k.attachmentCount
+                    && this.depthFormat == k.depthFormat
+                    && this.channelMask == k.channelMask
+                    && this.activeSlot == k.activeSlot;
+        }
+
+        @Override
+        public int hashCode() {
+            int h = this.colorFormat;
+            h = 31 * h + this.attachmentCount;
+            h = 31 * h + this.depthFormat;
+            h = 31 * h + this.channelMask;
+            return 31 * h + this.activeSlot;
+        }
     }
 
     private final Map<DynamicKey, Long> dynamicPipelines = new HashMap<>();
+
+    /** Reusable lookup probe for {@link #dynamicPipelines}; never stored in the map. */
+    private final DynamicKey dynamicProbe = new DynamicKey();
 
     /** Pipelines for the per-attachment-format form (the Lane 3 sink seat). */
     private final Map<String, Long> multiFormatPipelines = new HashMap<>();
@@ -338,14 +386,19 @@ final class MaskedClearDraw {
     // ------------------------------------------------------------ pipeline factory
 
     private long dynamicPipeline(int colorFormat, int attachmentCount, int depthFormat, int channelMask, int activeSlot) {
-        DynamicKey key = new DynamicKey(colorFormat, attachmentCount, depthFormat, channelMask, activeSlot);
-        Long cached = this.dynamicPipelines.get(key);
+        // One probe re-set per lookup instead of a fresh key per masked clear, hit
+        // included; an insertion files its own key so re-setting the probe cannot
+        // move an installed pipeline. Recording is render-thread only, like the
+        // rest of this class, so the probe needs no synchronisation.
+        this.dynamicProbe.set(colorFormat, attachmentCount, depthFormat, channelMask, activeSlot);
+        Long cached = this.dynamicPipelines.get(this.dynamicProbe);
         if (cached != null) {
             return cached;
         }
         long pipeline = buildPipeline(colorFormat, attachmentCount, depthFormat,
                 writeMasks(attachmentCount, channelMask, activeSlot));
-        this.dynamicPipelines.put(key, pipeline);
+        this.dynamicPipelines.put(
+                new DynamicKey(colorFormat, attachmentCount, depthFormat, channelMask, activeSlot), pipeline);
         return pipeline;
     }
 
