@@ -87,6 +87,23 @@ class IdMapBlockTagsContractTest {
     }
 
     @Test
+    void anvilTagCoversAllThreeDamageStates(@TempDir Path tempDir) throws IOException {
+        Files.writeString(tempDir.resolve("block.properties"), """
+                block.11=%minecraft:anvil
+                """, StandardCharsets.UTF_8);
+
+        BlockRenderingSettings settings = BlockRenderingSettings.fromIdMap(
+                load(tempDir), 1.0f, false, true, true);
+
+        // Legacy anvil metas 0-3 undamaged, 4-7 chipped, 8-11 damaged (facing in low bits).
+        assertEquals(11, settings.resolveBlockId(new NamespacedId("minecraft", "anvil"), 0));
+        assertEquals(11, settings.resolveBlockId(new NamespacedId("minecraft", "anvil"), 7));
+        assertEquals(11, settings.resolveBlockId(new NamespacedId("minecraft", "anvil"), 11));
+        assertEquals(BlockRenderingSettings.UNMAPPED_ID,
+                settings.resolveBlockId(new NamespacedId("minecraft", "stone"), 0));
+    }
+
+    @Test
     void unknownTagMapsNothingInsteadOfWidening(@TempDir Path tempDir) throws IOException {
         Files.writeString(tempDir.resolve("block.properties"), """
                 block.4=%minecraft:no_such_tag %minecraft:sand
