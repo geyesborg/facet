@@ -15,6 +15,9 @@ import org.soutalab.facet.core.FacetDebugFlags;
 import org.soutalab.facet.core.shader.PackVertexRepack;
 
 import java.lang.foreign.MemorySegment;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -139,6 +142,12 @@ final class PackRepackCache implements AutoCloseable {
      * never alias different vertex streams.
      */
     static final class CacheKey {
+        /** Native-order heap word view for span equality: {@code memGetLong} reads
+         * native order, so the heap side must assemble words the same way for word
+         * equality to be byte equality on any platform. */
+        private static final VarHandle LONG_NATIVE =
+                MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.nativeOrder());
+
         int fastHash;
         int byteLength;
         int formatId;
@@ -283,7 +292,18 @@ final class PackRepackCache implements AutoCloseable {
             if (a.byteLength != b.byteLength) {
                 return false;
             }
-            for (int i = 0; i < a.byteLength; i++) {
+            // Whole words first (both sides read native order, so word
+            // equality is byte equality), then the sub-word tail byte by
+            // byte: a hit scans the whole payload, and this cross-form
+            // probe runs per captured draw per frame, so the per-byte form
+            // paid one memGetByte per payload byte on every repeat draw.
+            int wordEnd = a.byteLength & ~7;
+            for (int i = 0; i < wordEnd; i += 8) {
+                if (a.wordAt(i) != b.wordAt(i)) {
+                    return false;
+                }
+            }
+            for (int i = wordEnd; i < a.byteLength; i++) {
                 if (a.byteAt(i) != b.byteAt(i)) {
                     return false;
                 }
@@ -295,6 +315,18 @@ final class PackRepackCache implements AutoCloseable {
             return spanBacked
                     ? org.lwjgl.system.MemoryUtil.memGetByte(sourceAddress + i)
                     : sourceBytes[i];
+        }
+
+        /**
+         * The eight bytes at {@code i} as one native-order word, whichever store backs
+         * them; the caller keeps {@code i + 8} within {@code byteLength}. The span read
+         * is unaligned (a capture ring entry starts at any offset), matching the
+         * {@code PackGpuVertexRepack.DedupKey} word compare.
+         */
+        private long wordAt(int i) {
+            return spanBacked
+                    ? org.lwjgl.system.MemoryUtil.memGetLong(sourceAddress + i)
+                    : (long) LONG_NATIVE.get(sourceBytes, i);
         }
 
         private boolean otherMatch(Object o) {
