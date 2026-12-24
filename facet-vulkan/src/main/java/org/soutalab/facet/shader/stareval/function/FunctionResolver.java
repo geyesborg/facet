@@ -5,6 +5,7 @@ import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -20,8 +21,34 @@ public class FunctionResolver {
 	public FunctionResolver(
 		Map<String, Map<Type, List<TypedFunction>>> functions,
 		Map<String, Map<Type, List<Supplier<? extends TypedFunction>>>> dynamicFunctions) {
-		this.functions = functions;
-		this.dynamicFunctions = dynamicFunctions;
+		this.functions = freeze(functions);
+		this.dynamicFunctions = freeze(dynamicFunctions);
+	}
+
+	// Deep-freeze at construction: Builder.build() hands over its live
+	// dynamicFunctions table, so adding a dynamic function after build()
+	// (or mutating a caller table, or the overload list resolve() hands
+	// out) moved the installed resolver. LinkedHash copies keep producer
+	// iteration order (registration order, which logAllFunctions prints);
+	// null inner tables/lists stay null, as resolve() already reads them
+	// as absent.
+	private static <T> Map<String, Map<Type, List<T>>> freeze(
+			Map<String, Map<Type, List<T>>> source) {
+		Map<String, Map<Type, List<T>>> frozen = new LinkedHashMap<>();
+		for (Map.Entry<String, Map<Type, List<T>>> entry : source.entrySet()) {
+			Map<Type, List<T>> overloads = entry.getValue();
+			if (overloads == null) {
+				frozen.put(entry.getKey(), null);
+				continue;
+			}
+			Map<Type, List<T>> frozenOverloads = new LinkedHashMap<>();
+			for (Map.Entry<Type, List<T>> overload : overloads.entrySet()) {
+				List<T> list = overload.getValue();
+				frozenOverloads.put(overload.getKey(), list == null ? null : List.copyOf(list));
+			}
+			frozen.put(entry.getKey(), Collections.unmodifiableMap(frozenOverloads));
+		}
+		return Collections.unmodifiableMap(frozen);
 	}
 
 	public List<? extends TypedFunction> resolve(String name, Type returnType) {
