@@ -83,8 +83,11 @@ public final class QuadConverter {
 
     // The one quad split used everywhere below: FIRST provoking keeps the
     // natural (a,b,c),(a,c,d); LAST rotates to (d,a,b),(d,b,c) so v3 leads
-    // both triangles (see class javadoc). provokingFirst() is still read by
-    // each caller at its original point (per quad where it was per quad).
+    // both triangles (see class javadoc). Each caller snapshots
+    // provokingFirst() once per draw/batch, as triangulateQuads and
+    // ensureCapacity already did: the conversion loops run no guest code,
+    // so the mode cannot change mid-batch, and ctx() (a thread check plus
+    // context load) is not re-read per quad.
     private static void emitQuadInts(long dstAddr, long offset, int a, int b, int c, int d, boolean first) {
         memPutInt(dstAddr + offset, first ? a : d);
         memPutInt(dstAddr + offset + 4, first ? b : a);
@@ -266,11 +269,12 @@ public final class QuadConverter {
         // Any type other than UINT/USHORT reads as UBYTE on this path (as before).
         final int srcType = type == GL11.GL_UNSIGNED_INT || type == GL11.GL_UNSIGNED_SHORT
                 ? type : GL11.GL_UNSIGNED_BYTE;
+        final boolean first = quadCount > 0 && provokingFirst();
         for (int i = 0; i < quadCount; i++) {
             emitQuadInts(dstAddr, (long) i * 24,
                     readIndex(srcAddr, srcType, i * 4), readIndex(srcAddr, srcType, i * 4 + 1),
                     readIndex(srcAddr, srcType, i * 4 + 2), readIndex(srcAddr, srcType, i * 4 + 3),
-                    provokingFirst());
+                    first);
         }
 
         memFree(src);
@@ -291,10 +295,11 @@ public final class QuadConverter {
         final long dstAddr = memAddress0(dst);
         final int basePos = indices.position();
 
+        final boolean first = quadCount > 0 && provokingFirst();
         for (int i = 0; i < quadCount; i++) {
             final int base = basePos + i * 4;
             final int a = indices.get(base), b = indices.get(base + 1), c = indices.get(base + 2), d = indices.get(base + 3);
-            emitQuadInts(dstAddr, (long) i * 24, a, b, c, d, provokingFirst());
+            emitQuadInts(dstAddr, (long) i * 24, a, b, c, d, first);
         }
 
         uploadAndDraw(dst, triIndexCount, GL11.GL_UNSIGNED_INT, 4);
@@ -311,10 +316,11 @@ public final class QuadConverter {
         final long dstAddr = memAddress0(dst);
         final int basePos = indices.position();
 
+        final boolean first = quadCount > 0 && provokingFirst();
         for (int i = 0; i < quadCount; i++) {
             final int base = basePos + i * 4;
             final short a = indices.get(base), b = indices.get(base + 1), c = indices.get(base + 2), d = indices.get(base + 3);
-            emitQuadShorts(dstAddr, (long) i * 12, a, b, c, d, provokingFirst());
+            emitQuadShorts(dstAddr, (long) i * 12, a, b, c, d, first);
         }
 
         uploadAndDraw(dst, triIndexCount, GL11.GL_UNSIGNED_SHORT, 2);
@@ -335,11 +341,12 @@ public final class QuadConverter {
             memFree(dst);
             return;
         }
+        final boolean first = quadCount > 0 && provokingFirst();
         for (int i = 0; i < quadCount; i++) {
             emitQuadInts(dstAddr, (long) i * 24,
                     readIndex(srcAddr, type, i * 4), readIndex(srcAddr, type, i * 4 + 1),
                     readIndex(srcAddr, type, i * 4 + 2), readIndex(srcAddr, type, i * 4 + 3),
-                    provokingFirst());
+                    first);
         }
 
         uploadAndDraw(dst, triIndexCount, GL11.GL_UNSIGNED_INT, 4);
