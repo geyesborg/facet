@@ -42,6 +42,11 @@ Key design choices:
 - **Direct-GL converter for mods only.** Mods that issue raw OpenGL calls are served by a general-purpose GL-to-Vulkan converter. Vanilla rendering (Tessellator), Forge baked models (`ModelReplay`), terrain, and the built-in shader-pack pipeline all run on native Vulkan paths and never go through the GL converter. No external addons are required.
 - **Built-in video settings.** Facet ships its own video settings and shader-pack configuration UI, localized in English and Japanese.
 
+> **Background & design notes:** the architecture behind Facet — why a full Vulkan
+> replacement for the 1.12.2 renderer, and how the pipelined render thread works — is
+> written up on my site: [Facet architecture notes](https://s0u7a.net/blog/facet-architecture).
+> Other tools and projects: [s0u7a.net/tools](https://s0u7a.net/tools)
+
 ## What Facet Replaces
 
 Facet owns the entire rendering pipeline, so the renderer and shader mods in its space cannot coexist with it — they are refused at startup (see [Compatibility](#compatibility)). What they provided is built in instead:
