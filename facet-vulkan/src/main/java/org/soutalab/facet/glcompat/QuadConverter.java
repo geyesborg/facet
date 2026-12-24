@@ -106,15 +106,6 @@ public final class QuadConverter {
         memPutShort(dstAddr + offset + 10, first ? d : c);
     }
 
-    private static void emitQuadIndices(long dstAddr, int dstType, int index, int a, int b, int c, int d, boolean first) {
-        writeIndex(dstAddr, dstType, index, first ? a : d);
-        writeIndex(dstAddr, dstType, index + 1, first ? b : a);
-        writeIndex(dstAddr, dstType, index + 2, first ? c : b);
-        writeIndex(dstAddr, dstType, index + 3, first ? a : d);
-        writeIndex(dstAddr, dstType, index + 4, first ? c : b);
-        writeIndex(dstAddr, dstType, index + 5, first ? d : c);
-    }
-
     private static void ensureCapacity(int quadCount) {
         int mode = GLStateManager.ctx().provokingVertexMode;
         if (quadCount <= maxQuads && mode == builtProvokingMode) return;
@@ -369,17 +360,6 @@ public final class QuadConverter {
         return readIndex(srcAddr, srcType, i) - minVtx;
     }
 
-    /** One index written at {@code dstAddr + i * sizeof(dstType)}. */
-    private static void writeIndex(long dstAddr, int dstType, int i, int value) {
-        if (dstType == GL11.GL_UNSIGNED_SHORT) {
-            memPutShort(dstAddr + i * 2L, (short) value);
-        } else if (dstType == GL11.GL_UNSIGNED_INT) {
-            memPutInt(dstAddr + i * 4L, value);
-        } else {
-            throw unsupportedIndexType(dstType);
-        }
-    }
-
     /**
      * Emit six triangle indices per quad read from {@code srcAddr} into
      * {@code dstAddr} (caller-sized {@code quadCount * 6 * sizeof(dstType)}),
@@ -397,18 +377,53 @@ public final class QuadConverter {
      */
     public static void triangulateQuads(long srcAddr, int srcType, long dstAddr, int dstType, int quadCount, int minVtx) {
         boolean first = provokingFirst();
+        if (quadCount <= 0) return;
+        // Validate both types once, src before dst as the per-index
+        // read-then-write order did, so an unsupported type still throws
+        // before any index is written. The loops below then dispatch on
+        // the types once per quad instead of once per index (four
+        // readIndex and six writeIndex type checks per quad before).
+        if (srcType != GL11.GL_UNSIGNED_BYTE && srcType != GL11.GL_UNSIGNED_SHORT
+                && srcType != GL11.GL_UNSIGNED_INT) {
+            throw unsupportedIndexType(srcType);
+        }
+        if (dstType != GL11.GL_UNSIGNED_SHORT && dstType != GL11.GL_UNSIGNED_INT) {
+            throw unsupportedIndexType(dstType);
+        }
+        final boolean dstShort = dstType == GL11.GL_UNSIGNED_SHORT;
         for (int i = 0; i < quadCount; i++) {
             final int srcBase = i * 4;
-            emitQuadIndices(dstAddr, dstType, i * 6,
-                    readRebased(srcAddr, srcType, srcBase, minVtx),
-                    readRebased(srcAddr, srcType, srcBase + 1, minVtx),
-                    readRebased(srcAddr, srcType, srcBase + 2, minVtx),
-                    readRebased(srcAddr, srcType, srcBase + 3, minVtx),
-                    first);
+            final int a, b, c, d;
+            switch (srcType) {
+                case GL11.GL_UNSIGNED_BYTE -> {
+                    a = (memGetByte(srcAddr + srcBase) & 0xFF) - minVtx;
+                    b = (memGetByte(srcAddr + srcBase + 1) & 0xFF) - minVtx;
+                    c = (memGetByte(srcAddr + srcBase + 2) & 0xFF) - minVtx;
+                    d = (memGetByte(srcAddr + srcBase + 3) & 0xFF) - minVtx;
+                }
+                case GL11.GL_UNSIGNED_SHORT -> {
+                    a = (memGetShort(srcAddr + srcBase * 2L) & 0xFFFF) - minVtx;
+                    b = (memGetShort(srcAddr + (srcBase + 1) * 2L) & 0xFFFF) - minVtx;
+                    c = (memGetShort(srcAddr + (srcBase + 2) * 2L) & 0xFFFF) - minVtx;
+                    d = (memGetShort(srcAddr + (srcBase + 3) * 2L) & 0xFFFF) - minVtx;
+                }
+                default -> {
+                    a = memGetInt(srcAddr + srcBase * 4L) - minVtx;
+                    b = memGetInt(srcAddr + (srcBase + 1) * 4L) - minVtx;
+                    c = memGetInt(srcAddr + (srcBase + 2) * 4L) - minVtx;
+                    d = memGetInt(srcAddr + (srcBase + 3) * 4L) - minVtx;
+                }
+            }
+            if (dstShort) {
+                emitQuadShorts(dstAddr, (long) i * 12,
+                        (short) a, (short) b, (short) c, (short) d, first);
+            } else {
+                emitQuadInts(dstAddr, (long) i * 24, a, b, c, d, first);
+            }
         }
     }
 
-    /** Copy {@code count} indices across, widening only (narrowing is rejected by writeIndex). */
+    /** Copy {@code count} indices across, widening only (a byte destination is rejected). */
     public static void widenIndices(long srcAddr, int srcType, long dstAddr, int dstType, int count) {
         widenIndices(srcAddr, srcType, dstAddr, dstType, count, 0);
     }
@@ -418,10 +433,26 @@ public final class QuadConverter {
      * {@code minVtx} from every written index in one pass.
      */
     public static void widenIndices(long srcAddr, int srcType, long dstAddr, int dstType, int count, int minVtx) {
-        int i = 0;
-        while (i < count) {
-            writeIndex(dstAddr, dstType, i, readRebased(srcAddr, srcType, i, minVtx));
-            i++;
+        if (count <= 0) return;
+        // As in triangulateQuads: validate once (src before dst, the old
+        // read-then-write order) so an unsupported type throws before any
+        // write, then dispatch on the destination once and the source
+        // once per index instead of readIndex + writeIndex per index.
+        if (srcType != GL11.GL_UNSIGNED_BYTE && srcType != GL11.GL_UNSIGNED_SHORT
+                && srcType != GL11.GL_UNSIGNED_INT) {
+            throw unsupportedIndexType(srcType);
+        }
+        if (dstType != GL11.GL_UNSIGNED_SHORT && dstType != GL11.GL_UNSIGNED_INT) {
+            throw unsupportedIndexType(dstType);
+        }
+        if (dstType == GL11.GL_UNSIGNED_SHORT) {
+            for (int i = 0; i < count; i++) {
+                memPutShort(dstAddr + i * 2L, (short) readRebased(srcAddr, srcType, i, minVtx));
+            }
+        } else {
+            for (int i = 0; i < count; i++) {
+                memPutInt(dstAddr + i * 4L, readRebased(srcAddr, srcType, i, minVtx));
+            }
         }
     }
 
@@ -438,15 +469,29 @@ public final class QuadConverter {
         }
         long min = Long.MAX_VALUE;
         long max = Long.MIN_VALUE;
-        for (int i = 0; i < count; i++) {
-            // UINT widens unsigned; the narrower types are already zero-extended.
-            final long v = srcType == GL11.GL_UNSIGNED_INT
-                    ? memGetInt(srcAddr + i * 4L) & 0xFFFFFFFFL
-                    : readIndex(srcAddr, srcType, i);
-            if (v < min) min = v;
-            if (v > max) max = v;
+        // One typed loop per source type instead of a type check plus a
+        // readIndex dispatch per index. UINT widens unsigned; the
+        // narrower types are already zero-extended.
+        if (srcType == GL11.GL_UNSIGNED_BYTE) {
+            for (int i = 0; i < count; i++) {
+                final long v = memGetByte(srcAddr + i) & 0xFF;
+                if (v < min) min = v;
+                if (v > max) max = v;
+            }
+        } else if (srcType == GL11.GL_UNSIGNED_SHORT) {
+            for (int i = 0; i < count; i++) {
+                final long v = memGetShort(srcAddr + i * 2L) & 0xFFFF;
+                if (v < min) min = v;
+                if (v > max) max = v;
+            }
+        } else {
+            for (int i = 0; i < count; i++) {
+                final long v = memGetInt(srcAddr + i * 4L) & 0xFFFFFFFFL;
+                if (v < min) min = v;
+                if (v > max) max = v;
+            }
         }
-        // readIndex / writeIndex / rebase all route UINT through signed int;
+        // readIndex / rebase route UINT through signed int;
         // reject the > 2^31 slice rather than emit negative indices downstream.
         if (max > Integer.MAX_VALUE) return -1L;
         return (max << 32) | (min & 0xFFFFFFFFL);
