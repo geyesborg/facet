@@ -1,8 +1,12 @@
 package org.soutalab.facet.core.mcpatcher;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Random;
 import java.util.Set;
 
@@ -135,7 +139,30 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
      */
     public record ConnectTo(String block, Map<String, Set<String>> properties) {
         public ConnectTo {
-            properties = Map.copyOf(properties);
+            properties = copyProperties(properties);
+        }
+
+        /**
+         * Deep copy of one entry's predicate table. {@link Map#copyOf} copied
+         * only the outer map, so each property's value set stayed a mutable
+         * alias: a caller keeping the source sets (or any holder reaching a
+         * set through the record accessor) could add or remove a matching
+         * value after construction, while the outer map refused the same
+         * write. That also moved this record's equality and hash under the
+         * terrain route, which keys its per-{@link Joins} match cache on
+         * them. The copy keeps the order the table was built in and keeps
+         * {@link Map#copyOf}'s refusal of a null property name or a null
+         * value set; the values inside a set are copied as built.
+         */
+        private static Map<String, Set<String>> copyProperties(
+                Map<String, Set<String>> source) {
+            Map<String, Set<String>> copy = new LinkedHashMap<>(source.size());
+            for (Map.Entry<String, Set<String>> entry : source.entrySet()) {
+                copy.put(Objects.requireNonNull(entry.getKey()),
+                        Collections.unmodifiableSet(new LinkedHashSet<>(
+                                Objects.requireNonNull(entry.getValue()))));
+            }
+            return Collections.unmodifiableMap(copy);
         }
     }
 
