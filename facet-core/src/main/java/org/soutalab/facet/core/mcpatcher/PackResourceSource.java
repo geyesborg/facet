@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Enumeration;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -58,29 +59,47 @@ public interface PackResourceSource {
 
     /** A zipped pack ({@code .zip} resource pack). Entries are listed eagerly. */
     static PackResourceSource ofZip(Path zipPath) {
-        List<String> names = new ArrayList<>();
+        // Some Windows zip tools write entry names with backslash
+        // separators. The directory source already reports those paths
+        // with '/' (see ofDirectory), and every scanner seat splits on
+        // '/', so a backslash entry listed verbatim matched no rule
+        // folder and the whole pack silently scanned empty - the same
+        // pack unpacked worked. Normalise the listed path to the '/'
+        // form and remember the actual entry name for read(). When
+        // both spellings of one path ship, the canonical '/' entry
+        // wins, the same twin rule the scanners apply to case
+        // spellings; a backslash directory entry (which
+        // ZipEntry.isDirectory does not recognise) is skipped like a
+        // '/' one.
+        Map<String, String> actualByListed = new LinkedHashMap<>();
         try (ZipFile zip = new ZipFile(zipPath.toFile())) {
             Enumeration<? extends ZipEntry> en = zip.entries();
             while (en.hasMoreElements()) {
                 ZipEntry e = en.nextElement();
-                if (!e.isDirectory()) {
-                    names.add(e.getName());
+                String listed = e.getName().replace('\\', '/');
+                if (e.isDirectory() || listed.endsWith("/")) {
+                    continue;
+                }
+                String kept = actualByListed.get(listed);
+                if (kept == null || (!kept.equals(listed) && e.getName().equals(listed))) {
+                    actualByListed.put(listed, e.getName());
                 }
             }
         } catch (IOException e) {
             throw new UncheckedIOException("cannot enumerate pack zip " + zipPath, e);
         }
-        List<String> listed = List.copyOf(names);
+        List<String> listedPaths = List.copyOf(actualByListed.keySet());
+        Map<String, String> actual = Map.copyOf(actualByListed);
         return new PackResourceSource() {
             @Override
             public List<String> paths() {
-                return listed;
+                return listedPaths;
             }
 
             @Override
             public byte[] read(String path) throws IOException {
                 try (ZipFile zip = new ZipFile(zipPath.toFile())) {
-                    ZipEntry e = zip.getEntry(path);
+                    ZipEntry e = zip.getEntry(actual.getOrDefault(path, path));
                     if (e == null || e.isDirectory()) {
                         return null;
                     }
