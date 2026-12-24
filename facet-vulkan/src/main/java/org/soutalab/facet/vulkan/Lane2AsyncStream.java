@@ -68,6 +68,11 @@ final class Lane2AsyncStream {
             return;
         }
         boolean wantDistance = needsAsyncDistance(group);
+        if (wantDistance && group.mesh.facet$positionSums() != null) {
+            // The append already added the positions up, so the key is a few multiplications: no hand-off needed.
+            group.asyncDistanceKey = Lane2ImmediateRecorder.facet$batchDistanceKey(group, group.mesh, null);
+            wantDistance = false;
+        }
         Object arrayCandidate = null;
         long arrayLayout = 0L;
         if (group.prepared != null && group.prepared.pipeline != null && context != null) {

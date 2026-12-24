@@ -13577,6 +13577,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     boolean facet$appendImmediate(VulkanDynamicMesh mesh, long vertexAddress, int vertexStride,
             int vertexCount, int drawMode, float[] modelView, int alphaOffset) {
         if (drawMode == org.lwjgl.opengl.GL11.GL_QUADS) {
+            // Only an ordered world group is ranked by distance (facet$batchOrderFree, needsAsyncDistance).
+            mesh.facet$sumPositions(!FramePassTimings.uiSectionActive()
+                    && !(!this.immediateState.blendEnabled()
+                            && this.immediateState.depthTestEnabled() && this.immediateState.depthMask()));
             return modelView == null
                     ? mesh.copyVerticesQuads(vertexAddress, vertexStride, vertexCount)
                     : mesh.copyVerticesTransformedQuads(vertexAddress, vertexStride, vertexCount, modelView);
@@ -27365,6 +27369,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (modelView == null || modelView.length < 16) {
             return org.soutalab.facet.vulkan.batch.DrawSortKey.NO_DISTANCE;
         }
+        double[] sums = mesh.facet$positionSums();
+        if (sums != null) {
+            return facet$centroidDistanceKey(modelView, sums[0], sums[1], sums[2], mesh.vertexCount());
+        }
         return facet$batchDistanceKey(modelView, vertices, mesh.vertexCount(),
                 mesh.layout().stride, mesh.layout().position);
     }
@@ -27384,6 +27392,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             sumY += vertices.getFloat(at + 4);
             sumZ += vertices.getFloat(at + 8);
         }
+        return facet$centroidDistanceKey(modelView, sumX, sumY, sumZ, vertexCount);
+    }
+
+    /** The distance key from the position sums of {@code vertexCount} vertices. */
+    static int facet$centroidDistanceKey(float[] modelView, double sumX, double sumY, double sumZ, int vertexCount) {
         double cx = sumX / vertexCount;
         double cy = sumY / vertexCount;
         double cz = sumZ / vertexCount;
