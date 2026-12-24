@@ -62,9 +62,23 @@ class ShaderFrameStateFeederBiomeAliasTest {
         Map<String, Integer> ids = new HashMap<>();
         ids.put("minecraft:mutated_savanna", 163);
         ids.put("minecraft:extreme_hills_plus", 34);
+        ids.put("minecraft:ice_plains", 12);
+        ids.put("minecraft:extreme_hills", 3);
+        ids.put("minecraft:mutated_extreme_hills_plus", 162);
+        ids.put("minecraft:stone_beach", 25);
+        ids.put("minecraft:deep_ocean", 24);
         ShaderFrameStateFeeder.applyBiomeAliases(defines, ids);
         assertEquals(163, defines.get("BIOME_SHATTERED_SAVANNA"));
         assertEquals(34, defines.get("BIOME_WOODED_MOUNTAINS"));
+        // The 1.13-1.17 intermediate spellings whose 1.18 successors
+        // (snowy_plains, windswept_hills, stony_shore) already alias:
+        // a pack from that era comparing biome == BIOME_SNOWY_TUNDRA
+        // found no constant and the uniform dropped.
+        assertEquals(12, defines.get("BIOME_SNOWY_TUNDRA"));
+        assertEquals(3, defines.get("BIOME_MOUNTAINS"));
+        assertEquals(162, defines.get("BIOME_MODIFIED_GRAVELLY_MOUNTAINS"));
+        assertEquals(25, defines.get("BIOME_STONE_SHORE"));
+        assertEquals(24, defines.get("BIOME_DEEP_WARM_OCEAN"));
     }
 
     @Test
