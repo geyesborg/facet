@@ -17,7 +17,7 @@ struct DrawRecord {
     vec4 u_FogRow2;            // 192
     vec4 u_RecordPad;          // 208: z diffuse bindless index (216)
     vec4 u_RecordPad2;         // 224
-    vec4 u_RecordPad3;         // 240
+    vec4 u_RecordPad3;         // 240: y alpha-test selector (244), z combine displaced reference (248)
 };
 
 layout(std430, set = 1, binding = 0) readonly buffer DrawRecords {
@@ -33,6 +33,8 @@ layout(location = 2) out float v_FogDistance;
 layout(location = 3) flat out vec4 v_FogColour;
 layout(location = 4) flat out vec4 v_FogParams;
 layout(location = 5) flat out int v_TextureIndex;
+layout(location = 6) flat out vec4 v_AlphaColour;
+layout(location = 7) flat out vec2 v_TexGenAlpha;
 
 float facetFogDistance(in DrawRecord record, vec3 position) {
     vec3 eye = vec3(dot(position, record.u_FogRow0.xyz) + record.u_FogRow0.w,
@@ -51,6 +53,8 @@ void main() {
     v_Color = a_Color;
     v_FogColour = record.u_FogColor;
     v_FogParams = record.u_FogParams;
+    v_AlphaColour = record.u_AlphaColour;
+    v_TexGenAlpha = record.u_RecordPad3.yz;
     v_FogDistance = (int(record.u_FogParams.w + 0.5) & 7) == 0 ? 0.0 : facetFogDistance(record, a_Position);
     gl_Position = record.u_ProjectionMatrix * position;
 }

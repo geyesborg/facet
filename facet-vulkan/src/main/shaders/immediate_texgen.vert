@@ -19,6 +19,11 @@ layout(push_constant) uniform PushConstants {
     layout(offset = 160) vec4 u_FogRow0;
     layout(offset = 176) vec4 u_FogRow1;
     layout(offset = 192) vec4 u_FogRow2;
+    // 244/248: the alpha-test selector and the combine's displaced reference. Their usual slots
+    // (100/104) sit inside the texgen rows at 64..111, so this family carries them in the record
+    // pad instead; declared here so both stages describe the same block, read by the fragment.
+    layout(offset = 244) float u_TexGenAlphaFunc;
+    layout(offset = 248) float u_TexGenCombineAlphaRef;
 } facet;
 
 layout(location = 0) in vec3 a_Position;
