@@ -3,6 +3,7 @@
  */
 package org.soutalab.facet.vulkan.pack;
 
+import it.unimi.dsi.fastutil.ints.Int2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import org.soutalab.facet.shader.model.ShaderStorageInfo;
 import org.soutalab.facet.shader.shaderpack.FilledIndirectPointer;
@@ -10,9 +11,7 @@ import org.soutalab.facet.shader.shaderpack.IndirectPointer;
 import org.soutalab.facet.vulkan.VulkanContext;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * The pack's shader storage buffers: one GPU buffer per {@code bufferObject.<index>} declared
@@ -29,8 +28,9 @@ final class PackSsboArena implements AutoCloseable {
     private static final long UNDECLARED_BUFFER_BYTES = 4096L;
 
     private final VulkanContext context;
-    private final Map<Integer, PackGpuBuffer> buffers = new LinkedHashMap<>();
-    private final Map<Integer, ShaderStorageInfo> declared;
+    private final Int2ObjectLinkedOpenHashMap<PackGpuBuffer> buffers =
+            new Int2ObjectLinkedOpenHashMap<>();
+    private final Int2ObjectLinkedOpenHashMap<ShaderStorageInfo> declared;
     /** The view extent the live buffers were sized for; -1 while nothing is allocated. */
     private int allocatedWidth = -1;
     private int allocatedHeight = -1;
@@ -50,9 +50,9 @@ final class PackSsboArena implements AutoCloseable {
 
     PackSsboArena(VulkanContext context, Int2ObjectMap<ShaderStorageInfo> bufferObjects) {
         this.context = context;
-        this.declared = new LinkedHashMap<>();
+        this.declared = new Int2ObjectLinkedOpenHashMap<>();
         if (bufferObjects != null) {
-            bufferObjects.forEach((index, info) -> declared.put(index, info));
+            bufferObjects.forEach((index, info) -> declared.put(index.intValue(), info));
         }
     }
 
@@ -71,8 +71,8 @@ final class PackSsboArena implements AutoCloseable {
     /** Creates (or recreates, on resize) every declared buffer. Contents do not survive a resize. */
     void allocate(int viewWidth, int viewHeight) {
         close();
-        for (Map.Entry<Integer, ShaderStorageInfo> entry : declared.entrySet()) {
-            buffers.put(entry.getKey(), create(entry.getValue(), viewWidth, viewHeight));
+        for (Int2ObjectMap.Entry<ShaderStorageInfo> entry : declared.int2ObjectEntrySet()) {
+            buffers.put(entry.getIntKey(), create(entry.getValue(), viewWidth, viewHeight));
         }
         arenaVersion++;
         allocatedWidth = viewWidth;
