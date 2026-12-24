@@ -77,6 +77,40 @@ class DedupKeyArenaFreeEqualityContractTest {
     }
 
     @Test
+    void wordWiseSpanEqualityIsByteExactAtEveryLengthAndAlignment() {
+        // The word loop plus sub-word tail must agree with byte equality at
+        // every length around the 8-byte boundary, from an unaligned span
+        // address (capture ring entries start at any offset), and a flipped
+        // byte in the first word, a middle word and the tail must each break
+        // equality in both directions.
+        Random random = new Random(0x1822_46L);
+        int[] lengths = {1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 1024};
+        for (int length : lengths) {
+            byte[] bytes = new byte[length];
+            random.nextBytes(bytes);
+            long base = MemoryUtil.nmemAlloc(length + 7L);
+            long address = base + 3;
+            try {
+                MemoryUtil.memByteBuffer(address, length).put(bytes);
+                var span = spanKey(11, address, length);
+                var heap = heapKey(11, bytes);
+                assertEquals(span, heap, "length " + length);
+                assertEquals(heap, span, "length " + length);
+                int[] flips = {0, length / 2, length - 1};
+                for (int flip : flips) {
+                    MemoryUtil.memPutByte(address + flip, (byte) (bytes[flip] ^ 0xFF));
+                    assertFalse(span.equals(heap), "length " + length + " flip " + flip);
+                    assertFalse(heap.equals(span), "length " + length + " flip " + flip);
+                    MemoryUtil.memPutByte(address + flip, bytes[flip]);
+                }
+                assertEquals(span, heap, "length " + length + " restored");
+            } finally {
+                MemoryUtil.nmemFree(base);
+            }
+        }
+    }
+
+    @Test
     void zeroLengthAndUnbackedKeysKeepTheirPreviousSemantics() {
         var emptyHeap = heapKey(5, new byte[0]);
         var emptySpan = spanKey(5, 0L, 0);

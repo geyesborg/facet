@@ -81,6 +81,10 @@ final class PackGpuVertexRepack implements AutoCloseable {
     private static final long MAX_SINGLE_DISPATCH_VERTICES = 65535L * 64L;
     private static final VarHandle LONG_LE =
             MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.LITTLE_ENDIAN);
+    /** Native-order twin for span equality: {@code memGetLong} reads native order, so the heap
+     * side must too for word equality to be byte equality by construction on any platform. */
+    private static final VarHandle LONG_NATIVE =
+            MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.nativeOrder());
     static final int DEFAULT_MIN_EXPANDED_VERTICES = 64;
     /** Opt-in growth and descriptor-update trace switch for tail spike correlation (q-0417 / q-0482). */
     public static final String GROWTH_LOG_PROPERTY = "facet.debug.packRepackGrowthLog";
@@ -252,8 +256,8 @@ final class PackGpuVertexRepack implements AutoCloseable {
 
         /**
          * The byte-exact half of equality across both representations: two heap
-         * keys compare as arrays; anything involving a span compares byte by
-         * byte through the backing store, so a ring-backed key and a heap key over identical
+         * keys compare as arrays; anything involving a span compares through
+         * the backing store, so a ring-backed key and a heap key over identical
          * bytes are equal (the cross-frame probe reads retained heap keys
          * while the new frame's inputs may be span-backed, and the reverse).
          * {@link #equals} has already matched {@code byteLength} by the time
@@ -266,15 +270,26 @@ final class PackGpuVertexRepack implements AutoCloseable {
             if (this.byteLength == 0) {
                 return true;
             }
-            // Compare byte by byte through the backing store instead of
-            // materializing MemorySegments: the span form used to allocate a
-            // fresh auto arena (plus two segment views) on every equality
-            // check involving a span-backed key, and equality runs per
-            // captured draw per frame on the dedup path.
+            // Compare through the backing store instead of materializing
+            // MemorySegments: the span form used to allocate a fresh auto
+            // arena (plus two segment views) on every equality check
+            // involving a span-backed key, and equality runs per captured
+            // draw per frame on the dedup path. Whole words first (both
+            // sides read native order, so word equality is byte equality),
+            // then the sub-word tail byte by byte: a hit scans the whole
+            // payload, and these draws are at least 64 expanded vertices,
+            // so the per-byte form paid one memGetByte per payload byte on
+            // every cross-frame probe hit.
             if (!hasByteBacking() || !other.hasByteBacking()) {
                 return false;
             }
-            for (int i = 0; i < this.byteLength; i++) {
+            int wordEnd = this.byteLength & ~7;
+            for (int i = 0; i < wordEnd; i += 8) {
+                if (this.wordAt(i) != other.wordAt(i)) {
+                    return false;
+                }
+            }
+            for (int i = wordEnd; i < this.byteLength; i++) {
                 if (this.byteAt(i) != other.byteAt(i)) {
                     return false;
                 }
@@ -292,6 +307,19 @@ final class PackGpuVertexRepack implements AutoCloseable {
             return this.bytes != null
                     ? this.bytes[i]
                     : MemoryUtil.memGetByte(this.spanAddress + i);
+        }
+
+        /**
+         * The eight bytes at {@code i} as one native-order word, whichever store backs
+         * them; the caller keeps {@code i + 8} within {@code byteLength}. The span read
+         * is unaligned (a capture ring entry starts at any offset) - the stride-stepped
+         * {@code memGetLong} shape the capture path already uses per vertex - and the
+         * contract test pins an unaligned span address.
+         */
+        private long wordAt(int i) {
+            return this.bytes != null
+                    ? (long) LONG_NATIVE.get(this.bytes, i)
+                    : MemoryUtil.memGetLong(this.spanAddress + i);
         }
 
         /**
