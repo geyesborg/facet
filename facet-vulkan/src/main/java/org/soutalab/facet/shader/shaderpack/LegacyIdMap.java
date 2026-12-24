@@ -36,7 +36,12 @@ public class LegacyIdMap {
     public static void addLegacyValues(Int2ObjectMap<List<BlockEntry>> blockIdMap) {
         put(blockIdMap, 1, "stone", "granite", "diorite", "andesite");
         put(blockIdMap, 2, "grass_block");
-        put(blockIdMap, 4, "cobblestone");
+
+        // Mossy cobblestone is the other cobblestone-family block
+        // (its own legacy id was 48); without it mossy cobblestone
+        // reported no id while plain cobblestone reported 4, the
+        // same gap beetroots had among the field crops below.
+        put(blockIdMap, 4, "cobblestone", "mossy_cobblestone");
 
         put(blockIdMap, 50, "torch");
         put(blockIdMap, 89, "glowstone");
