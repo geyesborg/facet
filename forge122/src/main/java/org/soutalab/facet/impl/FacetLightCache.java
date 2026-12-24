@@ -294,7 +294,15 @@ public final class FacetLightCache {
 
     public static int combinedLightFunnel(World world, BlockPos pos, int lightValue,
             java.util.function.IntSupplier vanillaBody) {
-        org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("lightCache");
+        // Guarded like TerrainDrawStage's per-section brackets: with the timings and the
+        // opt-in call counts both off, the bracket open/close are no-ops for this name
+        // (it never classifies and is not gui/screen) yet still pay the identity checks
+        // and an enabled() re-read (five volatile fields) on every call. Reading both
+        // switches once per call and skipping the pair when both are off is
+        // behaviour-identical: with either on, the bracket runs exactly as before.
+        boolean lightCacheBracket = org.soutalab.facet.vulkan.FramePassTimings.enabled()
+                || org.soutalab.facet.vulkan.FramePassTimings.countsCallsEnabled();
+        if (lightCacheBracket) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("lightCache");
         try {
             funnelCalls++;
             if (funnelPeriodicPrintDue(funnelCalls, FUNNEL_PERIODIC_PRINT_INTERVAL)) {
@@ -373,7 +381,7 @@ public final class FacetLightCache {
             }
             return raised;
         } finally {
-            org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("lightCache");
+            if (lightCacheBracket) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("lightCache");
         }
     }
 
@@ -509,7 +517,15 @@ public final class FacetLightCache {
 
     /** {@code Entity#getBrightness}: same column check, {@code getLightBrightness} at eye height. */
     public static float entityBrightness(World world, double posX, double posYEye, double posZ) {
-        org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("lightCache");
+        // Guarded like TerrainDrawStage's per-section brackets: with the timings and the
+        // opt-in call counts both off, the bracket open/close are no-ops for this name
+        // (it never classifies and is not gui/screen) yet still pay the identity checks
+        // and an enabled() re-read (five volatile fields) on every call. Reading both
+        // switches once per call and skipping the pair when both are off is
+        // behaviour-identical: with either on, the bracket runs exactly as before.
+        boolean lightCacheBracket = org.soutalab.facet.vulkan.FramePassTimings.enabled()
+                || org.soutalab.facet.vulkan.FramePassTimings.countsCallsEnabled();
+        if (lightCacheBracket) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("lightCache");
         try {
             if (!ENABLED || world == null || !world.isRemote || !isClientMainThread()) {
                 BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos(
@@ -549,7 +565,7 @@ public final class FacetLightCache {
             }
             return value;
         } finally {
-            org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("lightCache");
+            if (lightCacheBracket) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("lightCache");
         }
     }
 
