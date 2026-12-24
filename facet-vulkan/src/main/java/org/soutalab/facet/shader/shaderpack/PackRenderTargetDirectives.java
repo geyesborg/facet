@@ -11,6 +11,7 @@ import org.soutalab.facet.shader.model.InternalTextureFormat;
 import org.joml.Vector4f;
 
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -87,7 +88,18 @@ public class PackRenderTargetDirectives {
 	}
 
 	public Map<Integer, RenderTargetSettings> getRenderTargetSettings() {
-		return Collections.unmodifiableMap(renderTargetSettings);
+		// A deep-copied snapshot, not an unmodifiable view over the live
+		// table: the view blocked map writes but not movement, so a later
+		// acceptDirectives rewrote the format/clear answers a consumer had
+		// already read, and the clear-colour vector inside each settings
+		// object was the table's own, writable by any holder. Iteration
+		// order matches the table's at call time. Callers are pack-compile
+		// time only, so copying at most MAX_COLOR_BUFFERS entries is cheap
+		// and needs no cache to keep in sync with directive acceptance.
+		Map<Integer, RenderTargetSettings> snapshot = new LinkedHashMap<>();
+		renderTargetSettings.forEach((index, settings) ->
+				snapshot.put(index, new RenderTargetSettings(settings)));
+		return Collections.unmodifiableMap(snapshot);
 	}
 
 	public void acceptDirectives(DirectiveHolder directives) {
@@ -180,7 +192,9 @@ public class PackRenderTargetDirectives {
 		}
 
 		public Optional<Vector4f> getClearColor() {
-			return Optional.ofNullable(clearColor);
+			// A copy: Vector4f is mutable, so handing out the field itself
+			// let any holder rewrite this buffer's clear colour in place.
+			return clearColor == null ? Optional.empty() : Optional.of(new Vector4f(clearColor));
 		}
 
 		@Override
