@@ -1,5 +1,6 @@
 package org.soutalab.facet.vulkan.pack;
 
+import it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkDescriptorImageInfo;
@@ -36,9 +37,7 @@ import org.soutalab.facet.vulkan.shader.ModShaderCompiler;
 
 import java.nio.ByteBuffer;
 import java.nio.LongBuffer;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 import static org.lwjgl.vulkan.VK10.VK_COMPARE_OP_ALWAYS;
 import static org.lwjgl.vulkan.VK10.VK_CULL_MODE_NONE;
@@ -144,7 +143,18 @@ final class PackMainDepthSeed implements AutoCloseable {
     private long[] descriptorSets = new long[0];
     private long vertModule = VK_NULL_HANDLE;
     private long fragModule = VK_NULL_HANDLE;
-    private final Map<Integer, Long> pipelinesByDepthFormat = new HashMap<>();
+    // Primitive table (#1822 seat 72): pipelineFor reads this on every
+    // depth-seed record, so the boxed HashMap paid an Integer box for the
+    // depth format and a Long unbox for the handle on each of those reads.
+    // The absent sentinel is -1, never a handle, so even a recorded
+    // VK_NULL_HANDLE would answer exactly as the boxed table answered it.
+    private final Int2LongOpenHashMap pipelinesByDepthFormat = newPipelineTable();
+
+    private static Int2LongOpenHashMap newPipelineTable() {
+        Int2LongOpenHashMap table = new Int2LongOpenHashMap();
+        table.defaultReturnValue(-1L);
+        return table;
+    }
 
     PackMainDepthSeed(VulkanContext context) {
         this.context = context;
@@ -361,8 +371,8 @@ final class PackMainDepthSeed implements AutoCloseable {
     }
 
     private long pipelineFor(int depthFormat) {
-        Long cached = pipelinesByDepthFormat.get(depthFormat);
-        if (cached != null) {
+        long cached = pipelinesByDepthFormat.get(depthFormat);
+        if (cached != -1L) {
             return cached;
         }
         VkDevice device = context.device();
