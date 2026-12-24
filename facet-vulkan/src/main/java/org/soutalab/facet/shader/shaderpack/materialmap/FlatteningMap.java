@@ -447,6 +447,17 @@ public final class FlatteningMap {
         // entry (stone_pressure_plate:powered=true) fell back to that
         // identity entry and silently widened to both metadata values.
         pressurePlateStates("stone_pressure_plate", "stone_pressure_plate");
+        // Weighted plates kept their names in 1.12.2 and their metadata
+        // is the power level itself, so a plain entry already resolves
+        // by identity; without state rows a predicate entry
+        // (light_weighted_pressure_plate:power=5) fell back to that
+        // identity entry and silently widened to all 16 metadata values.
+        for (int power = 0; power <= 15; power++) {
+            state("light_weighted_pressure_plate", "power", String.valueOf(power),
+                    entryMetas("light_weighted_pressure_plate", power));
+            state("heavy_weighted_pressure_plate", "power", String.valueOf(power),
+                    entryMetas("heavy_weighted_pressure_plate", power));
+        }
         pumpkinFacingStates("carved_pumpkin", "pumpkin");
         pumpkinFacingStates("jack_o_lantern", "lit_pumpkin");
         anvilFacingStates("anvil", 0);
