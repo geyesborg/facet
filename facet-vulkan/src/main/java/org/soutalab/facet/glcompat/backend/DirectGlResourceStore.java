@@ -1595,9 +1595,17 @@ final class DirectGlResourceStore {
                 floatParamOr(rec, GL_TEXTURE_MAX_ANISOTROPY_EXT, 1.0f));
     }
 
-    /** The exact recorded float for a pname, or GL's initial value when never set. */
+    /**
+     * The exact recorded float for a pname, or GL's initial value when never set.
+     * One probe: {@code getOrDefault} answers the recorded value when present and
+     * the fallback when absent, which is the whole question here - a recorded
+     * value equal to the fallback answers the same either way, so no
+     * absent-vs-recorded distinction is needed (unlike the sampler cross-ledger
+     * fallback and the max/base-level forwards, which keep {@code containsKey}).
+     * The int parameters in {@link #samplerParamsOf} already read this way.
+     */
     private static float floatParamOr(DirectGlRecords.Texture rec, int pname, float fallback) {
-        return rec.floatParams.containsKey(pname) ? rec.floatParams.get(pname) : fallback;
+        return rec.floatParams.getOrDefault(pname, fallback);
     }
 
     /** Pushes a sampled image's sampler parameters to the sink, when they change or land. */
