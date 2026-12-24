@@ -7,7 +7,7 @@
 <p align="center">A full Vulkan renderer for Minecraft 1.12.2 on CleanroomMC.</p>
 
 <p align="center">
-  <a href="https://github.com/souta-lab/facet/releases"><img alt="Release" src="https://img.shields.io/github/v/release/souta-lab/facet?include_prereleases&style=for-the-badge&logo=github&label=release&color=24292f"></a>
+  <a href="https://github.com/souta-lab/facet/releases"><img alt="Status: pre-release (no supported release yet)" src="https://img.shields.io/badge/status-pre--release%20(no%20supported%20release%20yet)-B45309?style=for-the-badge&logo=github"></a>
   <a href="https://jitpack.io/#souta-lab/facet"><img alt="JitPack" src="https://img.shields.io/jitpack/version/com.github.souta-lab/facet?style=for-the-badge&logo=jitpack&logoColor=white"></a>
   <a href="#requirements"><img alt="Minecraft 1.12.2" src="https://img.shields.io/badge/Minecraft-1.12.2-3C8527?style=for-the-badge&logo=minecraft&logoColor=white"></a>
   <a href="#requirements"><img alt="CleanroomMC 0.7+" src="https://img.shields.io/badge/CleanroomMC-0.7%2B-7B42BC?style=for-the-badge"></a>
