@@ -13,7 +13,7 @@ import org.anarres.cpp.Token;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -284,7 +284,12 @@ public class PropertiesPreprocessor {
 	}
 
 	private static Map<String, String> getStringValues(ShaderPackOptions shaderPackOptions) {
-		Map<String, String> stringValues = new HashMap<>();
+		// LinkedHashMap: iteration feeds the macro list (hence the
+		// preprocessed-source cache key digest), the addMacro order and
+		// bad-macro warning order, so it must follow getStringOptions()
+		// order the way getBooleanValues follows boolean order, not
+		// re-scramble it into hash-bucket order.
+		Map<String, String> stringValues = new LinkedHashMap<>();
 
 		shaderPackOptions.getOptionSet().getStringOptions().forEach(
 				(optionName, value) -> stringValues.put(optionName, shaderPackOptions.getOptionValues().getStringValueOrDefault(optionName)));
