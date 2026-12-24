@@ -1,5 +1,7 @@
 package org.soutalab.facet.vulkan.terrain.lane4;
 
+import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
+
 import org.joml.Matrix4f;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VK10;
@@ -69,8 +71,6 @@ import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.nio.LongBuffer;
-import java.util.HashMap;
-import java.util.Map;
 
 /**
  * Lane 4 Vulkan 1.3 frontend (DESIGN-LANE4 §1.2, §2.3, §3.1, §3.2, D-L4-1..6):
@@ -156,10 +156,91 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
     private final boolean dumpTiles;
     private final int lightDebug;
 
-    private record VanillaPipelineKey(int colorFormat, int depthFormat, boolean translucent, boolean reversedDepth) {}
-    private record PackPipelineKey(int colorFormat, boolean translucent) {}
-    private final Map<VanillaPipelineKey, Long> vanillaPipelines = new HashMap<>();
-    private final Map<PackPipelineKey, Long> packPipelines = new HashMap<>();
+    // Pipeline tables probed per LOD pass per frame (opaque + translucent, vanilla
+    // and pack). The keys are mutable so one reusable probe per table answers the
+    // hit path with no record allocation and no boxed Long to unbox; a stored key
+    // is a fresh snapshot that is never mutated after insertion, and the probe
+    // itself is never inserted. Equality is field-for-field, exactly the records
+    // these replace. Same single recording thread the plain HashMaps assumed.
+    static final class VanillaPipelineKey {
+        private int colorFormat;
+        private int depthFormat;
+        private boolean translucent;
+        private boolean reversedDepth;
+
+        VanillaPipelineKey() {}
+
+        VanillaPipelineKey(int colorFormat, int depthFormat, boolean translucent, boolean reversedDepth) {
+            set(colorFormat, depthFormat, translucent, reversedDepth);
+        }
+
+        VanillaPipelineKey set(int colorFormat, int depthFormat, boolean translucent, boolean reversedDepth) {
+            this.colorFormat = colorFormat;
+            this.depthFormat = depthFormat;
+            this.translucent = translucent;
+            this.reversedDepth = reversedDepth;
+            return this;
+        }
+
+        VanillaPipelineKey snapshot() {
+            return new VanillaPipelineKey(colorFormat, depthFormat, translucent, reversedDepth);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof VanillaPipelineKey key
+                    && colorFormat == key.colorFormat
+                    && depthFormat == key.depthFormat
+                    && translucent == key.translucent
+                    && reversedDepth == key.reversedDepth;
+        }
+
+        @Override
+        public int hashCode() {
+            int hash = colorFormat;
+            hash = 31 * hash + depthFormat;
+            hash = 31 * hash + Boolean.hashCode(translucent);
+            return 31 * hash + Boolean.hashCode(reversedDepth);
+        }
+    }
+
+    static final class PackPipelineKey {
+        private int colorFormat;
+        private boolean translucent;
+
+        PackPipelineKey() {}
+
+        PackPipelineKey(int colorFormat, boolean translucent) {
+            set(colorFormat, translucent);
+        }
+
+        PackPipelineKey set(int colorFormat, boolean translucent) {
+            this.colorFormat = colorFormat;
+            this.translucent = translucent;
+            return this;
+        }
+
+        PackPipelineKey snapshot() {
+            return new PackPipelineKey(colorFormat, translucent);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof PackPipelineKey key
+                    && colorFormat == key.colorFormat
+                    && translucent == key.translucent;
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * colorFormat + Boolean.hashCode(translucent);
+        }
+    }
+
+    private final Object2LongOpenHashMap<VanillaPipelineKey> vanillaPipelines = new Object2LongOpenHashMap<>();
+    private final Object2LongOpenHashMap<PackPipelineKey> packPipelines = new Object2LongOpenHashMap<>();
+    private final VanillaPipelineKey vanillaPipelineProbe = new VanillaPipelineKey();
+    private final PackPipelineKey packPipelineProbe = new PackPipelineKey();
 
     // Pack ON transient lodDepth (0 MB when packs are OFF; §3.2 / §4.2)
     private TransientAttachmentSlab lodDepthSlab;
@@ -1167,16 +1248,30 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
     }
 
     private long vanillaPipelineFor(int colorFormat, int depthFormat, boolean translucent, boolean zeroToOne) {
-        return vanillaPipelines.computeIfAbsent(
-                new VanillaPipelineKey(colorFormat, depthFormat, translucent, zeroToOne),
-                k -> createGraphicsPipeline(k.colorFormat(), k.depthFormat(), fragVanillaModule, k.translucent(),
-                        false, lodDepthCompareOp(k.reversedDepth())));
+        VanillaPipelineKey probe = vanillaPipelineProbe.set(colorFormat, depthFormat, translucent, zeroToOne);
+        long cached = vanillaPipelines.getLong(probe);
+        // 0 is both the absent answer and VK_NULL_HANDLE; the containsKey probe
+        // runs only on that answer, so a cached 0 stays cached exactly as the
+        // boxed computeIfAbsent kept it, and the hit path stays one probe.
+        if (cached != 0L || vanillaPipelines.containsKey(probe)) {
+            return cached;
+        }
+        long pipeline = createGraphicsPipeline(colorFormat, depthFormat, fragVanillaModule, translucent,
+                false, lodDepthCompareOp(zeroToOne));
+        vanillaPipelines.put(probe.snapshot(), pipeline);
+        return pipeline;
     }
 
     private long packPipelineFor(int colorFormat, boolean translucent) {
-        return packPipelines.computeIfAbsent(new PackPipelineKey(colorFormat, translucent),
-                k -> createGraphicsPipeline(k.colorFormat(), VK10.VK_FORMAT_D32_SFLOAT,
-                        fragPackModule, k.translucent(), true, VK10.VK_COMPARE_OP_LESS_OR_EQUAL));
+        PackPipelineKey probe = packPipelineProbe.set(colorFormat, translucent);
+        long cached = packPipelines.getLong(probe);
+        if (cached != 0L || packPipelines.containsKey(probe)) {
+            return cached;
+        }
+        long pipeline = createGraphicsPipeline(colorFormat, VK10.VK_FORMAT_D32_SFLOAT,
+                fragPackModule, translucent, true, VK10.VK_COMPARE_OP_LESS_OR_EQUAL);
+        packPipelines.put(probe.snapshot(), pipeline);
+        return pipeline;
     }
 
     private long createGraphicsPipeline(int colorFormat, int depthFormat,
@@ -1502,11 +1597,11 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
             lodDepthSlab.close();
             lodDepthSlab = null;
         }
-        for (Long p : vanillaPipelines.values()) {
+        for (long p : vanillaPipelines.values()) {
             VK10.vkDestroyPipeline(context.device(), p, null);
         }
         vanillaPipelines.clear();
-        for (Long p : packPipelines.values()) {
+        for (long p : packPipelines.values()) {
             VK10.vkDestroyPipeline(context.device(), p, null);
         }
         packPipelines.clear();
