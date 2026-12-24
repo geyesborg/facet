@@ -64,9 +64,11 @@ final class DirectGlBlockBuffers {
                 target = GL_SHADER_STORAGE_BUFFER;
             } else {
                 target = GL_UNIFORM_BUFFER;
-                if (program.uniformBlockBindingPoints.containsKey(uniformIndex)) {
-                    ledgerPoint = program.uniformBlockBindingPoints.get(uniformIndex);
-                }
+                // One probe: the ledger's default return is -1, which guestBindingPoint
+                // already reads as "no entry" (declared point, else 0) -- and a stored
+                // negative binding takes that same fallback, so the sentinel cannot
+                // change an outcome, while a stored 0 stays a real assignment.
+                ledgerPoint = program.uniformBlockBindingPoints.get(uniformIndex);
                 uniformIndex++;
             }
             int point = guestBindingPoint(block, ledgerPoint);

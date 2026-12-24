@@ -290,11 +290,19 @@ final class DirectGlRecords {
          * Guest binding points by uniform block index, as glUniformBlockBinding assigned
          * them. Primitive: {@code DirectGlBlockBuffers.resolve} reads this ledger once per
          * uniform block on every draw/dispatch, and block indices and binding points past
-         * the Integer cache made the boxed form allocate per lookup. Absence is read
-         * through {@code containsKey}: the primitive {@code get} answers 0 for an absent
-         * index, and binding point 0 is a real assignment, so the two must not be conflated.
+         * the Integer cache made the boxed form allocate per lookup. Absence answers -1
+         * (the map's default return), never 0: binding point 0 is a real assignment, and
+         * {@code DirectGlBlockBuffers.guestBindingPoint} already treats every negative
+         * ledger value -- absent or a stored negative binding alike -- as no entry, so
+         * one {@code get} probe per block answers the whole question.
          */
-        final Int2IntOpenHashMap uniformBlockBindingPoints = new Int2IntOpenHashMap();
+        final Int2IntOpenHashMap uniformBlockBindingPoints = newUniformBlockBindingPoints();
+
+        private static Int2IntOpenHashMap newUniformBlockBindingPoints() {
+            Int2IntOpenHashMap map = new Int2IntOpenHashMap();
+            map.defaultReturnValue(-1);
+            return map;
+        }
     }
 
     static final class Attrib {
