@@ -163,6 +163,13 @@ public final class VanillaBlockTags {
         // (metas 1-3), the empty cauldron is meta 0.
         putEach(tags, "cauldrons", "cauldron", "water_cauldron");
         putEach(tags, "anvil", "anvil", "chipped_anvil", "damaged_anvil");
+        // Vanilla wart_blocks / soul_speed_blocks tags: modern vanilla
+        // also carries warped_wart_block and soul_soil, both 1.16
+        // blocks with no 1.12.2 equivalent, so each row keeps only
+        // its 1.12.2 member (both resolve by identity, no flattening
+        // row needed).
+        putEach(tags, "wart_blocks", "nether_wart_block");
+        putEach(tags, "soul_speed_blocks", "soul_sand");
         putEach(tags, "stone_bricks", "stone_bricks", "mossy_stone_bricks",
                 "cracked_stone_bricks", "chiseled_stone_bricks");
         putEach(tags, "base_stone_overworld", "stone", "granite",
