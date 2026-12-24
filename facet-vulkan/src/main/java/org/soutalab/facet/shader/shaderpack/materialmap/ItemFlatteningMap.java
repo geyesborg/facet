@@ -93,6 +93,21 @@ public final class ItemFlatteningMap {
         // unmarked, like the melon pair above.
         simple("map", "filled_map");
         simple("empty_map", "map");
+
+        // Gold tools and armour were gold_* in 1.12.2 and became
+        // golden_* with the flattening. The names that were already
+        // golden then (golden_apple, golden_carrot,
+        // golden_horse_armor) and the ones that stayed gold
+        // (gold_ingot, gold_nugget) need no rows.
+        simple("gold_sword", "golden_sword");
+        simple("gold_shovel", "golden_shovel");
+        simple("gold_pickaxe", "golden_pickaxe");
+        simple("gold_axe", "golden_axe");
+        simple("gold_hoe", "golden_hoe");
+        simple("gold_helmet", "golden_helmet");
+        simple("gold_chestplate", "golden_chestplate");
+        simple("gold_leggings", "golden_leggings");
+        simple("gold_boots", "golden_boots");
     }
 
     private ItemFlatteningMap() {

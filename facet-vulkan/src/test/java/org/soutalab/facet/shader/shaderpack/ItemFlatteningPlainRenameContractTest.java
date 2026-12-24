@@ -25,7 +25,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * {@code dragons_breath}, and the block-side renames
  * {@code dirt_path}/{@code nether_quartz_ore}/{@code snow_block} had
  * no item counterpart. The map pair swaps which name is unmarked,
- * like the existing melon pair.
+ * like the existing melon pair. The gold tools and armour were
+ * {@code gold_*} in 1.12.2 and became {@code golden_*} with the
+ * flattening, and likewise had no rows.
  */
 class ItemFlatteningPlainRenameContractTest {
 
@@ -69,6 +71,44 @@ class ItemFlatteningPlainRenameContractTest {
         // The layer keeps its own legacy name; naming the block must
         // not claim it.
         assertEquals(-1, itemId(idMap, "snow_layer"));
+    }
+
+    @Test
+    void goldenToolsAndArmourResolveToGoldNames(@TempDir Path tempDir) throws IOException {
+        IdMap idMap = idMap(tempDir,
+                "item.10036=minecraft:golden_sword minecraft:golden_shovel "
+                        + "minecraft:golden_pickaxe minecraft:golden_axe "
+                        + "minecraft:golden_hoe\n"
+                        + "item.10037=minecraft:golden_helmet "
+                        + "minecraft:golden_chestplate minecraft:golden_leggings "
+                        + "minecraft:golden_boots\n"
+                        + "item.10038=minecraft:golden_horse_armor "
+                        + "minecraft:gold_ingot\n");
+
+        assertEquals(10036, itemId(idMap, "gold_sword"));
+        assertEquals(10036, itemId(idMap, "gold_shovel"));
+        assertEquals(10036, itemId(idMap, "gold_pickaxe"));
+        assertEquals(10036, itemId(idMap, "gold_axe"));
+        assertEquals(10036, itemId(idMap, "gold_hoe"));
+        assertEquals(10037, itemId(idMap, "gold_helmet"));
+        assertEquals(10037, itemId(idMap, "gold_chestplate"));
+        assertEquals(10037, itemId(idMap, "gold_leggings"));
+        assertEquals(10037, itemId(idMap, "gold_boots"));
+        // Already golden / still gold in 1.12.2: identity only, the
+        // golden_ prefix must not invent gold_horse_armor.
+        assertEquals(10038, itemId(idMap, "golden_horse_armor"));
+        assertEquals(10038, itemId(idMap, "gold_ingot"));
+        assertEquals(-1, itemId(idMap, "gold_horse_armor"));
+    }
+
+    @Test
+    void explicitLegacyGoldEntryWinsOverGoldenRename(@TempDir Path tempDir)
+            throws IOException {
+        IdMap idMap = idMap(tempDir,
+                "item.10039=minecraft:golden_sword\n"
+                        + "item.10040=minecraft:gold_sword\n");
+
+        assertEquals(10040, itemId(idMap, "gold_sword"));
     }
 
     @Test
