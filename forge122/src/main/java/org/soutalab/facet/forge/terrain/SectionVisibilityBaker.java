@@ -17,6 +17,24 @@ import org.soutalab.facet.core.geometry.SectionDesc;
  */
 final class SectionVisibilityBaker {
 
+    /**
+     * Kill switch ({@code -Dfacet.debug.probes=facet.lane1.noTightYBounds=true}): leave the
+     * tight Y bounds unbaked so every consumer (GPU cull/draw shaders and the CPU frustum
+     * path, all of which read the bounds through {@link SectionDesc}) falls back to the full
+     * [0, 16] section height. Latched once at class init: {@link #bake} runs per section
+     * mesh on the worker threads, and re-reading the probe there paid a synchronized
+     * {@code System.getProperty} lookup plus the token lookup and switch parse on every
+     * non-empty section, for a launch-time {@code -D} that cannot change under a running
+     * game. While the switch is off the only cost per bake is this static-final read.
+     */
+    private static final boolean TIGHT_Y_BOUNDS_ENABLED = tightYBoundsEnabled(
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.lane1.noTightYBounds"));
+
+    /** The kill switch over its probe answer: tight bounds bake unless the probe disables them. */
+    static boolean tightYBoundsEnabled(boolean noTightYBoundsProbe) {
+        return !noTightYBoundsProbe;
+    }
+
     private static final int INNER = 16;
     private static final int CELL_COUNT = INNER * INNER * INNER; // 4096
     private static final int MIN_OPAQUE_CUT = 256; // 16x16 minimum face-separating wall
@@ -113,11 +131,8 @@ final class SectionVisibilityBaker {
         }
 
         // Pad tight Y bounds by 1 block above/below to conservatively cover overhanging models.
-        // Kill switch (-Dfacet.debug.probes=facet.lane1.noTightYBounds=true): leave the bounds
-        // unbaked so every consumer (GPU cull/draw shaders and the CPU frustum path, all of which
-        // read the bounds through SectionDesc) falls back to the full [0, 16] section height.
-        int yBoundsBits = (maxNonAirY >= 0
-                && !org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.lane1.noTightYBounds"))
+        // The kill switch is the class-init latch above, not a per-bake probe read.
+        int yBoundsBits = (maxNonAirY >= 0 && TIGHT_Y_BOUNDS_ENABLED)
                 ? SectionDesc.packYBounds(Math.max(0, minNonAirY - 1), Math.min(15, maxNonAirY + 1))
                 : 0;
         return visMask
