@@ -170,6 +170,16 @@ public final class VanillaBlockTags {
         // row needed).
         putEach(tags, "wart_blocks", "nether_wart_block");
         putEach(tags, "soul_speed_blocks", "soul_sand");
+        // Vanilla soul_fire_base_blocks / wither_summon_base_blocks
+        // tags: modern vanilla carries soul_sand + soul_soil in
+        // both; soul_soil is a 1.16 block with no 1.12.2 equivalent,
+        // so each row keeps only soul_sand (identity, as above).
+        // Vanilla mushroom_grow_block is mycelium + podzol plus the
+        // 1.16 crimson/warped nylium, omitted the same way; podzol
+        // reaches dirt meta 2 through its flattening row.
+        putEach(tags, "soul_fire_base_blocks", "soul_sand");
+        putEach(tags, "wither_summon_base_blocks", "soul_sand");
+        putEach(tags, "mushroom_grow_block", "mycelium", "podzol");
         putEach(tags, "stone_bricks", "stone_bricks", "mossy_stone_bricks",
                 "cracked_stone_bricks", "chiseled_stone_bricks");
         putEach(tags, "base_stone_overworld", "stone", "granite",
