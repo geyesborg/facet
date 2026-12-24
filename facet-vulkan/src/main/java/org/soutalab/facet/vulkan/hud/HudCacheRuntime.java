@@ -607,9 +607,14 @@ public final class HudCacheRuntime {
      * current thread's stack, or {@code null} while the census is disabled (the
      * recorder calls this at group open; the stack then describes the draw, not
      * the flush that closes the group).
+     * <p>
+     * Also {@code null}, without walking the stack, for a group the caller split never files: one that opens
+     * outside the gui section ({@code guiSection} false), or one an element window already names. The cache is on
+     * by default and the recorder asks for every group it opens, the world's included, so an ungated walk is paid
+     * per sky, cloud, fire, item and particle group in normal play.
      */
-    public static synchronized String currentCallerKey() {
-        if (!enabled) {
+    public static synchronized String currentCallerKey(boolean guiSection, int elementSlot) {
+        if (!enabled || !guiSection || elementSlot != NO_ELEMENT) {
             return null;
         }
         return callerKeyForStack(Thread.currentThread().getStackTrace());
