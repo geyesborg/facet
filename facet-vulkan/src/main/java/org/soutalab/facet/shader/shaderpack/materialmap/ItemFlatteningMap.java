@@ -90,6 +90,18 @@ public final class ItemFlatteningMap {
         // Oak was the unmarked boat too: the other species already
         // carry their modern names.
         simple("boat", "oak_boat");
+        // The species added after the original six have no 1.12.2
+        // item at all: mangrove (1.19), cherry and the bamboo raft
+        // (1.20) and pale oak (1.21.4). They collapse onto the plain
+        // boat item the way EntityFlatteningMap collapses the same
+        // four entity names onto the one boat entity; an explicit
+        // boat entry still wins (putIfAbsent). The chest boats/raft
+        // stay out: a distinct modern item with no 1.12.2
+        // counterpart, so collapsing them is a maintainer call.
+        simple("boat", "mangrove_boat");
+        simple("boat", "cherry_boat");
+        simple("boat", "pale_oak_boat");
+        simple("boat", "bamboo_raft");
         simple("book_and_quill", "writable_book");
         // The eye was eye_of_ender as an item in 1.12.2 and became
         // ender_eye with the flattening; eye_of_ender is the modern
