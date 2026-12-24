@@ -534,7 +534,7 @@ public final class TerrainSectionStore {
         }
         return doUpload(sectionX, sectionY, sectionZ, raw.sectionFlags(), raw.axisCounts(), raw.generalCounts(),
                 raw.concatenatedAux(), raw.midTexCoords(),
-                raw.midBlockColumn(), raw.preparedFaceCounts(), new LegacyUploadIO(lightWriter, new LayerWriter() {
+                raw.midBlockColumn(), raw.preparedFaceCounts(), new LegacyUploadIO(lightWriter, raw.precomputedClusterBounds(), new LayerWriter() {
                     @Override
                     public void writeAxis(MemorySegment segment, int layer, int quadCursor, int count) {
                         if (count == 0) {
@@ -578,7 +578,7 @@ public final class TerrainSectionStore {
                     }
                     // columnsAdopted=true: the three concatenated columns above were
                     // built fresh for this call and are adopted, not cloned (#1822 next41).
-                }, raw.precomputedClusterBounds()), timelineValue, true);
+                }), timelineValue, true);
     }
 
     /** {@link #uploadCapped} outcome: the section was uploaded. */
@@ -781,10 +781,10 @@ public final class TerrainSectionStore {
         private MemorySegment lightSegment;
 
         LegacyUploadIO(LightWriter lightWriter, LayerWriter writer) {
-            this(lightWriter, writer, null);
+            this(lightWriter, null, writer);
         }
 
-        LegacyUploadIO(LightWriter lightWriter, LayerWriter writer, int[] precomputedClusterBounds) {
+        LegacyUploadIO(LightWriter lightWriter, int[] precomputedClusterBounds, LayerWriter writer) {
             this.lightWriter = lightWriter;
             this.writer = writer;
             this.precomputedClusterBounds = precomputedClusterBounds;
