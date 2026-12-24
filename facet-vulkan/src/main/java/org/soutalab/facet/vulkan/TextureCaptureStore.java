@@ -234,8 +234,7 @@ public final class TextureCaptureStore {
                 if (!capture.gamePixels || capture.patched) {
                     continue;
                 }
-                if (!this.suppliedSerials.containsKey(candidateKey)
-                        || this.suppliedSerials.get(candidateKey) != capture.serial) {
+                if (!suppliedAtCurrentSerial(candidateKey, capture)) {
                     continue;
                 }
                 int textureName = (int) (candidateKey >> 16);
@@ -304,6 +303,19 @@ public final class TextureCaptureStore {
      */
     private final it.unimi.dsi.fastutil.longs.Long2LongMap suppliedSerials =
             new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap();
+
+    /**
+     * Whether a mirror has taken this capture at its current serial, answered with one map probe.
+     * The absent answer needs no separate {@code containsKey} probe: every live capture's serial
+     * comes from {@code texUploadSerial.incrementAndGet()} over a counter that starts (and, in
+     * {@link #clear()}, resets together with this map and the captures) at 0, so a live serial is
+     * always at least 1, while the map's absent value is its default 0 - absent therefore already
+     * reads as "not supplied at this serial", and a recorded stale serial compares unequal as
+     * before. Callers hold this map's monitor, as at both call sites.
+     */
+    private boolean suppliedAtCurrentSerial(long key, TexCapture capture) {
+        return this.suppliedSerials.get(key) == capture.serial;
+    }
     /**
      * Patches a level could not hold at full extent - the budget below - stay in a per-level backlog, which
      * the mirror path replays as region writes. This is how a big atlas fills at all: its sprite uploads are
@@ -2485,7 +2497,7 @@ public final class TextureCaptureStore {
                 if (pending != null && !pending.isEmpty()) {
                     continue;
                 }
-                if (!this.suppliedSerials.containsKey(key) || this.suppliedSerials.get(key) != capture.serial) {
+                if (!suppliedAtCurrentSerial(key, capture)) {
                     continue;
                 }
                 int textureName = (int) (key >> 16);
