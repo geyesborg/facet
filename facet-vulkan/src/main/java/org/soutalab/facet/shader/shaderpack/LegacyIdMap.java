@@ -85,8 +85,11 @@ public class LegacyIdMap {
         // reported no id while grass reported 31.
         put(blockIdMap, 31, "grass", "fern", "seagrass", "sweet_berry_bush");
 
-        // The wheat id also covers the other two field crops.
-        put(blockIdMap, 59, "wheat", "carrots", "potatoes");
+        // The wheat id also covers the other field crops. Beetroots
+        // is the fourth one (its own legacy id was 207, as carrots
+        // and potatoes were 141/142); without it beetroots reported
+        // no id while the other three reported 59.
+        put(blockIdMap, 59, "wheat", "carrots", "potatoes", "beetroots");
 
         // Small flowers.
         put(blockIdMap, 37, "dandelion", "poppy", "blue_orchid", "allium",
