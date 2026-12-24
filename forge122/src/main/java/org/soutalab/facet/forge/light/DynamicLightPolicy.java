@@ -1,5 +1,8 @@
 package org.soutalab.facet.forge.light;
 
+import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
+
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -40,37 +43,55 @@ public final class DynamicLightPolicy {
     public static final int MAX_LEVEL = 15;
 
     private final boolean[] categoryEnabled = new boolean[Category.values().length];
+    /*
+     * The three override tables are primitive-valued (perf seat 91 under #1822): the
+     * gather asks itemOverride for every carried stack of every in-range entity, every
+     * frame, and the meta table's boxed get(meta) boxed the metadata on each ask once
+     * any override was configured. Levels clamp to 0..15 at parse, so -1 is free to
+     * mean absent as each table's default return value and a stored 0 stays the real
+     * suppressing level it was. No consumer iterates these tables, so no order is owed.
+     */
     /** Item-wide overrides by item key; the meta-specific entries live in {@link #itemMetaOverrides}. */
-    private final Map<String, Integer> itemOverrides;
+    private final Object2IntOpenHashMap<String> itemOverrides;
     /** Meta-specific overrides by item key, then metadata value. */
-    private final Map<String, Map<Integer, Integer>> itemMetaOverrides;
-    private final Map<String, Integer> entityOverrides;
+    private final LinkedHashMap<String, Int2IntOpenHashMap> itemMetaOverrides;
+    private final Object2IntOpenHashMap<String> entityOverrides;
 
     private DynamicLightPolicy(Map<String, Integer> itemOverrides, Map<String, Integer> entityOverrides) {
         // Split the parsed item entries once, here, so the per-frame lookup
         // never builds the "key@meta" string the flat parsed form keys on:
         // the gather asks itemOverride for every carried stack of every
         // in-range entity, every frame, overrides configured or not.
-        Map<String, Integer> wide = new LinkedHashMap<>();
-        Map<String, Map<Integer, Integer>> byMeta = new LinkedHashMap<>();
+        Object2IntOpenHashMap<String> wide = new Object2IntOpenHashMap<>();
+        wide.defaultReturnValue(-1);
+        LinkedHashMap<String, Int2IntOpenHashMap> byMeta = new LinkedHashMap<>();
         for (Map.Entry<String, Integer> entry : itemOverrides.entrySet()) {
             String key = entry.getKey();
             int at = key.lastIndexOf('@');
             if (at > 0) {
                 try {
                     int meta = Integer.parseInt(key.substring(at + 1));
-                    byMeta.computeIfAbsent(key.substring(0, at), item -> new LinkedHashMap<>())
-                            .put(meta, entry.getValue());
+                    byMeta.computeIfAbsent(key.substring(0, at), item -> {
+                                Int2IntOpenHashMap metas = new Int2IntOpenHashMap();
+                                metas.defaultReturnValue(-1);
+                                return metas;
+                            })
+                            .put(meta, entry.getValue().intValue());
                     continue;
                 } catch (NumberFormatException notAMeta) {
                     // Not a meta suffix; fall through and keep the key whole.
                 }
             }
-            wide.put(key, entry.getValue());
+            wide.put(key, entry.getValue().intValue());
         }
         this.itemOverrides = wide;
         this.itemMetaOverrides = byMeta;
-        this.entityOverrides = entityOverrides;
+        Object2IntOpenHashMap<String> entities = new Object2IntOpenHashMap<>();
+        entities.defaultReturnValue(-1);
+        for (Map.Entry<String, Integer> entry : entityOverrides.entrySet()) {
+            entities.put(entry.getKey(), entry.getValue().intValue());
+        }
+        this.entityOverrides = entities;
     }
 
     /** A policy with every category on and no overrides: the pre-group-3 gather. */
@@ -127,15 +148,14 @@ public final class DynamicLightPolicy {
                 break;
             }
         }
-        Map<Integer, Integer> byMeta = this.itemMetaOverrides.get(itemKey);
+        Int2IntOpenHashMap byMeta = this.itemMetaOverrides.get(itemKey);
         if (byMeta != null) {
-            Integer specific = byMeta.get(meta);
-            if (specific != null) {
+            int specific = byMeta.get(meta);
+            if (specific >= 0) {
                 return specific;
             }
         }
-        Integer general = this.itemOverrides.get(itemKey);
-        return general == null ? -1 : general;
+        return this.itemOverrides.getInt(itemKey);
     }
 
     /** The override level for an entity registry name, or -1 when no entry names it. */
@@ -143,8 +163,7 @@ public final class DynamicLightPolicy {
         if (entityKey == null || this.entityOverrides.isEmpty()) {
             return -1;
         }
-        Integer level = this.entityOverrides.get(asciiLower(entityKey));
-        return level == null ? -1 : level;
+        return this.entityOverrides.getInt(asciiLower(entityKey));
     }
 
     /** How many usable item entries a list carries (diagnostics and tests). */
