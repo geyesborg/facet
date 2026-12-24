@@ -111,9 +111,23 @@ public final class TextureParameterRecord {
         return this.texParamVersions[textureName];
     }
 
-    /** Recorded values, keyed {@code (textureName << 32) | pname}. Bounded: past the limit the call is counted. */
-    private final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap texParams =
-            new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
+    /**
+     * Recorded values, keyed {@code (textureName << 32) | pname}. Bounded: past the limit the call is counted.
+     * The map's default return is -1, the absent answer {@link #recordedValue} already promises, so that
+     * reader answers with one {@code get} instead of a {@code containsKey} probe followed by a {@code get}
+     * probe. A stored -1 reads back -1 exactly as it did through the guarded form, and every other reader
+     * of this map either guards with {@code containsKey} ({@link #valueOrDefault}, {@link #isRecorded},
+     * the setters' cap checks) or reads keys taken from the map itself ({@link #summary}), so no other
+     * answer changes.
+     */
+    private final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap texParams = newTexParams();
+
+    private static it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap newTexParams() {
+        it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap map =
+                new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
+        map.defaultReturnValue(-1);
+        return map;
+    }
     /**
      * The float side-record for {@link #isFloatPname} pnames, same key shape and cap as the int
      * record. A fractional bias (-0.5), LOD bound (2.5) or anisotropy (1.5) rounded into the int
@@ -379,8 +393,8 @@ public final class TextureParameterRecord {
         if (textureName <= 0) {
             return -1;
         }
-        long key = texParamKey(textureName, pname);
-        return this.texParams.containsKey(key) ? this.texParams.get(key) : -1;
+        // One probe: the map's default return is -1, this method's absent answer.
+        return this.texParams.get(texParamKey(textureName, pname));
     }
 
     /** {@return whether the game set this pname on this texture} - false for the GL defaults. */
