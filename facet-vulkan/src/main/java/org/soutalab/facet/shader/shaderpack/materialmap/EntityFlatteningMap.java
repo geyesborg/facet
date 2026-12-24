@@ -75,6 +75,11 @@ public final class EntityFlatteningMap {
         simple("vindication_illager", "vindicator");
         simple("illusion_illager", "illusioner");
         simple("evocation_fangs", "evoker_fangs");
+        // The 1.13 rename of the fishing bobber: the 1.12.2 registry
+        // name is "fishing_hook", so a pack naming the modern
+        // "fishing_bobber" (the Iris spelling) mapped nothing while
+        // the runtime lookup only ever asks for "fishing_hook".
+        simple("fishing_hook", "fishing_bobber");
         // Both modern thrown-potion entities are the one 1.12.2
         // "potion" entity: a pack naming splash_potion or
         // lingering_potion (the Iris spellings) mapped nothing, while
