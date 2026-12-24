@@ -75,6 +75,24 @@ public final class ItemFlatteningMap {
         simple("hardened_clay", "terracotta");
         simple("noteblock", "note_block");
         simple("mob_spawner", "spawner");
+        // Block-side renames FlatteningMap already carries; the held
+        // items share the legacy block names. snow_block pairs with
+        // the snow -> snow_layer row above the same way the melon
+        // pair swaps which name is unmarked.
+        simple("grass_path", "dirt_path");
+        simple("quartz_ore", "nether_quartz_ore");
+        simple("snow", "snow_block");
+
+        // Oak was the unmarked boat too: the other species already
+        // carry their modern names.
+        simple("boat", "oak_boat");
+        simple("book_and_quill", "writable_book");
+        simple("dragons_breath", "dragon_breath");
+        // The filled map is the plain map item and the empty one is
+        // empty_map in 1.12.2; the modern names swap which one is
+        // unmarked, like the melon pair above.
+        simple("map", "filled_map");
+        simple("empty_map", "map");
     }
 
     private ItemFlatteningMap() {
