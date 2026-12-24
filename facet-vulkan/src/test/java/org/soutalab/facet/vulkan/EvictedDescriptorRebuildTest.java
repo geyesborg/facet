@@ -190,7 +190,7 @@ class EvictedDescriptorRebuildTest {
         int query = source.indexOf("facet$siblingSetEvicted(prepared, currentTexture)", evicted);
         assertTrue(query > evicted, "the eviction case consults the shared still-cached query");
         int branch = source.indexOf(
-                "if (currentTexture != null && (forced || evicted || currentTexture.key() != prepared.textureKey))",
+                "|| !currentTexture.facet$holdsKey(prepared.textureKey)))",
                 query);
         assertTrue(branch > query, "the eviction case is admitted to the rebuild branch beside the moved-key case");
     }

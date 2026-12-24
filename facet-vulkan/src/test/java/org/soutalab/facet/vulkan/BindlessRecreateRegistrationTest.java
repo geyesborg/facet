@@ -18,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * the registry filing every entry through the one door that installs it - is pinned
  * as a structural fact (the code shape itself is the contract for those device-bound
  * seats, per AGENTS.md). The slot rewrite the hook drives is executed in
- * {@code BindlessTextureBindingTest.reregistrationRewritesTheSameSlotWithTheNewImage}.
+ * {@code BindlessTextureBindingTest.aReplacedImageTakesANewSlotAndLeavesTheOldOneToTheFramesThatUseIt}.
  */
 class BindlessRecreateRegistrationTest {
 
@@ -76,7 +76,7 @@ class BindlessRecreateRegistrationTest {
         String texture = read(TEXTURE);
         assertEquals(5, occurrences(texture, "facet$noteHandlesChanged();"),
                 "image recreation plus the four sampler rebuilds fire the hook");
-        assertEquals(5, occurrences(texture, "this.generation++;"),
+        assertEquals(5, occurrences(texture, "advanceGeneration();"),
                 "the generation bumps at the same five handle-replacement seats");
         int create = texture.indexOf("private void createImageResources(");
         int createSampler = texture.indexOf("private void createSampler()", create);

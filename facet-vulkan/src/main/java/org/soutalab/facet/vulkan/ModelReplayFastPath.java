@@ -175,6 +175,9 @@ final class ModelReplayFastPath {
         long targetKey;
         int quads;
         int textureIndex;
+        /** The (view, sampler) pairs the two indices name: a filter flip moves the texture to another index. */
+        long textureKey;
+        long lightmapKey;
         int lightmapIndex;
         long frameId;
         long target;
@@ -315,6 +318,8 @@ final class ModelReplayFastPath {
         if (now.meshTable != last.meshTable) return shapeMiss("meshTable");
         if (now.mesh != last.mesh) return shapeMiss("mesh");
         if (now.textureImage != last.textureImage) return shapeMiss("textureImage");
+        if (now.textureKey != last.textureKey) return shapeMiss("textureKey");
+        if (now.lightmapKey != last.lightmapKey) return shapeMiss("lightmapKey");
         if (now.instances != last.instances) return shapeMiss("instances");
         if (now.registry != last.registry) return shapeMiss("registry");
         if (now.bindlessBinding != last.bindlessBinding) return shapeMiss("bindlessBinding");
@@ -470,6 +475,8 @@ final class ModelReplayFastPath {
         last.targetKey = now.targetKey;
         last.quads = now.quads;
         last.textureIndex = now.textureIndex;
+        last.textureKey = now.textureKey;
+        last.lightmapKey = now.lightmapKey;
         last.lightmapIndex = now.lightmapIndex;
         last.frameId = now.frameId;
         last.target = now.target;

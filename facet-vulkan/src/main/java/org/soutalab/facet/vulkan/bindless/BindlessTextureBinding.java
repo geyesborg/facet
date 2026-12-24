@@ -1,5 +1,6 @@
 package org.soutalab.facet.vulkan.bindless;
 
+import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import org.soutalab.facet.vulkan.VulkanContext;
 
 import java.util.function.LongSupplier;
@@ -16,6 +17,13 @@ import static org.lwjgl.vulkan.VK10.VK_NULL_HANDLE;
  * queues the slot behind the frame currency (see {@link BindlessDeferredReleaseQueue}), because
  * an in-flight frame may still sample it. The frame loop calls {@link #advance(long)} with the
  * completion value to free matured slots.
+ *
+ * <p>A written slot is never rewritten while it is registered. The array is one update-after-bind
+ * set, so a rewrite reaches every draw that names the slot and has not executed yet: the ones
+ * recorded earlier this frame and the ones of the frame the GPU is still drawing. The game flips the
+ * block atlas between two filters many times a frame, so a texture keeps two slots, one per
+ * (view, sampler) pair, and a flip only changes which of them the name resolves to. Any other
+ * change of handles takes a fresh slot and retires the old one behind the frame currency.
  *
  * <p>Absence is the fallback: {@link #create(VulkanContext, LongSupplier)} returns {@code null}
  * on a device without descriptor indexing ({@code textureArraySupported() == false}). Callers keep the
@@ -42,6 +50,11 @@ public final class BindlessTextureBinding {
     private final BindlessDescriptorArray array;
     private final SlotWriter slotWriter;
     private final LongSupplier retireValueSource;
+    /** The slot of a name's other (view, sampler) pair: same view, the sampler last flipped away from. */
+    private final Int2IntOpenHashMap alternateByGlId = new Int2IntOpenHashMap();
+    /** The pair each slot was written for, and the view in it. */
+    private final long[] keyBySlot;
+    private final long[] viewBySlot;
     private int overflowRegistrations;
     private int deadRegistrations;
     private int invalidRegistrations;
@@ -90,6 +103,9 @@ public final class BindlessTextureBinding {
             throw new NullPointerException("retireValueSource");
         }
         this.table = new BindlessTextureTable(capacity);
+        this.alternateByGlId.defaultReturnValue(BindlessTextureTable.INVALID_HANDLE);
+        this.keyBySlot = new long[capacity];
+        this.viewBySlot = new long[capacity];
         this.array = array;
         this.slotWriter = slotWriter;
         this.retireValueSource = retireValueSource;
@@ -136,14 +152,19 @@ public final class BindlessTextureBinding {
     }
 
     /**
-     * Registers a texture's current image, or rewrites its slot when the image behind an
-     * existing registration was replaced.
+     * Registers a texture's current image, or moves the name to another slot when the image or
+     * sampler behind an existing registration was replaced.
      *
      * @return the registration handle, or {@link BindlessTextureTable#INVALID_HANDLE} when the
      *         table is full - the caller then keeps that texture on the per-texture path
      */
     public int onTextureRegistered(int glId, long imageView, long sampler) {
         return onTextureRegistered(glId, imageView, sampler, 0L);
+    }
+
+    /** The same registration with the handles themselves as the pair's identity. */
+    public int onTextureRegistered(int glId, long imageView, long sampler, long image) {
+        return onTextureRegistered(glId, imageView, sampler, image, imageView * 31L ^ sampler);
     }
 
     /**
@@ -158,8 +179,11 @@ public final class BindlessTextureBinding {
      * {@link #invalidRegistrations()}: GL names are unsigned, and a negative registration's
      * slot could never resolve (the table's free-slot sentinel is -1), so writing it would
      * reach the descriptor array as {@code writeSlot(-1, ...)}.
+     *
+     * @param key the pair's identity ({@code VulkanGlTexture.key()}): equal keys name the same live
+     *            view and sampler, which equal handles alone do not once a driver reuses one
      */
-    public int onTextureRegistered(int glId, long imageView, long sampler, long image) {
+    public int onTextureRegistered(int glId, long imageView, long sampler, long image, long key) {
         if (glId < 0) {
             this.invalidRegistrations++;
             return BindlessTextureTable.INVALID_HANDLE;
@@ -175,11 +199,30 @@ public final class BindlessTextureBinding {
             this.deadRegistrations++;
             return existing;
         }
-        if (existing != BindlessTextureTable.INVALID_HANDLE) {
-            int slot = this.table.slotOf(existing);
-            this.slotWriter.writeSlot(slot, imageView, sampler);
-            recordSlotWrite(glId, slot, imageView, sampler, image, true);
+        boolean registered = existing != BindlessTextureTable.INVALID_HANDLE;
+        if (registered && this.keyBySlot[this.table.slotOf(existing)] == key) {
             return existing;
+        }
+        int alternate = this.alternateByGlId.get(glId);
+        if (alternate != BindlessTextureTable.INVALID_HANDLE
+                && this.keyBySlot[this.table.slotOf(alternate)] == key) {
+            int parked = this.table.park(glId);
+            this.table.resume(alternate);
+            if (parked != BindlessTextureTable.INVALID_HANDLE) {
+                this.alternateByGlId.put(glId, parked);
+            } else {
+                this.alternateByGlId.remove(glId);
+            }
+            return alternate;
+        }
+        if (registered) {
+            retireAlternate(glId);
+            boolean sameView = this.viewBySlot[this.table.slotOf(existing)] == imageView;
+            this.alternateByGlId.put(glId, this.table.park(glId));
+            if (!sameView) {
+                // The image was replaced: nothing flips back to the old view.
+                retireAlternate(glId);
+            }
         }
         int handle = this.table.register(glId);
         if (handle == BindlessTextureTable.INVALID_HANDLE) {
@@ -188,8 +231,30 @@ public final class BindlessTextureBinding {
         }
         int slot = this.table.slotOf(handle);
         this.slotWriter.writeSlot(slot, imageView, sampler);
-        recordSlotWrite(glId, slot, imageView, sampler, image, false);
+        this.keyBySlot[slot] = key;
+        this.viewBySlot[slot] = imageView;
+        recordSlotWrite(glId, slot, imageView, sampler, image, registered);
         return handle;
+    }
+
+    private void retireAlternate(int glId) {
+        int alternate = this.alternateByGlId.remove(glId);
+        if (alternate != BindlessTextureTable.INVALID_HANDLE) {
+            this.releases.deferParked(this.table, alternate, this.retireValueSource.getAsLong());
+        }
+    }
+
+    /**
+     * {@return the slot holding exactly this (view, sampler) pair of a texture, or -1}. A draw queued
+     * before a filter flip asks for the pair it was offered under, not the one now current.
+     */
+    public int slotForKey(int glId, long key) {
+        int current = this.table.slotOf(this.table.handleOf(glId));
+        if (current >= 0 && this.keyBySlot[current] == key) {
+            return current;
+        }
+        int alternate = this.table.slotOf(this.alternateByGlId.get(glId));
+        return alternate >= 0 && this.keyBySlot[alternate] == key ? alternate : -1;
     }
 
     /** Ends a texture's registration; the slot itself is freed by {@link #advance(long)}. */
@@ -198,6 +263,7 @@ public final class BindlessTextureBinding {
             journal("release gl=" + glId + " handle=" + this.table.handleOf(glId));
         }
         this.releases.defer(this.table, glId, this.retireValueSource.getAsLong());
+        retireAlternate(glId);
     }
 
     private void recordSlotWrite(int glId, int slot, long imageView, long sampler, long image,

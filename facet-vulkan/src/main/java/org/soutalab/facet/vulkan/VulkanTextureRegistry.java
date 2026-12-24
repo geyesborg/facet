@@ -722,7 +722,7 @@ public final class VulkanTextureRegistry {
     private void facet$bindlessRegister(int glTextureId, VulkanGlTexture texture) {
         if (this.bindlessBinding != null) {
             this.bindlessBinding.onTextureRegistered(glTextureId, texture.view(), texture.sampler(),
-                    texture.image());
+                    texture.image(), texture.key());
             // Stamp the entry with the key this write carries, so facet$bindlessRefresh can tell a
             // slot that still names the mirror's current (view, sampler) from one an in-place
             // rebuild left behind. Only a write with live handles stamps: the binding refuses a

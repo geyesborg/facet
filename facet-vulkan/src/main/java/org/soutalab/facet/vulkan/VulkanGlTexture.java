@@ -139,6 +139,8 @@ public final class VulkanGlTexture {
      * does not.
      */
     private long generation;
+    /** The highest generation handed out, so a flip back to an earlier one never leads to a reissue. */
+    private long highestGeneration;
     /**
      * Called inline, before the recreating call returns, whenever this mirror's view or sampler
      * handle is replaced in place - an image recreation, a sampler rebuild - so the owner of any
@@ -460,6 +462,8 @@ public final class VulkanGlTexture {
      */
     private long spareSampler;
     private SamplerConfig spareSamplerConfig;
+    /** The generation the spare sampler was current under; -1 when it has none for the live view. */
+    private long spareGeneration = -1L;
     /**
      * BH-32: the anisotropy this texture's sampler is asked for - the value the game recorded in
      * {@code GL_TEXTURE_MAX_ANISOTROPY_EXT}, read by {@link #confirmSamplerStateFromRecord} like
@@ -2117,7 +2121,7 @@ public final class VulkanGlTexture {
         }
         retireSampler();
         this.sampler = createdSampler;
-        this.generation++;
+        advanceGeneration();
         facet$noteHandlesChanged();
     }
 
@@ -2753,7 +2757,26 @@ public final class VulkanGlTexture {
 
     /** Identity for caches: the view plus the generation, so a reused handle cannot resurrect a stale entry. */
     public long key() {
-        return ((this.view * 31L) ^ this.generation) * 31L + samplingLayout();
+        return keyFor(this.generation);
+    }
+
+    private long keyFor(long ofGeneration) {
+        return ((this.view * 31L) ^ ofGeneration) * 31L + samplingLayout();
+    }
+
+    /**
+     * {@return whether {@code key} still names a live (view, sampler) pair of this texture}: the current
+     * one, or the one a filter flip set aside. A draw queued before the flip was offered under the second
+     * and is drawn with it, as OpenGL would have drawn it on the spot.
+     */
+    boolean facet$holdsKey(long key) {
+        return key == key()
+                || this.spareSampler != 0L && this.spareGeneration >= 0L && key == keyFor(this.spareGeneration);
+    }
+
+    private void advanceGeneration() {
+        this.highestGeneration = Math.max(this.highestGeneration, this.generation) + 1L;
+        this.generation = this.highestGeneration;
     }
 
     /** Puts this texture's queued pixels ahead of the draw a descriptor is being written for. */
@@ -3126,6 +3149,15 @@ public final class VulkanGlTexture {
         this.spareSampler = this.sampler;
         this.spareSamplerConfig = replaced;
         this.sampler = createdSampler;
+        // The spare returns under the identity it had: the same view and sampler are the same key, so the
+        // descriptors written for either filter stay valid and a flip rewrites none of them.
+        long replacedGeneration = this.generation;
+        if (swapped && this.spareGeneration >= 0L) {
+            this.generation = this.spareGeneration;
+        } else {
+            advanceGeneration();
+        }
+        this.spareGeneration = replacedGeneration;
         this.confirmedParameterVersion = parameterVersion;
         if (minRecorded) {
             SAMPLER_MIN_FROM_RECORD.incrementAndGet();
@@ -3144,7 +3176,6 @@ public final class VulkanGlTexture {
                         + " samplers stay disabled (the count is in the sampler filter census)");
             }
         }
-        this.generation++;
         facet$noteHandlesChanged();
         if (swapped) {
             return;
@@ -3300,7 +3331,7 @@ public final class VulkanGlTexture {
         // generation. Without this bump a set written before the reach changed would keep naming the sampler just
         // destroyed, which validation reports and sampling reads as undefined. Bumped after the new sampler exists,
         // so a reader that sees the new key also sees a live handle.
-        this.generation++;
+        advanceGeneration();
         facet$noteHandlesChanged();
         System.out.println("[Facet] FACET_SAMPLER_REACH glTextureReach=" + wanted + " imageLevels=" + this.mipLevels
                 + " (the mirror holds the game's own levels 0.." + wanted + "; a generated chain keeps the default "
@@ -3333,7 +3364,7 @@ public final class VulkanGlTexture {
             retireSampler();
             this.sampler = createdSampler;
         }
-        this.generation++;
+        advanceGeneration();
         facet$noteHandlesChanged();
         System.out.println("[Facet] FACET_SAMPLER_REACH glTextureReach=0 (patch-only supply: no"
                 + " generated chain and no producer levels above 0, so the default reach would"
@@ -3568,7 +3599,8 @@ public final class VulkanGlTexture {
                     .image(image)
                     .viewType(VK_IMAGE_VIEW_TYPE_2D)
                     .format(IMAGE_FORMAT);
-            this.generation++;
+            advanceGeneration();
+            this.spareGeneration = -1L;
             createView.subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, this.mipLevels, 0, 1);
             check(vkCreateImageView(device, createView, null, handle), "vkCreateImageView(mirrored texture)");
             view = handle.get(0);

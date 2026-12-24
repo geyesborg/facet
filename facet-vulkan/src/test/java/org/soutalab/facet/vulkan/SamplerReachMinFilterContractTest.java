@@ -6,7 +6,9 @@ import org.lwjgl.opengl.GL11;
 import java.lang.reflect.Field;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The title-screen panorama's sampler reach (2026-12-11): the cube faces record GL_NEAREST and the
@@ -98,19 +100,28 @@ class SamplerReachMinFilterContractTest {
         set(texture, "samplerMaxLod", 4);
         assertEquals(current, config(texture));
 
+        long mipmappedKey = texture.key();
+        long nearestKey = 0L;
         for (int frame = 0; frame < 3; frame++) {
             long keyBefore = texture.key();
+            assertEquals(mipmappedKey, keyBefore, "a flip back is the same view and sampler, so the same key");
             record.set(name, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST, "test");
             texture.confirmSamplerStateFromRecord(name);
             assertEquals(10L, texture.sampler());
             assertEquals(0, texture.samplerMaxLod());
             assertNotEquals(keyBefore, texture.key(), "a descriptor keyed on the other sampler is rewritten");
+            assertTrue(texture.facet$holdsKey(keyBefore), "a draw queued before the flip keeps its filter");
+            if (frame > 0) {
+                assertEquals(nearestKey, texture.key());
+            }
+            nearestKey = texture.key();
 
             record.set(name, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST_MIPMAP_LINEAR, "test");
             texture.confirmSamplerStateFromRecord(name);
             assertEquals(40L, texture.sampler());
             assertEquals(4, texture.samplerMaxLod(), "the game's own levels are readable again at once");
         }
+        assertFalse(texture.facet$holdsKey(mipmappedKey ^ 1L));
     }
 
     private static Object config(VulkanGlTexture texture) throws Exception {
