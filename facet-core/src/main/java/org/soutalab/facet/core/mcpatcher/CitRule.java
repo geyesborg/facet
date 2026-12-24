@@ -1,5 +1,6 @@
 package org.soutalab.facet.core.mcpatcher;
 
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -115,7 +116,7 @@ public record CitRule(
                 Type.parse(value(props, "type")),
                 tokens(props, "items"),
                 value(props, "texture"),
-                Map.copyOf(layerTextures),
+                orderedCopy(layerTextures),
                 value(props, "model"),
                 damage[0], damage[1],
                 damagePercent || booleanValue(props, "damagePercentage", false),
@@ -127,10 +128,23 @@ public record CitRule(
                 levels(tokens(props, "enchantmentLevels")),
                 ranges(tokens(props, "enchantmentIDs")),
                 ranges(tokens(props, "enchantmentLevels")),
-                Map.copyOf(nbt),
+                orderedCopy(nbt),
                 intValue(props, "weight", 0),
                 sourceName,
                 enchantmentNameLevels(props));
+    }
+
+    /**
+     * An unmodifiable copy keeping the source map's iteration order.
+     * {@code McPatcherProperties.asMap()} and the builders here keep
+     * file order in {@code LinkedHashMap}s, but {@code Map.copyOf}
+     * makes no iteration-order guarantee, so the rule's layer sheets,
+     * nbt conditions and modded-enchantment thresholds iterated in
+     * per-run order instead of the order the pack wrote them. Same
+     * contents and no-mutation contract; only the order is kept.
+     */
+    private static <K, V> Map<K, V> orderedCopy(Map<K, V> map) {
+        return Collections.unmodifiableMap(new LinkedHashMap<>(map));
     }
 
 
@@ -981,7 +995,7 @@ public record CitRule(
             }
             out.merge(name, threshold, Math::max);
         }
-        return Map.copyOf(out);
+        return orderedCopy(out);
     }
 
     /**
