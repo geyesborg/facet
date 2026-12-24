@@ -301,7 +301,17 @@ public record PackExecutionPlan(
             if (!(scale > 0.0f && scale < 1.0f)) {
                 throw new IllegalArgumentException("half-res scale must be in (0, 1): " + scale);
             }
-            outputUpsamples = Map.copyOf(Objects.requireNonNull(outputUpsamples, "outputUpsamples"));
+            // Keep the planner's output order: HalfResCompositePlanner builds
+            // this map in pass output order and FACET_HALFRES_PLAN prints it,
+            // so Map.copyOf would print the outputs in per-run order instead.
+            // Null keys/values stay refused, as Map.copyOf refused them.
+            Map<String, UpsampleMode> ordered = new LinkedHashMap<>();
+            for (Map.Entry<String, UpsampleMode> entry
+                    : Objects.requireNonNull(outputUpsamples, "outputUpsamples").entrySet()) {
+                ordered.put(Objects.requireNonNull(entry.getKey(), "outputUpsamples key"),
+                        Objects.requireNonNull(entry.getValue(), "outputUpsamples value"));
+            }
+            outputUpsamples = Collections.unmodifiableMap(ordered);
             reason = Objects.requireNonNull(reason, "reason");
         }
     }
