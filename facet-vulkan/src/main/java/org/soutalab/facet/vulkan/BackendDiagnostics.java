@@ -843,6 +843,7 @@ final class BackendDiagnostics {
                 // written, and the skip counter names the remaining unfogged shape (a non-perspective projection).
                 + " litFogGroups=" + funnel.litFogGroupCount()
                 + " litFogSkippedNonPerspective=" + funnel.litFogSkipCount()
+                + " combine4FogSkippedNonPerspective=" + funnel.combine4FogSkipCount()
                 // The R-105 fog feed census, in the same key shape the FACET_FOG_STATE trace carries: what the
                 // GlStateManager mixin fed (feedEnable/feedDisable), what the terrain latch read per frame
                 // (latchEnabled/latchDisabled), and the identity of the instance the backend read - a leg tells
