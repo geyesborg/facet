@@ -1,5 +1,7 @@
 package org.soutalab.facet.forge.terrain;
 
+import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
+
 import net.minecraft.block.Block;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.renderer.color.BlockColors;
@@ -28,7 +30,6 @@ import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
@@ -274,7 +275,8 @@ class ColumnTintCacheContractTest {
         allocate.setAccessible(true);
         allocate.invoke(tables);
         setField(tables, "statesList", List.of(states));
-        Map<IBlockState, Integer> ids = new IdentityHashMap<>();
+        Reference2IntOpenHashMap<IBlockState> ids = new Reference2IntOpenHashMap<>();
+        ids.defaultReturnValue(-1);
         for (int i = 0; i < states.length; i++) {
             ids.put(states[i], i);
         }
