@@ -10610,6 +10610,23 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
     }
 
+    /**
+     * Snapshots the HUD census facts of the group opening now, for {@link #facet$noteHudCacheGroup} to read when the
+     * group closes. The caller key walks the stack, so it is only taken where that census can use it: every world
+     * group (sky, clouds, mob fire, held items, particles) opens through here too.
+     */
+    private void facet$snapshotHudGroupFacts() {
+        this.currentGroupElement =
+                org.soutalab.facet.vulkan.hud.HudCacheRuntime.currentElementSlot();
+        this.currentGroupSiteTag =
+                org.soutalab.facet.vulkan.hud.HudCacheRuntime.currentSiteTag(
+                        this.hudCacheRedirectActive,
+                        org.soutalab.facet.vulkan.FramePassTimings.screenSectionActive());
+        this.currentGroupCallerKey =
+                org.soutalab.facet.vulkan.hud.HudCacheRuntime.currentCallerKey(
+                        FramePassTimings.guiSectionActive(), this.currentGroupElement);
+    }
+
     void facet$noteHudCacheGroup() {
         if (!FramePassTimings.guiSectionActive()) {
             return;
@@ -13239,14 +13256,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         this.currentGroupFormatId = formatId;
         this.currentGroupTexture = snapshot.texture;
-        this.currentGroupElement =
-                org.soutalab.facet.vulkan.hud.HudCacheRuntime.currentElementSlot();
-        this.currentGroupSiteTag =
-                org.soutalab.facet.vulkan.hud.HudCacheRuntime.currentSiteTag(
-                        this.hudCacheRedirectActive,
-                        org.soutalab.facet.vulkan.FramePassTimings.screenSectionActive());
-        this.currentGroupCallerKey =
-                org.soutalab.facet.vulkan.hud.HudCacheRuntime.currentCallerKey();
+        facet$snapshotHudGroupFacts();
         this.currentGroupStateKey = snapshot.stateKey;
         if (this.currentGroupState.length != snapshot.state.length) {
             this.currentGroupState = new int[snapshot.state.length];
@@ -14830,14 +14840,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // open-other (leg census-amd: 360k open-other, 0 open-format, 0 open-texture).
                 this.currentGroupFormatId = formatId;
                 this.currentGroupTexture = boundTexture;
-                this.currentGroupElement =
-                        org.soutalab.facet.vulkan.hud.HudCacheRuntime.currentElementSlot();
-                this.currentGroupSiteTag =
-                        org.soutalab.facet.vulkan.hud.HudCacheRuntime.currentSiteTag(
-                                this.hudCacheRedirectActive,
-                                org.soutalab.facet.vulkan.FramePassTimings.screenSectionActive());
-                this.currentGroupCallerKey =
-                        org.soutalab.facet.vulkan.hud.HudCacheRuntime.currentCallerKey();
+                facet$snapshotHudGroupFacts();
                 this.currentGroupStateKey = stateKey;
                 // The group's own copy of the captured state. Without this the field stayed at its initialised
                 // new int[7], closeCurrentImmediateGroup stored that zero array, and every group was drawn with blend,

@@ -500,6 +500,37 @@ class HudCacheRuntimeContractTest {
     }
 
     @Test
+    void callerKeyIsOnlySnapshottedForGroupsTheCensusFiles() {
+        // The recorder asks at every group open, world groups included, and the cache is on by
+        // default: a stack walk there allocated about a third of the client thread's garbage in a
+        // scene with burning mobs. Only a gui group that no element window names reads the key.
+        HudCacheRuntime.configure(true, 20);
+        assertNotNull(HudCacheRuntime.currentCallerKey(true, HudCacheRuntime.NO_ELEMENT));
+        int named = 0;
+        for (int i = 0; i < 20_000; i++) {
+            assertNull(HudCacheRuntime.currentCallerKey(false, HudCacheRuntime.NO_ELEMENT));
+            assertNull(HudCacheRuntime.currentCallerKey(true, named));
+        }
+
+        ThreadMXBean mx = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+        long tid = Thread.currentThread().threadId();
+        int rounds = 100_000;
+        int keys = 0;
+        long before = mx.getThreadAllocatedBytes(tid);
+        for (int i = 0; i < rounds; i++) {
+            if (HudCacheRuntime.currentCallerKey(false, HudCacheRuntime.NO_ELEMENT) != null) {
+                keys++;
+            }
+            if (HudCacheRuntime.currentCallerKey(true, named) != null) {
+                keys++;
+            }
+        }
+        long allocated = mx.getThreadAllocatedBytes(tid) - before;
+        assertEquals(0, keys);
+        assertTrue(allocated < rounds, "a skipped caller key must not walk the stack, allocated " + allocated);
+    }
+
+    @Test
     void perGroupClassCounterIsExactAndDoesNotAllocate() {
         // The recorder calls noteGuiGroupClass once per gui group, every frame. The counts are
         // cumulative, so they leave the Long.valueOf cache (-128..127) within a few frames; past that
