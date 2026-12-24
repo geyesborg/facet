@@ -35,6 +35,15 @@ public final class SignTextCache {
     private static final Map<SplitKey, List<ITextComponent>> SPLIT = new java.util.LinkedHashMap<>();
     private static final Map<ITextComponent, String> FORMATTED = new IdentityHashMap<>();
     /**
+     * {@link #FORMATTED}'s insertion order, eldest first. An {@link IdentityHashMap} iterates in
+     * identity-hash order, so evicting from its key set dropped an arbitrary quarter - hot entries
+     * included - while stale ones stayed; the split cache's {@link java.util.LinkedHashMap} never had
+     * that problem. Entries leave {@link #FORMATTED} only through this queue or {@link #invalidate},
+     * which clears both, so the queue always mirrors the map's live entries in insertion order. The
+     * queue is touched only on a miss, never on the per-frame hit path.
+     */
+    private static final java.util.ArrayDeque<ITextComponent> FORMATTED_ORDER = new java.util.ArrayDeque<>();
+    /**
      * Reusable lookup probe for {@link #split}: re-set to the call's inputs before the map lookup, so a hit
      * allocates no key at all (the sign renderer asks once per line of every visible sign, every frame). It is
      * never stored in {@link #SPLIT} - an insertion stores its own fresh {@link SplitKey}. Render thread only,
@@ -80,9 +89,10 @@ public final class SignTextCache {
         if (text == null) {
             text = component.getFormattedText();
             if (FORMATTED.size() >= LIMIT) {
-                evictEldestQuarter(FORMATTED);
+                evictEldestFormattedQuarter();
             }
             FORMATTED.put(component, text);
+            FORMATTED_ORDER.offer(component);
         }
         return text;
     }
@@ -97,10 +107,23 @@ public final class SignTextCache {
         }
     }
 
+    /** Removes the eldest quarter of {@link #FORMATTED}, in insertion order via {@link #FORMATTED_ORDER}. */
+    private static void evictEldestFormattedQuarter() {
+        int evictions = LIMIT / 4;
+        while (evictions-- > 0) {
+            ITextComponent eldest = FORMATTED_ORDER.poll();
+            if (eldest == null) {
+                return;
+            }
+            FORMATTED.remove(eldest);
+        }
+    }
+
     /** Drops every cached answer: the font's widths (and so the line splits) may have changed. */
     public static void invalidate() {
         SPLIT.clear();
         FORMATTED.clear();
+        FORMATTED_ORDER.clear();
     }
 
     /**
