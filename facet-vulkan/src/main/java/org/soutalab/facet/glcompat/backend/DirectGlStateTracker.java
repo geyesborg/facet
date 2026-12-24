@@ -1207,10 +1207,16 @@ public final class DirectGlStateTracker {
     /** {@return the RGBA write bits for one draw buffer} - buffer 0's live mask, a
      * recorded per-buffer mask, or buffer 0's where none was recorded. */
     int colorMaskForBuffer(int buf) {
-        if (buf > 0 && this.colorMaskPerBuffer.containsKey(buf)) {
-            // A recorded mask of 0 (all channels off) is a real record, told apart
-            // from "nothing recorded" by the key's presence, not the value.
-            return this.colorMaskPerBuffer.get(buf);
+        if (buf > 0) {
+            // One probe instead of containsKey plus get: every recorded mask is
+            // the 4 RGBA write bits (both writers build it from the channel
+            // booleans, directly or via the pinned buffer-0 mask), so it lies in
+            // 0..15 and -1 can only mean "nothing recorded". A recorded 0 (all
+            // channels off) stays a real record, distinct from absence.
+            int recorded = this.colorMaskPerBuffer.getOrDefault(buf, -1);
+            if (recorded >= 0) {
+                return recorded;
+            }
         }
         int mask = 0;
         for (int i = 0; i < 4; i++) {
