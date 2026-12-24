@@ -718,7 +718,10 @@ public class PackShadowDirectives {
 		}
 
 		protected void setClearColor(Vector4f clearColor) {
-			this.clearColor = clearColor;
+			// Copy in: the directive seat hands over its own vector, and
+			// keeping the alias would let a later write through that
+			// reference rewrite the colour this buffer declared.
+			this.clearColor = new Vector4f(clearColor);
 		}
 
 		protected void setFormat(InternalTextureFormat format) {
@@ -738,7 +741,12 @@ public class PackShadowDirectives {
 		}
 
 		public Vector4f getClearColor() {
-			return clearColor;
+			// Copy out: Vector4f is mutable, so handing back the field
+			// itself would let any reader rewrite the declared clear
+			// colour for every later compile that reads these settings.
+			// The copy constructor already deep-copies the vector for
+			// the same reason; the getter was the remaining alias.
+			return new Vector4f(clearColor);
 		}
 
 		public InternalTextureFormat getFormat() {
