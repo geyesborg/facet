@@ -11,7 +11,11 @@ public abstract class AbstractTypedFunction implements TypedFunction {
 
 	public AbstractTypedFunction(Type returnType, Parameter[] parameters, int priority, boolean isPure) {
 		this.returnType = returnType;
-		this.parameters = parameters;
+		// Registered functions are shared for the pack's lifetime and
+		// equals/hashCode are computed over this table, so the function
+		// owns its copy: retaining the caller's array would let a later
+		// write through it change the installed signature (and its hash).
+		this.parameters = parameters == null ? null : parameters.clone();
 		this.priority = priority;
 		this.isPure = isPure;
 	}
@@ -30,7 +34,10 @@ public abstract class AbstractTypedFunction implements TypedFunction {
 
 	@Override
 	public Parameter[] getParameters() {
-		return this.parameters;
+		// A copy, as the fixed-arity TypedFunction interfaces already
+		// answer with a fresh array per call: handing out the installed
+		// table would let any reader rewrite the signature above.
+		return this.parameters == null ? null : this.parameters.clone();
 	}
 
 	@Override
