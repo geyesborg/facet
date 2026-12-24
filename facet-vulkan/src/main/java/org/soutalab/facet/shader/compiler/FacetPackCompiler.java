@@ -852,7 +852,7 @@ public final class FacetPackCompiler {
 
         boolean usesCenterDepthSmooth = detectCenterDepthSmoothUsage(
                 terrainPatches, catalogPatches, orderedFullscreenPatches,
-                orderedComputePatches, namedBindings);
+                orderedComputePatches, namedBindings, pack.customUniforms);
 
         PackStateVariants stateVariants = this.activeStateVariants;
         this.activeStateVariants = null;
@@ -946,7 +946,15 @@ public final class FacetPackCompiler {
             List<CatalogPatch> catalogPatches,
             List<PatchedSources> fullscreenPatches,
             List<String> computePatches,
-            Map<String, List<NamedDescriptorBinding>> namedBindings) {
+            Map<String, List<NamedDescriptorBinding>> namedBindings,
+            org.soutalab.facet.shader.uniforms.custom.CustomUniforms.Builder customUniforms) {
+        // A pack can consume centerDepthSmooth only through a custom
+        // uniform definition in shaders.properties; no GLSL source or
+        // descriptor binding names it then, so the definitions themselves
+        // are part of the scan (shadow0132 audit section 2.2 item 3).
+        if (customUniforms != null && customUniforms.referencesIdentifier("centerDepthSmooth")) {
+            return true;
+        }
         for (List<NamedDescriptorBinding> list : namedBindings.values()) {
             for (NamedDescriptorBinding b : list) {
                 if ("iris_centerDepthSmooth".equals(b.name())
