@@ -220,6 +220,42 @@ public final class VulkanDynamicMesh {
         this.vertexCount = 0;
         this.indexCount = 0;
         this.sharedQuadIndexing = false;
+        this.sumPositions = false;
+        this.summedVertices = 0;
+        java.util.Arrays.fill(this.positionSums, 0.0);
+    }
+
+    /**
+     * Whether the following quad appends add up the positions they write. The distance key of an ordered group needs
+     * the centroid, and reading the vertices back for it is slow: they live in device memory the CPU reads uncached.
+     */
+    void facet$sumPositions(boolean sum) {
+        this.sumPositions = sum;
+    }
+
+    /** {@return the x, y and z sums over every vertex of this mesh}, or null when an append did not add its own up */
+    double[] facet$positionSums() {
+        return this.vertexCount > 0 && this.summedVertices == this.vertexCount ? this.positionSums : null;
+    }
+
+    private boolean sumPositions;
+    private int summedVertices;
+    private final double[] positionSums = new double[3];
+
+    /** Adds the positions of {@code count} vertices at {@code address} to {@code sums}, in vertex order. */
+    private static void facet$addPositions(long address, int stride, int count, double[] sums) {
+        double x = sums[0];
+        double y = sums[1];
+        double z = sums[2];
+        for (int i = 0; i < count; i++) {
+            long vertex = address + (long) i * stride;
+            x += MemoryUtil.memGetFloat(vertex);
+            y += MemoryUtil.memGetFloat(vertex + 4);
+            z += MemoryUtil.memGetFloat(vertex + 8);
+        }
+        sums[0] = x;
+        sums[1] = y;
+        sums[2] = z;
     }
 
     public Layout layout() {
@@ -777,12 +813,21 @@ public final class VulkanDynamicMesh {
         if (vertexTarget == 0L) {
             return false;
         }
+        // A source that already is the target is device memory too, so its positions are not read here.
+        double[] sums = this.sumPositions && this.summedVertices == this.vertexCount
+                && sourceAddress != vertexTarget ? this.positionSums : null;
         if (modelView != null) {
-            facet$copyTransformedVertices(sourceAddress, vertexTarget, stride, count, modelView);
+            facet$copyTransformedVertices(sourceAddress, vertexTarget, stride, count, modelView, sums);
         } else if (sourceAddress != vertexTarget) {
             long copyStart = AppendCensus.start();
             MemoryUtil.memCopy(sourceAddress, vertexTarget, addedVertices);
             AppendCensus.end(AppendCensus.APP_COPY_PLAIN, copyStart, count, addedVertices);
+            if (sums != null) {
+                facet$addPositions(sourceAddress, stride, count, sums);
+            }
+        }
+        if (sums != null) {
+            this.summedVertices += count;
         }
         this.sharedQuadIndexing = true;
         this.layout = Layout.positionOnly(stride);
@@ -830,6 +875,12 @@ public final class VulkanDynamicMesh {
      */
     static void facet$copyTransformedVertices(long sourceAddress, long vertexTarget, int stride, int count,
             float[] modelView) {
+        facet$copyTransformedVertices(sourceAddress, vertexTarget, stride, count, modelView, null);
+    }
+
+    /** As above, and adds the written positions to {@code sums} unless it is null. */
+    static void facet$copyTransformedVertices(long sourceAddress, long vertexTarget, int stride, int count,
+            float[] modelView, double[] sums) {
         long censusStart = AppendCensus.start();
         long addedVertices = (long) stride * count;
         float m00 = modelView[0], m01 = modelView[4], m02 = modelView[8], tx = modelView[12];
@@ -845,6 +896,9 @@ public final class VulkanDynamicMesh {
             // per-vertex multiply-add produced x*1+0 verbatim - the same bytes a straight copy writes, at a tenth of
             // the cost (10.5% of the F3 leg's warm samples were this loop on identity quads).
             MemoryUtil.memCopy(sourceAddress, vertexTarget, addedVertices);
+            if (sums != null) {
+                facet$addPositions(sourceAddress, stride, count, sums);
+            }
         } else {
             // Stage each chunk in cached memory, transform it there, and bulk-copy it into the target.
             // The target is host-visible device memory (the memory profile prefers DEVICE_LOCAL |
@@ -892,6 +946,9 @@ public final class VulkanDynamicMesh {
                         MemoryUtil.memPutFloat(vertex + 4, (m10 * x) + (m11 * y) + (m12 * z) + ty);
                         MemoryUtil.memPutFloat(vertex + 8, (m20 * x) + (m21 * y) + (m22 * z) + tz);
                     }
+                }
+                if (sums != null) {
+                    facet$addPositions(stage, stride, chunk, sums);
                 }
                 MemoryUtil.memCopy(stage, vertexTarget + (long) offset * stride, chunkBytes);
             }
