@@ -151,7 +151,7 @@ public class FacetMixinPlugin implements IMixinConfigPlugin {
         // unmodified jar's 3 and 65). The mixin and the JSON entry are both gone; the window hint comes from
         // FacetGllessWindowTransformer and the stub from this plugin's onLoad, and the cohort leg passes with
         // openGl.vendor="Facet" without either of them.
-        List<String> discovered = new ArrayList<>(possibleMixinClasses);
+        List<String> discovered = discoveryOrder(possibleMixinClasses);
         List<String> registered = discovered;
         PatchLedger ledger;
         try {
@@ -173,6 +173,22 @@ public class FacetMixinPlugin implements IMixinConfigPlugin {
             LOGGER.warn("FACET_PATCH_TABLE announce=failed error={}", error.getClass().getSimpleName());
         }
         return registered;
+    }
+
+    /**
+     * The discovered mixins in deterministic name order. Discovery collects into a
+     * {@code HashSet} (the same class can be found under several roots) fed by
+     * {@code Files.find}, so the set's iteration order is hash-bucket order over a
+     * filesystem-dependent walk: the same jar could hand Mixin its companion list in a
+     * different order on another JVM, filesystem or jar layout, and the patch census
+     * would print that order too. {@code PatchGate} deliberately preserves discovery
+     * order, so the order is settled here, once: sorted by relative name, membership
+     * and gate filtering unchanged.
+     */
+    static List<String> discoveryOrder(Set<String> possibleMixinClasses) {
+        List<String> discovered = new ArrayList<>(possibleMixinClasses);
+        Collections.sort(discovered);
+        return discovered;
     }
 
     private static PatchLedger facet$ledger;
