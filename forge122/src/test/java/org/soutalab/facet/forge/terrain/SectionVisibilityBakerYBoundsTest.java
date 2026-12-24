@@ -46,20 +46,33 @@ class SectionVisibilityBakerYBoundsTest {
     }
 
     @Test
-    void killSwitchLeavesYBoundsUnbaked() {
-        WorldSectionSnapshot snap = emptySnapshot();
-        snap.states()[WorldSectionSnapshot.index(8, 1, 8)] = 1; // y=0
-        long[][] occl = new long[6][(WorldSectionSnapshot.VOLUME + 63) / 64];
+    void killSwitchSeamDisablesTightYBounds() {
+        // The probe answer the class-init latch resolves: only an armed
+        // facet.lane1.noTightYBounds probe leaves the bounds unbaked (the
+        // full-height fallback itself is pinned by the empty-air case below).
+        assertFalse(SectionVisibilityBaker.tightYBoundsEnabled(true));
+        assertTrue(SectionVisibilityBaker.tightYBoundsEnabled(false));
+    }
 
-        System.setProperty("facet.debug.probes", "facet.lane1.noTightYBounds=true");
-        try {
-            int flags = new SectionVisibilityBaker().bake(snap, occl);
-            assertFalse((flags & SectionDesc.FLAG_Y_BOUNDS_BAKED) != 0);
-            assertEquals(0, SectionDesc.tightMinY(flags));
-            assertEquals(16, SectionDesc.tightMaxY(flags));
-        } finally {
-            System.clearProperty("facet.debug.probes");
-        }
+    @Test
+    void killSwitchAnswerIsLatchedOnceNotReReadPerSectionBake() throws Exception {
+        // #1822 seat 40: bake() runs per section mesh on the worker
+        // threads, so the launch-time kill switch must resolve once into
+        // a static-final latch instead of a synchronized
+        // System.getProperty lookup plus token lookup and parse per
+        // non-empty section. Structural pin (the seat is bake()): the
+        // latch exists, is static final, and holds the default (probe
+        // unset in this JVM) enabled answer the bake cases above rely on.
+        java.lang.reflect.Field latch =
+                SectionVisibilityBaker.class.getDeclaredField("TIGHT_Y_BOUNDS_ENABLED");
+        int modifiers = latch.getModifiers();
+        assertTrue(java.lang.reflect.Modifier.isStatic(modifiers),
+                "TIGHT_Y_BOUNDS_ENABLED must be static");
+        assertTrue(java.lang.reflect.Modifier.isFinal(modifiers),
+                "TIGHT_Y_BOUNDS_ENABLED must be final");
+        latch.setAccessible(true);
+        assertTrue(latch.getBoolean(null),
+                "with the probe unset the latch must leave tight Y bounds enabled");
     }
 
     @Test
