@@ -395,13 +395,17 @@ public final class ShadowVertexCensus {
         }
         long frames = lastReportedFrame <= 0L ? frameId : frameId - lastReportedFrame;
         long delta = sinkShadowVertices - lastReportedShadowVertices;
-        String line = formatLine(frameId, frames, delta);
         boolean firstReport = lastReportedFrame <= 0L;
         lastReportedShadowVertices = sinkShadowVertices;
         lastReportedFrame = frameId;
         // First line stays; periodic repeats are opt-in (PeriodicLog, default off).
+        // Format only when the line will print: building it first discarded an
+        // 11-field string on every cadence frame of a shipping run. The cadence
+        // bookkeeping above still runs either way, and formatLine reads none of
+        // the last-reported fields, so a printed line is unchanged. The
+        // shadow-pass report below already formats inside its print check.
         if (firstReport || org.soutalab.facet.vulkan.PeriodicLog.enabled()) {
-            System.out.println(line);
+            System.out.println(formatLine(frameId, frames, delta));
         }
         return true;
     }
