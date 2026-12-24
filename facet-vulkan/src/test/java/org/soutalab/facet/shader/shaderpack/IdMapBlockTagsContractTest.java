@@ -123,6 +123,30 @@ class IdMapBlockTagsContractTest {
     }
 
     @Test
+    void cropsTagIncludesMelonAndPumpkinStems(@TempDir Path tempDir) throws IOException {
+        Files.writeString(tempDir.resolve("block.properties"), """
+                block.13=%minecraft:crops
+                """, StandardCharsets.UTF_8);
+
+        BlockRenderingSettings settings = BlockRenderingSettings.fromIdMap(
+                load(tempDir), 1.0f, false, true, true);
+
+        // Vanilla's crops tag carries the stems beside the four planted crops;
+        // stem metas are the age range, and the fruit blocks are not members.
+        assertEquals(13, settings.resolveBlockId(new NamespacedId("minecraft", "wheat"), 7));
+        assertEquals(13, settings.resolveBlockId(new NamespacedId("minecraft", "beetroots"), 3));
+        assertEquals(13, settings.resolveBlockId(new NamespacedId("minecraft", "melon_stem"), 0));
+        assertEquals(13, settings.resolveBlockId(new NamespacedId("minecraft", "melon_stem"), 7));
+        assertEquals(13, settings.resolveBlockId(new NamespacedId("minecraft", "pumpkin_stem"), 7));
+        assertEquals(BlockRenderingSettings.UNMAPPED_ID,
+                settings.resolveBlockId(new NamespacedId("minecraft", "melon_block"), 0));
+        assertEquals(BlockRenderingSettings.UNMAPPED_ID,
+                settings.resolveBlockId(new NamespacedId("minecraft", "pumpkin"), 0));
+        assertEquals(BlockRenderingSettings.UNMAPPED_ID,
+                settings.resolveBlockId(new NamespacedId("minecraft", "nether_wart"), 3));
+    }
+
+    @Test
     void unknownTagMapsNothingInsteadOfWidening(@TempDir Path tempDir) throws IOException {
         Files.writeString(tempDir.resolve("block.properties"), """
                 block.4=%minecraft:no_such_tag %minecraft:sand

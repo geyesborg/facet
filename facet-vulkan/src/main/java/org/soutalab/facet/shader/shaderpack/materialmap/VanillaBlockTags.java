@@ -114,7 +114,10 @@ public final class VanillaBlockTags {
         putEach(tags, "beds", suffixed(COLORS, "_bed"));
         putEach(tags, "shulker_boxes", flatten(
                 List.of("shulker_box"), suffixed(COLORS, "_shulker_box")));
-        putEach(tags, "crops", "wheat", "carrots", "potatoes", "beetroots");
+        // Vanilla's crops tag also carries the melon/pumpkin stems (the
+        // attached stems are the same 1.12.2 blocks, so they ride along).
+        putEach(tags, "crops", "wheat", "carrots", "potatoes", "beetroots",
+                "melon_stem", "pumpkin_stem");
         putEach(tags, "fire", "fire");
         putEach(tags, "portals", "nether_portal", "end_portal", "end_gateway");
         putEach(tags, "climbable", "ladder", "vine");
