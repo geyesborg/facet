@@ -125,7 +125,11 @@ public class ShaderProperties {
 	@Getter private Object2ObjectMap<String, String> conditionallyEnabledPrograms = new Object2ObjectOpenHashMap<>();
 	@Getter private List<String> requiredFeatureFlags = new ArrayList<>();
 	@Getter private List<String> optionalFeatureFlags = new ArrayList<>();
-	@Getter private final Object2ObjectMap<String, ImageInformation> customImages = new Object2ObjectOpenHashMap<>();
+	// Insertion-ordered like irisCustomTextures below: the plan's custom-image
+	// list (FacetPackCompiler.buildCustomImages) is built by iterating this
+	// table, so allocation order follows image.* directive order instead of
+	// hash-bucket order, and a name-clash warning names the earliest claimant.
+	@Getter private final Object2ObjectMap<String, ImageInformation> customImages = new Object2ObjectLinkedOpenHashMap<>();
 	@Getter private final Int2ObjectMap<ShaderStorageInfo> bufferObjects = new Int2ObjectOpenHashMap<>();
 	// Insertion-ordered so "the first N" is a defined set: ShaderPack loads
 	// these in directive order under its aggregate byte cap.
