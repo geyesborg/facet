@@ -156,6 +156,12 @@ public final class VanillaBlockTags {
         putEach(tags, "portals", "nether_portal", "end_portal", "end_gateway");
         putEach(tags, "climbable", "ladder", "vine");
         putEach(tags, "flower_pots", "flower_pot");
+        // Vanilla cauldrons tag: empty plus water/lava/powder-snow
+        // cauldrons in modern vanilla. Lava and powder snow have no
+        // 1.12.2 equivalent, so they are omitted; the water levels
+        // ride along through the water_cauldron flattening rows
+        // (metas 1-3), the empty cauldron is meta 0.
+        putEach(tags, "cauldrons", "cauldron", "water_cauldron");
         putEach(tags, "anvil", "anvil", "chipped_anvil", "damaged_anvil");
         putEach(tags, "stone_bricks", "stone_bricks", "mossy_stone_bricks",
                 "cracked_stone_bricks", "chiseled_stone_bricks");
