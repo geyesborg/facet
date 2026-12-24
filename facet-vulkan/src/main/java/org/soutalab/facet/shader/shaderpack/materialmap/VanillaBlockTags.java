@@ -50,6 +50,10 @@ public final class VanillaBlockTags {
         putEach(tags, "flowers", flatten(
                 tags.get("small_flowers"), tags.get("tall_flowers")));
         putEach(tags, "wool", suffixed(COLORS, "_wool"));
+        // Vanilla terracotta tag: plain plus the 16 coloured blocks; the
+        // glazed variants are not members.
+        putEach(tags, "terracotta", flatten(
+                List.of("terracotta"), suffixed(COLORS, "_terracotta")));
         putEach(tags, "carpets", suffixed(COLORS, "_carpet"));
         putEach(tags, "stained_glass", suffixed(COLORS, "_stained_glass"));
         putEach(tags, "stained_glass_panes", suffixed(COLORS, "_stained_glass_pane"));

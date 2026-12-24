@@ -147,6 +147,34 @@ class IdMapBlockTagsContractTest {
     }
 
     @Test
+    void terracottaTagCoversPlainAndColouredButNotGlazed(@TempDir Path tempDir)
+            throws IOException {
+        Files.writeString(tempDir.resolve("block.properties"), """
+                block.14=%minecraft:terracotta
+                """, StandardCharsets.UTF_8);
+
+        BlockRenderingSettings settings = BlockRenderingSettings.fromIdMap(
+                load(tempDir), 1.0f, false, true, true);
+
+        // Plain terracotta flattens to hardened_clay; coloured members land on
+        // stained_hardened_clay metas (white 0, red 14, black 15). Glazed
+        // terracotta is not a member of vanilla's terracotta tag.
+        assertEquals(14, settings.resolveBlockId(
+                new NamespacedId("minecraft", "hardened_clay"), 0));
+        assertEquals(14, settings.resolveBlockId(
+                new NamespacedId("minecraft", "stained_hardened_clay"), 0));
+        assertEquals(14, settings.resolveBlockId(
+                new NamespacedId("minecraft", "stained_hardened_clay"), 14));
+        assertEquals(14, settings.resolveBlockId(
+                new NamespacedId("minecraft", "stained_hardened_clay"), 15));
+        assertEquals(BlockRenderingSettings.UNMAPPED_ID,
+                settings.resolveBlockId(
+                        new NamespacedId("minecraft", "white_glazed_terracotta"), 0));
+        assertEquals(BlockRenderingSettings.UNMAPPED_ID,
+                settings.resolveBlockId(new NamespacedId("minecraft", "stone"), 0));
+    }
+
+    @Test
     void unknownTagMapsNothingInsteadOfWidening(@TempDir Path tempDir) throws IOException {
         Files.writeString(tempDir.resolve("block.properties"), """
                 block.4=%minecraft:no_such_tag %minecraft:sand
