@@ -247,8 +247,16 @@ public final class AsyncComputeQueue {
         }
         this.inFlight.addLast(new InFlightSubmit(commandBuffer, signalValue));
         this.totalSubmissions++;
-        org.soutalab.facet.vulkan.FacetLogLimiter.emitErr("[Facet] " + formatSubmitCensus(
-                System.nanoTime(), signalValue, waitTimelineValue, guardedCompletedValue()));
+        // Admit by tag before formatting: FACET_ACQ_SUBMIT is a bounded tag, so past
+        // the limit every submission built the census string, read nanoTime and paid
+        // guardedCompletedValue()'s native vkGetSemaphoreCounterValue (plus its
+        // MemoryStack push) for a line emitErr then dropped. The printed line, its
+        // fields and the limiter counts are unchanged; the counter is now read only
+        // for a line that will print.
+        if (org.soutalab.facet.vulkan.FacetLogLimiter.admitTag("FACET_ACQ_SUBMIT")) {
+            System.err.println("[Facet] " + formatSubmitCensus(
+                    System.nanoTime(), signalValue, waitTimelineValue, guardedCompletedValue()));
+        }
         return signalValue;
     }
 
@@ -291,9 +299,14 @@ public final class AsyncComputeQueue {
         }
         long awaitStartNanos = System.nanoTime();
         int result = this.timeline.awaitValueResult(value, timeoutNanos);
-        org.soutalab.facet.vulkan.FacetLogLimiter.emitErr("[Facet] " + formatAwaitCensus(
-                System.nanoTime(), value, System.nanoTime() - awaitStartNanos, result,
-                guardedCompletedValue()));
+        // Same admit-before-format shape as submit(): FACET_ACQ_AWAIT is bounded, so
+        // a suppressed await line no longer pays the string, the two nanoTime reads
+        // or the native completed-counter read. Printed line and counts unchanged.
+        if (org.soutalab.facet.vulkan.FacetLogLimiter.admitTag("FACET_ACQ_AWAIT")) {
+            System.err.println("[Facet] " + formatAwaitCensus(
+                    System.nanoTime(), value, System.nanoTime() - awaitStartNanos, result,
+                    guardedCompletedValue()));
+        }
         if (result == VK_SUCCESS) {
             pollCompletions();
             return true;

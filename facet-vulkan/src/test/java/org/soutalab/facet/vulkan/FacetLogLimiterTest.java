@@ -321,6 +321,56 @@ class FacetLogLimiterTest {
                 "computeIfAbsent must sit behind the get() fast path, for first sight only");
     }
 
+    @Test
+    void admitTagCountsExactlyLikeAdmitOnTheBuiltLine() throws IOException {
+        // #1822 seat 54: AsyncComputeQueue's submit/await census tags are bounded,
+        // but the line was built - string, nanoTime reads and a native
+        // vkGetSemaphoreCounterValue for the completed counter - before emitErr
+        // decided admission, so every submission past the limit paid all of it for
+        // a dropped line. admitTag takes the same decision from the tag alone:
+        // FACET_CANCEL_STATE is a bounded tag no other test admits, so LIMIT + 50
+        // tag admissions pass exactly limit() and the summary overrun is exact,
+        // matching admit() on the built line. Null and unlisted tags pass
+        // uncounted, as in admit(). The AsyncComputeQueue source pin is structural:
+        // that the format/counter reads sit behind the admission check is not
+        // observable from admitTag's answers.
+        String tag = "FACET_CANCEL_STATE";
+        assertTrue(FacetLogLimiter.isBounded(tag), tag + " is a bounded tag");
+        int admitted = 0;
+        for (int i = 0; i < FacetLogLimiter.LIMIT + 50; i++) {
+            if (FacetLogLimiter.admitTag(tag)) {
+                admitted++;
+            }
+        }
+        assertEquals(FacetLogLimiter.limit(), admitted,
+                tag + " passes its limit and no more by tag");
+        int over = FacetLogLimiter.LIMIT + 50 - FacetLogLimiter.limit();
+        if (over > 0) {
+            assertTrue(FacetLogLimiter.suppressionSummary().contains(tag + "=" + over),
+                    tag + " overrun stays exact: " + FacetLogLimiter.suppressionSummary());
+        }
+        assertTrue(FacetLogLimiter.admitTag(null), "a null tag passes, as a non-renderer line does");
+        for (int i = 0; i < FacetLogLimiter.LIMIT * 20; i++) {
+            assertTrue(FacetLogLimiter.admitTag("FACET_ADMIT_TAG_TEST_TAG"));
+        }
+        assertFalse(FacetLogLimiter.suppressionSummary().contains("FACET_ADMIT_TAG_TEST_TAG"),
+                "unlisted tags are never counted: " + FacetLogLimiter.suppressionSummary());
+        String queue = Files.readString(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/hal/AsyncComputeQueue.java"))
+                .replace("\r\n", "\n");
+        for (String censusTag : new String[]{"FACET_ACQ_SUBMIT", "FACET_ACQ_AWAIT"}) {
+            int admit = queue.indexOf("admitTag(\"" + censusTag + "\")");
+            assertTrue(admit > 0, censusTag + " must admit by tag");
+            String after = queue.substring(admit);
+            int format = after.indexOf("format");
+            int counter = after.indexOf("guardedCompletedValue()");
+            assertTrue(format > 0 && counter > format,
+                    censusTag + " formats and reads the counter only after admission");
+        }
+        assertFalse(queue.contains("emitErr("),
+                "the census lines print behind admitTag, not through emitErr");
+    }
+
     private static Path findRepoFile(String repoRelative) {
         Path direct = Paths.get(repoRelative);
         if (Files.exists(direct)) {

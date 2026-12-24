@@ -133,9 +133,10 @@ public final class FacetLogLimiter {
     }
 
     /**
-     * The {@link #emit(String)} bound for a line whose seat is {@code System.err}
-     * (the async-compute submit/await census): same admission, same counts, the
-     * stream the line already had.
+     * The {@link #emit(String)} bound for a line whose seat is {@code System.err}:
+     * same admission, same counts, the stream the line already had. An emission
+     * point whose line is expensive to build admits by tag first instead
+     * ({@link #admitTag(String)}) and prints to err itself.
      */
     public static void emitErr(String line) {
         if (admit(line)) {
@@ -175,7 +176,19 @@ public final class FacetLogLimiter {
      * switches, so a run that asked for the censuses gets them in full.
      */
     static boolean admit(String line) {
-        String tag = tagOf(line);
+        return admitTag(tagOf(line));
+    }
+
+    /**
+     * {@link #admit(String)} for an emission point that knows its tag before it builds
+     * the line, so a suppressed line costs the admission check alone instead of the
+     * formatting (and any counter reads feeding it) that {@link #emit(String)} /
+     * {@link #emitErr(String)} would discard. The caller prints the line itself when
+     * this returns true and must not route it through emit/emitErr as well - admission
+     * is counted exactly once, here, so counts and the suppression summary are the
+     * same as the emit path's. A null or unlisted tag passes uncounted, as in admit.
+     */
+    public static boolean admitTag(String tag) {
         if (tag == null || !isBounded(tag) || PeriodicLog.enabled() || VulkanDiagnostics.enabled()) {
             return true;
         }
