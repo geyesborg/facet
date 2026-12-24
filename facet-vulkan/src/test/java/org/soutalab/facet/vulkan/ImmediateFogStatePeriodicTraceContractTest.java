@@ -68,6 +68,13 @@ class ImmediateFogStatePeriodicTraceContractTest {
         return lines.getInt(state);
     }
 
+    private static void setPeriodicLines(ImmediateFogState state, int value)
+            throws ReflectiveOperationException {
+        Field lines = ImmediateFogState.class.getDeclaredField("periodicLines");
+        lines.setAccessible(true);
+        lines.setInt(state, value);
+    }
+
     @Test
     void periodicTraceIsSilentByDefaultButCountersAdvance() throws ReflectiveOperationException {
         PeriodicLog.setEnabledOverride(Boolean.FALSE);
@@ -95,6 +102,29 @@ class ImmediateFogStatePeriodicTraceContractTest {
     }
 
     @Test
+    void cappedTraceNeverPrintsOrAdvances() throws ReflectiveOperationException {
+        PeriodicLog.setEnabledOverride(Boolean.TRUE);
+        ImmediateFogState state = fresh();
+        armTrace(state);
+        setPeriodicLines(state, 24);
+        state.tracePeriodically(9L);
+        assertFalse(output().contains("FACET_FOG_STATE"),
+                "the 24-line cap is terminal; a capped trace must not print: " + output());
+        assertEquals(24, periodicLines(state), "a capped trace must not advance the counter");
+    }
+
+    @Test
+    void nonPositiveFrameNeverAdvances() throws ReflectiveOperationException {
+        PeriodicLog.setEnabledOverride(Boolean.TRUE);
+        ImmediateFogState state = fresh();
+        armTrace(state);
+        state.tracePeriodically(0L);
+        assertFalse(output().contains("FACET_FOG_STATE"),
+                "no presented frame yet, no periodic trace: " + output());
+        assertEquals(0, periodicLines(state));
+    }
+
+    @Test
     void boundedStateLineStaysUngated() {
         PeriodicLog.setEnabledOverride(Boolean.FALSE);
         ImmediateFogState state = fresh();
@@ -113,8 +143,12 @@ class ImmediateFogStatePeriodicTraceContractTest {
         int print = body.indexOf("\"[Facet] FACET_FOG_STATE frame=\"");
         assertTrue(gate >= 0, "the periodic trace must consult the PeriodicLog gate");
         assertTrue(print > gate, "the FACET_FOG_STATE print must sit behind the PeriodicLog gate");
-        assertTrue(body.contains("this.periodicLines < 24"),
-                "the 24-line bound stays");
+        int capGuard = body.indexOf("this.periodicLines >= 24");
+        int clock = body.indexOf("System.nanoTime()");
+        assertTrue(capGuard >= 0, "the 24-line cap must early-out");
+        assertTrue(clock > capGuard,
+                "the cadence clock read must sit behind the cap early-out, so a capped trace "
+                        + "pays no per-frame nanoTime for the rest of the session");
     }
 
     private static Path findRepoFile(String repoRelative) {
