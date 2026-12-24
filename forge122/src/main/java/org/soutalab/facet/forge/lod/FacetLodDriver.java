@@ -2,6 +2,7 @@ package org.soutalab.facet.forge.lod;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.EnumSkyBlock;
@@ -85,7 +86,10 @@ public final class FacetLodDriver implements AutoCloseable {
     // Pending generation requests for tiles with no supply route (frame thread only):
     // a FIFO of chunkKeys in request order plus the set form for dedup, and the
     // per-tile throttle for re-requests (tileKey -> next allowed request millis).
-    private final java.util.ArrayDeque<Long> supplyChunkQueue = new java.util.ArrayDeque<>();
+    // Unboxed like the dedup set beside it: a packed chunkKey is never in the Long
+    // cache, so the previous ArrayDeque<Long> allocated a Long per enqueued chunk
+    // (up to SUPPLY_QUEUE_MAX_CHUNKS queued) and unboxed it again on drain.
+    private final LongArrayFIFOQueue supplyChunkQueue = new LongArrayFIFOQueue();
     private final LongOpenHashSet supplyQueuedChunks = new LongOpenHashSet();
     private final Long2LongOpenHashMap supplyTileNextRequest = new Long2LongOpenHashMap();
 
@@ -825,7 +829,7 @@ public final class FacetLodDriver implements AutoCloseable {
                         }
                     }
                     if (supplyQueuedChunks.add(key)) {
-                        supplyChunkQueue.addLast(key);
+                        supplyChunkQueue.enqueue(key);
                         added++;
                     }
                 }
@@ -839,7 +843,7 @@ public final class FacetLodDriver implements AutoCloseable {
         int n = Math.min(max, supplyChunkQueue.size());
         long[] out = new long[n];
         for (int i = 0; i < n; i++) {
-            long key = supplyChunkQueue.pollFirst();
+            long key = supplyChunkQueue.dequeueLong();
             supplyQueuedChunks.remove(key);
             out[i] = key;
         }
