@@ -3,8 +3,7 @@ package org.soutalab.facet.forge.terrain;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import org.soutalab.facet.core.geometry.PackedAxisQuad;
 
-import java.util.IdentityHashMap;
-import java.util.Map;
+import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
 
 /**
  * Assigns each atlas sprite its bindless texture-table index and its atlas cell origin (the
@@ -15,13 +14,24 @@ import java.util.Map;
  * refinement.
  */
 public final class AtlasSpriteIndex {
-    private final Map<TextureAtlasSprite, Integer> indices = new IdentityHashMap<>();
-    private final Map<TextureAtlasSprite, Integer> cells = new IdentityHashMap<>();
+    // Identity-keyed with primitive values (the LodPalette/ForgeBlockFaceData precedent):
+    // indexFor/cellFor/indexOf are asked per quad on the meshing path, and the boxed
+    // IdentityHashMap answered every hit with an Integer to dereference. Indices start at
+    // 1, so the 0 default is exactly the unknown-sprite answer; packed cells are >= 0
+    // (PackedAxisQuad.packCell), so cells reads absent as -1 and a stored cell (0, 0)
+    // stays distinct from never-asked.
+    private final Reference2IntOpenHashMap<TextureAtlasSprite> indices = new Reference2IntOpenHashMap<>();
+    private final Reference2IntOpenHashMap<TextureAtlasSprite> cells = new Reference2IntOpenHashMap<>();
     private final java.util.List<TextureAtlasSprite> byIndex = new java.util.ArrayList<>();
     private volatile boolean[] opaqueByIndex = new boolean[0];
     private int atlasWidthPx;
     private int atlasHeightPx;
     private int nextIndex;
+
+    public AtlasSpriteIndex() {
+        indices.defaultReturnValue(0);
+        cells.defaultReturnValue(-1);
+    }
 
     /** Records the block atlas' pixel size, from which sprite cells are computed. */
     public synchronized void setAtlasSize(int widthPx, int heightPx) {
@@ -34,8 +44,8 @@ public final class AtlasSpriteIndex {
         if (sprite == null) {
             return 0;
         }
-        Integer existing = indices.get(sprite);
-        if (existing != null) {
+        int existing = indices.getInt(sprite);
+        if (existing != 0) {
             return existing;
         }
         int index = ++nextIndex;
@@ -216,8 +226,8 @@ public final class AtlasSpriteIndex {
         if (sprite == null || atlasWidthPx <= 0 || atlasHeightPx <= 0) {
             return 0;
         }
-        Integer existing = cells.get(sprite);
-        if (existing != null) {
+        int existing = cells.getInt(sprite);
+        if (existing >= 0) {
             return existing;
         }
         int cellU = Math.round(sprite.getMinU() * atlasWidthPx / 16.0f);
@@ -233,8 +243,11 @@ public final class AtlasSpriteIndex {
 
     /** The index assigned to the sprite, or -1 when it was never registered; never registers. */
     public synchronized int indexOf(TextureAtlasSprite sprite) {
-        Integer existing = sprite == null ? null : indices.get(sprite);
-        return existing == null ? -1 : existing;
+        if (sprite == null) {
+            return -1;
+        }
+        int existing = indices.getInt(sprite);
+        return existing == 0 ? -1 : existing;
     }
 
     /** The sprite registered at {@code index}, or null when the index is unassigned. */
