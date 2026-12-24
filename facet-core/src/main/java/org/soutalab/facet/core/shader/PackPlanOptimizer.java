@@ -145,9 +145,18 @@ public final class PackPlanOptimizer {
             prunedTargetNames = List.copyOf(prunedTargetNames);
             eliminatedBarrierPassNames = List.copyOf(eliminatedBarrierPassNames);
             removedNoOpPassNames = List.copyOf(removedNoOpPassNames);
+            // Keep the pass order the LinkedHashMap copy is built in:
+            // Map.copyOf would discard it, and the compiler's load log prints
+            // this map whole, so the dead outputs would list in a per-run
+            // order instead of pass order. copiedDead is built fresh here and
+            // never escapes unwrapped, so the wrapper is the same
+            // point-in-time snapshot; requireNonNull keeps the null-key
+            // refusal Map.copyOf gave (null values and elements already
+            // refuse in List.copyOf).
             Map<String, List<String>> copiedDead = new LinkedHashMap<>();
-            deadOutputsByPass.forEach((k, v) -> copiedDead.put(k, List.copyOf(v)));
-            deadOutputsByPass = Map.copyOf(copiedDead);
+            deadOutputsByPass.forEach((k, v) -> copiedDead.put(
+                    java.util.Objects.requireNonNull(k), List.copyOf(v)));
+            deadOutputsByPass = java.util.Collections.unmodifiableMap(copiedDead);
         }
 
         public Result(
