@@ -6,6 +6,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import net.minecraft.client.model.ModelBase;
 import net.minecraft.client.model.ModelRenderer;
@@ -62,6 +63,16 @@ public final class CemAdapterRegistry {
 
     private static final Map<String, Adapter> BY_MODEL_NAME = new LinkedHashMap<>();
     private static final Map<Class<?>, String> MODEL_NAME_BY_ENTITY = new LinkedHashMap<>();
+
+    /**
+     * Class -> resolved kind names, exact class first (#1822 seat 31). The render seat asks
+     * per entity per frame (texture bind and apply), and the answer only changes when
+     * {@link #register} runs, so the superclass walk and list allocation happen once per
+     * entity class instead of twice per entity per frame. Values are immutable and shared;
+     * {@code register} clears the cache, so a kind registered after a class was resolved is
+     * honoured on the next lookup exactly as the uncached walk honoured it.
+     */
+    private static final Map<Class<?>, List<String>> MODEL_NAMES_BY_CLASS = new ConcurrentHashMap<>();
 
     static {
         Map<String, String> biped = new LinkedHashMap<>();
@@ -207,6 +218,7 @@ public final class CemAdapterRegistry {
             Map<String, String> partFields) {
         BY_MODEL_NAME.put(modelName, new Adapter(modelName, partFields));
         MODEL_NAME_BY_ENTITY.put(entityClass, modelName);
+        MODEL_NAMES_BY_CLASS.clear();
     }
 
     public static Adapter adapterForModel(String modelName) {
@@ -232,6 +244,11 @@ public final class CemAdapterRegistry {
 
     /** Registered CEM model names for {@code cls}'s chain, exact class first; see above. */
     public static List<String> modelNamesForClass(Class<?> cls) {
+        return cls == null ? List.of()
+                : MODEL_NAMES_BY_CLASS.computeIfAbsent(cls, CemAdapterRegistry::resolveModelNames);
+    }
+
+    private static List<String> resolveModelNames(Class<?> cls) {
         List<String> names = new ArrayList<>();
         while (cls != null) {
             String name = MODEL_NAME_BY_ENTITY.get(cls);

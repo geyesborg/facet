@@ -29,6 +29,8 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -109,6 +111,36 @@ class CemAdapterRegistryTest {
                 CemAdapterRegistry.modelNamesForClass(EntityCow.class));
         assertTrue(CemAdapterRegistry.modelNamesForClass(Object.class).isEmpty());
         assertTrue(CemAdapterRegistry.modelNamesForEntity(null).isEmpty());
+    }
+
+    /** Probe subclass for the register-invalidation pin; never instantiated. */
+    private static final class ProbeCow extends EntityCow {
+        ProbeCow(net.minecraft.world.World world) {
+            super(world);
+        }
+    }
+
+    @Test
+    void modelNamesAreCachedPerClassAndRegisterInvalidates() {
+        // #1822 seat 31: the per-entity-per-frame lookup returns the shared immutable
+        // list instead of re-walking the class chain and allocating a fresh one.
+        List<String> first = CemAdapterRegistry.modelNamesForClass(EntityCaveSpider.class);
+        assertSame(first, CemAdapterRegistry.modelNamesForClass(EntityCaveSpider.class));
+        assertEquals(List.of("cave_spider", "spider"), first);
+        assertThrows(UnsupportedOperationException.class, () -> first.add("bat"));
+        assertSame(CemAdapterRegistry.modelNamesForClass(Object.class),
+                CemAdapterRegistry.modelNamesForClass(Object.class));
+        assertTrue(CemAdapterRegistry.modelNamesForClass(null).isEmpty());
+
+        // A kind registered after its class was already resolved (here: inherited
+        // "cow" only) is honoured on the next lookup, exact class first.
+        assertEquals(List.of("cow"), CemAdapterRegistry.modelNamesForClass(ProbeCow.class));
+        CemAdapterRegistry.register("perf_seat31_probe_cow", ProbeCow.class, Map.of());
+        assertEquals(List.of("perf_seat31_probe_cow", "cow"),
+                CemAdapterRegistry.modelNamesForClass(ProbeCow.class));
+        // Neighbouring resolutions are unchanged by the invalidation.
+        assertEquals(List.of("cave_spider", "spider"),
+                CemAdapterRegistry.modelNamesForClass(EntityCaveSpider.class));
     }
 
     @Test
