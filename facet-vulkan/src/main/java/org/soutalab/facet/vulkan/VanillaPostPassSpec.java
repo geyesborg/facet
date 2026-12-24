@@ -24,6 +24,15 @@ public record VanillaPostPassSpec(String program,
     @Override public String[] blockNames() { return blockNames == null ? null : blockNames.clone(); }
     @Override public int[] blockOffsets() { return blockOffsets == null ? null : blockOffsets.clone(); }
 
+    /**
+     * The layout arrays themselves, for the executor's per-frame layout check: it only reads
+     * them, and the defensive clones above cost two allocations per post pass per frame.
+     * Package-private and read-only by contract - a caller that writes through either view
+     * rewrites this spec for every other reader.
+     */
+    String[] blockNamesView() { return blockNames; }
+    int[] blockOffsetsView() { return blockOffsets; }
+
     int uniformWordCount() { return push.length; }
 
     void writeUniforms(FloatBuffer destination) {
