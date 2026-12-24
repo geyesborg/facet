@@ -76,6 +76,7 @@ class BufferStorageRecordLogicalSizeContractTest {
         record.bufferDataFor(OTHER, 0, 0L);
         assertEquals(10, record.logicalSizeOf(NAME, 99));
         assertEquals(0, record.logicalSizeOf(OTHER, 99));
-        assertEquals(99, record.logicalSizeOf(NAME + 1, 99));
+        // OTHER is NAME + 1, so the absent name must step past both.
+        assertEquals(99, record.logicalSizeOf(OTHER + 1, 99));
     }
 }
