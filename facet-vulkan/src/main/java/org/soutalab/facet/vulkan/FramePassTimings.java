@@ -766,6 +766,19 @@ public final class FramePassTimings {
     private static volatile boolean TICK_PERCENTILES;
     private static volatile int PERCENTILE_FRAMES;
     private static final int PERCENTILE_COLUMNS = 1 + TOP_LEVEL.length + INSIDE.length;
+    // The row's wall-clock tail (q-facet-v040-2589): the same frame's frameWall / interFrameWall /
+    // frameIntervalWall, filed after the bracket columns so the warm-window filing can split the
+    // frame-out residual (interval minus bracket) into its inter-frame and in-frame-blocked parts
+    // in the window the gate judges, instead of the ring's unrelated last-512 window. The bracket
+    // readers keep iterating PERCENTILE_COLUMNS only, so these columns change no existing reading.
+    static final int WALL_COLUMN_FRAME = PERCENTILE_COLUMNS;
+    static final int WALL_COLUMN_INTER = PERCENTILE_COLUMNS + 1;
+    static final int WALL_COLUMN_INTERVAL = PERCENTILE_COLUMNS + 2;
+    private static final int ROW_COLUMNS = PERCENTILE_COLUMNS + 3;
+    /** The frame being filed's wall spans, set by {@link #endFrame()} before the filing below runs. */
+    private static long currentFrameWall;
+    private static long currentInterFrameWall;
+    private static long currentFrameIntervalWall;
     private static long[][] percentileRows;
     private static boolean[] percentileIsTick;
     private static int percentileCount;
@@ -780,13 +793,16 @@ public final class FramePassTimings {
             return;
         }
         if (percentileRows == null) {
-            percentileRows = new long[PERCENTILE_FRAMES][PERCENTILE_COLUMNS];
+            percentileRows = new long[PERCENTILE_FRAMES][ROW_COLUMNS];
             percentileIsTick = new boolean[PERCENTILE_FRAMES];
         }
         long[] row = percentileRows[percentileCount];
         row[0] = currentFrameTotal;
         for (int i = 0; i < TOP_LEVEL.length; i++) row[1 + i] = currentTopLevel[i];
         for (int i = 0; i < INSIDE.length; i++) row[1 + TOP_LEVEL.length + i] = currentInside[i];
+        row[WALL_COLUMN_FRAME] = currentFrameWall;
+        row[WALL_COLUMN_INTER] = currentInterFrameWall;
+        row[WALL_COLUMN_INTERVAL] = currentFrameIntervalWall;
         percentileIsTick[percentileCount] = tickSinceLastFrame;
         fileWarmPercentileRow(row, tickSinceLastFrame);
         if (++percentileCount < PERCENTILE_FRAMES) {
@@ -968,6 +984,131 @@ public final class FramePassTimings {
     }
 
     /**
+     * {@return {@code plainFrames=N (us; plain p50/p95, all brackets)} followed by every bracket's
+     * plain p50 and p95 as {@code name=p50/p95}}.
+     * <p>
+     * The p95-only sibling above left the bracket p50 unfiled, so the frame-out residual at p50
+     * (gate leg5's residual A) had no bracket side to subtract from the interval p50 and could not
+     * be measured by any leg. The rows already hold every frame's bracket values, so this is
+     * aggregation only; the percentile ranks use the same index shapes as {@link #plainP95Body}
+     * ({@code count / 2} for p50, {@code count * 95 / 100} clamped for p95).
+     */
+    static String plainPassSummaryBody(long[][] rows, boolean[] isTick, int count) {
+        int plainCount = 0;
+        for (int i = 0; i < count; i++) {
+            if (!isTick[i]) plainCount++;
+        }
+        StringBuilder text = new StringBuilder("plainFrames=").append(plainCount)
+                .append(" (us; plain p50/p95, all brackets)");
+        if (plainCount == 0) {
+            return text.append(" unmeasured").toString();
+        }
+        long[] plainValues = new long[plainCount];
+        for (int k = 0; k < PERCENTILE_COLUMNS; k++) {
+            int p = 0;
+            for (int i = 0; i < count; i++) {
+                if (!isTick[i]) plainValues[p++] = rows[i][k];
+            }
+            Arrays.sort(plainValues);
+            long plainP50 = plainValues[plainCount / 2] / 1000L;
+            long plainP95 = plainValues[Math.min(plainCount - 1, plainCount * 95 / 100)] / 1000L;
+            String name = k == 0 ? "frame"
+                    : k <= TOP_LEVEL.length ? TOP_LEVEL[k - 1] : INSIDE[k - 1 - TOP_LEVEL.length];
+            text.append(' ').append(name).append('=').append(plainP50).append('/').append(plainP95);
+        }
+        return text.toString();
+    }
+
+    /**
+     * {@return the warm window's plain-frame p50 and p95 per bracket, in
+     * {@link #plainPassSummaryBody} shape}.
+     * <p>
+     * Read reflectively by the validation fixture and carried into {@code facet-validation.json}
+     * beside the p95-only summary, whose value and shape are unchanged. The window and the
+     * unmeasured convention are the same as {@link #warmPlainPassP95Summary()}.
+     */
+    public static String warmPlainPassSummary() {
+        long[][] rows;
+        boolean[] isTick;
+        synchronized (warmPercentileRows) {
+            int n = warmPercentileRows.size();
+            if (n == 0) {
+                return "unmeasured (no percentile rows filed in the warm window)";
+            }
+            rows = warmPercentileRows.toArray(new long[n][]);
+            isTick = new boolean[n];
+            for (int i = 0; i < n; i++) {
+                isTick[i] = warmPercentileIsTick.get(i).booleanValue();
+            }
+        }
+        return plainPassSummaryBody(rows, isTick, rows.length);
+    }
+
+    /**
+     * {@return {@code frames=N (us; warm wall split, all frames)} followed by the three wall
+     * spans' p50, p95 and worst in {@link #summary()}'s wall shape, and their means}.
+     * <p>
+     * The population is every filed row, tick and plain alike: the wall identity
+     * {@code interval(i) == frameWall(i-1) + interFrameWall(i)} holds per frame over the whole
+     * population, so the means close - {@code wallMean[frameIntervalWall]} equals
+     * {@code wallMean[frameWall] + wallMean[interFrameWall]} up to one frame's share of the mean -
+     * and a reader can check that closure from this string alone. Percentile ranks use the same
+     * index shapes as {@link #plainP95Body}. Rows too short to carry the wall columns (none are
+     * filed that way) read as zero.
+     */
+    static String wallSummaryBody(long[][] rows, int count) {
+        StringBuilder text = new StringBuilder("frames=").append(count)
+                .append(" (us; warm wall split, all frames)");
+        if (count == 0) {
+            return text.append(" unmeasured").toString();
+        }
+        int[] columns = {WALL_COLUMN_FRAME, WALL_COLUMN_INTER, WALL_COLUMN_INTERVAL};
+        String[] names = {"frameWall", "interFrameWall", "frameIntervalWall"};
+        long[] values = new long[count];
+        long[] means = new long[3];
+        for (int c = 0; c < columns.length; c++) {
+            long sum = 0L;
+            for (int i = 0; i < count; i++) {
+                values[i] = rows[i].length > columns[c] ? rows[i][columns[c]] : 0L;
+                sum += values[i];
+            }
+            means[c] = sum / count / 1000L;
+            Arrays.sort(values);
+            long p50 = values[count / 2] / 1000L;
+            long p95 = values[Math.min(count - 1, count * 95 / 100)] / 1000L;
+            long worst = values[count - 1] / 1000L;
+            text.append(' ').append(names[c]).append("[p50=").append(p50)
+                    .append(" p95=").append(p95)
+                    .append(" worst=").append(worst).append(']');
+        }
+        text.append(" wallMean[frameWall=").append(means[0])
+                .append(" interFrameWall=").append(means[1])
+                .append(" frameIntervalWall=").append(means[2]).append(']');
+        return text.toString();
+    }
+
+    /**
+     * {@return the warm window's wall-clock split, in {@link #wallSummaryBody} shape}.
+     * <p>
+     * Read reflectively by the validation fixture and carried into {@code facet-validation.json},
+     * so the frame-out residual's split into the inter-frame part and the in-frame blocked part
+     * ({@code frameWall} above the CPU bracket) is judged in the fixture's warm window instead of
+     * the ring summary's unrelated last-512 window. The window and the unmeasured convention are
+     * the same as {@link #warmPlainPassP95Summary()}.
+     */
+    public static String warmWallSummary() {
+        long[][] rows;
+        synchronized (warmPercentileRows) {
+            int n = warmPercentileRows.size();
+            if (n == 0) {
+                return "unmeasured (no percentile rows filed in the warm window)";
+            }
+            rows = warmPercentileRows.toArray(new long[n][]);
+        }
+        return wallSummaryBody(rows, rows.length);
+    }
+
+    /**
      * {@return the p99 frame's excess over the median tick frame, per bracket, largest first}.
      * <p>
      * Each bracket's own p99-rank value minus its own median, so the numbers are percentiles of different brackets
@@ -1062,6 +1203,9 @@ public final class FramePassTimings {
         frameWalls[slot] = frameStartWallNanos == 0L ? 0L : Math.max(0L, endWallNanos - frameStartWallNanos);
         interFrameWalls[slot] = pendingInterFrameWall;
         frameIntervalWalls[slot] = pendingFrameIntervalWall;
+        currentFrameWall = frameWalls[slot];
+        currentInterFrameWall = interFrameWalls[slot];
+        currentFrameIntervalWall = frameIntervalWalls[slot];
         lastEndWallNanos = endWallNanos;
         frameStartWallNanos = 0L;
         pendingInterFrameWall = 0L;

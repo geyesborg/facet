@@ -7081,6 +7081,12 @@ public final class ValidationClient {
     /** The reflective handle to {@code FramePassTimings.warmPlainPassP95Summary}, resolved once. */
     private static java.lang.reflect.Method facet$plainP95SummaryMethod;
     private static boolean facet$plainP95SummaryResolved;
+    /** The reflective handle to {@code FramePassTimings.warmPlainPassSummary}, resolved once. */
+    private static java.lang.reflect.Method facet$plainPassSummaryMethod;
+    private static boolean facet$plainPassSummaryResolved;
+    /** The reflective handle to {@code FramePassTimings.warmWallSummary}, resolved once. */
+    private static java.lang.reflect.Method facet$wallSummaryMethod;
+    private static boolean facet$wallSummaryResolved;
     /** The reflective handle to {@code FrameTailTimings.warmTailSummary}, resolved once. */
     private static java.lang.reflect.Method facet$warmTailSummaryMethod;
     private static boolean facet$warmTailSummaryResolved;
@@ -7110,6 +7116,42 @@ public final class ValidationClient {
                             .getMethod("warmTailSummary");
                 }
                 method = facet$warmTailSummaryMethod;
+            }
+            if (method == null) {
+                return "no-renderer";
+            }
+            Object summary = method.invoke(null);
+            return summary == null ? "empty" : summary.toString();
+        } catch (Throwable error) {
+            return "unreadable:" + error.getClass().getSimpleName();
+        }
+    }
+
+    /**
+     * {@return one of the pass instrument's extra warm-window summaries (the bracket p50/p95
+     * summary, or the wall-clock split), or a marker when it cannot be read}.
+     * <p>
+     * Reflective for the same reason as {@link #facet$warmSummary}: a baseline leg ships no
+     * facet-vulkan classes. An absent or unreadable instrument is reported as its marker, never
+     * as an empty reading.
+     */
+    private static String facet$framePassExtraSummary(boolean wall) {
+        try {
+            java.lang.reflect.Method method;
+            if (wall) {
+                if (!facet$wallSummaryResolved) {
+                    facet$wallSummaryResolved = true;
+                    facet$wallSummaryMethod = Class.forName("org.soutalab.facet.vulkan.FramePassTimings")
+                            .getMethod("warmWallSummary");
+                }
+                method = facet$wallSummaryMethod;
+            } else {
+                if (!facet$plainPassSummaryResolved) {
+                    facet$plainPassSummaryResolved = true;
+                    facet$plainPassSummaryMethod = Class.forName("org.soutalab.facet.vulkan.FramePassTimings")
+                            .getMethod("warmPlainPassSummary");
+                }
+                method = facet$plainPassSummaryMethod;
             }
             if (method == null) {
                 return "no-renderer";
@@ -9092,6 +9134,12 @@ public final class ValidationClient {
         // plain split needs the renderer's tickPercentiles instrument; without it the field says so.
         report.addProperty("frameIntervalWarmPlainPassP95", facet$warmSummary(true));
         report.addProperty("frameTailWarm", facet$warmSummary(false));
+        // The frame-out residual's two missing readings (q-facet-v040-2589): the bracket p50 the
+        // p95-only summary above never filed, and the wall-clock split in the same warm window, so
+        // the residual at p50 and the p95 band's split are judged from this artifact instead of a
+        // console ring window. A renderer without the instrument reports the marker, as above.
+        report.addProperty("frameIntervalWarmPlainPassSummary", facet$framePassExtraSummary(false));
+        report.addProperty("frameIntervalWarmWallSummary", facet$framePassExtraSummary(true));
         report.addProperty("warmTickCount", warmTickMillis.size());
         report.addProperty("warmTickP50Ms", percentile(warmTickMillis, 0.50));
         report.addProperty("warmTickP95Ms", percentile(warmTickMillis, 0.95));
