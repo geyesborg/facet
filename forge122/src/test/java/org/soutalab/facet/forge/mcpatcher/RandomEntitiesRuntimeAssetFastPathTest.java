@@ -272,4 +272,32 @@ class RandomEntitiesRuntimeAssetFastPathTest {
         assertTrue(zombieAnswer.getPath().endsWith("villager_3.png"),
                 "no profession falls through to the plain entry, got " + zombieAnswer);
     }
+
+    @Test
+    void assetCacheIsProbedOncePerResolve() throws IOException {
+        // Structural pin (labelled as such): the cached-miss answer is a
+        // sentinel, so resolve needs one ASSET_CACHE get, not containsKey+get
+        // under the lock on every per-entity call. Behavioural pins above
+        // cover the answers; this pins the probe count the answers rely on.
+        String source = java.nio.file.Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/forge/mcpatcher/RandomEntitiesRuntime.java",
+                "src/main/java/org/soutalab/facet/forge/mcpatcher/RandomEntitiesRuntime.java"));
+        assertFalse(source.contains("ASSET_CACHE.containsKey"),
+                "resolve must not double-probe ASSET_CACHE");
+        assertEquals(1, source.split("ASSET_CACHE\\.get\\(", -1).length - 1,
+                "exactly one ASSET_CACHE get seat");
+        assertTrue(source.contains("NO_ASSET"), "cached misses are the NO_ASSET sentinel");
+    }
+
+    /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
+    private static java.nio.file.Path findRepoFile(String repoRelative, String moduleRelative) {
+        for (String candidate : new String[] {repoRelative, moduleRelative, "../" + repoRelative}) {
+            java.nio.file.Path path = java.nio.file.Paths.get(candidate);
+            if (java.nio.file.Files.exists(path)) {
+                return path;
+            }
+        }
+        throw new IllegalStateException("cannot locate " + repoRelative + " from "
+                + java.nio.file.Paths.get("").toAbsolutePath());
+    }
 }

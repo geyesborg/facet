@@ -43,6 +43,17 @@ public final class RandomEntitiesRuntime {
     private static final Map<Integer, ExtraInfo> EXTRA_INFO = new HashMap<>();
     private static final Map<ResourceLocation, MobPackScanner.MobAsset> ASSET_CACHE = new HashMap<>();
 
+    /**
+     * Cached-miss marker for {@link #ASSET_CACHE}: a texture the pack does not
+     * vary. Stored instead of a null value so one {@code get} distinguishes
+     * absent (null) from cached-miss (this sentinel) from cached asset, and
+     * {@link #resolve} probes the cache once per call instead of
+     * {@code containsKey} plus {@code get} under {@link #LOCK}. Identity is
+     * checked before any use, so its fields are never read.
+     */
+    private static final MobPackScanner.MobAsset NO_ASSET = new MobPackScanner.MobAsset(
+            "", java.util.Collections.emptyList(), null, null);
+
     private static final class ExtraInfo {
         final WeakReference<EntityLivingBase> entityRef;
         final int seed;
@@ -115,14 +126,12 @@ public final class RandomEntitiesRuntime {
             // does not vary (the common case) returns without building any key
             // or path string. Nothing for such a texture is ever put into
             // TEXTURE_CACHE, so skipping that cache here returns the same value.
-            MobPackScanner.MobAsset asset;
-            if (ASSET_CACHE.containsKey(baseTexture)) {
-                asset = ASSET_CACHE.get(baseTexture);
-            } else {
-                asset = index.lookup("assets/" + baseTexture.getNamespace() + "/" + path);
-                ASSET_CACHE.put(baseTexture, asset);
-            }
+            MobPackScanner.MobAsset asset = ASSET_CACHE.get(baseTexture);
             if (asset == null) {
+                asset = index.lookup("assets/" + baseTexture.getNamespace() + "/" + path);
+                ASSET_CACHE.put(baseTexture, asset == null ? NO_ASSET : asset);
+            }
+            if (asset == null || asset == NO_ASSET) {
                 return baseTexture;
             }
 
