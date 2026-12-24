@@ -97,7 +97,8 @@ public final class EntityFlatteningMap {
         simple("MinecartSpawner", "spawner_minecart");
         simple("MinecartTNT", "tnt_minecart");
 
-        // Only the elder guardian keeps an NBT row. Skeleton/wither
+        // The NBT rows are the elder guardian and the cat below.
+        // Skeleton/wither
         // skeleton, the horse family and zombie villager split into
         // separate registry entities in 1.11, so in 1.12.2 the runtime
         // lookup already asks for skeleton, donkey, zombie_villager
@@ -121,6 +122,17 @@ public final class EntityFlatteningMap {
         MODERN_TO_LEGACY_NBT.put("elder_guardian", new BlockEntry(
                 new NamespacedId("guardian"), Collections.emptySet(), Collections.emptyMap(),
                 Map.of("Elder", new PropertiesTokenizer.NbtValue("1", false))));
+        // The cat split off the ocelot in 1.14: in 1.12.2 a tamed
+        // ocelot is the one "ocelot" entity carrying CatType 1-3
+        // (0 is the wild ocelot), so a pack naming the modern "cat"
+        // mapped nothing while the runtime lookup only ever asks
+        // for "ocelot". Same NBT split shape as the elder guardian:
+        // CatType=!0 keeps the plain ocelot entry winning for wild
+        // ocelots, and a missing CatType tag fails the predicate
+        // outright instead of widening the cat id onto every ocelot.
+        MODERN_TO_LEGACY_NBT.put("cat", new BlockEntry(
+                new NamespacedId("ocelot"), Collections.emptySet(), Collections.emptyMap(),
+                Map.of("CatType", new PropertiesTokenizer.NbtValue("!0", false))));
     }
 
     private EntityFlatteningMap() {
