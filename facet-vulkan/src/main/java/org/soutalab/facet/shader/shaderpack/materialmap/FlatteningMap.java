@@ -556,7 +556,16 @@ public final class FlatteningMap {
         for (String[] trapdoor : trapdoors) {
             trapdoorStates(trapdoor[0], trapdoor[1]);
         }
-        fenceGateStates();
+        fenceGateStates("oak_fence_gate", "fence_gate");
+        // The other wooden fence gates kept their species name in 1.12.2,
+        // so a plain entry already resolves by identity; without a state
+        // row a predicate entry (spruce_fence_gate:facing=north) fell back
+        // to that identity entry and silently widened to every metadata.
+        fenceGateStates("spruce_fence_gate", "spruce_fence_gate");
+        fenceGateStates("birch_fence_gate", "birch_fence_gate");
+        fenceGateStates("jungle_fence_gate", "jungle_fence_gate");
+        fenceGateStates("acacia_fence_gate", "acacia_fence_gate");
+        fenceGateStates("dark_oak_fence_gate", "dark_oak_fence_gate");
     }
 
     private FlatteningMap() {
@@ -851,13 +860,13 @@ public final class FlatteningMap {
         state(modern, "half", "top", entryMetas(legacy, 8, 9, 10, 11, 12, 13, 14, 15));
     }
 
-    private static void fenceGateStates() {
-        state("oak_fence_gate", "facing", "south", entryMetas("fence_gate", 0, 4));
-        state("oak_fence_gate", "facing", "west", entryMetas("fence_gate", 1, 5));
-        state("oak_fence_gate", "facing", "north", entryMetas("fence_gate", 2, 6));
-        state("oak_fence_gate", "facing", "east", entryMetas("fence_gate", 3, 7));
-        state("oak_fence_gate", "open", "false", entryMetas("fence_gate", 0, 1, 2, 3));
-        state("oak_fence_gate", "open", "true", entryMetas("fence_gate", 4, 5, 6, 7));
+    private static void fenceGateStates(String modern, String legacy) {
+        state(modern, "facing", "south", entryMetas(legacy, 0, 4));
+        state(modern, "facing", "west", entryMetas(legacy, 1, 5));
+        state(modern, "facing", "north", entryMetas(legacy, 2, 6));
+        state(modern, "facing", "east", entryMetas(legacy, 3, 7));
+        state(modern, "open", "false", entryMetas(legacy, 0, 1, 2, 3));
+        state(modern, "open", "true", entryMetas(legacy, 4, 5, 6, 7));
     }
 
     private static void stairStates(String modern, String legacy) {
