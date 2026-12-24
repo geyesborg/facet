@@ -3530,12 +3530,15 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         long descriptor;
         /** The cache key the captured set was prepared under, in the owning twin's own keying. */
         final long textureKey;
+        /** The texture's own key the group was prepared under: one of its two filters. */
+        final long imageKey;
         /** The record-reading twin that owns the descriptor cache (texture, item, block or particle). */
         final Object twin;
 
-        BatchTextureBinding(long descriptor, long textureKey, Object twin) {
+        BatchTextureBinding(long descriptor, long textureKey, long imageKey, Object twin) {
             this.descriptor = descriptor;
             this.textureKey = textureKey;
+            this.imageKey = imageKey;
             this.twin = twin;
         }
 
@@ -24749,13 +24752,24 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * the caller on the per-texture path; the hit/miss counters keep their old meaning.
      */
     int facet$bindlessIndex(org.soutalab.facet.vulkan.VulkanGlTexture texture, int glTextureId) {
+        return facet$bindlessIndex(texture, glTextureId, texture == null ? 0L : texture.key());
+    }
+
+    /**
+     * The same lookup for a queued draw, which samples through the filter it was offered under
+     * ({@code preparedKey}) while the texture still holds it, not through the one set since.
+     */
+    int facet$bindlessIndex(org.soutalab.facet.vulkan.VulkanGlTexture texture, int glTextureId,
+            long preparedKey) {
         org.soutalab.facet.vulkan.bindless.BindlessTextureBinding binding =
                 texture == null || !texture.hasFullContent() ? null : this.context.bindlessBinding();
         if (binding == null) {
             this.textureIndexMisses++;
             return -1;
         }
-        int index = binding.slotOf(binding.handleOf(glTextureId));
+        int index = preparedKey != texture.key() && texture.facet$holdsKey(preparedKey)
+                ? binding.slotForKey(glTextureId, preparedKey)
+                : binding.slotOf(binding.handleOf(glTextureId));
         if (index < 0) {
             this.textureIndexMisses++;
         } else {
@@ -26793,23 +26807,23 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         long lightmapKey = this.lightmapTexture == null ? 0L : this.lightmapTexture.key();
         if (prepared.pipeline instanceof VulkanImmediateTextureRecordsPipeline texturePipeline) {
             long cacheKey = texturePipeline.lit()
-                    ? (currentTexture.key() * 31L) + lightmapKey
-                    : currentTexture.key();
+                    ? (prepared.textureKey * 31L) + lightmapKey
+                    : prepared.textureKey;
             return !texturePipeline.facet$setStillCached(prepared.descriptor, cacheKey);
         }
         if (prepared.pipeline instanceof VulkanImmediateItemRecordsPipeline itemPipeline) {
             long cacheKey = itemPipeline.lit()
-                    ? (currentTexture.key() * 31L) + lightmapKey
-                    : currentTexture.key();
+                    ? (prepared.textureKey * 31L) + lightmapKey
+                    : prepared.textureKey;
             return !itemPipeline.facet$setStillCached(prepared.descriptor, cacheKey);
         }
         if (prepared.pipeline instanceof VulkanImmediateBlockRecordsPipeline blockPipeline) {
             return !blockPipeline.facet$setStillCached(prepared.descriptor,
-                    (currentTexture.key() * 31L) + lightmapKey);
+                    (prepared.textureKey * 31L) + lightmapKey);
         }
         if (prepared.pipeline instanceof VulkanImmediateParticleRecordsPipeline particlePipeline) {
             return !particlePipeline.facet$setStillCached(prepared.descriptor,
-                    (currentTexture.key() * 31L) + lightmapKey);
+                    (prepared.textureKey * 31L) + lightmapKey);
         }
         return false;
     }
@@ -27416,7 +27430,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             return prepared.textureKey;
         }
         VulkanGlTexture current = this.owner.facet$registry().get(textureSlot);
-        return (current == null ? prepared.textureKey : current.key()) * 31L
+        return (current == null || current.facet$holdsKey(prepared.textureKey)
+                ? prepared.textureKey : current.key()) * 31L
                 + (this.lightmapTexture == null ? 0L : this.lightmapTexture.key());
     }
 
@@ -27601,7 +27616,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             boolean needsDiffuse = !recordsTwin.positionNoTexture();
             boolean needsLightmap = recordsTwin.lit();
             int resolved = needsDiffuse
-                    ? facet$bindlessIndex(this.owner.facet$registry().get(textureSlot), textureSlot)
+                    ? facet$bindlessIndex(this.owner.facet$registry().get(textureSlot), textureSlot,
+                            prepared.textureKey)
                     : -1;
             int resolvedLightmap = needsLightmap
                     ? (this.lightmapTexture == null ? -1
@@ -27626,7 +27642,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             }
         } else if (twin instanceof VulkanImmediateItemRecordsPipeline itemTwin
                 && itemTwin.facet$bindlessArrayEligible()) {
-            int resolved = facet$bindlessIndex(this.owner.facet$registry().get(textureSlot), textureSlot);
+            int resolved = facet$bindlessIndex(this.owner.facet$registry().get(textureSlot), textureSlot,
+                            prepared.textureKey);
             int resolvedLightmap = itemTwin.lit() || itemTwin.lightmapOnly()
                     ? (this.lightmapTexture == null ? -1
                             : facet$bindlessIndex(this.lightmapTexture, this.lightmapSourceGlId))
@@ -27650,7 +27667,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             }
         } else if (twin instanceof VulkanImmediateBlockRecordsPipeline blockTwin
                 && blockTwin.facet$bindlessArrayEligible()) {
-            int resolved = facet$bindlessIndex(this.owner.facet$registry().get(textureSlot), textureSlot);
+            int resolved = facet$bindlessIndex(this.owner.facet$registry().get(textureSlot), textureSlot,
+                            prepared.textureKey);
             int resolvedLightmap = this.lightmapTexture == null ? -1
                     : facet$bindlessIndex(this.lightmapTexture, this.lightmapSourceGlId);
             if (resolved >= 0 && resolvedLightmap >= 0) {
@@ -27671,7 +27689,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             }
         } else if (twin instanceof VulkanImmediateParticleRecordsPipeline particleTwin
                 && particleTwin.facet$bindlessArrayEligible()) {
-            int resolved = facet$bindlessIndex(this.owner.facet$registry().get(textureSlot), textureSlot);
+            int resolved = facet$bindlessIndex(this.owner.facet$registry().get(textureSlot), textureSlot,
+                            prepared.textureKey);
             int resolvedLightmap = this.lightmapTexture == null ? -1
                     : facet$bindlessIndex(this.lightmapTexture, this.lightmapSourceGlId);
             if (resolved >= 0 && resolvedLightmap >= 0) {
@@ -27689,6 +27708,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     twinHandle = arrayTwin.facet$handle();
                     twinLayout = arrayTwin.facet$pipelineLayout();
                 }
+            }
+        }
+        if (!colour && !textureInRecord) {
+            // The segment binds one set per texture, so a group of the texture's other filter starts a new one.
+            BatchTextureBinding bound = this.batchTextureBindings.get(textureSlot);
+            if (bound != null && bound.imageKey != prepared.textureKey) {
+                facet$flushBatchSegment();
+                this.batchTextureBindings.remove(textureSlot);
             }
         }
         facet$ensureBatchSegment();
@@ -27741,7 +27768,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             if (!this.batchTextureBindings.containsKey(textureSlot)) {
                 this.batchTextureBindings.put(textureSlot,
                         new BatchTextureBinding(prepared.descriptor,
-                                facet$batchTextureCacheKey(twin, prepared, textureSlot), twin));
+                                facet$batchTextureCacheKey(twin, prepared, textureSlot),
+                                prepared.textureKey, twin));
             }
         }
         int stride = mesh.layout().stride;
@@ -29751,9 +29779,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     // textured family used to be asked inline here under the plain texture key, which
                     // a lit pipeline's pair sets are never stored under).
                     boolean evicted = !forced && currentTexture != null
-                            && currentTexture.key() == prepared.textureKey
+                            && currentTexture.facet$holdsKey(prepared.textureKey)
                             && facet$siblingSetEvicted(prepared, currentTexture);
-                    if (currentTexture != null && (forced || evicted || currentTexture.key() != prepared.textureKey)) {
+                    if (currentTexture != null && (forced || evicted
+                            || !currentTexture.facet$holdsKey(prepared.textureKey))) {
                         // The rebuild has to know which family the group belongs to, and whether it is lit.
                         // A lit group - a lit ITEM group (the model path's batch) or a lit textured group
                         // (the painting, the fireballs, the fishing line) - declares a second binding for the

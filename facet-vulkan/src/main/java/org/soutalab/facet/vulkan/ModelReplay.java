@@ -976,7 +976,10 @@ final class ModelReplay {
         probe.pass = b;
         probe.meshTable = b.owner.modelGeometry.modelMeshes();
         probe.mesh = mesh;
-        probe.textureImage = b.textureRegistry != null ? b.textureRegistry.get(texture) : null;
+        VulkanGlTexture textureImage = b.textureRegistry != null ? b.textureRegistry.get(texture) : null;
+        probe.textureImage = textureImage;
+        probe.textureKey = textureImage == null ? 0L : textureImage.key();
+        probe.lightmapKey = b.lightmapTexture == null ? 0L : b.lightmapTexture.key();
         probe.openGroup = b.openModelRunGroup;
         probe.instances = b.modelInstances;
         probe.registry = b.textureRegistry;
@@ -1127,7 +1130,10 @@ final class ModelReplay {
         probe.lightCoordValid = lightCoord != null;
         probe.meshTable = b.owner.modelGeometry.modelMeshes();
         probe.mesh = mesh;
-        probe.textureImage = b.textureRegistry != null ? b.textureRegistry.get(texture) : null;
+        VulkanGlTexture textureImage = b.textureRegistry != null ? b.textureRegistry.get(texture) : null;
+        probe.textureImage = textureImage;
+        probe.textureKey = textureImage == null ? 0L : textureImage.key();
+        probe.lightmapKey = b.lightmapTexture == null ? 0L : b.lightmapTexture.key();
         probe.openGroup = open;
         probe.instances = b.modelInstances;
         probe.registry = b.textureRegistry;

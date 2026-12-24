@@ -117,8 +117,9 @@ class BindlessArrayWiringTest {
         int intern = backend.indexOf("int facet$internBatchState(", capture);
         assertTrue(capture >= 0 && intern > capture, "the capture region is located");
         String body = backend.substring(capture, intern);
-        assertTrue(body.contains("facet$bindlessIndex(this.owner.facet$registry().get(textureSlot), textureSlot)"),
-                "the index is resolved at capture through the pure lookup");
+        assertEquals(4, occurrences(body, "facet$bindlessIndex(this.owner.facet$registry().get(textureSlot), textureSlot,\n"
+                        + "                            prepared.textureKey)"),
+                "each family resolves the index at capture, for the filter its group was prepared under");
         assertTrue(body.contains("facet$arrayPipelineForBatch(recordsTwin,"),
                 "the array twin is resolved from the prepared twin");
         assertTrue(body.contains("this.drawRecords.record(push, arrayIndex, lightmapArrayIndex)"),

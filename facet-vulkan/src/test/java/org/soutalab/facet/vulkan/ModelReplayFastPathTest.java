@@ -113,6 +113,20 @@ class ModelReplayFastPathTest {
         return probe;
     }
 
+    /** The cached record holds slot indices, and a filter flip moves the same texture object to another slot. */
+    @Test
+    void aFilterFlipOfTheSameTextureRefusesTheCachedIndices() {
+        ModelReplayFastPath fast = new ModelReplayFastPath();
+        note(fast);
+        assertTrue(matches(fast, filled()));
+        ModelReplayFastPath.Probe flipped = filled();
+        flipped.textureKey++;
+        assertFalse(matches(fast, flipped));
+        ModelReplayFastPath.Probe light = filled();
+        light.lightmapKey++;
+        assertFalse(matches(fast, light));
+    }
+
     /** Notes a probe, handing the live arrays the guard would be given on a replay. */
     private static void note(ModelReplayFastPath fast, ModelReplayFastPath.Probe probe) {
         fast.note(probe, probe.projection, probe.light, probe.lightCoord, probe.combineColour);

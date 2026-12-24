@@ -69,7 +69,7 @@ class SiblingEvictedDescriptorRebuildTest {
         assertTrue(siblingQuery > evicted,
                 "the sibling families' case is admitted to the same evicted term");
         int branch = source.indexOf(
-                "if (currentTexture != null && (forced || evicted || currentTexture.key() != prepared.textureKey))",
+                "|| !currentTexture.facet$holdsKey(prepared.textureKey)))",
                 siblingQuery);
         assertTrue(branch > siblingQuery, "the eviction case reaches the rebuild branch beside the moved-key case");
     }
@@ -80,9 +80,9 @@ class SiblingEvictedDescriptorRebuildTest {
         int helper = source.indexOf(
                 "boolean facet$siblingSetEvicted(PreparedImmediate prepared, VulkanGlTexture currentTexture)");
         assertTrue(helper >= 0, "the sibling eviction query exists");
-        int pairKey = source.indexOf("(currentTexture.key() * 31L) + lightmapKey", helper);
+        int pairKey = source.indexOf("(prepared.textureKey * 31L) + lightmapKey", helper);
         assertTrue(pairKey > helper,
-                "the pair key the sibling caches are keyed by is recomputed from the current wrappers");
+                "the pair key the sibling caches are keyed by is recomputed from the prepared texture and the current light map");
         int item = source.indexOf("itemPipeline.facet$setStillCached(prepared.descriptor, cacheKey)", helper);
         assertTrue(item > helper, "the item family is asked with its variant's key (pair when lit, plain when not)");
         int block = source.indexOf("blockPipeline.facet$setStillCached(prepared.descriptor,", helper);

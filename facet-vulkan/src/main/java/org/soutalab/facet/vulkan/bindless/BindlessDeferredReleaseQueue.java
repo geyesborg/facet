@@ -42,6 +42,13 @@ public final class BindlessDeferredReleaseQueue {
         return true;
     }
 
+    /** Queues a parked slot (see {@link BindlessTextureTable#park(int)}) for release on the same terms. */
+    void deferParked(BindlessTextureTable table, int parkedHandle, long retireAtValue) {
+        table.detachParked(parkedHandle);
+        this.handles.add(parkedHandle);
+        this.retireAtValues.add(retireAtValue);
+    }
+
     /**
      * Frees every queued slot whose retire value has passed, against the table that detached it.
      * Entries are scanned rather than assumed ordered: stamps are non-decreasing in practice

@@ -134,6 +134,36 @@ public final class BindlessTextureTable {
     }
 
     /**
+     * Ends the name's resolution to its slot while keeping the slot registered: the returned handle
+     * stays valid and the descriptor entry untouched, so {@link #resume(int)} can make it the name's
+     * slot again without a write. A name has at most one resolving slot; the caller owns the parked
+     * handle and ends it with {@link #detachParked(int)}.
+     *
+     * @return the parked handle, or {@link #INVALID_HANDLE} when the name was not registered
+     */
+    int park(int glId) {
+        int slot = this.slotByGlId.remove(glId);
+        if (slot < 0) {
+            return INVALID_HANDLE;
+        }
+        this.size--;
+        return handle(slot);
+    }
+
+    /** Makes a parked slot the one its name resolves to; the name must not resolve to another. */
+    void resume(int parkedHandle) {
+        int slot = slotOf(parkedHandle);
+        this.slotByGlId.put(this.glIdBySlot[slot], slot);
+        this.size++;
+    }
+
+    /** Detaches a parked slot for deferred release, as {@link #detachForDeferredRelease(int)} does a name's. */
+    void detachParked(int parkedHandle) {
+        this.retiringBySlot[slotOf(parkedHandle)] = true;
+        this.retiring++;
+    }
+
+    /**
      * Frees a slot detached by {@link #detachForDeferredRelease(int)} once the caller knows the
      * GPU is done with it. A handle whose generation no longer matches (the slot was already
      * completed and reused) or that names a live registration completes nothing.

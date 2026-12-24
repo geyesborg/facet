@@ -39,17 +39,20 @@ class BindlessTextureBindingTest {
     }
 
     @Test
-    void reregistrationRewritesTheSameSlotWithTheNewImage() {
+    void aReplacedImageTakesANewSlotAndLeavesTheOldOneToTheFramesThatUseIt() {
         Writes writes = new Writes();
         BindlessTextureBinding binding = binding(writes, new AtomicLong(0L));
         int first = binding.onTextureRegistered(7, 111L, 222L);
-        // The mirror's image was replaced (a resize recreates the view): same handle, same
-        // slot, new handles written.
+        // The mirror's image was replaced (a resize recreates the view). Draws already recorded
+        // still name slot 0, so the new handles go to another slot.
         int second = binding.onTextureRegistered(7, 333L, 444L);
-        assertEquals(first, second);
+        assertEquals(-1, binding.slotOf(first), "the old slot no longer resolves");
+        assertEquals(1, binding.slotOf(second));
+        assertEquals(second, binding.handleOf(7));
         assertEquals(1, binding.registeredCount());
+        assertEquals(1, binding.pendingReleases());
         assertEquals(2, writes.calls.size());
-        assertEquals(0L, writes.calls.get(1)[0]);
+        assertEquals(1L, writes.calls.get(1)[0]);
         assertEquals(333L, writes.calls.get(1)[1]);
         assertEquals(444L, writes.calls.get(1)[2]);
     }
@@ -90,7 +93,7 @@ class BindlessTextureBindingTest {
         assertEquals(111L, writes.calls.get(0)[1]);
         assertEquals(222L, writes.calls.get(0)[2]);
         int again = binding.onTextureRegistered(7, 333L, 444L, 1000L);
-        assertEquals(handle, again);
+        assertEquals(1, binding.slotOf(again));
         assertEquals(2, writes.calls.size());
         assertEquals(333L, writes.calls.get(1)[1]);
         assertEquals(444L, writes.calls.get(1)[2]);
@@ -155,9 +158,9 @@ class BindlessTextureBindingTest {
         assertEquals(111L, writes.calls.get(0)[1]);
         assertEquals(222L, writes.calls.get(0)[2]);
         assertEquals(1, binding.deadRegistrations());
-        // A later live rewrite still lands on the same slot.
+        // A later live replacement is accepted.
         int third = binding.onTextureRegistered(7, 333L, 444L);
-        assertEquals(handle, third);
+        assertEquals(third, binding.handleOf(7));
         assertEquals(2, writes.calls.size());
         assertEquals(333L, writes.calls.get(1)[1]);
     }
@@ -198,8 +201,62 @@ class BindlessTextureBindingTest {
         int refused = binding.onTextureRegistered(99999, 1L, 1L);
         assertEquals(BindlessTextureTable.INVALID_HANDLE, refused);
         assertEquals(1, binding.overflowRegistrations());
-        // An existing registration still rewrites fine on a full table.
-        binding.onTextureRegistered(1, 42L, 43L);
-        assertEquals(1, binding.overflowRegistrations());
+        // A replaced image has no slot to move to either: its name stops resolving, so its draws take
+        // the per-texture path, and the slot recorded draws may still sample is not touched.
+        assertEquals(BindlessTextureTable.INVALID_HANDLE, binding.onTextureRegistered(1, 42L, 43L));
+        assertEquals(BindlessTextureTable.INVALID_HANDLE, binding.handleOf(1));
+        assertEquals(2, binding.overflowRegistrations());
+        assertEquals(BindlessTextureTable.CAPACITY, writes.calls.size());
+        // Once that slot's frame has completed the next registration gets it.
+        assertEquals(1, binding.advance(0L));
+        assertEquals(0, binding.slotOf(binding.onTextureRegistered(1, 42L, 43L)));
+    }
+
+    /**
+     * The block atlas: items ask for NEAREST, everything else for the mip chain, many times a frame. A
+     * write to a slot a recorded draw names changes that draw, so a flip may write nothing.
+     */
+    @Test
+    void flippingBetweenTwoSamplersNeverWritesASlotAgain() {
+        Writes writes = new Writes();
+        AtomicLong retireValue = new AtomicLong(5L);
+        BindlessTextureBinding binding = binding(writes, retireValue);
+        long mipmapped = 1L;
+        long nearest = 2L;
+        binding.onTextureRegistered(7, 111L, 222L, 999L, mipmapped);
+        int itemSlot = binding.slotOf(binding.onTextureRegistered(7, 111L, 333L, 999L, nearest));
+        for (int flip = 0; flip < 50; flip++) {
+            assertEquals(0, binding.slotOf(binding.onTextureRegistered(7, 111L, 222L, 999L, mipmapped)));
+            // The item queued before the flip still finds the filter it was offered under.
+            assertEquals(itemSlot, binding.slotForKey(7, nearest));
+            assertEquals(0, binding.slotForKey(7, mipmapped));
+            assertEquals(itemSlot, binding.slotOf(binding.onTextureRegistered(7, 111L, 333L, 999L, nearest)));
+        }
+        assertEquals(1, itemSlot);
+        assertEquals(2, writes.calls.size(), "one write per filter, none per flip");
+        assertEquals(1, binding.registeredCount());
+        assertEquals(0, binding.pendingReleases());
+
+        // A third sampler retires the one flipped away from longest ago, and release ends both slots.
+        binding.onTextureRegistered(7, 111L, 444L, 999L, 3L);
+        assertEquals(-1, binding.slotForKey(7, mipmapped));
+        assertEquals(itemSlot, binding.slotForKey(7, nearest));
+        assertEquals(1, binding.pendingReleases());
+        binding.onTextureReleased(7);
+        assertEquals(-1, binding.slotForKey(7, nearest));
+        assertEquals(3, binding.pendingReleases());
+        assertEquals(0, binding.registeredCount());
+        assertEquals(0, binding.advance(4L));
+        assertEquals(3, binding.advance(5L));
+    }
+
+    @Test
+    void aReusedHandlePairWithAnotherIdentityIsWrittenAgain() {
+        Writes writes = new Writes();
+        BindlessTextureBinding binding = binding(writes, new AtomicLong(0L));
+        binding.onTextureRegistered(7, 111L, 222L, 999L, 1L);
+        int slot = binding.slotOf(binding.onTextureRegistered(7, 111L, 222L, 999L, 2L));
+        assertEquals(1, slot);
+        assertEquals(2, writes.calls.size());
     }
 }

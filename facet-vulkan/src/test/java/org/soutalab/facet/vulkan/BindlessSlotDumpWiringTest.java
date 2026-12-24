@@ -65,8 +65,8 @@ class BindlessSlotDumpWiringTest {
         String registry = read(REGISTRY);
         assertTrue(registry.contains(
                         "onTextureRegistered(glTextureId, texture.view(), texture.sampler(),"),
-                "the registry registers with the four-argument form");
-        assertTrue(registry.contains("texture.image())"),
+                "the registry registers with the image and identity named");
+        assertTrue(registry.contains("texture.image(), texture.key())"),
                 "the fourth argument is the texture's current image");
     }
 
