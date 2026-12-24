@@ -75,6 +75,14 @@ public final class EntityFlatteningMap {
         simple("vindication_illager", "vindicator");
         simple("illusion_illager", "illusioner");
         simple("evocation_fangs", "evoker_fangs");
+        // Both modern thrown-potion entities are the one 1.12.2
+        // "potion" entity: a pack naming splash_potion or
+        // lingering_potion (the Iris spellings) mapped nothing, while
+        // the runtime lookup only ever asks for "potion". They
+        // collapse onto it the way bed colours collapse onto "bed";
+        // an explicit potion entry still wins (putIfAbsent).
+        simple("potion", "splash_potion");
+        simple("potion", "lingering_potion");
 
         simple("MinecartRideable", "minecart");
         simple("MinecartChest", "chest_minecart");
