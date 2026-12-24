@@ -56,8 +56,7 @@ public final class FramebufferAttachmentTable {
             // reverse entry when this framebuffer re-attaches (several FBOs share one depth
             // texture in the measured packs; colour shares the same rule here).
             if (previous != 0 && previous != texture
-                    && this.fboByColorTexture.containsKey(previous)
-                    && this.fboByColorTexture.get(previous) == framebuffer) {
+                    && reverseNames(this.fboByColorTexture, previous, framebuffer)) {
                 this.fboByColorTexture.remove(previous);
             }
             if (texture != 0) {
@@ -79,8 +78,7 @@ public final class FramebufferAttachmentTable {
     public void attachDepth(int framebuffer, int texture) {
         int previous = this.depthTextureByFbo.get(framebuffer);
         if (previous != 0 && previous != texture
-                && this.fboByDepthTexture.containsKey(previous)
-                && this.fboByDepthTexture.get(previous) == framebuffer) {
+                && reverseNames(this.fboByDepthTexture, previous, framebuffer)) {
             this.fboByDepthTexture.remove(previous);
         }
         if (texture != 0) {
@@ -110,12 +108,15 @@ public final class FramebufferAttachmentTable {
     }
 
     public void framebufferDeleted(int framebuffer) {
-        if (this.colorTextureByFbo.containsKey(framebuffer)) {
-            int color = this.colorTextureByFbo.remove(framebuffer);
+        // One probe each: the forward maps only ever store a non-zero texture
+        // (attach guards texture != 0), so remove answering the 0 default is
+        // exactly "no record", where containsKey + remove probed twice on a hit.
+        int color = this.colorTextureByFbo.remove(framebuffer);
+        if (color != 0) {
             this.fboByColorTexture.remove(color);
         }
-        if (this.depthTextureByFbo.containsKey(framebuffer)) {
-            int depth = this.depthTextureByFbo.remove(framebuffer);
+        int depth = this.depthTextureByFbo.remove(framebuffer);
+        if (depth != 0) {
             this.fboByDepthTexture.remove(depth);
         }
         this.colorSlotsByFbo.remove(framebuffer);
@@ -181,15 +182,20 @@ public final class FramebufferAttachmentTable {
             this.colorLookupCacheVersion = this.version;
         }
         int result = 0;
-        if (this.fboByColorTexture.containsKey(texture)) {
-            int cached = this.fboByColorTexture.get(texture);
+        // One probe on a non-zero hit: absent reads as the 0 default, so only a
+        // 0 answer needs containsKey to tell a stored framebuffer 0 from absent.
+        // The presence answer is kept instead of re-probing below.
+        int cached = this.fboByColorTexture.get(texture);
+        boolean present = cached != 0 || this.fboByColorTexture.containsKey(texture);
+        if (present) {
             if (this.attachesColor(cached, texture)) {
                 result = cached;
             } else {
                 this.fboByColorTexture.remove(texture);
+                present = false;
             }
         }
-        if (result == 0 && !this.fboByColorTexture.containsKey(texture)) {
+        if (result == 0 && !present) {
             for (Int2IntMap.Entry entry : this.colorTextureByFbo.int2IntEntrySet()) {
                 if (entry.getIntValue() == texture) {
                     this.fboByColorTexture.put(texture, entry.getIntKey());
@@ -218,8 +224,10 @@ public final class FramebufferAttachmentTable {
     /** The depth twin of {@link #framebufferForColorTexture(int)}. */
     public int framebufferForDepthTexture(int texture) {
         if (texture == 0) return 0;
-        if (this.fboByDepthTexture.containsKey(texture)) {
-            int cached = this.fboByDepthTexture.get(texture);
+        // One probe on a non-zero hit, as in framebufferForColorTexture; only a
+        // 0 answer needs containsKey to tell a stored framebuffer 0 from absent.
+        int cached = this.fboByDepthTexture.get(texture);
+        if (cached != 0 || this.fboByDepthTexture.containsKey(texture)) {
             if (this.depthTexture(cached) == texture) return cached;
         }
         this.fboByDepthTexture.remove(texture);
@@ -243,6 +251,18 @@ public final class FramebufferAttachmentTable {
         } else {
             out[0] = this.colorTexture(framebuffer);
         }
+    }
+
+    /**
+     * Whether {@code reverse} names {@code framebuffer} for {@code texture}, in one
+     * probe where that is exact: absent reads as the 0 default, so a non-zero
+     * framebuffer is named exactly when the single {@code get} answers it, and only
+     * framebuffer 0 needs the explicit presence check to tell a stored 0 from absent.
+     */
+    private static boolean reverseNames(Int2IntOpenHashMap reverse, int texture, int framebuffer) {
+        return framebuffer != 0
+                ? reverse.get(texture) == framebuffer
+                : reverse.containsKey(texture) && reverse.get(texture) == 0;
     }
 
     public long version() { return this.version; }
