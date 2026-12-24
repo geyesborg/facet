@@ -13,6 +13,7 @@ import org.soutalab.facet.core.shader.PackExecutionPlan.UpsampleMode;
 import org.soutalab.facet.core.shader.PackImageNames;
 import org.soutalab.facet.vulkan.pack.SpirvReflection;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -55,6 +56,17 @@ public final class HalfResCompositePlanner {
 
     /** Plans plus the per-pass rejection readout for every unselected candidate pass. */
     public record Analysis(Map<String, HalfResPassPlan> plans, List<Rejection> rejections) {
+
+        public Analysis {
+            // Freeze both tables as built, in pass order: the planner's
+            // result map is its working LinkedHashMap, and handing it out
+            // live (analyze() returns plans() directly) would let any
+            // holder rewrite which passes run at half resolution after
+            // the analysis was made. Rejections were already copied at
+            // the construction site; plans was not.
+            plans = Collections.unmodifiableMap(new LinkedHashMap<>(plans));
+            rejections = List.copyOf(rejections);
+        }
     }
 
     /**
