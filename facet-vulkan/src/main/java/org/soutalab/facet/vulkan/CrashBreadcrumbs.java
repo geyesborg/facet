@@ -198,6 +198,22 @@ public final class CrashBreadcrumbs {
 
     /** Minimum spacing between window-pass write-through writes, and the unchanged-tuple heartbeat period. */
     private static final long WINDOW_PASS_WRITE_INTERVAL_NANOS = 250L * 1000L * 1000L;
+    /**
+     * How many window-pass notes between heartbeat clock reads. A window is begun dozens of times a
+     * frame and the breadcrumb ring is on by default, so reading {@code nanoTime} on every unchanged
+     * begin to test a 250 ms heartbeat puts dozens of clock reads a frame inside the write lock for a
+     * condition that can fire at most four times a second. Sampling the clock on every sixteenth note
+     * still checks several times a frame at that begin rate; the heartbeat write itself can lag at
+     * most fifteen extra begins past the interval, and only the sequence number in the unchanged
+     * tuple's line is that much staler. A changed tuple never waits for a sample: it queues its
+     * pending write on the note that carries it, exactly as before.
+     */
+    private static final long WINDOW_PASS_HEARTBEAT_CLOCK_SAMPLE = 16L;
+
+    /** Whether this note's sequence number is a heartbeat clock sample (see the sample constant). */
+    static boolean windowPassHeartbeatClockSampleDue(long seq) {
+        return (seq & (WINDOW_PASS_HEARTBEAT_CLOCK_SAMPLE - 1L)) == 0L;
+    }
     private static final Object WINDOW_PASS_WRITE_LOCK = new Object();
     private static long windowPassSeq;
     private static boolean windowPassLineWritten;
@@ -235,7 +251,11 @@ public final class CrashBreadcrumbs {
                     || depthView != knownSecond
                     || extentPacked != knownThird
                     || formatAndCount != knownFourth;
-            boolean heartbeatDue = windowPassLineWritten && !windowPassPending
+            // The clock is read only where the heartbeat can actually queue a write: an unchanged
+            // tuple (a changed one queues below regardless), a line already written, nothing pending,
+            // and a sampled note - see WINDOW_PASS_HEARTBEAT_CLOCK_SAMPLE.
+            boolean heartbeatDue = !changed && windowPassLineWritten && !windowPassPending
+                    && windowPassHeartbeatClockSampleDue(windowPassSeq)
                     && System.nanoTime() - windowPassLastWriteNanos >= WINDOW_PASS_WRITE_INTERVAL_NANOS;
             if (!changed && !heartbeatDue) {
                 return;

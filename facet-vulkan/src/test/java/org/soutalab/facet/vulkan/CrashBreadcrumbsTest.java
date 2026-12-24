@@ -173,6 +173,50 @@ class CrashBreadcrumbsTest {
     }
 
     @Test
+    void windowPassHeartbeatClockIsSampledNotReadPerBegin() {
+        // Perf seat 51 under #1822: the unchanged-tuple heartbeat used to read nanoTime on every
+        // window begin (dozens a frame, ring on by default) to test a 250 ms interval. The clock is
+        // now sampled on every sixteenth note, so a heartbeat can lag at most fifteen extra begins
+        // and a changed tuple still queues on its own note without waiting for a sample.
+        int due = 0;
+        for (long seq = 1L; seq <= 1600L; seq++) {
+            if (CrashBreadcrumbs.windowPassHeartbeatClockSampleDue(seq)) {
+                due++;
+                assertEquals(0L, seq % 16L, "sample only on every sixteenth note, seq=" + seq);
+            }
+        }
+        assertEquals(100, due, "1600 notes sample the heartbeat clock 100 times, not 1600");
+        assertTrue(CrashBreadcrumbs.windowPassHeartbeatClockSampleDue(16L));
+        assertFalse(CrashBreadcrumbs.windowPassHeartbeatClockSampleDue(15L));
+        assertFalse(CrashBreadcrumbs.windowPassHeartbeatClockSampleDue(17L));
+    }
+
+    @Test
+    void windowPassHeartbeatStillRewritesAnUnchangedTupleAfterTheInterval(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        // The sampled clock must not lose the heartbeat: once the interval has passed, unchanged
+        // notes reach a sample within sixteen begins and the line is rewritten with the newer seq.
+        java.nio.file.Path file = dir.resolve("facet-last-window-pass.log");
+        CrashBreadcrumbs.resetWindowPassWriteThroughForTest();
+        CrashBreadcrumbs.windowPassFileForTest = file;
+        try {
+            long extent = (1920L << 32) | 1080L;
+            long signature = Lane2ImmediateRecorder.facet$immediateTargetKey(37, 1, 130);
+            CrashBreadcrumbs.note4(CrashBreadcrumbs.WINDOW_PASS, 0xaaaaL, 0xbbbbL, extent, signature);
+            String first = awaitWindowPassContent(file, "seq=1 ");
+            Thread.sleep(300L);
+            for (int i = 0; i < 16; i++) {
+                CrashBreadcrumbs.note4(CrashBreadcrumbs.WINDOW_PASS, 0xaaaaL, 0xbbbbL, extent, signature);
+            }
+            String heartbeat = awaitWindowPassContent(file, "seq=16 ");
+            assertTrue(heartbeat.contains("colorView=0xaaaa"), heartbeat);
+            assertFalse(first.equals(heartbeat), "heartbeat rewrites the line with the sampled seq");
+        } finally {
+            CrashBreadcrumbs.windowPassFileForTest = null;
+        }
+    }
+
+    @Test
     void newCodesDoNotCollideWithTheExistingOnes() {
         int[] codes = {CrashBreadcrumbs.WINDOW, CrashBreadcrumbs.TERRAIN_PASS, CrashBreadcrumbs.CHAIN_PAIR,
                 CrashBreadcrumbs.TEXTURE_UPLOAD, CrashBreadcrumbs.RAW_WRITE, CrashBreadcrumbs.PRESENT,
