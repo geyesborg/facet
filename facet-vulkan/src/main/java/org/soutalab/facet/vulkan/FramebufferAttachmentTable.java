@@ -138,7 +138,13 @@ public final class FramebufferAttachmentTable {
 
     /** @return the framebuffer a texture is attached to (colour first), or 0. */
     public int framebufferOfTexture(int texture) {
-        if (this.fboByColorTexture.containsKey(texture)) return this.fboByColorTexture.get(texture);
+        // One probe on a non-zero colour hit, as in framebufferForColorTexture:
+        // absent reads as the 0 default, so only a 0 answer needs containsKey
+        // to tell a stored framebuffer 0 (which wins over the depth reverse)
+        // from absent (which falls through to it), where containsKey + get
+        // probed the colour map twice on every hit.
+        int color = this.fboByColorTexture.get(texture);
+        if (color != 0 || this.fboByColorTexture.containsKey(texture)) return color;
         return this.fboByDepthTexture.get(texture);
     }
 
