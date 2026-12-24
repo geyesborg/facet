@@ -236,6 +236,13 @@ public final class FacetTerrainDriver {
     private final LongOpenHashSet dirty = new LongOpenHashSet();
     /** Sections built while their chunk's light was not yet populated; rebuilt once it is. */
     private final LongOpenHashSet awaitingLight = new LongOpenHashSet();
+    /** Builds issued while one of the eight columns around the section was not loaded. */
+    private final LongOpenHashSet issuedAtLoadedEdge = new LongOpenHashSet();
+    /**
+     * Resident sections whose liquid was meshed against a column that was not loaded: the missing water counted as air,
+     * so the surface dips at that border and leaves a gap. Rebuilt once all eight columns around them are loaded.
+     */
+    private final LongOpenHashSet liquidAwaitingColumns = new LongOpenHashSet();
 
     /** Light-array fingerprint per resident section, taken when its mesh was built. */
     private final Long2IntOpenHashMap lightFingerprints = new Long2IntOpenHashMap();
@@ -980,6 +987,8 @@ public final class FacetTerrainDriver {
         lightFingerprints.clear();
         present.clear();
         loadedChunkColumns.clear();
+        issuedAtLoadedEdge.clear();
+        liquidAwaitingColumns.clear();
         tileEntitiesBySection.clear();
         tileEntityBucketPool.clear();
         unsectionedTileEntities.clear();
@@ -1811,7 +1820,7 @@ public final class FacetTerrainDriver {
                     // culling actually reads; the twenty diagonal neighbours share no
                     // face with it. Appearances deliberately get no fan-out: the light
                     // side of an appearance is R2-12's seat, and the block side costs
-                    // overdraw only.
+                    // overdraw only, except for liquids: see liquidAwaitingColumns.
                     int x = keyX(k), y = keyY(k), z = keyZ(k);
                     if (loadedChunkColumns.contains(
                             net.minecraft.util.math.ChunkPos.asLong(x, z))) {
@@ -1862,6 +1871,7 @@ public final class FacetTerrainDriver {
         animatedTextures.removeSection(k);
         sweepKeysDirty = true;
         lightFingerprints.remove(k);
+        liquidAwaitingColumns.remove(k);
         unmarkDirty(k);
         CompletableFuture<MeshBuffers> stale = pending.remove(k);
         if (stale != null) {
@@ -1956,6 +1966,60 @@ public final class FacetTerrainDriver {
         }
         if (ingestedLodChunks.add(colKey)) {
             pendingLodIngest.enqueue(colKey);
+        }
+        rebuildLiquidAround((int) colKey, (int) (colKey >> 32));
+    }
+
+    /** Whether the eight columns around ({@code cx}, {@code cz}) are loaded. */
+    private boolean surroundingColumnsLoaded(int cx, int cz) {
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                if ((dx != 0 || dz != 0) && !loadedChunkColumns.contains(
+                        net.minecraft.util.math.ChunkPos.asLong(cx + dx, cz + dz))) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** Queues the waiting liquid sections whose last missing neighbour is the column that just arrived. */
+    private void rebuildLiquidAround(int cx, int cz) {
+        if (liquidAwaitingColumns.isEmpty()) {
+            return;
+        }
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                if ((dx == 0 && dz == 0) || !surroundingColumnsLoaded(cx + dx, cz + dz)) {
+                    continue;
+                }
+                for (int y = 0; y < 16; y++) {
+                    long k = key(cx + dx, y, cz + dz);
+                    if (liquidAwaitingColumns.remove(k) && present.contains(k)) {
+                        markDirty(k);
+                    }
+                }
+            }
+        }
+    }
+
+    /** Remembers whether the build being issued for {@code k} sees all eight columns around it. */
+    void noteBuildIssued(long k) {
+        if (surroundingColumnsLoaded(keyX(k), keyZ(k))) {
+            issuedAtLoadedEdge.remove(k);
+        } else {
+            issuedAtLoadedEdge.add(k);
+        }
+    }
+
+    /** An accepted upload: a liquid border meshed against a missing column waits for it, or rebuilds if it came since. */
+    void noteLiquidEdge(long k, boolean liquidAtEdge) {
+        if (!issuedAtLoadedEdge.remove(k) || !liquidAtEdge) {
+            liquidAwaitingColumns.remove(k);
+        } else if (surroundingColumnsLoaded(keyX(k), keyZ(k))) {
+            markDirty(k);
+        } else {
+            liquidAwaitingColumns.add(k);
         }
     }
 
@@ -2853,6 +2917,7 @@ public final class FacetTerrainDriver {
             if (LittleTilesTerrainAdapter.present()) {
                 littleTiles.triggerSection(world, sx, sy, sz);
             }
+            noteBuildIssued(k);
             final RawSectionNeighborhood capturedRaw = raw;
             final int[] rawFpBox;
             if (capturedRaw == null) {
@@ -3318,6 +3383,7 @@ public final class FacetTerrainDriver {
                     if (uploaded && backend.facet$lane1HasSection(keyX(k), keyY(k), keyZ(k))) {
                         boolean newlyResident = resident.add(k);
                         noteSectionAnimatedTextures(k, buffers);
+                        noteLiquidEdge(k, buffers.liquidAtEdge());
                         // R-125 instrument 4: the build stamp of the accepted upload, so a
                         // resident section's face-table generation is a reading, not a guess.
                         org.soutalab.facet.vulkan.SectionQuadCensus.noteBuildStamp(

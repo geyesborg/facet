@@ -101,6 +101,60 @@ class FacetTerrainDriverEventResidencyTest {
         assertTrue(longSet(driver, "loadedChunkColumns").contains(ChunkPos.asLong(1, 0)));
     }
 
+    /** Loads the 3x3 columns around (0, 0) except those listed, and makes section (0, 3, 0) resident. */
+    private static FacetTerrainDriver besideMissingColumns(ChunkPos... missing) {
+        FacetTerrainDriver driver = new FacetTerrainDriver();
+        for (int x = -1; x <= 1; x++) {
+            for (int z = -1; z <= 1; z++) {
+                if (!List.of(missing).contains(new ChunkPos(x, z))) {
+                    driver.applyColumnLoaded(ChunkPos.asLong(x, z), true);
+                }
+            }
+        }
+        longSet(driver, "present").add(key(0, 3, 0));
+        longSet(driver, "resident").add(key(0, 3, 0));
+        return driver;
+    }
+
+    @Test
+    void liquidMeshedBesideMissingColumnsRebuildsOnceWhenTheLastOneArrives() {
+        long k = key(0, 3, 0);
+        FacetTerrainDriver driver = besideMissingColumns(new ChunkPos(1, 0), new ChunkPos(1, 1));
+        driver.noteBuildIssued(k);
+        driver.noteLiquidEdge(k, true);
+        assertFalse(longSet(driver, "dirty").contains(k));
+        driver.applyColumnLoaded(ChunkPos.asLong(1, 0), true);
+        assertFalse(longSet(driver, "dirty").contains(k), "a diagonal column is still missing");
+        driver.applyColumnLoaded(ChunkPos.asLong(1, 1), true);
+        assertTrue(longSet(driver, "dirty").contains(k));
+
+        longSet(driver, "dirty").remove(k);
+        driver.noteBuildIssued(k);
+        driver.noteLiquidEdge(k, true);
+        driver.applyColumnLoaded(ChunkPos.asLong(1, 1), true);
+        assertTrue(longSet(driver, "dirty").isEmpty(), "a build that saw every column waits for nothing");
+    }
+
+    @Test
+    void aColumnThatArrivesWhileTheBuildRunsStillRebuildsTheLiquid() {
+        long k = key(0, 3, 0);
+        FacetTerrainDriver driver = besideMissingColumns(new ChunkPos(0, -1));
+        driver.noteBuildIssued(k);
+        driver.applyColumnLoaded(ChunkPos.asLong(0, -1), true);
+        driver.noteLiquidEdge(k, true);
+        assertTrue(longSet(driver, "dirty").contains(k));
+    }
+
+    @Test
+    void sectionsWithoutLiquidAtTheEdgeGetNoExtraBuild() {
+        long k = key(0, 3, 0);
+        FacetTerrainDriver driver = besideMissingColumns(new ChunkPos(1, 0));
+        driver.noteBuildIssued(k);
+        driver.noteLiquidEdge(k, false);
+        driver.applyColumnLoaded(ChunkPos.asLong(1, 0), true);
+        assertTrue(longSet(driver, "dirty").isEmpty());
+    }
+
     @Test
     void emptinessFillQueuesAndEmptyingVanishesWithFanOut() {
         FacetTerrainDriver driver = new FacetTerrainDriver();
