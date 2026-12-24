@@ -1,6 +1,7 @@
 package org.soutalab.facet.core.mcpatcher;
 
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -148,13 +149,18 @@ public final class EmissiveTextures {
         // directly is a linear scan per emissive sheet — quadratic in
         // pack size. Index once; a Set input needs no copy.
         Set<String> present = paths instanceof Set<String> set ? set : new HashSet<>(paths);
-        Map<String, String> out = new TreeMap<>();
+        TreeMap<String, String> out = new TreeMap<>();
         for (String path : paths) {
             String base = basePathFor(path, suffix);
             if (base != null && present.contains(base)) {
                 out.put(base, path);
             }
         }
-        return Map.copyOf(out);
+        // Not Map.copyOf: its iteration order is unspecified, so the
+        // sorted order built above (and promised in the javadoc) was
+        // discarded and consumers iterating the index's pairs saw a
+        // per-run order. The unmodifiable sorted wrapper keeps the
+        // TreeMap order and the same no-mutation contract.
+        return Collections.unmodifiableSortedMap(out);
     }
 }
