@@ -91,6 +91,10 @@ public final class ItemFlatteningMap {
         // carry their modern names.
         simple("boat", "oak_boat");
         simple("book_and_quill", "writable_book");
+        // The eye was eye_of_ender as an item in 1.12.2 and became
+        // ender_eye with the flattening; eye_of_ender is the modern
+        // entity name (EntityFlatteningMap's seat), not the item's.
+        simple("eye_of_ender", "ender_eye");
         simple("dragons_breath", "dragon_breath");
         // The filled map is the plain map item and the empty one is
         // empty_map in 1.12.2; the modern names swap which one is
