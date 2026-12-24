@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Default contents of the numeric block-id map, used when a shader pack
@@ -39,6 +40,16 @@ public class LegacyIdMap {
 
         put(blockIdMap, 50, "torch");
         put(blockIdMap, 89, "glowstone");
+
+        // Only the lit redstone torch is bound (76); the unlit variant
+        // (75) has no entry, like the lamp pair below. The entry is
+        // narrowed by lit=true because the plain modern name flattens
+        // to both runtime halves (redstone_torch and
+        // unlit_redstone_torch), which would report the emissive id
+        // for the dark torch too.
+        blockIdMap.put(76, List.of(new BlockEntry(
+                new NamespacedId("minecraft", "redstone_torch"),
+                Collections.emptySet(), Map.of("lit", "true"))));
 
         // Only the lit lamp is bound; the unlit variant (123) has no entry.
         // The runtime name is lit_redstone_lamp: redstone_lamp is the unlit
@@ -87,8 +98,6 @@ public class LegacyIdMap {
 
         put(blockIdMap, 51, "fire");
         put(blockIdMap, 111, "lily_pad");
-
-        // Known gap: 76 (lit redstone torch) is not bound yet.
     }
 
     /** Binds one numeric id to an explicit list of modern block names. */
