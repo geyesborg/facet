@@ -122,6 +122,11 @@ public final class VanillaBlockTags {
         putEach(tags, "buttons", flatten(
                 List.of("stone_button"), suffixed(WOODS, "_button")));
         putEach(tags, "wooden_buttons", suffixed(WOODS, "_button"));
+        // Vanilla stone-button tag: stone plus polished blackstone in
+        // modern vanilla. Polished blackstone has no 1.12.2 equivalent,
+        // so it is omitted the way it is from stone_pressure_plates
+        // above; the wooden buttons are not members.
+        putEach(tags, "stone_buttons", "stone_button");
         putEach(tags, "pressure_plates", "stone_pressure_plate",
                 "light_weighted_pressure_plate", "heavy_weighted_pressure_plate",
                 "oak_pressure_plate", "spruce_pressure_plate", "birch_pressure_plate",
