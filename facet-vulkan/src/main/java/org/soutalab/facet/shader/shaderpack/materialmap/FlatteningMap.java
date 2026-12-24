@@ -82,6 +82,12 @@ public final class FlatteningMap {
         rename("oak_fence_gate", "fence_gate");
         rename("lily_pad", "waterlily");
         rename("nether_bricks", "nether_brick");
+        // Same singular/plural and suffix shape: 1.12.2 registered
+        // these as red_nether_brick, magma and end_bricks, so the
+        // modern names registered by identity and matched nothing.
+        rename("red_nether_bricks", "red_nether_brick");
+        rename("magma_block", "magma");
+        rename("end_stone_bricks", "end_bricks");
         // 1.12.2 has a single wooden_button; the species buttons arrived
         // with the flattening, so every species name collapses onto it,
         // the same way the species signs collapse.
@@ -144,6 +150,17 @@ public final class FlatteningMap {
         }
 
         meta("wet_sponge", "sponge", 1);
+
+        // Prismarine and quartz variants are metadata splits in
+        // 1.12.2. The base names are pinned to meta 0 (like cauldron)
+        // so naming prismarine/quartz_block does not also claim the
+        // brick/dark/chiseled/pillar metas; quartz_pillar states
+        // already cover metas 2-4.
+        meta("prismarine", "prismarine", 0);
+        meta("prismarine_bricks", "prismarine", 1);
+        meta("dark_prismarine", "prismarine", 2);
+        meta("quartz_block", "quartz_block", 0);
+        meta("chiseled_quartz_block", "quartz_block", 1);
 
         meta("chiseled_sandstone", "sandstone", 1);
         metas("cut_sandstone", "sandstone", 2);
@@ -211,6 +228,8 @@ public final class FlatteningMap {
             meta(color + "_stained_glass_pane", "stained_glass_pane", i);
             meta(color + "_carpet", "carpet", i);
             meta(color + "_terracotta", "stained_hardened_clay", i);
+            meta(color + "_concrete", "concrete", i);
+            meta(color + "_concrete_powder", "concrete_powder", i);
             meta(color + "_stained_hardened_clay", "stained_hardened_clay", i);
             rename(color + "_bed", "bed");
             rename(color + "_banner", "standing_banner");
