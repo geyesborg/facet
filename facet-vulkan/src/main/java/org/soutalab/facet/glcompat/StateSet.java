@@ -43,6 +43,11 @@ public final class StateSet {
 
     private static final long[] NO_MEMBERS = new long[0];
     private static final Int2ObjectMap<StateSet> maskToStateSetMap = new Int2ObjectOpenHashMap<>();
+    // Last mask resolved by forMask: glPushAttrib masks repeat heavily within a
+    // frame, so the common repeat answers from this one field instead of a hash
+    // probe. Validated against the set's own final glMask, so a stale or torn
+    // read can only miss, never return another mask's set.
+    private static StateSet lastForMask;
 
     public final int glMask;
     public final long[] members;
@@ -193,12 +198,16 @@ public final class StateSet {
     }
 
     public static StateSet forMask(int mask) {
-        StateSet cached = maskToStateSetMap.get(mask);
-        if (cached != null) {
-            return cached;
+        final StateSet last = lastForMask;
+        if (last != null && last.glMask == mask) {
+            return last;
         }
-        cached = buildForMask(mask);
-        maskToStateSetMap.put(mask, cached);
+        StateSet cached = maskToStateSetMap.get(mask);
+        if (cached == null) {
+            cached = buildForMask(mask);
+            maskToStateSetMap.put(mask, cached);
+        }
+        lastForMask = cached;
         return cached;
     }
 
