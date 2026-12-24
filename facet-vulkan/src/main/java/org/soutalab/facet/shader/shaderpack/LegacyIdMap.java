@@ -80,8 +80,10 @@ public class LegacyIdMap {
         putExpanded(blockIdMap, 95, COLORS, "_stained_glass");
         putExpanded(blockIdMap, 160, COLORS, "_stained_glass_pane");
 
-        // Short plants share one id.
-        put(blockIdMap, 31, "grass", "seagrass", "sweet_berry_bush");
+        // Short plants share one id. Fern is the other 1.12.2
+        // tallgrass meta (2, beside grass at 1); without it fern
+        // reported no id while grass reported 31.
+        put(blockIdMap, 31, "grass", "fern", "seagrass", "sweet_berry_bush");
 
         // The wheat id also covers the other two field crops.
         put(blockIdMap, 59, "wheat", "carrots", "potatoes");
