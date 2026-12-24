@@ -155,6 +155,45 @@ class SectionMesherLiquidHeightContractTest {
         return null;
     }
 
+    /** A sheet of still water over the whole section, going on into the next column or not. */
+    private static MeshBuffers sheet(boolean nextColumnLoaded) {
+        WorldSectionSnapshot snap = snapshot();
+        for (int x = -1; x <= (nextColumnLoaded ? 16 : 15); x++) {
+            for (int z = -1; z <= 16; z++) {
+                set(snap, x, 8, z, WATER_0);
+            }
+        }
+        return mesh(snap, new FluidStub());
+    }
+
+    private static float lowestTopCorner(MeshBuffers out) {
+        int up = GeneralQuad.packNormal(0, 1, 0);
+        float lowest = Float.MAX_VALUE;
+        for (int i = 0; i < out.generalCount(TRANSLUCENT); i++) {
+            GeneralQuad quad = out.generalQuad(TRANSLUCENT, i);
+            for (int c = 0; c < 4 && quad.normalPacked() == up; c++) {
+                lowest = Math.min(lowest, quad.cornerY(c));
+            }
+        }
+        return lowest;
+    }
+
+    /** Why such a section has to be meshed again: its border sits lower than the one its neighbour will draw. */
+    @Test
+    void aMissingNextColumnLowersTheWaterAtTheBorderAndIsReported() {
+        assertEquals(8.0f + 8.0f / 9.0f - 0.001f, lowestTopCorner(sheet(true)), 1e-4f);
+        MeshBuffers dipped = sheet(false);
+        assertTrue(lowestTopCorner(dipped) < 8.83f, "corner at " + lowestTopCorner(dipped));
+        assertTrue(dipped.liquidAtEdge());
+    }
+
+    @Test
+    void waterInsideTheSectionIsNotReportedAsAtTheEdge() {
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 8, 8, 8, WATER_0);
+        assertFalse(mesh(snap, new FluidStub()).liquidAtEdge());
+    }
+
     @Test
     void waterSourceInStoneBasinRendersBelowFullBlockHeight() {
         WorldSectionSnapshot snap = snapshot();

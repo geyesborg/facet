@@ -117,6 +117,7 @@ public final class MeshBuffers {
         this.midEnabled = mid;
         this.midBlockEnabled = midBlock;
         this.sectionFlags = 0;
+        this.liquidAtEdge = false;
         distinctTextureCount = 0;
         if (++textureStampSerial == Integer.MAX_VALUE) {
             Arrays.fill(textureStamps, 0);
@@ -159,6 +160,17 @@ public final class MeshBuffers {
     public boolean auxEnabled() {
         return auxEnabled;
     }
+
+    /** {@return whether a liquid face touches the section's horizontal border}: its shape depends on the next column. */
+    public boolean liquidAtEdge() {
+        return liquidAtEdge;
+    }
+
+    void noteLiquidAtEdge() {
+        this.liquidAtEdge = true;
+    }
+
+    private boolean liquidAtEdge;
 
     public int sectionFlags() {
         return sectionFlags;

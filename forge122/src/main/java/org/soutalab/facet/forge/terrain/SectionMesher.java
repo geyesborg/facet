@@ -2292,6 +2292,9 @@ public final class SectionMesher {
         if (visibleMask == 0) {
             return;
         }
+        if (x == 1 || x == WorldSectionSnapshot.INNER || z == 1 || z == WorldSectionSnapshot.INNER) {
+            out.noteLiquidAtEdge();
+        }
         float h00 = 1.0f;
         float h01 = 1.0f;
         float h11 = 1.0f;
