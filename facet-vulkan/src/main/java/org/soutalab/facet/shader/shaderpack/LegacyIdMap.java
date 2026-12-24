@@ -82,6 +82,12 @@ public class LegacyIdMap {
 
         putExpanded(blockIdMap, 18, WOOD_TYPES, "_leaves");
 
+        // Plain glass and pane are the unstained members of the two
+        // families below (their own legacy ids, 20 and 102); without
+        // them plain glass reported no id while every stained colour
+        // reported 95/160.
+        put(blockIdMap, 20, "glass");
+        put(blockIdMap, 102, "glass_pane");
         putExpanded(blockIdMap, 95, COLORS, "_stained_glass");
         putExpanded(blockIdMap, 160, COLORS, "_stained_glass_pane");
 
