@@ -1,8 +1,8 @@
 package org.soutalab.facet.forge.terrain;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+
 import java.util.Arrays;
-import java.util.HashMap;
-import java.util.Map;
 import java.util.function.IntConsumer;
 
 /**
@@ -28,7 +28,16 @@ import java.util.function.IntConsumer;
  * driver's other residency sets.
  */
 public final class AnimatedTextureActivity {
-    private final Map<Long, int[]> sections = new HashMap<>();
+    // Primitive-keyed: setSection runs on every accepted terrain build (an empty
+    // count still probes remove for the section's previous set) and removeSection
+    // on every section leaving the store, always with a packed section key far
+    // outside the Long cache, so the boxed HashMap paid a Long box and a node
+    // walk per build/leave. The driver's neighbouring residency ledgers
+    // (lightFingerprints, liquidAwaitingColumns, pending) are already primitive;
+    // this was the odd one out. No iteration order is consumed (only
+    // remove/put/clear/size), stored arrays are never null, and absent still
+    // answers null, so every answer is identical.
+    private final Long2ObjectOpenHashMap<int[]> sections = new Long2ObjectOpenHashMap<>();
     private int[] refCounts = new int[64];
     private int activeCount;
 
