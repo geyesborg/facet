@@ -36,7 +36,9 @@ public class VectorizedFunction implements TypedFunction {
 
 	@Override
 	public Parameter[] getParameters() {
-		return this.parameters;
+		// Clone: the table is this registered function's signature;
+		// handing it out live lets a caller rewrite it in place.
+		return this.parameters.clone();
 	}
 
 	@Override
