@@ -150,17 +150,50 @@ public final class BindlessTextureTable {
         return handle(slot);
     }
 
-    /** Makes a parked slot the one its name resolves to; the name must not resolve to another. */
-    void resume(int parkedHandle) {
-        int slot = slotOf(parkedHandle);
+    /**
+     * Makes a parked slot the one its name resolves to. A handle that does not name a parked
+     * slot (invalid, stale, retiring, or still resolving), or whose name already resolves to
+     * another slot, is refused and changes nothing: resuming over a resolving name would orphan
+     * that slot's registration, and resuming a resolving handle would count it twice.
+     *
+     * @return whether the parked slot became the name's resolving slot
+     */
+    boolean resume(int parkedHandle) {
+        int slot = parkedSlot(parkedHandle);
+        if (slot < 0 || this.slotByGlId.get(this.glIdBySlot[slot]) >= 0) {
+            return false;
+        }
         this.slotByGlId.put(this.glIdBySlot[slot], slot);
         this.size++;
+        return true;
     }
 
-    /** Detaches a parked slot for deferred release, as {@link #detachForDeferredRelease(int)} does a name's. */
-    void detachParked(int parkedHandle) {
-        this.retiringBySlot[slotOf(parkedHandle)] = true;
+    /**
+     * Detaches a parked slot for deferred release, as {@link #detachForDeferredRelease(int)}
+     * does a name's. A handle that does not name a parked slot is refused and changes nothing:
+     * detaching a still-resolving handle would leave its name mapped to a retiring slot that
+     * {@link #slotOf(int)} no longer resolves and {@link #register(int)} would keep handing
+     * back, and detaching twice would count one retiring slot twice.
+     *
+     * @return whether the parked slot was detached
+     */
+    boolean detachParked(int parkedHandle) {
+        int slot = parkedSlot(parkedHandle);
+        if (slot < 0) {
+            return false;
+        }
+        this.retiringBySlot[slot] = true;
         this.retiring++;
+        return true;
+    }
+
+    /** The slot a parked handle names, or -1 when it names no parked slot. */
+    private int parkedSlot(int parkedHandle) {
+        int slot = slotOf(parkedHandle);
+        if (slot < 0 || this.slotByGlId.get(this.glIdBySlot[slot]) == slot) {
+            return -1;
+        }
+        return slot;
     }
 
     /**

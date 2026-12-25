@@ -42,9 +42,15 @@ public final class BindlessDeferredReleaseQueue {
         return true;
     }
 
-    /** Queues a parked slot (see {@link BindlessTextureTable#park(int)}) for release on the same terms. */
+    /**
+     * Queues a parked slot (see {@link BindlessTextureTable#park(int)}) for release on the same
+     * terms. A handle the table refuses to detach (not a parked slot) queues nothing, so its
+     * stamp can never complete a later legitimate detach of the same handle early.
+     */
     void deferParked(BindlessTextureTable table, int parkedHandle, long retireAtValue) {
-        table.detachParked(parkedHandle);
+        if (!table.detachParked(parkedHandle)) {
+            return;
+        }
         this.handles.add(parkedHandle);
         this.retireAtValues.add(retireAtValue);
     }
