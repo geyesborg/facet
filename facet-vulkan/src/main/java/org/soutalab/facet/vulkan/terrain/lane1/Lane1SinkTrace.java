@@ -1,5 +1,6 @@
 package org.soutalab.facet.vulkan.terrain.lane1;
 
+import java.util.List;
 import java.util.function.Consumer;
 import org.soutalab.facet.core.DebugProps;
 
@@ -50,9 +51,9 @@ public final class Lane1SinkTrace {
     public static final int GUARD_NOT_RECORDING = 4;
     public static final int GUARD_VIEWS = 5;
 
-    private static final String[] GUARD_NAMES = {
-            "guardCmd", "guardStall", "guardTarget", "guardPass", "guardNotRecording", "guardViews"};
-    private static final String[] LAYER_NAMES = {"SOLID", "CUTOUT", "TRANSLUCENT"};
+    private static final List<String> GUARD_NAMES = List.of(
+            "guardCmd", "guardStall", "guardTarget", "guardPass", "guardNotRecording", "guardViews");
+    private static final List<String> LAYER_NAMES = List.of("SOLID", "CUTOUT", "TRANSLUCENT");
     private static final int LAYERS = 3;
     private static final int GUARDS = 6;
 
@@ -288,12 +289,12 @@ public final class Lane1SinkTrace {
     static String formatFrameLine(long frame, int layer) {
         StringBuilder line = new StringBuilder(256);
         line.append("[Facet] FACET_LANE1_SINK frame=").append(frame)
-                .append(" layer=").append(LAYER_NAMES[layer])
+                .append(" layer=").append(LAYER_NAMES.get(layer))
                 .append(" entry=").append(entry[layer])
                 .append(" pack=").append(packSuppressed[layer])
                 .append(" hold=").append(captureHeld[layer]);
         for (int guard = 0; guard < GUARDS; guard++) {
-            line.append(' ').append(GUARD_NAMES[guard]).append('=').append(guards[layer][guard]);
+            line.append(' ').append(GUARD_NAMES.get(guard)).append('=').append(guards[layer][guard]);
         }
         line.append(" record=").append(record[layer])
                 .append(" cpuPass=").append(cpuPasses[layer])
@@ -348,17 +349,17 @@ public final class Lane1SinkTrace {
             out.append(" sinkTraceFrames=").append(framesFlushed)
                     .append(" sinkTargetSwitches=").append(targetSwitches);
             for (int layer = 0; layer < LAYERS; layer++) {
-                out.append(" sink").append(LAYER_NAMES[layer])
+                out.append(" sink").append(LAYER_NAMES.get(layer))
                         .append("Entry=").append(totalEntry[layer])
-                        .append(" sink").append(LAYER_NAMES[layer])
+                        .append(" sink").append(LAYER_NAMES.get(layer))
                         .append("Record=").append(totalRecord[layer])
-                        .append(" sink").append(LAYER_NAMES[layer])
+                        .append(" sink").append(LAYER_NAMES.get(layer))
                         .append("CpuCmd=").append(totalCpuCommands[layer])
-                        .append(" sink").append(LAYER_NAMES[layer])
+                        .append(" sink").append(LAYER_NAMES.get(layer))
                         .append("StagedCmd=").append(totalStagedCommands[layer])
-                        .append(" sink").append(LAYER_NAMES[layer])
+                        .append(" sink").append(LAYER_NAMES.get(layer))
                         .append("DirectCmd=").append(totalDirectCommands[layer])
-                        .append(" sink").append(LAYER_NAMES[layer])
+                        .append(" sink").append(LAYER_NAMES.get(layer))
                         .append("CountDraw=").append(totalCountDraws[layer]);
             }
             return out.toString();
