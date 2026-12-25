@@ -371,9 +371,31 @@ public record CitRule(
         return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
     }
 
-    private static String asciiLower(String s) {
-        StringBuilder out = new StringBuilder(s.length());
+    // Package-private so the contract test can pin the no-allocation
+    // ruling. Every caller lowers a name that is already lowercase in
+    // the common case (texture.<name> keys, enchantment and item
+    // tokens), but the old body built a StringBuilder and a fresh
+    // String for every call regardless. Scan first and hand the input
+    // back unchanged when no ASCII uppercase is present; strings are
+    // immutable, so sharing the instance cannot move a key or token
+    // after the fact, and the folded result is character-identical
+    // when uppercase is present (non-ASCII, Kelvin sign included,
+    // still never folds).
+    static String asciiLower(String s) {
+        int firstUpper = -1;
         for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                firstUpper = i;
+                break;
+            }
+        }
+        if (firstUpper < 0) {
+            return s;
+        }
+        StringBuilder out = new StringBuilder(s.length());
+        out.append(s, 0, firstUpper);
+        for (int i = firstUpper; i < s.length(); i++) {
             out.append(asciiLower(s.charAt(i)));
         }
         return out.toString();
