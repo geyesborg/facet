@@ -1,7 +1,13 @@
 package org.soutalab.facet.core.mcpatcher;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -34,8 +40,8 @@ public final class CitItemView {
     public record Enchantments(Map<Integer, Integer> ids, Map<String, Integer> names) {
 
         public Enchantments {
-            ids = ids == null ? Map.of() : Map.copyOf(ids);
-            names = names == null ? Map.of() : Map.copyOf(names);
+            ids = ids == null ? Map.of() : copyOrdered(ids);
+            names = names == null ? Map.of() : copyOrdered(names);
         }
     }
 
@@ -58,7 +64,7 @@ public final class CitItemView {
         this.enchantmentSupplier = null;
         this.nbtSupplier = null;
         this.enchantments = new Enchantments(enchantments, enchantmentNames);
-        this.nbt = nbt == null ? Map.of() : Map.copyOf(nbt);
+        this.nbt = nbt == null ? Map.of() : freezeNbt(nbt);
     }
 
     /** A view with no registry-name enchantments (id conditions only). */
@@ -117,10 +123,77 @@ public final class CitItemView {
         Map<String, Object> built = nbt;
         if (built == null) {
             Map<String, Object> supplied = nbtSupplier == null ? null : nbtSupplier.get();
-            built = supplied == null ? Map.of() : Map.copyOf(supplied);
+            built = supplied == null ? Map.of() : freezeNbt(supplied);
             nbt = built;
         }
         return built;
+    }
+
+    /**
+     * Order-preserving copy with {@link Map#copyOf}'s refusal of a null
+     * key or value: {@code Map.copyOf} also re-scrambled the producer's
+     * order into per-run hash order, so the view's iteration and
+     * {@code toString} changed run to run for the same stack.
+     */
+    private static <K, V> Map<K, V> copyOrdered(Map<K, V> source) {
+        Map<K, V> copy = new LinkedHashMap<>(source.size());
+        for (Map.Entry<K, V> entry : source.entrySet()) {
+            copy.put(Objects.requireNonNull(entry.getKey()),
+                    Objects.requireNonNull(entry.getValue()));
+        }
+        return Collections.unmodifiableMap(copy);
+    }
+
+    /**
+     * Deep freeze of the flattened NBT tree, in producer order at every
+     * level. {@link Map#copyOf} copied only the outer map, so each
+     * nested compound map and list stayed a mutable alias: a producer
+     * keeping them (or any holder reaching one through {@link #nbt()})
+     * could add or remove a matching value after the view was built,
+     * moving its equality and hash with the write — the
+     * {@code ModCtmTexture} deep-copy seat, one file over. The outer
+     * level keeps {@code Map.copyOf}'s refusal of a null key or value;
+     * nested nulls stay as built, as they were when the nested tables
+     * were live (the matcher reads a null node as absent). Leaf values
+     * are kept as built, arrays included: the forge producer already
+     * clones {@code byte[]}/{@code int[]} fresh from the tag and no
+     * consumer writes them, so they are read, not copied again.
+     */
+    private static Map<String, Object> freezeNbt(Map<String, Object> source) {
+        Set<Object> path = Collections.newSetFromMap(new IdentityHashMap<>());
+        path.add(source);
+        Map<String, Object> copy = new LinkedHashMap<>(source.size());
+        for (Map.Entry<String, Object> entry : source.entrySet()) {
+            copy.put(Objects.requireNonNull(entry.getKey()),
+                    freezeValue(Objects.requireNonNull(entry.getValue()), path));
+        }
+        return Collections.unmodifiableMap(copy);
+    }
+
+    private static Object freezeValue(Object value, Set<Object> path) {
+        if (value instanceof Map<?, ?> map) {
+            if (!path.add(map)) {
+                throw new IllegalArgumentException("cyclic NBT table");
+            }
+            Map<Object, Object> copy = new LinkedHashMap<>(map.size());
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                copy.put(entry.getKey(), freezeValue(entry.getValue(), path));
+            }
+            path.remove(map);
+            return Collections.unmodifiableMap(copy);
+        }
+        if (value instanceof List<?> list) {
+            if (!path.add(list)) {
+                throw new IllegalArgumentException("cyclic NBT table");
+            }
+            List<Object> copy = new ArrayList<>(list.size());
+            for (Object element : list) {
+                copy.add(freezeValue(element, path));
+            }
+            path.remove(list);
+            return Collections.unmodifiableList(copy);
+        }
+        return value;
     }
 
     private Enchantments enchantmentHalf() {
