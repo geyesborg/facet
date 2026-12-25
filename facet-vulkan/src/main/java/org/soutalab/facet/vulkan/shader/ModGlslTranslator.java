@@ -5440,32 +5440,47 @@ public final class ModGlslTranslator {
         return -1;
     }
 
-    private static String lowerTextureCalls(String s) {
-        s = TEX1D_PROJ_LOD_PATTERN.matcher(s).replaceAll("textureProjLod(");
-        s = TEX1D_LOD_PATTERN.matcher(s).replaceAll("textureLod(");
-        s = TEX1D_PROJ_GRAD_ARB_PATTERN.matcher(s).replaceAll("textureProjGrad(");
-        s = TEX1D_GRAD_ARB_PATTERN.matcher(s).replaceAll("textureGrad(");
-        s = TEX1D_PROJ_PATTERN.matcher(s).replaceAll("textureProj(");
-        s = TEX1D_PATTERN.matcher(s).replaceAll("texture(");
-        s = TEX2D_PROJ_LOD_PATTERN.matcher(s).replaceAll("textureProjLod(");
-        s = TEX2D_PROJ_GRAD_ARB_PATTERN.matcher(s).replaceAll("textureProjGrad(");
-        s = TEX2D_PROJ_PATTERN.matcher(s).replaceAll("textureProj(");
-        s = TEX2D_LOD_PATTERN.matcher(s).replaceAll("textureLod(");
-        s = TEX2D_GRAD_ARB_PATTERN.matcher(s).replaceAll("textureGrad(");
-        s = TEX2D_RECT_PROJ_GRAD_ARB_PATTERN.matcher(s).replaceAll("textureProjGrad(");
-        s = TEX2D_RECT_GRAD_ARB_PATTERN.matcher(s).replaceAll("textureGrad(");
-        s = TEX2D_RECT_PROJ_PATTERN.matcher(s).replaceAll("textureProj(");
-        s = TEX2D_RECT_PATTERN.matcher(s).replaceAll("texture(");
-        s = TEX2D_PATTERN.matcher(s).replaceAll("texture(");
-        s = TEX3D_PROJ_LOD_PATTERN.matcher(s).replaceAll("textureProjLod(");
-        s = TEX3D_LOD_PATTERN.matcher(s).replaceAll("textureLod(");
-        s = TEX3D_PROJ_GRAD_ARB_PATTERN.matcher(s).replaceAll("textureProjGrad(");
-        s = TEX3D_GRAD_ARB_PATTERN.matcher(s).replaceAll("textureGrad(");
-        s = TEX3D_PROJ_PATTERN.matcher(s).replaceAll("textureProj(");
-        s = TEX3D_PATTERN.matcher(s).replaceAll("texture(");
-        s = TEXCUBE_LOD_PATTERN.matcher(s).replaceAll("textureLod(");
-        s = TEXCUBE_GRAD_ARB_PATTERN.matcher(s).replaceAll("textureGrad(");
-        return TEXCUBE_PATTERN.matcher(s).replaceAll("texture(");
+    // Package-private so the absent-literal guard contract test can pin it directly.
+    static String lowerTextureCalls(String s) {
+        // Every pattern in a family requires that family's literal name, so a
+        // stage that never mentions it (the common case: modern texture()
+        // calls, or no sampling at all) skips the family's regex scans
+        // entirely. When the literal is present the original patterns still
+        // decide, in the original order.
+        if (s.contains("texture1D")) {
+            s = TEX1D_PROJ_LOD_PATTERN.matcher(s).replaceAll("textureProjLod(");
+            s = TEX1D_LOD_PATTERN.matcher(s).replaceAll("textureLod(");
+            s = TEX1D_PROJ_GRAD_ARB_PATTERN.matcher(s).replaceAll("textureProjGrad(");
+            s = TEX1D_GRAD_ARB_PATTERN.matcher(s).replaceAll("textureGrad(");
+            s = TEX1D_PROJ_PATTERN.matcher(s).replaceAll("textureProj(");
+            s = TEX1D_PATTERN.matcher(s).replaceAll("texture(");
+        }
+        if (s.contains("texture2D")) {
+            s = TEX2D_PROJ_LOD_PATTERN.matcher(s).replaceAll("textureProjLod(");
+            s = TEX2D_PROJ_GRAD_ARB_PATTERN.matcher(s).replaceAll("textureProjGrad(");
+            s = TEX2D_PROJ_PATTERN.matcher(s).replaceAll("textureProj(");
+            s = TEX2D_LOD_PATTERN.matcher(s).replaceAll("textureLod(");
+            s = TEX2D_GRAD_ARB_PATTERN.matcher(s).replaceAll("textureGrad(");
+            s = TEX2D_RECT_PROJ_GRAD_ARB_PATTERN.matcher(s).replaceAll("textureProjGrad(");
+            s = TEX2D_RECT_GRAD_ARB_PATTERN.matcher(s).replaceAll("textureGrad(");
+            s = TEX2D_RECT_PROJ_PATTERN.matcher(s).replaceAll("textureProj(");
+            s = TEX2D_RECT_PATTERN.matcher(s).replaceAll("texture(");
+            s = TEX2D_PATTERN.matcher(s).replaceAll("texture(");
+        }
+        if (s.contains("texture3D")) {
+            s = TEX3D_PROJ_LOD_PATTERN.matcher(s).replaceAll("textureProjLod(");
+            s = TEX3D_LOD_PATTERN.matcher(s).replaceAll("textureLod(");
+            s = TEX3D_PROJ_GRAD_ARB_PATTERN.matcher(s).replaceAll("textureProjGrad(");
+            s = TEX3D_GRAD_ARB_PATTERN.matcher(s).replaceAll("textureGrad(");
+            s = TEX3D_PROJ_PATTERN.matcher(s).replaceAll("textureProj(");
+            s = TEX3D_PATTERN.matcher(s).replaceAll("texture(");
+        }
+        if (s.contains("textureCube")) {
+            s = TEXCUBE_LOD_PATTERN.matcher(s).replaceAll("textureLod(");
+            s = TEXCUBE_GRAD_ARB_PATTERN.matcher(s).replaceAll("textureGrad(");
+            s = TEXCUBE_PATTERN.matcher(s).replaceAll("texture(");
+        }
+        return s;
     }
 
     /**
