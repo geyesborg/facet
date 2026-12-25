@@ -167,6 +167,23 @@ public record SectionDesc(
         if (axisQuadCount < 0 || generalQuadCount < 0) {
             throw new IllegalArgumentException("quad counts must not be negative");
         }
+        // Each auxiliary column base is either its -1 absent sentinel or a non-negative
+        // offset. Anything below -1 desyncs the readers: the shaders treat any negative
+        // base as absent, while has*Column() treats != -1 as present, so the store would
+        // release a negative offset for a column the GPU never read.
+        if (mcEntityBase < NO_AUXILIARY) {
+            throw new IllegalArgumentException(
+                    "mcEntityBase must be NO_AUXILIARY (-1) or non-negative: " + mcEntityBase);
+        }
+        if (midTexCoordBase < NO_MID_TEXCOORD) {
+            throw new IllegalArgumentException(
+                    "midTexCoordBase must be NO_MID_TEXCOORD (-1) or non-negative: "
+                            + midTexCoordBase);
+        }
+        if (midBlockBase < NO_MID_BLOCK) {
+            throw new IllegalArgumentException(
+                    "midBlockBase must be NO_MID_BLOCK (-1) or non-negative: " + midBlockBase);
+        }
     }
 
     /** A descriptor without a mid-block column (the pre-supply shape). */
