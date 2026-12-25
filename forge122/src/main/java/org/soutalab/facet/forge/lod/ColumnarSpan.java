@@ -39,6 +39,15 @@ public final class ColumnarSpan {
 
     public static long pack(int yMin, int yMax, int materialId, int tintRgb15,
                             int skyLight, int blockLight, int flags) {
+        requireYRange(yMin, yMax);
+        // 0 stays packable: the disk reader tolerates stored air spans and
+        // downsample2x2 re-packs materials read back from existing spans.
+        // Anything wider would wrap onto a different material (65536 onto air).
+        requireRange("materialId", materialId, 0, 0xFFFF);
+        requireRange("tintRgb15", tintRgb15, 0, 0x7FFF);
+        requireRange("skyLight", skyLight, 0, 0xF);
+        requireRange("blockLight", blockLight, 0, 0xF);
+        requireRange("flags", flags, 0, 0x1FF);
         return (yMin & 0xFFL)
                 | ((yMax & 0xFFL) << SHIFT_YMAX)
                 | ((materialId & 0xFFFFL) << SHIFT_MATERIAL)
@@ -93,11 +102,31 @@ public final class ColumnarSpan {
     }
 
     public static long withYRange(long span, int yMin, int yMax) {
+        requireYRange(yMin, yMax);
         return (span & ~0xFFFFL) | (yMin & 0xFFL) | ((yMax & 0xFFL) << SHIFT_YMAX);
+    }
+
+    private static void requireYRange(int yMin, int yMax) {
+        requireRange("yMin", yMin, 0, 0xFF);
+        requireRange("yMax", yMax, 0, 0xFF);
+        if (yMin > yMax) {
+            throw new IllegalArgumentException(
+                    "yMin must not exceed yMax: " + yMin + " > " + yMax);
+        }
+    }
+
+    private static void requireRange(String field, int value, int min, int max) {
+        if (value < min || value > max) {
+            throw new IllegalArgumentException(
+                    field + " must be in " + min + ".." + max + ": " + value);
+        }
     }
 
     /** Packs 8-bit RGB into RGB555 (15 bits). */
     public static int packRgb15(int r8, int g8, int b8) {
+        requireRange("r8", r8, 0, 0xFF);
+        requireRange("g8", g8, 0, 0xFF);
+        requireRange("b8", b8, 0, 0xFF);
         int r5 = (r8 >>> 3) & 0x1F;
         int g5 = (g8 >>> 3) & 0x1F;
         int b5 = (b8 >>> 3) & 0x1F;
