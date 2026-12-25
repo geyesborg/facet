@@ -58,31 +58,48 @@ public final class CustomColors {
         }
     }
 
-    private final Map<Channel, Integer> fixed = new HashMap<>();
-    private final Map<Channel, String> palettePaths = new HashMap<>();
-    private final Map<Channel, String> fixedNamePalettePaths = new HashMap<>();
-    private final Map<Channel, Map<String, Integer>> biomeFixed = new HashMap<>();
-    private final Map<Channel, Colormap> palettes = new HashMap<>();
+    // Channel is a 3-value enum, so its tables are ordinal-indexed
+    // arrays: resolve() runs per grass/foliage/water block on the
+    // IBlockColor path and should not hash-probe HashMaps keyed by
+    // an enum it already holds. A fixed colour is -1 when absent:
+    // parseHex only yields 0..0xFFFFFF, so -1 cannot collide with a
+    // declared colour, including a declared 000000.
+    private final int[] fixed = new int[Channel.values().length];
+    private final String[] palettePaths = new String[Channel.values().length];
+    private final String[] fixedNamePalettePaths = new String[Channel.values().length];
+    @SuppressWarnings("unchecked")
+    private final Map<String, Integer>[] biomeFixed =
+            new Map[Channel.values().length];
+    private final Colormap[] palettes = new Colormap[Channel.values().length];
+    // Slots filled across fixed/palettePaths/fixedNamePalettePaths/
+    // biomeFixed, counted on each empty-to-filled transition so
+    // isEmpty() stays O(1) on the per-block path. Installed palettes
+    // do not count, exactly as the map sizes it replaces ruled.
+    private int channelEntries;
     private final List<String> unsupportedKeys = new ArrayList<>();
     private Integer sky;
     private Integer fog;
     private Integer lilypad;
     private String paletteFormat;
 
-    private CustomColors() {}
+    private CustomColors() {
+        java.util.Arrays.fill(fixed, -1);
+    }
 
     public static CustomColors parse(McPatcherProperties props) {
         CustomColors out = new CustomColors();
         for (Channel channel : Channel.values()) {
             Integer colour = parseHex(value(props, channel.key));
             if (colour != null) {
-                out.fixed.put(channel, colour);
+                out.fixed[channel.ordinal()] = colour;
+                out.channelEntries++;
             }
             String palette = value(props, channel.key + ".palette");
             if (palette != null && !isAsciiBlank(palette)) {
                 String declared = asciiTrim(palette);
                 if (!hasTraversalSegment(declared)) {
-                    out.palettePaths.put(channel, declared);
+                    out.palettePaths[channel.ordinal()] = declared;
+                    out.channelEntries++;
                 }
             }
             Map<String, Integer> perBiome = new HashMap<>();
@@ -122,7 +139,8 @@ public final class CustomColors {
                 }
             }
             if (!perBiome.isEmpty()) {
-                out.biomeFixed.put(channel, perBiome);
+                out.biomeFixed[channel.ordinal()] = perBiome;
+                out.channelEntries++;
             }
         }
         out.sky = parseHex(value(props, "sky"));
@@ -232,7 +250,7 @@ public final class CustomColors {
 
     /** The colormap path a pack declared for a channel, or null. */
     public String palettePath(Channel channel) {
-        return palettePaths.get(channel);
+        return palettePaths[channel.ordinal()];
     }
 
     // Known keys are fixed ASCII words recognised in any ASCII case.
@@ -281,21 +299,23 @@ public final class CustomColors {
      */
     public void installFixedNamePalettes(Map<Channel, String> paths) {
         paths.forEach((channel, path) -> {
-            if (path != null && !isAsciiBlank(path)) {
-                fixedNamePalettePaths.putIfAbsent(channel, path);
+            if (path != null && !isAsciiBlank(path)
+                    && fixedNamePalettePaths[channel.ordinal()] == null) {
+                fixedNamePalettePaths[channel.ordinal()] = path;
+                channelEntries++;
             }
         });
     }
 
     /** The fixed-name colormap pack path for a channel, or null. */
     public String fixedNamePalettePath(Channel channel) {
-        return fixedNamePalettePaths.get(channel);
+        return fixedNamePalettePaths[channel.ordinal()];
     }
 
     /** Supplies the decoded colormap for a channel (loader side). */
     public void installPalette(Channel channel, Colormap colormap) {
         if (colormap != null) {
-            palettes.put(channel, colormap);
+            palettes[channel.ordinal()] = colormap;
         }
     }
 
@@ -307,7 +327,8 @@ public final class CustomColors {
      */
     public int resolve(Channel channel, String biomeName, double temperature, double rainfall,
                        int vanillaFallback) {
-        Map<String, Integer> perBiome = biomeFixed.get(channel);
+        int slot = channel.ordinal();
+        Map<String, Integer> perBiome = biomeFixed[slot];
         if (perBiome != null && biomeName != null) {
             String name = asciiLowerCase(biomeName);
             int colon = name.indexOf(':');
@@ -319,12 +340,12 @@ public final class CustomColors {
                 return colour;
             }
         }
-        Colormap palette = palettes.get(channel);
+        Colormap palette = palettes[slot];
         if (palette != null) {
             return palette.colorAt(temperature, rainfall);
         }
-        Integer colour = fixed.get(channel);
-        return colour != null ? colour : vanillaFallback;
+        int colour = fixed[slot];
+        return colour >= 0 ? colour : vanillaFallback;
     }
 
     /**
@@ -431,8 +452,7 @@ public final class CustomColors {
     }
 
     public boolean isEmpty() {
-        return fixed.isEmpty() && palettePaths.isEmpty() && fixedNamePalettePaths.isEmpty()
-                && biomeFixed.isEmpty()
+        return channelEntries == 0
                 && sky == null && fog == null && lilypad == null;
     }
 }
