@@ -108,6 +108,17 @@ public final class GuiItemBakeCache {
         if (cols <= 0 || rows <= 0) {
             throw new IllegalArgumentException("cols and rows must be positive: " + cols + "x" + rows);
         }
+        // The slot arrays are sized by the product, so a geometry whose
+        // product overflows int must be refused here: 65536x65536 wrapped
+        // to capacity 0 (a cache whose first lookup crashed allocating a
+        // slot from an empty table), others wrapped negative (failing as
+        // NegativeArraySizeException) or to a smaller positive capacity
+        // than the geometry names, instead of the
+        // IllegalArgumentException every other bad geometry gets.
+        if (cols > Integer.MAX_VALUE / rows) {
+            throw new IllegalArgumentException(
+                    "cols x rows overflows capacity: " + cols + "x" + rows);
+        }
         this.cols = cols;
         this.rows = rows;
         this.capacity = cols * rows;
