@@ -153,14 +153,15 @@ public final class MobPackScanner {
                     // folders; enumeration constructs the lowercase path,
                     // so existence resolves through the canonical map and
                     // each slot is then reported in the pack's spelling.
-                    List<String> enumerated = RandomEntityVariants.enumerate(
+                    List<String> slots = RandomEntityVariants.enumerate(
                             entityTexturePath, variantPng,
                             candidate -> mobPathByCanonical.containsKey(
-                                    canonicalMobPath(candidate)))
-                            .stream()
-                            .map(slot -> mobPathByCanonical.getOrDefault(
-                                    canonicalMobPath(slot), slot))
-                            .toList();
+                                    canonicalMobPath(candidate)));
+                    List<String> enumerated = new ArrayList<>(slots.size());
+                    for (String slot : slots) {
+                        enumerated.add(mobPathByCanonical.getOrDefault(
+                                canonicalMobPath(slot), slot));
+                    }
                     boolean hasVariantOverride = enumerated.size() > 1
                             || (!enumerated.isEmpty() && !enumerated.get(0).equals(entityTexturePath));
                     if (hasVariantOverride) {
