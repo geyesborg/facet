@@ -7,6 +7,7 @@ import org.soutalab.facet.shader.stareval.exception.UnexpectedEndingException;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * OpResolver maps the trailing characters identifying an operator to an actual operator.
@@ -33,11 +34,19 @@ abstract class OpResolver<T> {
 		 * @param trailing every character after the first character of the operator.
 		 */
 		public void multiChar(String trailing, T op) {
-			T previous = map.put(trailing, op);
-
-			if (previous != null) {
+			// Refuse before the table changes: putting first and
+			// checking the displaced value afterwards meant a
+			// duplicate threw only after it had already replaced
+			// the original operator, and a null first registration
+			// made the duplicate check pass silently. A null
+			// trailing/op likewise landed in the table and only
+			// surfaced inside build()/resolve().
+			Objects.requireNonNull(trailing);
+			Objects.requireNonNull(op);
+			if (map.containsKey(trailing)) {
 				throw new RuntimeException("Tried to add multiple operators that map to the same string.");
 			}
+			map.put(trailing, op);
 		}
 
 		public OpResolver<T> build() {
