@@ -171,7 +171,13 @@ public class PropertiesPreprocessor {
 		.toList();
 
 	/**
-	 * Trims every line, drops the empty ones and joins the rest with {@code \n} plus a trailing newline, without
+	 * Trims every line, drops the empty ones (except the one blank after a continuation that
+	 * {@link #isKeyLikeLine} or a directive follows: dropping it would join that next line
+	 * into the continued value, so {@code a = x \\}, a blank line and {@code b = y} parsed
+	 * as one entry and {@code b} never existed - the same ruling IdMap's blank-continuation
+	 * collapse applies to processed text, which never saw the blank because it was dropped
+	 * here first. A blank before branch text still drops, so the branch stays in the value)
+	 * and joins the rest with {@code \n} plus a trailing newline, without
 	 * allocating a list and a string per line the way the stream pipeline did. The trim runs on bounds in the
 	 * source itself, so a kept line costs one substring and a blank line none, instead of a substring for the
 	 * raw line plus a second one for its trimmed form.
@@ -182,6 +188,8 @@ public class PropertiesPreprocessor {
 	static String cleanLines(String source) {
 		final StringBuilder out = new StringBuilder(source.length());
 		boolean first = true;
+		boolean previousKeptLineContinues = false;
+		boolean blankAfterContinuation = false;
 		int start = 0;
 		final int length = source.length();
 
@@ -206,12 +214,24 @@ public class PropertiesPreprocessor {
 			}
 
 			if (lineStart < lineEnd) {
+				final String trimmed = source.substring(lineStart, lineEnd);
+				final String cleaned = cleanLine(trimmed);
 				if (!first) {
 					out.append('\n');
+					if (blankAfterContinuation && !cleaned.isEmpty()
+							&& (trimmed.startsWith("#") || isKeyLikeLine(trimmed))) {
+						// The preserved blank: the continuation ends here
+						// instead of swallowing this line into the value.
+						out.append('\n');
+					}
 				}
 
 				first = false;
-				out.append(cleanLine(source.substring(lineStart, lineEnd)));
+				blankAfterContinuation = false;
+				previousKeptLineContinues = !trimmed.startsWith("#") && endsWithContinuation(trimmed);
+				out.append(cleaned);
+			} else if (previousKeptLineContinues) {
+				blankAfterContinuation = true;
 			}
 
 			// \R matches \r\n as one break, so the \n must not start another empty line.
@@ -223,6 +243,40 @@ public class PropertiesPreprocessor {
 		}
 
 		return out.append('\n').toString();
+	}
+
+	/** An odd run of trailing backslashes continues the value; an even run is escaped backslashes. */
+	private static boolean endsWithContinuation(String line) {
+		int backslashes = 0;
+		while (backslashes < line.length() && line.charAt(line.length() - 1 - backslashes) == '\\') {
+			backslashes++;
+		}
+		return (backslashes & 1) == 1;
+	}
+
+	/**
+	 * The key shape IdMap's blank-continuation collapse ends a continuation
+	 * before: word characters, dots and dashes, optional blanks, then
+	 * {@code =}. Branch text such as {@code minecraft:stone} (the colon
+	 * breaks the key shape) is not key-like and stays in the value.
+	 */
+	private static boolean isKeyLikeLine(String line) {
+		int i = 0;
+		while (i < line.length()) {
+			final char c = line.charAt(i);
+			if (!(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+					|| c == '_' || c == '.' || c == '-')) {
+				break;
+			}
+			i++;
+		}
+		if (i == 0) {
+			return false;
+		}
+		while (i < line.length() && (line.charAt(i) == ' ' || line.charAt(i) == '\t')) {
+			i++;
+		}
+		return i < line.length() && line.charAt(i) == '=';
 	}
 
 	private static boolean isAsciiWhitespace(char c) {
