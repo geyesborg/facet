@@ -14,6 +14,8 @@ import java.util.Map;
  * entry's static initialiser through {@link GlFunctionTable}; this class
  * only holds the rows and answers lookups, so every existing caller keeps
  * going through the entry's delegating methods with unchanged signatures.
+ * Registration closes when the index is built: a late row would sit outside
+ * that index, so registering (or finishing again) after that point refuses.
  */
 final class DirectGlCaptureFunctionTable {
 
@@ -32,9 +34,27 @@ final class DirectGlCaptureFunctionTable {
     // a row and desync the index from the rows dispatch resolves by id.
     private static final List<GlFn> TABLE_VIEW = Collections.unmodifiableList(TABLE);
     private static final Map<String, Integer> IDS_VIEW = Collections.unmodifiableMap(IDS);
+    // The registration gate: the views above stop a holder of table()/ids()
+    // moving the installed table, but registration itself is reachable after
+    // the entry's static initialiser through the entry's public fn() door.
+    // A row registered then would sit in TABLE with no IDS entry - name
+    // dispatch misses it while row(id) answers it, and the two handed-out
+    // sizes disagree. finishRegistration closes the gate before building
+    // the index, so the index covers exactly the rows that can ever exist;
+    // a second finish is refused the same way instead of silently
+    // re-indexing over whatever landed in between.
+    private static boolean registrationFinished;
 
-    /** Registers one function-table row; called only by {@link GlFunctionTable}. */
+    /**
+     * Registers one function-table row; called only by {@link GlFunctionTable}
+     * during the entry's static initialiser. Refuses once registration has
+     * finished, so no row can land outside the built name-to-id index.
+     */
     static GlFn register(String name, byte ret, int semantics, byte... args) {
+        if (registrationFinished) {
+            throw new IllegalStateException(
+                    "capture function table registration is finished; cannot register " + name);
+        }
         GlFn fn = new GlFn(name, ret, args, semantics);
         TABLE.add(fn);
         return fn;
@@ -42,6 +62,11 @@ final class DirectGlCaptureFunctionTable {
 
     /** Builds the name-to-id index; called once by the entry after {@link GlFunctionTable#registerAll()}. */
     static void finishRegistration() {
+        if (registrationFinished) {
+            throw new IllegalStateException(
+                    "capture function table registration is already finished");
+        }
+        registrationFinished = true;
         for (int i = 0; i < TABLE.size(); i++) {
             IDS.put(TABLE.get(i).name, Integer.valueOf(i));
         }
