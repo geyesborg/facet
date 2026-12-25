@@ -55,6 +55,15 @@ public class JcppProcessor {
 	 * texts the inline {@code replaceAll} calls compiled per source before.
 	 */
 	static String markVersionAndExtensionDirectives(String source) {
+		// Each scan below only runs when the literal its pattern cannot
+		// match without is present: the spaced pattern needs the word
+		// "version" or "extension", the glued patterns need "#version"
+		// and "#extension" respectively. The guards are exact necessary
+		// conditions, checked in the original order on the updated
+		// source, so a spaced directive normalised by the first scan is
+		// still seen by the glued guard after it. A source with no
+		// extension directive (the common case) skips that full-source
+		// regex scan, and one with neither word skips all three.
 		// Whitespace between '#' and the directive name is legal GLSL
 		// preprocessor spelling ("# version 330") and jcpp accepts it
 		// for the directives it knows, but the marker rewrite below
@@ -64,7 +73,9 @@ public class JcppProcessor {
 		// start (where a directive must sit) to the glued form first;
 		// the word boundary keeps "# versionX" refused, and hoisting,
 		// inactive-branch and comment behaviour stay as they were.
-		source = SPACED_DIRECTIVE_PATTERN.matcher(source).replaceAll("$1#$2");
+		if (source.contains("version") || source.contains("extension")) {
+			source = SPACED_DIRECTIVE_PATTERN.matcher(source).replaceAll("$1#$2");
+		}
 		// The glued rewrite needs the same word boundary the spaced
 		// normalisation above has: a plain prefix replace turned a
 		// longer unknown directive into the marker warning, so
@@ -74,10 +85,14 @@ public class JcppProcessor {
 		// name followed by whitespace, a comment, a line end or the
 		// end of the source is rewritten; a longer name reaches jcpp
 		// raw and is refused as unknown, like the spaced form.
-		source = VERSION_DIRECTIVE_PATTERN.matcher(source)
-				.replaceAll(GlslCollectingListener.VERSION_MARKER);
-		source = EXTENSION_DIRECTIVE_PATTERN.matcher(source)
-				.replaceAll(GlslCollectingListener.EXTENSION_MARKER);
+		if (source.contains("#version")) {
+			source = VERSION_DIRECTIVE_PATTERN.matcher(source)
+					.replaceAll(GlslCollectingListener.VERSION_MARKER);
+		}
+		if (source.contains("#extension")) {
+			source = EXTENSION_DIRECTIVE_PATTERN.matcher(source)
+					.replaceAll(GlslCollectingListener.EXTENSION_MARKER);
+		}
 		return source;
 	}
 
