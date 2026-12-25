@@ -50,6 +50,14 @@ public final class FramebufferAttachmentTable {
     }
 
     public void attachColor(int framebuffer, int slot, int texture) {
+        // A slot outside the record's COLOR_SLOTS seats names no attachment this
+        // table can hold, so the seat is refused whole: storing nothing must not
+        // create a blank slot record (which suppresses colorAttachments' slot-0
+        // fallback and zeroes a caller's scratch tuple) or bump the version
+        // (which invalidates the colour lookup cache for a change that never
+        // happened). The capture route already maps only in-range slots here;
+        // this keeps the table's own contract exact for any other caller.
+        if (slot < 0 || slot >= COLOR_SLOTS) return;
         int previous = this.colorTextureByFbo.get(framebuffer);
         if (slot == 0) {
             // The stub record's guard: a texture shared with another framebuffer keeps its
@@ -71,7 +79,7 @@ public final class FramebufferAttachmentTable {
             slots = new int[COLOR_SLOTS];
             this.colorSlotsByFbo.put(framebuffer, slots);
         }
-        if (slot >= 0 && slot < COLOR_SLOTS) slots[slot] = texture;
+        slots[slot] = texture;
         this.version++;
     }
 
