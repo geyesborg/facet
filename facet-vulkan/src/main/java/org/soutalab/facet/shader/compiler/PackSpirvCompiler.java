@@ -1338,6 +1338,22 @@ public interface PackSpirvCompiler {
             return new FoldPlan(firstStart, firstEnd, firstRemainder, List.copyOf(edits));
         }
 
+        // The fog shim's three constant patterns, compiled once:
+        // stripUnusedFogShim runs on every compute lowering and used to
+        // recompile all three per call through String.replaceAll. The
+        // pattern texts are unchanged and Pattern is immutable, so the
+        // shared patterns strip identically; each call still gets its
+        // own Matcher, so nothing here can drift or need sync.
+        private static final java.util.regex.Pattern FOG_SHIM_UNIFORMS_PATTERN =
+                java.util.regex.Pattern.compile(
+                        "uniform\\s+(?:vec4\\s+iris_FogColor|float\\s+iris_Fog(?:End|Start|Density))\\s*;");
+        private static final java.util.regex.Pattern FOG_SHIM_STRUCT_PATTERN =
+                java.util.regex.Pattern.compile(
+                        "struct\\s+iris_FogParameters\\s*\\{[^}]*\\};");
+        private static final java.util.regex.Pattern FOG_SHIM_GLOBAL_PATTERN =
+                java.util.regex.Pattern.compile(
+                        "iris_FogParameters\\s+iris_Fog\\s*=\\s*iris_FogParameters\\([^;]*\\);");
+
         /**
          * The transform injects its fog environment into every source: four
          * loose uniforms, the {@code iris_FogParameters} struct and the
@@ -1351,12 +1367,16 @@ public interface PackSpirvCompiler {
          * silently dropped or misread.
          */
         private static String stripUnusedFogShim(String glsl) {
-            String stripped = glsl.replaceAll(
-                    "uniform\\s+(?:vec4\\s+iris_FogColor|float\\s+iris_Fog(?:End|Start|Density))\\s*;", "");
-            stripped = stripped.replaceAll(
-                    "struct\\s+iris_FogParameters\\s*\\{[^}]*\\};", "");
-            stripped = stripped.replaceAll(
-                    "iris_FogParameters\\s+iris_Fog\\s*=\\s*iris_FogParameters\\([^;]*\\);", "");
+            // Every pattern above requires the iris_Fog literal, so a
+            // source without it strips to itself and returns null below;
+            // the substring check rules that case without three regex
+            // scans of the whole source.
+            if (!glsl.contains("iris_Fog")) {
+                return null;
+            }
+            String stripped = FOG_SHIM_UNIFORMS_PATTERN.matcher(glsl).replaceAll("");
+            stripped = FOG_SHIM_STRUCT_PATTERN.matcher(stripped).replaceAll("");
+            stripped = FOG_SHIM_GLOBAL_PATTERN.matcher(stripped).replaceAll("");
             if (stripped.equals(glsl)) {
                 return null;
             }
