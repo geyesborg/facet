@@ -66,7 +66,17 @@ public final class GlslVulkanPreprocess {
     private GlslVulkanPreprocess() {}
 
     private record CacheKey(String source, int glShaderType, boolean separateReadOnlyImages) {}
-    public record Result(String rewrittenSource, Set<String> boolUniforms, Set<String> explicitVsInputs) {}
+    public record Result(String rewrittenSource, Set<String> boolUniforms, Set<String> explicitVsInputs) {
+        public Result {
+            // run() caches each Result and hands the same instance to
+            // every later caller, so the tables must be frozen here:
+            // retained live, one holder clearing or adding a name would
+            // poison the cached entry for every shader compiled after it.
+            // Mirrors ShaderIndex.Directives in this package.
+            boolUniforms = Set.copyOf(boolUniforms);
+            explicitVsInputs = Set.copyOf(explicitVsInputs);
+        }
+    }
 
     /** Replace {@code [startIdx, stopIdx]} with {@code replacement}. */
     public record Edit(int startIdx, int stopIdx, String replacement) {}
@@ -127,7 +137,15 @@ public final class GlslVulkanPreprocess {
         return out;
     }
 
-    public record Metadata(Set<String> boolUniforms, Set<String> explicitVsInputs, boolean needsSamplerless) {}
+    public record Metadata(Set<String> boolUniforms, Set<String> explicitVsInputs, boolean needsSamplerless) {
+        public Metadata {
+            // collectEdits hands over its working HashSets; copy them so
+            // neither the producer nor a holder can move the tables
+            // run() installs into the cached Result.
+            boolUniforms = Set.copyOf(boolUniforms);
+            explicitVsInputs = Set.copyOf(explicitVsInputs);
+        }
+    }
 
     public static Metadata collectEdits(ShaderIndex index, int glShaderType, String debugName, boolean separateReadOnlyImages, List<Edit> edits) {
         final boolean isVertex = glShaderType == GL20.GL_VERTEX_SHADER;
