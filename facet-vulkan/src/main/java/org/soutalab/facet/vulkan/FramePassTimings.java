@@ -4,6 +4,7 @@ import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.harness.HarnessConfig;
 
 import java.util.Arrays;
+import java.util.List;
 
 /**
  * Attributes the frame's own time to the passes inside it, so the profiler's unattributed
@@ -2016,7 +2017,7 @@ public final class FramePassTimings {
      */
     public static final int WINDOW_TRIGGER_GL_DRAW = 3;
 
-    private static final String[] WINDOW_TRIGGER_NAMES = {"size", "order", "frameEnd", "glDraw"};
+    private static final List<String> WINDOW_TRIGGER_NAMES = List.of("size", "order", "frameEnd", "glDraw");
 
     // The window counters cover the frames since the previous report print, matching the split line
     // they ride beside; the totals beside them cover the whole run, so a reader of any single print
@@ -2024,10 +2025,10 @@ public final class FramePassTimings {
     private static long sizeFlushTripsWindow;
     private static long sizeFlushTripsByRetainedWindow;
     private static long sizeFlushTripPendingSumWindow;
-    private static final long[] windowsByTriggerWindow = new long[WINDOW_TRIGGER_NAMES.length];
+    private static final long[] windowsByTriggerWindow = new long[WINDOW_TRIGGER_NAMES.size()];
     private static long sizeFlushTripsTotal;
     private static long sizeFlushTripsByRetainedTotal;
-    private static final long[] windowsByTriggerTotal = new long[WINDOW_TRIGGER_NAMES.length];
+    private static final long[] windowsByTriggerTotal = new long[WINDOW_TRIGGER_NAMES.size()];
 
     /**
      * Counts one size-driven flush trip at the accept path's firing point: whether the acceptance that
@@ -2049,7 +2050,7 @@ public final class FramePassTimings {
     /** Counts one opened window under the trigger that opened it; see the {@code WINDOW_TRIGGER_*} kinds. */
     public static void noteWindowTrigger(int trigger) {
         if (!ACCEPT_FLUSH) return;
-        if (trigger < 0 || trigger >= WINDOW_TRIGGER_NAMES.length) return;
+        if (trigger < 0 || trigger >= WINDOW_TRIGGER_NAMES.size()) return;
         windowsByTriggerWindow[trigger]++;
         windowsByTriggerTotal[trigger]++;
     }
@@ -2071,9 +2072,9 @@ public final class FramePassTimings {
     }
 
     private static void appendTriggerCounts(StringBuilder text, long[] counts) {
-        for (int i = 0; i < WINDOW_TRIGGER_NAMES.length; i++) {
+        for (int i = 0; i < WINDOW_TRIGGER_NAMES.size(); i++) {
             if (i > 0) text.append(',');
-            text.append(WINDOW_TRIGGER_NAMES[i]).append('=').append(counts[i]);
+            text.append(WINDOW_TRIGGER_NAMES.get(i)).append('=').append(counts[i]);
         }
     }
 
