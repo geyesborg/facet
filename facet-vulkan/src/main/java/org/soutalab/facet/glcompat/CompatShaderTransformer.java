@@ -21,6 +21,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -88,10 +89,10 @@ public class CompatShaderTransformer {
         String.join("|", COMPAT_BUILTINS) + "|\\b(?:attribute|varying)\\b"
     );
 
-    private static final String[][] SHADOW_RENAMES = {
-        {"shadow2D", "texture"}, {"shadow2DLod", "textureLod"}, {"shadow1D", "texture"},
-        {"shadow1DProj", "textureProj"}, {"shadow2DProj", "textureProj"}, {"shadow1DLod", "textureLod"},
-    };
+    private static final List<List<String>> SHADOW_RENAMES = List.of(
+        List.of("shadow2D", "texture"), List.of("shadow2DLod", "textureLod"), List.of("shadow1D", "texture"),
+        List.of("shadow1DProj", "textureProj"), List.of("shadow2DProj", "textureProj"), List.of("shadow1DLod", "textureLod")
+    );
 
     private static final Map<String, String> MATRIX_RENAMES = Map.of(
         "gl_ModelViewMatrix", "glsm_ModelViewMatrix",
@@ -249,8 +250,8 @@ public class CompatShaderTransformer {
         transformer.renameFunctionCall(GlslTransformUtils.TEXTURE_RENAMES);
 
         // Shadow-sampler family: legacy shadow* calls wrap onto the core texture* set.
-        for (String[] shadowRename : SHADOW_RENAMES) {
-            transformer.renameAndWrapShadow(shadowRename[0], shadowRename[1]);
+        for (List<String> shadowRename : SHADOW_RENAMES) {
+            transformer.renameAndWrapShadow(shadowRename.get(0), shadowRename.get(1));
         }
 
         return assembleOutput(transformer, separatedSource, targetVersion, isFragment);
