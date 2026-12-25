@@ -23,18 +23,33 @@ public enum DimensionId {
     /** Fallback key shape for a numeric id with no vanilla dimension. */
     private static final String LEGACY_DIMENSION_PREFIX = "legacy:dimension_";
 
-    /** Every accepted spelling (canonical key and aliases), lower-cased. */
-    private static final Map<String, DimensionId> BY_NAME = new HashMap<>();
-    private static final Map<Integer, DimensionId> BY_NUMERIC_ID = new HashMap<>();
+    /**
+     * Every accepted spelling (canonical key and aliases), lower-cased.
+     * Frozen at class load: the table is built once from the constants
+     * above and only ever read after, so a stray write must not be able
+     * to rebind a spelling (say {@code nether}) onto another dimension
+     * for every later pack folder lookup.
+     */
+    private static final Map<String, DimensionId> BY_NAME = buildByName();
+    private static final Map<Integer, DimensionId> BY_NUMERIC_ID = buildByNumericId();
 
-    static {
+    private static Map<String, DimensionId> buildByName() {
+        Map<String, DimensionId> byName = new HashMap<>();
         for (DimensionId dimension : values()) {
-            BY_NAME.put(dimension.canonicalId, dimension);
+            byName.put(dimension.canonicalId, dimension);
             for (String alias : dimension.aliases) {
-                BY_NAME.put(alias.toLowerCase(Locale.ROOT), dimension);
+                byName.put(alias.toLowerCase(Locale.ROOT), dimension);
             }
-            BY_NUMERIC_ID.put(dimension.numericId, dimension);
         }
+        return Map.copyOf(byName);
+    }
+
+    private static Map<Integer, DimensionId> buildByNumericId() {
+        Map<Integer, DimensionId> byNumericId = new HashMap<>();
+        for (DimensionId dimension : values()) {
+            byNumericId.put(dimension.numericId, dimension);
+        }
+        return Map.copyOf(byNumericId);
     }
 
     private final int numericId;
