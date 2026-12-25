@@ -125,18 +125,52 @@ public final class CtmResolver {
             return true;
         }
         for (String f : faces) {
-            String t = f.toLowerCase(java.util.Locale.ROOT);
-            if (t.equals("all") || t.equals(faceName)
-                    || (t.equals("top") && faceName.equals("up"))
-                    || (t.equals("bottom") && faceName.equals("down"))) {
+            // Compared in place: each faces= token paid a lower-cased
+            // copy on every rule evaluation just to test these names.
+            // No name contains k, so the Kelvin sign
+            // String.toLowerCase folds to k never landed as one
+            // either, and dotted-I/fullwidth/long-s spellings stay
+            // unrecognised exactly as the lower-cased form ruled
+            // them; the generic name equality below keeps the
+            // original lower-casing for a non-ASCII token.
+            if (CtmRule.asciiEqualsIgnoreCase("all", f) || lowerEquals(f, faceName)
+                    || (CtmRule.asciiEqualsIgnoreCase("top", f) && faceName.equals("up"))
+                    || (CtmRule.asciiEqualsIgnoreCase("bottom", f) && faceName.equals("down"))) {
                 return true;
             }
-            if (t.equals("sides") && (faceName.equals("north") || faceName.equals("south")
+            if (CtmRule.asciiEqualsIgnoreCase("sides", f) && (faceName.equals("north")
+                    || faceName.equals("south")
                     || faceName.equals("east") || faceName.equals("west"))) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * Whether {@code token} lower-cased equals {@code faceName}, the
+     * generic arm of {@link #faceMatches}: an ASCII token (every real
+     * face name) folds in place, char by char, with no copy; a token
+     * carrying a non-ASCII character keeps the original
+     * {@code toLowerCase(Locale.ROOT)} ruling whole (the Kelvin sign
+     * still folds to {@code k}, dotted capital I to {@code i} plus a
+     * combining dot), so no spelling changes sides.
+     */
+    private static boolean lowerEquals(String token, String faceName) {
+        boolean equal = token.length() == faceName.length();
+        for (int i = 0; i < token.length(); i++) {
+            char c = token.charAt(i);
+            if (c > 0x7F) {
+                return token.toLowerCase(java.util.Locale.ROOT).equals(faceName);
+            }
+            if (c >= 'A' && c <= 'Z') {
+                c += 'a' - 'A';
+            }
+            if (equal && c != faceName.charAt(i)) {
+                equal = false;
+            }
+        }
+        return equal;
     }
 
     static boolean biomeMatches(CtmRule rule, String biome) {
