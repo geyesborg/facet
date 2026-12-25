@@ -267,6 +267,12 @@ public final class SpirvStateFoldPass {
         if (loweredFragment == null || fieldNames == null || fieldNames.isEmpty()) {
             return null;
         }
+        // The block pattern requires this literal, so its absence proves
+        // there is no FacetModUniforms block to find; skip the full-source
+        // regex scan. When present, the pattern still decides.
+        if (!loweredFragment.contains("FacetModUniforms")) {
+            return null;
+        }
         java.util.regex.Matcher block = PACK_BLOCK_PATTERN.matcher(loweredFragment);
         if (!block.find()) {
             return null;
@@ -281,7 +287,11 @@ public final class SpirvStateFoldPass {
                 continue;
             }
             index++;
-            String name = ARRAY_SUFFIX_PATTERN.matcher(declaration).replaceAll("");
+            // The suffix pattern requires '[', so a declaration without
+            // one cannot match it and keeps its name as-is.
+            String name = declaration.indexOf('[') < 0
+                    ? declaration
+                    : ARRAY_SUFFIX_PATTERN.matcher(declaration).replaceAll("");
             int lastSpace = name.lastIndexOf(' ');
             name = asciiTrim(lastSpace >= 0 ? name.substring(lastSpace + 1) : name);
             if (fieldNames.contains(name)) {
