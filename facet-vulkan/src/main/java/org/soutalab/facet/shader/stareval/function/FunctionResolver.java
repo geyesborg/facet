@@ -9,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -130,6 +131,13 @@ public class FunctionResolver {
 		}
 
 		public void addDynamicFunction(String name, Type returnType, Supplier<? extends TypedFunction> function) {
+			// Refuse a null registration before the table changes: a null
+			// name or return type files the supplier where no resolve()
+			// can reach it, and a null supplier only surfaces as an NPE
+			// inside resolve(), long after the registration that caused it.
+			Objects.requireNonNull(name, "name");
+			Objects.requireNonNull(returnType, "returnType");
+			Objects.requireNonNull(function, "function");
 			this.dynamicFunctions
 				.computeIfAbsent(name, (n) -> new Object2ObjectLinkedOpenHashMap<>())
 				.computeIfAbsent(returnType, (n) -> new ObjectArrayList<>())
@@ -137,6 +145,15 @@ public class FunctionResolver {
 		}
 
 		public void addFunction(String name, TypedFunction function) {
+			// Same refusal as addDynamicFunction, for the same reason,
+			// plus the function's own return type: a null function (or
+			// one answering a null return type) otherwise poisons the
+			// builder - build() throws on it every time, or files it
+			// under a null type no resolve() asks for - instead of the
+			// registration itself being refused.
+			Objects.requireNonNull(name, "name");
+			Objects.requireNonNull(function, "function");
+			Objects.requireNonNull(function.getReturnType(), "function return type");
 			this.functions.computeIfAbsent(name, (n) -> new ObjectArrayList<>()).add(function);
 		}
 
