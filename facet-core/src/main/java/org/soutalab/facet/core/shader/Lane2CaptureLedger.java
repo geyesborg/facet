@@ -599,6 +599,15 @@ public final class Lane2CaptureLedger {
      * a shadow supply input into the main view's accounting.
      */
     private boolean refuseShadowOnlyForMain(long id) {
+        // Only a sealed session can consume at all, so only there does this
+        // refusal decide the attempt. In any other state the state check in
+        // markConsumed owns the classification - consumeBeforeSeal while
+        // open, unmatched once closed - exactly as for a main input.
+        // Running ahead of it counted an early reach for a shadow-only input
+        // as unmatched and hid the ordering fault.
+        if (state != State.SEALED) {
+            return false;
+        }
         int index = (int) (id - 1L);
         if (index >= 0 && index < inputs.size() && inputs.get(index).shadowOnly()) {
             unmatchedConsume++;
