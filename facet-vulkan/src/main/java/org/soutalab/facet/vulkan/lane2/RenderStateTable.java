@@ -679,16 +679,16 @@ public final class RenderStateTable {
         if (index < 0 || index >= 2) {
             return;
         }
-        int previous = this.lightsEnabledMask;
-        if (enabled) {
-            this.lightsEnabledMask |= 1 << index;
-        } else {
-            this.lightsEnabledMask &= ~(1 << index);
-        }
-        if (this.lightsEnabledMask == previous) {
+        int next = enabled
+                ? this.lightsEnabledMask | (1 << index)
+                : this.lightsEnabledMask & ~(1 << index);
+        if (next == this.lightsEnabledMask) {
             return;
         }
+        // SM-2: the flush submits deferred glyphs under the old state, so it runs before
+        // the mask (and its versions) move, as in every other setter here.
         flushBeforeChange();
+        this.lightsEnabledMask = next;
         this.lightGeneration++;
         this.lightMaskVersion++;
         markDirty(DIRTY_LIGHT);
