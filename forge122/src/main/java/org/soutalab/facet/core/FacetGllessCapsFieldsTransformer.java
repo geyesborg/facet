@@ -53,7 +53,7 @@ public class FacetGllessCapsFieldsTransformer implements IClassTransformer {
      * extracted from that build's class file. {@code forwardCompatible} is not a capability flag - it is a
      * constructor-set property every build declares - and is not listed.
      */
-    private static final String[] CAPABILITY_FIELDS = {
+    private static final List<String> CAPABILITY_FIELDS = List.of(
             "GL_3DFX_texture_compression_FXT1", "GL_AMD_blend_minmax_factor", "GL_AMD_conservative_depth", "GL_AMD_debug_output",
             "GL_AMD_depth_clamp_separate", "GL_AMD_draw_buffers_blend", "GL_AMD_framebuffer_multisample_advanced", "GL_AMD_gcn_shader",
             "GL_AMD_gpu_shader_half_float", "GL_AMD_gpu_shader_half_float_fetch", "GL_AMD_gpu_shader_int16", "GL_AMD_gpu_shader_int64",
@@ -168,12 +168,15 @@ public class FacetGllessCapsFieldsTransformer implements IClassTransformer {
             "OpenGL14", "OpenGL15", "OpenGL20", "OpenGL21",
             "OpenGL30", "OpenGL31", "OpenGL32", "OpenGL33",
             "OpenGL40", "OpenGL41", "OpenGL42", "OpenGL43",
-            "OpenGL44", "OpenGL45", "OpenGL46",
-    };
+            "OpenGL44", "OpenGL45", "OpenGL46");
 
-    /** The canonical capability field names, for the coverage contract test. */
-    static String[] capabilityFields() {
-        return CAPABILITY_FIELDS.clone();
+    /**
+     * The canonical capability field names, for the coverage contract test.
+     * The table is frozen, so this hands back the read-only list itself
+     * instead of cloning an array a caller could rewrite.
+     */
+    static List<String> capabilityFields() {
+        return CAPABILITY_FIELDS;
     }
 
     /** The canonical fields a class declaring {@code declaredBooleanFields} is still missing. */
@@ -231,7 +234,7 @@ public class FacetGllessCapsFieldsTransformer implements IClassTransformer {
                     "FACET_GLSTUB this LWJGL build's GLCapabilities declares {} of the {} capability fields; "
                             + "declared the missing {} (they read false - the GL-less surface does not serve "
                             + "them): {}",
-                    CAPABILITY_FIELDS.length - missing.size(), CAPABILITY_FIELDS.length, missing.size(),
+                    CAPABILITY_FIELDS.size() - missing.size(), CAPABILITY_FIELDS.size(), missing.size(),
                     String.join(", ", missing));
             return writer.toByteArray();
         } catch (Throwable error) {
