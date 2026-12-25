@@ -107,9 +107,30 @@ final class VanillaPostExecutor {
         if (bytes < block.bytes || (bytes % Float.BYTES) != 0 || bytes / Float.BYTES > spec.uniformWordCount()) {
             return "invalid block size for " + spec.program() + " (" + bytes + " bytes)";
         }
-        String[] names = spec.blockNames();
-        int[] offsets = spec.blockOffsets();
+        // Read-only views, not the defensive clones: this check runs per post pass per
+        // frame over arrays the spec already copied on construction.
+        String[] names = spec.blockNamesView();
+        int[] offsets = spec.blockOffsetsView();
         if (names == null || offsets == null || names.length != offsets.length) return "missing block layout";
+        // A post block is the four head members plus a program's extras - single digits in
+        // every bundled chain - so duplicate/missing membership is answered by scanning
+        // the supplied names instead of allocating and hashing into a HashSet per pass per
+        // frame. The scan refuses at the same index with the same message the set did
+        // (first unknown/drifted/duplicate member, then first missing in key order); a
+        // layout wider than the bound keeps the set, so the scan never goes quadratic on
+        // a wide block.
+        if (names.length <= 16) {
+            for (int i = 0; i < names.length; i++) {
+                Integer expected = block.offsets.get(names[i]);
+                if (expected == null || expected != offsets[i] || suppliedBefore(names, i)) {
+                    return "block member " + names[i] + " at " + offsets[i] + " expected " + expected;
+                }
+            }
+            for (String name : block.offsets.keySet()) {
+                if (!supplied(names, name)) return "missing block member " + name;
+            }
+            return null;
+        }
         Set<String> supplied = new HashSet<>();
         for (int i = 0; i < names.length; i++) {
             Integer expected = block.offsets.get(names[i]);
@@ -121,6 +142,23 @@ final class VanillaPostExecutor {
             if (!supplied.contains(name)) return "missing block member " + name;
         }
         return null;
+    }
+
+    /** Whether {@code names[index]} already appeared earlier in {@code names} (the set's duplicate test). */
+    private static boolean suppliedBefore(String[] names, int index) {
+        String name = names[index];
+        for (int i = 0; i < index; i++) {
+            if (name == names[i] || (name != null && name.equals(names[i]))) return true;
+        }
+        return false;
+    }
+
+    /** Whether {@code name} is among the supplied {@code names} (the set's missing test). */
+    private static boolean supplied(String[] names, String name) {
+        for (String suppliedName : names) {
+            if (name == suppliedName || (name != null && name.equals(suppliedName))) return true;
+        }
+        return false;
     }
 
     VanillaPostOutcome run(VulkanContext context, VkCommandBuffer cmd, int slot, FrameImageTarget frame,
