@@ -1526,10 +1526,14 @@ public final class DirectGlStateTracker {
         switch (pname) {
             case 0x0CF0, 0x0CF1, 0x0CF2, 0x0CF3, 0x0CF4, 0x0CF5, 0x806D, 0x806E,
                  0x0D00, 0x0D01, 0x0D02, 0x0D03, 0x0D04, 0x0D05, 0x806B, 0x806C:
-                if (this.pixelStore.containsKey(pname)) {
-                    return Integer.valueOf(this.pixelStore.get(pname));
-                }
-                return Integer.valueOf(pname == 0x0CF5 || pname == 0x0D05 ? 4 : 0);
+                // One probe: the question is "the recorded value, or GL's initial
+                // where never set", which is exactly getOrDefault - a recorded
+                // value equal to the initial answers the same either way, and a
+                // recorded 0 still shadows the alignments' initial 4. The upload
+                // readers of this ledger (DirectGlResourceStore.unpackRows /
+                // unpackVolume) already answer in this shape.
+                return Integer.valueOf(this.pixelStore.getOrDefault(pname,
+                        pname == 0x0CF5 || pname == 0x0D05 ? 4 : 0));
             default:
                 return null;
         }
