@@ -10,7 +10,6 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -394,14 +393,39 @@ public final class MobPackScanner {
         if (!isMobAssetPath(path)) {
             return RandomEntityVariants.canonicalPropertiesPath(path);
         }
-        String[] seg = path.split("/", -1);
-        seg[0] = "assets";
-        seg[2] = seg[2].toLowerCase(Locale.ROOT);
-        seg[3] = seg[3].toLowerCase(Locale.ROOT);
-        if (seg[3].equals("random")) {
-            seg[4] = seg[4].toLowerCase(Locale.ROOT);
+        // The gate above has already proved the assets, root and kind
+        // segments (and the entity segment under random) are ASCII
+        // case-variants of the known folder words, so the canonical
+        // spelling is those words in lowercase with the namespace and
+        // the tail below the kind (or entity) folder copied verbatim,
+        // empty segments and trailing slashes included. Scan the first
+        // five segment boundaries in place instead of split("/")
+        // building a segment array and a string per segment, up to
+        // three lowercase copies, and a join, on every
+        // canonicalisation at scan time.
+        int s0 = -1, s1 = -1, s2 = -1, s3 = -1, s4 = -1;
+        for (int i = 0; i < path.length() && s4 < 0; i++) {
+            if (path.charAt(i) != '/') {
+                continue;
+            }
+            if (s0 < 0) {
+                s0 = i;
+            } else if (s1 < 0) {
+                s1 = i;
+            } else if (s2 < 0) {
+                s2 = i;
+            } else if (s3 < 0) {
+                s3 = i;
+            } else {
+                s4 = i;
+            }
         }
-        String joined = String.join("/", seg);
+        boolean random = segmentEqualsAsciiIgnoreCase(path, s2 + 1, s3, "random");
+        String joined = "assets" + path.substring(s0, s1 + 1)
+                + (segmentEqualsAsciiIgnoreCase(path, s1 + 1, s2, "optifine")
+                        ? "optifine" : "mcpatcher")
+                + "/" + (random ? "random/entity" : "mob")
+                + path.substring(random ? s4 : s3);
         if (RandomEntityVariants.endsWithPng(joined)) {
             joined = joined.substring(0, joined.length() - ".png".length()) + ".png";
         } else {
