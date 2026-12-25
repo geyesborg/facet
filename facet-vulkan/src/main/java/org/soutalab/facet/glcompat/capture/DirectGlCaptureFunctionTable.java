@@ -1,6 +1,7 @@
 package org.soutalab.facet.glcompat.capture;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -23,6 +24,14 @@ final class DirectGlCaptureFunctionTable {
     private static final byte[] EMPTY_ARGS = new byte[0];
     private static final List<GlFn> TABLE = new ArrayList<>();
     private static final Map<String, Integer> IDS = new HashMap<>();
+    // The handed-out forms: unmodifiable views over the two tables above,
+    // created once so every caller (and the entry's delegates) sees the
+    // same instance. Registration still writes through TABLE/IDS during
+    // the entry's static initialiser and the views reflect those rows;
+    // after that, no holder of table()/ids() can add, remove or re-index
+    // a row and desync the index from the rows dispatch resolves by id.
+    private static final List<GlFn> TABLE_VIEW = Collections.unmodifiableList(TABLE);
+    private static final Map<String, Integer> IDS_VIEW = Collections.unmodifiableMap(IDS);
 
     /** Registers one function-table row; called only by {@link GlFunctionTable}. */
     static GlFn register(String name, byte ret, int semantics, byte... args) {
@@ -42,14 +51,14 @@ final class DirectGlCaptureFunctionTable {
         return EMPTY_ARGS;
     }
 
-    /** {@return the function table, in registration order} (the old frontend reads the same rows until E4-c). */
+    /** {@return the function table, in registration order, unmodifiable} (the old frontend reads the same rows until E4-c). */
     static List<GlFn> table() {
-        return TABLE;
+        return TABLE_VIEW;
     }
 
-    /** {@return the name-to-id index over {@link #table()}}. */
+    /** {@return the name-to-id index over {@link #table()}, unmodifiable}. */
     static Map<String, Integer> ids() {
-        return IDS;
+        return IDS_VIEW;
     }
 
     /** {@return the row for a function id, or {@code null} when the id is outside the table}. */
