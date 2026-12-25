@@ -608,6 +608,14 @@ public final class Lane2CaptureLedger {
         if (state != State.SEALED) {
             return false;
         }
+        // Bounds before narrowing, as in markConsumed: an id a multiple of
+        // 2^32 away from a shadow-only input's id narrowed onto that
+        // input's index, so the refusal decided an attempt that names no
+        // captured input at all. Out-of-range ids fall through and
+        // markConsumed counts them unmatched, exactly once.
+        if (id < 1L || id > inputs.size()) {
+            return false;
+        }
         int index = (int) (id - 1L);
         if (index >= 0 && index < inputs.size() && inputs.get(index).shadowOnly()) {
             unmatchedConsume++;
@@ -666,8 +674,14 @@ public final class Lane2CaptureLedger {
 
     /** Whether an input was already consumed in the main view. */
     public boolean consumedMain(long id) {
-        int index = (int) (id - 1L);
-        return index >= 0 && index < consumedMain.length && consumedMain[index];
+        // Bounds before narrowing: ids are longs, so an id a multiple of
+        // 2^32 away from a consumed input's id (above it, or below zero)
+        // narrowed onto that input's index and answered with its mark,
+        // reporting an input that was never captured as already consumed.
+        if (id < 1L || id > consumedMain.length) {
+            return false;
+        }
+        return consumedMain[(int) (id - 1L)];
     }
 
     /** The session's counters, copied. */
