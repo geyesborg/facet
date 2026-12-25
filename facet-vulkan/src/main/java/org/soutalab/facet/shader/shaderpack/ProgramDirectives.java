@@ -37,11 +37,16 @@ public class ProgramDirectives {
 	private ProgramDirectives(int[] drawBuffers, ViewportData viewportScale, @Nullable AlphaTestOverride alphaTestOverride,
 							  Optional<BlendModeOverride> blendModeOverride, List<BufferBlendInformation> bufferBlendInformations, ImmutableSet<Integer> mipmappedBuffers,
 							  ImmutableMap<String, Boolean> explicitFlips) {
-		this.drawBuffers = drawBuffers;
+		// Copy both tables: the override array is the caller's, and the blend
+		// list is shared with the directives this one was derived from, so
+		// retaining either lets outside mutation rewrite this program's
+		// draw targets or blend slots after construction.
+		this.drawBuffers = drawBuffers == null ? null : drawBuffers.clone();
 		this.viewportScale = viewportScale;
 		this.alphaTestOverride = alphaTestOverride;
 		this.blendModeOverride = blendModeOverride;
-		this.bufferBlendInformations = bufferBlendInformations;
+		this.bufferBlendInformations = bufferBlendInformations == null ? Collections.emptyList()
+				: ImmutableList.copyOf(bufferBlendInformations);
 		this.mipmappedBuffers = mipmappedBuffers;
 		this.explicitFlips = explicitFlips;
 		this.unknownDrawBuffers = false;
@@ -102,7 +107,12 @@ public class ProgramDirectives {
 					qualifiedName.equals(programName) ? null
 							: properties.getBufferBlendOverrides().get(qualifiedName));
 			this.blendModeOverride = Optional.ofNullable(blendModeOverride != null ? blendModeOverride : defaultBlendOverride);
-			this.bufferBlendInformations = bufferBlendInformations != null ? bufferBlendInformations : Collections.emptyList();
+			// Freeze a copy: the merge hands back ShaderProperties' own list
+			// whole when only one spelling declares entries, so retaining it
+			// would let producer or consumer mutation move this program's
+			// blend slots (and every other program sharing that list).
+			this.bufferBlendInformations = bufferBlendInformations != null
+					? ImmutableList.copyOf(bufferBlendInformations) : Collections.emptyList();
 
 			final PackDirectives packDirectives = source.getParent().getPackDirectives();
 			final ImmutableMap<String, Boolean> bareFlips = packDirectives.getExplicitFlips(programName);
@@ -352,7 +362,11 @@ public class ProgramDirectives {
 	}
 
 	public int[] getDrawBuffers() {
-		return drawBuffers;
+		// A copy, not the table itself: consumers hand this array on (the
+		// compiler's effective-draw-buffers route returns it as-is), so one
+		// caller's write would otherwise rewrite the program's draw targets
+		// for every later consumer.
+		return drawBuffers == null ? null : drawBuffers.clone();
 	}
 
 	public boolean hasUnknownDrawBuffers() {
