@@ -1,6 +1,7 @@
 package org.soutalab.facet.core.nativecomp;
 
 import java.util.Collection;
+import java.util.List;
 
 /**
  * Call-site fact collection for {@link PanoramaNativeGate} (#1609 step 2).
@@ -39,12 +40,14 @@ public final class PanoramaCallSite {
      * before screen identity is considered, because these mods also patch the
      * panorama entry on the vanilla class in some configurations.
      */
-    public static final String[] KNOWN_CUSTOM_MENU_CLASSES = {
+    // A frozen list, not an array: the table decides foreign-menu
+    // recognition for every later call, so a holder rewriting or nulling
+    // an entry must not be able to change which menus decline.
+    public static final List<String> KNOWN_CUSTOM_MENU_CLASSES = List.of(
             "lumien.custommainmenu.gui.GuiCustomMainMenu",
             "lumien.custommainmenu.CustomMainMenu",
             "keksuccino.fancymenu.menu.fancy.MenuCustomization",
-            "keksuccino.fancymenu.FancyMenu",
-    };
+            "keksuccino.fancymenu.FancyMenu");
 
     private PanoramaCallSite() {
     }
@@ -100,7 +103,7 @@ public final class PanoramaCallSite {
 
     /** True when any class name in {@code knownForeignClasses} appears in {@code loadedClassNames}. */
     public static boolean anyForeignMenuLoaded(Collection<String> loadedClassNames,
-                                               String[] knownForeignClasses) {
+                                               Collection<String> knownForeignClasses) {
         if (loadedClassNames == null || knownForeignClasses == null) {
             return false;
         }
