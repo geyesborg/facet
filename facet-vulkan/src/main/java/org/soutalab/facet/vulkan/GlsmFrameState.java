@@ -2,8 +2,6 @@ package org.soutalab.facet.vulkan;
 
 import org.soutalab.facet.vulkan.shader.GlsmPackState;
 
-import java.util.LinkedHashMap;
-import java.util.Map;
 
 /**
  * GLSM stage 2 (glsm-stage2-design.md §3.1): the frame-target / window state machine.
@@ -166,8 +164,15 @@ public final class GlsmFrameState {
      */
     public static final class ClearState {
 
-        /** Pending clears by target identity (the registry's identity space, never GL names). */
-        private final Map<Long, PendingClear> pending = new LinkedHashMap<>();
+        /**
+         * Pending clears by target identity (the registry's identity space, never GL names).
+         * Keyed by the primitive like the registry's own identity tables: identities sit far
+         * outside the Long cache, so the boxed map allocated a key on every latch, peek,
+         * consume and drop on the clear path. The linked variant keeps the insertion order
+         * the boxed table had, so no iteration answer moves.
+         */
+        private final it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap<PendingClear> pending =
+                new it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap<>();
 
         /** The carried main clear's reservation: the handshake record, not the carrier. */
         private int carriedMask;
