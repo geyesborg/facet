@@ -6,6 +6,7 @@ import java.lang.reflect.Field;
 import java.net.MalformedURLException;
 import java.net.URI;
 import java.net.URL;
+import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -33,14 +34,14 @@ class FacetCompetitorsEntityCullingContractTest {
 
     @Test
     void bothBuildsAreInTheTableWithMarkersAndReasons() throws Exception {
-        String[][] known = knownTable();
+        List<List<String>> known = knownTable();
         for (String[] expected : ENTITY_CULLING_ENTRIES) {
-            String[] entry = entryWithMarker(known, expected[0]);
+            List<String> entry = entryWithMarker(known, expected[0]);
             assertNotNull(entry, "the table carries the marker " + expected[0]);
-            assertEquals(expected[1], entry[1], "the entry names its build");
-            assertTrue(entry[2].contains("occlusion culling"),
+            assertEquals(expected[1], entry.get(1), "the entry names its build");
+            assertTrue(entry.get(2).contains("occlusion culling"),
                     "the reason names the occlusion culling the build performs");
-            assertTrue(entry[2].contains("Hi-Z"),
+            assertTrue(entry.get(2).contains("Hi-Z"),
                     "the reason names Facet's own Hi-Z implementation as the superset");
         }
     }
@@ -77,15 +78,16 @@ class FacetCompetitorsEntityCullingContractTest {
         };
     }
 
-    private static String[][] knownTable() throws Exception {
+    @SuppressWarnings("unchecked")
+    private static List<List<String>> knownTable() throws Exception {
         Field field = FacetCompetitors.class.getDeclaredField("KNOWN");
         field.setAccessible(true);
-        return (String[][]) field.get(null);
+        return (List<List<String>>) field.get(null);
     }
 
-    private static String[] entryWithMarker(String[][] known, String marker) {
-        for (String[] entry : known) {
-            if (entry[0].equals(marker)) {
+    private static List<String> entryWithMarker(List<List<String>> known, String marker) {
+        for (List<String> entry : known) {
+            if (entry.get(0).equals(marker)) {
                 return entry;
             }
         }

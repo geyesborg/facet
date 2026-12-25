@@ -26,7 +26,7 @@ def check_refusals(root=ROOT):
     if not source.is_file():
         return [f"{COMPETITORS}: missing; the refusal list lives there"]
     names = [entry.split(" (")[0].strip() for entry in re.findall(
-        r'\{\s*"[^"]+\.class"\s*,\s*"([^"]+)"', source.read_text(encoding="utf-8", errors="replace"))]
+        r'List\.of\(\s*"[^"]+\.class"\s*,\s*"([^"]+)"', source.read_text(encoding="utf-8", errors="replace"))]
     if not names:
         return [f"{COMPETITORS}: no KNOWN entries parsed (the checker's pattern no longer matches the table)"]
     for relative in REFUSAL_DOCS:

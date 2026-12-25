@@ -170,22 +170,19 @@ def line_count(root, rel):
 def competitors_block_lines(lines):
     """0-based line indexes of the KNOWN refusal table inside FacetCompetitors.java.
 
-    The block runs from the ``String[][] KNOWN`` declaration to the closing
-    ``};`` of its array initializer (brace depth returns to zero).
+    The block runs from the ``KNOWN = List.of(`` declaration to the closing
+    ``);`` of the frozen table.
     """
     excluded = set()
     start = None
-    depth = 0
     for i, line in enumerate(lines):
         if start is None:
-            if "String[][] KNOWN" in line:
+            if "KNOWN = List.of(" in line:
                 start = i
-                depth = line.count("{") - line.count("}")
                 excluded.add(i)
             continue
         excluded.add(i)
-        depth += line.count("{") - line.count("}")
-        if depth <= 0 and "};" in line:
+        if line.strip() == ");":
             break
     return excluded
 

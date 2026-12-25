@@ -20,10 +20,10 @@ def write(root, rel, text):
 COMPETITORS_BODY = """package org.soutalab.facet.core;
 
 public final class FacetCompetitors {
-    private static final String[][] KNOWN = {
-            {"me/jellysquid/mods/sodium/client/SodiumClientMod.class", "Vintagium (vintagium)", "terrain"},
-            {"com/example/othermod/OtherMod.class", "OtherMod (othermod)", "terrain"},
-    };
+    private static final List<List<String>> KNOWN = List.of(
+            List.of("me/jellysquid/mods/sodium/client/SodiumClientMod.class", "Vintagium (vintagium)", "terrain"),
+            List.of("com/example/othermod/OtherMod.class", "OtherMod (othermod)", "terrain")
+    );
 
     private FacetCompetitors() {
     }

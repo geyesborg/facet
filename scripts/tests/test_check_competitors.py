@@ -16,7 +16,7 @@ class CompetitorRefusalCheckTests(unittest.TestCase):
             root = Path(tmp)
             comp = root / competitors.COMPETITORS
             comp.parent.mkdir(parents=True, exist_ok=True)
-            comp.write_text('{"foo/Bar.class", "FakeMod (fakemod)", "renderer"}\n', encoding="utf-8")
+            comp.write_text('List.of("foo/Bar.class", "FakeMod (fakemod)", "renderer")\n', encoding="utf-8")
             (root / "README.md").write_text("# None\n", encoding="utf-8")
             problems = competitors.check_refusals(root)
             self.assertEqual(len(problems), 1, problems)
