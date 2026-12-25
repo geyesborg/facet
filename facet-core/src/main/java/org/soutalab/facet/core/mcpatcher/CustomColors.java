@@ -4,7 +4,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -178,8 +177,46 @@ public final class CustomColors {
         if (s == null) {
             return null;
         }
-        String t = asciiTrim(s).toLowerCase(Locale.ROOT);
-        return t.equals("vanilla") || t.equals("grid") ? t : null;
+        // Compare the trimmed region in place and hand back the
+        // canonical literal: the old body paid an asciiTrim substring
+        // copy plus a toLowerCase copy per call (parse() and the
+        // unsupported-key scan both ask) only to compare against two
+        // fixed words and return the copy. ASCII-only folding is the
+        // same ruling here, not a narrower one: no non-ASCII character
+        // lower-cases to a letter of "vanilla"/"grid" (the Kelvin sign
+        // folds to k, which neither word contains; dotted capital I
+        // folds to i plus a combining dot, never plain i), so a
+        // lookalike spelling stays garbled exactly as before. The
+        // trim bounds keep the ASCII-whitespace ruling asciiTrim
+        // documents below.
+        int start = 0;
+        int end = s.length();
+        while (start < end && isAsciiWhitespace(s.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(s.charAt(end - 1))) {
+            end--;
+        }
+        if (regionEqualsAsciiIgnoreCase(s, start, end, "vanilla")) {
+            return "vanilla";
+        }
+        if (regionEqualsAsciiIgnoreCase(s, start, end, "grid")) {
+            return "grid";
+        }
+        return null;
+    }
+
+    private static boolean regionEqualsAsciiIgnoreCase(
+            String text, int start, int end, String word) {
+        if (end - start != word.length()) {
+            return false;
+        }
+        for (int i = 0; i < word.length(); i++) {
+            if (asciiLower(text.charAt(start + i)) != word.charAt(i)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // Properties whitespace is ASCII: String.trim also strips the
