@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -61,8 +62,8 @@ class SnapshotGlueBracketTest {
                         "snapshotGlue must not join OTHER_BUCKETS (it is read by containment only)");
             }
         }
-        String[] worldPassMembers = (String[]) field(FrameBudgetTimings.class, "WORLD_PASS_MEMBERS");
-        for (String member : worldPassMembers) {
+        List<?> worldPassMembers = (List<?>) field(FrameBudgetTimings.class, "WORLD_PASS_MEMBERS");
+        for (Object member : worldPassMembers) {
             assertNotEquals(member, "snapshotGlue",
                     "snapshotGlue must not join WORLD_PASS_MEMBERS (wpCamera already carries it)");
         }
