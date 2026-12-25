@@ -4,7 +4,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
@@ -977,21 +976,47 @@ public final class CitMatcher {
      * value refuses instead of silently widening.
      */
     private static String parseRawTypedElement(String token, char kind) {
-        java.util.regex.Matcher m = Pattern
-                .compile("([+-]?\\d+)([bBlL])?").matcher(token);
-        if (!m.matches()) {
+        // In-place scan of the fixed grammar ([+-]?\d+)([bBlL])? this
+        // used to Pattern.compile on every call, plus a Matcher, two
+        // group substrings and a toUpperCase copy of the suffix:
+        // rawMatches reparses the pack-written body on every
+        // evaluation, once per typed-array element. \d without
+        // UNICODE_CHARACTER_CLASS is exactly [0-9], so non-ASCII
+        // digits refuse here exactly as they refused the pattern;
+        // the suffix set stays b/B/l/L only (an i/I suffix is not an
+        // int suffix), folded by char against the kind. Nothing is
+        // cached, so nothing can drift or need sync.
+        int length = token.length();
+        int i = 0;
+        if (i < length && (token.charAt(i) == '+' || token.charAt(i) == '-')) {
+            i++;
+        }
+        int digitStart = i;
+        while (i < length && token.charAt(i) >= '0' && token.charAt(i) <= '9') {
+            i++;
+        }
+        if (i == digitStart) {
             return null;
         }
-        String suffix = m.group(2) == null ? ""
-                : m.group(2).toUpperCase(Locale.ROOT);
-        if (!suffix.isEmpty() && suffix.charAt(0) != kind) {
-            return null;
+        int digitEnd = i;
+        if (i < length) {
+            char suffix = token.charAt(i);
+            if (i + 1 != length
+                    || (suffix != 'b' && suffix != 'B'
+                            && suffix != 'l' && suffix != 'L')) {
+                return null;
+            }
+            char upper = suffix == 'b' ? 'B' : suffix == 'l' ? 'L' : suffix;
+            if (upper != kind) {
+                return null;
+            }
         }
+        String digits = digitEnd == length ? token : token.substring(0, digitEnd);
         try {
             return switch (kind) {
-                case 'B' -> Byte.parseByte(m.group(1)) + "b";
-                case 'I' -> Integer.parseInt(m.group(1)) + "";
-                default -> Long.parseLong(m.group(1)) + "L";
+                case 'B' -> Byte.parseByte(digits) + "b";
+                case 'I' -> Integer.parseInt(digits) + "";
+                default -> Long.parseLong(digits) + "L";
             };
         } catch (NumberFormatException e) {
             return null;
