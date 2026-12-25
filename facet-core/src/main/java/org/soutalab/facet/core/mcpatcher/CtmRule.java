@@ -275,28 +275,78 @@ public record CtmRule(
         static Method parse(String s) {
             // method= is required: a missing or blank value is a parse
             // failure the scanner refuses, not a 47-tile ctm rule.
-            if (s == null || asciiTrim(s).isEmpty()) {
+            if (s == null) {
                 return UNKNOWN;
             }
-            return switch (asciiTrim(s).toLowerCase(Locale.ROOT)) {
-                case "ctm" -> CTM;
-                case "ctm_compact", "compact" -> CTM_COMPACT;
-                case "overlay" -> OVERLAY;
-                case "overlay_ctm" -> OVERLAY_CTM;
-                case "overlay_random" -> OVERLAY_RANDOM;
-                case "overlay_repeat" -> OVERLAY_REPEAT;
-                case "overlay_fixed" -> OVERLAY_FIXED;
-                case "random" -> RANDOM;
-                case "repeat" -> REPEAT;
-                case "fixed" -> FIXED;
-                case "horizontal" -> HORIZONTAL;
-                case "vertical" -> VERTICAL;
-                case "horizontal+vertical", "horizontal_vertical", "vertical+horizontal" -> HORIZONTAL_VERTICAL;
-                case "top" -> TOP;
-                case "all" -> ALL;
-                case "sides" -> SIDES;
-                default -> UNKNOWN;
-            };
+            // Compared in place on the ASCII trim bounds, as
+            // Connect.parse already is: every CTM rule parse paid two
+            // trimmed copies of the method= value (the blank check and
+            // the switch) plus a lower-cased copy just to switch on
+            // these keywords. No keyword contains k, so the Kelvin
+            // sign String.toLowerCase folds to k never landed as a
+            // keyword either; long-s and dotless-i spellings likewise
+            // stay unrecognised, exactly as the lower-cased switch
+            // ruled them.
+            int start = 0;
+            while (start < s.length() && isAsciiWhitespace(s.charAt(start))) {
+                start++;
+            }
+            int end = s.length();
+            while (end > start && isAsciiWhitespace(s.charAt(end - 1))) {
+                end--;
+            }
+            if (asciiEqualsIgnoreCase("ctm", s, start, end)) {
+                return CTM;
+            }
+            if (asciiEqualsIgnoreCase("ctm_compact", s, start, end)
+                    || asciiEqualsIgnoreCase("compact", s, start, end)) {
+                return CTM_COMPACT;
+            }
+            if (asciiEqualsIgnoreCase("overlay", s, start, end)) {
+                return OVERLAY;
+            }
+            if (asciiEqualsIgnoreCase("overlay_ctm", s, start, end)) {
+                return OVERLAY_CTM;
+            }
+            if (asciiEqualsIgnoreCase("overlay_random", s, start, end)) {
+                return OVERLAY_RANDOM;
+            }
+            if (asciiEqualsIgnoreCase("overlay_repeat", s, start, end)) {
+                return OVERLAY_REPEAT;
+            }
+            if (asciiEqualsIgnoreCase("overlay_fixed", s, start, end)) {
+                return OVERLAY_FIXED;
+            }
+            if (asciiEqualsIgnoreCase("random", s, start, end)) {
+                return RANDOM;
+            }
+            if (asciiEqualsIgnoreCase("repeat", s, start, end)) {
+                return REPEAT;
+            }
+            if (asciiEqualsIgnoreCase("fixed", s, start, end)) {
+                return FIXED;
+            }
+            if (asciiEqualsIgnoreCase("horizontal", s, start, end)) {
+                return HORIZONTAL;
+            }
+            if (asciiEqualsIgnoreCase("vertical", s, start, end)) {
+                return VERTICAL;
+            }
+            if (asciiEqualsIgnoreCase("horizontal+vertical", s, start, end)
+                    || asciiEqualsIgnoreCase("horizontal_vertical", s, start, end)
+                    || asciiEqualsIgnoreCase("vertical+horizontal", s, start, end)) {
+                return HORIZONTAL_VERTICAL;
+            }
+            if (asciiEqualsIgnoreCase("top", s, start, end)) {
+                return TOP;
+            }
+            if (asciiEqualsIgnoreCase("all", s, start, end)) {
+                return ALL;
+            }
+            if (asciiEqualsIgnoreCase("sides", s, start, end)) {
+                return SIDES;
+            }
+            return UNKNOWN;
         }
     }
 
