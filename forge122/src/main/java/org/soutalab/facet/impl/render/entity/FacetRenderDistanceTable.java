@@ -1,6 +1,5 @@
 package org.soutalab.facet.impl.render.entity;
 
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -42,7 +41,9 @@ public final class FacetRenderDistanceTable {
     private boolean entitiesEnabled = true;
     /** The default rule for every entity without an entry; both limits unset means "vanilla decides". */
     private Rule defaultRule = new Rule(-1.0, -1.0);
-    private final Map<String, Rule> rules = new HashMap<>();
+    // Linked, not hashed: rules() promises the configured order, and the producer
+    // (FacetRenderSettings) builds its map in config order for exactly that.
+    private final Map<String, Rule> rules = new LinkedHashMap<>();
 
     private long evaluated;
     private long droppedByDistance;
