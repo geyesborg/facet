@@ -83,10 +83,10 @@ public final class GlDrawWindowCensus {
     /** The raw-write sample gate inside a batch submission, and the raw-write application's own flush. */
     public static final int CAUSE_RAW_WRITE_GATE = 12;
 
-    static final String[] CAUSE_NAMES = {
+    static final List<String> CAUSE_NAMES = List.of(
             "other", "bind-framebuffer-main", "bind-framebuffer-target", "bind-framebuffer-raw",
             "texture-announce", "texture-lifetime", "batch-submit", "copy-order",
-            "replay-offtarget", "clear-order", "refusal-order", "size", "raw-write-gate"};
+            "replay-offtarget", "clear-order", "refusal-order", "size", "raw-write-gate");
 
     private static final Ledger LEDGER = new Ledger();
 
@@ -116,13 +116,13 @@ public final class GlDrawWindowCensus {
 
     /** The counting: per-cause window counts for the current window and since start. */
     static final class Ledger {
-        private final long[] windowCounts = new long[CAUSE_NAMES.length];
-        private final long[] totalCounts = new long[CAUSE_NAMES.length];
+        private final long[] windowCounts = new long[CAUSE_NAMES.size()];
+        private final long[] totalCounts = new long[CAUSE_NAMES.size()];
         private long windowTotal;
         private long totalTotal;
 
         void noteWindow(int cause) {
-            int index = cause >= 0 && cause < CAUSE_NAMES.length ? cause : CAUSE_OTHER;
+            int index = cause >= 0 && cause < CAUSE_NAMES.size() ? cause : CAUSE_OTHER;
             this.windowCounts[index]++;
             this.totalCounts[index]++;
             this.windowTotal++;
@@ -131,7 +131,7 @@ public final class GlDrawWindowCensus {
 
         /** {@return the since-start count filed under {@code cause} (out-of-range reads as other)}. */
         long totalFor(int cause) {
-            int index = cause >= 0 && cause < CAUSE_NAMES.length ? cause : CAUSE_OTHER;
+            int index = cause >= 0 && cause < CAUSE_NAMES.size() ? cause : CAUSE_OTHER;
             return this.totalCounts[index];
         }
 
@@ -165,7 +165,7 @@ public final class GlDrawWindowCensus {
                 if (values[i] == 0L) {
                     continue;
                 }
-                line.append(' ').append(CAUSE_NAMES[i]).append('=').append(values[i]);
+                line.append(' ').append(CAUSE_NAMES.get(i)).append('=').append(values[i]);
             }
             return line.toString();
         }

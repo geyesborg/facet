@@ -49,11 +49,11 @@ class GlDrawWindowCensusTest {
 
     @Test void everyCauseIsNamedAndCountedSeparately() {
         GlDrawWindowCensus.Ledger ledger = new GlDrawWindowCensus.Ledger();
-        for (int cause = 0; cause < GlDrawWindowCensus.CAUSE_NAMES.length; cause++) {
+        for (int cause = 0; cause < GlDrawWindowCensus.CAUSE_NAMES.size(); cause++) {
             ledger.noteWindow(cause);
         }
-        assertEquals(GlDrawWindowCensus.CAUSE_NAMES.length, ledger.total());
-        for (int cause = 0; cause < GlDrawWindowCensus.CAUSE_NAMES.length; cause++) {
+        assertEquals(GlDrawWindowCensus.CAUSE_NAMES.size(), ledger.total());
+        for (int cause = 0; cause < GlDrawWindowCensus.CAUSE_NAMES.size(); cause++) {
             assertEquals(1L, ledger.totalFor(cause), "cause " + cause);
         }
         String line = ledger.windowLines(512).get(0);
