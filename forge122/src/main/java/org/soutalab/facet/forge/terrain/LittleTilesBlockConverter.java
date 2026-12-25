@@ -125,7 +125,7 @@ public final class LittleTilesBlockConverter {
                 textureIndex = 0;
                 stats.spriteMisses++;
                 for (int c = 0; c < 4; c++) {
-                    uvPacked[c] = GeneralQuad.FULL_SPRITE_UV_PACKED[c];
+                    uvPacked[c] = GeneralQuad.fullSpriteUvPacked(c);
                 }
             } else {
                 textureIndex = sprites.indexFor(sprite);

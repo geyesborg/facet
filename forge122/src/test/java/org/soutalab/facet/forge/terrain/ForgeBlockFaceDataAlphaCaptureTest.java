@@ -101,17 +101,17 @@ class ForgeBlockFaceDataAlphaCaptureTest {
         MeshBuffers buffers = new MeshBuffers();
         int layer = TerrainLayer.TRANSLUCENT.ordinal();
         buffers.addGeneralQuad(layer, new float[12], 5, 0, 0, 0,
-                GeneralQuad.FULL_SPRITE_UV_PACKED, 200, 0x80, 0, 0, 0.5f, 0.5f);
+                GeneralQuad.fullSpriteUvPackedCopy(), 200, 0x80, 0, 0, 0.5f, 0.5f);
         GeneralQuad quad = buffers.generalQuad(layer, 0);
         assertEquals(200, quad.shade());
         assertEquals(0x80, quad.alpha());
         // The plain form (fluids, crack overlay - geometry vanilla itself draws with
         // alpha 1.0) stays opaque.
         buffers.addGeneralQuad(layer, new float[12], 5, 0, 0, 0,
-                GeneralQuad.FULL_SPRITE_UV_PACKED, 200, 0, 0, 0.5f, 0.5f);
+                GeneralQuad.fullSpriteUvPackedCopy(), 200, 0, 0, 0.5f, 0.5f);
         assertEquals(GeneralQuad.NO_ALPHA, buffers.generalQuad(layer, 1).alpha());
         assertThrows(IllegalArgumentException.class, () -> buffers.addGeneralQuad(
-                layer, new float[12], 5, 0, 0, 0, GeneralQuad.FULL_SPRITE_UV_PACKED,
+                layer, new float[12], 5, 0, 0, 0, GeneralQuad.fullSpriteUvPackedCopy(),
                 200, 256, 0, 0, 0.5f, 0.5f));
     }
 }

@@ -94,7 +94,7 @@ class TerrainVertexAlphaContractTest {
     void generalQuadCarriesAlphaInShadeWordSecondByte() {
         float[] positions = {0f, 1f, 2f, 3f, 4f, 5f, 6f, 7f, 8f, 9f, 10f, 11f};
         GeneralQuad quad = new GeneralQuad(positions, 7, 3, 0, 0,
-                GeneralQuad.FULL_SPRITE_UV_PACKED, 153, 128);
+                GeneralQuad.fullSpriteUvPackedCopy(), 153, 128);
         assertEquals(153, quad.shade());
         assertEquals(128, quad.alpha());
         try (Arena arena = Arena.ofConfined()) {
@@ -113,13 +113,13 @@ class TerrainVertexAlphaContractTest {
     void generalQuadDefaultsToOpaqueAndRejectsOutOfRangeAlpha() {
         float[] positions = new float[12];
         assertEquals(GeneralQuad.NO_ALPHA,
-                new GeneralQuad(positions, 7, 3, 0, 0, GeneralQuad.FULL_SPRITE_UV_PACKED, 200)
+                new GeneralQuad(positions, 7, 3, 0, 0, GeneralQuad.fullSpriteUvPackedCopy(), 200)
                         .alpha());
         assertEquals(255, GeneralQuad.NO_ALPHA);
         assertThrows(IllegalArgumentException.class, () -> new GeneralQuad(
-                positions, 7, 3, 0, 0, GeneralQuad.FULL_SPRITE_UV_PACKED, 200, -1));
+                positions, 7, 3, 0, 0, GeneralQuad.fullSpriteUvPackedCopy(), 200, -1));
         assertNotEquals(
-                new GeneralQuad(positions, 7, 3, 0, 0, GeneralQuad.FULL_SPRITE_UV_PACKED, 200, 128),
-                new GeneralQuad(positions, 7, 3, 0, 0, GeneralQuad.FULL_SPRITE_UV_PACKED, 200, 129));
+                new GeneralQuad(positions, 7, 3, 0, 0, GeneralQuad.fullSpriteUvPackedCopy(), 200, 128),
+                new GeneralQuad(positions, 7, 3, 0, 0, GeneralQuad.fullSpriteUvPackedCopy(), 200, 129));
     }
 }

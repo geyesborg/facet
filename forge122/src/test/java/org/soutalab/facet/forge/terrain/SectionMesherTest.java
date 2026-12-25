@@ -320,7 +320,7 @@ class SectionMesherTest {
             out.tintIndex = rows[state].quadTintIndices == null ? -1 : rows[state].quadTintIndices[quadIndex];
             out.noGreedyWhenPack = rows[state].noGreedy;
             int[] uvs = rows[state].quadUvs != null ? rows[state].quadUvs
-                    : GeneralQuad.FULL_SPRITE_UV_PACKED;
+                    : GeneralQuad.fullSpriteUvPackedCopy();
             System.arraycopy(uvs, 0, out.uvPacked, 0, 4);
             out.cullFace = rows[state].quadCullFaces != null
                     ? rows[state].quadCullFaces[quadIndex] : -1;
@@ -1634,7 +1634,7 @@ class SectionMesherTest {
         int solidCell = WorldSectionSnapshot.index(4, 2, 2);
         FloatArrayList positions = new FloatArrayList(data.rows[MODEL].quads[0]);
         IntArrayList meta = new IntArrayList(new int[]{60, GeneralQuad.packNormal(0, 1, 0), -1, 0xFFFF});
-        IntArrayList uvs = new IntArrayList(GeneralQuad.FULL_SPRITE_UV_PACKED);
+        IntArrayList uvs = new IntArrayList(GeneralQuad.fullSpriteUvPackedCopy());
         ByteArrayList noFace = new ByteArrayList(new byte[]{-1});
 
         snap.setBeCellQuads(cutoutCell, positions, meta, uvs, noFace, noFace, true);

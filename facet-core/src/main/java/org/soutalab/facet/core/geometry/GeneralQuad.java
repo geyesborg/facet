@@ -80,9 +80,23 @@ public final class GeneralQuad {
     /**
      * The canonical full-sprite UV assignment in corner order - corner 0..3 map to
      * {@code (0,0), (0,1), (1,1), (1,0)} - used when a quad carries no UV of its own.
+     * Private and never handed out: it was a public array, so one stray write moved
+     * the default UVs of every quad built afterwards (and of every reader that
+     * indexed it) while identity-based full-sprite checks still passed. Read it
+     * through {@link #fullSpriteUvPacked(int)} or {@link #fullSpriteUvPackedCopy()}.
      */
-    public static final int[] FULL_SPRITE_UV_PACKED = {
+    private static final int[] FULL_SPRITE_UV_PACKED = {
             packUv(0.0f, 0.0f), packUv(0.0f, 1.0f), packUv(1.0f, 1.0f), packUv(1.0f, 0.0f)};
+
+    /** The canonical full-sprite packed UV word of one corner (0..3). */
+    public static int fullSpriteUvPacked(int corner) {
+        return FULL_SPRITE_UV_PACKED[corner];
+    }
+
+    /** A fresh copy of the canonical full-sprite packed UV words, in corner order. */
+    public static int[] fullSpriteUvPackedCopy() {
+        return FULL_SPRITE_UV_PACKED.clone();
+    }
 
     public static final MemoryLayout LAYOUT = MemoryLayout.structLayout(
             MemoryLayout.sequenceLayout(12L, ValueLayout.JAVA_FLOAT).withName("positions"),
@@ -111,7 +125,7 @@ public final class GeneralQuad {
 
     /**
      * @param positions 12 floats: corner 0..3, each (x, y, z) in section-local space. Copied.
-     *                  The quad's UVs default to {@link #FULL_SPRITE_UV_PACKED} and its shade
+     *                  The quad's UVs default to the canonical full-sprite assignment and its shade
      *                  to {@link #NO_SHADE}.
      */
     public GeneralQuad(float[] positions, int textureIndex, int lightWord, int normalPacked, int flags) {

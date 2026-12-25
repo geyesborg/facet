@@ -44,7 +44,7 @@ public final class CtmFaceUvRewriter {
 
     /** The canonical full-sprite words, for faces baked without UVs of their own. */
     public static int[] fullSprite() {
-        return GeneralQuad.FULL_SPRITE_UV_PACKED.clone();
+        return GeneralQuad.fullSpriteUvPackedCopy();
     }
 
     /**

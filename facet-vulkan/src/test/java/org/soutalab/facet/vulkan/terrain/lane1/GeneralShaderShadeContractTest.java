@@ -67,7 +67,7 @@ class GeneralShaderShadeContractTest {
         // GeneralQuad.writeTo places the shade byte at byte offset 80 of the 84 B
         // record; the shader's wordBase + 20 must be that same word.
         GeneralQuad quad = new GeneralQuad(new float[12], 0, 0, 0, 0,
-                GeneralQuad.FULL_SPRITE_UV_PACKED, 153);
+                GeneralQuad.fullSpriteUvPackedCopy(), 153);
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment segment = arena.allocate(GeneralQuad.BYTE_SIZE);
             quad.writeTo(segment, 0L);
