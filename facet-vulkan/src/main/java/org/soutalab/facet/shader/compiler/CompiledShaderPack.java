@@ -91,10 +91,56 @@ public record CompiledShaderPack(
         // readers (shadow extent, shadow constants) resolve the source pack's
         // program set through it instead of assuming the overworld (R-203).
         dimensionName = dimensionName == null ? "overworld" : dimensionName;
-        namedBindings = namedBindings == null ? java.util.Map.of() : java.util.Map.copyOf(namedBindings);
-        computeModules = computeModules == null ? java.util.Map.of() : java.util.Map.copyOf(computeModules);
+        // Map.copyOf alone froze only the outer maps: the inner binding lists
+        // and SPIR-V word arrays stayed the producer's live objects, so a
+        // later producer mutation (or a reader mutating what an accessor
+        // handed it) rewrote the compiled pack. Freeze the inner values too.
+        // IndirectPointer is an immutable record, so its map needs no more.
+        namedBindings = freezeNamedBindings(namedBindings);
+        computeModules = freezeComputeModules(computeModules);
         computeIndirectPointers = computeIndirectPointers == null
                 ? java.util.Map.of() : java.util.Map.copyOf(computeIndirectPointers);
+    }
+
+    /** Deep-freeze: unmodifiable map of unmodifiable binding lists; null reads as empty. */
+    static java.util.Map<String, java.util.List<NamedDescriptorBinding>> freezeNamedBindings(
+            java.util.Map<String, java.util.List<NamedDescriptorBinding>> namedBindings) {
+        if (namedBindings == null) {
+            return java.util.Map.of();
+        }
+        java.util.Map<String, java.util.List<NamedDescriptorBinding>> frozen =
+                new java.util.LinkedHashMap<>();
+        for (java.util.Map.Entry<String, java.util.List<NamedDescriptorBinding>> entry
+                : namedBindings.entrySet()) {
+            // List.copyOf also rejects a null list or element, as Map.copyOf
+            // rejected a null value before.
+            frozen.put(entry.getKey(), java.util.List.copyOf(entry.getValue()));
+        }
+        return java.util.Map.copyOf(frozen);
+    }
+
+    /** Deep copy: unmodifiable map of cloned word arrays; null reads as empty. */
+    static java.util.Map<String, int[]> freezeComputeModules(
+            java.util.Map<String, int[]> computeModules) {
+        if (computeModules == null) {
+            return java.util.Map.of();
+        }
+        java.util.Map<String, int[]> frozen = new java.util.LinkedHashMap<>();
+        for (java.util.Map.Entry<String, int[]> entry : computeModules.entrySet()) {
+            frozen.put(entry.getKey(), entry.getValue().clone());
+        }
+        return java.util.Map.copyOf(frozen);
+    }
+
+    /**
+     * The compute programs' SPIR-V words, deep-copied per call: an
+     * {@code int[]} cannot be frozen in place, so handing out the stored
+     * arrays would let one reader rewrite the module every other reader
+     * sees. No production caller reads this today (tests check key sets),
+     * so the copy is off every hot path.
+     */
+    public java.util.Map<String, int[]> computeModules() {
+        return freezeComputeModules(computeModules);
     }
 
     /** The named descriptor bindings of one program (terrain kind key, program name or pass name). */
