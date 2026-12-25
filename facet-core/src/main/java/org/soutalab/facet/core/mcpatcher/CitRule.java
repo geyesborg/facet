@@ -977,11 +977,9 @@ public record CitRule(
         if (colon <= 0 || colon != name.lastIndexOf(':')) {
             return null;
         }
-        String namespace = name.substring(0, colon);
-        String path = name.substring(colon + 1);
-        if (namespace.equals("minecraft")
-                || !namespace.matches("[a-z0-9_.-]+")
-                || !path.matches("[a-z0-9_./-]+")) {
+        if ((colon == "minecraft".length() && name.startsWith("minecraft"))
+                || !registryNameShape(name, 0, colon, false, false)
+                || !registryNameShape(name, colon + 1, name.length(), true, false)) {
             return null;
         }
         return name;
@@ -1015,13 +1013,44 @@ public record CitRule(
         }
         int colon = name.indexOf(':');
         if (colon < 0) {
-            return name.matches("[a-z0-9_./-]+") && name.matches(".*[a-z0-9].*");
+            return registryNameShape(name, 0, name.length(), true, true);
         }
-        String namespace = name.substring(0, colon);
-        String path = name.substring(colon + 1);
         return colon == name.lastIndexOf(':')
-                && namespace.matches("[a-z0-9_.-]+") && namespace.matches(".*[a-z0-9].*")
-                && path.matches("[a-z0-9_./-]+") && path.matches(".*[a-z0-9].*");
+                && registryNameShape(name, 0, colon, false, true)
+                && registryNameShape(name, colon + 1, name.length(), true, true);
+    }
+
+    /**
+     * Whether {@code name[start..end)} is a registry-name part: non-empty,
+     * every character {@code [a-z0-9_.-]} (plus {@code /} when
+     * {@code slash} allows a path), and — when {@code requireAlnum} — at
+     * least one letter or digit. Scanned in place: the
+     * {@code String.matches} pairs this replaces compiled up to four
+     * regexes (and allocated namespace/path substrings) for every
+     * {@code items=} / enchantment token at pack scan, for shapes that
+     * never change. The {@code .*[a-z0-9].*} half only ever ran on text
+     * the character-class half had already restricted to
+     * {@code [a-z0-9_./-]}, so no line terminator could reach its
+     * {@code .}; "some character is alphanumeric" is that half exactly.
+     * The enchantment seat deliberately keeps {@code requireAlnum} off:
+     * {@code ___:---} installed before and still does — this seat removes
+     * the regex compiles, it does not narrow the grammar.
+     */
+    private static boolean registryNameShape(
+            String name, int start, int end, boolean slash, boolean requireAlnum) {
+        if (start >= end) {
+            return false;
+        }
+        boolean alnum = false;
+        for (int i = start; i < end; i++) {
+            char c = name.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+                alnum = true;
+            } else if (c != '_' && c != '.' && c != '-' && !(slash && c == '/')) {
+                return false;
+            }
+        }
+        return alnum || !requireAlnum;
     }
 
     /**
