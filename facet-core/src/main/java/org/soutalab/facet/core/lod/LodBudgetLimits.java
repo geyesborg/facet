@@ -16,6 +16,45 @@ public record LodBudgetLimits(
         double gpuTimeBudgetMs,
         double cpuMainThreadBudgetMs) {
 
+    /**
+     * Every budget must be positive (and the time budgets finite): a non-positive upload cap
+     * drains nothing forever, a non-positive cache cap evicts every chunk on insert, and a
+     * NaN time budget compares false against every measurement, so none of them can mean
+     * "disabled" — they only fail silently far from the construction site. Refuse by name.
+     * The factories below only ever build positive, finite values.
+     */
+    public LodBudgetLimits {
+        if (gpuSlabBytes <= 0) {
+            throw new IllegalArgumentException("gpuSlabBytes must be positive: " + gpuSlabBytes);
+        }
+        if (maxResidentTiles <= 0) {
+            throw new IllegalArgumentException("maxResidentTiles must be positive: " + maxResidentTiles);
+        }
+        if (cpuColumnarCacheBytes <= 0) {
+            throw new IllegalArgumentException(
+                    "cpuColumnarCacheBytes must be positive: " + cpuColumnarCacheBytes);
+        }
+        if (maxUploadsPerFrame <= 0) {
+            throw new IllegalArgumentException(
+                    "maxUploadsPerFrame must be positive: " + maxUploadsPerFrame);
+        }
+        if (maxUploadBytesPerFrame <= 0) {
+            throw new IllegalArgumentException(
+                    "maxUploadBytesPerFrame must be positive: " + maxUploadBytesPerFrame);
+        }
+        if (maxMeshThreads <= 0) {
+            throw new IllegalArgumentException("maxMeshThreads must be positive: " + maxMeshThreads);
+        }
+        if (!Double.isFinite(gpuTimeBudgetMs) || gpuTimeBudgetMs <= 0) {
+            throw new IllegalArgumentException(
+                    "gpuTimeBudgetMs must be positive and finite: " + gpuTimeBudgetMs);
+        }
+        if (!Double.isFinite(cpuMainThreadBudgetMs) || cpuMainThreadBudgetMs <= 0) {
+            throw new IllegalArgumentException(
+                    "cpuMainThreadBudgetMs must be positive and finite: " + cpuMainThreadBudgetMs);
+        }
+    }
+
     public static final long SLAB_UMA_RD32 = 32L * 1024L * 1024L;
     public static final long SLAB_UMA_CONSERVATIVE = 24L * 1024L * 1024L;
     public static final long SLAB_EXTENDED = 64L * 1024L * 1024L;
