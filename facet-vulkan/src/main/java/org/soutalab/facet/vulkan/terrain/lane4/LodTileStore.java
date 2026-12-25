@@ -38,6 +38,15 @@ public final class LodTileStore {
     private long totalQuads;
 
     public LodTileStore(SlabSpace slabSpace, int maxTiles) {
+        if (slabSpace == null) {
+            throw new IllegalArgumentException("slabSpace must not be null");
+        }
+        if (maxTiles <= 0) {
+            // A non-positive cap refuses every new tile in uploadTile
+            // (count >= maxTiles from the start), so the store would sit
+            // permanently empty with only refusalCount moving.
+            throw new IllegalArgumentException("maxTiles must be positive, got " + maxTiles);
+        }
         this.slabSpace = slabSpace;
         this.slabRegion = new SlabRegion(slabSpace.capacity());
         this.maxTiles = maxTiles;
@@ -49,6 +58,9 @@ public final class LodTileStore {
      * {@code false} if refused due to slab or tile-cap exhaustion.
      */
     public synchronized boolean uploadTile(LodTileGeometryRaw raw, long releaseTimelineValue) {
+        if (raw == null) {
+            throw new IllegalArgumentException("raw tile geometry must not be null");
+        }
         long key = raw.key();
         if (raw.isEmpty()) {
             removeTile(key, releaseTimelineValue);
@@ -144,6 +156,13 @@ public final class LodTileStore {
 
     /** Updates the near-overlap mask of a resident tile without moving or re-uploading geometry. */
     public synchronized boolean updateNearOverlapMask(int lodLevel, int tileX, int tileZ, int mask16) {
+        if (mask16 < 0 || mask16 > 0xFFFF) {
+            // Checked before the residency lookup: an out-of-field mask used
+            // to be silently dropped when the tile was not resident, while
+            // the same mask on a resident tile threw from the descriptor.
+            throw new IllegalArgumentException(
+                    "nearOverlapMask16 out of 0..65535: " + mask16);
+        }
         long key = LodTileGeometryRaw.tileKey(lodLevel, tileX, tileZ);
         int idx = Arrays.binarySearch(sortedKeys, 0, count, key);
         if (idx < 0) {
