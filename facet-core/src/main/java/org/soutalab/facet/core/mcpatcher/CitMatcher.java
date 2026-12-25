@@ -838,8 +838,8 @@ public final class CitMatcher {
                 && ",}]".indexOf(body.charAt(pos[0])) < 0) {
             pos[0]++;
         }
-        String key = body.substring(start, pos[0]);
-        return key.matches("[A-Za-z0-9._+-]+") ? key : null;
+        return isRawTokenShape(body, start, pos[0])
+                ? body.substring(start, pos[0]) : null;
     }
 
     private static String parseRawList(String body, int[] pos) {
@@ -989,7 +989,7 @@ public final class CitMatcher {
             }
         }
         // Unquoted SNBT string token.
-        return body.matches("[A-Za-z0-9._+-]+") ? quoteRawString(body) : null;
+        return isRawTokenShape(body, 0, body.length()) ? quoteRawString(body) : null;
     }
 
     // An overflowing decimal (1e999f, 1e999, 1e999d) saturates to
@@ -1038,6 +1038,46 @@ public final class CitMatcher {
         return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
     }
 
+    // The unquoted SNBT token shape [A-Za-z0-9._+-]+, scanned in
+    // place on the caller's bounds: String.matches compiled that
+    // regex on every raw key and unquoted raw token, and the key
+    // scan also substringed before refusing. ASCII only, exactly
+    // as the character class read: a Unicode letter or digit in
+    // the token still refuses.
+    private static boolean isRawTokenShape(String body, int start, int end) {
+        if (start >= end) {
+            return false;
+        }
+        for (int i = start; i < end; i++) {
+            char c = body.charAt(i);
+            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9')
+                    || c == '.' || c == '_' || c == '+' || c == '-')) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // The plain-integer range token shape -?\d+, scanned in
+    // place instead of compiling that regex per token. \d without
+    // UNICODE_CHARACTER_CLASS is ASCII digits only, so a Unicode
+    // digit token still falls through to the range pattern and
+    // refuses, exactly as before; a leading + still refuses too.
+    private static boolean isPlainIntegerToken(String token) {
+        int start = token.startsWith("-") ? 1 : 0;
+        if (start >= token.length()) {
+            return false;
+        }
+        for (int i = start; i < token.length(); i++) {
+            char c = token.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /**
      * Parses a {@code range:} body: a space-delimited list of plain
      * integers and {@code X-Y} ranges, in any order (OptiDocs form).
@@ -1055,7 +1095,7 @@ public final class CitMatcher {
         List<long[]> ranges = new ArrayList<>();
         for (String token : trimRawSpace(spec).split("\\s+")) {
             try {
-                if (token.matches("-?\\d+")) {
+                if (isPlainIntegerToken(token)) {
                     if (isSignedZero(token)) {
                         return null;
                     }
