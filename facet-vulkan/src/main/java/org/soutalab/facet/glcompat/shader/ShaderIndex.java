@@ -20,6 +20,7 @@ import org.taumc.glsl.grammar.GLSLLexer;
 import org.taumc.glsl.grammar.GLSLParser;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -33,22 +34,37 @@ public final class ShaderIndex {
 
     public record Directives(Set<String> identifiers, Set<String> definedMacros, boolean hasConditionalOrMacro, int versionEnd) {
         private static final Directives NONE = new Directives(Set.of(), Set.of(), false, -1);
+
+        public Directives {
+            // The scan hands over its working sets; copy them so neither
+            // the producer nor a holder can move the installed tables.
+            identifiers = Set.copyOf(identifiers);
+            definedMacros = Set.copyOf(definedMacros);
+        }
     }
 
     private final GLSLParser.Translation_unitContext root;
     private final String source;
     private final Map<String, List<Token>> identifiers = new HashMap<>();
     private final Map<String, List<GLSLParser.Postfix_expressionContext>> calls = new HashMap<>();
-    private final List<GLSLParser.DeclarationContext> globalDeclarations = new ArrayList<>();
+    private final List<GLSLParser.DeclarationContext> globalDeclarations;
     private @Nullable Directives directives;
 
     public ShaderIndex(GLSLParser.Translation_unitContext root, String source) {
         this.root = root;
         this.source = source;
         collect(root);
+        // Collection is finished here and nothing below writes these
+        // tables again, so freeze every list before a caller can hold
+        // one: a holder clearing or reordering a handed-out list would
+        // desync the rename guard's occurrence/call accounting.
+        identifiers.replaceAll((name, tokens) -> Collections.unmodifiableList(tokens));
+        calls.replaceAll((name, sites) -> Collections.unmodifiableList(sites));
+        final List<GLSLParser.DeclarationContext> globals = new ArrayList<>();
         for (GLSLParser.External_declarationContext external : root.external_declaration()) {
-            if (external.declaration() != null) globalDeclarations.add(external.declaration());
+            if (external.declaration() != null) globals.add(external.declaration());
         }
+        globalDeclarations = Collections.unmodifiableList(globals);
     }
 
     private void collect(ParseTree node) {
