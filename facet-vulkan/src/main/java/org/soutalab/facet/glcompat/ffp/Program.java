@@ -160,7 +160,7 @@ public class Program {
     }
 
     /** Uniform names in query order; the index of a name is its slot in the resolved array. */
-    private static final String[] UNIFORM_NAMES = {
+    private static final List<String> UNIFORM_NAMES = List.of(
         "u_ModelViewMatrix", "u_ProjectionMatrix", "u_MVPMatrix", "u_NormalMatrix",
         "u_TextureMatrix0", "u_TextureMatrix2", "u_TextureMatrix3", "u_CurrentNormal",
         "u_WeatherParams0", "u_WeatherParams1", "u_WeatherParams2", "u_WeatherParams3",
@@ -177,12 +177,12 @@ public class Program {
         "u_LineStipple", "u_Sampler0", "u_Sampler1", "u_Sampler2",
         "u_Sampler3", "u_AlphaRef", "u_AtlasGutter", "u_TexEnvColor0",
         "u_TexEnvColor1", "u_TexEnvColor2", "u_TexEnvColor3", "u_OverlayColor",
-        "u_SecondaryColor", "u_FogParams", "u_FogColor",
-    };
+        "u_SecondaryColor", "u_FogParams", "u_FogColor"
+    );
 
     private void resolveLocations() {
-        final int[] resolved = new int[UNIFORM_NAMES.length];
-        for (int i = 0; i < UNIFORM_NAMES.length; i++) resolved[i] = loc(UNIFORM_NAMES[i]);
+        final int[] resolved = new int[UNIFORM_NAMES.size()];
+        for (int i = 0; i < UNIFORM_NAMES.size(); i++) resolved[i] = loc(UNIFORM_NAMES.get(i));
         locModelViewMatrix = resolved[0];
         locProjectionMatrix = resolved[1];
         locMVPMatrix = resolved[2];
