@@ -1553,9 +1553,14 @@ final class DirectGlResourceStore {
         if (rec == null || !rec.sinkCreated || this.shell.sink() == null) {
             return;
         }
-        if (rec.intParams.containsKey(GL_TEXTURE_MAX_LEVEL)) {
-            this.shell.sink().textureOps().setTextureMaxLevel(rec.sinkId,
-                    rec.intParams.get(GL_TEXTURE_MAX_LEVEL));
+        // One probe on a recorded non-zero level: the ledger's default
+        // return is 0, so only a 0 answer needs containsKey to tell a
+        // recorded 0 (which forwards, capping the sampler at the base
+        // level) from absent (which forwards nothing), where
+        // containsKey + get probed twice on every recorded level.
+        int maxLevel = rec.intParams.get(GL_TEXTURE_MAX_LEVEL);
+        if (maxLevel != 0 || rec.intParams.containsKey(GL_TEXTURE_MAX_LEVEL)) {
+            this.shell.sink().textureOps().setTextureMaxLevel(rec.sinkId, maxLevel);
         }
     }
 
@@ -1569,9 +1574,12 @@ final class DirectGlResourceStore {
         if (rec == null || !rec.sinkCreated || this.shell.sink() == null) {
             return;
         }
-        if (rec.intParams.containsKey(GL_TEXTURE_BASE_LEVEL)) {
-            this.shell.sink().textureOps().setTextureBaseLevel(rec.sinkId,
-                    rec.intParams.get(GL_TEXTURE_BASE_LEVEL));
+        // The MAX_LEVEL forward's shape: one probe on a recorded non-zero
+        // level, containsKey only on a 0 answer, so a recorded 0 still
+        // forwards and an absent base level still forwards nothing.
+        int baseLevel = rec.intParams.get(GL_TEXTURE_BASE_LEVEL);
+        if (baseLevel != 0 || rec.intParams.containsKey(GL_TEXTURE_BASE_LEVEL)) {
+            this.shell.sink().textureOps().setTextureBaseLevel(rec.sinkId, baseLevel);
         }
     }
 
@@ -1608,8 +1616,8 @@ final class DirectGlResourceStore {
      * the fallback when absent, which is the whole question here - a recorded
      * value equal to the fallback answers the same either way, so no
      * absent-vs-recorded distinction is needed (the sampler cross-ledger
-     * fallback keeps it with a get-first probe and a {@code containsKey} only
-     * on a zero answer; the max/base-level forwards still ask it first).
+     * fallback and the max/base-level forwards keep it with a get-first
+     * probe and a {@code containsKey} only on a zero answer).
      * The int parameters in {@link #samplerParamsOf} already read this way.
      */
     private static float floatParamOr(DirectGlRecords.Texture rec, int pname, float fallback) {
