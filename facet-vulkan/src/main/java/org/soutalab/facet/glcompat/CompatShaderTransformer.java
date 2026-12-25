@@ -1420,8 +1420,17 @@ public class CompatShaderTransformer {
 
     /** Maps the removed {@code attribute}/{@code varying} qualifiers onto in/out. Only run on AST-serialized output (comment-free). */
     public static String fixupQualifiers(String source, boolean isFragment) {
-        source = ATTRIBUTE_PATTERN.matcher(source).replaceAll("in");
-        source = VARYING_PATTERN.matcher(source).replaceAll(isFragment ? "in" : "out");
+        // Each pattern requires its literal qualifier name, so its absence
+        // proves that scan cannot match; skip it (and the copy replaceAll
+        // makes) on the common serialized shader that uses neither. When the
+        // literal is present the original pattern still decides, so longer
+        // identifiers containing it stay untouched exactly as before.
+        if (source.contains("attribute")) {
+            source = ATTRIBUTE_PATTERN.matcher(source).replaceAll("in");
+        }
+        if (source.contains("varying")) {
+            source = VARYING_PATTERN.matcher(source).replaceAll(isFragment ? "in" : "out");
+        }
         return source;
     }
 
