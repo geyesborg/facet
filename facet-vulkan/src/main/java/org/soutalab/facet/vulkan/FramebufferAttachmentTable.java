@@ -58,6 +58,14 @@ public final class FramebufferAttachmentTable {
         // happened). The capture route already maps only in-range slots here;
         // this keeps the table's own contract exact for any other caller.
         if (slot < 0 || slot >= COLOR_SLOTS) return;
+        // GL names are unsigned and only framebuffer 0 (the default framebuffer)
+        // is a real zero: a negative framebuffer names nothing this table can
+        // hold, and a negative texture is the no-name sentinel other seats
+        // hand back for "none", so it detaches exactly as texture 0 does
+        // instead of being stored as a live attachment the reverse maps and
+        // attachesColor then answer for.
+        if (framebuffer < 0) return;
+        if (texture < 0) texture = 0;
         int previous = this.colorTextureByFbo.get(framebuffer);
         if (slot == 0) {
             // The stub record's guard: a texture shared with another framebuffer keeps its
@@ -84,6 +92,10 @@ public final class FramebufferAttachmentTable {
     }
 
     public void attachDepth(int framebuffer, int texture) {
+        // Negative names as in attachColor: no negative framebuffer record,
+        // and a negative texture detaches like texture 0.
+        if (framebuffer < 0) return;
+        if (texture < 0) texture = 0;
         int previous = this.depthTextureByFbo.get(framebuffer);
         if (previous != 0 && previous != texture
                 && reverseNames(this.fboByDepthTexture, previous, framebuffer)) {
@@ -157,6 +169,7 @@ public final class FramebufferAttachmentTable {
 
     /** @return the framebuffer a texture is attached to (colour first), or 0. */
     public int framebufferOfTexture(int texture) {
+        if (texture <= 0) return 0;
         // One probe on a non-zero colour hit, as in framebufferForColorTexture:
         // absent reads as the 0 default, so only a 0 answer needs containsKey
         // to tell a stored framebuffer 0 (which wins over the depth reverse)
@@ -183,11 +196,12 @@ public final class FramebufferAttachmentTable {
 
     /** @return whether {@code framebuffer}'s recorded colour attachments name {@code texture} at any slot. */
     public boolean attachesColor(int framebuffer, int texture) {
-        // 0 is the GL "no name" value and is never stored as a texture, but an
+        // 0 is the GL "no name" value and a negative name is never issued;
+        // neither is stored as a texture, but an
         // absent record and an empty slot both read as 0, so without this guard
         // every framebuffer - recorded or not - "attaches" texture 0. The two
         // self-healing resolutions already refuse 0 the same way.
-        if (texture == 0) return false;
+        if (texture <= 0) return false;
         if (this.colorTexture(framebuffer) == texture) return true;
         int[] slots = this.colorSlotsByFbo.get(framebuffer);
         if (slots != null) {
@@ -202,7 +216,7 @@ public final class FramebufferAttachmentTable {
      * forward maps (slot 0, then the other slots) are scanned and the reverse repaired.
      */
     public int framebufferForColorTexture(int texture) {
-        if (texture == 0) return 0;
+        if (texture <= 0) return 0;
         if (this.colorTextureByFbo.isEmpty() && this.colorSlotsByFbo.isEmpty()) return 0;
         if (this.colorLookupCacheVersion == this.version) {
             int hit = this.colorLookupCache.get(texture);
@@ -253,7 +267,7 @@ public final class FramebufferAttachmentTable {
 
     /** The depth twin of {@link #framebufferForColorTexture(int)}. */
     public int framebufferForDepthTexture(int texture) {
-        if (texture == 0) return 0;
+        if (texture <= 0) return 0;
         // One probe on a non-zero hit, as in framebufferForColorTexture; only a
         // 0 answer needs containsKey to tell a stored framebuffer 0 from absent.
         int cached = this.fboByDepthTexture.get(texture);
