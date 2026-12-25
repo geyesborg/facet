@@ -269,10 +269,38 @@ public final class McPatcherProperties {
     /** Whitespace-split tokens of the (last) value; empty list when absent/blank. */
     public List<String> tokens(String key) {
         String v = get(key);
-        if (v == null || trimUnescapedPadding(v).isEmpty()) {
+        if (v == null) {
             return List.of();
         }
-        return List.of(trimUnescapedPadding(v).split("\\s+"));
+        String text = trimUnescapedPadding(v);
+        if (text.isEmpty()) {
+            return List.of();
+        }
+        // Scan the token runs in place instead of split("\\s+"), which
+        // compiled the regex (and a matcher and the token array) on
+        // every call, after trimming the value a second time to test
+        // it for emptiness. The trimmed text never starts with ASCII
+        // whitespace, so the split tokens are exactly its maximal
+        // non-whitespace runs: interior runs are one separator, a
+        // trailing run (an escaped trailing space the trim kept)
+        // yields no trailing empty token, and Unicode spaces and
+        // controls stay inside a token, as \s already left them.
+        List<String> tokens = new ArrayList<>();
+        int start = -1;
+        for (int i = 0; i < text.length(); i++) {
+            if (isAsciiWhitespace(text.charAt(i))) {
+                if (start >= 0) {
+                    tokens.add(text.substring(start, i));
+                    start = -1;
+                }
+            } else if (start < 0) {
+                start = i;
+            }
+        }
+        if (start >= 0) {
+            tokens.add(text.substring(start));
+        }
+        return Collections.unmodifiableList(tokens);
     }
 
     public int getInt(String key, int fallback) {
