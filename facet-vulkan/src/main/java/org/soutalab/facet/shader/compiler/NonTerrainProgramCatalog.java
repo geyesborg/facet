@@ -56,7 +56,25 @@ public final class NonTerrainProgramCatalog {
     private final Map<String, ProgramSpec> programs;
 
     public NonTerrainProgramCatalog(Map<String, ProgramSpec> programs) {
-        this.programs = Collections.unmodifiableMap(new LinkedHashMap<>(Objects.requireNonNull(programs, "programs")));
+        Objects.requireNonNull(programs, "programs");
+        // Readers trust both halves of every entry: they switch on the key
+        // as the program's name and dereference the spec under it, while
+        // program(name) answers by key alone. A null key or spec, a blank
+        // name, or a key that disagrees with spec.programName() therefore
+        // files a row no lookup can answer consistently, so refuse it here
+        // instead of at the first reader. The one producer keys each spec
+        // by the same source name it stamps into the spec.
+        Map<String, ProgramSpec> copy = new LinkedHashMap<>();
+        for (Map.Entry<String, ProgramSpec> entry : programs.entrySet()) {
+            String name = Objects.requireNonNull(entry.getKey(), "program name");
+            ProgramSpec spec = Objects.requireNonNull(entry.getValue(), "program spec for " + name);
+            if (name.isBlank() || !name.equals(spec.programName())) {
+                throw new IllegalArgumentException(
+                        "catalog key '" + name + "' does not match spec programName '" + spec.programName() + "'");
+            }
+            copy.put(name, spec);
+        }
+        this.programs = Collections.unmodifiableMap(copy);
     }
 
     public Optional<ProgramSpec> program(String programName) {
