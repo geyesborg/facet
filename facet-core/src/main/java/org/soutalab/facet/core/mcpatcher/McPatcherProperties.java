@@ -31,7 +31,16 @@ public final class McPatcherProperties {
     private final Map<String, List<String>> values;
 
     private McPatcherProperties(Map<String, List<String>> values) {
-        this.values = values;
+        // Freeze the table the parser built: asMap() wrapped only the outer
+        // map, so its inner lists stayed the parser's live ArrayLists and a
+        // caller could add, clear or reorder one through asMap().get(key),
+        // rewriting get()/getAll()/tokens() and every rule built from this
+        // instance afterwards - getAll() already refused the same write.
+        // Copying each list once here keeps file order and contents, and
+        // makes both accessors hand out only immutable views.
+        Map<String, List<String>> frozen = new LinkedHashMap<>(values.size());
+        values.forEach((key, list) -> frozen.put(key, List.copyOf(list)));
+        this.values = Collections.unmodifiableMap(frozen);
     }
 
     public static McPatcherProperties parse(String text) {
