@@ -198,9 +198,53 @@ final class VulkanModelInstances {
     private long descriptorPool = VK_NULL_HANDLE;
     private long recordsSet = VK_NULL_HANDLE;
     private long pipelineLayout = VK_NULL_HANDLE;
-    private record PipelineKey(long stateKey, long targetKey) {}
+    /**
+     * The pipeline cache key: the normalised state key and the attachment target it was
+     * baked for. Mutable so one probe instance can answer every lookup - {@link
+     * #pipelineFor} runs once per model run opened, and a fresh key per call allocated
+     * even on a hit, the case the cache exists for. Stored map keys are dedicated
+     * instances that are never re-set after insertion, so re-setting the probe cannot
+     * move an installed entry. Render thread only, like the rest of this class;
+     * {@code PackDescriptorManager.MaterialKey} and {@code GuiItemBakeCache}'s slot key
+     * already answer their lookups this way.
+     */
+    private static final class PipelineKey {
+        long stateKey;
+        long targetKey;
+
+        PipelineKey() {
+        }
+
+        PipelineKey(long stateKey, long targetKey) {
+            this.stateKey = stateKey;
+            this.targetKey = targetKey;
+        }
+
+        void set(long stateKey, long targetKey) {
+            this.stateKey = stateKey;
+            this.targetKey = targetKey;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            if (this == obj) {
+                return true;
+            }
+            if (!(obj instanceof PipelineKey other)) {
+                return false;
+            }
+            return this.stateKey == other.stateKey && this.targetKey == other.targetKey;
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * Long.hashCode(this.stateKey) + Long.hashCode(this.targetKey);
+        }
+    }
 
     private final java.util.Map<PipelineKey, Pipeline> pipelines = new java.util.HashMap<>();
+    /** Reusable lookup probe for {@link #pipelines}; never stored in the map. */
+    private final PipelineKey pipelineProbe = new PipelineKey();
 
     private int segment;
     private int used;
@@ -603,14 +647,17 @@ final class VulkanModelInstances {
     Pipeline pipelineFor(long targetKey, int[] state, VulkanColorBlendState blend, boolean depthTest,
             boolean depthWrite, int cull, int depthCompareOp) {
         boolean noDiscard = state.length > 14 && state[14] == 0;
-        PipelineKey key = new PipelineKey(facet$pipelineStateKey(state), targetKey);
-        Pipeline pipeline = this.pipelines.get(key);
+        long stateKey = facet$pipelineStateKey(state);
+        this.pipelineProbe.set(stateKey, targetKey);
+        Pipeline pipeline = this.pipelines.get(this.pipelineProbe);
         if (pipeline == null) {
             pipeline = new Pipeline(createPipeline(targetKey, blend, depthTest, depthWrite, cull,
                     Lane2ImmediateRecorder.facet$polygonMode(state), Lane2ImmediateRecorder.facet$logicOp(state),
                     depthCompareOp, noDiscard),
                     targetKey, VulkanCullState.vkFrontFace(cull));
-            this.pipelines.put(key, pipeline);
+            // The stored key is a dedicated instance, never the probe: the next lookup
+            // re-sets the probe, and that must not move this entry.
+            this.pipelines.put(new PipelineKey(stateKey, targetKey), pipeline);
         }
         // One call opens one run (the extend path reuses the open run without calling here), so this is the
         // run-weighted half of the alpha census; writeInstance keeps the instance-weighted half.
