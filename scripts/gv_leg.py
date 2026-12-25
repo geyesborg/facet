@@ -22,6 +22,7 @@ from pathlib import Path
 import re
 import shlex
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -42,6 +43,26 @@ NATIVE_DEVICE = re.compile(r'FACET_NATIVE_DEVICE name="([^"]+)" uuid=([0-9a-fA-F
 #: list; the tests compare the two rather than importing the harness here, because this wrapper has to run - and
 #: refuse a bad request - without the launcher module being importable.
 COPYABLE_PACK_DIRS = ("scripts", "schematics", "structures", "resources")
+
+#: The Intel iGPU a leg requires is a per-fixture registered value, not a constant of the runner
+#: (PREREG qp-facet2622-1604 section D2): this one runner drives both the PC fixture, whose iGPU is a
+#: UHD Graphics 630, and agera, whose iGPU is an HD Graphics 620. A single hardcoded name makes
+#: gpuRequirementMet structurally false on the other fixture no matter what the run itself does.
+#: A launch site may register its fixture's value explicitly with FACET_LEG_REQUIRED_GPU; that wins
+#: over the hostname registry. An unregistered host keeps the historical PC-fixture value.
+INTEL_REQUIRED_GPU_BY_HOST = {
+    "koenigsegg-agera": "HD Graphics 620",
+    "s0u7a-optiplex3060": "UHD Graphics 630",
+}
+DEFAULT_INTEL_REQUIRED_GPU = "UHD Graphics 630"
+
+
+def intel_required_gpu() -> str:
+    registered = os.environ.get("FACET_LEG_REQUIRED_GPU", "").strip()
+    if registered:
+        return registered
+    return INTEL_REQUIRED_GPU_BY_HOST.get(socket.gethostname().strip().lower(),
+                                          DEFAULT_INTEL_REQUIRED_GPU)
 
 
 # The packs the `e2e` mode can run (FACET_E2E_PACK). E2E-E's exclusions are the ones its passing legs used:
@@ -590,7 +611,7 @@ def make_plan(leg: str, jar_dir: Path, mode: str, gpu: str, duration: int,
     environment.pop("MESA_VK_DEVICE_SELECT", None)
     if gpu == "intel":
         environment["DRI_PRIME"] = "pci-0000_00_02_0!"
-        render_node, required_gpu = "/dev/dri/by-path/pci-0000:00:02.0-render", "UHD Graphics 630"
+        render_node, required_gpu = "/dev/dri/by-path/pci-0000:00:02.0-render", intel_required_gpu()
     else:
         environment.pop("DRI_PRIME", None)
         render_node, required_gpu = "/dev/dri/by-path/pci-0000:03:00.0-render", "RX 6400"
