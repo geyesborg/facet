@@ -782,6 +782,16 @@ public final class RenderStateTable {
      * @return whether any value moved
      */
     public boolean restoreLightState(float[] directions, float[] diffuse, float[] ambient, int shadeModel) {
+        // Validate every array before the flush and the copies: the ambient comparison is
+        // skipped once directions or diffuse already differ, so a short or null ambient used
+        // to throw only after flushBeforeChange and the first two copies - a partial restore
+        // with no generation bump or dirty mark for the values that did move.
+        if (directions == null || directions.length < 6
+                || diffuse == null || diffuse.length < 6
+                || ambient == null || ambient.length < 3) {
+            throw new IllegalArgumentException(
+                    "a light restore needs six direction floats, six diffuse floats and three ambient floats");
+        }
         boolean changed = false;
         for (int i = 0; i < 6; i++) {
             if (directions[i] != this.lightDirections[i] || diffuse[i] != this.lightDiffuse[i]) {
