@@ -303,8 +303,36 @@ public final class MobPackScanner {
         if (path == null) {
             return false;
         }
-        String[] seg = path.split("/");
-        if (seg.length < 5 || !equalsAsciiIgnoreCase(seg[0], "assets") || seg[1].isEmpty()) {
+        // This gate runs for every path in the pack at scan time, so
+        // the first five segment boundaries are scanned in place
+        // instead of split("/") building a segment array and one
+        // string per segment per path. The ruling is the split's:
+        // segment i is the run between the i-th and (i+1)-th '/',
+        // and the segment count drops trailing empty segments, so
+        // at least five segments means a non-'/' character after
+        // the fourth '/' (an empty fifth segment still counts when
+        // a sixth follows), and at least six likewise after the
+        // fifth '/'.
+        int s0 = -1, s1 = -1, s2 = -1, s3 = -1, s4 = -1;
+        for (int i = 0; i < path.length() && s4 < 0; i++) {
+            if (path.charAt(i) != '/') {
+                continue;
+            }
+            if (s0 < 0) {
+                s0 = i;
+            } else if (s1 < 0) {
+                s1 = i;
+            } else if (s2 < 0) {
+                s2 = i;
+            } else if (s3 < 0) {
+                s3 = i;
+            } else {
+                s4 = i;
+            }
+        }
+        if (s3 < 0 || !hasNonSlashAfter(path, s3)
+                || !segmentEqualsAsciiIgnoreCase(path, 0, s0, "assets")
+                || s1 == s0 + 1) {
             return false;
         }
         // The assets, root and kind folders are recognised
@@ -315,13 +343,37 @@ public final class MobPackScanner {
         // silently dead (SkyPackScanner already accepts ASSETS/).
         // The namespace and the entity path below the kind folder
         // stay exact, as does the constructed vanilla texture path.
-        boolean mobRoot = (equalsAsciiIgnoreCase(seg[2], "mcpatcher")
-                || equalsAsciiIgnoreCase(seg[2], "optifine"))
-                && equalsAsciiIgnoreCase(seg[3], "mob");
-        boolean randomRoot = equalsAsciiIgnoreCase(seg[2], "optifine")
-                && equalsAsciiIgnoreCase(seg[3], "random")
-                && seg.length >= 6 && equalsAsciiIgnoreCase(seg[4], "entity");
+        boolean mobRoot = (segmentEqualsAsciiIgnoreCase(path, s1 + 1, s2, "mcpatcher")
+                || segmentEqualsAsciiIgnoreCase(path, s1 + 1, s2, "optifine"))
+                && segmentEqualsAsciiIgnoreCase(path, s2 + 1, s3, "mob");
+        boolean randomRoot = segmentEqualsAsciiIgnoreCase(path, s1 + 1, s2, "optifine")
+                && segmentEqualsAsciiIgnoreCase(path, s2 + 1, s3, "random")
+                && s4 >= 0 && hasNonSlashAfter(path, s4)
+                && segmentEqualsAsciiIgnoreCase(path, s3 + 1, s4, "entity");
         return mobRoot || randomRoot;
+    }
+
+    /** Whether any character after {@code slash} is not '/', i.e. a further segment survives the split's trailing-empty drop. */
+    private static boolean hasNonSlashAfter(String path, int slash) {
+        for (int i = slash + 1; i < path.length(); i++) {
+            if (path.charAt(i) != '/') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** {@link #equalsAsciiIgnoreCase(String, String)} over the segment {@code path[start..end)} without materialising it. */
+    private static boolean segmentEqualsAsciiIgnoreCase(String path, int start, int end, String word) {
+        if (end - start != word.length()) {
+            return false;
+        }
+        for (int i = 0; i < word.length(); i++) {
+            if (asciiLower(path.charAt(start + i)) != asciiLower(word.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
