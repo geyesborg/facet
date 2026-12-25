@@ -23,15 +23,13 @@ import java.util.Map;
  */
 public class LegacyIdMap {
     /** Dye colours in metadata order; index is the legacy meta value. */
-    private static final String[] COLORS = {
+    private static final List<String> COLORS = List.of(
             "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",
-            "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"
-    };
+            "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black");
 
     /** Wood types in the order the leaves family is registered. */
-    private static final String[] WOOD_TYPES = {
-            "oak", "birch", "jungle", "spruce", "acacia", "dark_oak"
-    };
+    private static final List<String> WOOD_TYPES = List.of(
+            "oak", "birch", "jungle", "spruce", "acacia", "dark_oak");
 
     public static void addLegacyValues(Int2ObjectMap<List<BlockEntry>> blockIdMap) {
         put(blockIdMap, 1, "stone", "granite", "diorite", "andesite");
@@ -127,8 +125,8 @@ public class LegacyIdMap {
 
     /** Binds one numeric id to a whole prefix family (colours, woods). */
     private static void putExpanded(Int2ObjectMap<List<BlockEntry>> blockIdMap, int id,
-                                    String[] prefixes, String suffix) {
-        List<BlockEntry> entries = new ArrayList<>(prefixes.length);
+                                    List<String> prefixes, String suffix) {
+        List<BlockEntry> entries = new ArrayList<>(prefixes.size());
         for (String prefix : prefixes) {
             entries.add(block(prefix + suffix));
         }
