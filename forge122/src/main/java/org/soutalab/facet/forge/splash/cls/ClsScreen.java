@@ -34,6 +34,9 @@ final class ClsScreen {
     private static final int MAX_HISTORY = 64;
     private static final Pattern SIGNATURE = Pattern.compile("([a-zA-Z_]\\w*)\\(([^()]*)\\)");
     private static final Pattern IS_RELOADING = Pattern.compile("\\bis_reloading\\b");
+    private static final Pattern PARAMETER_SEPARATOR = Pattern.compile("\\s+");
+    private static final Pattern PARAMETER_NAME = Pattern.compile("[a-zA-Z_]\\w*");
+    private static final Pattern EXPLICIT_ALPHA_COLOUR = Pattern.compile("0[xX][0-9a-fA-F]{8}");
     private static final ClsExpression ALWAYS = ClsExpression.literal(true);
     private static final ClsExpression ZERO = ClsExpression.literal(0L);
     private static final ClsExpression ONE = ClsExpression.literal(1L);
@@ -323,9 +326,9 @@ final class ClsScreen {
         List<String> params = new ArrayList<>();
         if (!asciiStrip(declaration).isEmpty()) {
             for (String param : declaration.split(",")) {
-                String[] parts = asciiStrip(param).split("\\s+");
+                String[] parts = PARAMETER_SEPARATOR.split(asciiStrip(param));
                 String name = parts[parts.length - 1];
-                if (!name.matches("[a-zA-Z_]\\w*") || params.contains(name) || params.size() == 32) {
+                if (!PARAMETER_NAME.matcher(name).matches() || params.contains(name) || params.size() == 32) {
                     throw invalid("invalid function parameter");
                 }
                 params.add(name);
@@ -335,7 +338,7 @@ final class ClsScreen {
     }
 
     static boolean explicitAlpha(String colour) {
-        return asciiStrip(colour).replace("_", "").matches("0[xX][0-9a-fA-F]{8}");
+        return EXPLICIT_ALPHA_COLOUR.matcher(asciiStrip(colour).replace("_", "")).matches();
     }
 
     private void readFunctions(JsonElement definition) {
