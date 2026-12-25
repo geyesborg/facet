@@ -63,17 +63,17 @@ public class GlslTransformUtils {
      * Proj/Lod variants parse fine and are handled by {@link #TEXTURE_RENAMES} instead.
      */
     private static final List<ReservedWordRename> PRE_PARSE_TEXTURE_RENAMES = List.of(
-        new ReservedWordRename(Pattern.compile("\\btexture1D\\b"), "texture"),
-        new ReservedWordRename(Pattern.compile("\\btextureCube\\b"), "texture"),
-        new ReservedWordRename(Pattern.compile("\\btexture2DRect\\b"), "texture"),
-        new ReservedWordRename(Pattern.compile("\\btexture1DArray\\b"), "texture"),
-        new ReservedWordRename(Pattern.compile("\\btexture2DArray\\b"), "texture"),
-        new ReservedWordRename(Pattern.compile("\\btextureCubeArray\\b"), "texture")
+        new ReservedWordRename("texture1D", Pattern.compile("\\btexture1D\\b"), "texture"),
+        new ReservedWordRename("textureCube", Pattern.compile("\\btextureCube\\b"), "texture"),
+        new ReservedWordRename("texture2DRect", Pattern.compile("\\btexture2DRect\\b"), "texture"),
+        new ReservedWordRename("texture1DArray", Pattern.compile("\\btexture1DArray\\b"), "texture"),
+        new ReservedWordRename("texture2DArray", Pattern.compile("\\btexture2DArray\\b"), "texture"),
+        new ReservedWordRename("textureCubeArray", Pattern.compile("\\btextureCubeArray\\b"), "texture")
     );
 
     private static final Pattern TEXTURE_PATTERN = Pattern.compile("\\btexture\\s*\\(|(\\btexture\\b)");
 
-    private record ReservedWordRename(Pattern pattern, String replacement) {}
+    private record ReservedWordRename(String needle, Pattern pattern, String replacement) {}
 
     /**
      * GLSL 4.00 added {@code sample} to the keyword list; {@code sampler} follows from the same
@@ -83,11 +83,11 @@ public class GlslTransformUtils {
 
     private static final Map<Integer, List<ReservedWordRename>> VERSIONED_RESERVED_WORDS = Map.of(
         0, List.of(
-            new ReservedWordRename(Pattern.compile("sample(?<=\\bsample)\\b"), RENAMED_PREFIX + "sample"),
-            new ReservedWordRename(Pattern.compile("new(?<=\\bnew)\\b"), RENAMED_PREFIX + "new")
+            new ReservedWordRename("sample", Pattern.compile("sample(?<=\\bsample)\\b"), RENAMED_PREFIX + "sample"),
+            new ReservedWordRename("new", Pattern.compile("new(?<=\\bnew)\\b"), RENAMED_PREFIX + "new")
         ),
         400, List.of(
-            new ReservedWordRename(Pattern.compile("sampler(?<=\\bsampler)\\b(?!\\d)"), RENAMED_PREFIX + "sampler")
+            new ReservedWordRename("sampler", Pattern.compile("sampler(?<=\\bsampler)\\b(?!\\d)"), RENAMED_PREFIX + "sampler")
         )
     );
 
@@ -102,6 +102,11 @@ public class GlslTransformUtils {
     }
 
     public static String replaceTexture(String input) {
+        // The pattern requires the literal, so a source without it matched
+        // nothing and only paid for a full copy through the builder.
+        if (!input.contains("texture")) {
+            return input;
+        }
         Matcher matcher = TEXTURE_PATTERN.matcher(input);
         StringBuilder builder = new StringBuilder();
         while (matcher.find()) {
@@ -122,7 +127,12 @@ public class GlslTransformUtils {
      */
     public static String renameParseBreakingTextureFunctions(String source) {
         for (var rename : PRE_PARSE_TEXTURE_RENAMES) {
-            source = rename.pattern().matcher(source).replaceAll(rename.replacement());
+            // Each pattern is the needle between ASCII word boundaries, which
+            // is exactly what containsWholeWord checks, so an absent needle
+            // rules the regex scan out without changing any outcome.
+            if (containsWholeWord(source, rename.needle())) {
+                source = rename.pattern().matcher(source).replaceAll(rename.replacement());
+            }
         }
         return source;
     }
