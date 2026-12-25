@@ -38,7 +38,20 @@ public final class CompiledTerrainProgramSet implements TerrainPackProgramSet {
             Std140UniformPacker uniformPacker,
             ShaderFrameState frameState) {
         this.programs = new EnumMap<>(TerrainPassKind.class);
-        this.programs.putAll(Objects.requireNonNull(programs, "programs"));
+        // Copy entry by entry, refusing nulls: EnumMap.putAll admits a null
+        // value, and a null-valued shadow entry then made hasShadowPass()
+        // (a containsKey answer) claim a shadow stage exists while
+        // programFor() for that kind answered empty - the two halves of
+        // the TerrainPackProgramSet contract disagreeing about whether
+        // the pack defines the pass. A kind the pack does not define is
+        // absent from the map, never present with no program.
+        for (Map.Entry<TerrainPassKind, TerrainStageProgram> entry
+                : Objects.requireNonNull(programs, "programs").entrySet()) {
+            this.programs.put(
+                    Objects.requireNonNull(entry.getKey(), "programs key"),
+                    Objects.requireNonNull(entry.getValue(),
+                            () -> "programs[" + entry.getKey() + "]"));
+        }
         this.vertexRequirements = Objects.requireNonNull(vertexRequirements, "vertexRequirements");
         this.uniformPacker = Objects.requireNonNull(uniformPacker, "uniformPacker");
         this.frameState = Objects.requireNonNull(frameState, "frameState");
