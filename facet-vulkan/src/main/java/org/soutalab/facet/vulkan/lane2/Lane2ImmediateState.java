@@ -1246,6 +1246,15 @@ public final class Lane2ImmediateState {
      * @return whether any value moved, which is what the attribute census counts
      */
     public boolean restoreLightState(float[] directions, float[] diffuse, float[] ambient, int shadeModel) {
+        // Validate every array before delegating or copying in place: a short or null array
+        // used to throw mid-loop, after the earlier values had already moved but before the
+        // generation bump - a partial restore no replay cache could see.
+        if (directions == null || directions.length < 6
+                || diffuse == null || diffuse.length < 6
+                || ambient == null || ambient.length < 3) {
+            throw new IllegalArgumentException(
+                    "a light restore needs six direction floats, six diffuse floats and three ambient floats");
+        }
         if (this.table != null) {
             return this.table.restoreLightState(directions, diffuse, ambient,
                     RenderStateTable.glShadeModel(shadeModel));
