@@ -277,16 +277,6 @@ public final class MobRuleList {
         return true;
     }
 
-    /** ASCII-only lowering; see {@link #parseProfession}. */
-    private static String asciiLower(String s) {
-        StringBuilder out = new StringBuilder(s.length());
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            out.append(c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c);
-        }
-        return out.toString();
-    }
-
     public static MobRuleList parse(McPatcherProperties props) {
         if (props == null || props.asMap().isEmpty()) {
             return EMPTY;
@@ -865,31 +855,85 @@ public final class MobRuleList {
      * else returns {@code null} so the caller refuses the entry.
      */
     private static Integer parseProfession(String token) {
-        // ASCII-only lowering: String.toLowerCase also folds the Kelvin
-        // sign (U+212A) to k, so a kelvin-spelled blac\u212asmith
-        // installed as profession 3 instead of refusing the entry as an
-        // unparseable profession like any other mistyped name, while the
-        // professions.N key prefix beside it is already ASCII-only.
-        String t = asciiLower(asciiTrim(token));
-        Integer id = parseNonNegativeInt(t);
-        if (id != null) {
-            return id <= 5 ? id : null;
+        // Compare in place on the ASCII-trimmed bounds: the old form
+        // materialised a trimmed copy and an ASCII-lowered copy of every
+        // token just to switch on it. Matching stays ASCII-only, so a
+        // Kelvin-spelled blac\u212asmith, a long-s prie\u017ft or a
+        // dotless-i n\u0131tw\u0131t still refuses the entry instead of
+        // folding onto the known name like String.toLowerCase /
+        // equalsIgnoreCase would.
+        int start = 0;
+        int end = token.length();
+        while (start < end && isAsciiWhitespace(token.charAt(start))) {
+            start++;
         }
-        return switch (t) {
-            case "farmer" -> 0;
-            case "librarian" -> 1;
-            // The 1.14 rename of the priest profession: a modern pack
-            // naming "cleric" refused the whole entry as an unparseable
-            // profession, though it is the same fixed id 2. The career
-            // splits (toolsmith, fisherman, cartographer, ...) stay out:
-            // they name one career of a 1.12.2 profession, so mapping
-            // them onto the profession id would widen the entry.
-            case "priest", "cleric" -> 2;
-            case "blacksmith" -> 3;
-            case "butcher" -> 4;
-            case "nitwit" -> 5;
-            default -> null;
-        };
+        while (end > start && isAsciiWhitespace(token.charAt(end - 1))) {
+            end--;
+        }
+        if (start < end) {
+            boolean allDigits = true;
+            int value = 0;
+            for (int i = start; i < end; i++) {
+                char c = token.charAt(i);
+                if (c < '0' || c > '9') {
+                    allDigits = false;
+                    break;
+                }
+                // Cap past the last valid id: a larger plain-digit value
+                // refused as an out-of-range id, and one too long for an
+                // int refused as unparseable; both end at null, and the
+                // cap keeps a long zero-padded form ("000...05") exact.
+                if (value <= 5) {
+                    value = value * 10 + (c - '0');
+                }
+            }
+            if (allDigits) {
+                return value <= 5 ? value : null;
+            }
+        }
+        // The 1.14 rename of the priest profession: a modern pack
+        // naming "cleric" refused the whole entry as an unparseable
+        // profession, though it is the same fixed id 2. The career
+        // splits (toolsmith, fisherman, cartographer, ...) stay out:
+        // they name one career of a 1.12.2 profession, so mapping
+        // them onto the profession id would widen the entry.
+        if (asciiEqualsIgnoreCase(token, start, end, "farmer")) {
+            return 0;
+        }
+        if (asciiEqualsIgnoreCase(token, start, end, "librarian")) {
+            return 1;
+        }
+        if (asciiEqualsIgnoreCase(token, start, end, "priest")
+                || asciiEqualsIgnoreCase(token, start, end, "cleric")) {
+            return 2;
+        }
+        if (asciiEqualsIgnoreCase(token, start, end, "blacksmith")) {
+            return 3;
+        }
+        if (asciiEqualsIgnoreCase(token, start, end, "butcher")) {
+            return 4;
+        }
+        if (asciiEqualsIgnoreCase(token, start, end, "nitwit")) {
+            return 5;
+        }
+        return null;
+    }
+
+    /** ASCII-only case-insensitive match of {@code s[start, end)} against a lowercase word. */
+    private static boolean asciiEqualsIgnoreCase(String s, int start, int end, String word) {
+        if (end - start != word.length()) {
+            return false;
+        }
+        for (int i = 0; i < word.length(); i++) {
+            char c = s.charAt(start + i);
+            if (c >= 'A' && c <= 'Z') {
+                c = (char) (c + ('a' - 'A'));
+            }
+            if (c != word.charAt(i)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
