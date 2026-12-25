@@ -36,13 +36,16 @@ public final class FlatteningMap {
     private static final Map<String, List<BlockEntry>> BY_MODERN_NAME = new HashMap<>();
     private static final Map<String, List<BlockEntry>> BY_STATE = new HashMap<>();
 
-    private static final String[] COLORS = {
+    // Frozen prefix tables: the index is the legacy metadata value
+    // (dye colour for COLORS, species for WOOD_TYPES), so the order
+    // is the contract and a bare array would leave it writable by
+    // any holder of the reference. Same shape as VanillaBlockTags'
+    // and LegacyIdMap's prefix tables.
+    private static final List<String> COLORS = List.of(
             "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",
-            "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"
-    };
-    private static final String[] WOOD_TYPES = {
-            "oak", "spruce", "birch", "jungle", "acacia", "dark_oak"
-    };
+            "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black");
+    private static final List<String> WOOD_TYPES = List.of(
+            "oak", "spruce", "birch", "jungle", "acacia", "dark_oak");
 
     static {
         registerBlockMappings();
@@ -141,16 +144,16 @@ public final class FlatteningMap {
         meta("coarse_dirt", "dirt", 1);
         meta("podzol", "dirt", 2);
 
-        for (int i = 0; i < WOOD_TYPES.length; i++) {
-            meta(WOOD_TYPES[i] + "_planks", "planks", i);
-            metas(WOOD_TYPES[i] + "_sapling", "sapling", i, i + 8);
+        for (int i = 0; i < WOOD_TYPES.size(); i++) {
+            meta(WOOD_TYPES.get(i) + "_planks", "planks", i);
+            metas(WOOD_TYPES.get(i) + "_sapling", "sapling", i, i + 8);
         }
 
         meta("red_sand", "sand", 1);
 
         for (String prefix : new String[]{"", "stripped_"}) {
-            for (int i = 0; i < WOOD_TYPES.length; i++) {
-                String wood = WOOD_TYPES[i];
+            for (int i = 0; i < WOOD_TYPES.size(); i++) {
+                String wood = WOOD_TYPES.get(i);
                 if (i < 4) {
                     logVariants(prefix + wood + "_log", prefix + wood + "_wood", i);
                 } else {
@@ -159,8 +162,8 @@ public final class FlatteningMap {
             }
         }
 
-        for (int i = 0; i < WOOD_TYPES.length; i++) {
-            leafVariants(WOOD_TYPES[i] + "_leaves", i < 4 ? "leaves" : "leaves2", i % 4);
+        for (int i = 0; i < WOOD_TYPES.size(); i++) {
+            leafVariants(WOOD_TYPES.get(i) + "_leaves", i < 4 ? "leaves" : "leaves2", i % 4);
         }
 
         meta("wet_sponge", "sponge", 1);
@@ -241,8 +244,8 @@ public final class FlatteningMap {
         pot("potted_dead_bush", "deadbush", 0);
         pot("potted_cactus", "cactus", 0);
 
-        for (int i = 0; i < COLORS.length; i++) {
-            String color = COLORS[i];
+        for (int i = 0; i < COLORS.size(); i++) {
+            String color = COLORS.get(i);
             meta(color + "_wool", "wool", i);
             meta(color + "_stained_glass", "stained_glass", i);
             meta(color + "_stained_glass_pane", "stained_glass_pane", i);
@@ -513,8 +516,8 @@ public final class FlatteningMap {
         anvilFacingStates("damaged_anvil", 8);
 
         for (String prefix : new String[]{"", "stripped_"}) {
-            for (int i = 0; i < WOOD_TYPES.length; i++) {
-                String wood = WOOD_TYPES[i];
+            for (int i = 0; i < WOOD_TYPES.size(); i++) {
+                String wood = WOOD_TYPES.get(i);
                 if (i < 4) {
                     logAxisStates(prefix + wood + "_log", i);
                     woodAxisStates(prefix + wood + "_wood", 12 + i);
@@ -532,16 +535,16 @@ public final class FlatteningMap {
         state("quartz_pillar", "axis", "z", entryMetas("quartz_block", 4));
 
         for (int i = 0; i < 6; i++) {
-            state(WOOD_TYPES[i] + "_sapling", "stage", "0", entryMetas("sapling", i));
-            state(WOOD_TYPES[i] + "_sapling", "stage", "1", entryMetas("sapling", i + 8));
+            state(WOOD_TYPES.get(i) + "_sapling", "stage", "0", entryMetas("sapling", i));
+            state(WOOD_TYPES.get(i) + "_sapling", "stage", "1", entryMetas("sapling", i + 8));
         }
 
-        for (int i = 0; i < WOOD_TYPES.length; i++) {
+        for (int i = 0; i < WOOD_TYPES.size(); i++) {
             String legacyLeaves = i < 4 ? "leaves" : "leaves2";
             int offset = i % 4;
-            state(WOOD_TYPES[i] + "_leaves", "persistent", "true",
+            state(WOOD_TYPES.get(i) + "_leaves", "persistent", "true",
                     entryMetas(legacyLeaves, offset + 4, offset + 12));
-            state(WOOD_TYPES[i] + "_leaves", "persistent", "false",
+            state(WOOD_TYPES.get(i) + "_leaves", "persistent", "false",
                     entryMetas(legacyLeaves, offset, offset + 8));
         }
 
