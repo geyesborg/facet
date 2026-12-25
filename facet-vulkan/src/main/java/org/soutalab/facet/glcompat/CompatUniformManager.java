@@ -25,6 +25,7 @@ import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL20;
 
 import java.nio.FloatBuffer;
+import java.util.List;
 
 /**
  * Per-program compat uniform location cache and upload manager.
@@ -72,19 +73,21 @@ public class CompatUniformManager {
     static final int LOC_CLIP_PLANE_MASK = LOC_MAT_BASE + MAT_FIELDS;
     static final int LOC_COUNT = LOC_CLIP_PLANE_MASK + 1;
 
-    private static final String[] LIGHT_FIELD_NAMES = {
+    // Frozen name tables: each index is the field/slot contract the
+    // LF_*/MF_*/LOC_* constants name, so the tables are unmodifiable
+    // lists - a writable array would let a held reference point a slot
+    // at another slot's uniform name.
+    private static final List<String> LIGHT_FIELD_NAMES = List.of(
         "ambient", "diffuse", "specular", "position", "halfVector",
         "spotDirection", "spotExponent", "spotCutoff", "spotCosCutoff",
-        "constantAttenuation", "linearAttenuation", "quadraticAttenuation",
-    };
-    private static final String[] MAT_FIELD_NAMES = {
-        "emission", "ambient", "diffuse", "specular", "shininess",
-    };
+        "constantAttenuation", "linearAttenuation", "quadraticAttenuation");
+    private static final List<String> MAT_FIELD_NAMES = List.of(
+        "emission", "ambient", "diffuse", "specular", "shininess");
 
-    private static final String[] UNIFORM_NAMES;
+    private static final List<String> UNIFORM_NAMES;
 
     /** Names of the fixed slots 0..19, in slot order. */
-    private static final String[] BASE_NAMES = {
+    private static final List<String> BASE_NAMES = List.of(
         "glsm_ModelViewMatrix", "glsm_ModelViewMatrixInverse",
         "glsm_ProjectionMatrix", "glsm_ProjectionMatrixInverse",
         "glsm_NormalMatrix", "glsm_LightmapTextureMatrix",
@@ -94,21 +97,24 @@ public class CompatUniformManager {
         "iris_NormalMatrix", "iris_LightmapTextureMatrix",
         "iris_TextureMatrix", "glsm_currentAlphaTest",
         "glsm_SceneColor", "glsm_ClipPlane[0]",
-        "glsm_ClipPlanesEnabled", "iris_ColorModulator",
-    };
+        "glsm_ClipPlanesEnabled", "iris_ColorModulator");
 
     static {
-        UNIFORM_NAMES = new String[LOC_COUNT];
-        System.arraycopy(BASE_NAMES, 0, UNIFORM_NAMES, 0, BASE_NAMES.length);
-        UNIFORM_NAMES[LOC_CLIP_PLANE_MASK] = "glsm_ClipPlaneMask";
+        String[] uniformNames = new String[LOC_COUNT];
+        for (int i = 0; i < BASE_NAMES.size(); i++) {
+            uniformNames[i] = BASE_NAMES.get(i);
+        }
+        uniformNames[LOC_CLIP_PLANE_MASK] = "glsm_ClipPlaneMask";
         for (int li = 0; li < 2; li++) {
             for (int fi = 0; fi < LIGHT_FIELDS; fi++) {
-                UNIFORM_NAMES[LOC_LIGHT_BASE + li * LIGHT_FIELDS + fi] = "glsm_LightSource[" + li + "]." + LIGHT_FIELD_NAMES[fi];
+                uniformNames[LOC_LIGHT_BASE + li * LIGHT_FIELDS + fi] =
+                        "glsm_LightSource[" + li + "]." + LIGHT_FIELD_NAMES.get(fi);
             }
         }
         for (int fi = 0; fi < MAT_FIELDS; fi++) {
-            UNIFORM_NAMES[LOC_MAT_BASE + fi] = "glsm_FrontMaterial." + MAT_FIELD_NAMES[fi];
+            uniformNames[LOC_MAT_BASE + fi] = "glsm_FrontMaterial." + MAT_FIELD_NAMES.get(fi);
         }
+        UNIFORM_NAMES = List.of(uniformNames);
     }
 
     /** Per-program compat uniform locations and upload generations. */
@@ -135,7 +141,7 @@ public class CompatUniformManager {
 
         int[] locs = new int[LOC_COUNT];
         for (int i = 0; i < LOC_COUNT; i++) {
-            locs[i] = EXECUTOR.getUniformLocation(program, UNIFORM_NAMES[i]);
+            locs[i] = EXECUTOR.getUniformLocation(program, UNIFORM_NAMES.get(i));
         }
 
         if (programStates.storeLinkedProgram(program, linkEpoch, locs)) {
