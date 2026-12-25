@@ -12,6 +12,7 @@ import java.util.Set;
 
 import static org.lwjgl.vulkan.VK10.VK_BLEND_OP_ADD;
 import static org.lwjgl.vulkan.VK10.VK_COMPARE_OP_ALWAYS;
+import static org.lwjgl.vulkan.VK10.VK_COMPARE_OP_NEVER;
 
 /**
  * Core-owned registry of native fullscreen shader passes (Phase 0).
@@ -97,6 +98,27 @@ public final class NativePassRegistry {
             }
             if (pushBytes < 0) {
                 throw new IllegalArgumentException("pushBytes must be >= 0, got " + pushBytes);
+            }
+            // depthCompareOp reaches VkPipelineDepthStencilStateCreateInfo
+            // raw (FullscreenPassPipeline), where only the VkCompareOp
+            // range is valid; refuse anything outside it here, where the
+            // state is frozen, instead of at pipeline creation.
+            if (depthCompareOp < VK_COMPARE_OP_NEVER || depthCompareOp > VK_COMPARE_OP_ALWAYS) {
+                throw new IllegalArgumentException(
+                        "depthCompareOp must be a VkCompareOp (" + VK_COMPARE_OP_NEVER + ".."
+                                + VK_COMPARE_OP_ALWAYS + "), got " + depthCompareOp);
+            }
+            // cull is a VulkanCullState encoding (mode bits plus the
+            // winding bit). vkCullMode/vkFrontFace mask it, so bits
+            // outside the encoding would silently alias another state,
+            // and the winding bit alone (encode discards the winding
+            // when culling is off, so it never produces that value)
+            // reads as culling in culls() while selecting no cull mode.
+            if (cull < VulkanCullState.NONE
+                    || cull > (VulkanCullState.FRONT_AND_BACK | VulkanCullState.FRONT_FACE_CW)
+                    || cull == VulkanCullState.FRONT_FACE_CW) {
+                throw new IllegalArgumentException(
+                        "cull must be a VulkanCullState encoding, got " + cull);
             }
         }
 
