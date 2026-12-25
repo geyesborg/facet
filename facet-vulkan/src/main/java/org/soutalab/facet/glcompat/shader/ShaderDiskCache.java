@@ -437,10 +437,20 @@ public final class ShaderDiskCache {
          * caller must pass the layer the entry was written to; the key is only good for path lookups.
          */
         static Key fromHex(String layer, String hex) {
-            if (!hex.matches("[0-9a-f]{64}")) throw new IllegalArgumentException("Not a SHA-256 digest: " + hex);
+            if (!isSha256Hex(hex)) throw new IllegalArgumentException("Not a SHA-256 digest: " + hex);
             final Key key = new Key(layer);
             key.hex = hex;
             return key;
+        }
+
+        /** Exactly the old {@code [0-9a-f]{64}} ruling, scanned in place instead of recompiling the regex per marker line. */
+        private static boolean isSha256Hex(String hex) {
+            if (hex.length() != 64) return false;
+            for (int i = 0; i < 64; i++) {
+                final char c = hex.charAt(i);
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+            }
+            return true;
         }
 
         Path path(Path root) {
