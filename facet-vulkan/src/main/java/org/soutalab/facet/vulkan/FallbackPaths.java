@@ -139,11 +139,22 @@ public final class FallbackPaths {
      * the path they use without coordinating.
      *
      * @throws IllegalArgumentException when {@code path} is null or empty - an unnamed decision
-     *         point would be invisible in the summary, which is the failure this class exists to end
+     *         point would be invisible in the summary, which is the failure this class exists to end -
+     *         or when it carries whitespace, a control character, or one of the summary grammar's
+     *         delimiters ({@code : , = [ ]}): the summary prints one space-separated
+     *         {@code path:attempts=..,fast=..,fallback=..,fastRate=..} entry per path, so such a
+     *         name would print as extra entries or fields and make the census unreadable
      */
     public static Handle register(String path) {
         if (path == null || path.isEmpty()) {
             throw new IllegalArgumentException("fallback path name must be non-empty");
+        }
+        for (int i = 0; i < path.length(); i++) {
+            char c = path.charAt(i);
+            if (c <= ' ' || c == 0x7f || c == ':' || c == ',' || c == '=' || c == '[' || c == ']') {
+                throw new IllegalArgumentException(
+                        "fallback path name must not contain whitespace or summary delimiters (:,=[]): " + path);
+            }
         }
         return HANDLES.computeIfAbsent(path, Handle::new);
     }
