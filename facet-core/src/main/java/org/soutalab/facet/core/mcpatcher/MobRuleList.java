@@ -622,8 +622,15 @@ public final class MobRuleList {
         if (i == start) {
             return null;
         }
-        String digits = t.substring(start, i).replaceFirst("^0+(?!$)", "");
-        return digits.length() > 10 ? null : parseNonNegativeInt(digits);
+        // Strip leading zeroes in place (keeping one for an all-zero
+        // run, as the old replaceFirst("^0+(?!$)") did) instead of
+        // compiling that regex and allocating both substrings per
+        // garbled key at pack load.
+        int first = start;
+        while (first < i - 1 && t.charAt(first) == '0') {
+            first++;
+        }
+        return i - first > 10 ? null : parseNonNegativeInt(t.substring(first, i));
     }
 
     /** Sentinel for a present-but-unparseable minHeight/maxHeight pair. */
