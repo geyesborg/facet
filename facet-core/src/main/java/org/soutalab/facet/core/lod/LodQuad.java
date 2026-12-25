@@ -47,6 +47,23 @@ public record LodQuad(int word0, int word1, int word2) {
         }
     }
 
+    public LodQuad {
+        // of() already refuses an axis outside X/Y/Z, but the raw-word
+        // constructor and readFrom bypassed it: axis 3 has no face, and the
+        // Lane 4 shader's else branch renders it as a Z face whose winding
+        // mirror still tests axis == 2, so it draws mirrored with no signal.
+        // The reserved top nibble of word2 is likewise named by no reader.
+        // Refuse both here, where every construction path passes.
+        if (((word0 >>> 18) & 0x3) == 0x3) {
+            throw new IllegalArgumentException(
+                    "word0 axis must be 0 (X), 1 (Y) or 2 (Z), got 3 in word0=" + word0);
+        }
+        if ((word2 >>> 28) != 0) {
+            throw new IllegalArgumentException(
+                    "word2 reserved bits 28..31 must be zero, got word2=" + word2);
+        }
+    }
+
     public static LodQuad of(
             int x, int z, int y, int axis, boolean negFace, int extU, int extV,
             int colorR, int colorG, int colorB, int alpha6, boolean isWater, boolean isEmissive,
