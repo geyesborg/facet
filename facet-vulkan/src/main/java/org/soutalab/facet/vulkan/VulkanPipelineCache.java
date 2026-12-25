@@ -32,27 +32,51 @@ final class VulkanPipelineCache {
      * registered at creation and removed on every teardown path, so a destroyed or device-lost context's cache is
      * never served again, not even to a successor device that reuses the address.
      */
-    private static final java.util.Map<Long, Long> CACHES_BY_DEVICE =
-            new java.util.concurrent.ConcurrentHashMap<Long, Long>();
+    /**
+     * Primitive form of the registry above (perf seat 115 under #1822):
+     * {@code cacheFor} runs on every graphics pipeline creation, and the boxed
+     * {@code ConcurrentHashMap<Long, Long>} allocated a {@code Long} for the
+     * device address on every probe and another for the handle on every hit.
+     * The table holds one entry per live device, so a monitor-guarded
+     * {@code Long2LongOpenHashMap} keeps the same answers with no boxing: an
+     * absent device reads the map's default {@code 0}, which is exactly
+     * {@code VK_NULL_HANDLE}, and the conditional unregister keeps its
+     * remove-only-if-it-still-names-this-cache meaning under the same lock
+     * (a registered {@code 0} handle is told from an absent entry by
+     * {@code containsKey}, as the boxed form told it by a non-null value).
+     * The lock is the table itself; no caller holds it across a call back in.
+     */
+    private static final it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap CACHES_BY_DEVICE =
+            new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap();
 
     static void register(long deviceAddress, long cacheHandle) {
-        CACHES_BY_DEVICE.put(deviceAddress, cacheHandle);
+        synchronized (CACHES_BY_DEVICE) {
+            CACHES_BY_DEVICE.put(deviceAddress, cacheHandle);
+        }
     }
 
     /** The pipeline cache created on {@code deviceAddress}, or {@code VK_NULL_HANDLE} if it has none. */
     static long cacheFor(long deviceAddress) {
-        Long cache = CACHES_BY_DEVICE.get(deviceAddress);
-        return cache != null ? cache.longValue() : VK_NULL_HANDLE;
+        synchronized (CACHES_BY_DEVICE) {
+            return CACHES_BY_DEVICE.get(deviceAddress);
+        }
     }
 
     /** Removes the entry for {@code deviceAddress} if it still names {@code cacheHandle}. */
     static void unregister(long deviceAddress, long cacheHandle) {
-        CACHES_BY_DEVICE.remove(deviceAddress, cacheHandle);
+        synchronized (CACHES_BY_DEVICE) {
+            if (CACHES_BY_DEVICE.containsKey(deviceAddress)
+                    && CACHES_BY_DEVICE.get(deviceAddress) == cacheHandle) {
+                CACHES_BY_DEVICE.remove(deviceAddress);
+            }
+        }
     }
 
     /** Removes whatever entry {@code deviceAddress} has; for teardown paths that must not serve the device again. */
     static void drop(long deviceAddress) {
-        CACHES_BY_DEVICE.remove(deviceAddress);
+        synchronized (CACHES_BY_DEVICE) {
+            CACHES_BY_DEVICE.remove(deviceAddress);
+        }
     }
 
     private static final java.nio.file.Path PIPELINE_CACHE_FILE = resolvePipelineCacheFile();
