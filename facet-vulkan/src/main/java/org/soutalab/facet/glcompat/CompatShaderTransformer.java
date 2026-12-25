@@ -1453,16 +1453,24 @@ public class CompatShaderTransformer {
 
         final StringBuilder varyings = new StringBuilder();
         final StringBuilder assignments = new StringBuilder();
-        if (FRAG_IN_COLOR.matcher(fragmentSource).find()) {
+        // Each pattern below requires its glsm_* literal, so its absence
+        // proves that scan cannot match; skip the full-source regex scan on
+        // fragment shaders that never mention it. When the literal is
+        // present the original pattern still decides, so longer identifiers
+        // or non-in declarations stay untouched exactly as before.
+        if (fragmentSource.contains("glsm_FrontColor")
+                && FRAG_IN_COLOR.matcher(fragmentSource).find()) {
             sb.append("layout(location = 1) in vec4 a_Color;\n");
             varyings.append("out vec4 glsm_FrontColor;\n");
             assignments.append("  glsm_FrontColor = a_Color;\n");
         }
 
-        final Matcher texCoordMatcher = FRAG_IN_TEXCOORD.matcher(fragmentSource);
         final Set<Integer> texCoordIndices = new HashSet<>();
-        while (texCoordMatcher.find()) {
-            texCoordIndices.add(Integer.parseInt(texCoordMatcher.group(1)));
+        if (fragmentSource.contains("glsm_TexCoord")) {
+            final Matcher texCoordMatcher = FRAG_IN_TEXCOORD.matcher(fragmentSource);
+            while (texCoordMatcher.find()) {
+                texCoordIndices.add(Integer.parseInt(texCoordMatcher.group(1)));
+            }
         }
         for (int i : texCoordIndices) {
             // Each texcoord index is a legacy texture unit; map it to its own attribute slot
@@ -1483,7 +1491,8 @@ public class CompatShaderTransformer {
             assignments.append("  glsm_TexCoord").append(i).append(" = a_TexCoord").append(i).append(";\n");
         }
 
-        if (FRAG_IN_FOGCOORD.matcher(fragmentSource).find()) {
+        if (fragmentSource.contains("glsm_FogFragCoord")
+                && FRAG_IN_FOGCOORD.matcher(fragmentSource).find()) {
             varyings.append("out float glsm_FogFragCoord;\n");
             assignments.append("  glsm_FogFragCoord = abs((glsm_ModelViewMatrix * a_Position).z);\n");
         }
