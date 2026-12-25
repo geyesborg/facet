@@ -1521,6 +1521,48 @@ public interface PackSpirvCompiler {
             return out.toString();
         }
 
+        // The descriptor scans' constant patterns, compiled once:
+        // scanDescriptorSpans runs on every compute lowering and
+        // scanComputeDeclarations on every named-binding read, and each
+        // used to recompile its large fixed patterns per call (declSpanOf
+        // recompiled the binding-number pattern per descriptor span; that
+        // one already existed below as BINDING_NUMBER_PATTERN). Pattern is
+        // immutable and the compile inputs are fixed text, so the shared
+        // patterns match identically; each call still gets its own
+        // Matcher, so nothing here can drift or need sync.
+        private static final java.util.regex.Pattern DESCRIPTOR_UNIFORM_PATTERN =
+                java.util.regex.Pattern.compile(
+                        "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
+                        + "(?:layout\\s*\\(([^)]*)\\)\\s*)?"
+                        + "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
+                        + "uniform\\s+(?:(?:lowp|mediump|highp)\\s+)?"
+                        + "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
+                        + "(?:[iu]?sampler\\w+|[iu]?texture\\w+|[iu]?image\\w+)\\s+\\w+"
+                        + "\\s*(?:\\[\\s*(?:\\d+|\\w+)\\s*\\])?\\s*;");
+        private static final java.util.regex.Pattern DESCRIPTOR_BUFFER_PATTERN =
+                java.util.regex.Pattern.compile(
+                        "(?:layout\\s*\\(([^)]*)\\)\\s*)?"
+                        + "(?:(?:readonly|writeonly|coherent|volatile|restrict)\\s+)*"
+                        + "buffer\\s+\\w+\\s*\\{[^}]*\\}\\s*(?:\\w+\\s*)?;");
+        private static final java.util.regex.Pattern DESCRIPTOR_UNIFORM_BLOCK_PATTERN =
+                java.util.regex.Pattern.compile(
+                        "(?:layout\\s*\\(([^)]*)\\)\\s*)?uniform\\s+\\w+\\s*\\{[^}]*\\}\\s*(?:\\w+\\s*)?;");
+        private static final java.util.regex.Pattern COMPUTE_DECLARATION_PATTERN =
+                java.util.regex.Pattern.compile(
+                        "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
+                        + "(?:layout\\s*\\([^)]*\\)\\s*)?"
+                        + "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
+                        + "uniform\\s+(?:(?:lowp|mediump|highp)\\s+)?"
+                        + "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
+                        + "(\\w+)\\s+(\\w+)\\s*(?:\\[\\s*(?:\\d+|\\w+)\\s*\\])?\\s*;"
+                        + "|(?:layout\\s*\\([^)]*\\)\\s*)?uniform\\s+(\\w+)\\s*"
+                        + "\\{[^}]*\\}\\s*(\\w+)?\\s*;"
+                        + "|(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
+                        + "(?:layout\\s*\\([^)]*\\)\\s*)?"
+                        + "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
+                        + "buffer\\s+(\\w+)\\s*"
+                        + "\\{[^}]*\\}\\s*(\\w+)?\\s*;");
+
         /** Descriptor declarations (samplers, images, buffers) with their layout spans. */
         private static List<DeclSpan> scanDescriptorSpans(String glsl) {
             List<DeclSpan> spans = new ArrayList<>();
@@ -1531,14 +1573,8 @@ public interface PackSpirvCompiler {
             // inserted layout between the qualifier and the keyword -
             // `writeonly layout(...) uniform` - the same invalid form
             // C4-02 fixed for buffers below.
-            java.util.regex.Matcher uniformMatcher = java.util.regex.Pattern.compile(
-                    "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
-                            + "(?:layout\\s*\\(([^)]*)\\)\\s*)?"
-                            + "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
-                            + "uniform\\s+(?:(?:lowp|mediump|highp)\\s+)?"
-                            + "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
-                            + "(?:[iu]?sampler\\w+|[iu]?texture\\w+|[iu]?image\\w+)\\s+\\w+"
-                            + "\\s*(?:\\[\\s*(?:\\d+|\\w+)\\s*\\])?\\s*;").matcher(glsl);
+            java.util.regex.Matcher uniformMatcher =
+                    DESCRIPTOR_UNIFORM_PATTERN.matcher(glsl);
             while (uniformMatcher.find()) {
                 spans.add(declSpanOf(uniformMatcher));
             }
@@ -1551,20 +1587,16 @@ public interface PackSpirvCompiler {
             // the keyword - `writeonly layout(...) buffer` - which is not
             // GLSL, so a qualified SSBO's program failed to compile and
             // was skipped whole (C4-02's qualified-buffer form).
-            java.util.regex.Matcher bufferMatcher = java.util.regex.Pattern.compile(
-                    "(?:layout\\s*\\(([^)]*)\\)\\s*)?"
-                            + "(?:(?:readonly|writeonly|coherent|volatile|restrict)\\s+)*"
-                            + "buffer\\s+\\w+\\s*\\{[^}]*\\}\\s*(?:\\w+\\s*)?;")
-                    .matcher(glsl);
+            java.util.regex.Matcher bufferMatcher =
+                    DESCRIPTOR_BUFFER_PATTERN.matcher(glsl);
             while (bufferMatcher.find()) {
                 spans.add(declSpanOf(bufferMatcher));
             }
             // Pack-declared uniform blocks are descriptors too: unbound,
             // they are a hard error for GLSL for Vulkan like any other
             // descriptor declaration.
-            java.util.regex.Matcher uniformBlockMatcher = java.util.regex.Pattern.compile(
-                    "(?:layout\\s*\\(([^)]*)\\)\\s*)?uniform\\s+\\w+\\s*\\{[^}]*\\}\\s*(?:\\w+\\s*)?;")
-                    .matcher(glsl);
+            java.util.regex.Matcher uniformBlockMatcher =
+                    DESCRIPTOR_UNIFORM_BLOCK_PATTERN.matcher(glsl);
             while (uniformBlockMatcher.find()) {
                 spans.add(declSpanOf(uniformBlockMatcher));
             }
@@ -1578,8 +1610,8 @@ public interface PackSpirvCompiler {
                 return new DeclSpan(matcher.start(), -1, null);
             }
             Integer binding = null;
-            java.util.regex.Matcher bindingMatcher = java.util.regex.Pattern
-                    .compile("binding\\s*=\\s*(\\d+)").matcher(layout);
+            java.util.regex.Matcher bindingMatcher =
+                    BINDING_NUMBER_PATTERN.matcher(layout);
             if (bindingMatcher.find()) {
                 binding = Integer.valueOf(bindingMatcher.group(1));
             }
@@ -1755,20 +1787,8 @@ public interface PackSpirvCompiler {
             // entries named by instance when present, else by block name;
             // buffer blocks likewise may be unnamed.
             List<DeclaredName> declared = new ArrayList<>();
-            java.util.regex.Matcher matcher = java.util.regex.Pattern.compile(
-                    "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
-                            + "(?:layout\\s*\\([^)]*\\)\\s*)?"
-                            + "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
-                            + "uniform\\s+(?:(?:lowp|mediump|highp)\\s+)?"
-                            + "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
-                            + "(\\w+)\\s+(\\w+)\\s*(?:\\[\\s*(?:\\d+|\\w+)\\s*\\])?\\s*;"
-                            + "|(?:layout\\s*\\([^)]*\\)\\s*)?uniform\\s+(\\w+)\\s*"
-                            + "\\{[^}]*\\}\\s*(\\w+)?\\s*;"
-                            + "|(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
-                            + "(?:layout\\s*\\([^)]*\\)\\s*)?"
-                            + "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
-                            + "buffer\\s+(\\w+)\\s*"
-                            + "\\{[^}]*\\}\\s*(\\w+)?\\s*;").matcher(glsl);
+            java.util.regex.Matcher matcher =
+                    COMPUTE_DECLARATION_PATTERN.matcher(glsl);
             while (matcher.find()) {
                 Integer explicitBinding = explicitBindingOf(matcher.group(0));
                 if (matcher.group(5) != null || matcher.group(6) != null) {
