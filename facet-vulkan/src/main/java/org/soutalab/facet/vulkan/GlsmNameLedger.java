@@ -312,6 +312,14 @@ public final class GlsmNameLedger {
     }
 
     public void markNullAllocated(int name) {
+        if (name <= 0) {
+            // Reserved/never-issued name (see addName(int)): addName already refuses
+            // it, so the classification must refuse it too - otherwise a texImage
+            // against the reserved 0 name files a null-allocated record the
+            // allocated-without-data answer then reports true for a name no
+            // generation seat handed out.
+            return;
+        }
         addName(name);
         this.nullAllocatedNames.add(name);
     }
@@ -319,7 +327,11 @@ public final class GlsmNameLedger {
     public boolean isNullAllocated(int name) { return this.nullAllocatedNames.contains(name); }
 
     /** Adds only the null-allocated classification (the name's liveness is recorded separately). */
-    public void addNullAllocated(int name) { this.nullAllocatedNames.add(name); }
+    public void addNullAllocated(int name) {
+        if (name > 0) {
+            this.nullAllocatedNames.add(name);
+        }
+    }
 
     public void removeNullAllocated(int name) { this.nullAllocatedNames.remove(name); }
 
