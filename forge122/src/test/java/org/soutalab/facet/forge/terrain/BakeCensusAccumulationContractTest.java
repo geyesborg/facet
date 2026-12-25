@@ -1,5 +1,7 @@
 package org.soutalab.facet.forge.terrain;
 
+import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
+
 import it.unimi.dsi.fastutil.ints.IntLinkedOpenHashSet;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.init.Blocks;
@@ -16,7 +18,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicIntegerArray;
@@ -206,7 +207,8 @@ class BakeCensusAccumulationContractTest {
         allocate.invoke(tables);
         List<IBlockState> stateList = List.of(states);
         setField(tables, "statesList", stateList);
-        Map<IBlockState, Integer> ids = new IdentityHashMap<>();
+        Reference2IntOpenHashMap<IBlockState> ids = new Reference2IntOpenHashMap<>();
+        ids.defaultReturnValue(-1);
         for (int i = 0; i < states.length; i++) {
             ids.put(states[i], i);
         }
