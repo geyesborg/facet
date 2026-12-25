@@ -2441,10 +2441,10 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         if (!extractPositions(quad, pos)) {
             return false;
         }
-        int axis = TerrainDirs.AXIS[dir];
+        int axis = TerrainDirs.axis(dir);
         int uAxis = TerrainDirs.uAxis(dir);
         int vAxis = TerrainDirs.vAxis(dir);
-        float plane = TerrainDirs.NEGATIVE[dir] ? 0.0f : 1.0f;
+        float plane = TerrainDirs.negative(dir) ? 0.0f : 1.0f;
         boolean[][] seen = new boolean[2][2];
         float[] expected = new float[2];
         for (int c = 0; c < 4; c++) {
@@ -2719,10 +2719,10 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         if (sprite == null) {
             return false;
         }
-        int axis = TerrainDirs.AXIS[dir];
+        int axis = TerrainDirs.axis(dir);
         int uAxis = TerrainDirs.uAxis(dir);
         int vAxis = TerrainDirs.vAxis(dir);
-        float plane = TerrainDirs.NEGATIVE[dir] ? 0.0f : 1.0f;
+        float plane = TerrainDirs.negative(dir) ? 0.0f : 1.0f;
         float[] uByA = {Float.NaN, Float.NaN};
         float[] vByB = {Float.NaN, Float.NaN};
         boolean[][] seen = new boolean[2][2];
@@ -3109,7 +3109,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             return -1;
         }
         int dir = face.getIndex();
-        int axis = TerrainDirs.AXIS[dir];
+        int axis = TerrainDirs.axis(dir);
         float min = Float.POSITIVE_INFINITY;
         float max = Float.NEGATIVE_INFINITY;
         for (int c = 0; c < 4; c++) {
@@ -3135,7 +3135,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      *   normal, {@code min(x*x*0.6 + y*y*((3+y)/4) + z*z*0.8, 1)} - corner 0's normal
      *   speaks for the quad, the same corner the record's other captures read. On
      *   axis normals the formula returns the vanilla facing table
-     *   ({@link TerrainDirs#SHADE}: down 0.5, up 1.0, north/south 0.8, west/east 0.6)
+     *   ({@link TerrainDirs#shade(int)}: down 0.5, up 1.0, north/south 0.8, west/east 0.6)
      *   exactly, so a general-path face agrees with the axis path's directly written
      *   table value for the same facing. The normal source mirrors
      *   {@link #appendQuad}'s own packing: the NORMAL element when the format carries

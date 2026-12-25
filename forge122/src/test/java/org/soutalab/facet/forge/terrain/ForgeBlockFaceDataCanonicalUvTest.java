@@ -264,7 +264,7 @@ class ForgeBlockFaceDataCanonicalUvTest {
         // Baked once, as vanilla does: the same quad objects answer every call.
         List<List<BakedQuad>> faces = new ArrayList<>();
         for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
-            int orientation = TerrainDirs.AXIS[dir] == 1 ? horizontalOrientation : sideOrientation;
+            int orientation = TerrainDirs.axis(dir) == 1 ? horizontalOrientation : sideOrientation;
             float[][] locals = new float[4][2];
             for (int c = 0; c < 4; c++) {
                 FaceVariants.orient(orientation, FULL_LOCALS[c][0], FULL_LOCALS[c][1], locals[c]);

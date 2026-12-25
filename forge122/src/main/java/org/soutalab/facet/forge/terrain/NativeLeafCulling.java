@@ -59,12 +59,12 @@ public final class NativeLeafCulling {
     public static boolean isSurrounded(WorldSectionSnapshot snapshot, BlockFaceData data,
                                        int x, int y, int z, Mode mode) {
         for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
-            if (mode == Mode.SOLID_AGGRESSIVE && TerrainDirs.AXIS[dir] == 1) {
+            if (mode == Mode.SOLID_AGGRESSIVE && TerrainDirs.axis(dir) == 1) {
                 continue;
             }
-            int nx = x + TerrainDirs.DX[dir];
-            int ny = y + TerrainDirs.DY[dir];
-            int nz = z + TerrainDirs.DZ[dir];
+            int nx = x + TerrainDirs.dx(dir);
+            int ny = y + TerrainDirs.dy(dir);
+            int nz = z + TerrainDirs.dz(dir);
             if (!inSnapshot(nx, ny, nz)) {
                 return false;
             }
@@ -87,9 +87,9 @@ public final class NativeLeafCulling {
                                          int x, int y, int z, int dir, int depth) {
         for (int distance = 1; distance <= depth; distance++) {
             if (!isLeaves(snapshot, data,
-                    x + TerrainDirs.DX[dir] * distance,
-                    y + TerrainDirs.DY[dir] * distance,
-                    z + TerrainDirs.DZ[dir] * distance)) {
+                    x + TerrainDirs.dx(dir) * distance,
+                    y + TerrainDirs.dy(dir) * distance,
+                    z + TerrainDirs.dz(dir) * distance)) {
                 return false;
             }
         }
@@ -112,7 +112,7 @@ public final class NativeLeafCulling {
                 // The face points at the neighbouring block; it is suppressed when that
                 // neighbour is itself surrounded.
                 return isSurrounded(snapshot, data,
-                        x + TerrainDirs.DX[dir], y + TerrainDirs.DY[dir], z + TerrainDirs.DZ[dir], mode);
+                        x + TerrainDirs.dx(dir), y + TerrainDirs.dy(dir), z + TerrainDirs.dz(dir), mode);
             default:
                 return false;
         }

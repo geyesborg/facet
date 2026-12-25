@@ -28,7 +28,7 @@ import org.soutalab.facet.core.geometry.PackedAxisQuad;
  * real sub-rectangle / rotated UVs from the face table, and the synthetic fluid faces below
  * carry the canonical full-sprite assignment in corner order. The record's shade word is
  * the shade the face table captured from the baked quad's vertex colour (fluid faces,
- * which have no baked quad, write their facing's {@link TerrainDirs#SHADE} value - the
+ * which have no baked quad, write their facing's {@link TerrainDirs#shade(int)} value - the
  * same value the pre-fix shader derived from their axis normals).
  * <p>
  * Per-corner smooth light (ledger R-107): alongside every quad the mesher emits two ints of
@@ -683,7 +683,7 @@ public final class SectionMesher {
 
     private void greedyLayer(WorldSectionSnapshot snapshot, BlockFaceData data,
                              MesherOptions options, MeshBuffers out, int dir, int layer) {
-        int axis = TerrainDirs.AXIS[dir];
+        int axis = TerrainDirs.axis(dir);
         int uAxis = TerrainDirs.uAxis(dir);
         int vAxis = TerrainDirs.vAxis(dir);
         for (int a = 0; a < WorldSectionSnapshot.INNER; a++) {
@@ -970,7 +970,7 @@ public final class SectionMesher {
     private void emitQuad(WorldSectionSnapshot snapshot, BlockFaceData data, MesherOptions options,
                           MeshBuffers out, int dir, int layer,
                           int cellX, int cellY, int cellZ, int extentU, int extentV, long light) {
-        int axis = TerrainDirs.AXIS[dir];
+        int axis = TerrainDirs.axis(dir);
         int uAxis = TerrainDirs.uAxis(dir);
         int vAxis = TerrainDirs.vAxis(dir);
         int snapIndex = WorldSectionSnapshot.index(cellX + 1, cellY + 1, cellZ + 1);
@@ -985,11 +985,11 @@ public final class SectionMesher {
         int cornerY = cellY;
         int cornerZ = cellZ;
         if (axis == 0) {
-            cornerX = TerrainDirs.NEGATIVE[dir] ? cellX : cellX + 1;
+            cornerX = TerrainDirs.negative(dir) ? cellX : cellX + 1;
         } else if (axis == 1) {
-            cornerY = TerrainDirs.NEGATIVE[dir] ? cellY : cellY + 1;
+            cornerY = TerrainDirs.negative(dir) ? cellY : cellY + 1;
         } else {
-            cornerZ = TerrainDirs.NEGATIVE[dir] ? cellZ : cellZ + 1;
+            cornerZ = TerrainDirs.negative(dir) ? cellZ : cellZ + 1;
         }
 
         int tint = snapshot.tintAt(snapIndex, data.faceTintIndex(state, dir));
@@ -1006,12 +1006,12 @@ public final class SectionMesher {
             orientation = tile.orientation() == 0 ? 0
                     : FaceVariants.compose(tile.orientation(), orientation);
         }
-        boolean negativeFacing = TerrainDirs.NEGATIVE[dir];
+        boolean negativeFacing = TerrainDirs.negative(dir);
         int cellU = PackedAxisQuad.cellU(cellKey);
         int cellV = PackedAxisQuad.cellV(cellKey);
         int skyLight = snapshot.faceSkyLight(snapIndex, dir);
         int blockLight = snapshot.faceBlockLight(snapIndex, dir);
-        int shade = TerrainDirs.SHADE[dir];
+        int shade = TerrainDirs.shade(dir);
         int tintR = tint != WorldSectionSnapshot.NO_TINT ? (tint >>> 16) & 0xFF : 0;
         int tintG = tint != WorldSectionSnapshot.NO_TINT ? (tint >>> 8) & 0xFF : 0;
         int tintB = tint != WorldSectionSnapshot.NO_TINT ? tint & 0xFF : 0;
@@ -1180,10 +1180,10 @@ public final class SectionMesher {
      * emission-homogeneous while the column is built (see {@link #buildGrid}).
      */
     private void axisMidBlockFields(int dir, int emission) {
-        int axis = TerrainDirs.AXIS[dir];
+        int axis = TerrainDirs.axis(dir);
         int uAxis = TerrainDirs.uAxis(dir);
         int vAxis = TerrainDirs.vAxis(dir);
-        midBlockAxisValues[axis] = TerrainDirs.NEGATIVE[dir] ? 32 : -32;
+        midBlockAxisValues[axis] = TerrainDirs.negative(dir) ? 32 : -32;
         for (int cv = 0; cv <= 1; cv++) {
             for (int cu = 0; cu <= 1; cu++) {
                 midBlockAxisValues[uAxis] = cu == 0 ? 32 : -32;
@@ -1215,7 +1215,7 @@ public final class SectionMesher {
             TerrainDirs.DOWN, TerrainDirs.NORTH, TerrainDirs.NORTH};
 
     private static int dirComponent(int dir, int axis) {
-        return axis == 0 ? TerrainDirs.DX[dir] : axis == 1 ? TerrainDirs.DY[dir] : TerrainDirs.DZ[dir];
+        return axis == 0 ? TerrainDirs.dx(dir) : axis == 1 ? TerrainDirs.dy(dir) : TerrainDirs.dz(dir);
     }
 
     /**
@@ -1265,12 +1265,12 @@ public final class SectionMesher {
                                  int emission) {
         int a0 = VANILLA_CORNER_A[dir];
         int b0 = VANILLA_CORNER_B[dir];
-        int sax = signA > 0 ? TerrainDirs.DX[a0] : signA < 0 ? -TerrainDirs.DX[a0] : 0;
-        int say = signA > 0 ? TerrainDirs.DY[a0] : signA < 0 ? -TerrainDirs.DY[a0] : 0;
-        int saz = signA > 0 ? TerrainDirs.DZ[a0] : signA < 0 ? -TerrainDirs.DZ[a0] : 0;
-        int sbx = signB > 0 ? TerrainDirs.DX[b0] : signB < 0 ? -TerrainDirs.DX[b0] : 0;
-        int sby = signB > 0 ? TerrainDirs.DY[b0] : signB < 0 ? -TerrainDirs.DY[b0] : 0;
-        int sbz = signB > 0 ? TerrainDirs.DZ[b0] : signB < 0 ? -TerrainDirs.DZ[b0] : 0;
+        int sax = signA > 0 ? TerrainDirs.dx(a0) : signA < 0 ? -TerrainDirs.dx(a0) : 0;
+        int say = signA > 0 ? TerrainDirs.dy(a0) : signA < 0 ? -TerrainDirs.dy(a0) : 0;
+        int saz = signA > 0 ? TerrainDirs.dz(a0) : signA < 0 ? -TerrainDirs.dz(a0) : 0;
+        int sbx = signB > 0 ? TerrainDirs.dx(b0) : signB < 0 ? -TerrainDirs.dx(b0) : 0;
+        int sby = signB > 0 ? TerrainDirs.dy(b0) : signB < 0 ? -TerrainDirs.dy(b0) : 0;
+        int sbz = signB > 0 ? TerrainDirs.dz(b0) : signB < 0 ? -TerrainDirs.dz(b0) : 0;
         int fIndex = WorldSectionSnapshot.index(fx, fy, fz);
         int eaIndex = WorldSectionSnapshot.index(fx + sax, fy + say, fz + saz);
         int ebIndex = WorldSectionSnapshot.index(fx + sbx, fy + sby, fz + sbz);
@@ -1314,8 +1314,8 @@ public final class SectionMesher {
         int uAxis = TerrainDirs.uAxis(dir);
         int a0 = VANILLA_CORNER_A[dir];
         int b0 = VANILLA_CORNER_B[dir];
-        int axisA = TerrainDirs.AXIS[a0];
-        int axisB = TerrainDirs.AXIS[b0];
+        int axisA = TerrainDirs.axis(a0);
+        int axisB = TerrainDirs.axis(b0);
         int compA = dirComponent(a0, axisA);
         int compB = dirComponent(b0, axisB);
         int x = cellX + 1;
@@ -1331,8 +1331,8 @@ public final class SectionMesher {
             // did, and the merge key's exact-agreement rule keeps these flat
             // fields from ever merging with a smooth neighbour's.)
             int center = sampleLight(snapshot, WorldSectionSnapshot.index(
-                    x + TerrainDirs.DX[dir], y + TerrainDirs.DY[dir],
-                    z + TerrainDirs.DZ[dir]), emission);
+                    x + TerrainDirs.dx(dir), y + TerrainDirs.dy(dir),
+                    z + TerrainDirs.dz(dir)), emission);
             int flat = ((center & 0xFF) * 4) | (((center >> 8) * 4) << 6) | (15 << 12);
             long fields = 0L;
             for (int slot = 0; slot < 4; slot++) {
@@ -1341,7 +1341,7 @@ public final class SectionMesher {
             return fields;
         }
         int fIndex = WorldSectionSnapshot.index(
-                x + TerrainDirs.DX[dir], y + TerrainDirs.DY[dir], z + TerrainDirs.DZ[dir]);
+                x + TerrainDirs.dx(dir), y + TerrainDirs.dy(dir), z + TerrainDirs.dz(dir));
         int stepA = WorldSectionSnapshot.offset(a0);
         int stepB = WorldSectionSnapshot.offset(b0);
 
@@ -1480,8 +1480,8 @@ public final class SectionMesher {
         int fy = faceIndex / (WorldSectionSnapshot.SIZE * WorldSectionSnapshot.SIZE);
         int a0 = VANILLA_CORNER_A[dir];
         int b0 = VANILLA_CORNER_B[dir];
-        int axisA = TerrainDirs.AXIS[a0];
-        int axisB = TerrainDirs.AXIS[b0];
+        int axisA = TerrainDirs.axis(a0);
+        int axisB = TerrainDirs.axis(b0);
         int compA = dirComponent(a0, axisA);
         int compB = dirComponent(b0, axisB);
         for (int c = 0; c < 4; c++) {
@@ -1577,8 +1577,8 @@ public final class SectionMesher {
      * the facing cell and take that cell's light.
      */
     private static boolean quadReachesFacingBoundary(float[] positions, int dir) {
-        int axis = TerrainDirs.AXIS[dir];
-        if (TerrainDirs.NEGATIVE[dir]) {
+        int axis = TerrainDirs.axis(dir);
+        if (TerrainDirs.negative(dir)) {
             float min = Float.POSITIVE_INFINITY;
             for (int c = 0; c < 4; c++) {
                 min = Math.min(min, positions[c * 3 + axis]);
@@ -1939,9 +1939,9 @@ public final class SectionMesher {
             int tint = snapshot.tintAt(i, data.faceTintIndex(state, dir));
             int flags = tint == WorldSectionSnapshot.NO_TINT ? 0 : tintFlags(tint);
             int alpha = data.faceAlpha(state, dir);
-            int shade = TerrainDirs.SHADE[dir];
-            int normal = GeneralQuad.packNormal(TerrainDirs.DX[dir], TerrainDirs.DY[dir],
-                    TerrainDirs.DZ[dir]);
+            int shade = TerrainDirs.shade(dir);
+            int normal = GeneralQuad.packNormal(TerrainDirs.dx(dir), TerrainDirs.dy(dir),
+                    TerrainDirs.dz(dir));
             boolean flatModel = !data.modelAmbientOcclusion(state);
             int emission = data.lightValue(state);
             short aux = out.auxEnabled() ? data.mcEntityId(state) : 0;
@@ -2405,8 +2405,8 @@ public final class SectionMesher {
             }
             out.addGeneralQuad(layer, generalPositions, tex, lightWord,
                     GeneralQuad.packNormal(
-                            TerrainDirs.DX[dir], TerrainDirs.DY[dir], TerrainDirs.DZ[dir]),
-                    flags, uvs, TerrainDirs.SHADE[dir], alpha,
+                            TerrainDirs.dx(dir), TerrainDirs.dy(dir), TerrainDirs.dz(dir)),
+                    flags, uvs, TerrainDirs.shade(dir), alpha,
                     l0, l1, midU, midV, aux, midBlockFields);
             countPath(state, false);
         }
@@ -2419,7 +2419,7 @@ public final class SectionMesher {
         }
         int layer = TerrainLayer.TRANSLUCENT.ordinal();
         int normal = GeneralQuad.packNormal(0, 1, 0);
-        int shade = TerrainDirs.SHADE[TerrainDirs.UP];
+        int shade = TerrainDirs.shade(TerrainDirs.UP);
         float h = flatWaterSurfaceY;
         float[] p = generalPositions;
         for (int k = 0; k < flatWaterCount; k++) {
@@ -2455,7 +2455,7 @@ public final class SectionMesher {
             flatWaterGrid[flatWaterZ[k] * 16 + flatWaterX[k]] = k;
         }
         int normal = GeneralQuad.packNormal(0, 1, 0);
-        int shade = TerrainDirs.SHADE[TerrainDirs.UP];
+        int shade = TerrainDirs.shade(TerrainDirs.UP);
         float h = flatWaterSurfaceY;
         float[] p = generalPositions;
         for (int z = 0; z < WorldSectionSnapshot.INNER; z++) {

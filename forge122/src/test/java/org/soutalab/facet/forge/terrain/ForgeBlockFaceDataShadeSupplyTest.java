@@ -7,7 +7,6 @@ import net.minecraft.client.renderer.vertex.VertexFormat;
 import net.minecraft.util.EnumFacing;
 import org.junit.jupiter.api.Test;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -95,7 +94,7 @@ class ForgeBlockFaceDataShadeSupplyTest {
             int normal = normalInt(face.getDirectionVec().getX() * 127,
                     face.getDirectionVec().getY() * 127,
                     face.getDirectionVec().getZ() * 127);
-            assertEquals(TerrainDirs.SHADE[face.getIndex()],
+            assertEquals(TerrainDirs.shade(face.getIndex()),
                     ForgeBlockFaceData.diffuseShadeByte(quad(-1, face, true, normal)),
                     "facing " + face);
         }
@@ -134,6 +133,9 @@ class ForgeBlockFaceDataShadeSupplyTest {
     @Test
     void faceShadeTableIsTheVanillaTable() {
         // DOWN 0.5, UP 1.0, NORTH/SOUTH 0.8, WEST/EAST 0.6, as bytes over 255.
-        assertArrayEquals(new int[]{128, 255, 204, 204, 153, 153}, TerrainDirs.SHADE);
+        int[] expected = {128, 255, 204, 204, 153, 153};
+        for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
+            assertEquals(expected[dir], TerrainDirs.shade(dir), "dir " + dir);
+        }
     }
 }

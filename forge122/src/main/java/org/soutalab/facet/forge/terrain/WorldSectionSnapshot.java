@@ -524,9 +524,9 @@ public final class WorldSectionSnapshot {
                     // TerrainDirs.DOWN (0) is excluded: vanilla reads up/east/west/
                     // south/north only (see the method doc).
                     for (int dir = TerrainDirs.UP; dir < 6; dir++) {
-                        int nx = x + TerrainDirs.DX[dir];
-                        int ny = y + TerrainDirs.DY[dir];
-                        int nz = z + TerrainDirs.DZ[dir];
+                        int nx = x + TerrainDirs.dx(dir);
+                        int ny = y + TerrainDirs.dy(dir);
+                        int nz = z + TerrainDirs.dz(dir);
                         if (nx < 0 || ny < 0 || nz < 0 || nx >= SIZE || ny >= SIZE || nz >= SIZE) {
                             continue;
                         }
@@ -587,7 +587,7 @@ public final class WorldSectionSnapshot {
 
     /** The flat index offset of one step along {@code dir}. */
     public static int offset(int dir) {
-        return TerrainDirs.DX[dir] + SIZE * (TerrainDirs.DZ[dir] + SIZE * TerrainDirs.DY[dir]);
+        return TerrainDirs.dx(dir) + SIZE * (TerrainDirs.dz(dir) + SIZE * TerrainDirs.dy(dir));
     }
 
     // The backing arrays, exposed for the mesher's word-parallel passes. Callers must not retain

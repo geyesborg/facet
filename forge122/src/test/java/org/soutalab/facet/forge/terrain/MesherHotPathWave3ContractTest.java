@@ -30,9 +30,9 @@ final class MesherHotPathWave3ContractTest {
 
     private static int dirComponent(int dir, int axis) {
         return switch (axis) {
-            case 0 -> TerrainDirs.DX[dir];
-            case 1 -> TerrainDirs.DY[dir];
-            default -> TerrainDirs.DZ[dir];
+            case 0 -> TerrainDirs.dx(dir);
+            case 1 -> TerrainDirs.dy(dir);
+            default -> TerrainDirs.dz(dir);
         };
     }
 
@@ -41,12 +41,12 @@ final class MesherHotPathWave3ContractTest {
                                            int emission) {
         int a0 = VANILLA_CORNER_A[dir];
         int b0 = VANILLA_CORNER_B[dir];
-        int sax = signA > 0 ? TerrainDirs.DX[a0] : -TerrainDirs.DX[a0];
-        int say = signA > 0 ? TerrainDirs.DY[a0] : -TerrainDirs.DY[a0];
-        int saz = signA > 0 ? TerrainDirs.DZ[a0] : -TerrainDirs.DZ[a0];
-        int sbx = signB > 0 ? TerrainDirs.DX[b0] : -TerrainDirs.DX[b0];
-        int sby = signB > 0 ? TerrainDirs.DY[b0] : -TerrainDirs.DY[b0];
-        int sbz = signB > 0 ? TerrainDirs.DZ[b0] : -TerrainDirs.DZ[b0];
+        int sax = signA > 0 ? TerrainDirs.dx(a0) : -TerrainDirs.dx(a0);
+        int say = signA > 0 ? TerrainDirs.dy(a0) : -TerrainDirs.dy(a0);
+        int saz = signA > 0 ? TerrainDirs.dz(a0) : -TerrainDirs.dz(a0);
+        int sbx = signB > 0 ? TerrainDirs.dx(b0) : -TerrainDirs.dx(b0);
+        int sby = signB > 0 ? TerrainDirs.dy(b0) : -TerrainDirs.dy(b0);
+        int sbz = signB > 0 ? TerrainDirs.dz(b0) : -TerrainDirs.dz(b0);
         int fIndex = WorldSectionSnapshot.index(fx, fy, fz);
         int eaIndex = WorldSectionSnapshot.index(fx + sax, fy + say, fz + saz);
         int ebIndex = WorldSectionSnapshot.index(fx + sbx, fy + sby, fz + sbz);
@@ -77,8 +77,8 @@ final class MesherHotPathWave3ContractTest {
         int uAxis = TerrainDirs.uAxis(dir);
         int a0 = VANILLA_CORNER_A[dir];
         int b0 = VANILLA_CORNER_B[dir];
-        int axisA = TerrainDirs.AXIS[a0];
-        int axisB = TerrainDirs.AXIS[b0];
+        int axisA = TerrainDirs.axis(a0);
+        int axisB = TerrainDirs.axis(b0);
         int compA = dirComponent(a0, axisA);
         int compB = dirComponent(b0, axisB);
         int x = cellX + 1;
@@ -94,7 +94,7 @@ final class MesherHotPathWave3ContractTest {
                 int signA = (axisA == uAxis ? signU : signV) * compA;
                 int signB = (axisB == uAxis ? signU : signV) * compB;
                 int field = refCornerLightField(snapshot, data,
-                        x + TerrainDirs.DX[dir], y + TerrainDirs.DY[dir], z + TerrainDirs.DZ[dir],
+                        x + TerrainDirs.dx(dir), y + TerrainDirs.dy(dir), z + TerrainDirs.dz(dir),
                         dir, signA, signB, emission);
                 fields |= (field & 0xFFFFL) << (16 * (cu + 2 * cv));
             }

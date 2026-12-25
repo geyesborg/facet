@@ -17,21 +17,56 @@ public final class TerrainDirs {
     public static final int COUNT = 6;
 
     /** Cell offset per direction, in snapshot coordinates. */
-    public static final int[] DX = {0, 0, 0, 0, -1, 1};
-    public static final int[] DY = {-1, 1, 0, 0, 0, 0};
-    public static final int[] DZ = {0, 0, -1, 1, 0, 0};
+    private static final int[] DX = {0, 0, 0, 0, -1, 1};
+    private static final int[] DY = {-1, 1, 0, 0, 0, 0};
+    private static final int[] DZ = {0, 0, -1, 1, 0, 0};
 
     /** PackedAxisQuad axis per direction: 0 = X, 1 = Y, 2 = Z. */
-    public static final int[] AXIS = {1, 1, 2, 2, 0, 0};
+    private static final int[] AXIS = {1, 1, 2, 2, 0, 0};
 
     /** Whether the direction faces the axis' negative side. */
-    public static final boolean[] NEGATIVE = {true, false, true, false, true, false};
+    private static final boolean[] NEGATIVE = {true, false, true, false, true, false};
 
     /**
      * The vanilla directional shade per direction as a fixed-point byte (0..255): down 0.5,
      * up 1.0, north/south 0.8, west/east 0.6, rounded to the nearest byte.
      */
-    public static final int[] SHADE = {128, 255, 204, 204, 153, 153};
+    private static final int[] SHADE = {128, 255, 204, 204, 153, 153};
+
+    // The tables above stay private and are never handed out: one stray write to a
+    // public array would move every mesher/snapshot reader at once. These accessors
+    // are the only read path; each is a plain indexed read, so an out-of-range
+    // direction refuses exactly as array indexing did.
+
+    /** Cell X offset for a direction. */
+    public static int dx(int dir) {
+        return DX[dir];
+    }
+
+    /** Cell Y offset for a direction. */
+    public static int dy(int dir) {
+        return DY[dir];
+    }
+
+    /** Cell Z offset for a direction. */
+    public static int dz(int dir) {
+        return DZ[dir];
+    }
+
+    /** PackedAxisQuad axis for a direction: 0 = X, 1 = Y, 2 = Z. */
+    public static int axis(int dir) {
+        return AXIS[dir];
+    }
+
+    /** Whether a direction faces its axis' negative side. */
+    public static boolean negative(int dir) {
+        return NEGATIVE[dir];
+    }
+
+    /** The vanilla directional shade byte (0..255) for a direction. */
+    public static int shade(int dir) {
+        return SHADE[dir];
+    }
 
     private TerrainDirs() {
     }
