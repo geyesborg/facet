@@ -12,7 +12,12 @@ public record FrameContext(long frameId, int tickCount, float partialTicks) {
         if (frameId < 0L) {
             throw new IllegalArgumentException("frameId must not be negative");
         }
-        if (partialTicks < 0.0f || partialTicks >= 1.0f) {
+        // Written as the negation of the range so NaN is refused too:
+        // both comparisons in the direct form are false for NaN, so a
+        // NaN partial tick froze into the context every native call is
+        // allowed to assume is in [0, 1), and poisoned the uniforms
+        // packed from it instead of failing where the frame was named.
+        if (!(partialTicks >= 0.0f && partialTicks < 1.0f)) {
             throw new IllegalArgumentException("partialTicks must be in [0, 1): " + partialTicks);
         }
     }
