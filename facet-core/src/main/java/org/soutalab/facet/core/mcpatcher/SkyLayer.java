@@ -143,60 +143,98 @@ public final class SkyLayer {
             if (raw == null || isAsciiBlank(raw)) {
                 return of(BlendMode.ADD);
             }
-            String trimmed = asciiTrim(raw);
-            String lower = trimmed.toLowerCase(Locale.ROOT);
-            switch (lower) {
-                case "alpha" -> { return of(BlendMode.ALPHA); }
-                case "add" -> { return of(BlendMode.ADD); }
-                case "subtract" -> { return of(BlendMode.SUBTRACT); }
-                case "multiply" -> { return of(BlendMode.MULTIPLY); }
-                case "dodge" -> { return of(BlendMode.DODGE); }
-                case "burn" -> { return of(BlendMode.BURN); }
-                case "screen" -> { return of(BlendMode.SCREEN); }
-                case "overlay" -> { return of(BlendMode.OVERLAY); }
-                case "replace" -> { return of(BlendMode.REPLACE); }
-                // color/none are honoured in both profiles (#2746 ruling):
-                // the consumer already implements both, and a pack shipping
-                // MCPatcher-era names under optifine/ paths authored that
-                // render. custom stays gated - it is a different mechanism,
-                // not an alias.
-                case "color" -> { return of(BlendMode.COLOR); }
-                case "none" -> { return of(BlendMode.NONE); }
-                default -> {
-                    String[] parts = splitWhitespace(trimmed);
-                    if (parts.length == 2) {
-                        try {
-                            int src = parsePlainInt(parts[0]);
-                            int dst = parsePlainInt(parts[1]);
-                            if (MCPATCHER_SOURCE_FACTORS.contains(src)
-                                    && MCPATCHER_DESTINATION_FACTORS.contains(dst)) {
-                                if (profile == Profile.MCPATCHER) {
-                                    return custom(src, dst);
-                                }
-                                // The numeric form follows the named mode it
-                                // duplicates (#2746 ruling). A pair that
-                                // duplicates no named mode stays gated and
-                                // is named in the warning.
-                                BlendMode duplicate = namedDuplicate(src, dst);
-                                if (duplicate != null) {
-                                    return of(duplicate);
-                                }
-                                warnings.add("blend=" + src + " " + dst
-                                        + " is a MCPatcher-only custom blend;"
-                                        + " falling back to add in OPTIFINE_G5");
-                                return of(BlendMode.ADD);
-                            }
-                        } catch (NumberFormatException ignored) {
-                            // fall through to invalid
+            // Match the named modes in place on the ASCII-trimmed
+            // bounds: the old form materialised the trimmed copy and
+            // its Locale.ROOT lower-cased copy of every blend value
+            // just to switch on it. ASCII-only matching keeps the
+            // same rulings - the only non-ASCII character whose ROOT
+            // lower-case is a plain ASCII letter is the Kelvin sign
+            // (to k), and no blend name contains k, so long-s,
+            // dotless-i and dotted-capital-I spellings still miss
+            // like any other mistyped name. The trimmed string is
+            // only built on the numeric/unknown path below, which
+            // splits and names it.
+            int start = 0;
+            int end = raw.length();
+            while (start < end && isAsciiWhitespace(raw.charAt(start))) {
+                start++;
+            }
+            while (end > start && isAsciiWhitespace(raw.charAt(end - 1))) {
+                end--;
+            }
+            BlendMode named = namedMode(raw, start, end);
+            if (named != null) {
+                return of(named);
+            }
+            String trimmed = raw.substring(start, end);
+            String[] parts = splitWhitespace(trimmed);
+            if (parts.length == 2) {
+                try {
+                    int src = parsePlainInt(parts[0]);
+                    int dst = parsePlainInt(parts[1]);
+                    if (MCPATCHER_SOURCE_FACTORS.contains(src)
+                            && MCPATCHER_DESTINATION_FACTORS.contains(dst)) {
+                        if (profile == Profile.MCPATCHER) {
+                            return custom(src, dst);
                         }
+                        // The numeric form follows the named mode it
+                        // duplicates (#2746 ruling). A pair that
+                        // duplicates no named mode stays gated and
+                        // is named in the warning.
+                        BlendMode duplicate = namedDuplicate(src, dst);
+                        if (duplicate != null) {
+                            return of(duplicate);
+                        }
+                        warnings.add("blend=" + src + " " + dst
+                                + " is a MCPatcher-only custom blend;"
+                                + " falling back to add in OPTIFINE_G5");
+                        return of(BlendMode.ADD);
                     }
-                    if (profile == Profile.MCPATCHER) {
-                        return null;
-                    }
-                    warnings.add("unknown blend '" + trimmed + "'; falling back to add");
-                    return of(BlendMode.ADD);
+                } catch (NumberFormatException ignored) {
+                    // fall through to invalid
                 }
             }
+            if (profile == Profile.MCPATCHER) {
+                return null;
+            }
+            warnings.add("unknown blend '" + trimmed + "'; falling back to add");
+            return of(BlendMode.ADD);
+        }
+
+        /**
+         * The named blend mode the trimmed bounds spell, in any ASCII
+         * case, or {@code null} when they spell none. color/none are
+         * honoured in both profiles (#2746 ruling): the consumer
+         * already implements both, and a pack shipping MCPatcher-era
+         * names under optifine/ paths authored that render. custom
+         * stays gated - it is a different mechanism, not an alias.
+         */
+        private static BlendMode namedMode(String raw, int start, int end) {
+            return switch (end - start) {
+                case 3 -> regionMatchesAsciiIgnoreCase(raw, start, "add")
+                        ? BlendMode.ADD : null;
+                case 4 -> regionMatchesAsciiIgnoreCase(raw, start, "burn")
+                        ? BlendMode.BURN
+                        : regionMatchesAsciiIgnoreCase(raw, start, "none")
+                                ? BlendMode.NONE : null;
+                case 5 -> regionMatchesAsciiIgnoreCase(raw, start, "alpha")
+                        ? BlendMode.ALPHA
+                        : regionMatchesAsciiIgnoreCase(raw, start, "dodge")
+                                ? BlendMode.DODGE
+                                : regionMatchesAsciiIgnoreCase(raw, start, "color")
+                                        ? BlendMode.COLOR : null;
+                case 6 -> regionMatchesAsciiIgnoreCase(raw, start, "screen")
+                        ? BlendMode.SCREEN : null;
+                case 7 -> regionMatchesAsciiIgnoreCase(raw, start, "overlay")
+                        ? BlendMode.OVERLAY
+                        : regionMatchesAsciiIgnoreCase(raw, start, "replace")
+                                ? BlendMode.REPLACE : null;
+                case 8 -> regionMatchesAsciiIgnoreCase(raw, start, "subtract")
+                        ? BlendMode.SUBTRACT
+                        : regionMatchesAsciiIgnoreCase(raw, start, "multiply")
+                                ? BlendMode.MULTIPLY : null;
+                default -> null;
+            };
         }
 
         /**
