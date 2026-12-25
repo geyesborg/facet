@@ -101,8 +101,17 @@ final class PackShadowRebuildBudget {
             if (this.rebuildNanos > this.rebuildTargetNanos) {
                 this.allowance = Math.max(MIN_ALLOWANCE, this.allowance / 2);
             } else if (this.rebuildNanos < this.rebuildTargetNanos / 4) {
-                this.allowance = Math.min(this.rebuildCap,
-                        this.allowance + Math.max(1, this.allowance / 4));
+                // Grow by a quarter of the allowance, but never past the cap:
+                // adding the quarter first wraps negative when a huge cap
+                // (the cap property accepts any positive int) puts the
+                // allowance near Integer.MAX_VALUE, and Math.min then kept
+                // that negative allowance - budgeted rebuilds deferred for
+                // good, since a window with no rebuilds carries no signal
+                // to adapt it back. The headroom to the cap cannot overflow:
+                // the allowance never exceeds the cap.
+                int growth = Math.min(this.rebuildCap - this.allowance,
+                        Math.max(1, this.allowance / 4));
+                this.allowance += growth;
             }
         }
         this.framesInWindow = 0;
