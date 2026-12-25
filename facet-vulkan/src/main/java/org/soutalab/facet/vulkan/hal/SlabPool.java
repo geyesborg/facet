@@ -1,11 +1,14 @@
 package org.soutalab.facet.vulkan.hal;
 
+import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.longs.Long2LongMap;
+import it.unimi.dsi.fastutil.longs.Long2LongRBTreeMap;
+import it.unimi.dsi.fastutil.longs.Long2LongSortedMap;
+import it.unimi.dsi.fastutil.longs.LongIterator;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.function.LongSupplier;
 
 /**
@@ -126,11 +129,20 @@ public final class SlabPool {
     /** Paged size at or above which a request counts as large; never below one page. */
     private final long largeRequestThresholdBytes;
 
-    /** Free runs per slab, keyed by start offset; the value is the run length in bytes. */
-    private final List<TreeMap<Long, Long>> freeRunsBySlab = new ArrayList<TreeMap<Long, Long>>();
+    /**
+     * Free runs per slab, keyed by start offset; the value is the run length in bytes. Primitive
+     * sorted maps (#1822 seat 95): every allocate splits a run (one remove, up to two puts) and
+     * every release merges one back (floor probe, get, up to two removes, one put), and offsets
+     * and lengths are page multiples far outside the {@code Long} cache, so the boxed
+     * {@code TreeMap<Long, Long>} allocated a {@code Long} per key and value on the staging
+     * churn path. Run lengths are always positive - a slab starts whole, splits keep only
+     * positive remainders, merges sum positives - so the map's 0 default return is an exact
+     * absent answer for the after-run probe in {@link #insertFreeRun}.
+     */
+    private final List<Long2LongRBTreeMap> freeRunsBySlab = new ArrayList<Long2LongRBTreeMap>();
 
     /** Size band per slab, in the same index order as {@link #freeRunsBySlab}; set when the slab is created. */
-    private final List<Integer> bandBySlab = new ArrayList<Integer>();
+    private final IntArrayList bandBySlab = new IntArrayList();
 
     /** Every allocation whose bytes are still counted as used, including ones pending a deferred release. */
     private final Set<Allocation> live = new HashSet<Allocation>();
@@ -381,10 +393,12 @@ public final class SlabPool {
     /** Length of the longest single free run in any slab; 0 when there are no slabs or no free bytes. */
     public synchronized long largestFreeRun() {
         long largest = 0L;
-        for (TreeMap<Long, Long> runs : this.freeRunsBySlab) {
-            for (Long length : runs.values()) {
-                if (length.longValue() > largest) {
-                    largest = length.longValue();
+        for (Long2LongRBTreeMap runs : this.freeRunsBySlab) {
+            LongIterator lengths = runs.values().iterator();
+            while (lengths.hasNext()) {
+                long length = lengths.nextLong();
+                if (length > largest) {
+                    largest = length;
                 }
             }
         }
@@ -415,7 +429,7 @@ public final class SlabPool {
             // Size-class scan direction: large and chunk requests walk the slabs newest first, small ones
             // oldest first.
             int slab = tailFirst ? slabCount - 1 - index : index;
-            int slabBand = this.bandBySlab.get(slab).intValue();
+            int slabBand = this.bandBySlab.getInt(slab);
             if (band >= 0 && slabBand != band) {
                 continue;
             }
@@ -424,18 +438,18 @@ public final class SlabPool {
                 // A sub-chunk placement would pin a page inside a chunk and break the whole-chunk invariant.
                 continue;
             }
-            TreeMap<Long, Long> runs = this.freeRunsBySlab.get(slab);
+            Long2LongRBTreeMap runs = this.freeRunsBySlab.get(slab);
             // Two phases over the slab's runs (earlyS7 rank 4): the scan only reads -
-            // a TreeMap's entry set cannot be structurally modified while it is being
+            // a sorted map's entry set cannot be structurally modified while it is being
             // iterated, which is why this used to copy the entries into a list per
             // scan. The winning run is settled first and split only after the scan
             // has stopped, so the copy is gone and the fit is the same first fit.
             long fitStart = -1L;
             long fitEnd = 0L;
             long fitOffset = 0L;
-            for (Map.Entry<Long, Long> run : runs.entrySet()) {
-                long runStart = run.getKey().longValue();
-                long runEnd = runStart + run.getValue().longValue();
+            for (Long2LongMap.Entry run : runs.long2LongEntrySet()) {
+                long runStart = run.getLongKey();
+                long runEnd = runStart + run.getLongValue();
                 long offset = chunkSlab
                         ? chunkOffset(runStart, runEnd, alignment)
                         : alignUp(runStart, alignment);
@@ -448,14 +462,14 @@ public final class SlabPool {
                 break;
             }
             if (fitStart >= 0L) {
-                runs.remove(Long.valueOf(fitStart));
+                runs.remove(fitStart);
                 if (fitOffset > fitStart) {
                     // The alignment padding stays free; a later, smaller request may still fit in it.
-                    runs.put(Long.valueOf(fitStart), Long.valueOf(fitOffset - fitStart));
+                    runs.put(fitStart, fitOffset - fitStart);
                 }
                 long end = fitOffset + pagedSize;
                 if (end < fitEnd) {
-                    runs.put(Long.valueOf(end), Long.valueOf(fitEnd - end));
+                    runs.put(end, fitEnd - end);
                 }
                 Allocation allocation = new Allocation(slab, fitOffset, pagedSize, requestedSize);
                 this.live.add(allocation);
@@ -468,10 +482,10 @@ public final class SlabPool {
     }
 
     private void addSlab(int band) {
-        TreeMap<Long, Long> runs = new TreeMap<Long, Long>();
-        runs.put(Long.valueOf(0L), Long.valueOf(this.slabSizeBytes));
+        Long2LongRBTreeMap runs = new Long2LongRBTreeMap();
+        runs.put(0L, this.slabSizeBytes);
         this.freeRunsBySlab.add(runs);
-        this.bandBySlab.add(Integer.valueOf(band));
+        this.bandBySlab.add(band);
     }
 
     private void releaseRange(Allocation allocation) {
@@ -481,20 +495,27 @@ public final class SlabPool {
     }
 
     private void insertFreeRun(int slab, long offset, long length) {
-        TreeMap<Long, Long> runs = this.freeRunsBySlab.get(slab);
+        Long2LongRBTreeMap runs = this.freeRunsBySlab.get(slab);
         long start = offset;
         long end = offset + length;
-        Map.Entry<Long, Long> before = runs.floorEntry(Long.valueOf(start));
-        if (before != null && before.getKey().longValue() + before.getValue().longValue() == start) {
-            start = before.getKey().longValue();
-            runs.remove(before.getKey());
+        // The floor run - the last run starting at or before start - is the head map's
+        // last key; fastutil 7.1's sorted map has no floorEntry. start + 1 cannot
+        // overflow: the allocation being returned lies inside its slab with a positive
+        // paged size, so start is at most slabSizeBytes - 1.
+        Long2LongSortedMap atOrBefore = runs.headMap(start + 1L);
+        if (!atOrBefore.isEmpty()) {
+            long beforeStart = atOrBefore.lastLongKey();
+            if (beforeStart + atOrBefore.get(beforeStart) == start) {
+                start = beforeStart;
+                runs.remove(beforeStart);
+            }
         }
-        Long after = runs.get(Long.valueOf(end));
-        if (after != null) {
-            end += after.longValue();
-            runs.remove(Long.valueOf(end - after.longValue()));
+        long after = runs.get(end);
+        if (after != 0L) {
+            end += after;
+            runs.remove(end - after);
         }
-        runs.put(Long.valueOf(start), Long.valueOf(end - start));
+        runs.put(start, end - start);
     }
 
     private void requireLive(Allocation allocation, String operation) {

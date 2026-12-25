@@ -101,7 +101,17 @@ class SlabPoolSummaryInstrumentsTest {
         for (java.lang.reflect.Field field : target.getClass().getDeclaredFields()) {
             Class<?> type = field.getType();
             Object empty = null;
-            if (java.util.List.class.isAssignableFrom(type)) {
+            if ((java.util.Collection.class.isAssignableFrom(type)
+                    || java.util.Map.class.isAssignableFrom(type))
+                    && !type.isInterface()
+                    && !java.lang.reflect.Modifier.isAbstract(type.getModifiers())) {
+                // A concrete table type initialises as itself: the pool's primitive
+                // IntArrayList band table (#1822 seat 95) is a List, but an ArrayList
+                // cannot be set into that field.
+                java.lang.reflect.Constructor<?> ctor = type.getDeclaredConstructor();
+                ctor.setAccessible(true);
+                empty = ctor.newInstance();
+            } else if (java.util.List.class.isAssignableFrom(type)) {
                 empty = new ArrayList<>();
             } else if (java.util.Set.class.isAssignableFrom(type)) {
                 empty = new java.util.HashSet<>();
