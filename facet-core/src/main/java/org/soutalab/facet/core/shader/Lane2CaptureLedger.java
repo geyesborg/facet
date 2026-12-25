@@ -9,6 +9,7 @@ import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * The Lane 2 capture ledger: the pure accounting half of the Lane2Windows wiring
@@ -611,6 +612,11 @@ public final class Lane2CaptureLedger {
 
     /** Consumes one input in the main view as skipped under a named reason. */
     public boolean consumeSkippedMain(long id, SkipReason reason) {
+        // Validate before any mark lands: dereferencing the reason only
+        // after markConsumed succeeded left the input consumed with no
+        // skipped counter when the reason was null, so the conservation
+        // law broke and a retry read as a duplicate.
+        Objects.requireNonNull(reason, "reason");
         if (refuseShadowOnlyForMain(id)) {
             return false;
         }
@@ -632,6 +638,7 @@ public final class Lane2CaptureLedger {
 
     /** Consumes one input in the shadow window as skipped under a named reason. */
     public boolean consumeSkippedShadow(long id, SkipReason reason) {
+        Objects.requireNonNull(reason, "reason");
         if (markConsumed(consumedShadow, id)) {
             skippedShadow[reason.ordinal()]++;
             return true;
