@@ -124,10 +124,31 @@ public final class PropertiesTokenizer {
 		return text.substring(start, end);
 	}
 
-	/** ASCII-only lower-casing: {@code String.toLowerCase} also folds the Kelvin sign to {@code k}. */
-	private static String asciiLower(String value) {
-		StringBuilder out = new StringBuilder(value.length());
+	/**
+	 * ASCII-only lower-casing: {@code String.toLowerCase} also folds the
+	 * Kelvin sign to {@code k}. State property keys and values in a
+	 * pack's block.properties are already lowercase in the common case,
+	 * so scan first and hand the input back unchanged when no ASCII
+	 * uppercase is present instead of building a StringBuilder and a
+	 * fresh String for every key, value and alternate token; the folded
+	 * result is character-identical when uppercase is present.
+	 * Package-private for the contract test.
+	 */
+	static String asciiLower(String value) {
+		int firstUpper = -1;
 		for (int i = 0; i < value.length(); i++) {
+			char c = value.charAt(i);
+			if (c >= 'A' && c <= 'Z') {
+				firstUpper = i;
+				break;
+			}
+		}
+		if (firstUpper < 0) {
+			return value;
+		}
+		StringBuilder out = new StringBuilder(value.length());
+		out.append(value, 0, firstUpper);
+		for (int i = firstUpper; i < value.length(); i++) {
 			char c = value.charAt(i);
 			out.append(c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c);
 		}
