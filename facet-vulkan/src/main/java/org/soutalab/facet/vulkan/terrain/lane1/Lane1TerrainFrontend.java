@@ -1,5 +1,6 @@
 package org.soutalab.facet.vulkan.terrain.lane1;
 
+import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.VK10;
@@ -756,7 +757,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private final TerrainStageProgram[] axisNoLightPrograms = new TerrainStageProgram[KIND_COUNT];
     private final TerrainStageProgram[] generalNoLightPrograms = new TerrainStageProgram[KIND_COUNT];
     private final Map<Long, Long> shaderModules = new HashMap<>();
-    private final Map<PipelineKey, Long> pipelines = new HashMap<>();
+    // Primitive-valued (#1822 perf seat 103): pipelineFor probes this table
+    // per terrain pass per frame through the reusable pipelineLookup key, so
+    // a boxed HashMap<PipelineKey, Long> unboxed the retained handle on
+    // every hit. Absent answers 0; a cached 0 stays distinguishable through
+    // the containsKey probe pipelineFor runs only on a 0 answer.
+    private final Object2LongOpenHashMap<PipelineKey> pipelines = new Object2LongOpenHashMap<>();
 
     /** The one reusable shell stream handed to the draw stage by {@link #recordPass}. */
     private final ShellStream shellStream = new ShellStream();
@@ -938,7 +944,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * all. Stored copies are never mutated after insertion. Same seat shape as
      * {@code VulkanDirectGlSink}'s PipelineKey.
      */
-    private static final class PipelineKey {
+    // Package-private so the contract test can execute the probe/snapshot
+    // shape against a primitive table without a Vulkan device.
+    static final class PipelineKey {
         private int colorFormat;
         private int depthFormat;
         private int kindOrdinal;
@@ -6353,8 +6361,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         boolean noDynLight = program == axisNoLightPrograms[kindOrdinal]
                 || program == generalNoLightPrograms[kindOrdinal];
         pipelineLookup.set(colorFormat, depthFormat, kindOrdinal, general, reversedDepth, noDynLight);
-        Long cached = pipelines.get(pipelineLookup);
-        if (cached != null) {
+        long cached = pipelines.getLong(pipelineLookup);
+        if (cached != 0L || pipelines.containsKey(pipelineLookup)) {
             return cached;
         }
         PipelineKey key = pipelineLookup.copy();
