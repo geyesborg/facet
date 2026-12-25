@@ -62,6 +62,12 @@ public class CompatibilityTransformer {
         "float cloud_movement = (iris_worldTimeSmooth + mod(worldDay,100)*24000.0) / 24.0 * Cloud_Speed;";
 
     static String patchCaveSkyholeClouds(String fragment) {
+        // Every neutralization pattern requires the literal "skyhole", so its
+        // absence proves none of the three scans can match; skip them (and the
+        // copies replaceAll makes) on the common fragment that never mentions it.
+        if (!fragment.contains("skyhole")) {
+            return fragment;
+        }
         // Neutralize each skyhole factor in turn: rgb scale, alpha mix, sky color term.
         Object[][] neutralizations = {
             {CLOUD_RGB_SKYHOLE, "VolumetricClouds.rgb *= 1.0;"},
