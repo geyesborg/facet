@@ -57,19 +57,28 @@ public final class CustomColors {
         }
     }
 
+    // Enum.values() clones its array on every call, and this class
+    // asked seven times over: five table lengths per instance, the
+    // parse() loop, and isHonoured() once per property key in the
+    // unsupported-key scan. Cache the one array instead. It is
+    // private, never returned and never written, so sharing it
+    // cannot move a channel or let a caller reorder the enum; the
+    // tables below stay ordinal-indexed exactly as before.
+    private static final Channel[] CHANNELS = Channel.values();
+
     // Channel is a 3-value enum, so its tables are ordinal-indexed
     // arrays: resolve() runs per grass/foliage/water block on the
     // IBlockColor path and should not hash-probe HashMaps keyed by
     // an enum it already holds. A fixed colour is -1 when absent:
     // parseHex only yields 0..0xFFFFFF, so -1 cannot collide with a
     // declared colour, including a declared 000000.
-    private final int[] fixed = new int[Channel.values().length];
-    private final String[] palettePaths = new String[Channel.values().length];
-    private final String[] fixedNamePalettePaths = new String[Channel.values().length];
+    private final int[] fixed = new int[CHANNELS.length];
+    private final String[] palettePaths = new String[CHANNELS.length];
+    private final String[] fixedNamePalettePaths = new String[CHANNELS.length];
     @SuppressWarnings("unchecked")
     private final Map<String, Integer>[] biomeFixed =
-            new Map[Channel.values().length];
-    private final Colormap[] palettes = new Colormap[Channel.values().length];
+            new Map[CHANNELS.length];
+    private final Colormap[] palettes = new Colormap[CHANNELS.length];
     // Slots filled across fixed/palettePaths/fixedNamePalettePaths/
     // biomeFixed, counted on each empty-to-filled transition so
     // isEmpty() stays O(1) on the per-block path. Installed palettes
@@ -87,7 +96,7 @@ public final class CustomColors {
 
     public static CustomColors parse(McPatcherProperties props) {
         CustomColors out = new CustomColors();
-        for (Channel channel : Channel.values()) {
+        for (Channel channel : CHANNELS) {
             Integer colour = parseHex(value(props, channel.key));
             if (colour != null) {
                 out.fixed[channel.ordinal()] = colour;
@@ -477,7 +486,7 @@ public final class CustomColors {
     }
 
     private boolean isHonoured(String key, String value) {
-        for (Channel channel : Channel.values()) {
+        for (Channel channel : CHANNELS) {
             if (equalsAsciiIgnoreCase(key, channel.key)) {
                 return parseHex(value) != null;
             }
