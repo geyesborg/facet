@@ -7,6 +7,8 @@ import org.antlr.v4.runtime.ParserRuleContext;
 import org.taumc.glsl.Transformer;
 import org.taumc.glsl.grammar.GLSLParser;
 
+import java.util.List;
+
 /**
  * Turns the per-draw entity uniforms into values read from the {@code iris_Entity} vertex attribute, so a
  * single draw can carry a different entity, block entity and item id for every vertex.
@@ -26,8 +28,11 @@ import org.taumc.glsl.grammar.GLSLParser;
  */
 class EntityPatcher {
 
-    private static final String[] ID_NAMES = { "entityId", "blockEntityId" };
-    private static final String[] ID_COMPONENTS = { ".x", ".y" };
+    // Frozen parallel tables: ID_COMPONENTS[i] is the iris_entityInfo component
+    // ID_NAMES[i] is assigned from, so neither table may be rewritten through a
+    // held reference and misalign a name with another id's component.
+    private static final List<String> ID_NAMES = List.of("entityId", "blockEntityId");
+    private static final List<String> ID_COMPONENTS = List.of(".x", ".y");
 
     public static void patchEntityId(Transformer transformer, AttributeParameters parameters) {
         final String geometryIn = parameters.hasTesselation ? "iris_entityInfoTES" : "iris_entityInfo";
@@ -39,8 +44,8 @@ class EntityPatcher {
         };
 
         final StringBuilder assignments = new StringBuilder();
-        for (int i = 0; i < ID_NAMES.length; i++) {
-            final String name = ID_NAMES[i];
+        for (int i = 0; i < ID_NAMES.size(); i++) {
+            final String name = ID_NAMES.get(i);
             final GLSLParser.Typeless_declarationContext global = topLevelDeclarator(transformer, name);
             if (!transformer.containsCall(name)) {
                 // Declared but unused in this stage: a uniform declaration must still be
@@ -59,7 +64,7 @@ class EntityPatcher {
                 removeUniformDeclaration(transformer, global, name);
             }
             transformer.injectVariable("int " + name + ";");
-            assignments.append(name).append(" = ").append(info).append(ID_COMPONENTS[i]).append("; ");
+            assignments.append(name).append(" = ").append(info).append(ID_COMPONENTS.get(i)).append("; ");
         }
 
         if (parameters.type != ShaderType.VERTEX && assignments.length() > 0) {
