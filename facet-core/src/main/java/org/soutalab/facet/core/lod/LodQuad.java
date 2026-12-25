@@ -68,29 +68,24 @@ public record LodQuad(int word0, int word1, int word2) {
             int x, int z, int y, int axis, boolean negFace, int extU, int extV,
             int colorR, int colorG, int colorB, int alpha6, boolean isWater, boolean isEmissive,
             int skyLight, int blockLight, int ao4corners, int materialClass, int subChunkMaskBit) {
-        requireRange("x", x, 0, 31);
-        requireRange("z", z, 0, 31);
-        requireRange("y", y, 0, 255);
-        requireRange("axis", axis, 0, 2);
-        requireRange("extU", extU, 1, 32);
-        requireRange("extV", extV, 1, 64);
-        requireRange("colorR", colorR, 0, 255);
-        requireRange("colorG", colorG, 0, 255);
-        requireRange("colorB", colorB, 0, 255);
-        requireRange("alpha6", alpha6, 0, MAX_ALPHA_6);
-        requireRange("skyLight", skyLight, 0, 15);
-        requireRange("blockLight", blockLight, 0, 15);
-        requireRange("ao4corners", ao4corners, 0, 255);
-        requireRange("materialClass", materialClass, 0, 255);
-        requireRange("subChunkMaskBit", subChunkMaskBit, 0, 15);
-
         int w0 = packWord0(x, z, y, axis, negFace, extU, extV);
         int w1 = packWord1(colorR, colorG, colorB, alpha6, isWater, isEmissive);
         int w2 = packWord2(skyLight, blockLight, ao4corners, materialClass, subChunkMaskBit);
         return new LodQuad(w0, w1, w2);
     }
 
+    // The packers are the mesher's direct route to raw words, bypassing of().
+    // They used to mask every field, so an out-of-field value silently aliased
+    // a different quad (x=32 -> x=0, extU=0 -> extU=32, axis=3 -> the unnamed
+    // axis the compact constructor refuses). Refuse by name here, where both
+    // of() and the mesher pass; in-range packing is byte-identical.
     public static int packWord0(int x, int z, int y, int axis, boolean negFace, int extU, int extV) {
+        requireRange("x", x, 0, 31);
+        requireRange("z", z, 0, 31);
+        requireRange("y", y, 0, 255);
+        requireRange("axis", axis, 0, 2);
+        requireRange("extU", extU, 1, 32);
+        requireRange("extV", extV, 1, 64);
         return (x & 0x1F)
                 | ((z & 0x1F) << 5)
                 | ((y & 0xFF) << 10)
@@ -102,6 +97,10 @@ public record LodQuad(int word0, int word1, int word2) {
 
     public static int packWord1(int colorR, int colorG, int colorB, int alpha6,
                                 boolean isWater, boolean isEmissive) {
+        requireRange("colorR", colorR, 0, 255);
+        requireRange("colorG", colorG, 0, 255);
+        requireRange("colorB", colorB, 0, 255);
+        requireRange("alpha6", alpha6, 0, MAX_ALPHA_6);
         return (colorR & 0xFF)
                 | ((colorG & 0xFF) << 8)
                 | ((colorB & 0xFF) << 16)
@@ -112,6 +111,11 @@ public record LodQuad(int word0, int word1, int word2) {
 
     public static int packWord2(int skyLight, int blockLight, int ao4corners,
                                 int materialClass, int subChunkMaskBit) {
+        requireRange("skyLight", skyLight, 0, 15);
+        requireRange("blockLight", blockLight, 0, 15);
+        requireRange("ao4corners", ao4corners, 0, 255);
+        requireRange("materialClass", materialClass, 0, 255);
+        requireRange("subChunkMaskBit", subChunkMaskBit, 0, 15);
         return (skyLight & 0xF)
                 | ((blockLight & 0xF) << 4)
                 | ((ao4corners & 0xFF) << 8)
@@ -120,6 +124,10 @@ public record LodQuad(int word0, int word1, int word2) {
     }
 
     public static int packAo4(int c0, int c1, int c2, int c3) {
+        requireRange("c0", c0, 0, 3);
+        requireRange("c1", c1, 0, 3);
+        requireRange("c2", c2, 0, 3);
+        requireRange("c3", c3, 0, 3);
         return (c0 & 0x3) | ((c1 & 0x3) << 2) | ((c2 & 0x3) << 4) | ((c3 & 0x3) << 6);
     }
 
@@ -188,7 +196,8 @@ public record LodQuad(int word0, int word1, int word2) {
     }
 
     public int aoCorner(int cornerIndex) {
-        return (word2 >>> (8 + (cornerIndex & 0x3) * 2)) & 0x3;
+        requireRange("cornerIndex", cornerIndex, 0, 3);
+        return (word2 >>> (8 + cornerIndex * 2)) & 0x3;
     }
 
     public int materialClass() {
