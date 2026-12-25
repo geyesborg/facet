@@ -1,11 +1,8 @@
 package org.soutalab.facet.shader.shaderpack.include;
 
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.regex.Pattern;
 
 // TODO: Write tests for this
 public class AbsolutePackPath {
@@ -70,35 +67,36 @@ public class AbsolutePackPath {
 			throw new IllegalArgumentException("Not an absolute path: " + path);
 		}
 
-		String[] segments = path.split(Pattern.quote("/"));
-		List<String> parsedSegments = new ArrayList<>();
-
-		for (String segment : segments) {
-			if (segment.isEmpty() || segment.equals(".")) {
-				continue;
-			}
-
-			if (segment.equals("..")) {
-				if (!parsedSegments.isEmpty()) {
-					parsedSegments.remove(parsedSegments.size() - 1);
-				}
-			} else {
-				parsedSegments.add(segment);
-			}
-		}
-
-		if (parsedSegments.isEmpty()) {
-			return "/";
-		}
-
+		// Scan the segments in place: the split this replaces compiled
+		// Pattern.quote("/") and allocated the segment array plus every
+		// segment string on each normalisation. Empty and "." segments
+		// drop, ".." pops the last kept segment (clamped at the root),
+		// and kept segments append from their bounds, so the result is
+		// the split's exactly.
 		StringBuilder normalized = new StringBuilder();
-
-		for (String segment : parsedSegments) {
-			normalized.append('/');
-			normalized.append(segment);
+		int start = 0;
+		while (start <= path.length()) {
+			int slash = path.indexOf('/', start);
+			int end = slash < 0 ? path.length() : slash;
+			int length = end - start;
+			if (length == 2 && path.charAt(start) == '.'
+					&& path.charAt(start + 1) == '.') {
+				int lastSlash = normalized.lastIndexOf("/");
+				if (lastSlash >= 0) {
+					normalized.setLength(lastSlash);
+				}
+			} else if (length > 0
+					&& !(length == 1 && path.charAt(start) == '.')) {
+				normalized.append('/');
+				normalized.append(path, start, end);
+			}
+			if (slash < 0) {
+				break;
+			}
+			start = slash + 1;
 		}
 
-		return normalized.toString();
+		return normalized.isEmpty() ? "/" : normalized.toString();
 	}
 
 	@Override
