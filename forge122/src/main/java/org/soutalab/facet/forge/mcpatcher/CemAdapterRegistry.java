@@ -370,14 +370,24 @@ public final class CemAdapterRegistry {
             // with the field[index] spelling (blaze sticks, ghast tentacles).
             String fieldName = e.getValue();
             int index = -1;
+            boolean indexed = false;
             int bracket = fieldName.indexOf('[');
             if (bracket > 0 && fieldName.endsWith("]")) {
                 try {
                     index = Integer.parseInt(fieldName.substring(bracket + 1, fieldName.length() - 1));
+                    indexed = true;
                     fieldName = fieldName.substring(0, bracket);
                 } catch (NumberFormatException ex) {
                     index = -1;
                 }
+            }
+            // A parsed negative index is not the unindexed spelling: -1 is
+            // also the no-bracket sentinel below, so "bipedHead[-1]" used
+            // to strip to the scalar field and resolve as if no index had
+            // been written (any negative did). Skip the part, as an
+            // out-of-range positive index already does.
+            if (indexed && index < 0) {
+                continue;
             }
             Field field = findField(model.getClass(), fieldName);
             if (field == null) {
