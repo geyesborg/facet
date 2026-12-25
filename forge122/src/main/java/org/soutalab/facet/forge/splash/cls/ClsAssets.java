@@ -12,6 +12,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import javax.imageio.ImageIO;
@@ -25,6 +26,10 @@ final class ClsAssets {
     private static final long MAX_PIXELS = 16L * 1024 * 1024;
     static final String NAMESPACE = "customloadingscreen";
     static final String DEFAULT_FONT = "minecraft:textures/font/ascii.png";
+    private static final Pattern LINE_SEPARATOR = Pattern.compile("\\R");
+    private static final Pattern ID_SEPARATOR = Pattern.compile(":");
+    private static final Pattern NAMESPACE_NAME = Pattern.compile("[a-z0-9_.-]+");
+    private static final Pattern PATH_SEPARATOR = Pattern.compile("/");
 
     interface Defaults {
         InputStream open(String namespace, String path) throws IOException;
@@ -41,7 +46,7 @@ final class ClsAssets {
         this.defaults = defaults;
         byte[] options = read(game.resolve("options.txt"), MAX_TEXT_BYTES);
         if (options == null) return;
-        for (String line : new String(options, StandardCharsets.UTF_8).split("\\R")) {
+        for (String line : LINE_SEPARATOR.split(new String(options, StandardCharsets.UTF_8))) {
             if (!line.startsWith("resourcePacks:")) continue;
             try {
                 JsonArray names = ClsScreen.readJson(line.substring("resourcePacks:".length())).getAsJsonArray();
@@ -74,7 +79,7 @@ final class ClsAssets {
 
     BufferedImage image(String id) throws IOException {
         if (images.containsKey(id)) return images.get(id);
-        String[] key = id.split(":", 2);
+        String[] key = ID_SEPARATOR.split(id, 2);
         String namespace = key.length == 2 ? key[0] : "minecraft";
         String path = key[key.length - 1];
         byte[] bytes = find(namespace, path, MAX_IMAGE_BYTES);
@@ -108,7 +113,7 @@ final class ClsAssets {
         // and read that namespace's assets instead of being rejected like
         // any other non-ASCII namespace spelling.
         namespace = asciiLower(namespace);
-        if (!namespace.matches("[a-z0-9_.-]+") || !safe(namespace) || !safe(path)) {
+        if (!NAMESPACE_NAME.matcher(namespace).matches() || !safe(namespace) || !safe(path)) {
             throw new IOException("invalid resource path");
         }
         byte[] data = read(game.resolve("config").resolve(namespace).resolve(path), limit);
@@ -149,7 +154,7 @@ final class ClsAssets {
 
     static boolean safe(String path) {
         if (path.length() > 512 || path.indexOf('\\') >= 0 || path.indexOf(':') >= 0) return false;
-        for (String part : path.split("/", -1)) {
+        for (String part : PATH_SEPARATOR.split(path, -1)) {
             if (asciiBlank(part) || part.equals(".") || part.equals("..") || part.chars().anyMatch(Character::isISOControl)) {
                 return false;
             }
