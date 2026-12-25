@@ -685,9 +685,12 @@ public class FacetConfig {
                 value == null ? 1.0 : sanitizeRate(value));
     }
 
-    /** {@return {@code blocks} clamped into the table's unit: negative means unset, never NaN}. */
+    /** {@return {@code blocks} clamped into the table's unit: negative means unset, never non-finite}. */
     private static double sanitizeLimit(double blocks) {
-        return Double.isNaN(blocks) ? -1.0 : Math.max(-1.0, blocks);
+        // +Infinity (a hand-edited 1e999 parses to it) is unset like NaN: it
+        // never culls as a limit, and Gson without special floating point
+        // values refuses to write it back on the next save.
+        return Double.isFinite(blocks) ? Math.max(-1.0, blocks) : -1.0;
     }
 
     /** {@return {@code rate} clamped into 0..1, never NaN (a NaN would make the spawn decision arbitrary)}. */

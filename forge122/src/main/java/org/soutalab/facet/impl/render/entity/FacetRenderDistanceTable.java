@@ -71,7 +71,12 @@ public final class FacetRenderDistanceTable {
     }
 
     private static double sanitize(double blocks) {
-        return Double.isNaN(blocks) ? -1.0 : Math.max(-1.0, blocks);
+        // Non-finite means unset, NaN and +Infinity alike: an infinite limit
+        // never rejects (no finite distance exceeds it) yet hasDistanceLimit
+        // answered true, so isCullingAnything stayed true and the range mixin
+        // did its per-entity work for a table that could not cull. A config
+        // value like 1e999 parses to +Infinity, so this is reachable by hand.
+        return Double.isFinite(blocks) ? Math.max(-1.0, blocks) : -1.0;
     }
 
     /**
