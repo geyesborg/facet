@@ -87,9 +87,17 @@ public record LodTileDesc(
         if (lodLevel < 0 || lodLevel > 7) {
             throw new IllegalArgumentException("lodLevel out of 0..7: " + lodLevel);
         }
+        checkNearOverlapMask16(nearOverlapMask16);
         return (lodLevel & LEVEL_MASK)
                 | (active ? FLAG_ACTIVE : 0)
-                | ((nearOverlapMask16 & NEAR_OVERLAP_MASK) << NEAR_OVERLAP_SHIFT);
+                | (nearOverlapMask16 << NEAR_OVERLAP_SHIFT);
+    }
+
+    private static void checkNearOverlapMask16(int nearOverlapMask16) {
+        if (nearOverlapMask16 < 0 || nearOverlapMask16 > NEAR_OVERLAP_MASK) {
+            throw new IllegalArgumentException(
+                    "nearOverlapMask16 out of 0..65535: " + nearOverlapMask16);
+        }
     }
 
     public static int packYBounds(int minY, int maxY) {
@@ -139,8 +147,9 @@ public record LodTileDesc(
     }
 
     public LodTileDesc withNearOverlapMask16(int mask16) {
+        checkNearOverlapMask16(mask16);
         int updated = (lodAndFlags & ~(NEAR_OVERLAP_MASK << NEAR_OVERLAP_SHIFT))
-                | ((mask16 & NEAR_OVERLAP_MASK) << NEAR_OVERLAP_SHIFT);
+                | (mask16 << NEAR_OVERLAP_SHIFT);
         return new LodTileDesc(tileOriginX, tileOriginY, tileOriginZ, updated,
                 opaqueOffset, translucentOffset, opaqueQuadCount, translucentQuadCount,
                 packedYBounds, reserved);
