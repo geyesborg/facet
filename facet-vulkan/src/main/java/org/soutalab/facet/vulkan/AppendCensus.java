@@ -2,6 +2,7 @@ package org.soutalab.facet.vulkan;
 
 import org.soutalab.facet.harness.HarnessConfig;
 
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -39,8 +40,13 @@ public final class AppendCensus {
     public static final int APP_ALPHA_SCAN = 4;
     public static final int FAMILIES = 5;
 
-    public static final String[] FAMILY_NAMES = {
-            "appReserve", "appCopyPlain", "appCopyXform", "appIndex", "appAlphaScan" };
+    /**
+     * Family names in family-index order (APP_RESERVE..APP_ALPHA_SCAN), frozen:
+     * the readout labels each accumulator row by position, so a holder rewriting
+     * an entry would silently relabel every later window's census line.
+     */
+    public static final List<String> FAMILY_NAMES = List.of(
+            "appReserve", "appCopyPlain", "appCopyXform", "appIndex", "appAlphaScan");
 
     /** Whether nanoTime timing is live: the harness {@code appendCensus} key, off by default. */
     public static final boolean TIMING = HarnessConfig.bool("appendCensus", false);
@@ -115,7 +121,7 @@ public final class AppendCensus {
                 if (f > 0) {
                     line.append(' ');
                 }
-                line.append(FAMILY_NAMES[f]).append('=')
+                line.append(FAMILY_NAMES.get(f)).append('=')
                         .append(String.format(Locale.ROOT, "%.1f", nanos[g][f] / (double) divisor))
                         .append("ns/f(c=").append(String.format(Locale.ROOT, "%.2f", calls[g][f] / (double) divisor))
                         .append(",v=").append(String.format(Locale.ROOT, "%.1f", vertices[g][f] / (double) divisor))
