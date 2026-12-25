@@ -448,28 +448,28 @@ class RandomEntitiesContractTest {
 
     @Test
     void cacheTrimsFromOver250DownTo200OldestFirstAndSupportsEvictAndClear() {
-        RandomEntityCache<String> cache = new RandomEntityCache<>();
+        RandomEntityCache<String, String> cache = new RandomEntityCache<>();
         for (int i = 0; i < 250; i++) {
-            cache.put(RandomEntityCache.key("mob/z.png", i), "v" + i);
+            cache.put("mob/z.png", i, "v" + i);
         }
         assertEquals(250, cache.size());
         // Accessing entry 0 must NOT refresh its insertion order (FIFO, not LRU).
-        assertEquals("v0", cache.get(RandomEntityCache.key("mob/z.png", 0)));
+        assertEquals("v0", cache.get("mob/z.png", 0));
 
         // Adding the 251st entry trims oldest 51 entries [0..50], keeping [51..250] (200 entries).
-        cache.put(RandomEntityCache.key("mob/z.png", 250), "v250");
+        cache.put("mob/z.png", 250, "v250");
         assertEquals(200, cache.size());
-        assertNull(cache.get(RandomEntityCache.key("mob/z.png", 0)));
-        assertNull(cache.get(RandomEntityCache.key("mob/z.png", 50)));
-        assertEquals("v51", cache.get(RandomEntityCache.key("mob/z.png", 51)));
-        assertEquals("v250", cache.get(RandomEntityCache.key("mob/z.png", 250)));
+        assertNull(cache.get("mob/z.png", 0));
+        assertNull(cache.get("mob/z.png", 50));
+        assertEquals("v51", cache.get("mob/z.png", 51));
+        assertEquals("v250", cache.get("mob/z.png", 250));
 
         // Entity-ID recycling eviction removes all textures for that entity only.
-        cache.put(RandomEntityCache.key("mob/z_eyes.png", 51), "eyes51");
+        cache.put("mob/z_eyes.png", 51, "eyes51");
         cache.evictEntity(51);
-        assertNull(cache.get(RandomEntityCache.key("mob/z.png", 51)));
-        assertNull(cache.get(RandomEntityCache.key("mob/z_eyes.png", 51)));
-        assertEquals("v52", cache.get(RandomEntityCache.key("mob/z.png", 52)));
+        assertNull(cache.get("mob/z.png", 51));
+        assertNull(cache.get("mob/z_eyes.png", 51));
+        assertEquals("v52", cache.get("mob/z.png", 52));
 
         cache.clear();
         assertEquals(0, cache.size());
