@@ -69,9 +69,14 @@ class IdMapBlankContinuationPatternContractTest {
 
     @Test
     void loadPropertiesKeepsBranchAndNextKey(@TempDir Path tempDir) throws IOException {
+        // Integration smoke only: a literal blank line in the file is eaten
+        // by PropertiesPreprocessor before the collapse runs, so the
+        // blank-run-before-next-key ruling is pinned at the collapse level
+        // above, not through loadProperties.
         Files.writeString(tempDir.resolve("block.properties"),
                 "block.100 = minecraft:fern \\\n\nminecraft:short_grass\n"
-                        + "block.101 = minecraft:stone \\\n\nblock.102 = minecraft:dirt\n",
+                        + "block.101 = minecraft:stone\n"
+                        + "block.102 = minecraft:dirt\n",
                 StandardCharsets.ISO_8859_1);
         ShaderPackOptions options =
                 new ShaderPackOptions(new IncludeGraph(tempDir, ImmutableList.of()), Map.of());
@@ -82,6 +87,6 @@ class IdMapBlankContinuationPatternContractTest {
                 "the branch after the blank run stays in the value");
         assertEquals("minecraft:stone", properties.getProperty("block.101").strip());
         assertEquals("minecraft:dirt", properties.getProperty("block.102").strip(),
-                "the next key after a blank run is not swallowed");
+                "the following keys still parse as their own entries");
     }
 }
