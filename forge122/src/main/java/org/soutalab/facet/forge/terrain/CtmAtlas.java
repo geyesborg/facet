@@ -2593,19 +2593,45 @@ public final class CtmAtlas {
     private static List<String> baseSpriteNames(String basePath) {
         var names = new ArrayList<String>(2);
         names.add(spriteName(location(basePath)));
-        String[] seg = basePath.split("/");
-        if (seg.length >= 4 && seg[0].equals("assets") && seg[2].equals("textures")) {
-            StringBuilder icon = new StringBuilder(seg[1]).append(':');
-            for (int i = 3; i < seg.length; i++) {
-                if (i > 3) {
-                    icon.append('/');
-                }
-                icon.append(seg[i]);
-            }
-            String name = icon.toString();
-            names.add(name.endsWith(".png") ? name.substring(0, name.length() - ".png".length()) : name);
+        String modelName = emissiveModelSpriteName(basePath);
+        if (modelName != null) {
+            names.add(modelName);
         }
         return names;
+    }
+
+    /**
+     * The model sprite name ({@code <namespace>:<path under textures/>}) for
+     * an {@code assets/<namespace>/textures/...} base path, or null when the
+     * path is not in that shape. Scanned in place: the old
+     * {@code split("/")} allocated a segment array and one string per
+     * segment for every emissive pair at atlas reload, only to check the
+     * first and third segments and rejoin the rest. The ruling is the
+     * split's exactly: the namespace segment may be empty, interior empty
+     * tail segments are kept, trailing separators contribute nothing (the
+     * split dropped trailing empty segments, so a tail of only separators
+     * is no tail at all), and a trailing {@code .png} is stripped.
+     */
+    static String emissiveModelSpriteName(String basePath) {
+        int first = basePath.indexOf('/');
+        int second = first < 0 ? -1 : basePath.indexOf('/', first + 1);
+        int third = second < 0 ? -1 : basePath.indexOf('/', second + 1);
+        if (first != "assets".length() || !basePath.startsWith("assets")
+                || third < 0 || third - second != "textures".length() + 1
+                || !basePath.startsWith("textures", second + 1)) {
+            return null;
+        }
+        int end = basePath.length();
+        while (end > third + 1 && basePath.charAt(end - 1) == '/') {
+            end--;
+        }
+        if (end == third + 1) {
+            return null;
+        }
+        if (end - third - 1 >= ".png".length() && basePath.startsWith(".png", end - ".png".length())) {
+            end -= ".png".length();
+        }
+        return basePath.substring(first + 1, second) + ':' + basePath.substring(third + 1, end);
     }
 
     /** A CTM mod texture with every tile's sprite found (added to {@code found}); null otherwise. */
