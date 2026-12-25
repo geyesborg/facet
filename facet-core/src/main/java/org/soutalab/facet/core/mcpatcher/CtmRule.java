@@ -240,11 +240,75 @@ public record CtmRule(
         if (v == null) {
             return fallback;
         }
-        return switch (asciiTrim(v).toLowerCase(Locale.ROOT)) {
-            case "true", "on", "yes" -> true;
-            case "false", "off", "no" -> false;
-            default -> fallback;
-        };
+        int keyword = booleanKeyword(v);
+        return keyword < 0 ? fallback : keyword == 1;
+    }
+
+    /**
+     * The boolean keyword a value spells: 1 for {@code true}/{@code on}/
+     * {@code yes}, 0 for {@code false}/{@code off}/{@code no}, -1 for
+     * anything else. Compared in place on the ASCII trim bounds, as
+     * {@link Method#parse} and {@link Connect#parse} already are: every
+     * CTM rule parse reads {@code innerSeams=} and {@code linked=}
+     * through here (and the garbled-key check reads them again), and
+     * each read paid a trimmed copy when padded plus a lower-cased
+     * copy when upper-case just to switch on six keywords. No keyword
+     * contains k, so the Kelvin sign {@code String.toLowerCase} folds
+     * to k never landed as a keyword either; long-s and dotless-i
+     * spellings likewise stay unrecognised, exactly as the
+     * lower-cased switch ruled them. One shared scan, so the value
+     * reader and the garbled-key check cannot drift apart.
+     */
+    private static int booleanKeyword(String v) {
+        int start = 0;
+        while (start < v.length() && isAsciiWhitespace(v.charAt(start))) {
+            start++;
+        }
+        int end = v.length();
+        while (end > start && isAsciiWhitespace(v.charAt(end - 1))) {
+            end--;
+        }
+        if (asciiEqualsIgnoreCase("true", v, start, end)
+                || asciiEqualsIgnoreCase("on", v, start, end)
+                || asciiEqualsIgnoreCase("yes", v, start, end)) {
+            return 1;
+        }
+        if (asciiEqualsIgnoreCase("false", v, start, end)
+                || asciiEqualsIgnoreCase("off", v, start, end)
+                || asciiEqualsIgnoreCase("no", v, start, end)) {
+            return 0;
+        }
+        return -1;
+    }
+
+    /**
+     * The {@code symmetry=} keyword a value spells, as its divisor:
+     * 6 for {@code all}, 2 for {@code opposite}, 1 for {@code none},
+     * 0 for anything else (the garbled-key check refuses that, while
+     * {@link #symmetryDivisor} alone reads it as distinct faces).
+     * Compared in place on the ASCII trim bounds for the same reason
+     * as {@link #booleanKeyword}; no keyword contains k, so no
+     * Unicode fold ever landed on one either.
+     */
+    private static int symmetryKeyword(String v) {
+        int start = 0;
+        while (start < v.length() && isAsciiWhitespace(v.charAt(start))) {
+            start++;
+        }
+        int end = v.length();
+        while (end > start && isAsciiWhitespace(v.charAt(end - 1))) {
+            end--;
+        }
+        if (asciiEqualsIgnoreCase("all", v, start, end)) {
+            return 6;
+        }
+        if (asciiEqualsIgnoreCase("opposite", v, start, end)) {
+            return 2;
+        }
+        if (asciiEqualsIgnoreCase("none", v, start, end)) {
+            return 1;
+        }
+        return 0;
     }
 
     /** This rule with its matchBlocks rewritten (legacy numeric ids resolved at scan time). */
@@ -626,26 +690,13 @@ public record CtmRule(
         }
         for (String key : new String[] {"innerSeams", "linked"}) {
             String value = value(props, key);
-            if (value == null) {
-                continue;
-            }
-            switch (asciiTrim(value).toLowerCase(Locale.ROOT)) {
-                case "true", "on", "yes", "false", "off", "no" -> {
-                }
-                default -> {
-                    return key + "=" + value;
-                }
+            if (value != null && booleanKeyword(value) < 0) {
+                return key + "=" + value;
             }
         }
         String symmetry = value(props, "symmetry");
-        if (symmetry != null) {
-            switch (asciiTrim(symmetry).toLowerCase(Locale.ROOT)) {
-                case "none", "opposite", "all" -> {
-                }
-                default -> {
-                    return "symmetry=" + symmetry;
-                }
-            }
+        if (symmetry != null && symmetryKeyword(symmetry) == 0) {
+            return "symmetry=" + symmetry;
         }
         return null;
     }
@@ -664,11 +715,8 @@ public record CtmRule(
         if (symmetry == null) {
             return 1;
         }
-        return switch (asciiTrim(symmetry).toLowerCase(Locale.ROOT)) {
-            case "all" -> 6;
-            case "opposite" -> 2;
-            default -> 1;
-        };
+        int keyword = symmetryKeyword(symmetry);
+        return keyword == 0 ? 1 : keyword;
     }
 
     /**
