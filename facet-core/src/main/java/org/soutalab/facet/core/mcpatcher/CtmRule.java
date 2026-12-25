@@ -117,12 +117,19 @@ public record CtmRule(
      * unknown like other mistyped keys.
      */
     private static boolean asciiEqualsIgnoreCase(String expected, String value) {
-        if (expected.length() != value.length()) {
+        return asciiEqualsIgnoreCase(expected, value, 0, value.length());
+    }
+
+    /** As above, against {@code value[start..end)} in place, so a caller
+     * that already holds trim bounds need not copy the trimmed token
+     * out before comparing it. */
+    private static boolean asciiEqualsIgnoreCase(String expected, String value, int start, int end) {
+        if (expected.length() != end - start) {
             return false;
         }
         for (int i = 0; i < expected.length(); i++) {
             char a = expected.charAt(i);
-            char b = value.charAt(i);
+            char b = value.charAt(start + i);
             if (a >= 'A' && a <= 'Z') {
                 a += 'a' - 'A';
             }
@@ -134,17 +141,6 @@ public record CtmRule(
             }
         }
         return true;
-    }
-
-    /** ASCII-only lowercasing: {@code String.toLowerCase} also folds the
-     * Kelvin sign (U+212A) to {@code k}. */
-    private static String asciiLower(String s) {
-        StringBuilder out = new StringBuilder(s.length());
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            out.append(c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c);
-        }
-        return out.toString();
     }
 
     // Package-private so the contract test can pin the shared pattern.
@@ -313,18 +309,39 @@ public record CtmRule(
             }
             // ASCII-only: String.toLowerCase also folds the Kelvin sign
             // (U+212A) to k, so a kelvin-spelled blocK installed as BLOCK
-            // instead of refusing as an unrecognised connect=.
-            return switch (asciiLower(asciiTrim(s))) {
-                case "block" -> BLOCK;
-                case "material" -> MATERIAL;
-                case "state" -> STATE;
-                case "tile" -> TILE;
-                case "blockormaterial" -> BLOCK_OR_MATERIAL;
-                case "none" -> NONE;
-                // An unrecognised connect= is a parse failure the scanner
-                // refuses; only an absent connect= defaults (above).
-                default -> UNKNOWN;
-            };
+            // instead of refusing as an unrecognised connect=. Compared
+            // in place on the trim bounds: every CTM rule parse paid a
+            // lower-cased copy of the connect= value (and a trimmed
+            // copy when padded) just to switch on six keywords.
+            int start = 0;
+            while (start < s.length() && isAsciiWhitespace(s.charAt(start))) {
+                start++;
+            }
+            int end = s.length();
+            while (end > start && isAsciiWhitespace(s.charAt(end - 1))) {
+                end--;
+            }
+            if (asciiEqualsIgnoreCase("block", s, start, end)) {
+                return BLOCK;
+            }
+            if (asciiEqualsIgnoreCase("material", s, start, end)) {
+                return MATERIAL;
+            }
+            if (asciiEqualsIgnoreCase("state", s, start, end)) {
+                return STATE;
+            }
+            if (asciiEqualsIgnoreCase("tile", s, start, end)) {
+                return TILE;
+            }
+            if (asciiEqualsIgnoreCase("blockormaterial", s, start, end)) {
+                return BLOCK_OR_MATERIAL;
+            }
+            if (asciiEqualsIgnoreCase("none", s, start, end)) {
+                return NONE;
+            }
+            // An unrecognised connect= is a parse failure the scanner
+            // refuses; only an absent connect= defaults (above).
+            return UNKNOWN;
         }
     }
 
