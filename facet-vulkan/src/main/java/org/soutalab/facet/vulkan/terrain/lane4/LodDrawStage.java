@@ -37,15 +37,54 @@ public final class LodDrawStage {
             LodTileDesc[] descs,
             LodCullStage.VisibleSet visible,
             LodPassKind kind) {
+        // Refuse a desynced table by name before writing any command: a null
+        // kind used to silently mean translucent, a negative baseCmdIndex
+        // wrote commands before the indirect buffer, and a count/slot past
+        // its table threw unnamed after earlier commands were already in.
+        if (kind == null) {
+            throw new IllegalArgumentException("kind must not be null");
+        }
+        if (visible == null) {
+            throw new IllegalArgumentException("visible must not be null");
+        }
+        if (descs == null) {
+            throw new IllegalArgumentException("descs must not be null");
+        }
+        if (baseCmdIndex < 0 || maxCommands < 0 || baseCmdIndex > maxCommands) {
+            throw new IllegalArgumentException("baseCmdIndex " + baseCmdIndex
+                    + " outside 0.." + maxCommands + " maxCommands");
+        }
         int[] slots = kind == LodPassKind.OPAQUE ? visible.opaqueSlots : visible.translucentSlots;
         int count = kind == LodPassKind.OPAQUE ? visible.opaqueCount : visible.translucentCount;
-        if (count <= 0) {
+        if (slots == null) {
+            throw new IllegalArgumentException(kind + " slots must not be null");
+        }
+        if (count < 0 || count > slots.length) {
+            throw new IllegalArgumentException(kind + " count " + count
+                    + " desynced from slots length " + slots.length);
+        }
+        if (count == 0) {
             return 0;
         }
-        int available = maxCommands - baseCmdIndex;
-        int drawCount = Math.min(count, Math.max(0, available));
+        int drawCount = Math.min(count, maxCommands - baseCmdIndex);
         if (drawCount <= 0) {
             return 0;
+        }
+        for (int i = 0; i < drawCount; i++) {
+            int slot = slots[i];
+            if (slot < 0 || slot >= descs.length) {
+                throw new IllegalArgumentException(kind + " slot " + slot
+                        + " outside descs length " + descs.length);
+            }
+            if (descs[slot] == null) {
+                throw new IllegalArgumentException(kind + " slot " + slot + " has a null desc");
+            }
+        }
+        if (cmd == null) {
+            throw new IllegalArgumentException("cmd must not be null");
+        }
+        if (indirectBuffer == null) {
+            throw new IllegalArgumentException("indirectBuffer must not be null");
         }
 
         long baseOffset = (long) baseCmdIndex * COMMAND_STRIDE;
