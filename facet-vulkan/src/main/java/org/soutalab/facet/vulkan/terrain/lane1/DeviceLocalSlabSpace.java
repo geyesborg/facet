@@ -5,10 +5,13 @@ import org.lwjgl.vulkan.VK10;
 import org.soutalab.facet.vulkan.VulkanBuffer;
 import org.soutalab.facet.vulkan.VulkanContext;
 
+import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
+import it.unimi.dsi.fastutil.longs.LongIterator;
+
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
-import java.util.HashMap;
-import java.util.Map;
 
 /**
  * A {@link SlabSpace} backed by a {@code DEVICE_LOCAL} {@link VulkanBuffer} for discrete GPUs
@@ -41,9 +44,15 @@ public final class DeviceLocalSlabSpace implements SlabSpace, AutoCloseable {
     private final long capacity;
     private Arena shadowArena;
     private MemorySegment shadow;
-    private final Map<Long, Long> stagingAddresses = new HashMap<>();
-    private final Map<Long, MemorySegment> stagingSegments = new HashMap<>();
-    private final java.util.List<Long> retiredAddresses = new java.util.ArrayList<>();
+    // Transient staging ledger, keyed by slab offset: segment() files a chunk
+    // and flushRange() probes/removes it on every staged terrain upload range,
+    // so the tables are primitive-keyed (no Long box per probe) and the
+    // address table primitive-valued too. A stored address is never 0
+    // (segment() throws when the allocation returns 0), so 0 is the exact
+    // absent answer put/remove hand back, replacing the old null checks.
+    private final Long2LongOpenHashMap stagingAddresses = new Long2LongOpenHashMap();
+    private final Long2ObjectOpenHashMap<MemorySegment> stagingSegments = new Long2ObjectOpenHashMap<>();
+    private final LongArrayList retiredAddresses = new LongArrayList();
 
     public DeviceLocalSlabSpace(VulkanContext context, long capacityBytes) {
         this(context, capacityBytes, false);
@@ -90,9 +99,9 @@ public final class DeviceLocalSlabSpace implements SlabSpace, AutoCloseable {
                 throw new OutOfMemoryError("nmemAlignedAlloc(" + length + ") failed for transient terrain staging");
             }
             MemorySegment segment = MemorySegment.ofAddress(addr).reinterpret(length);
-            Long previous = stagingAddresses.put(offset, addr);
+            long previous = stagingAddresses.put(offset, addr);
             stagingSegments.put(offset, segment);
-            if (previous != null) {
+            if (previous != 0L) {
                 // A range re-segmented before its flush: the earlier chunk's segment may
                 // still be referenced by its writer, so it is retired at close() instead.
                 retiredAddresses.add(previous);
@@ -126,11 +135,11 @@ public final class DeviceLocalSlabSpace implements SlabSpace, AutoCloseable {
             // upload itself copies out of the chunk synchronously into the upload ring
             // (VulkanContext.uploadToBuffer memCopy), so freeing the chunk afterwards is safe.
             stagingSegments.remove(offset);
-            Long addr = stagingAddresses.remove(offset);
+            long addr = stagingAddresses.remove(offset);
             try {
                 context.uploadToBuffer(deviceBuffer, offset, staging.address(), length, 0);
             } finally {
-                if (addr != null) {
+                if (addr != 0L) {
                     MemoryUtil.nmemAlignedFree(addr);
                 }
             }
@@ -167,13 +176,13 @@ public final class DeviceLocalSlabSpace implements SlabSpace, AutoCloseable {
     @Override
     public void close() {
         deviceBuffer.delete();
-        for (Long addr : stagingAddresses.values()) {
-            MemoryUtil.nmemAlignedFree(addr);
+        for (LongIterator it = stagingAddresses.values().iterator(); it.hasNext(); ) {
+            MemoryUtil.nmemAlignedFree(it.nextLong());
         }
         stagingAddresses.clear();
         stagingSegments.clear();
-        for (Long addr : retiredAddresses) {
-            MemoryUtil.nmemAlignedFree(addr);
+        for (LongIterator it = retiredAddresses.iterator(); it.hasNext(); ) {
+            MemoryUtil.nmemAlignedFree(it.nextLong());
         }
         retiredAddresses.clear();
         if (shadowArena != null) {
