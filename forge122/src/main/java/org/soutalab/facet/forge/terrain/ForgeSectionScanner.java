@@ -282,9 +282,9 @@ public final class ForgeSectionScanner {
                 int y = index / (size * size);
                 int mask = 0;
                 for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
-                    int nx = x + TerrainDirs.DX[dir];
-                    int ny = y + TerrainDirs.DY[dir];
-                    int nz = z + TerrainDirs.DZ[dir];
+                    int nx = x + TerrainDirs.dx(dir);
+                    int ny = y + TerrainDirs.dy(dir);
+                    int nz = z + TerrainDirs.dz(dir);
                     boolean joins;
                     if (nx >= 0 && nx < size && ny >= 0 && ny < size && nz >= 0 && nz < size) {
                         joins = byIndex[WorldSectionSnapshot.index(nx, ny, nz)] == stored;
