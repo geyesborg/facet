@@ -1,5 +1,6 @@
 package org.soutalab.facet.vulkan;
 
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import org.lwjgl.system.MemoryUtil;
 
 import java.nio.ByteBuffer;
@@ -15,7 +16,10 @@ import java.util.Map;
 public final class NativeGeometryBuffer implements AutoCloseable {
     private static NativeGeometryBuffer bound;
     private static int boundId;
-    private static final Map<Integer, NativeGeometryBuffer> LIVE = new java.util.HashMap<>();
+    // Primitive-keyed: find(id) runs on every raw buffer route (glBufferData/SubData, map/unmap,
+    // copy, bindId), and a boxed HashMap paid an Integer box per probe for ids past the cache.
+    // Absent still answers null and nothing iterates the table, so no answer or order changes.
+    private static final Int2ObjectOpenHashMap<NativeGeometryBuffer> LIVE = new Int2ObjectOpenHashMap<>();
     private final int id = RenderObjectIds.reserve(1);
     private int vertexCount;
     private boolean mapped;
