@@ -11,7 +11,11 @@ import java.util.regex.Pattern;
  */
 public class ShaderPackWorkarounds {
 
-    private record Workaround(int maxVersion, Pattern find, String replace) {
+    // needle is a literal every match of find must contain: when it is
+    // absent from a source the pattern cannot match, so the full-source
+    // regex scan (and its copy) is skipped. When present, find still
+    // decides exactly as before.
+    private record Workaround(int maxVersion, String needle, Pattern find, String replace) {
         boolean appliesTo(int glslVersion) {
             return glslVersion <= maxVersion;
         }
@@ -25,7 +29,7 @@ public class ShaderPackWorkarounds {
         // left alone, and the spaced spellings the preprocessor accepts
         // ("# define", tab separators, leading indentation) are disabled too
         // instead of slipping the workaround.
-        new Workaround(120,
+        new Workaround(120, "TAA_MOVEMENT_IMPROVEMENT_FILTER",
             Pattern.compile("(?m)^[ \\t]*#[ \\t]*define[ \\t]+TAA_MOVEMENT_IMPROVEMENT_FILTER(?![A-Za-z0-9_])"),
             "// #define TAA_MOVEMENT_IMPROVEMENT_FILTER // disabled: OGL 2.1 workaround"
         )
@@ -37,7 +41,7 @@ public class ShaderPackWorkarounds {
 
     static String apply(String source, int glslVersion) {
         for (Workaround w : WORKAROUNDS) {
-            if (w.appliesTo(glslVersion)) {
+            if (w.appliesTo(glslVersion) && source.contains(w.needle)) {
                 source = w.find.matcher(source).replaceAll(Matcher.quoteReplacement(w.replace));
             }
         }
