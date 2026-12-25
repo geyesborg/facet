@@ -1806,6 +1806,23 @@ final class PackAttachments implements AutoCloseable {
 
         private record Entry(ActiveRenderTargets input, List<String> outputTargets,
                              Set<String> deadColorTargets, ActiveRenderTargets result) {
+
+            // The key tables are frozen at store time: retaining the
+            // caller's list/set live would let a later write through
+            // them move this entry's key, so a lookup carrying the
+            // mutated tables would match by identity and be served the
+            // result computed for the values they held at store time -
+            // the stale result the memo contract above rules out. The
+            // copies keep null elements (the discard transform reads
+            // null output names as non-colour slots) and the null
+            // tables the load-variant memo stores. Copying happens
+            // only on a memo miss, never on the steady-state lookup.
+            private Entry {
+                outputTargets = outputTargets == null ? null
+                        : java.util.Collections.unmodifiableList(new ArrayList<>(outputTargets));
+                deadColorTargets = deadColorTargets == null ? null
+                        : java.util.Collections.unmodifiableSet(new LinkedHashSet<>(deadColorTargets));
+            }
         }
 
         private final Entry[] entries = new Entry[CAPACITY];
