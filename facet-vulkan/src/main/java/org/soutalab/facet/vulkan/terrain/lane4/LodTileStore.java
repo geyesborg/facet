@@ -61,6 +61,11 @@ public final class LodTileStore {
             return false;
         }
 
+        // Validate the descriptor fields before allocating or copying, so a
+        // refused tile cannot leak slab ranges that were never published.
+        int lodAndFlags = LodTileDesc.packLodAndFlags(raw.lodLevel(), true, raw.nearOverlapMask16());
+        int yBounds = LodTileDesc.packYBounds(raw.minY(), raw.maxY());
+
         long opBytes = (long) raw.opaqueQuadCount() * LodQuad.BYTE_SIZE;
         long trBytes = (long) raw.translucentQuadCount() * LodQuad.BYTE_SIZE;
 
@@ -97,8 +102,6 @@ public final class LodTileStore {
 
         int darkQuads = countDarkOpaqueQuads(raw.opaqueWords(), raw.opaqueQuadCount());
 
-        int lodAndFlags = LodTileDesc.packLodAndFlags(raw.lodLevel(), true, raw.nearOverlapMask16());
-        int yBounds = LodTileDesc.packYBounds(raw.minY(), raw.maxY());
         LodTileDesc desc = new LodTileDesc(
                 raw.tileOriginX(), raw.tileOriginY(), raw.tileOriginZ(),
                 lodAndFlags,
@@ -147,7 +150,7 @@ public final class LodTileStore {
             return false;
         }
         LodTileDesc cur = sortedDescs[idx];
-        if (cur.nearOverlapMask16() == (mask16 & LodTileDesc.NEAR_OVERLAP_MASK)) {
+        if (cur.nearOverlapMask16() == mask16) {
             return false;
         }
         sortedDescs[idx] = cur.withNearOverlapMask16(mask16);
