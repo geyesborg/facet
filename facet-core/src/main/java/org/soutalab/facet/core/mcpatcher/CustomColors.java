@@ -282,9 +282,32 @@ public final class CustomColors {
         return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
     }
 
-    private static String asciiLowerCase(String text) {
-        StringBuilder out = new StringBuilder(text.length());
+    // Package-private so the contract test can pin the no-allocation
+    // ruling. resolve() runs per grass/foliage/water block on the
+    // IBlockColor path and lowers the biome name it looks up, and
+    // registry biome names are already lowercase in the common case,
+    // but the old body built a StringBuilder and a fresh String for
+    // every lookup regardless. Scan first and hand the input back
+    // unchanged when no ASCII uppercase is present; strings are
+    // immutable, so sharing the instance cannot move the lookup key
+    // or the per-biome map key perBiomeName stores. Only an uppercase
+    // spelling pays for the folded copy, seeded with the prefix
+    // already scanned.
+    static String asciiLowerCase(String text) {
+        int firstUpper = -1;
         for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                firstUpper = i;
+                break;
+            }
+        }
+        if (firstUpper < 0) {
+            return text;
+        }
+        StringBuilder out = new StringBuilder(text.length());
+        out.append(text, 0, firstUpper);
+        for (int i = firstUpper; i < text.length(); i++) {
             out.append(asciiLower(text.charAt(i)));
         }
         return out.toString();
