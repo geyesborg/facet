@@ -346,6 +346,7 @@ public final class PatchLedger {
         if (!PatchGroups.isKnown(groupId) || PatchGroups.isEssential(groupId)) {
             return false;
         }
+        Path temporary = null;
         try {
             Properties properties = new Properties();
             if (Files.isRegularFile(this.file)) {
@@ -358,13 +359,24 @@ public final class PatchLedger {
             if (parent != null) {
                 Files.createDirectories(parent);
             }
-            Path temporary = this.file.resolveSibling(this.file.getFileName() + ".tmp");
+            temporary = this.file.resolveSibling(this.file.getFileName() + ".tmp");
             try (OutputStream out = Files.newOutputStream(temporary)) {
                 properties.store(out, "facet patch ledger - delete a quarantine.<group> line to retry that group");
             }
             Files.move(temporary, this.file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             return true;
         } catch (IOException | RuntimeException failure) {
+            // A failed store or move must not leave the sibling temporary behind: it carries a
+            // quarantine line that was never recorded, in the directory the user is told to repair
+            // by hand. The deterministic name is this write's own - opening it already truncated
+            // whatever was there - so deleting it on failure loses nothing the write had not taken.
+            try {
+                if (temporary != null && Files.isRegularFile(temporary)) {
+                    Files.deleteIfExists(temporary);
+                }
+            } catch (IOException | RuntimeException cleanupFailure) {
+                // Best effort only: the record already failed, and this method never throws.
+            }
             return false;
         }
     }
