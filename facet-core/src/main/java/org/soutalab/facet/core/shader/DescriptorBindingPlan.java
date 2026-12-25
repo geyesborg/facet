@@ -40,7 +40,16 @@ public record DescriptorBindingPlan(List<Binding> bindings) {
     }
 
     public Optional<Binding> find(int binding) {
-        return bindings.stream().filter(candidate -> candidate.binding() == binding).findFirst();
+        // Plain loop instead of a stream pipeline per lookup: find() is
+        // probed while pack plans are built and checked, and the frozen
+        // list is short, so the stream machinery was pure allocation.
+        // First match wins, exactly as findFirst() answered.
+        for (Binding candidate : bindings) {
+            if (candidate.binding() == binding) {
+                return Optional.of(candidate);
+            }
+        }
+        return Optional.empty();
     }
 
     /** One descriptor binding slot: its index, what kind of descriptor lives there, and its visibility. */
