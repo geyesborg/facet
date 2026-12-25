@@ -252,6 +252,9 @@ public final class SpirvStateFoldPass {
     private static final java.util.regex.Pattern PACK_BLOCK_PATTERN = java.util.regex.Pattern.compile(
             "binding\\s*=\\s*(\\d+)\\s*,\\s*std140\\)\\s*uniform\\s+FacetModUniforms\\s*\\{([^}]*)\\}");
 
+    private static final java.util.regex.Pattern ARRAY_SUFFIX_PATTERN = java.util.regex.Pattern.compile(
+            "\\[[^]]*\\]\\s*$");
+
     /**
      * Resolves the fold target for {@code fieldNames} from a lowered
      * fragment source: the {@code FacetModUniforms} block the translator
@@ -278,7 +281,7 @@ public final class SpirvStateFoldPass {
                 continue;
             }
             index++;
-            String name = declaration.replaceAll("\\[[^]]*\\]\\s*$", "");
+            String name = ARRAY_SUFFIX_PATTERN.matcher(declaration).replaceAll("");
             int lastSpace = name.lastIndexOf(' ');
             name = asciiTrim(lastSpace >= 0 ? name.substring(lastSpace + 1) : name);
             if (fieldNames.contains(name)) {
