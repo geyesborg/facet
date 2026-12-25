@@ -18,6 +18,16 @@ import java.util.Map;
 final class RetiredDescriptorSets {
     private final LongArrayList pools = new LongArrayList();
     private final LongArrayList sets = new LongArrayList();
+    // Drain grouping scratch, reused across drains: the pool order list and the
+    // per-pool count/fill arrays were allocated fresh on every drain (the count
+    // array sized to the whole drain and zeroed, though only the first
+    // poolCount entries are ever read). Only the returned map and its bucket
+    // arrays are fresh per drain, since the caller owns those. The store is
+    // render-thread confined and drainGrouped runs no callbacks, so the
+    // scratch is never re-entered mid-drain.
+    private final LongArrayList poolOrderScratch = new LongArrayList();
+    private int[] countsScratch = new int[0];
+    private int[] filledScratch = new int[0];
 
     void add(long pool, long set) {
         this.pools.add(pool);
@@ -37,22 +47,31 @@ final class RetiredDescriptorSets {
     Map<Long, long[]> drainGrouped() {
         // Group without boxing the handles: first-seen pool order plus a count per pool, then one fill pass.
         // The number of distinct pools in a drain is small, so the linear pool lookup is not the cost here.
-        LongArrayList poolOrder = new LongArrayList();
-        int[] counts = new int[this.sets.size()];
+        LongArrayList poolOrder = this.poolOrderScratch;
+        poolOrder.clear();
+        if (this.countsScratch.length < this.sets.size()) {
+            int capacity = Math.max(this.sets.size(), this.countsScratch.length * 2);
+            this.countsScratch = new int[capacity];
+            this.filledScratch = new int[capacity];
+        }
+        int[] counts = this.countsScratch;
         int poolCount = 0;
         for (int i = 0; i < this.sets.size(); i++) {
             int idx = poolOrder.indexOf(this.pools.getLong(i));
             if (idx < 0) {
                 poolOrder.add(this.pools.getLong(i));
                 idx = poolCount++;
+                counts[idx] = 1;
+            } else {
+                counts[idx]++;
             }
-            counts[idx]++;
         }
         long[][] buckets = new long[poolCount][];
+        int[] filled = this.filledScratch;
         for (int p = 0; p < poolCount; p++) {
             buckets[p] = new long[counts[p]];
+            filled[p] = 0;
         }
-        int[] filled = new int[poolCount];
         for (int i = 0; i < this.sets.size(); i++) {
             int idx = poolOrder.indexOf(this.pools.getLong(i));
             buckets[idx][filled[idx]++] = this.sets.getLong(i);

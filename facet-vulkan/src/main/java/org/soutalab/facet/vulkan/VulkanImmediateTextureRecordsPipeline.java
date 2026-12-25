@@ -1790,6 +1790,12 @@ public final class VulkanImmediateTextureRecordsPipeline {
                 new it.unimi.dsi.fastutil.longs.LongArrayList();
         private final it.unimi.dsi.fastutil.longs.LongArrayList sets =
                 new it.unimi.dsi.fastutil.longs.LongArrayList();
+        // Drain grouping scratch, reused across drains, as in the shared store:
+        // only the returned map and its bucket arrays are fresh per drain.
+        private final it.unimi.dsi.fastutil.longs.LongArrayList poolOrderScratch =
+                new it.unimi.dsi.fastutil.longs.LongArrayList();
+        private int[] countsScratch = new int[0];
+        private int[] filledScratch = new int[0];
 
         void add(long pool, long set) {
             this.pools.add(pool);
@@ -1807,24 +1813,33 @@ public final class VulkanImmediateTextureRecordsPipeline {
 
         /** Removes every pair and groups the set handles by pool, in first-seen pool order. */
         java.util.Map<Long, long[]> drainGrouped() {
-            // Same unboxed grouping as the shared store: first-seen pool order, counts, then one fill pass.
-            it.unimi.dsi.fastutil.longs.LongArrayList poolOrder =
-                    new it.unimi.dsi.fastutil.longs.LongArrayList();
-            int[] counts = new int[this.sets.size()];
+            // Same unboxed grouping as the shared store: first-seen pool order, counts, then one fill pass,
+            // over the reused drain scratch.
+            it.unimi.dsi.fastutil.longs.LongArrayList poolOrder = this.poolOrderScratch;
+            poolOrder.clear();
+            if (this.countsScratch.length < this.sets.size()) {
+                int capacity = Math.max(this.sets.size(), this.countsScratch.length * 2);
+                this.countsScratch = new int[capacity];
+                this.filledScratch = new int[capacity];
+            }
+            int[] counts = this.countsScratch;
             int poolCount = 0;
             for (int i = 0; i < this.sets.size(); i++) {
                 int idx = poolOrder.indexOf(this.pools.getLong(i));
                 if (idx < 0) {
                     poolOrder.add(this.pools.getLong(i));
                     idx = poolCount++;
+                    counts[idx] = 1;
+                } else {
+                    counts[idx]++;
                 }
-                counts[idx]++;
             }
             long[][] buckets = new long[poolCount][];
+            int[] filled = this.filledScratch;
             for (int q = 0; q < poolCount; q++) {
                 buckets[q] = new long[counts[q]];
+                filled[q] = 0;
             }
-            int[] filled = new int[poolCount];
             for (int i = 0; i < this.sets.size(); i++) {
                 int idx = poolOrder.indexOf(this.pools.getLong(i));
                 buckets[idx][filled[idx]++] = this.sets.getLong(i);
