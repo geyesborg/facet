@@ -2172,8 +2172,10 @@ public final class CtmAtlas {
      * base, the 16 cells and the whole sheet), shared by every slot that
      * picks them. Null - the texture stays with the CTM mod - when a picture
      * is missing, the shapes do not fit (base square and even, sheet square
-     * divisible by 4), any source is animated (as with {@code edges}), or
-     * the tiles do not fit the per-texture guard.
+     * divisible by 4, each sheet cell - and the whole sheet, for the slot
+     * that draws it whole - enlarging whole-factor to the base size), any
+     * source is animated (as with {@code edges}), or the tiles do not fit
+     * the per-texture guard.
      */
     private static List<TileRef> composeEdgesFull(TextureMap atlas, IResourceManager resources,
                                                   SourceImage image, String png, String sprite,
@@ -2187,12 +2189,13 @@ public final class CtmAtlas {
             return null;
         }
         int size = image.width();
+        int cell = sheetImage.width() / 4;
         if (size <= 0 || size != image.height() || size % 2 != 0
                 || sheetImage.width() != sheetImage.height() || sheetImage.width() % 4 != 0
+                || !cellEnlargesTo(cell, size)
                 || !composedFits(17L, size)) {
             return null;
         }
-        int cell = sheetImage.width() / 4;
         var cells = new TileRef[17];
         boolean baseDeferred = false;
         var tiles = new ArrayList<TileRef>(48);
@@ -2207,10 +2210,19 @@ public final class CtmAtlas {
                 continue;
             }
             if (cells[pick] == null) {
-                cells[pick] = pick == ModCtmTexture.EDGES_FULL_WHOLE_SHEET
-                        ? cellSprite(scope, sheetImage, 0, 0, sheetImage.width(), size, set, "fullsheet")
-                        : cellSprite(scope, sheetImage, (pick % 4) * cell, (pick / 4) * cell,
-                                cell, size, set, "full" + pick);
+                if (pick == ModCtmTexture.EDGES_FULL_WHOLE_SHEET) {
+                    // The whole sheet is enlarged as one cell, so it needs the same
+                    // whole-factor fit the sheet's cells were checked against above;
+                    // the caller aborts the scope when this returns null.
+                    if (!cellEnlargesTo(sheetImage.width(), size)) {
+                        return null;
+                    }
+                    cells[pick] = cellSprite(scope, sheetImage, 0, 0, sheetImage.width(), size,
+                            set, "fullsheet");
+                } else {
+                    cells[pick] = cellSprite(scope, sheetImage, (pick % 4) * cell,
+                            (pick / 4) * cell, cell, size, set, "full" + pick);
+                }
             }
             tiles.add(cells[pick]);
         }
@@ -2250,6 +2262,18 @@ public final class CtmAtlas {
         }
         int cell = imageWidth / width;
         return cell > 0 && cell % 2 == 0 && imageHeight / height == cell ? cell : 0;
+    }
+
+    /**
+     * Whether a {@code cell}-pixel square can be enlarged pixel for pixel to {@code size}
+     * pixels: a positive {@code cell} no larger than {@code size} that divides it whole.
+     * {@link #enlargedCell} divides {@code size} by {@code cell} and indexes the cell by
+     * the quotient, so a cell larger than the size (an HD sheet on a small base) divides
+     * by zero, and a cell that does not divide the size indexes past the cell; both are
+     * shape mismatches to refuse, not enlargements.
+     */
+    static boolean cellEnlargesTo(int cell, int size) {
+        return cell > 0 && cell <= size && size % cell == 0;
     }
 
     /**
