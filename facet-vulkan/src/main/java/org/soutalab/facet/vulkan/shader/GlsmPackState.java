@@ -2,6 +2,7 @@ package org.soutalab.facet.vulkan.shader;
 
 import org.soutalab.facet.vulkan.shader.ModGlslTranslator;
 
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -63,31 +64,40 @@ public final class GlsmPackState {
      * to every program each frame: the view/projection matrices, the camera position and the
      * frame-time family.
      */
-    public static final Map<String, String> PER_FRAME_MEMBERS = new LinkedHashMap<>();
+    public static final Map<String, String> PER_FRAME_MEMBERS;
     /** The PER_PASS standard members: the shadow pass' own matrices, re-supplied per pass. */
-    private static final Map<String, String> PER_PASS_MEMBERS = new LinkedHashMap<>();
+    private static final Map<String, String> PER_PASS_MEMBERS;
     /** The PER_TICK standard members: values that move on the tick boundary, not the frame. */
     private static final Set<String> PER_TICK_NAMES = Set.of("worldTime", "tickTime", "worldDay");
 
     static {
-        PER_FRAME_MEMBERS.put("modelViewMatrix", "mat4");
-        PER_FRAME_MEMBERS.put("modelViewMatrixInverse", "mat4");
-        PER_FRAME_MEMBERS.put("projectionMatrix", "mat4");
-        PER_FRAME_MEMBERS.put("projectionMatrixInverse", "mat4");
-        PER_FRAME_MEMBERS.put("textureMatrix", "mat4");
-        PER_FRAME_MEMBERS.put("normalMatrix", "mat3");
-        PER_FRAME_MEMBERS.put("cameraPosition", "vec3");
-        PER_FRAME_MEMBERS.put("cameraUp", "vec3");
-        PER_FRAME_MEMBERS.put("frameTime", "float");
-        PER_FRAME_MEMBERS.put("frameTimeCounter", "float");
-        PER_FRAME_MEMBERS.put("frameCounter", "int");
-        PER_FRAME_MEMBERS.put("sunAngle", "float");
-        PER_FRAME_MEMBERS.put("shadowAngle", "float");
+        // Freeze both tables once built, in declaration order: the
+        // per-frame table is public and its order is the shared block's
+        // std140 layout every program declares, so a holder writing
+        // through it could move members or retype them for every
+        // program after some had already declared the block.
+        Map<String, String> perFrameMembers = new LinkedHashMap<>();
+        perFrameMembers.put("modelViewMatrix", "mat4");
+        perFrameMembers.put("modelViewMatrixInverse", "mat4");
+        perFrameMembers.put("projectionMatrix", "mat4");
+        perFrameMembers.put("projectionMatrixInverse", "mat4");
+        perFrameMembers.put("textureMatrix", "mat4");
+        perFrameMembers.put("normalMatrix", "mat3");
+        perFrameMembers.put("cameraPosition", "vec3");
+        perFrameMembers.put("cameraUp", "vec3");
+        perFrameMembers.put("frameTime", "float");
+        perFrameMembers.put("frameTimeCounter", "float");
+        perFrameMembers.put("frameCounter", "int");
+        perFrameMembers.put("sunAngle", "float");
+        perFrameMembers.put("shadowAngle", "float");
 
-        PER_PASS_MEMBERS.put("shadowModelView", "mat4");
-        PER_PASS_MEMBERS.put("shadowModelViewInverse", "mat4");
-        PER_PASS_MEMBERS.put("shadowProjection", "mat4");
-        PER_PASS_MEMBERS.put("shadowProjectionInverse", "mat4");
+        Map<String, String> perPassMembers = new LinkedHashMap<>();
+        perPassMembers.put("shadowModelView", "mat4");
+        perPassMembers.put("shadowModelViewInverse", "mat4");
+        perPassMembers.put("shadowProjection", "mat4");
+        perPassMembers.put("shadowProjectionInverse", "mat4");
+        PER_FRAME_MEMBERS = Collections.unmodifiableMap(perFrameMembers);
+        PER_PASS_MEMBERS = Collections.unmodifiableMap(perPassMembers);
     }
 
     /** The shared per-frame block's std140 layout: member name -> {offset, size}, in declaration order. */
@@ -142,7 +152,10 @@ public final class GlsmPackState {
 
     /** {@return the shared block's {offset, size} for a PER_FRAME member}, or null when not shared. */
     public static int[] perFrameLayout(String name) {
-        return PER_FRAME_LAYOUT.get(name);
+        int[] layout = PER_FRAME_LAYOUT.get(name);
+        // Hand out a copy: the table's own array is the shared block's
+        // offset/size for every program, not the caller's to rewrite.
+        return layout == null ? null : layout.clone();
     }
 
     /** Programs whose lowering extracted a REGION member into the SSBO table. */
