@@ -156,8 +156,8 @@ public final class VulkanDynamicMesh {
      * current generation - can be checked from outside it and reported. A mesh leaves the registry when it is retired
      * or deleted, which is exactly when it stops being drawable.
      */
-    private static final java.util.Map<Integer, VulkanDynamicMesh> COMMITTED =
-            new java.util.LinkedHashMap<Integer, VulkanDynamicMesh>();
+    private static final it.unimi.dsi.fastutil.ints.Int2ObjectLinkedOpenHashMap<VulkanDynamicMesh> COMMITTED =
+            new it.unimi.dsi.fastutil.ints.Int2ObjectLinkedOpenHashMap<VulkanDynamicMesh>();
     private static long modelBuilt;
     private static long modelRetired;
     private static long modelDestroyed;
@@ -1388,7 +1388,7 @@ public final class VulkanDynamicMesh {
      * @return the description, or {@code "list=... committed=false"} when no mesh is committed for it
      */
     public static synchronized String describeMesh(int listId) {
-        VulkanDynamicMesh mesh = COMMITTED.get(Integer.valueOf(listId));
+        VulkanDynamicMesh mesh = COMMITTED.get(listId);
         int captureGeneration = VulkanModelQuadCapture.generationOf(listId);
         int quads = VulkanModelQuadCapture.quadsForList(listId);
         if (mesh == null) {
@@ -1422,8 +1422,9 @@ public final class VulkanDynamicMesh {
         StringBuilder unmeshed = new StringBuilder();
         StringBuilder mismatched = new StringBuilder();
         int consistent = 0;
-        for (java.util.Map.Entry<Integer, VulkanDynamicMesh> entry : COMMITTED.entrySet()) {
-            int listId = entry.getKey().intValue();
+        for (it.unimi.dsi.fastutil.ints.Int2ObjectMap.Entry<VulkanDynamicMesh> entry
+                : COMMITTED.int2ObjectEntrySet()) {
+            int listId = entry.getIntKey();
             VulkanDynamicMesh mesh = entry.getValue();
             int generation = VulkanModelQuadCapture.generationOf(listId);
             if (generation != mesh.ownerGeneration) {
@@ -1446,7 +1447,7 @@ public final class VulkanDynamicMesh {
         }
         for (int listId : VulkanModelQuadCapture.listIds()) {
             int quads = VulkanModelQuadCapture.quadsForList(listId);
-            if (quads > 0 && !COMMITTED.containsKey(Integer.valueOf(listId))) {
+            if (quads > 0 && !COMMITTED.containsKey(listId)) {
                 if (unmeshed.length() > 0) {
                     unmeshed.append(' ');
                 }
@@ -1470,7 +1471,7 @@ public final class VulkanDynamicMesh {
      */
     private static synchronized void facet$committed(VulkanDynamicMesh mesh, int listId, int generation,
             boolean counted) {
-        VulkanDynamicMesh previous = COMMITTED.put(Integer.valueOf(listId), mesh);
+        VulkanDynamicMesh previous = COMMITTED.put(listId, mesh);
         if (previous != null && previous != mesh && !previous.retired && !previous.destroyed) {
             stampedOverLive++;
             System.out.println("[Facet] FACET_MODEL_MESH_DISPLACED list=" + listId + " oldGeneration="
@@ -1487,7 +1488,9 @@ public final class VulkanDynamicMesh {
     /** Takes one mesh out of the registry and counts the retirement. */
     private static synchronized void facet$uncommitted(VulkanDynamicMesh mesh) {
         modelRetired++;
-        COMMITTED.remove(Integer.valueOf(mesh.ownerList), mesh);
+        if (COMMITTED.get(mesh.ownerList) == mesh) {
+            COMMITTED.remove(mesh.ownerList);
+        }
         facet$lifecycle("retired", mesh.ownerList, mesh.ownerGeneration);
     }
 
@@ -1504,7 +1507,9 @@ public final class VulkanDynamicMesh {
             // still read is a defect. The teardown form sets releasedAfterIdle and is not counted here.
             modelDirectDeleted++;
         }
-        COMMITTED.remove(Integer.valueOf(mesh.ownerList), mesh);
+        if (COMMITTED.get(mesh.ownerList) == mesh) {
+            COMMITTED.remove(mesh.ownerList);
+        }
         facet$lifecycle("destroyed", mesh.ownerList, mesh.ownerGeneration);
     }
 
