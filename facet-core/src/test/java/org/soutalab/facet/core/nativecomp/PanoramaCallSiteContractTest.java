@@ -99,7 +99,7 @@ class PanoramaCallSiteContractTest {
     @Test
     void knownForeignClassNamesAreDetectedInLoadedSet() {
         assertTrue(PanoramaCallSite.anyForeignMenuLoaded(
-                new HashSet<>(Arrays.asList("some.Other", PanoramaCallSite.KNOWN_CUSTOM_MENU_CLASSES[0])),
+                new HashSet<>(Arrays.asList("some.Other", PanoramaCallSite.KNOWN_CUSTOM_MENU_CLASSES.get(0))),
                 PanoramaCallSite.KNOWN_CUSTOM_MENU_CLASSES));
         assertFalse(PanoramaCallSite.anyForeignMenuLoaded(
                 new HashSet<>(Collections.singletonList("some.Other")),
