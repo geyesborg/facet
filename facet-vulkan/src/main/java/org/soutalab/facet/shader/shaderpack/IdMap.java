@@ -75,11 +75,11 @@ public class IdMap {
 
     private IdMap() {
         this.itemIdMap = Object2IntMaps.emptyMap();
-        this.itemNbtEntries = new Int2ObjectOpenHashMap<>();
+        this.itemNbtEntries = Int2ObjectMaps.emptyMap();
         this.entityIdMap = Object2IntMaps.emptyMap();
-        this.entityNbtEntries = new Int2ObjectOpenHashMap<>();
-        this.blockPropertiesMap = new Int2ObjectOpenHashMap<>();
-        this.blockTagMap = new Int2ObjectOpenHashMap<>();
+        this.entityNbtEntries = Int2ObjectMaps.emptyMap();
+        this.blockPropertiesMap = Int2ObjectMaps.emptyMap();
+        this.blockTagMap = Int2ObjectMaps.emptyMap();
         this.blockRenderTypeMap = Collections.emptyMap();
         this.hasLegacySection = false;
     }
@@ -120,18 +120,22 @@ public class IdMap {
                 .map(properties -> parseIdMap(properties, "item.", "item.properties"))
                 .orElse(new ParsedIdMap(Object2IntMaps.emptyMap(), new Int2ObjectOpenHashMap<>()));
         itemIdMap = augmentItemIdMap(parsedItems.simpleMap());
-        itemNbtEntries = parsedItems.nbtEntries();
+        itemNbtEntries = freezeEntries(parsedItems.nbtEntries());
 
         ParsedIdMap parsedEntities = loadProperties(shaderPath, "entity.properties", shaderPackOptions, resolvedDefines)
                 .map(properties -> parseIdMap(properties, "entity.", "entity.properties"))
                 .orElse(new ParsedIdMap(Object2IntMaps.emptyMap(), new Int2ObjectOpenHashMap<>()));
         entityIdMap = augmentEntityIdMap(parsedEntities.simpleMap(), parsedEntities.nbtEntries());
-        entityNbtEntries = parsedEntities.nbtEntries();
+        entityNbtEntries = freezeEntries(parsedEntities.nbtEntries());
 
         if (blockPropertiesMap == null) {
             blockPropertiesMap = new Int2ObjectLinkedOpenHashMap<>();
             LegacyIdMap.addLegacyValues(blockPropertiesMap);
+            blockPropertiesMap = Int2ObjectMaps.unmodifiable(blockPropertiesMap);
         }
+        // parseBlockMap fills the tag map as a side table; freeze it once
+        // parsing is done, like the block map it returns already frozen.
+        blockTagMap = Int2ObjectMaps.unmodifiable(blockTagMap);
 
         if (blockRenderTypeMap == null) {
             blockRenderTypeMap = Collections.emptyMap();
@@ -457,6 +461,23 @@ public class IdMap {
         return out.toString();
     }
 
+    /**
+     * The NBT entry tables as handed out: an unmodifiable map of unmodifiable
+     * lists, like the id maps beside them. The parse/augment stage mutates
+     * the working map (entity flattening appends its NBT rows), so this runs
+     * at assignment, after augmenting; the settings built from an IdMap alias
+     * these tables, so a live handout would let one caller rewrite another's
+     * conditional ids.
+     */
+    private static Int2ObjectMap<List<BlockEntry>> freezeEntries(
+            Int2ObjectMap<List<BlockEntry>> entries) {
+        Int2ObjectMap<List<BlockEntry>> frozen = new Int2ObjectOpenHashMap<>();
+        for (Int2ObjectMap.Entry<List<BlockEntry>> entry : entries.int2ObjectEntrySet()) {
+            frozen.put(entry.getIntKey(), List.copyOf(entry.getValue()));
+        }
+        return Int2ObjectMaps.unmodifiable(frozen);
+    }
+
     private static ParsedIdMap parseIdMap(Properties properties, String keyPrefix, String fileName) {
         Object2IntMap<NamespacedId> idMap = new Object2IntOpenHashMap<>();
         idMap.defaultReturnValue(-1);
@@ -673,7 +694,7 @@ public class IdMap {
             }
         });
 
-        return overrides;
+        return Collections.unmodifiableMap(overrides);
     }
 
     public Int2ObjectMap<List<BlockEntry>> getBlockProperties() {
