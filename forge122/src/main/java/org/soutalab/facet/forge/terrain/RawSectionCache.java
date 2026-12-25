@@ -1,8 +1,9 @@
 package org.soutalab.facet.forge.terrain;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
+
 import java.util.Iterator;
-import java.util.LinkedHashMap;
-import java.util.Map;
 
 /**
  * The reference-counted per-section raw cache of redesign PR-2 (probe
@@ -39,10 +40,17 @@ final class RawSectionCache {
 
     private final int maxUnreferencedSlices;
     private final int maxUnreferencedColumns;
-    private final LinkedHashMap<Long, ClonedSectionSlice> sections =
-            new LinkedHashMap<>(256, 0.75f, true);
-    private final LinkedHashMap<Long, ClonedColumnSlice> columns =
-            new LinkedHashMap<>(64, 0.75f, true);
+    // Primitive-keyed linked tables: every neighbourhood build probes these per
+    // section/column (27 + 9 lookups), and the boxed access-order LinkedHashMaps
+    // boxed the packed long key on each probe, install and detach. The LRU order
+    // is kept exact by moving to last on the same seats the access-order map
+    // moved on - lookup/peek gets and install puts; invalidation gets are plain,
+    // because the entry is detached immediately after and survivor order is the
+    // same either way.
+    private final Long2ObjectLinkedOpenHashMap<ClonedSectionSlice> sections =
+            new Long2ObjectLinkedOpenHashMap<>(256);
+    private final Long2ObjectLinkedOpenHashMap<ClonedColumnSlice> columns =
+            new Long2ObjectLinkedOpenHashMap<>(64);
 
     RawSectionCache() {
         this(MAX_UNREFERENCED_SLICES, MAX_UNREFERENCED_COLUMNS);
@@ -85,7 +93,7 @@ final class RawSectionCache {
      * again and does not linger against the bound).
      */
     synchronized ClonedSectionSlice lookupSection(long key, ForgeBlockFaceData table, long epoch) {
-        ClonedSectionSlice slice = sections.get(key);
+        ClonedSectionSlice slice = sections.getAndMoveToLast(key);
         if (slice == null) {
             misses++;
             return null;
@@ -110,13 +118,13 @@ final class RawSectionCache {
      * installed; the capture that follows takes the real hold.
      */
     synchronized boolean peekSection(long key, ForgeBlockFaceData table, long epoch) {
-        ClonedSectionSlice slice = sections.get(key);
+        ClonedSectionSlice slice = sections.getAndMoveToLast(key);
         return slice != null && slice.table == table && slice.epoch == epoch;
     }
 
     /** Column counterpart of {@link #lookupSection}; column data carries no table generation. */
     synchronized ClonedColumnSlice lookupColumn(long key) {
-        ClonedColumnSlice slice = columns.get(key);
+        ClonedColumnSlice slice = columns.getAndMoveToLast(key);
         if (slice == null) {
             misses++;
             return null;
@@ -135,7 +143,7 @@ final class RawSectionCache {
      * being findable).
      */
     synchronized void installSection(long key, ClonedSectionSlice slice) {
-        ClonedSectionSlice previous = sections.put(key, slice);
+        ClonedSectionSlice previous = sections.putAndMoveToLast(key, slice);
         if (previous != null && previous != slice) {
             detachEntry(previous);
         }
@@ -147,7 +155,7 @@ final class RawSectionCache {
 
     /** Column counterpart of {@link #installSection}. */
     synchronized void installColumn(long key, ClonedColumnSlice slice) {
-        ClonedColumnSlice previous = columns.put(key, slice);
+        ClonedColumnSlice previous = columns.putAndMoveToLast(key, slice);
         if (previous != null && previous != slice) {
             detachEntry(previous);
         }
@@ -277,12 +285,16 @@ final class RawSectionCache {
     // ------------------------------------------------------------------
 
     private void detachSection(long key, ClonedSectionSlice slice) {
-        sections.remove(key, slice);
+        if (sections.get(key) == slice) {
+            sections.remove(key);
+        }
         detachEntry(slice);
     }
 
     private void detachColumn(long key, ClonedColumnSlice slice) {
-        columns.remove(key, slice);
+        if (columns.get(key) == slice) {
+            columns.remove(key);
+        }
         detachEntry(slice);
     }
 
@@ -308,7 +320,8 @@ final class RawSectionCache {
         if (unreferencedSlices <= maxUnreferencedSlices) {
             return;
         }
-        Iterator<Map.Entry<Long, ClonedSectionSlice>> it = sections.entrySet().iterator();
+        Iterator<Long2ObjectMap.Entry<ClonedSectionSlice>> it =
+                sections.long2ObjectEntrySet().iterator();
         while (it.hasNext() && unreferencedSlices > maxUnreferencedSlices) {
             ClonedSectionSlice slice = it.next().getValue();
             if (slice.refs == 0) {
@@ -324,7 +337,8 @@ final class RawSectionCache {
         if (unreferencedColumns <= maxUnreferencedColumns) {
             return;
         }
-        Iterator<Map.Entry<Long, ClonedColumnSlice>> it = columns.entrySet().iterator();
+        Iterator<Long2ObjectMap.Entry<ClonedColumnSlice>> it =
+                columns.long2ObjectEntrySet().iterator();
         while (it.hasNext() && unreferencedColumns > maxUnreferencedColumns) {
             ClonedColumnSlice slice = it.next().getValue();
             if (slice.refs == 0) {
