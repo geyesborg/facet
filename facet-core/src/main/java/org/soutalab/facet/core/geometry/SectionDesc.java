@@ -92,6 +92,11 @@ public record SectionDesc(
     public static final int Y_MIN_SHIFT = 18;
     public static final int Y_MAX_SHIFT = 22;
 
+    /** Every named bit in {@link #flags()}: the pair mask, the three flag bits and the Y fields. */
+    private static final int NAMED_FLAGS_MASK = VIS_PAIR_MASK
+            | FLAG_VISIBILITY_BAKED | FLAG_SKY_EXPOSED | FLAG_Y_BOUNDS_BAKED
+            | (0xF << Y_MIN_SHIFT) | (0xF << Y_MAX_SHIFT);
+
     /** Packs tight inclusive block Y bounds {@code [minY, maxY]} (both in 0..15) into {@link #flags()}. */
     public static int packYBounds(int minY, int maxY) {
         int lo = Math.max(0, Math.min(15, minY));
@@ -166,6 +171,21 @@ public record SectionDesc(
         }
         if (axisQuadCount < 0 || generalQuadCount < 0) {
             throw new IllegalArgumentException("quad counts must not be negative");
+        }
+        // Bits 26..31 name nothing: every reader masks them out, while equality, hashing
+        // and writeTo carry them, so two descriptors that read identically could differ
+        // on the GPU and in the store. Refuse them instead of letting them ride along.
+        if ((flags & ~NAMED_FLAGS_MASK) != 0) {
+            throw new IllegalArgumentException(
+                    "flags has unnamed bits set: 0x" + Integer.toHexString(flags));
+        }
+        // packYBounds never packs minY above maxY; a hand-packed inverted pair would
+        // hand the cull stages an upside-down tight box (tightMinY above tightMaxY).
+        if ((flags & FLAG_Y_BOUNDS_BAKED) != 0
+                && ((flags >>> Y_MIN_SHIFT) & 15) > ((flags >>> Y_MAX_SHIFT) & 15)) {
+            throw new IllegalArgumentException(
+                    "baked Y bounds are inverted: minY=" + ((flags >>> Y_MIN_SHIFT) & 15)
+                            + " maxY=" + ((flags >>> Y_MAX_SHIFT) & 15));
         }
         // Each auxiliary column base is either its -1 absent sentinel or a non-negative
         // offset. Anything below -1 desyncs the readers: the shaders treat any negative
