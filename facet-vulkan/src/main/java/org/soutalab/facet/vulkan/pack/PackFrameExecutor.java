@@ -431,7 +431,13 @@ public final class PackFrameExecutor implements AutoCloseable {
      * (an over-approximation: a drop is always safe); a full table clear
      * empties it.
      */
-    private final java.util.HashSet<Long> graphLiveHandles = new java.util.HashSet<>();
+    // Primitive set: handles are Vulkan view/sampler longs far outside the Long
+    // cache, added per built variant and probed per retired handle in the
+    // once-per-frame retirement check, so the boxed set allocated a Long per
+    // add and per probe. LongOpenHashSet keeps the same add/contains/clear
+    // semantics (duplicates collapse, clear empties) with no boxing.
+    private final it.unimi.dsi.fastutil.longs.LongOpenHashSet graphLiveHandles =
+            new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
     /** The frame-cached global part of the structure stamp (H3). */
     private long frameStructureBase;
     private long frameStructureBaseFrame = -1L;
