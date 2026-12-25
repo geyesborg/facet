@@ -1,8 +1,6 @@
 package org.soutalab.facet.vulkan;
 
 import java.nio.ByteBuffer;
-import java.util.HashMap;
-import java.util.Map;
 
 /**
  * GLSM stage 3, GAP-ST-2 (census S-3, plus S-5 pixel store and the S-24 readable-range
@@ -57,8 +55,15 @@ public final class GlsmBufferState {
             new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<long[]>();
     /** Dirty-envelope sentinel: the whole buffer is dirty. */
     private static final long[] DIRTY_FULL = new long[] {0L, -1L};
-    /** Readable ranges per buffer name: {address, length} pairs, S-24. */
-    private final Map<Integer, long[]> readableRanges = new HashMap<Integer, long[]>();
+    /**
+     * Readable ranges per buffer name: {address, length} pairs, S-24. Primitive-keyed like
+     * every sibling table in this owner (#1822 seat 86): the boxed map allocated an
+     * {@code Integer} for any name past the cache on each record, read and - through
+     * {@link #removeStorage} - every buffer deletion, recorded range or not. A range is
+     * never stored null, so absent still answers null exactly as the boxed table did.
+     */
+    private final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<long[]> readableRanges =
+            new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<long[]>();
 
     // Pixel store (S-5), at GL's initial values as the stub records them.
     private int unpackAlignment = 4;
