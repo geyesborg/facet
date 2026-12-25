@@ -93,32 +93,86 @@ public interface LegacyNumericIdResolver {
      * as written, so it refuses by name rather than installing dead.
      */
     static boolean isNumericForm(String token) {
-        String t = asciiLower(asciiTrim(token));
-        if (t.startsWith("minecraft:")) {
-            t = t.substring("minecraft:".length());
+        // Scan the token in place: the old reading lower-cased a copy,
+        // trimmed a second copy and split it into a segment array with
+        // a substring per segment, for every token numericId could not
+        // read. The rulings are that reading's exactly, on bounds: the
+        // same ASCII trim, the same ASCII-case minecraft: prefix (a
+        // Kelvin-sign spelling still differs), and each colon segment
+        // an optional sign over one or more ASCII digits.
+        int start = 0;
+        int end = token.length();
+        while (start < end && isAsciiWhitespace(token.charAt(start))) {
+            start++;
         }
-        String[] seg = t.split(":", -1);
-        String head = stripSign(seg[0]);
-        if (head.isEmpty() || !head.chars().allMatch(LegacyNumericIdResolver::isAsciiDigit)) {
-            return false;
+        while (end > start && isAsciiWhitespace(token.charAt(end - 1))) {
+            end--;
         }
-        if (seg.length >= 2) {
-            // Folded metadata refuses by name (20:5); extra numeric
-            // segments (20:5:6, minecraft:20:5:6) are the same form
-            // with more folded in, so they refuse too instead of
-            // passing through as a named token that installs dead.
-            // A non-numeric segment (20:foo, 20:5:foo, modid:20)
-            // keeps the named-token reading.
-            for (int i = 1; i < seg.length; i++) {
-                String meta = stripSign(seg[i]);
-                if (meta.isEmpty()
-                        || !meta.chars().allMatch(LegacyNumericIdResolver::isAsciiDigit)) {
+        if (hasMinecraftPrefix(token, start, end)) {
+            start += "minecraft:".length();
+        }
+        // Folded metadata refuses by name (20:5); extra numeric
+        // segments (20:5:6, minecraft:20:5:6) are the same form
+        // with more folded in, so they refuse too instead of
+        // passing through as a named token that installs dead.
+        // A non-numeric segment (20:foo, 20:5:foo, modid:20)
+        // keeps the named-token reading.
+        boolean sawColon = false;
+        int segmentStart = start;
+        for (int i = start; i <= end; i++) {
+            if (i == end || token.charAt(i) == ':') {
+                if (!isSignedDigits(token, segmentStart, i)) {
                     return false;
                 }
+                if (i < end) {
+                    sawColon = true;
+                }
+                segmentStart = i + 1;
             }
+        }
+        if (sawColon) {
             return true;
         }
         return numericId(token) == null;
+    }
+
+    // The minecraft: prefix on bounds, ASCII case only: folding A-Z
+    // and nothing else, so the Kelvin sign (which String.toLowerCase
+    // folds to k) still reads as a differing namespace.
+    private static boolean hasMinecraftPrefix(String token, int start, int end) {
+        String prefix = "minecraft:";
+        if (end - start < prefix.length()) {
+            return false;
+        }
+        for (int i = 0; i < prefix.length(); i++) {
+            char c = token.charAt(start + i);
+            if (c >= 'A' && c <= 'Z') {
+                c = (char) (c + ('a' - 'A'));
+            }
+            if (c != prefix.charAt(i)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // One colon segment on bounds: an optional sign, then one or
+    // more ASCII digits and nothing else. An empty or sign-only
+    // segment is not numeric, as the split reading ruled.
+    private static boolean isSignedDigits(String token, int start, int end) {
+        int i = start;
+        if (i < end && (token.charAt(i) == '-' || token.charAt(i) == '+')) {
+            i++;
+        }
+        if (i == end) {
+            return false;
+        }
+        for (; i < end; i++) {
+            if (!isAsciiDigit(token.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // The minecraft: prefix is a fixed ASCII spelling recognised in
@@ -144,10 +198,6 @@ public interface LegacyNumericIdResolver {
     // em-space-padded id already does.
     private static boolean isAsciiDigit(int c) {
         return c >= '0' && c <= '9';
-    }
-
-    private static String stripSign(String s) {
-        return s.startsWith("-") || s.startsWith("+") ? s.substring(1) : s;
     }
 
     // Properties whitespace is ASCII: String.trim also strips the
