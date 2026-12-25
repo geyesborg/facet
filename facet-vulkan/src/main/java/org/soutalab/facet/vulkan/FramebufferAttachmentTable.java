@@ -111,12 +111,15 @@ public final class FramebufferAttachmentTable {
         // One probe each: the forward maps only ever store a non-zero texture
         // (attach guards texture != 0), so remove answering the 0 default is
         // exactly "no record", where containsKey + remove probed twice on a hit.
+        // The reverse entry goes only when it names this framebuffer, as in the
+        // attach guards: a texture shared with another framebuffer keeps the
+        // reverse entry naming that survivor when this framebuffer is deleted.
         int color = this.colorTextureByFbo.remove(framebuffer);
-        if (color != 0) {
+        if (color != 0 && reverseNames(this.fboByColorTexture, color, framebuffer)) {
             this.fboByColorTexture.remove(color);
         }
         int depth = this.depthTextureByFbo.remove(framebuffer);
-        if (depth != 0) {
+        if (depth != 0 && reverseNames(this.fboByDepthTexture, depth, framebuffer)) {
             this.fboByDepthTexture.remove(depth);
         }
         this.colorSlotsByFbo.remove(framebuffer);
