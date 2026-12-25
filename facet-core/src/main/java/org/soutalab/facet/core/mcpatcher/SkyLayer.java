@@ -9,6 +9,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Pure value type and parser for a Custom Sky layer (issue #429 §7 / D5).
@@ -34,6 +35,24 @@ public final class SkyLayer {
     public static final int DEFAULT_DAYS_LOOP = 8;
     public static final float DEFAULT_TRANSITION_SECONDS = 1.0f;
     public static final int MAX_LIST_ENTRIES = 256;
+
+    // The five split sites below (numeric blend pair, token lists, axis
+    // triple at limit 0; both hh:mm[:ss] time spellings keeping trailing
+    // empties) split on two constant texts. Inline String.split
+    // recompiled that pattern for every value in every layer on pack
+    // load; compile each once and share it. Package-private so the
+    // contract test can pin the helpers, matching the earlier
+    // split-pattern seats.
+    static final Pattern WHITESPACE_SPLIT_PATTERN = Pattern.compile("\\s+");
+    static final Pattern COLON_SPLIT_PATTERN = Pattern.compile(":");
+
+    static String[] splitWhitespace(String value) {
+        return WHITESPACE_SPLIT_PATTERN.split(value);
+    }
+
+    static String[] splitColonKeepTrailing(String value) {
+        return COLON_SPLIT_PATTERN.split(value, -1);
+    }
 
     /**
      * Every key either profile's grammar reads. A key outside this set is
@@ -144,7 +163,7 @@ public final class SkyLayer {
                 case "color" -> { return of(BlendMode.COLOR); }
                 case "none" -> { return of(BlendMode.NONE); }
                 default -> {
-                    String[] parts = trimmed.split("\\s+");
+                    String[] parts = splitWhitespace(trimmed);
                     if (parts.length == 2) {
                         try {
                             int src = parsePlainInt(parts[0]);
@@ -488,7 +507,7 @@ public final class SkyLayer {
         if (v == null || isAsciiBlank(v)) {
             return List.of();
         }
-        return List.of(asciiTrim(v).split("\\s+"));
+        return List.of(splitWhitespace(asciiTrim(v)));
     }
 
     /** The canonical spelling of a known key in any case, or {@code null} when unknown. */
@@ -724,7 +743,7 @@ public final class SkyLayer {
         // Limit -1 keeps the trailing empty field: without it "12:30:"
         // splits to the genuine hh:mm time, even though neighbouring
         // malformed forms ("12:", "12::30") are invalid.
-        String[] parts = asciiTrim(raw).split(":", -1);
+        String[] parts = splitColonKeepTrailing(asciiTrim(raw));
         if (parts.length != 2) {
             return -1;
         }
@@ -752,7 +771,7 @@ public final class SkyLayer {
         // Limit -1 keeps the trailing empty field: without it "12:30:" and
         // "12:30:45:" split to genuine times, even though neighbouring
         // malformed forms ("12:", "12::30", "12:30:45:00") are invalid.
-        String[] parts = asciiTrim(raw).split(":", -1);
+        String[] parts = splitColonKeepTrailing(asciiTrim(raw));
         if (parts.length < 2 || parts.length > 3) {
             return -1;
         }
@@ -967,7 +986,7 @@ public final class SkyLayer {
         if (raw == null || isAsciiBlank(raw)) {
             return DEFAULT_AXIS;
         }
-        String[] parts = asciiTrim(raw).split("\\s+");
+        String[] parts = splitWhitespace(asciiTrim(raw));
         if (parts.length != 3) {
             warnings.add("invalid axis '" + raw + "'; using default");
             return DEFAULT_AXIS;
