@@ -2,6 +2,8 @@ package org.soutalab.facet.forge.terrain;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.awt.image.BufferedImage;
 import org.junit.jupiter.api.Test;
@@ -60,6 +62,27 @@ class CtmModTextureSizesContractTest {
         assertArrayEquals(expected, enlarged);
         assertArrayEquals(new int[]{0xFF000001, 0xFF000002, 0xFF000003, 0xFF000004},
                 CtmAtlas.enlargedCell(image, 2, 2, 2, 2), "the same size copies the cell");
+    }
+
+    @Test
+    void edgesFullCellsThatEnlargeWholeFactorToTheBaseSizeFit() {
+        assertTrue(CtmAtlas.cellEnlargesTo(16, 16), "a 64 sheet of 16-pixel cells on a 16 base");
+        assertTrue(CtmAtlas.cellEnlargesTo(32, 32), "a 128 sheet of 32-pixel cells on a 32 base");
+        assertTrue(CtmAtlas.cellEnlargesTo(8, 16), "a smaller cell enlarged up");
+        assertTrue(CtmAtlas.cellEnlargesTo(16, 32));
+    }
+
+    @Test
+    void edgesFullShapesThatDoNotFitAreRefused() {
+        // Issue #5128: a 16 base with a 128 sheet has 32-pixel cells, and the
+        // enlargement divided the size by the cell - a division by zero.
+        assertFalse(CtmAtlas.cellEnlargesTo(32, 16), "cell larger than the base");
+        // A 48 base with 32-pixel cells indexed past the cell instead.
+        assertFalse(CtmAtlas.cellEnlargesTo(32, 48), "cell does not divide the base");
+        // The whole-sheet slot enlarges the sheet itself as one cell.
+        assertFalse(CtmAtlas.cellEnlargesTo(128, 16), "whole sheet larger than the base");
+        assertFalse(CtmAtlas.cellEnlargesTo(0, 16));
+        assertFalse(CtmAtlas.cellEnlargesTo(16, 0));
     }
 
     @Test
