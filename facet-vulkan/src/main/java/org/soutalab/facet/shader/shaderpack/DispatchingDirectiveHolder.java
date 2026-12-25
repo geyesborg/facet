@@ -222,11 +222,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 
 				vec2Args = vec2Args.substring(1, vec2Args.length() - 1);
 
-				String[] parts = vec2Args.split(",", -1);
-
-				for (int i = 0; i < parts.length; i++) {
-					parts[i] = trimAscii(parts[i]);
-				}
+				String[] parts = commaParts(vec2Args);
 
 				if (parts.length == 1) {
 					// GLSL splat: vec2(0.5) repeats the one scalar in every component.
@@ -275,11 +271,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 
 				ivec3Args = ivec3Args.substring(1, ivec3Args.length() - 1);
 
-				String[] parts = ivec3Args.split(",", -1);
-
-				for (int i = 0; i < parts.length; i++) {
-					parts[i] = trimAscii(parts[i]);
-				}
+				String[] parts = commaParts(ivec3Args);
 
 				if (parts.length == 1) {
 					// GLSL splat: ivec3(0.5) repeats the one scalar in every component.
@@ -597,6 +589,51 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 				&& (part.charAt(0) <= ' ' || Character.isWhitespace(part.charAt(0))
 						|| part.charAt(part.length() - 1) <= ' '
 						|| Character.isWhitespace(part.charAt(part.length() - 1)));
+	}
+
+	/**
+	 * The comma-separated parts of a flat constructor argument list,
+	 * each ASCII-trimmed: the same parts
+	 * {@code args.split(",", -1)} plus a {@link #trimAscii} per part
+	 * produced (empty arguments kept, so a leading, doubled or
+	 * trailing comma still counts and refuses on arity or parse),
+	 * scanned in place instead of through the regex split machinery
+	 * and a second substring per part. Commas inside nested
+	 * parentheses still split, as they did before: only the vec4
+	 * path flattens nested constructors ({@link #splitTopLevel}).
+	 */
+	private static String[] commaParts(String args) {
+		int count = 1;
+
+		for (int i = 0; i < args.length(); i++) {
+			if (args.charAt(i) == ',') {
+				count++;
+			}
+		}
+
+		String[] parts = new String[count];
+		int part = 0;
+		int start = 0;
+
+		for (int i = 0; i <= args.length(); i++) {
+			if (i == args.length() || args.charAt(i) == ',') {
+				int from = start;
+				int to = i;
+
+				while (from < to && isAsciiWhitespace(args.charAt(from))) {
+					from++;
+				}
+
+				while (to > from && isAsciiWhitespace(args.charAt(to - 1))) {
+					to--;
+				}
+
+				parts[part++] = args.substring(from, to);
+				start = i + 1;
+			}
+		}
+
+		return parts;
 	}
 
 	/** Splits on commas outside nested parentheses; null on an empty part or unbalanced parentheses. */
