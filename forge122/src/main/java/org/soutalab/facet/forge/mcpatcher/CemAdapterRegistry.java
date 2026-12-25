@@ -272,7 +272,19 @@ public final class CemAdapterRegistry {
 
     /** Registered CEM model names for {@code cls}'s chain, exact class first; see above. */
     public static List<String> modelNamesForClass(Class<?> cls) {
-        return cls == null ? List.of()
+        if (cls == null) {
+            return List.of();
+        }
+        // Get first, computeIfAbsent only on a class's first sight (#1822 seat 116):
+        // the render seat asks per entity per frame, and ConcurrentHashMap's
+        // computeIfAbsent synchronizes on the bin head even when the key is
+        // already present, so every steady-state ask paid a monitor enter/exit
+        // to find the list it already had. get() is the lock-free read; racing
+        // first sights still meet in computeIfAbsent, and register() clearing
+        // the cache is honoured exactly as before - a cleared entry simply
+        // misses the probe and resolves again.
+        List<String> names = MODEL_NAMES_BY_CLASS.get(cls);
+        return names != null ? names
                 : MODEL_NAMES_BY_CLASS.computeIfAbsent(cls, CemAdapterRegistry::resolveModelNames);
     }
 
@@ -378,8 +390,22 @@ public final class CemAdapterRegistry {
     }
 
     private static Field findField(Class<?> cls, String name) {
-        return FIELDS_BY_CLASS.computeIfAbsent(cls, c -> new ConcurrentHashMap<>())
-                .computeIfAbsent(name, n -> Optional.ofNullable(lookUpField(cls, n))).orElse(null);
+        // Same get-first probe as modelNamesForClass (#1822 seat 116): layer
+        // propagation resolves parts per layer model per frame, so each part
+        // field paid two bin-head monitors - and the inner computeIfAbsent's
+        // lambda captures cls, allocating it on every ask, hit or remembered
+        // miss alike. A remembered miss is a stored Optional.empty, which the
+        // probe returns as a non-null value, so misses stay remembered and
+        // the capturing lambda is only built on a field's first sight.
+        Map<String, Optional<Field>> byName = FIELDS_BY_CLASS.get(cls);
+        if (byName == null) {
+            byName = FIELDS_BY_CLASS.computeIfAbsent(cls, c -> new ConcurrentHashMap<>());
+        }
+        Optional<Field> field = byName.get(name);
+        if (field == null) {
+            field = byName.computeIfAbsent(name, n -> Optional.ofNullable(lookUpField(cls, n)));
+        }
+        return field.orElse(null);
     }
 
     private static Field lookUpField(Class<?> cls, String name) {
