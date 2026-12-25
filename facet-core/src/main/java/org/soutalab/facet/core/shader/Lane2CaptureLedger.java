@@ -4,7 +4,9 @@
 package org.soutalab.facet.core.shader;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -377,6 +379,26 @@ public final class Lane2CaptureLedger {
             long capturedShadowOnly,
             long shadowEligible) {
 
+        public Counters {
+            // Freeze every table at construction, like the sibling scanner
+            // results: counters() already hands over fresh wrapped maps,
+            // but the record retained whatever a direct caller passed, so
+            // mutating the producer's maps after the snapshot was taken
+            // moved the held counters (and the accessors handed those same
+            // mutable tables back out, so a holder could rewrite the
+            // verification summary's numbers). The copy is a LinkedHashMap
+            // under an unmodifiable wrapper, not Map.copyOf: the producer's
+            // order is part of the reading - EnumMap ordinal order for the
+            // kind/sub-stage/reason tables, first-seen order for programs -
+            // and Map.copyOf would scramble it per run.
+            capturedByKind = Collections.unmodifiableMap(new LinkedHashMap<>(capturedByKind));
+            capturedByProgram = Collections.unmodifiableMap(new LinkedHashMap<>(capturedByProgram));
+            capturedBySkySubStage =
+                    Collections.unmodifiableMap(new LinkedHashMap<>(capturedBySkySubStage));
+            skippedMain = Collections.unmodifiableMap(new LinkedHashMap<>(skippedMain));
+            skippedShadow = Collections.unmodifiableMap(new LinkedHashMap<>(skippedShadow));
+        }
+
         /** Main-pass inputs captured but not yet consumed in the main view. */
         public long unconsumedMain() {
             long skipped = skippedMain.values().stream().mapToLong(Long::longValue).sum();
@@ -626,7 +648,7 @@ public final class Lane2CaptureLedger {
     /** The session's counters, copied. */
     public Counters counters() {
         EnumMap<InputKind, Long> byKind = new EnumMap<>(InputKind.class);
-        Map<String, Long> byProgram = new java.util.LinkedHashMap<>();
+        Map<String, Long> byProgram = new LinkedHashMap<>();
         EnumMap<SkySubStage, Long> bySkySubStage = new EnumMap<>(SkySubStage.class);
         long shadowOnlyCount = 0L;
         long eligible = 0L;
@@ -658,18 +680,14 @@ public final class Lane2CaptureLedger {
                 skippedShadowMap.put(SKIP_REASONS[i], skippedShadow[i]);
             }
         }
-        // The skipped maps keep the EnumMap shape their siblings above use:
-        // Map.copyOf would discard the SkipReason ordinal order the loop just
-        // built, so the verification summary that prints these maps would list
-        // the reasons in a per-run order instead of the enum's. The EnumMaps
-        // are built fresh here and never escape unwrapped, so the wrapper is
-        // the same point-in-time snapshot the other counters carry.
-        return new Counters(inputs.size(), java.util.Collections.unmodifiableMap(byKind),
-                java.util.Collections.unmodifiableMap(byProgram),
-                java.util.Collections.unmodifiableMap(bySkySubStage),
-                drawnMain, drawnShadow,
-                java.util.Collections.unmodifiableMap(skippedMainMap),
-                java.util.Collections.unmodifiableMap(skippedShadowMap),
+        // The maps go to the record raw: its compact constructor freezes
+        // each one into an order-preserving copy (EnumMap ordinal order for
+        // the kind/sub-stage/reason tables, first-seen order for programs),
+        // which is the point-in-time snapshot the verification summary
+        // prints. Wrapping them here as well would only add a second layer
+        // the constructor copies through.
+        return new Counters(inputs.size(), byKind, byProgram, bySkySubStage,
+                drawnMain, drawnShadow, skippedMainMap, skippedShadowMap,
                 duplicateConsume, consumeBeforeSeal, unmatchedConsume, captureAfterSeal,
                 inputs.size() - shadowOnlyCount, shadowOnlyCount, eligible);
     }
