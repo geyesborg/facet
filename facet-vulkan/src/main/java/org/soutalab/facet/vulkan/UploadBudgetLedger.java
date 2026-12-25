@@ -64,6 +64,7 @@ public final class UploadBudgetLedger {
      * budget is unlimited)
      */
     public long noteFlushed(long frameKey, long bytes) {
+        requireNonNegativeBytes(bytes);
         if (frameKey != this.windowKey) {
             this.windowKey = frameKey;
             this.windowBytes = 0L;
@@ -90,6 +91,7 @@ public final class UploadBudgetLedger {
      * Always false when the budget is unlimited.
      */
     public boolean wouldExceed(long frameKey, long bytes) {
+        requireNonNegativeBytes(bytes);
         if (this.budgetBytes <= 0L) {
             return false;
         }
@@ -104,6 +106,7 @@ public final class UploadBudgetLedger {
      * now instead; the refusal is counted in {@link #deferredCapForce()} and nothing is accounted
      */
     public boolean noteDeferred(long bytes) {
+        requireNonNegativeBytes(bytes);
         if (this.deferredCapBytes > 0L && this.deferredOutstandingBytes + bytes > this.deferredCapBytes) {
             this.deferredCapForce++;
             return false;
@@ -116,7 +119,19 @@ public final class UploadBudgetLedger {
 
     /** Accounts deferred bytes finally being issued: the backlog shrinks, the cumulative totals stay. */
     public void noteDeferredIssued(long bytes) {
+        requireNonNegativeBytes(bytes);
         this.deferredOutstandingBytes = Math.max(0L, this.deferredOutstandingBytes - bytes);
+    }
+
+    /**
+     * Byte counts are counts: a negative one is a caller bug, and accounting it would run the
+     * window, the cumulative totals or the deferred backlog backwards (a negative deferral even
+     * frees cap room it never held). Refuse before any account or window changes.
+     */
+    private static void requireNonNegativeBytes(long bytes) {
+        if (bytes < 0L) {
+            throw new IllegalArgumentException("bytes must not be negative, got " + bytes);
+        }
     }
 
     /** {@return the per-window byte budget, or {@code <= 0} when unlimited}. */
