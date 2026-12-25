@@ -401,6 +401,44 @@ public final class ColumnarSpan {
         public final int[] lengths;
 
         public ColumnGrid(int width, long[] spans, int[] offsets, int[] lengths) {
+            // The table shape is the contract every consumer indexes by:
+            // mesher, stitchers and the disk encoder all read
+            // offsets/lengths[z * width + x] and spans[offset .. offset+length)
+            // without re-checking. A grid that does not fit that shape must
+            // be refused here, where the producer is, instead of aliasing
+            // another column's spans or throwing inside a later consumer.
+            // Slack spans past the last column and columns sharing a span
+            // range stay legal: the disk reader and stitchers produce both.
+            if (width <= 0) {
+                throw new IllegalArgumentException("width must be positive: " + width);
+            }
+            if (spans == null) {
+                throw new IllegalArgumentException("spans must not be null");
+            }
+            if (offsets == null) {
+                throw new IllegalArgumentException("offsets must not be null");
+            }
+            if (lengths == null) {
+                throw new IllegalArgumentException("lengths must not be null");
+            }
+            long cols = (long) width * width;
+            if (offsets.length != cols) {
+                throw new IllegalArgumentException(
+                        "offsets length must be width*width (" + cols + "): " + offsets.length);
+            }
+            if (lengths.length != cols) {
+                throw new IllegalArgumentException(
+                        "lengths length must be width*width (" + cols + "): " + lengths.length);
+            }
+            for (int i = 0; i < offsets.length; i++) {
+                int offset = offsets[i];
+                int length = lengths[i];
+                if (offset < 0 || length < 0 || offset > spans.length - length) {
+                    throw new IllegalArgumentException(
+                            "column " + i + " span range offset=" + offset + " length=" + length
+                                    + " does not fit spans length " + spans.length);
+                }
+            }
             this.width = width;
             this.spans = spans;
             this.offsets = offsets;
@@ -428,6 +466,13 @@ public final class ColumnarSpan {
          * Downsamples a {@code 2W × 2W} child grid into a {@code W × W} parent grid.
          */
         public ColumnGrid downsample(int minThickness, DownsampleScratch scratch) {
+            // 2x2 children only tile an even width; an odd width would
+            // silently drop its last row/column, and width 1 has no child
+            // grid at all. Refuse instead of returning a smaller world.
+            if ((width & 1) != 0 || width < 2) {
+                throw new IllegalArgumentException(
+                        "downsample needs an even width >= 2: " + width);
+            }
             int half = width >>> 1;
             int outCols = half * half;
             int[] outOff = new int[outCols];
