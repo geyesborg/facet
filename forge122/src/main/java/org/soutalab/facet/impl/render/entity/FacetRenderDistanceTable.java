@@ -44,6 +44,16 @@ public final class FacetRenderDistanceTable {
     // Linked, not hashed: rules() promises the configured order, and the producer
     // (FacetRenderSettings) builds its map in config order for exactly that.
     private final Map<String, Rule> rules = new LinkedHashMap<>();
+    /**
+     * Whether any per-type rule carries a limit, settled in {@link #configure} so
+     * {@link #isCullingAnything()} stays a field read on the per-entity path. A rule
+     * whose limits both sanitise to unset still belongs in {@link #rules}: it exempts
+     * its type from the default rule in {@link #allows}. But it cannot cull, so its
+     * mere presence must not answer {@code isCullingAnything} true - that is the gate
+     * the range mixin checks before doing its per-entity work, the same reason
+     * {@link #sanitize} folds a non-finite limit to unset.
+     */
+    private boolean anyPerTypeRuleCulls;
 
     private long evaluated;
     private long droppedByDistance;
@@ -59,13 +69,18 @@ public final class FacetRenderDistanceTable {
         this.entitiesEnabled = entitiesEnabled;
         this.defaultRule = new Rule(sanitize(defaultMaxDistanceBlocks), sanitize(defaultMaxYDifferenceBlocks));
         this.rules.clear();
+        this.anyPerTypeRuleCulls = false;
         if (perType != null) {
             for (Map.Entry<String, Rule> entry : perType.entrySet()) {
                 if (entry.getKey() == null || entry.getKey().isEmpty() || entry.getValue() == null) {
                     continue;
                 }
-                this.rules.put(entry.getKey(), new Rule(sanitize(entry.getValue().maxDistanceBlocks()),
-                        sanitize(entry.getValue().maxYDifferenceBlocks())));
+                Rule rule = new Rule(sanitize(entry.getValue().maxDistanceBlocks()),
+                        sanitize(entry.getValue().maxYDifferenceBlocks()));
+                this.rules.put(entry.getKey(), rule);
+                if (rule.hasDistanceLimit() || rule.hasYLimit()) {
+                    this.anyPerTypeRuleCulls = true;
+                }
             }
         }
     }
@@ -144,7 +159,7 @@ public final class FacetRenderDistanceTable {
     }
 
     public boolean isCullingAnything() {
-        return !entitiesEnabled || !rules.isEmpty() || defaultRule.hasDistanceLimit() || defaultRule.hasYLimit();
+        return !entitiesEnabled || anyPerTypeRuleCulls || defaultRule.hasDistanceLimit() || defaultRule.hasYLimit();
     }
 
     /** {@return one line for diagnostics: what the table is doing and how much it dropped}. */
