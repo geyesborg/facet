@@ -1078,6 +1078,16 @@ public final class CitMatcher {
         return true;
     }
 
+    // The two constant patterns parseRange used to compile on every
+    // call: String.split recompiled the token separator and the
+    // X-Y shape was Pattern.compile per non-plain token, on the
+    // rangeMatches evaluation path. Pattern is immutable and the
+    // compile inputs are fixed text, so the shared patterns split
+    // and match identically; nothing here can drift or need sync.
+    private static final Pattern RANGE_TOKEN_SPLIT = Pattern.compile("\\s+");
+    private static final Pattern RANGE_TOKEN =
+            Pattern.compile("(\\(-\\d+\\)|\\d+)-(\\(-\\d+\\)|\\d+)?");
+
     /**
      * Parses a {@code range:} body: a space-delimited list of plain
      * integers and {@code X-Y} ranges, in any order (OptiDocs form).
@@ -1093,7 +1103,7 @@ public final class CitMatcher {
             return null;
         }
         List<long[]> ranges = new ArrayList<>();
-        for (String token : trimRawSpace(spec).split("\\s+")) {
+        for (String token : RANGE_TOKEN_SPLIT.split(trimRawSpace(spec))) {
             try {
                 if (isPlainIntegerToken(token)) {
                     if (isSignedZero(token)) {
@@ -1103,9 +1113,7 @@ public final class CitMatcher {
                     ranges.add(new long[]{value, value});
                     continue;
                 }
-                java.util.regex.Matcher m = Pattern
-                        .compile("(\\(-\\d+\\)|\\d+)-(\\(-\\d+\\)|\\d+)?")
-                        .matcher(token);
+                java.util.regex.Matcher m = RANGE_TOKEN.matcher(token);
                 if (!m.matches()) {
                     return null;
                 }
