@@ -8,6 +8,7 @@ import org.joml.Vector4f;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -45,10 +46,13 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 		vec2ConstVariables = new HashMap<>();
 		ivec3ConstVariables = new HashMap<>();
 		vec4ConstVariables = new HashMap<>();
-		uniformVariables = new HashMap<>();
-		stringCommentVariables = new HashMap<>();
-		intCommentVariables = new HashMap<>();
-		floatCommentVariables = new HashMap<>();
+		// The four tables the process*Directives passes iterate dispatch in
+		// registration order, not hash-bucket order; the const tables above
+		// are lookup-only (get/containsKey) and stay HashMaps.
+		uniformVariables = new LinkedHashMap<>();
+		stringCommentVariables = new LinkedHashMap<>();
+		intCommentVariables = new LinkedHashMap<>();
+		floatCommentVariables = new LinkedHashMap<>();
 	}
 
 	/**
