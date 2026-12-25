@@ -70,19 +70,20 @@ public record ScannedCtmRule(
             entries = List.of(propertiesPath.substring(propertiesPath.lastIndexOf('/') + 1,
                     propertiesPath.length() - ".properties".length()));
         }
-        String sprite = namespaced(tileName);
+        // The sprite and each entry canonicalise to a virtual prefix
+        // plus the ASCII-folded name (see namespacedEquals), so the
+        // comparison runs in place: the old check materialised the
+        // sprite's lower-cased/prefixed copy and, per entry, the
+        // .png-stripped substring, its canonical copy, the namespace
+        // and path substrings, any textures/-stripped substring and
+        // both namespace+path concatenations on every match check.
+        String spritePrefix = canonicalPrefix(tileName, tileName.length());
+        int spriteLength = spritePrefix.length() + tileName.length();
         for (String entry : entries) {
-            String name = entry.length() >= 4
+            int entryEnd = entry.length() >= 4
                     && entry.regionMatches(true, entry.length() - 4, ".png", 0, 4)
-                    ? entry.substring(0, entry.length() - 4) : entry;
-            name = namespaced(name);
-            int colon = name.indexOf(':');
-            String namespace = name.substring(0, colon + 1);
-            String path = name.substring(colon + 1);
-            if (path.startsWith("textures/")) {
-                path = path.substring(9);
-            }
-            if ((namespace + path).equals(sprite) || (namespace + "blocks/" + path).equals(sprite)) {
+                    ? entry.length() - 4 : entry.length();
+            if (tileEntryMatches(entry, entryEnd, tileName, spritePrefix, spriteLength)) {
                 return true;
             }
         }
@@ -242,29 +243,8 @@ public record ScannedCtmRule(
     }
 
     /**
-     * Registry and sprite names are lower-case, and every sibling grammar
-     * canonicalises, so a mixed-case entry names the same block or tile
-     * rather than a different one. Lower-casing here covers the entry and
-     * the candidate alike; state-property restrictions never pass through
-     * this method and stay verbatim. ASCII-only: {@code toLowerCase} also
-     * folds the Kelvin sign to {@code k}, so a kelvin-spelled entry named
-     * the same block or tile instead of staying a differing name like
-     * other Unicode spellings. An empty namespace ({@code :stone})
-     * defaults to {@code minecraft}, as a bare name and the sibling
-     * {@code NamespacedId} grammar do, instead of staying a dead
-     * {@code :stone} that equals no registry name.
-     */
-    private static String namespaced(String name) {
-        String lower = asciiLower(name);
-        if (lower.startsWith(":")) {
-            return "minecraft" + lower;
-        }
-        return lower.indexOf(':') < 0 ? "minecraft:" + lower : lower;
-    }
-
-    /**
      * Whether the entry name {@code entry[0, entryEnd)} and {@code candidate}
-     * canonicalise to the same {@link #namespaced} name, compared in place:
+     * canonicalise to the same namespaced name, compared in place:
      * the old check materialised the entry-name substring, its lower-cased
      * copy and any {@code minecraft:} prefix (plus the candidate's copy) on
      * every match check just to compare them. The canonical form is a
@@ -309,20 +289,74 @@ public record ScannedCtmRule(
         return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
     }
 
-    private static String asciiLower(String s) {
-        StringBuilder out = null;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c >= 'A' && c <= 'Z') {
-                if (out == null) {
-                    out = new StringBuilder(s.length()).append(s, 0, i);
-                }
-                out.append((char) (c + ('a' - 'A')));
-            } else if (out != null) {
-                out.append(c);
+    /**
+     * Whether a {@code matchTiles} entry names the sprite: the entry's
+     * canonical namespace plus its path (a leading {@code textures/}
+     * stripped, as the materialised form stripped it), with or without
+     * the {@code blocks/} segment the old check also tried, compared
+     * in place against the sprite's canonical form. Registry and
+     * sprite names are lower-case and every sibling grammar
+     * canonicalises, so a mixed-case entry names the same tile; the
+     * fold is ASCII-only, so Kelvin-sign/long-s/dotless-i spellings
+     * stay differing names, and an empty namespace ({@code :stone})
+     * defaults to {@code minecraft} like a bare name.
+     */
+    private static boolean tileEntryMatches(String entry, int entryEnd,
+                                            String tileName, String spritePrefix, int spriteLength) {
+        String entryPrefix = canonicalPrefix(entry, entryEnd);
+        int entryLength = entryPrefix.length() + entryEnd;
+        // The canonical form always carries a colon: the virtual prefix
+        // supplies it for bare and empty-namespace names, and a
+        // namespaced entry keeps its own.
+        int namespaceLength = 0;
+        while (canonicalChar(entry, entryPrefix, namespaceLength) != ':') {
+            namespaceLength++;
+        }
+        namespaceLength++;
+        int pathStart = namespaceLength;
+        if (entryLength - pathStart >= "textures/".length()
+                && canonicalRegionEquals(entry, entryPrefix, pathStart, "textures/")) {
+            pathStart += "textures/".length();
+        }
+        int pathLength = entryLength - pathStart;
+        return tileCandidateEquals(entry, entryPrefix, namespaceLength, pathStart, pathLength,
+                        false, tileName, spritePrefix, spriteLength)
+                || tileCandidateEquals(entry, entryPrefix, namespaceLength, pathStart, pathLength,
+                        true, tileName, spritePrefix, spriteLength);
+    }
+
+    private static boolean canonicalRegionEquals(String name, String prefix, int start, String expected) {
+        for (int i = 0; i < expected.length(); i++) {
+            if (canonicalChar(name, prefix, start + i) != expected.charAt(i)) {
+                return false;
             }
         }
-        return out == null ? s : out.toString();
+        return true;
+    }
+
+    /** Namespace + (optional {@code blocks/}) + path against the sprite, all virtual. */
+    private static boolean tileCandidateEquals(String entry, String entryPrefix, int namespaceLength,
+                                               int pathStart, int pathLength, boolean insertBlocks,
+                                               String tileName, String spritePrefix, int spriteLength) {
+        int blocksLength = insertBlocks ? "blocks/".length() : 0;
+        if (namespaceLength + blocksLength + pathLength != spriteLength) {
+            return false;
+        }
+        for (int i = 0; i < spriteLength; i++) {
+            char c;
+            if (i < namespaceLength) {
+                c = canonicalChar(entry, entryPrefix, i);
+            } else if (i < namespaceLength + blocksLength) {
+                c = "blocks/".charAt(i - namespaceLength);
+            } else {
+                c = canonicalChar(entry, entryPrefix,
+                        pathStart + i - namespaceLength - blocksLength);
+            }
+            if (c != canonicalChar(tileName, spritePrefix, i)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
