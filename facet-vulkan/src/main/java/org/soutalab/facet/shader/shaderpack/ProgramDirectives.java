@@ -280,65 +280,96 @@ public class ProgramDirectives {
 		// ASCII whitespace only: isBlank also reads Unicode spaces as a
 		// blank directive, landing a Unicode-padded list as the empty
 		// one instead of refusing like any other unusable token.
-		if (digitListString.chars().allMatch(c -> c == ' ' || c == '\t' || c == '\r' || c == '\n'
-				|| c == 0x0B || c == '\f')) {
+		boolean blank = true;
+		for (int i = 0; i < digitListString.length(); i++) {
+			if (!isAsciiWhitespace(digitListString.charAt(i))) {
+				blank = false;
+				break;
+			}
+		}
+		if (blank) {
 			return new int[0];
 		}
 
-		java.util.LinkedHashSet<Integer> buffers = new java.util.LinkedHashSet<>();
+		// Scan the comma segments in place instead of split(",", -1) plus a
+		// trimmed substring, a chars() stream, parseInt and a boxed set per
+		// token: a pack load parses one RENDERTARGETS list per program, and
+		// the success path now allocates only the result array. The segment
+		// walk keeps the trailing empty token, so "0,1," still refuses like
+		// ",0" and "0,,1" instead of landing as the shorter list.
+		int[] buffers = new int[IrisLimits.MAX_COLOR_BUFFERS];
+		int count = 0;
+		int segmentStart = 0;
+		while (true) {
+			int segmentEnd = segmentStart;
+			while (segmentEnd < digitListString.length() && digitListString.charAt(segmentEnd) != ',') {
+				segmentEnd++;
+			}
 
-		// Limit -1 keeps the trailing empty token: split(",") discards it, so
-		// "0,1," landed as [0, 1] instead of refusing like ",0" and "0,,1".
-		for (String token : digitListString.split(",", -1)) {
 			// ASCII whitespace only: String.trim also strips the
 			// FS-GS-RS-US controls (and every control at or below
 			// space), so a control-padded token landed as the plain
 			// target instead of refusing like any other unusable
 			// character, as DRAWBUFFERS already refuses them.
-			String trimmed = trimAscii(token);
+			int start = segmentStart;
+			int end = segmentEnd;
+			while (start < end && isAsciiWhitespace(digitListString.charAt(start))) {
+				start++;
+			}
+			while (end > start && isAsciiWhitespace(digitListString.charAt(end - 1))) {
+				end--;
+			}
 
 			// Plain ASCII digits only: Integer.parseInt also accepts a sign
 			// (+1, and -0 which slips past the negative check below) and
-			// Unicode decimal digits, landing them as the plain target.
-			if (!trimmed.chars().allMatch(c -> c >= '0' && c <= '9')) {
-				ShaderLogger.LOGGER.warn("Unusable render target '{}' in RENDERTARGETS directive", trimmed);
+			// Unicode decimal digits, landing them as the plain target. An
+			// empty token and a value past Integer.MAX_VALUE refuse with the
+			// same warning parseInt's NumberFormatException produced; the
+			// trimmed text is only materialised on those cold paths.
+			long value = 0;
+			boolean unusable = start == end;
+			for (int i = start; i < end && !unusable; i++) {
+				char c = digitListString.charAt(i);
+				if (c < '0' || c > '9') {
+					unusable = true;
+				} else if (value <= Integer.MAX_VALUE) {
+					value = value * 10 + (c - '0');
+				}
+			}
+			if (unusable || value > Integer.MAX_VALUE) {
+				ShaderLogger.LOGGER.warn("Unusable render target '{}' in RENDERTARGETS directive",
+						digitListString.substring(start, end));
 				return null;
 			}
 
-			try {
-				int index = Integer.parseInt(trimmed);
-
-				if (index < 0) {
-					ShaderLogger.LOGGER.warn("Negative render target '{}' in RENDERTARGETS directive", trimmed);
-					return null;
-				}
-
-				if (index >= IrisLimits.MAX_COLOR_BUFFERS) {
-					ShaderLogger.LOGGER.warn("Render target '{}' in RENDERTARGETS directive is above colortex{}",
-							trimmed, IrisLimits.MAX_COLOR_BUFFERS - 1);
-					return null;
-				}
-
-				buffers.add(index);
-			} catch (NumberFormatException e) {
-				ShaderLogger.LOGGER.warn("Unusable render target '{}' in RENDERTARGETS directive", trimmed);
+			int index = (int) value;
+			if (index >= IrisLimits.MAX_COLOR_BUFFERS) {
+				ShaderLogger.LOGGER.warn("Render target '{}' in RENDERTARGETS directive is above colortex{}",
+						digitListString.substring(start, end), IrisLimits.MAX_COLOR_BUFFERS - 1);
 				return null;
 			}
+
+			// Each target once, first occurrence wins (the LinkedHashSet
+			// order this replaces); at most MAX_COLOR_BUFFERS distinct
+			// values can pass the check above, so the scan stays bounded.
+			boolean seen = false;
+			for (int i = 0; i < count; i++) {
+				if (buffers[i] == index) {
+					seen = true;
+					break;
+				}
+			}
+			if (!seen) {
+				buffers[count++] = index;
+			}
+
+			if (segmentEnd == digitListString.length()) {
+				break;
+			}
+			segmentStart = segmentEnd + 1;
 		}
 
-		return buffers.stream().mapToInt(Integer::intValue).toArray();
-	}
-
-	private static String trimAscii(String text) {
-		int start = 0;
-		int end = text.length();
-		while (start < end && isAsciiWhitespace(text.charAt(start))) {
-			start++;
-		}
-		while (end > start && isAsciiWhitespace(text.charAt(end - 1))) {
-			end--;
-		}
-		return text.substring(start, end);
+		return Arrays.copyOf(buffers, count);
 	}
 
 	private static boolean isAsciiWhitespace(char c) {
