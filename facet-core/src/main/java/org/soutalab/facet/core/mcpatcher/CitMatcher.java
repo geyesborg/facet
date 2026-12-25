@@ -946,6 +946,16 @@ public final class CitMatcher {
         }
     }
 
+    // The constant raw-scalar grammar parseRawScalar used to compile
+    // on every call: rawMatches reparses the pack-written body on
+    // every evaluation, once per scalar element of a compound/list
+    // body. Pattern is immutable and the compile input is fixed
+    // text, so the shared pattern matches identically (the same
+    // hoist parseRange already carries); nothing here can drift or
+    // need sync.
+    private static final Pattern RAW_SCALAR = Pattern.compile(
+            "([+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?)([bBsSlLfFdD])?");
+
     /**
      * Canonical form of a pack-written {@code raw:} scalar body, or null
      * when it is not a scalar SNBT value this matcher can honour
@@ -966,20 +976,21 @@ public final class CitMatcher {
             String s = parseRawString(body);
             return s == null ? null : quoteRawString(s);
         }
-        java.util.regex.Matcher m = Pattern
-                .compile("([+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?)([bBsSlLfFdD])?")
-                .matcher(body);
+        java.util.regex.Matcher m = RAW_SCALAR.matcher(body);
         if (m.matches()) {
             String digits = m.group(1);
-            String suffix = m.group(2) == null ? "" : m.group(2).toLowerCase(Locale.ROOT);
+            // The suffix group is one of [bBsSlLfFdD] or absent, so
+            // dispatch on its ASCII-folded char instead of a
+            // lower-cased copy of the one-char group.
+            char suffix = m.group(2) == null ? 0 : asciiLower(m.group(2).charAt(0));
             boolean decimal = digits.contains(".") || digits.contains("e") || digits.contains("E");
             try {
                 return switch (suffix) {
-                    case "b" -> decimal ? null : Byte.parseByte(digits) + "b";
-                    case "s" -> decimal ? null : Short.parseShort(digits) + "s";
-                    case "l" -> decimal ? null : Long.parseLong(digits) + "L";
-                    case "f" -> rawFloat(digits);
-                    case "d" -> rawDouble(digits);
+                    case 'b' -> decimal ? null : Byte.parseByte(digits) + "b";
+                    case 's' -> decimal ? null : Short.parseShort(digits) + "s";
+                    case 'l' -> decimal ? null : Long.parseLong(digits) + "L";
+                    case 'f' -> rawFloat(digits);
+                    case 'd' -> rawDouble(digits);
                     default -> decimal
                             ? rawDouble(digits)
                             : Integer.parseInt(digits) + "";
