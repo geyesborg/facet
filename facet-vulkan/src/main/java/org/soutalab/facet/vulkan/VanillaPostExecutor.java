@@ -1,5 +1,6 @@
 package org.soutalab.facet.vulkan;
 
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.*;
@@ -40,7 +41,10 @@ final class VanillaPostExecutor {
 
     private final Map<PipelineKey, FullscreenPassPipeline> pipelines = new HashMap<>();
     private final Map<LayoutKey, SpirvBlock> blocks = new HashMap<>();
-    private final Map<Integer, TransientAttachmentSlab> slabs = new HashMap<>();
+    // Primitive-keyed (#1822 perf seat 104): allocateScratch probes this per
+    // scratch target of every post run; a boxed HashMap<Integer, ...> plus a
+    // capturing computeIfAbsent lambda allocated on every probe, hit or miss.
+    private final Int2ObjectOpenHashMap<TransientAttachmentSlab> slabs = new Int2ObjectOpenHashMap<>();
     private final Set<Scratch> liveScratch = new HashSet<>();
     // Per-run working storage, reused across runs instead of allocated per run. run() has a
     // single caller chain (ShaderGroupMixin -> FrameCoordinator.runVanillaPostChain, on the
@@ -51,7 +55,9 @@ final class VanillaPostExecutor {
     private final List<PassTargets> runTargets = new ArrayList<>();
     private final List<Prepared> runPrepared = new ArrayList<>();
     private final Map<Target, Integer> runLayouts = new HashMap<>();
-    private final Map<Integer, Target> runSupplied = new HashMap<>();
+    // Primitive-keyed (seat 104): resolve probes/puts this per pass input and
+    // output by framebuffer id, boxing the int id on every access before.
+    private final Int2ObjectOpenHashMap<Target> runSupplied = new Int2ObjectOpenHashMap<>();
     private long sampler;
     private int maxPushConstants;
     private long uniformAlignment;
@@ -225,7 +231,7 @@ final class VanillaPostExecutor {
 
     private List<PassTargets> resolve(VulkanContext context, FrameImageTarget frame, RenderTargetRegistry registry,
                                       PublishedFrameTextures publications, List<VanillaPostPassSpec> specs,
-                                      List<Scratch> scratch, Map<Integer, Target> supplied,
+                                      List<Scratch> scratch, Int2ObjectOpenHashMap<Target> supplied,
                                       List<PassTargets> resolved) {
         supplied.clear();
         VanillaPostPassSpec first = specs.getFirst();
@@ -272,7 +278,7 @@ final class VanillaPostExecutor {
         Target resolve(int width, int height);
     }
 
-    static List<PassTargets> resolvePasses(List<VanillaPostPassSpec> specs, Map<Integer, Target> supplied,
+    static List<PassTargets> resolvePasses(List<VanillaPostPassSpec> specs, Int2ObjectOpenHashMap<Target> supplied,
                                            TargetAtExtent main, boolean borrowedMain, TargetAtExtent scratch) {
         return resolvePassesInto(new ArrayList<>(specs.size()), specs, supplied, main, borrowedMain, scratch);
     }
@@ -283,7 +289,7 @@ final class VanillaPostExecutor {
      * its elements are freshly built on every call and never carried over from a previous fill.
      */
     static List<PassTargets> resolvePassesInto(List<PassTargets> resolved, List<VanillaPostPassSpec> specs,
-                                               Map<Integer, Target> supplied, TargetAtExtent main,
+                                               Int2ObjectOpenHashMap<Target> supplied, TargetAtExtent main,
                                                boolean borrowedMain, TargetAtExtent scratch) {
         resolved.clear();
         for (VanillaPostPassSpec spec : specs) {
@@ -319,7 +325,7 @@ final class VanillaPostExecutor {
         return resolved;
     }
 
-    private static Target requireInput(TargetAtExtent mainTarget, boolean borrowedMain, Map<Integer, Target> supplied,
+    private static Target requireInput(TargetAtExtent mainTarget, boolean borrowedMain, Int2ObjectOpenHashMap<Target> supplied,
                                        boolean main, int id, int width, int height) {
         if (main && borrowedMain) {
             throw new Unsupported("the current present image cannot be sampled");
@@ -456,7 +462,11 @@ final class VanillaPostExecutor {
                 vkGetImageMemoryRequirements(device, image, requirements);
                 int type = context.memoryTypeIndex(requirements.memoryTypeBits(),
                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, "vanilla post scratch");
-                slab = slabs.computeIfAbsent(type, index -> new TransientAttachmentSlab(device, index));
+                slab = slabs.get(type);
+                if (slab == null) {
+                    slab = new TransientAttachmentSlab(device, type);
+                    slabs.put(type, slab);
+                }
                 allocation = slab.acquire(requirements.size(), requirements.alignment());
                 check(vkBindImageMemory(device, image, allocation.memory(), allocation.offset()), "bind scratch image");
                 var viewInfo = VkImageViewCreateInfo.calloc(stack).sType$Default().image(image)
