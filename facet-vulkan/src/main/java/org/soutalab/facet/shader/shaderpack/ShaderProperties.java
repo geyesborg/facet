@@ -1212,14 +1212,43 @@ public class ShaderProperties {
 	// only and refuse a value whose tokens still carry Unicode
 	// or control padding whole, through each handler's existing
 	// arity log-and-drop; canonical tokens are unchanged.
-	private static String[] asciiSplit(String value) {
-		String[] parts = asciiStrip(value).split("\\s+");
-		for (String part : parts) {
-			for (int i = 0; i < part.length(); i++) {
-				char c = part.charAt(i);
-				if (c <= ' ' || Character.isWhitespace(c)) {
-					return new String[0];
+	// The tokens are scanned in place instead of split("\\s+"),
+	// which compiled the regex on every directive: the strip
+	// already removed at the edges exactly the ASCII whitespace
+	// set \s matches, so the split's tokens were the maximal
+	// non-whitespace runs - one empty token for an empty value -
+	// and the padding refusal above is judged on the same runs.
+	static String[] asciiSplit(String value) {
+		String stripped = asciiStrip(value);
+		int length = stripped.length();
+		if (length == 0) {
+			return new String[] {""};
+		}
+		int count = 1;
+		for (int i = 0; i < length; i++) {
+			if (isAsciiWhitespace(stripped.charAt(i))) {
+				count++;
+				while (i + 1 < length && isAsciiWhitespace(stripped.charAt(i + 1))) {
+					i++;
 				}
+			}
+		}
+		String[] parts = new String[count];
+		int part = 0;
+		int start = 0;
+		for (int i = 0; i <= length; i++) {
+			if (i == length || isAsciiWhitespace(stripped.charAt(i))) {
+				for (int j = start; j < i; j++) {
+					char c = stripped.charAt(j);
+					if (c <= ' ' || Character.isWhitespace(c)) {
+						return new String[0];
+					}
+				}
+				parts[part++] = stripped.substring(start, i);
+				while (i + 1 < length && isAsciiWhitespace(stripped.charAt(i + 1))) {
+					i++;
+				}
+				start = i + 1;
 			}
 		}
 		return parts;
