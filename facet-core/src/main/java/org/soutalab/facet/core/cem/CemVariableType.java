@@ -36,23 +36,40 @@ public enum CemVariableType {
      * whole model.
      */
     public static CemVariableType parse(String name) {
-        if (name == null) {
+        if (name == null || name.length() != 2) {
             return null;
         }
-        return switch (name.toLowerCase(java.util.Locale.ROOT)) {
-            case "tx" -> TX;
-            case "ty" -> TY;
-            case "tz" -> TZ;
-            case "rx" -> RX;
-            case "ry" -> RY;
-            case "rz" -> RZ;
-            case "ox" -> OX;
-            case "oy" -> OY;
-            case "oz" -> OZ;
-            case "sx" -> SX;
-            case "sy" -> SY;
-            case "sz" -> SZ;
+        // Compare in place on ASCII-folded chars instead of
+        // lower-casing the name into a copy first: the model parser
+        // resolves every animation target through here, and the
+        // common spelling is already the two lowercase key chars.
+        // ASCII-only folding keeps the old rulings exactly: the keys
+        // are fixed ASCII pairs, and no Unicode fold ever landed on
+        // one (a long-s spelling stays a long s under toLowerCase,
+        // the Kelvin sign folds to k, which no key contains), so a
+        // Unicode lookalike stays unknown like any other mistyped
+        // target.
+        char axis = asciiLower(name.charAt(1));
+        return switch (asciiLower(name.charAt(0))) {
+            case 't' -> axis(axis, TX, TY, TZ);
+            case 'r' -> axis(axis, RX, RY, RZ);
+            case 'o' -> axis(axis, OX, OY, OZ);
+            case 's' -> axis(axis, SX, SY, SZ);
             default -> null;
         };
+    }
+
+    private static CemVariableType axis(char axis, CemVariableType x,
+            CemVariableType y, CemVariableType z) {
+        return switch (axis) {
+            case 'x' -> x;
+            case 'y' -> y;
+            case 'z' -> z;
+            default -> null;
+        };
+    }
+
+    private static char asciiLower(char c) {
+        return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
     }
 }
