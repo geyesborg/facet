@@ -185,6 +185,26 @@ public final class ColumnarSpan {
             DownsampleScratch scratch,
             long[] outSpans, int outOffset) {
 
+        // Each child is a slice of a span table. A negative length would
+        // silently drop that whole child column from the merge, and a
+        // slice past its array would throw inside the sweep instead of
+        // naming the bad table. Refuse both here, before any merging.
+        // An empty slice at the array end stays legal.
+        requireSlice("c0", c0, off0, len0);
+        requireSlice("c1", c1, off1, len1);
+        requireSlice("c2", c2, off2, len2);
+        requireSlice("c3", c3, off3, len3);
+        if (scratch == null) {
+            throw new IllegalArgumentException("scratch must not be null");
+        }
+        if (outSpans == null) {
+            throw new IllegalArgumentException("outSpans must not be null");
+        }
+        if (outOffset < 0 || outOffset > outSpans.length) {
+            throw new IllegalArgumentException(
+                    "outOffset must be in 0.." + outSpans.length + ": " + outOffset);
+        }
+
         long[][] cols = {c0, c1, c2, c3};
         int[] offs = {off0, off1, off2, off3};
         int[] lens = {len0, len1, len2, len3};
@@ -383,6 +403,17 @@ public final class ColumnarSpan {
 
         System.arraycopy(scratch.filtered, 0, outSpans, outOffset, outCount);
         return outCount;
+    }
+
+    private static void requireSlice(String name, long[] col, int offset, int length) {
+        if (col == null) {
+            throw new IllegalArgumentException(name + " must not be null");
+        }
+        if (offset < 0 || length < 0 || offset > col.length - length) {
+            throw new IllegalArgumentException(
+                    name + " slice offset=" + offset + " length=" + length
+                            + " does not fit array length " + col.length);
+        }
     }
 
     private static boolean sameAttributes(long a, long b) {
