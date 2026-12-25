@@ -204,7 +204,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     public static final int SEM_POINT_SIZE = 99;     // (size) float bits -> the point-size seat (e86)
     public static final int SEM_SAMPLE_COVERAGE = 100; // (value,invert) -> the sample-coverage seat (e86)
 
-    /** Registers one function-table row; called only by {@link GlFunctionTable}. */
+    /**
+     * Registers one function-table row; called only by {@link GlFunctionTable}
+     * during this class's static initialiser, and refuses once registration
+     * has finished so no row lands outside the built name-to-id index.
+     */
     public static GlFn fn(String name, byte ret, int semantics, byte... args) {
         return DirectGlCaptureFunctionTable.register(name, ret, semantics, args);
     }
