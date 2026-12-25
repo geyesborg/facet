@@ -393,12 +393,24 @@ public final class CustomColors {
      * it (or name a file the pack did not declare), so it is refused like
      * the sky/CIT seats refuse it in {@link SkyLayer#resolveSource}. The
      * backslash spelling is covered too: on Windows {@code java.nio} treats
-     * {@code \} as a separator.
+     * {@code \} as a separator. Scanned in place: the old
+     * {@code replace('\\', '/').split("/")} allocated a folded copy, a
+     * segment array and one string per segment on every declared path
+     * checked at pack load, to answer a two-character segment question.
+     * A segment is exactly the run between separators (or the ends), so
+     * {@code ...}, {@code ..a} and {@code a..} stay ordinary names and
+     * empty segments from doubled or trailing separators match nothing,
+     * exactly as the split ruled.
      */
     private static boolean hasTraversalSegment(String path) {
-        for (String seg : path.replace('\\', '/').split("/")) {
-            if ("..".equals(seg)) {
-                return true;
+        int start = 0;
+        for (int i = 0; i <= path.length(); i++) {
+            if (i == path.length() || path.charAt(i) == '/' || path.charAt(i) == '\\') {
+                if (i - start == 2 && path.charAt(start) == '.'
+                        && path.charAt(start + 1) == '.') {
+                    return true;
+                }
+                start = i + 1;
             }
         }
         return false;
