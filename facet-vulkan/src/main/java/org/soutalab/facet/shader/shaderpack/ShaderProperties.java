@@ -50,6 +50,7 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * The parsed representation of the shaders.properties file. This class is not meant to be stored permanently, rather
@@ -324,7 +325,7 @@ public class ShaderProperties {
 				// garbled token warns and leaves that toggle at its
 				// default instead of silently turning the weather (or
 				// its particles) off.
-				String[] parts = asciiStrip(value).split("\\s+");
+				String[] parts = splitWhitespace(asciiStrip(value));
 				// Exactly "<weather> [weatherParticles]", like the
 				// neighbouring alphaTest./scale./blend. handlers refuse
 				// any other token count. Extra tokens used to warn and
@@ -673,9 +674,9 @@ public class ShaderProperties {
 			});
 
 			handleTwoArgDirective("texture.", key, value, true, (stageName, samplerName) -> {
-				String[] parts = asciiStrip(value).split("\\s+");
+				String[] parts = splitWhitespace(asciiStrip(value));
 				// Handle sampler names with dots by taking only the first part
-				samplerName = samplerName.split("\\.")[0];
+				samplerName = splitDot(samplerName)[0];
 
 				// A slash in the effective sampler name
 				// (texture.composite.foo/bar) stored the whole
@@ -919,7 +920,7 @@ public class ShaderProperties {
                 // the alias shape the bufferObject/indirect index
                 // handlers refuse. The empty-name check below then
                 // also refuses variable.float. itself.
-                String[] parts = pass.split("\\.", -1);
+                String[] parts = splitDotKeepTrailing(pass);
                 if (parts.length != 2) {
                     ShaderLogger.LOGGER.warn("Custom variables should take the form of `variable.<type>.<name> = <expression>. Ignoring " + key);
                     return;
@@ -949,7 +950,7 @@ public class ShaderProperties {
 				// Trailing-dot sibling of the variable. handler above:
 				// split with limit -1 so uniform.float.foo. refuses
 				// by arity instead of aliasing the genuine foo entry.
-				String[] parts = pass.split("\\.", -1);
+				String[] parts = splitDotKeepTrailing(pass);
 				if (parts.length != 2) {
 					ShaderLogger.LOGGER.warn("Custom uniforms sould take the form of `uniform.<type>.<name> = <expression>. Ignoring " + key);
 					return;
@@ -1252,6 +1253,29 @@ public class ShaderProperties {
 			}
 		}
 		return parts;
+	}
+
+	// The seven split sites asciiSplit does not cover (weather and
+	// texture. values, the variable./uniform. pass names, the
+	// whitespaced lists and texture definitions) keep their exact
+	// String.split ruling - no Unicode-padding refusal - but split
+	// on two constant texts, so the patterns compile once here
+	// instead of on every directive value on pack load. Pattern is
+	// immutable and the compile inputs never change, so the splits
+	// cannot drift from the inline texts they replace.
+	static final Pattern WHITESPACE_SPLIT_PATTERN = Pattern.compile("\\s+");
+	static final Pattern DOT_SPLIT_PATTERN = Pattern.compile("\\.");
+
+	static String[] splitWhitespace(String value) {
+		return WHITESPACE_SPLIT_PATTERN.split(value);
+	}
+
+	static String[] splitDot(String value) {
+		return DOT_SPLIT_PATTERN.split(value);
+	}
+
+	static String[] splitDotKeepTrailing(String value) {
+		return DOT_SPLIT_PATTERN.split(value, -1);
 	}
 
 	// One boolean token under the sibling-toggle grammar, or null (with
@@ -1598,7 +1622,7 @@ public class ShaderProperties {
 	// joining them into one phantom token that never matches.
 	private static List<String> splitWhitespacedList(String value) {
 		final List<String> elements = new ArrayList<>();
-		for (String element : value.split("\\s+")) {
+		for (String element : splitWhitespace(value)) {
 			if (!element.isEmpty()) {
 				elements.add(element);
 			}
@@ -2071,7 +2095,7 @@ public class ShaderProperties {
 		// Unicode spelling installed instead of dropping as invalid.
 		// Any run of whitespace separates the tokens, as in parseCustomImage and
 		// parseBufferObject: a double space or a tab no longer shifts the fields.
-		final String[] parts = asciiStrip(value).split("\\s+");
+		final String[] parts = splitWhitespace(asciiStrip(value));
 
 		// A token still carrying Unicode/control edge padding
 		// (String.strip used to remove it from the value ends and
