@@ -1,8 +1,8 @@
 package org.soutalab.facet.vulkan;
 
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+
 import java.nio.ByteBuffer;
-import java.util.HashMap;
-import java.util.Map;
 
 /**
  * The pixel-unpack record the texture capture store reads (S3-b E4-b2, door ruling family 3):
@@ -29,7 +29,14 @@ public final class PixelUnpackState {
     }
 
     private int pixelUnpackBuffer;
-    private final Map<Integer, ByteBuffer> fallbackStorage = new HashMap<>();
+    // Primitive ledger, the same shape as GlsmBufferState's byte store beside it: the key is a
+    // GL buffer name, minted past the Integer cache within a session, and storage() reads this
+    // map on every pixel-unpack upload that reaches the fallback (the shipped path installs no
+    // supplier), so the boxed map paid an Integer allocation per read, per filing and per
+    // deletion settle for no semantic gain. Absent reads as null, which is exactly the
+    // fall-through storage() already tests for.
+    private final Int2ObjectOpenHashMap<ByteBuffer> fallbackStorage =
+            new Int2ObjectOpenHashMap<>();
     private java.util.function.IntFunction<ByteBuffer> storageSupplier;
 
     /** {@return the bound pixel unpack buffer's name}, 0 when none is bound. */
@@ -68,12 +75,18 @@ public final class PixelUnpackState {
 
     /** Files bytes under a buffer name in the fallback store (see the class doc for when this is read). */
     public void fileFallbackStorage(int buffer, ByteBuffer bytes) {
-        this.fallbackStorage.put(Integer.valueOf(buffer), bytes);
+        if (bytes == null) {
+            // Filing nothing answers exactly as filing a null did: storage() falls through
+            // to the buffer state's own store either way.
+            this.fallbackStorage.remove(buffer);
+        } else {
+            this.fallbackStorage.put(buffer, bytes);
+        }
     }
 
     /** Drops a buffer's fallback bytes (the deletion settle). */
     public void forgetFallbackStorage(int buffer) {
-        this.fallbackStorage.remove(Integer.valueOf(buffer));
+        this.fallbackStorage.remove(buffer);
     }
 
     /**
@@ -89,7 +102,7 @@ public final class PixelUnpackState {
                 return supplied;
             }
         }
-        ByteBuffer filed = this.fallbackStorage.get(Integer.valueOf(buffer));
+        ByteBuffer filed = this.fallbackStorage.get(buffer);
         return filed != null ? filed : GlsmBufferState.current().storage(buffer);
     }
 }
