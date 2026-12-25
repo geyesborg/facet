@@ -160,8 +160,15 @@ final class DirectGlResourceStore {
             // adopted (SEM_GEN) without passing through genTextures gets its record
             // here, so its target stands from the bind on and its uploads have a
             // record to land in.
-            DirectGlRecords.Texture rec = this.textures.computeIfAbsent(texture,
-                    id -> new DirectGlRecords.Texture());
+            // Get-first, not computeIfAbsent (#1822): fastutil 7.1.0 (the compile
+            // floor) has no primitive computeIfAbsent, so that call bound to Map's
+            // default and boxed the texture id into an Integer on every bind.
+            // A null answer is exactly absence here, as computeIfAbsent treated it.
+            DirectGlRecords.Texture rec = this.textures.get(texture);
+            if (rec == null) {
+                rec = new DirectGlRecords.Texture();
+                this.textures.put(texture, rec);
+            }
             if (rec.target == 0) {
                 rec.target = target;
             }
