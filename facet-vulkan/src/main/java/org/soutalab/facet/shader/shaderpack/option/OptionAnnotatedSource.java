@@ -17,7 +17,6 @@ import org.soutalab.facet.shader.shaderpack.transform.line.LineTransform;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -699,7 +698,20 @@ public final class OptionAnnotatedSource {
 		String firstPart = line.substring(0, equalsIndex);
 		String secondPart = line.substring(equalsIndex);
 
-		secondPart = secondPart.replaceFirst(Pattern.quote(currentValue), Matcher.quoteReplacement(newValue));
+		// The pattern was Pattern.quote(currentValue) with a
+		// quoteReplacement(newValue) replacement: a literal first-occurrence
+		// replacement that String.replaceFirst recompiled as a regex on
+		// every const option line of every annotated file whenever option
+		// values are applied. Scanning for the literal text gives the same
+		// result, metacharacters in either value included, and an empty
+		// currentValue still inserts at the start exactly as the quoted
+		// empty pattern matched there. No occurrence leaves the text
+		// unchanged, as replaceFirst did.
+		int valueIndex = secondPart.indexOf(currentValue);
+		if (valueIndex >= 0) {
+			secondPart = secondPart.substring(0, valueIndex) + newValue
+					+ secondPart.substring(valueIndex + currentValue.length());
+		}
 
 		return firstPart + secondPart;
 	}
