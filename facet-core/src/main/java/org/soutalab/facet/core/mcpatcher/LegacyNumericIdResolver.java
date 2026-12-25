@@ -84,18 +84,41 @@ public interface LegacyNumericIdResolver {
 
     /** The numeric id a bare or {@code minecraft:}-prefixed token names, else null. */
     static Integer numericId(String token) {
-        String t = asciiLower(asciiTrim(token));
-        if (t.startsWith("minecraft:")) {
-            t = t.substring("minecraft:".length());
+        // Scan the token in place, as isNumericForm below already
+        // does: the old reading trimmed a copy, lower-cased a second
+        // copy and stripped the prefix into a third, for every token
+        // resolve() checks - named tokens included, which are the
+        // common case and never resolve numerically. The rulings are
+        // that reading's exactly, on bounds: the same ASCII trim, the
+        // same ASCII-case minecraft: prefix (a Kelvin-sign spelling
+        // still differs), then one or more ASCII digits and nothing
+        // else, with an id past int range reading as no id.
+        int start = 0;
+        int end = token.length();
+        while (start < end && isAsciiWhitespace(token.charAt(start))) {
+            start++;
         }
-        if (t.isEmpty() || !t.chars().allMatch(LegacyNumericIdResolver::isAsciiDigit)) {
+        while (end > start && isAsciiWhitespace(token.charAt(end - 1))) {
+            end--;
+        }
+        if (hasMinecraftPrefix(token, start, end)) {
+            start += "minecraft:".length();
+        }
+        if (start == end) {
             return null;
         }
-        try {
-            return Integer.parseInt(t);
-        } catch (NumberFormatException e) {
-            return null;
+        long id = 0;
+        for (int i = start; i < end; i++) {
+            char c = token.charAt(i);
+            if (!isAsciiDigit(c)) {
+                return null;
+            }
+            id = id * 10 + (c - '0');
+            if (id > Integer.MAX_VALUE) {
+                return null;
+            }
         }
+        return (int) id;
     }
 
     /**
@@ -186,21 +209,6 @@ public interface LegacyNumericIdResolver {
             }
         }
         return true;
-    }
-
-    // The minecraft: prefix is a fixed ASCII spelling recognised in
-    // any ASCII case. String.toLowerCase also folds the Kelvin sign
-    // to k, so a minecraf\u212a:20 token resolved as minecraft:20
-    // (and its signed/metadata forms refused as canonical) instead
-    // of passing through as a named token like any other differing
-    // namespace. Lower-case ASCII only.
-    private static String asciiLower(String text) {
-        StringBuilder out = new StringBuilder(text.length());
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            out.append(c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c);
-        }
-        return out.toString();
     }
 
     // Era ids are ASCII digits: Character.isDigit and Integer.parseInt
