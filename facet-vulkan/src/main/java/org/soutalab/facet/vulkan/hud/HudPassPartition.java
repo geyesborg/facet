@@ -98,7 +98,13 @@ public final class HudPassPartition {
             passNanos = cost >= Long.MAX_VALUE - passNanos ? Long.MAX_VALUE : passNanos + cost;
         }
         ranges.add(new Range(start, groupCount));
-        return ranges;
+        // Frozen snapshot, like the empty and single-pass returns above:
+        // HudScheduler stores this list and indexes it across the cycle's
+        // frames while also handing it out from partition(), so a holder
+        // clearing or reordering it mid-cycle would desync the passes
+        // beginFrame/completePass walk (and the flip) from the cover that
+        // was planned. The copy is once per cycle plan, not per frame.
+        return List.copyOf(ranges);
     }
 
     /** {@return the measured cost of one ordinal, or the fallback when no positive measurement covers it}. */
