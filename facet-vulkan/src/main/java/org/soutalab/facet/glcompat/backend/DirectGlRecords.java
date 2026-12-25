@@ -71,8 +71,9 @@ final class DirectGlRecords {
          * are GL enums far outside the Integer cache and values are plain int/float,
          * so boxed entries allocated per parameter set and per sampler-state read.
          * Absent pnames answer 0 / 0f, the maps' default return values; the seats
-         * that must tell absent from a recorded 0 (the sampler cross-ledger
-         * fallback, the max-level forward) ask {@code containsKey} instead.
+         * that must tell absent from a recorded 0 ask {@code containsKey} on a
+         * zero answer (the sampler cross-ledger fallback) or first (the
+         * max-level forward).
          */
         final it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap intParams =
                 new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();
