@@ -495,6 +495,21 @@ public interface PackSpirvCompiler {
                       @Nullable String initializer) {
     }
 
+    // The declarator-head and size-define patterns, compiled once:
+    // parseDeclarators recompiled its pattern for every declarator and
+    // scanSizeDefines recompiled both of its patterns on every loose-uniform
+    // scan. The pattern texts are unchanged and Pattern is immutable, so the
+    // shared patterns match identically; each call still gets its own
+    // Matcher, so nothing here can drift or need sync.
+    java.util.regex.Pattern DECLARATOR_HEAD_PATTERN =
+            java.util.regex.Pattern.compile("^(\\w+)\\s*(?:\\[\\s*(\\d+|\\w+)\\s*\\])?$");
+
+    java.util.regex.Pattern SIZE_DEFINE_PATTERN =
+            java.util.regex.Pattern.compile("#define\\s+(\\w+)\\s+(\\d+)");
+
+    java.util.regex.Pattern SIZE_CONST_INT_PATTERN =
+            java.util.regex.Pattern.compile("const\\s+int\\s+(\\w+)\\s*=\\s*(\\d+)\\s*;");
+
     /**
      * Splits a declaration's declarator list on its top-level commas and
      * reads each declarator's name, array-size token, and optional constant initializer.
@@ -523,8 +538,7 @@ public interface PackSpirvCompiler {
                     initializer = asciiTrim(head.substring(equals + 1));
                     head = asciiTrim(head.substring(0, equals));
                 }
-                java.util.regex.Matcher nameMatcher = java.util.regex.Pattern
-                        .compile("^(\\w+)\\s*(?:\\[\\s*(\\d+|\\w+)\\s*\\])?$").matcher(head);
+                java.util.regex.Matcher nameMatcher = DECLARATOR_HEAD_PATTERN.matcher(head);
                 if (nameMatcher.matches()) {
                     declarators.add(new Declarator(
                             nameMatcher.group(1), nameMatcher.group(2), part, initializer));
@@ -554,13 +568,11 @@ public interface PackSpirvCompiler {
     /** Integer array sizes a source spells symbolically: {@code #define} and {@code const int}. */
     private static java.util.Map<String, Integer> scanSizeDefines(String glsl) {
         java.util.Map<String, Integer> defines = new java.util.HashMap<>();
-        java.util.regex.Matcher defineMatcher = java.util.regex.Pattern
-                .compile("#define\\s+(\\w+)\\s+(\\d+)").matcher(glsl);
+        java.util.regex.Matcher defineMatcher = SIZE_DEFINE_PATTERN.matcher(glsl);
         while (defineMatcher.find()) {
             defines.put(defineMatcher.group(1), Integer.valueOf(defineMatcher.group(2)));
         }
-        java.util.regex.Matcher constMatcher = java.util.regex.Pattern
-                .compile("const\\s+int\\s+(\\w+)\\s*=\\s*(\\d+)\\s*;").matcher(glsl);
+        java.util.regex.Matcher constMatcher = SIZE_CONST_INT_PATTERN.matcher(glsl);
         while (constMatcher.find()) {
             defines.put(constMatcher.group(1), Integer.valueOf(constMatcher.group(2)));
         }
