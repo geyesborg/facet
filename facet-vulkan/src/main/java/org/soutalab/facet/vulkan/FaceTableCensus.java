@@ -37,6 +37,18 @@ public final class FaceTableCensus {
         public final int[] cells;
 
         public WatchedFace(String label, int stateId, int[] textures, int[] cells) {
+            // summary() labels exactly the six TerrainDirs directions, so a
+            // non-null row of any other length would crash it (short) or
+            // silently drop directions (long). Refuse at construction;
+            // null/null stays the unresolved shape.
+            if (textures != null && textures.length != 6) {
+                throw new IllegalArgumentException(
+                        "textures must hold one entry per direction (6), got " + textures.length);
+            }
+            if (cells != null && cells.length != 6) {
+                throw new IllegalArgumentException(
+                        "cells must hold one entry per direction (6), got " + cells.length);
+            }
             this.label = label;
             this.stateId = stateId;
             this.textures = textures;
