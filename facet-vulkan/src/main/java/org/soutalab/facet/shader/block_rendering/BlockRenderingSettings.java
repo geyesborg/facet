@@ -540,20 +540,65 @@ public final class BlockRenderingSettings {
         return actual.equals(wanted);
     }
 
+    /**
+     * {@code *}-glob match, scanned in place (#1822): this runs per NBT
+     * resolution on the render path, so it must not build and compile a
+     * regex per call. Semantics are exactly the regex translation this
+     * replaced ({@code *} to {@code .*}, every other character literal,
+     * {@code (?i)} for ignore-case): a star stands for any run of
+     * characters except a line terminator, which {@code .} never
+     * matched, and ignore-case folds ASCII letters only, which is all
+     * {@code (?i)} without UNICODE_CASE ever folded. A line terminator
+     * written literally in the glob still matches itself.
+     */
     private static boolean globMatch(String glob, String actual, boolean ignoreCase) {
-        StringBuilder regex = new StringBuilder(glob.length() + 8);
-        for (char c : glob.toCharArray()) {
-            if (c == '*') {
-                regex.append(".*");
+        int g = 0;
+        int v = 0;
+        int starG = -1;
+        int starV = 0;
+        while (v < actual.length()) {
+            if (g < glob.length() && glob.charAt(g) != '*'
+                    && globCharEquals(glob.charAt(g), actual.charAt(v), ignoreCase)) {
+                g++;
+                v++;
+            } else if (g < glob.length() && glob.charAt(g) == '*') {
+                starG = g++;
+                starV = v;
+            } else if (starG >= 0 && !isLineTerminator(actual.charAt(starV))) {
+                // Let the last star swallow one more character and retry
+                // the literal tail after it; a star never swallows a
+                // line terminator, exactly like the .* it replaces.
+                g = starG + 1;
+                v = ++starV;
             } else {
-                if ("\\.[]{}()+-^$?|".indexOf(c) >= 0) {
-                    regex.append('\\');
-                }
-                regex.append(c);
+                return false;
             }
         }
-        String pattern = regex.toString();
-        return ignoreCase ? actual.matches("(?i)" + pattern) : actual.matches(pattern);
+        while (g < glob.length() && glob.charAt(g) == '*') {
+            g++;
+        }
+        return g == glob.length();
+    }
+
+    private static boolean globCharEquals(char globChar, char actualChar, boolean ignoreCase) {
+        if (globChar == actualChar) {
+            return true;
+        }
+        if (!ignoreCase) {
+            return false;
+        }
+        // (?i) without UNICODE_CASE folds US-ASCII letters only.
+        return isAsciiLetter(globChar) && isAsciiLetter(actualChar)
+                && (globChar | 0x20) == (actualChar | 0x20);
+    }
+
+    private static boolean isAsciiLetter(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    }
+
+    /** The characters regex {@code .} refuses: Java's line terminators. */
+    private static boolean isLineTerminator(char c) {
+        return c == '\n' || c == '\r' || c == '\u0085' || c == '\u2028' || c == '\u2029';
     }
 
     public float ambientOcclusionLevel() { return ambientOcclusionLevel; }
