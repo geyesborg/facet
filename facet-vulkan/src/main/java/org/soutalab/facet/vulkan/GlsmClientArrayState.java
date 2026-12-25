@@ -1,8 +1,5 @@
 package org.soutalab.facet.vulkan;
 
-import java.util.HashMap;
-import java.util.Map;
-
 /**
  * GLSM stage 3, GAP-ST-8 (census S-12): the owner of the client-array pointer records,
  * the per-VAO attribute records, and the renderbuffer binding/dimensions.
@@ -90,7 +87,12 @@ public final class GlsmClientArrayState {
     /** S3-2 (GAP-ST-8): the currently bound vertex array object name (0 = default VAO). */
     private volatile int boundVertexArray;
     private int boundRenderbuffer;
-    private final Map<Integer, int[]> renderbufferSizes = new HashMap<Integer, int[]>();
+    /** Renderbuffer {width, height} by name; keyed primitively like the tables above, since
+     *  renderbuffer names sit outside the Integer cache and a boxed map allocated a key on
+     *  every storage write, size query and delete. Stored arrays are never null, so a null
+     *  answer still means the name never got storage. */
+    private final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<int[]> renderbufferSizes =
+            new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<int[]>();
     private long version;
 
     private GlsmClientArrayState() {
