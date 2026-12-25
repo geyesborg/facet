@@ -103,4 +103,18 @@ class ColumnarSpanPackContractTest {
         assertEquals(0, ColumnarSpan.materialId(out[0]));
         assertEquals(50, ColumnarSpan.yMax(out[0]));
     }
+
+    @Test
+    void unpackRefusesValuesWiderThanRgb555() {
+        assertEquals(255, ColumnarSpan.unpackR8(0x7FFF));
+        assertEquals(255, ColumnarSpan.unpackG8(0x7FFF));
+        assertEquals(255, ColumnarSpan.unpackB8(0x7FFF));
+        assertEquals(0, ColumnarSpan.unpackR8(0));
+        assertEquals(0, ColumnarSpan.unpackG8(0));
+        assertEquals(0, ColumnarSpan.unpackB8(0));
+        // 0x8000 would mask onto black; -1 onto full white.
+        assertThrows(IllegalArgumentException.class, () -> ColumnarSpan.unpackR8(0x8000));
+        assertThrows(IllegalArgumentException.class, () -> ColumnarSpan.unpackG8(-1));
+        assertThrows(IllegalArgumentException.class, () -> ColumnarSpan.unpackB8(0xFFFF));
+    }
 }
