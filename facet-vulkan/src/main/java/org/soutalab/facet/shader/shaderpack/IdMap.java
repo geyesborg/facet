@@ -68,6 +68,13 @@ public class IdMap {
     private static final Pattern LEGACY_DIRECTIVE_PATTERN = Pattern.compile(
             "(?m)^\\s*#\\s*(?:if|elif|ifdef|ifndef)\\b[^\\n]*\\bMC_VERSION\\b[^\\n]*\\b1(?:0[89]|1[0-2])\\d{2}\\b");
 
+    // The two blank-continuation collapses in loadProperties, compiled once
+    // instead of on every properties load (block/item/entity per pack load).
+    private static final Pattern BLANK_CONTINUATION_BEFORE_KEY = Pattern.compile(
+            "\\\\\n(?:[^\\S\n]*\n)+(?=[^\\S\n]*[\\w.-]+[^\\S\n]*=)");
+    private static final Pattern BLANK_CONTINUATION = Pattern.compile(
+            "\\\\\n(?:[^\\S\n]*\n)+");
+
     record ParsedIdMap(Object2IntMap<NamespacedId> simpleMap, Int2ObjectMap<List<BlockEntry>> nbtEntries) {}
 
     /** A map with no entries at all: nothing resolves, nothing is overridden. */
@@ -150,6 +157,20 @@ public class IdMap {
         return hasLegacySection;
     }
 
+    /**
+     * Collapses a line continuation that runs into a blank run: to a single
+     * newline when the run reaches the next {@code key=} line (the
+     * continuation ends there), otherwise to one space so the branch text
+     * after the blank run stays in the same value. Package-private for the
+     * contract test; the patterns are the exact texts the inline
+     * {@code replaceAll} calls compiled per load before.
+     */
+    static String collapseBlankContinuations(String processed) {
+        return BLANK_CONTINUATION.matcher(
+                BLANK_CONTINUATION_BEFORE_KEY.matcher(processed).replaceAll("\n"))
+                .replaceAll(" ");
+    }
+
     static Optional<Properties> loadProperties(
             Path shaderPath,
             String name,
@@ -167,9 +188,8 @@ public class IdMap {
         // (short_grass for modern versions). Collapsing the blank run keeps the branch in the same value.
         // When the run reaches the next "key=" line, the continuation has to end there instead, otherwise
         // the following rule is appended to the current value and its own key disappears.
-        String processed = PropertiesPreprocessor.preprocessSource(fileContents, shaderPackOptions, environmentDefines)
-                .replaceAll("\\\\\n(?:[^\\S\n]*\n)+(?=[^\\S\n]*[\\w.-]+[^\\S\n]*=)", "\n")
-                .replaceAll("\\\\\n(?:[^\\S\n]*\n)+", " ");
+        String processed = collapseBlankContinuations(
+                PropertiesPreprocessor.preprocessSource(fileContents, shaderPackOptions, environmentDefines));
         StringReader propertiesReader = new StringReader(processed);
 
         Properties properties = new OrderBackedProperties();
