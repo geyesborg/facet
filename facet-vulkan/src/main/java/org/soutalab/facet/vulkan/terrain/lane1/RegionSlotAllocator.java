@@ -2,9 +2,9 @@ package org.soutalab.facet.vulkan.terrain.lane1;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
-import java.util.ArrayDeque;
-import java.util.HashMap;
-import java.util.Map;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import java.util.Arrays;
 
 /**
  * The logical-region slot ledger (redesign PR-4, verdict item 1): while the
@@ -86,9 +86,13 @@ public final class RegionSlotAllocator {
         }
     }
 
-    private final Map<Long, Block> blocksByRegion = new HashMap<>();
-    private final Map<Integer, Block> blocksByIndex = new HashMap<>();
-    private final ArrayDeque<Integer> pooledBlocks = new ArrayDeque<>();
+    private final Long2ObjectOpenHashMap<Block> blocksByRegion = new Long2ObjectOpenHashMap<>();
+    // Block indices are bounded by MAX_BLOCKS, so the by-index table is a direct array:
+    // release() and writeRecords() answer with one bounds-checked load instead of a
+    // boxed hash probe per freed section / per record.
+    private final Block[] blocksByIndex = new Block[MAX_BLOCKS];
+    // Pooled indices in release order (FIFO reuse); at most MAX_REGULAR_BLOCKS entries.
+    private final IntArrayList pooledBlocks = new IntArrayList();
     private Block overflowBlock;
     /** Next never-allocated regular block index; pooled indices always sit below it. */
     private int frontier;
@@ -162,7 +166,7 @@ public final class RegionSlotAllocator {
                 block = new Block(index, key,
                         regionOriginX(sectionX), regionOriginY(sectionY), regionOriginZ(sectionZ));
                 blocksByRegion.put(key, block);
-                blocksByIndex.put(index, block);
+                blocksByIndex[index] = block;
             } else {
                 block = overflowBlock();
             }
@@ -184,7 +188,11 @@ public final class RegionSlotAllocator {
         if (slot < 0) {
             return false;
         }
-        Block block = blocksByIndex.get(slot >>> BLOCK_SHIFT);
+        int blockIndex = slot >>> BLOCK_SHIFT;
+        if (blockIndex >= MAX_BLOCKS) {
+            return false;
+        }
+        Block block = blocksByIndex[blockIndex];
         if (block == null) {
             return false;
         }
@@ -196,7 +204,7 @@ public final class RegionSlotAllocator {
         block.occupancy[bit >>> 6] &= ~mask;
         block.activeCount--;
         if (block.activeCount == 0) {
-            blocksByIndex.remove(block.index);
+            blocksByIndex[block.index] = null;
             if (block == overflowBlock) {
                 // The overflow index is reserved, never pooled or frontier-managed;
                 // dropping the block is all (span() derives the shrink).
@@ -212,7 +220,7 @@ public final class RegionSlotAllocator {
     /** Drops every block and resets the span; the store's empty-world reset. */
     public void clear() {
         blocksByRegion.clear();
-        blocksByIndex.clear();
+        Arrays.fill(blocksByIndex, null);
         pooledBlocks.clear();
         overflowBlock = null;
         frontier = 0;
@@ -228,7 +236,7 @@ public final class RegionSlotAllocator {
     public void writeRecords(MemorySegment out) {
         for (int index = 0; index < MAX_BLOCKS; index++) {
             long offset = (long) index * RECORD_BYTES;
-            Block block = blocksByIndex.get(index);
+            Block block = blocksByIndex[index];
             if (block == null || block == overflowBlock) {
                 out.set(ValueLayout.JAVA_LONG, offset, 0L);
                 out.set(ValueLayout.JAVA_LONG, offset + 8L, 0L);
@@ -244,16 +252,15 @@ public final class RegionSlotAllocator {
     private Block overflowBlock() {
         if (overflowBlock == null) {
             overflowBlock = new Block(OVERFLOW_BLOCK_INDEX, Long.MIN_VALUE, 0, 0, 0);
-            blocksByIndex.put(OVERFLOW_BLOCK_INDEX, overflowBlock);
+            blocksByIndex[OVERFLOW_BLOCK_INDEX] = overflowBlock;
         }
         return overflowBlock;
     }
 
     /** A block index for a new region block: pooled first, then the frontier; -1 when capped. */
     private int takeBlockIndex() {
-        Integer pooled = pooledBlocks.pollFirst();
-        if (pooled != null) {
-            return pooled.intValue();
+        if (!pooledBlocks.isEmpty()) {
+            return pooledBlocks.removeInt(0);
         }
         if (frontier >= MAX_REGULAR_BLOCKS) {
             return -1;
@@ -267,11 +274,21 @@ public final class RegionSlotAllocator {
             frontier--;
             // Pooled blocks that the shrink just made the top leave the pool in the
             // same pass, so a run of releases at the frontier compacts fully.
-            while (frontier > 0 && pooledBlocks.remove(frontier - 1)) {
+            while (frontier > 0 && removePooled(frontier - 1)) {
                 frontier--;
             }
         } else {
-            pooledBlocks.addLast(index);
+            pooledBlocks.add(index);
         }
+    }
+
+    /** Removes the first pooled occurrence of {@code index}, keeping FIFO order of the rest. */
+    private boolean removePooled(int index) {
+        int at = pooledBlocks.indexOf(index);
+        if (at < 0) {
+            return false;
+        }
+        pooledBlocks.removeInt(at);
+        return true;
     }
 }
