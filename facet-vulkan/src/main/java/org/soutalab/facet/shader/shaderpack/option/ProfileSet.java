@@ -25,6 +25,13 @@ public class ProfileSet {
 	private final List<Profile> sortedProfiles; // The order that profiles should be scanned through
 
 	public ProfileSet(LinkedHashMap<String, Profile> orderedProfiles) {
+		// Freeze the declaration-order table at construction: sortedProfiles
+		// below is a snapshot, so retaining the caller's map live let a later
+		// producer mutation desync the two - a removed profile still matched
+		// in scan() but had no place in the cycle order it reads next/previous
+		// from, an added one cycled and constrained options without ever
+		// matching, and size() disagreed with forEach().
+		orderedProfiles = new LinkedHashMap<>(orderedProfiles);
 		List<Profile> sorted = new ArrayList<>(orderedProfiles.values());
 
 		Comparator<Profile> lowToHigh = Comparator.comparing(p -> p.precedence);
