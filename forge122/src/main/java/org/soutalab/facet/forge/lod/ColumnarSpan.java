@@ -204,6 +204,14 @@ public final class ColumnarSpan {
             throw new IllegalArgumentException(
                     "outOffset must be in 0.." + outSpans.length + ": " + outOffset);
         }
+        // Documented thicknesses are 1/2/4; a value below 1 used to fall
+        // into the minThickness <= 1 branch and silently mean 1, so a
+        // caller that computed a bad thickness got L1 absorption with no
+        // signal. Production passes 2 (L2) or 4 (L3+).
+        if (minThickness < 1) {
+            throw new IllegalArgumentException(
+                    "minThickness must be at least 1: " + minThickness);
+        }
 
         long[][] cols = {c0, c1, c2, c3};
         int[] offs = {off0, off1, off2, off3};
@@ -377,6 +385,7 @@ public final class ColumnarSpan {
         // Rule 5: absorb thin non-water spans when minThickness > 1
         int outCount = 0;
         if (minThickness <= 1 || mergedCount <= 1) {
+            requireOutCapacity(outSpans, outOffset, mergedCount);
             System.arraycopy(scratch.merged, 0, outSpans, outOffset, mergedCount);
             return mergedCount;
         }
@@ -401,8 +410,23 @@ public final class ColumnarSpan {
             scratch.filtered[outCount++] = s;
         }
 
+        requireOutCapacity(outSpans, outOffset, outCount);
         System.arraycopy(scratch.filtered, 0, outSpans, outOffset, outCount);
         return outCount;
+    }
+
+    // A short output table used to surface only as arraycopy's unnamed
+    // IndexOutOfBoundsException, after the whole merge ran. Name the
+    // shortfall instead; a buffer that fits is copied exactly as before.
+    // (ColumnGrid.downsample always reserves 256 slots, the most a
+    // 0..255 column can produce, so production never trips this.)
+    private static void requireOutCapacity(long[] outSpans, int outOffset, int count) {
+        int capacity = outSpans.length - outOffset;
+        if (count > capacity) {
+            throw new IllegalArgumentException(
+                    "outSpans holds " + capacity + " spans at outOffset " + outOffset
+                            + " but downsample produced " + count);
+        }
     }
 
     private static void requireSlice(String name, long[] col, int offset, int length) {
