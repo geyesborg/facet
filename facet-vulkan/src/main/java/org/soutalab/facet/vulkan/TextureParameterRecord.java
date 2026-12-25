@@ -115,8 +115,9 @@ public final class TextureParameterRecord {
      * Recorded values, keyed {@code (textureName << 32) | pname}. Bounded: past the limit the call is counted.
      * The map's default return is -1, the absent answer {@link #recordedValue} already promises, so that
      * reader answers with one {@code get} instead of a {@code containsKey} probe followed by a {@code get}
-     * probe. A stored -1 reads back -1 exactly as it did through the guarded form, and every other reader
-     * of this map either guards with {@code containsKey} ({@link #valueOrDefault}, {@link #isRecorded},
+     * probe. A stored -1 reads back -1 exactly as it did through the guarded form. {@link #valueOrDefault}
+     * reads the same way, paying the {@code containsKey} probe only on a -1 answer, where it must tell a
+     * stored -1 from absent; every other reader either guards with {@code containsKey} ({@link #isRecorded},
      * the setters' cap checks) or reads keys taken from the map itself ({@link #summary}), so no other
      * answer changes.
      */
@@ -346,8 +347,12 @@ public final class TextureParameterRecord {
     public float floatValueOr(int textureName, int pname, float fallback) {
         if (textureName > 0) {
             long key = texParamKey(textureName, pname);
-            if (this.texParamsFloat.containsKey(key)) {
-                return this.texParamsFloat.get(key);
+            // One probe on any non-zero answer (NaN included): the map's default return is
+            // 0.0f, so only a 0.0f answer needs containsKey to tell a stored 0.0f/-0.0f
+            // from absent, where containsKey + get probed twice on every hit.
+            float recorded = this.texParamsFloat.get(key);
+            if (recorded != 0.0f || this.texParamsFloat.containsKey(key)) {
+                return recorded;
             }
         }
         return fallback;
@@ -382,8 +387,12 @@ public final class TextureParameterRecord {
     public int valueOrDefault(int textureName, int pname) {
         if (textureName > 0) {
             long key = texParamKey(textureName, pname);
-            if (this.texParams.containsKey(key)) {
-                return this.texParams.get(key);
+            // One probe on any answer but -1: the map's default return is -1, so only a
+            // -1 answer needs containsKey to tell a stored -1 from absent (which answers
+            // GL's default), where containsKey + get probed twice on every hit.
+            int recorded = this.texParams.get(key);
+            if (recorded != -1 || this.texParams.containsKey(key)) {
+                return recorded;
             }
         }
         return defaultValue(pname);
