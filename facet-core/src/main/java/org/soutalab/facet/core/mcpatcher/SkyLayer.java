@@ -833,15 +833,52 @@ public final class SkyLayer {
         String dir = normalizedProps.contains("/")
                 ? normalizedProps.substring(0, normalizedProps.lastIndexOf('/'))
                 : "";
-        String namespace = extractNamespace(normalizedProps);
-        String root = extractRoot(normalizedProps);
         // The scanners accept ASSETS/OPTIFINE folder spellings and carry
         // the pack's actual spelling into the properties path, so the
         // constructed forms below must reuse that spelling: building
         // lowercase assets/minecraft/mcpatcher/... for a pack shipping
         // ASSETS/minecraft/OPTIFINE/... names a file the pack does not
-        // have and the layer is rejected as source-not-found.
-        String assets = extractAssets(normalizedProps);
+        // have and the layer is rejected as source-not-found. One
+        // in-place scan of the first three segments reads that spelling
+        // instead of a split("/") per extract helper (three arrays plus
+        // every segment string per resolve, on the CIT armor path too).
+        // The bounds keep split's trailing-empty dropping: the
+        // namespace counts only when a non-'/' character follows the
+        // first slash, so "assets//" still defaults to minecraft the
+        // way the split form did, while "assets//sky/..." still reads
+        // the empty namespace.
+        String assets = "assets";
+        String namespace = "minecraft";
+        String root = "mcpatcher";
+        int firstSlash = normalizedProps.indexOf('/');
+        int assetsEnd = firstSlash < 0 ? normalizedProps.length() : firstSlash;
+        if (assetsEnd == "assets".length()
+                && regionMatchesAsciiIgnoreCase(normalizedProps, 0, "assets")) {
+            assets = normalizedProps.substring(0, assetsEnd);
+            if (firstSlash >= 0) {
+                int secondSlash = normalizedProps.indexOf('/', firstSlash + 1);
+                int namespaceEnd = secondSlash < 0
+                        ? normalizedProps.length() : secondSlash;
+                if (hasNonSlash(normalizedProps, firstSlash + 1)) {
+                    namespace = normalizedProps.substring(
+                            firstSlash + 1, namespaceEnd);
+                }
+                if (secondSlash >= 0) {
+                    int thirdSlash = normalizedProps.indexOf('/', secondSlash + 1);
+                    int rootEnd = thirdSlash < 0
+                            ? normalizedProps.length() : thirdSlash;
+                    int rootLength = rootEnd - (secondSlash + 1);
+                    if ((rootLength == "mcpatcher".length()
+                                    && regionMatchesAsciiIgnoreCase(
+                                            normalizedProps, secondSlash + 1, "mcpatcher"))
+                            || (rootLength == "optifine".length()
+                                    && regionMatchesAsciiIgnoreCase(
+                                            normalizedProps, secondSlash + 1, "optifine"))) {
+                        root = normalizedProps.substring(secondSlash + 1, rootEnd);
+                    }
+                }
+            }
+        }
 
         String resolved;
         if (rawSource == null || isAsciiBlank(rawSource)) {
@@ -881,34 +918,34 @@ public final class SkyLayer {
             }
         }
 
-        // Reject any path traversal outside the pack.
-        for (String seg : resolved.split("/")) {
-            if ("..".equals(seg)) {
+        // Reject any path traversal outside the pack, scanning the
+        // segments in place instead of split("/") materialising every
+        // segment string.
+        int segStart = 0;
+        while (true) {
+            int slash = resolved.indexOf('/', segStart);
+            int segEnd = slash < 0 ? resolved.length() : slash;
+            if (segEnd - segStart == 2
+                    && resolved.charAt(segStart) == '.'
+                    && resolved.charAt(segStart + 1) == '.') {
                 return null;
             }
+            if (slash < 0) {
+                break;
+            }
+            segStart = slash + 1;
         }
         return resolved;
     }
 
-    /** The pack's actual {@code assets} segment spelling, or canonical. */
-    private static String extractAssets(String path) {
-        String[] seg = path.split("/");
-        return (seg.length >= 1 && equalsAsciiIgnoreCase("assets", seg[0])) ? seg[0] : "assets";
-    }
-
-    private static String extractNamespace(String path) {
-        String[] seg = path.split("/");
-        return (seg.length >= 2 && equalsAsciiIgnoreCase("assets", seg[0])) ? seg[1] : "minecraft";
-    }
-
-    private static String extractRoot(String path) {
-        String[] seg = path.split("/");
-        if (seg.length >= 3 && equalsAsciiIgnoreCase("assets", seg[0])
-                && (equalsAsciiIgnoreCase("mcpatcher", seg[2])
-                        || equalsAsciiIgnoreCase("optifine", seg[2]))) {
-            return seg[2];
+    /** Whether any character from {@code from} on is not {@code '/'}. */
+    private static boolean hasNonSlash(String s, int from) {
+        for (int i = from; i < s.length(); i++) {
+            if (s.charAt(i) != '/') {
+                return true;
+            }
         }
-        return "mcpatcher";
+        return false;
     }
 
     private static Axis parseAxis(String raw, List<String> warnings) {
