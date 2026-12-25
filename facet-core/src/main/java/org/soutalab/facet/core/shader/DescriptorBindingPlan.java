@@ -15,6 +15,24 @@ public record DescriptorBindingPlan(List<Binding> bindings) {
 
     public DescriptorBindingPlan {
         bindings = List.copyOf(Objects.requireNonNull(bindings, "bindings"));
+        // One binding index names one descriptor slot in the set layout the
+        // HAL builds from this plan, so two entries for the same index
+        // cannot both be honoured: find() would answer with the first and
+        // the layout would carry the slot twice, silently re-pointing one
+        // of the two at the other's descriptor. The producers already
+        // assume uniqueness (the fetch-binding merge refuses an occupied
+        // index loudly); refuse a duplicate here, where the plan freezes,
+        // instead of at layout creation.
+        for (int i = 0; i < bindings.size(); i++) {
+            for (int j = i + 1; j < bindings.size(); j++) {
+                if (bindings.get(i).binding() == bindings.get(j).binding()) {
+                    throw new IllegalArgumentException(
+                            "duplicate descriptor binding " + bindings.get(i).binding()
+                                    + " (" + bindings.get(i).kind() + " and "
+                                    + bindings.get(j).kind() + ")");
+                }
+            }
+        }
     }
 
     public static DescriptorBindingPlan empty() {
