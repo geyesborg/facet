@@ -2,7 +2,6 @@ package org.soutalab.facet.core.cem;
 
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.Locale;
 import java.util.List;
 import java.util.Set;
 
@@ -210,7 +209,7 @@ public final class CemExprParser {
         // variable that rejects the whole model. The model-variable
         // resolver below still receives the original spelling, so part
         // ids keep their exact case.
-        String builtin = name.toLowerCase(Locale.ROOT);
+        String builtin = asciiLower(name);
         switch (builtin) {
             case "pi" -> { return countNode(new CemExpr.FloatConst((float) Math.PI)); }
             case "true" -> { return countNode(new CemExpr.BoolConst(true)); }
@@ -238,7 +237,7 @@ public final class CemExprParser {
     private CemExpr buildFunction(String name, List<CemExpr> args) {
         // Function names in any case, as in resolveIdentifier above;
         // error messages keep the spelling the pack wrote.
-        return switch (name.toLowerCase(Locale.ROOT)) {
+        return switch (asciiLower(name)) {
             case "random" -> {
                 requireArity(name, args, 0, 1);
                 if (args.isEmpty()) {
@@ -296,6 +295,31 @@ public final class CemExprParser {
             case "smooth" -> buildSmooth(args);
             default -> throw new CemParseException("Unknown G5 function '" + name + "'");
         };
+    }
+
+    /**
+     * Lower-cases an identifier for builtin recognition. The tokenizer
+     * only ever produces ASCII identifiers (letters, digits, {@code _},
+     * {@code :}, {@code .}), so this is exactly
+     * the locale lower-case for every name that can reach
+     * here, without the locale machinery — and an already-lowercase name
+     * (the common pack spelling) is returned as-is instead of copied.
+     */
+    private static String asciiLower(String name) {
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                char[] chars = name.toCharArray();
+                for (int j = i; j < chars.length; j++) {
+                    char d = chars[j];
+                    if (d >= 'A' && d <= 'Z') {
+                        chars[j] = (char) (d + ('a' - 'A'));
+                    }
+                }
+                return new String(chars);
+            }
+        }
+        return name;
     }
 
     private CemExpr mathCall(CemExpr.MathFn fn, String name, List<CemExpr> args, int min, int max) {
