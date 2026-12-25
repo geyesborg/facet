@@ -273,9 +273,9 @@ class BugHunt9TextureFixContractTest {
 
         String pack = source("org/soutalab/facet/shader/shaderpack/ShaderPack.java");
         int readTexture = pack.indexOf("public CustomTextureData readTexture(Path root, String path)");
-        int colonGuard = pack.indexOf("resourceParts.length < 2", readTexture);
+        int colonGuard = pack.indexOf("if (!hasLocation)", readTexture);
         assertTrue(readTexture >= 0 && colonGuard > readTexture,
-                "readTexture guards the trailing-colon split before indexing parts[1]");
+                "readTexture guards the trailing-colon walk before reading the location part");
     }
 
     @Test

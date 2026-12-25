@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -71,10 +72,15 @@ class ShaderPackResourceLocationWalkContractTest {
     void colonOnlySuffixHasNoLocationAndFallsBackToPlainPath(@TempDir Path shaders) throws IOException {
         ShaderPack pack = pack(shaders);
         // No location part: treated as a plain pack path, whose missing-file
-        // read fails as an ordinary IOException callers already skip.
-        assertThrows(IOException.class, () -> pack.readTexture(shaders, "minecraft:"));
-        assertThrows(IOException.class, () -> pack.readTexture(shaders, "::"));
-        assertThrows(IOException.class, () -> pack.readTexture(shaders, "otherpack::"));
+        // read fails as an ordinary per-texture failure callers already skip
+        // (IOException on Linux; on Windows the colon makes the plain path
+        // itself invalid, InvalidPathException - never an indexing crash).
+        for (String path : new String[] {"minecraft:", "::", "otherpack::"}) {
+            Exception failure = assertThrows(Exception.class,
+                    () -> pack.readTexture(shaders, path));
+            assertFalse(failure instanceof ArrayIndexOutOfBoundsException,
+                    path + " must not index past the walk: " + failure);
+        }
     }
 
     @Test
