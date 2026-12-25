@@ -4,6 +4,7 @@ import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.core.FacetDebugFlags;
 
 import java.nio.ByteBuffer;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -43,13 +44,13 @@ public final class PanoramaStageReadback {
     public static final int STAGE_COMPOSITE = 2;
     public static final int STAGE_COUNT = 3;
 
-    static final String[] STAGE_NAMES = {"faces", "blur", "composite"};
+    static final List<String> STAGE_NAMES = List.of("faces", "blur", "composite");
 
     /** Faces copied back by the K2 upload readback (the two faces with flat-diag legs). */
-    public static final int[] UPLOAD_READBACK_FACES = {0, 2};
+    public static final List<Integer> UPLOAD_READBACK_FACES = List.of(0, 2);
 
     /** Faces copied back by the K4 descriptor readback (same faces as K2, for direct comparison). */
-    public static final int[] DESCRIPTOR_READBACK_FACES = {0, 2};
+    public static final List<Integer> DESCRIPTOR_READBACK_FACES = List.of(0, 2);
 
     /** Diag push mode (push.data.z): sampled {@code texture()} identity arm. */
     public static final int DIAG_MODE_TEXTURE = 1;

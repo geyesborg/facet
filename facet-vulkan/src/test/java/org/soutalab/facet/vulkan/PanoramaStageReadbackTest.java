@@ -4,8 +4,8 @@ import org.junit.jupiter.api.Test;
 import org.soutalab.facet.core.FacetDebugFlags;
 
 import java.nio.ByteBuffer;
+import java.util.List;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -147,7 +147,7 @@ final class PanoramaStageReadbackTest {
         assertEquals("[Facet] FACET_PANORAMA_UPLOAD face=2 gen=7 pixels=65536"
                 + " meanR=113.710 meanG=125.530 meanB=179.320 meanA=255.000",
                 PanoramaStageReadback.formatUploadLine(2, 7L, mean));
-        assertArrayEquals(new int[]{0, 2}, PanoramaStageReadback.UPLOAD_READBACK_FACES);
+        assertEquals(List.of(0, 2), PanoramaStageReadback.UPLOAD_READBACK_FACES);
         assertEquals(1, PanoramaStageReadback.DIAG_MODE_TEXTURE);
         assertEquals(2, PanoramaStageReadback.DIAG_MODE_TEXEL_FETCH);
     }
@@ -193,7 +193,7 @@ final class PanoramaStageReadbackTest {
                 PanoramaStageReadback.formatDescriptorLine(
                         2, 7L, 2, 0x1A2BL, 0x99L, false, mean));
         // K4 compares against the same faces K2 read back.
-        assertArrayEquals(PanoramaStageReadback.UPLOAD_READBACK_FACES,
+        assertEquals(PanoramaStageReadback.UPLOAD_READBACK_FACES,
                 PanoramaStageReadback.DESCRIPTOR_READBACK_FACES);
     }
 
