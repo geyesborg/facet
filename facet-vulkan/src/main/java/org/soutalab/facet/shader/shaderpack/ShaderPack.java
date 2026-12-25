@@ -61,6 +61,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -71,6 +72,15 @@ public class ShaderPack {
 	// either bound fails that texture's metadata like any other unreadable file.
 	static final int MAX_MCMETA_BYTES = 1 << 20;
 	static final int MAX_MCMETA_DEPTH = 64;
+	// Legacy dimension folders (world0, world-1, WORLD1, ...). Compiled once:
+	// the folder scan tests every directory entry in the pack root, and
+	// String.matches recompiled this constant pattern for each one.
+	static final Pattern LEGACY_WORLD_FOLDER_PATTERN = Pattern.compile("(?i)world-?\\d+");
+
+	static boolean isLegacyWorldFolder(String name) {
+		return LEGACY_WORLD_FOLDER_PATTERN.matcher(name).matches();
+	}
+
 	private static final Set<String> PINNED_DIMENSIONS = Set.of(
 		DimensionId.OVERWORLD.getCanonicalId(),
 		DimensionId.NETHER.getCanonicalId(),
@@ -224,7 +234,7 @@ public class ShaderPack {
 					// Windows-authored packs ship WORLD0; inside a zip or on a
 					// case-sensitive filesystem the exact lowercase filter silently
 					// dropped every per-dimension program in that folder.
-					.filter(name -> name.matches("(?i)world-?\\d+"))
+					.filter(ShaderPack::isLegacyWorldFolder)
 					.forEach(folderName -> {
 						try {
 							boolean exists = checkAndAddDimensionFolder(starts, root, potentialFileNames, folderName);
