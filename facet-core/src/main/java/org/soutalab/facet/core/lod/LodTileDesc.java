@@ -60,6 +60,15 @@ public record LodTileDesc(
     }
 
     public LodTileDesc {
+        int namedLodAndFlags = LEVEL_MASK | FLAG_ACTIVE
+                | (NEAR_OVERLAP_MASK << NEAR_OVERLAP_SHIFT);
+        if ((lodAndFlags & ~namedLodAndFlags) != 0) {
+            throw new IllegalArgumentException(
+                    "lodAndFlags has unnamed bits set: " + lodAndFlags);
+        }
+        if (reserved != 0) {
+            throw new IllegalArgumentException("reserved must be zero: " + reserved);
+        }
         if (opaqueOffset < 0L || translucentOffset < 0L) {
             throw new IllegalArgumentException("slab offsets must not be negative");
         }
