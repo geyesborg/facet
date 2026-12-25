@@ -9,6 +9,7 @@ import org.joml.Vector3i;
 import org.joml.Vector4f;
 import org.joml.Vector4i;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
@@ -24,18 +25,33 @@ abstract public class VectorType extends Type.ObjectType {
 	public static final VectorType B_VEC2 = new ArrayVector(Type.Boolean, 2);
 	public static final VectorType B_VEC3 = new ArrayVector(Type.Boolean, 3);
 	public static final VectorType B_VEC4 = new ArrayVector(Type.Boolean, 4);
-	public static final ArrayVector[] AllArrayVectorTypes = Stream.of(Type.Int, Type.Boolean)
+	/**
+	 * Every array-backed vector type in derivation order (int then bool,
+	 * sizes 2-4), frozen: as a public array any holder could rewrite an
+	 * entry and silently change the table later readers see.
+	 * {@code Stream.toList()} keeps the same order and refuses writes.
+	 */
+	public static final List<ArrayVector> AllArrayVectorTypes = Stream.of(Type.Int, Type.Boolean)
 		.flatMap(type ->
 			IntStream
 				.rangeClosed(2, 4)
 				.mapToObj(i -> new ArrayVector(type, i))
-		).toArray(ArrayVector[]::new);
-	public static final VectorType[] AllVectorTypes = Type.AllPrimitives.stream()
+		).toList();
+	/**
+	 * Every vector type in derivation order (each primitive in
+	 * {@code Type.AllPrimitives} order, sizes 2-4), frozen:
+	 * {@code IrisFunctions} registers its vector function forms by iterating
+	 * this table, so a holder rewriting an entry of the old public array
+	 * would silently change which forms get registered.
+	 * {@code Stream.toList()} keeps the same order (float sizes stay the
+	 * {@code VEC2}/{@code VEC3}/{@code VEC4} singletons) and refuses writes.
+	 */
+	public static final List<VectorType> AllVectorTypes = Type.AllPrimitives.stream()
 		.flatMap(type ->
 			IntStream
 				.rangeClosed(2, 4)
 				.mapToObj(i -> VectorType.of(type, i))
-		).toArray(VectorType[]::new);
+		).toList();
 
 	public static VectorType of(Type.Primitive primitive, int size) {
 		if (primitive.equals(Type.Float)) {
