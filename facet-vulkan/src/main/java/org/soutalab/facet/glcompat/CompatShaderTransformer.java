@@ -74,6 +74,9 @@ public class CompatShaderTransformer {
         "\\bmain[ \\t\\r\\n]*\\([ \\t\\r\\n]*void[ \\t\\r\\n]*\\)"
     );
     private static final Pattern DIRECTIVE_NAME_PATTERN = Pattern.compile("[ \\t]*([A-Za-z]+)");
+    // Compiled once: String.split recompiles its regex on every call, and
+    // every transformed shader is line-split two or three times below.
+    private static final Pattern LINE_BREAK_PATTERN = Pattern.compile("\\R");
     private static final Pattern MACRO_NAME_PATTERN = Pattern.compile("[ \\t]*(?:define|undef)[ \\t]+([A-Za-z_][A-Za-z0-9_]*)");
 
     /** Compat builtins that trigger AST transformation. */
@@ -348,13 +351,21 @@ public class CompatShaderTransformer {
         return output;
     }
 
+    // Package-private pure seat so the contract test judges the split ruling
+    // (every Unicode line break, CRLF as one break, trailing empty line kept)
+    // without a shader. Pattern is immutable and split takes its own Matcher
+    // per call, so sharing it cannot drift between transforms.
+    static String[] splitLines(String source) {
+        return LINE_BREAK_PATTERN.split(source, -1);
+    }
+
     /**
      * Remove OpenGL ES default precision blocks that are invalid and unnecessary in desktop core shaders.
      * Other {@code GL_ES} conditionals are preserved because they can contain declarations with desktop alternatives.
      */
     // Package-private pure seat so the contract test judges it without a shader.
     static String stripGlesPrecisionGuards(String source) {
-        final String[] lines = source.split("\\R", -1);
+        final String[] lines = splitLines(source);
         final StringBuilder result = new StringBuilder(source.length());
 
         for (int lineIndex = 0; lineIndex < lines.length; lineIndex++) {
@@ -477,7 +488,7 @@ public class CompatShaderTransformer {
     }
 
     private static SeparatedSource separatePreprocessorPreambleStrict(String source) {
-        final String[] lines = source.split("\\R", -1);
+        final String[] lines = splitLines(source);
         final PreambleBuffers buffers = new PreambleBuffers(source.length());
         boolean continuation = false;
         boolean inBlockComment = false;
@@ -560,7 +571,7 @@ public class CompatShaderTransformer {
      * cannot be evaluated fails the transform (falling back to version fixup, as before).
      */
     private static SeparatedSource separatePreprocessorWithEvaluatedConditionals(String source, int targetVersion) {
-        final String[] lines = source.split("\\R", -1);
+        final String[] lines = splitLines(source);
         final PreambleBuffers buffers = new PreambleBuffers(source.length());
         boolean inBlockComment = false;
         boolean macroDirectiveSeen = false;
