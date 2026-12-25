@@ -93,6 +93,16 @@ public final class GlsmNameLedger {
     }
 
     public void addName(int name) {
+        // 0 is GL's reserved null name and a negative name is never issued (names are
+        // GLuint): registering either would make the existence answers true for a name
+        // no generation seat handed out. The GL-less hint guards 0 at its query seats,
+        // the capture entry's isObject does not, so the refusal belongs here, at the
+        // single owner both seats consult - the lease side already reads a negative
+        // name as never-issued. A failed creation handing back 0 stays a no-op here,
+        // as it is in GL, instead of becoming a live object.
+        if (name <= 0) {
+            return;
+        }
         if (this.liveNames.add(name)) {
             bumpLeaseGeneration(name);
         }
@@ -135,6 +145,11 @@ public final class GlsmNameLedger {
 
     /** Registers a name with its object kind; a null or UNKNOWN kind leaves the name untagged. */
     public void addName(int name, NameKind kind) {
+        if (name <= 0) {
+            // Reserved/never-issued name (see addName(int)): no existence entry and
+            // no kind tag, so kindOf(0) stays UNKNOWN instead of answering a family.
+            return;
+        }
         if (kind == NameKind.SHADER || kind == NameKind.PROGRAM) {
             // Shader and program names come from the program executor's own counter, not the
             // shared window textures are issued from, so the same integer can be a live texture
@@ -296,7 +311,14 @@ public final class GlsmNameLedger {
         return sync;
     }
 
-    public synchronized void addSync(long sync) { this.liveSync.add(sync); }
+    public synchronized void addSync(long sync) {
+        // 0 is the null sync and ids issue from 1 up: registering a non-positive
+        // sync would answer glIsSync (and, through isLiveSync, the flat glIs*
+        // fallback) true for a sync no fence call handed out.
+        if (sync > 0L) {
+            this.liveSync.add(sync);
+        }
+    }
 
     public synchronized boolean removeSync(long sync) { return this.liveSync.remove(sync); }
 
