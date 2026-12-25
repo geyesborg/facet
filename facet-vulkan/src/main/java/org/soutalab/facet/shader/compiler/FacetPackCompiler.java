@@ -2716,6 +2716,18 @@ public final class FacetPackCompiler {
      * the plan, whichever route would have compiled it.
      */
     record EnablementFilter(Set<String> disabledPrograms, String folderName) {
+
+        EnablementFilter {
+            // Freeze the table at the boundary: the producer hands in a
+            // fresh mutable LinkedHashSet copy of the pack's disabled
+            // list, and the record accessor would otherwise hand that
+            // same live set back out, so a holder writing through it
+            // could enable or disable programs mid-compile. Contents
+            // and spelling are unchanged; matching only ever asks
+            // contains, so Set.copyOf's unspecified order is invisible.
+            disabledPrograms = Set.copyOf(disabledPrograms);
+        }
+
         boolean disabled(String programName) {
             if (programName == null) {
                 return false;
