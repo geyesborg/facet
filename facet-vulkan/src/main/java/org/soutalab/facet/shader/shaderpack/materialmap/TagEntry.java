@@ -1,10 +1,22 @@
 package org.soutalab.facet.shader.shaderpack.materialmap;
 
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /** A block tag and the state properties its members must match for a material mapping. */
 public record TagEntry(NamespacedId id, Map<String, String> propertyPredicates) {
+	public TagEntry {
+		// Freeze the narrowing at construction: parse hands in its live
+		// HashMap and the accessor handed that same map back out, so any
+		// holder could widen or narrow an installed tag after the fact
+		// by mutating it. The snapshot keeps the handed-in order; a null
+		// table stays null, as before.
+		propertyPredicates = propertyPredicates == null ? null
+				: Collections.unmodifiableMap(new LinkedHashMap<>(propertyPredicates));
+	}
+
 	public static TagEntry parse(String entry) {
 		if (entry.isEmpty()) {
 			throw new IllegalArgumentException("A material tag entry needs an identifier");
