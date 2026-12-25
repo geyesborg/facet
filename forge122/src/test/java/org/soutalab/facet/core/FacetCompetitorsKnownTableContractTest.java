@@ -7,6 +7,7 @@ import java.net.MalformedURLException;
 import java.net.URI;
 import java.net.URL;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -64,25 +65,25 @@ class FacetCompetitorsKnownTableContractTest {
 
     @Test
     void theTableStillCarriesAllEightOriginalEntriesWithReasons() throws Exception {
-        String[][] known = knownTable();
+        List<List<String>> known = knownTable();
         for (String name : ORIGINAL_EIGHT_NAMES) {
-            String[] entry = entryNamed(known, name);
+            List<String> entry = entryNamed(known, name);
             assertNotNull(entry, "the table still carries " + name);
-            assertFalse(entry[0].isBlank(), name + " still has a marker class resource");
-            assertFalse(entry[2].isBlank(), name + " still says what it replaces");
+            assertFalse(entry.get(0).isBlank(), name + " still has a marker class resource");
+            assertFalse(entry.get(2).isBlank(), name + " still says what it replaces");
         }
     }
 
     @Test
     void vintagiumsEntryIsPinnedAsFarAsTheZeroCodeCheckAllows() throws Exception {
-        String[] entry = entryNamed(knownTable(), "Vintagium");
+        List<String> entry = entryNamed(knownTable(), "Vintagium");
         assertNotNull(entry, "the table still carries Vintagium");
-        assertTrue(entry[0].endsWith("/SodiumClientMod.class"),
+        assertTrue(entry.get(0).endsWith("/SodiumClientMod.class"),
                 "Vintagium's marker is still its @Mod class resource");
-        assertTrue(entry[2].contains("terrain renderer"),
+        assertTrue(entry.get(2).contains("terrain renderer"),
                 "Vintagium's reason still names the terrain renderer it replaces");
         IllegalStateException refusal = assertThrows(IllegalStateException.class,
-                () -> FacetCompetitors.check(loaderReporting(Set.of(entry[0]))),
+                () -> FacetCompetitors.check(loaderReporting(Set.of(entry.get(0)))),
                 "a classpath carrying Vintagium's marker is refused");
         assertTrue(refusal.getMessage().contains("- Vintagium"),
                 "the refusal names Vintagium");
@@ -111,15 +112,16 @@ class FacetCompetitorsKnownTableContractTest {
         };
     }
 
-    private static String[][] knownTable() throws Exception {
+    @SuppressWarnings("unchecked")
+    private static List<List<String>> knownTable() throws Exception {
         Field field = FacetCompetitors.class.getDeclaredField("KNOWN");
         field.setAccessible(true);
-        return (String[][]) field.get(null);
+        return (List<List<String>>) field.get(null);
     }
 
-    private static String[] entryNamed(String[][] known, String name) {
-        for (String[] entry : known) {
-            if (entry[1].startsWith(name)) {
+    private static List<String> entryNamed(List<List<String>> known, String name) {
+        for (List<String> entry : known) {
+            if (entry.get(1).startsWith(name)) {
                 return entry;
             }
         }

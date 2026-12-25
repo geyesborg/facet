@@ -9,6 +9,7 @@ import java.net.URL;
 import java.security.CodeSource;
 import java.security.ProtectionDomain;
 import java.util.Enumeration;
+import java.util.List;
 
 /**
  * Mods that replace a part of the renderer Facet owns, detected by a class only their jar carries, and refused at
@@ -44,37 +45,39 @@ public final class FacetCompetitors {
     private static final String PLUGIN_CLASS_NAME = "org.soutalab.facet.core.FacetLoadingPlugin";
     private static final String PLUGIN_CLASS_RESOURCE = "org/soutalab/facet/core/FacetLoadingPlugin.class";
 
-    private static final String[][] KNOWN = {
+    // Frozen outer and inner: a holder of the table (or of one entry) cannot
+    // rewrite a marker, name or reason and silently un-refuse a competitor.
+    private static final List<List<String>> KNOWN = List.of(
             // {class resource, mod name, what it replaces}
-            {"alexiil/mc/mod/load/coremod/ClsPlugin.class", "Custom Loading Screen (customloadingscreen)",
-                    "the Forge loading screen, which Facet draws natively"},
+            List.of("alexiil/mc/mod/load/coremod/ClsPlugin.class", "Custom Loading Screen (customloadingscreen)",
+                    "the Forge loading screen, which Facet draws natively"),
             // SmoothFont: VerifyError in FontRenderer.func_78263_a against Facet's text path (leg e2ee-amd3).
-            {"bre/smoothfont/FontRendererHook.class", "SmoothFont (smoothfont)",
-                    "the font renderer's glyph drawing, which Facet batches natively"},
+            List.of("bre/smoothfont/FontRendererHook.class", "SmoothFont (smoothfont)",
+                    "the font renderer's glyph drawing, which Facet batches natively"),
             // Gnetum: the HUD is drawn into its own framebuffer and composited later (FACET_HUD_GROUP route=chain-pair,
             // FACET_FBO_BIND firstBoundBy=FramebufferManager#reset <- gnetum$loadWorld, legs e2ee-amd14/15); the
             // presented frame lost the hotbar, the hand and the minimap and was darkened or washed out around them.
-            {"me/decce/gnetum/FramebufferManager.class", "Gnetum (gnetum)",
-                    "the HUD's drawing, which Facet draws natively every frame"},
-            {"meldexun/nothirium/mc/Nothirium.class", "Nothirium", "the terrain renderer"},
-            {"zone/rong/naughthirium/Naughthirium.class", "Naughthirium",
+            List.of("me/decce/gnetum/FramebufferManager.class", "Gnetum (gnetum)",
+                    "the HUD's drawing, which Facet draws natively every frame"),
+            List.of("meldexun/nothirium/mc/Nothirium.class", "Nothirium", "the terrain renderer"),
+            List.of("zone/rong/naughthirium/Naughthirium.class", "Naughthirium",
                     "nothing of its own — it is a mixin patch layer over Nothirium (refused above) that"
-                            + " un-freezes what Nothirium's static terrain bake freezes"},
+                            + " un-freezes what Nothirium's static terrain bake freezes"),
             // OptiFine: a competing whole-renderer overhaul - terrain, the GL/shader pipeline and fonts at once.
             // Marker is its coremod transformer class, verified in the official OptiFine_1.12.2_HD_U_G5.jar from
             // optifine.net (sha256 3b000679...; the jar's MANIFEST names optifine.OptiFineForgeTweaker as its
             // TweakClass).
-            {"optifine/OptiFineClassTransformer.class", "OptiFine (optifine)",
-                    "the terrain renderer, the GL/shader pipeline and the font renderer"},
+            List.of("optifine/OptiFineClassTransformer.class", "OptiFine (optifine)",
+                    "the terrain renderer, the GL/shader pipeline and the font renderer"),
             // Vintagium: Sodium's chunk engine ported to 1.12.2 - a second terrain renderer. Marker is its @Mod
             // class (MODID "vintagium", MODNAME "Vintagium" in Asek3/sodium-1.12), verified present in the shipped
             // vintagium-v0.2.jar (sha256 f2492302...) and absent from Relictium's jar, so the two forks are told
             // apart.
-            {"me/jellysquid/mods/sodium/client/SodiumClientMod.class", "Vintagium (vintagium)",
-                    "the terrain renderer"},
+            List.of("me/jellysquid/mods/sodium/client/SodiumClientMod.class", "Vintagium (vintagium)",
+                    "the terrain renderer"),
             // Relictium: a Vintagium fork. Its 1.2.0 mcmod.info carries modid "vintagium" again, but the jar's own
             // @Mod class is unique to Relictium; verified in relictium-1.2.0.jar (Modrinth, sha256 2a2d91da...).
-            {"io/themade4/relictium/Relictium.class", "Relictium (relictium)", "the terrain renderer"},
+            List.of("io/themade4/relictium/Relictium.class", "Relictium (relictium)", "the terrain renderer"),
             // Phosphor: a measured startup crash, not a renderer replacement (item 439, 2026-11-20). Its sliced
             // @ModifyVariable on Chunk.setBlockState finds no target whenever Facet is present and the launch
             // aborts with an InjectionError (leg 439a). An E1 build with Facet's only Chunk mixin removed
@@ -84,37 +87,37 @@ public final class FacetCompetitors {
             // fork Hesperus (leg 439b, passed), whose plugin class is renamed PhosphorFMLPlugin - so the fork
             // is not itself refused. The message recommends Pulsar, the lighting engine the README's Install
             // section names ("Use Pulsar Lighting Engine, not Alfheim (unsupported)").
-            {"me/jellysquid/mods/phosphor/core/PhosphorFMLLoadingPlugin.class", "Phosphor (phosphorlighting)",
+            List.of("me/jellysquid/mods/phosphor/core/PhosphorFMLLoadingPlugin.class", "Phosphor (phosphorlighting)",
                     "the light-propagation internals of Chunk, and it crashes at startup whenever Facet is"
                             + " present. Phosphor is unmaintained; use Pulsar Lighting Engine instead"
-                            + " - see README.md"},
+                            + " - see README.md"),
             // External Celeritas addons (2026-11-27, decision D-87): Facet abolished the Celeritas addon
             // connection surface (Ledger I/II/III) and provides Leaf Culling and GPU-shader Dynamic Lights
             // natively. Refusing these jars at startup prevents opaque MixinApplyError crashes and points users
             // at the native equivalents. Marker classes verified against Karnatour/CeleritasDynamicLights
             // (1.2.11), celeritasleafculling-1.0.2.jar (sha256 cc384657...), and
             // celeritasextra-0.11.3-beta.jar (sha256 83c5c39f...).
-            {"toni/sodiumdynamiclights/SodiumDynamicLights.class", "Celeritas Dynamic Lights (celeritasdynamiclights)",
+            List.of("toni/sodiumdynamiclights/SodiumDynamicLights.class", "Celeritas Dynamic Lights (celeritasdynamiclights)",
                     "Celeritas addon hooks that Facet no longer supports. Facet includes native GPU-shader"
                             + " Dynamic Lights (enable with -Dfacet.dynamicLights=true); remove this addon"
-                            + " - see README.md"},
-            {"toni/sodiumleafculling/CeleritasLeafCulling.class", "Celeritas Leaf Culling (celeritasleafculling)",
+                            + " - see README.md"),
+            List.of("toni/sodiumleafculling/CeleritasLeafCulling.class", "Celeritas Leaf Culling (celeritasleafculling)",
                     "Celeritas addon hooks that Facet no longer supports. Leaf culling is already built into"
                             + " Facet natively (leafCullingMode, default SOLID); remove this addon"
-                            + " - see README.md"},
-            {"com/sumirelabs/celeritasextra/CeleritasExtraMod.class", "Celeritas Extra (celeritasextra)",
+                            + " - see README.md"),
+            List.of("com/sumirelabs/celeritasextra/CeleritasExtraMod.class", "Celeritas Extra (celeritasextra)",
                     "Celeritas internal GUI/renderer hooks that Facet no longer supports. Core features"
                             + " (visible-only animated textures, idle frame cap) are built into Facet natively;"
-                            + " remove this addon - see README.md"},
+                            + " remove this addon - see README.md"),
             // Whole-renderer coexistence refusals (2026-11-27): Facet holds the whole rendering stack
             // itself, so neither of these runs alongside it.
             // Demonica is the Angelica fork whose shader hosting Facet used to interoperate with; that
             // combination was retired when Facet took shader pack interpretation in-house. Marker is
             // its @Mod class, verified in Demonica-0.9.1.jar.
-            {"com/demonica/Demonica.class", "Demonica (demonica)",
+            List.of("com/demonica/Demonica.class", "Demonica (demonica)",
                     "the shader pipeline. Facet now interprets shader packs itself, and the"
                             + " Facet + Demonica combination is no longer supported; remove Demonica"
-                            + " - see README.md"},
+                            + " - see README.md"),
             // EntityCulling, both builds (policy decided 2026-11-30, issue #429 section 1;
             // enabled now that Facet's own per-entity / block-entity occlusion culling has
             // landed, PR #469): each build runs its own CPU-ray occlusion culling over the
@@ -127,17 +130,17 @@ public final class FacetCompetitors {
             // sha1 fb22f03b297ca7b1bb7c6d5948e46c12e0a24446) and in
             // EntityCulling-1.12.2-6.5.0.jar (meldexun, Modrinth, sha1
             // cf4a4a6b11b1721fbda1edeb32bdc3b1ac3a8560).
-            {"dev/tr7zw/entityculling/EntityCullingMod.class", "EntityCulling (entityculling, tr7zw)",
+            List.of("dev/tr7zw/entityculling/EntityCullingMod.class", "EntityCulling (entityculling, tr7zw)",
                     "the entity / block-entity occlusion culling, which Facet performs itself"
                             + " with its per-AABB Hi-Z test (issue #429 section 1); Facet's"
                             + " implementation supersedes it, remove EntityCulling"
-                            + " - see README.md"},
-            {"meldexun/entityculling/EntityCulling.class", "Entity Culling (entityculling, meldexun)",
+                            + " - see README.md"),
+            List.of("meldexun/entityculling/EntityCulling.class", "Entity Culling (entityculling, meldexun)",
                     "the entity / block-entity occlusion culling, which Facet performs itself"
                             + " with its per-AABB Hi-Z test (issue #429 section 1); Facet's"
                             + " implementation supersedes it, remove Entity Culling"
-                            + " - see README.md"},
-    };
+                            + " - see README.md")
+    );
 
     private FacetCompetitors() {
     }
@@ -172,9 +175,9 @@ public final class FacetCompetitors {
 
     private static StringBuilder collectKnown(ClassLoader loader) {
         StringBuilder found = new StringBuilder();
-        for (String[] entry : KNOWN) {
-            if (loader.getResource(entry[0]) != null) {
-                found.append("\n  - ").append(entry[1]).append(": replaces ").append(entry[2]);
+        for (List<String> entry : KNOWN) {
+            if (loader.getResource(entry.get(0)) != null) {
+                found.append("\n  - ").append(entry.get(1)).append(": replaces ").append(entry.get(2));
             }
         }
         return found;
