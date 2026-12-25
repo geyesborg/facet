@@ -166,9 +166,42 @@ public class IdMap {
      * {@code replaceAll} calls compiled per load before.
      */
     static String collapseBlankContinuations(String processed) {
+        if (!hasBlankContinuation(processed)) {
+            return processed;
+        }
         return BLANK_CONTINUATION.matcher(
                 BLANK_CONTINUATION_BEFORE_KEY.matcher(processed).replaceAll("\n"))
                 .replaceAll(" ");
+    }
+
+    /**
+     * Whether either blank-continuation pattern can match at all: both
+     * start with a backslash directly before a line feed, followed by a
+     * blank line (only non-line-feed whitespace, then a line feed). That
+     * is an exact necessary condition, so a properties text with no blank
+     * continuation — including one whose continuations run straight into
+     * text — skips both whole-text regex scans unchanged.
+     */
+    private static boolean hasBlankContinuation(String processed) {
+        int from = 0;
+        while (true) {
+            int at = processed.indexOf("\\\n", from);
+            if (at < 0) {
+                return false;
+            }
+            int i = at + 2;
+            while (i < processed.length()) {
+                char c = processed.charAt(i);
+                if (c == '\n') {
+                    return true;
+                }
+                if (c != ' ' && c != '\t' && c != '\u000B' && c != '\f' && c != '\r') {
+                    break;
+                }
+                i++;
+            }
+            from = at + 2;
+        }
     }
 
     static Optional<Properties> loadProperties(
