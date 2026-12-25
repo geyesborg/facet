@@ -477,6 +477,15 @@ public final class ColumnarSpan {
         }
 
         public int columnIndex(int x, int z) {
+            // Naming a column outside the grid must not alias one inside
+            // it: x == width is the first column of the next row and
+            // x == -1 (z > 0) the last column of the previous row, so an
+            // unchecked index silently hands the caller another column's
+            // spans. The one production caller loops 0..width-1.
+            if (x < 0 || x >= width || z < 0 || z >= width) {
+                throw new IllegalArgumentException(
+                        "column x=" + x + " z=" + z + " is outside a width " + width + " grid");
+            }
             return z * width + x;
         }
 
@@ -489,7 +498,16 @@ public final class ColumnarSpan {
         }
 
         public static ColumnGrid empty(int width) {
-            int n = width * width;
+            // Validate before allocating: width*width overflows int
+            // negative for width in 46341..65535, which used to throw an
+            // unnamed NegativeArraySizeException here instead of the
+            // constructor's named width/shape refusal.
+            long cols = (long) width * width;
+            if (width <= 0 || cols > Integer.MAX_VALUE) {
+                throw new IllegalArgumentException(
+                        "width must be positive with a width*width table that fits: " + width);
+            }
+            int n = (int) cols;
             return new ColumnGrid(width, new long[0], new int[n], new int[n]);
         }
 
