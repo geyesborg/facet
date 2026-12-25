@@ -91,11 +91,10 @@ public final class FragmentRegisterPressurePass {
 
     private static final Pattern IDENTIFIER = Pattern.compile("\\b[A-Za-z_]\\w*\\b");
 
-    private static final String[] SKIP_PREFIXES = {
+    private static final List<String> SKIP_PREFIXES = List.of(
             "#", "//", "/*", "const ", "uniform ", "in ", "out ", "inout ", "layout",
             "struct ", "flat ", "noperspective ", "smooth ", "centroid ", "sample ",
-            "invariant ", "precise ", "patch ", "buffer ", "shared ", "return ", "else "
-    };
+            "invariant ", "precise ", "patch ", "buffer ", "shared ", "return ", "else ");
 
     private FragmentRegisterPressurePass() {
     }
@@ -562,7 +561,7 @@ public final class FragmentRegisterPressurePass {
         return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000b' || c == '\f';
     }
 
-    private static boolean startsWithAny(String s, String[] prefixes) {
+    private static boolean startsWithAny(String s, List<String> prefixes) {
         for (String p : prefixes) {
             if (s.startsWith(p)) {
                 return true;
