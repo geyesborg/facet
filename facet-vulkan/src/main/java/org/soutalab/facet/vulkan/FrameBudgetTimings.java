@@ -3,6 +3,7 @@ package org.soutalab.facet.vulkan;
 import org.soutalab.facet.harness.HarnessConfig;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -441,9 +442,9 @@ public final class FrameBudgetTimings {
     private static int[] worldPassMemberIndex() {
         int[] resolved = worldPassMemberIndex;
         if (resolved == null) {
-            resolved = new int[WORLD_PASS_MEMBERS.length];
-            for (int i = 0; i < WORLD_PASS_MEMBERS.length; i++) {
-                resolved[i] = FramePassTimings.indexOfName(WORLD_PASS_MEMBERS[i]);
+            resolved = new int[WORLD_PASS_MEMBERS.size()];
+            for (int i = 0; i < WORLD_PASS_MEMBERS.size(); i++) {
+                resolved[i] = FramePassTimings.indexOfName(WORLD_PASS_MEMBERS.get(i));
             }
             worldPassMemberIndex = resolved;
         }
@@ -465,7 +466,7 @@ public final class FrameBudgetTimings {
      * Item 648 names the last two vanilla call sites of that glue: {@code wpDestroyProgress} (the
      * destroy-progress tail) and {@code wpWorldBorder}.
      */
-    private static final String[] WORLD_PASS_MEMBERS = {
+    private static final List<String> WORLD_PASS_MEMBERS = List.of(
             // "terrain" (never opened, always 0) replaced by the five real terrain brackets,
             // matching OTHER_BUCKETS above (prodwave18b, PRODWAVE17 A1).
             "terrainRefresh", "terrainPrep", "terrainBegin", "terrainRecord", "terrainEnd",
@@ -476,7 +477,7 @@ public final class FrameBudgetTimings {
             // begin/endWorldPass dispatch at the pass boundaries) join the members, so
             // the agera vanilla split's ~1.1-1.7 ms unnamed worldPass residual is priced
             // at those two seams in the next leg instead of sitting in worldRest.
-            "wpFog", "wpAdapter"};
+            "wpFog", "wpAdapter");
 
     private static final boolean PRESENT_INTERVAL = ENABLED
             || HarnessConfig.bool("presentInterval", false)
