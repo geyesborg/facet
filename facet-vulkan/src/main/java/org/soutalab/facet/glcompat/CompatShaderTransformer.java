@@ -210,12 +210,46 @@ public class CompatShaderTransformer {
         return vm.find() ? Integer.parseInt(vm.group(1)) : 110;
     }
 
+    /**
+     * Rewrites {@code main(void)} to {@code main()}. The pattern can only
+     * match where a {@code void} is preceded, skipping only the whitespace
+     * the pattern allows (space, tab, CR, LF), by {@code (} preceded the
+     * same way by {@code main}; the common {@code void main()} spelling has
+     * no such {@code void}, so the full-source regex scan and the copy
+     * {@code replaceAll} makes are skipped there. When that shape is present
+     * the original pattern still decides, so word-boundary and closing-paren
+     * rulings stay exactly as before.
+     */
+    static String normalizeMainVoidParameters(String source) {
+        for (int at = source.indexOf("void"); at >= 0; at = source.indexOf("void", at + 1)) {
+            int i = at - 1;
+            while (i >= 0 && isMainVoidWhitespace(source.charAt(i))) {
+                i--;
+            }
+            if (i < 0 || source.charAt(i) != '(') {
+                continue;
+            }
+            i--;
+            while (i >= 0 && isMainVoidWhitespace(source.charAt(i))) {
+                i--;
+            }
+            if (i >= 3 && source.regionMatches(i - 3, "main", 0, 4)) {
+                return MAIN_VOID_PARAMETERS_PATTERN.matcher(source).replaceAll("main()");
+            }
+        }
+        return source;
+    }
+
+    private static boolean isMainVoidWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+    }
+
     private static String transformInternal(String source, boolean isFragment) {
         final int targetVersion = Math.max(declaredVersion(source), minGlslVersion());
 
         source = stripGlesPrecisionGuards(source);
         final SeparatedSource separatedSource = separatePreprocessorPreamble(source, targetVersion);
-        source = MAIN_VOID_PARAMETERS_PATTERN.matcher(separatedSource.shader()).replaceAll("main()");
+        source = normalizeMainVoidParameters(separatedSource.shader());
 
         // Pre-parse reserved word renaming — prevents ANTLR parse failures
         source = GlslTransformUtils.replaceTexture(source);
