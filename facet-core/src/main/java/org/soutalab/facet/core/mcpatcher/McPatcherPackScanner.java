@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.regex.Pattern;
 
 /**
  * MP-11 pack scanner: enumerates the MCPatcher rule files of one pack
@@ -46,6 +47,26 @@ import java.util.TreeMap;
 public final class McPatcherPackScanner {
 
     private McPatcherPackScanner() {
+    }
+
+    /**
+     * The one constant path-separator pattern every segment split in
+     * this scanner shares. Each site used to call
+     * {@code String.split("/")}, which recompiles the pattern on every
+     * pack path in every scan pass; the compile input never changes,
+     * so one immutable {@link Pattern} serves all of them.
+     * Package-private so the contract test can pin it.
+     */
+    static final Pattern SLASH_SPLIT_PATTERN = Pattern.compile("/");
+
+    /** Limit-0 slash split, exactly as {@code String.split("/")} ruled: trailing empties dropped. */
+    static String[] splitSlash(String path) {
+        return SLASH_SPLIT_PATTERN.split(path);
+    }
+
+    /** Keep-trailing slash split, exactly as {@code String.split("/", -1)} ruled. */
+    static String[] splitSlashKeepTrailing(String path) {
+        return SLASH_SPLIT_PATTERN.split(path, -1);
     }
 
     /**
@@ -485,7 +506,7 @@ public final class McPatcherPackScanner {
         List<String> candidatePaths = new ArrayList<>();
         List<String[]> candidateSegs = new ArrayList<>();
         for (String path : sorted) {
-            String[] seg = path.split("/");
+            String[] seg = splitSlash(path);
             if (seg.length == 5 && asciiEqualsIgnoreCase(seg[0], "assets")
                     && asciiEqualsIgnoreCase(seg[3], "colormap")
                     && canonicalRoot(seg[2]) != null) {
@@ -572,7 +593,7 @@ public final class McPatcherPackScanner {
         Map<String, Integer> counts = new TreeMap<>();
         Set<String> consumed = consumedColormaps(paths, colors, scanned);
         for (String path : paths) {
-            String[] seg = path.split("/");
+            String[] seg = splitSlash(path);
             if (seg.length < 4 || !asciiEqualsIgnoreCase(seg[0], "assets")) {
                 continue;
             }
@@ -646,7 +667,7 @@ public final class McPatcherPackScanner {
         // Every fixed-name channel PNG is either consumed or shadowed
         // by its mcpatcher twin; neither is a warnable orphan.
         for (String path : paths) {
-            String[] seg = path.split("/");
+            String[] seg = splitSlash(path);
             if (seg.length == 5 && asciiEqualsIgnoreCase(seg[0], "assets") && seg[3].equalsIgnoreCase("colormap")
                     && canonicalRoot(seg[2]) != null) {
                 for (CustomColors.Channel channel : CustomColors.Channel.values()) {
@@ -739,7 +760,7 @@ public final class McPatcherPackScanner {
     private static EmissiveConfig emissiveConfig(PackResourceSource source, List<String> allPaths) {
         List<String> found = new ArrayList<>();
         for (String path : allPaths) {
-            String[] seg = path.split("/");
+            String[] seg = splitSlash(path);
             if (seg.length == 4 && asciiEqualsIgnoreCase(seg[0], "assets") && isStemProperties(seg[3], "emissive")
                     && canonicalRoot(seg[2]) != null) {
                 found.add(path);
@@ -770,7 +791,7 @@ public final class McPatcherPackScanner {
         configs.sort(Comparator.naturalOrder());
         List<String> active = new ArrayList<>();
         for (String path : configs) {
-            String[] seg = path.split("/");
+            String[] seg = splitSlash(path);
             String twin = "assets/" + seg[1] + "/mcpatcher/emissive.properties";
             boolean shadowed = "optifine".equals(canonicalRoot(seg[2])) && configs.stream()
                     .anyMatch(c -> canonicalPackPath(c).equals(twin));
@@ -987,7 +1008,7 @@ public final class McPatcherPackScanner {
      */
     private static String canonicalPackPath(String path) {
         String canonical = canonicalPropertiesPath(path);
-        String[] seg = canonical.split("/", -1);
+        String[] seg = splitSlashKeepTrailing(canonical);
         if (seg.length >= 4 && asciiEqualsIgnoreCase(seg[0], "assets")) {
             String root = canonicalRoot(seg[2]);
             if (root != null) {
@@ -1021,7 +1042,7 @@ public final class McPatcherPackScanner {
      * lowercase spelling beats both.
      */
     private static int spellingRank(String path) {
-        String[] seg = path.split("/", -1);
+        String[] seg = splitSlashKeepTrailing(path);
         int rank = path.endsWith(".properties") ? 1 : 0;
         if (seg.length == 4 && asciiEqualsIgnoreCase(seg[0], "assets")) {
             String stem = canonicalFixedStem(seg[3]);
@@ -1105,7 +1126,7 @@ public final class McPatcherPackScanner {
         if (!hasPropertiesExtension(path)) {
             return null;
         }
-        String[] seg = path.split("/");
+        String[] seg = splitSlash(path);
         if (seg.length < 4 || !asciiEqualsIgnoreCase(seg[0], "assets")) {
             return null;
         }
