@@ -36,11 +36,22 @@ public final class FacetTerrainTransformer {
         if (vertexSource == null || vertexSource.isEmpty()) {
             return TerrainVertexRequirements.NONE;
         }
-        boolean mcEntity = MC_ENTITY_PATTERN.matcher(vertexSource).find();
-        boolean normal = NORMAL_PATTERN.matcher(vertexSource).find();
-        boolean tangent = TANGENT_PATTERN.matcher(vertexSource).find();
-        boolean midTexCoord = MID_TEX_PATTERN.matcher(vertexSource).find();
-        boolean midBlock = MID_BLOCK_PATTERN.matcher(vertexSource).find();
+        // Each pattern requires one of its attribute-name literals, so a source
+        // without that literal cannot match: skip the full-source regex scan.
+        // When a literal is present the original word-boundary pattern decides.
+        boolean mcEntity = vertexSource.contains("mc_Entity")
+                && MC_ENTITY_PATTERN.matcher(vertexSource).find();
+        boolean normal = (vertexSource.contains("gl_Normal")
+                || vertexSource.contains("vaNormal")
+                || vertexSource.contains("iris_Normal"))
+                && NORMAL_PATTERN.matcher(vertexSource).find();
+        boolean tangent = vertexSource.contains("at_tangent")
+                && TANGENT_PATTERN.matcher(vertexSource).find();
+        boolean midTexCoord = (vertexSource.contains("mc_midTexCoord")
+                || vertexSource.contains("gl_MultiTexCoord3"))
+                && MID_TEX_PATTERN.matcher(vertexSource).find();
+        boolean midBlock = vertexSource.contains("at_midBlock")
+                && MID_BLOCK_PATTERN.matcher(vertexSource).find();
         return new TerrainVertexRequirements(mcEntity, normal, tangent, midTexCoord, midBlock);
     }
 
