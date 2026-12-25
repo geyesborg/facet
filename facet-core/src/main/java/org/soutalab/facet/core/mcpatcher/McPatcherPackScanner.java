@@ -353,10 +353,7 @@ public final class McPatcherPackScanner {
                 // values beside them: layer=CUTOUT_MIPPED is the same cutout
                 // seat, not an undrawn overlay.
                 String layerValue = CtmRule.value(props, "layer");
-                String layerName = layerValue == null ? null
-                        : asciiTrim(layerValue).toLowerCase(java.util.Locale.ROOT);
-                boolean cutoutLayer = layerName == null
-                        || layerName.equals("cutout_mipped") || layerName.equals("cutout");
+                boolean cutoutLayer = isCutoutLayer(layerValue);
                 boolean cutoutOverlay = CtmRule.intValue(props, "tintIndex", -1) == -1
                         && CtmRule.value(props, "tintBlock") == null
                         && cutoutLayer;
@@ -1159,6 +1156,51 @@ public final class McPatcherPackScanner {
         // is the global config and root twins shadow across spellings;
         // the scanned path itself keeps the pack's actual spelling.
         return new Layout(seg[1], root, kind, canonicalPropertiesPath(sub.toString()));
+    }
+
+    /**
+     * Whether a {@code layer=} value names a cutout layer the overlay
+     * second-quad route can draw: absent, or {@code cutout} /
+     * {@code cutout_mipped} stripped of ASCII whitespace in any ASCII
+     * case. Compared in place over the trimmed span; the value used to
+     * pay an {@code asciiTrim} substring plus a {@code toLowerCase}
+     * copy per CTM rule only to be compared against the two names.
+     * Neither name contains {@code k} or {@code s}, the two letters a
+     * Unicode fold could reach (Kelvin sign, long s), so the ASCII
+     * scan rules exactly as the lower-cased copy did, lookalikes
+     * included. Package-private so the contract test can pin it.
+     */
+    static boolean isCutoutLayer(String layerValue) {
+        if (layerValue == null) {
+            return true;
+        }
+        int start = 0;
+        int end = layerValue.length();
+        while (start < end && isAsciiWhitespace(layerValue.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(layerValue.charAt(end - 1))) {
+            end--;
+        }
+        return asciiEqualsIgnoreCase(layerValue, start, end, "cutout")
+                || asciiEqualsIgnoreCase(layerValue, start, end, "cutout_mipped");
+    }
+
+    /** Span form of {@link #asciiEqualsIgnoreCase(String, String)}. */
+    private static boolean asciiEqualsIgnoreCase(String s, int start, int end, String known) {
+        if (end - start != known.length()) {
+            return false;
+        }
+        for (int i = 0; i < known.length(); i++) {
+            char a = s.charAt(start + i);
+            if (a >= 'A' && a <= 'Z') {
+                a = (char) (a + ('a' - 'A'));
+            }
+            if (a != known.charAt(i)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
