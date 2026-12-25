@@ -5495,6 +5495,9 @@ public final class ModGlslTranslator {
     private static final List<String> QUALIFIER_ORDER = List.of(
             "invariant", "precise", "flat", "smooth", "noperspective", "centroid", "sample");
 
+    /** The whitespace between the qualifiers of one run, split once instead of recompiling per declaration. */
+    private static final Pattern QUALIFIER_WHITESPACE = Pattern.compile("\\s+");
+
     /**
      * Normalises one captured qualifier run: the reserved-word rename has already rewritten {@code precise}
      * and {@code sample} to their {@code facet_r_} spellings, so those are restored, and the tokens are put in
@@ -5512,7 +5515,7 @@ public final class ModGlslTranslator {
             return "";
         }
         java.util.Set<String> tokens = new java.util.LinkedHashSet<>();
-        for (String token : captured.strip().split("\\s+")) {
+        for (String token : QUALIFIER_WHITESPACE.split(captured.strip())) {
             String word = token.replace("facet_r_", "");
             if (!tokens.add(word) && !dedupe) {
                 throw new IllegalArgumentException("declaration " + declaration + " repeats the " + word
