@@ -62,7 +62,16 @@ final class PreprocessedSourceCache {
 
         String finish() {
             if (finished == null) {
-                finished = Base64.getEncoder().encodeToString(digest.digest());
+                try {
+                    // digest() resets the digest it is called on, so finish on a
+                    // clone: appending after a finish (str/bytes/intVal clear the
+                    // cached value) must keep hashing the whole stream, not only
+                    // the suffix appended since the last finish.
+                    finished = Base64.getEncoder()
+                            .encodeToString(((MessageDigest) digest.clone()).digest());
+                } catch (CloneNotSupportedException e) {
+                    throw new IllegalStateException("SHA-256 digest is not cloneable", e);
+                }
             }
             return finished;
         }
