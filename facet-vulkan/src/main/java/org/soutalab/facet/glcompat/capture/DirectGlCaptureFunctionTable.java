@@ -60,16 +60,33 @@ final class DirectGlCaptureFunctionTable {
         return fn;
     }
 
-    /** Builds the name-to-id index; called once by the entry after {@link GlFunctionTable#registerAll()}. */
+    /**
+     * Builds the name-to-id index; called once by the entry after
+     * {@link GlFunctionTable#registerAll()}. A duplicate row name refuses,
+     * naming both rows: indexing it anyway would leave the earlier row
+     * unreachable by name while {@link #row(int)} still answers it, so name
+     * dispatch and id dispatch would resolve different rows for one symbol.
+     * The index is built whole into a local map first, so a refusal installs
+     * no partial index.
+     */
     static void finishRegistration() {
         if (registrationFinished) {
             throw new IllegalStateException(
                     "capture function table registration is already finished");
         }
         registrationFinished = true;
+        Map<String, Integer> index = new HashMap<>();
         for (int i = 0; i < TABLE.size(); i++) {
-            IDS.put(TABLE.get(i).name, Integer.valueOf(i));
+            String name = TABLE.get(i).name;
+            Integer previous = index.putIfAbsent(name, Integer.valueOf(i));
+            if (previous != null) {
+                throw new IllegalStateException(
+                        "capture function table registration has duplicate name " + name
+                                + " at rows " + previous + " and " + i
+                                + "; name dispatch would resolve only the later row");
+            }
         }
+        IDS.putAll(index);
     }
 
     static byte[] emptyArgs() {
