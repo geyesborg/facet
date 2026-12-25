@@ -157,9 +157,18 @@ public class PropertiesPreprocessor {
 		return (listener.collectLines() + source).replace(BACKSLASH_MARKER, "\\").replace(HASH_MARKER, "#");
 	}
 
-	private static final String[] DIRECTIVE_NAMES = Arrays.stream(PreprocessorCommand.values())
+	/**
+	 * Every jcpp directive name, lower-cased, in enum order. Frozen:
+	 * {@link #cleanLine} recognises a directive by the first name that
+	 * matches at a word boundary, so a holder rewriting an entry of the
+	 * old array could make a real directive read as a comment (or a
+	 * comment as a directive) for every later properties file.
+	 * {@code Stream.toList()} keeps the derivation order and refuses
+	 * writes.
+	 */
+	static final List<String> DIRECTIVE_NAMES = Arrays.stream(PreprocessorCommand.values())
 		.map(command -> command.name().replace("PP_", "").toLowerCase(Locale.ROOT))
-		.toArray(String[]::new);
+		.toList();
 
 	/**
 	 * Trims every line, drops the empty ones and joins the rest with {@code \n} plus a trailing newline, without
