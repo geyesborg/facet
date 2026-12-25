@@ -106,9 +106,13 @@ public final class GameLoopTiming {
      */
     private static final boolean TAIL = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.debug.frameTail");
     private static final int TAIL_BATCH = 2000;
-    private static final String[] TAIL_PARTS = {"loop", "tick", "render", "display", "blit", "sync", "scheduled",
-            "wrapper", "toast", "fmlTick"};
-    private static final long[][] tailRows = new long[TAIL_BATCH][TAIL_PARTS.length];
+    // Frozen: each index is the tailRows column noteTail fills (loop, tick, render,
+    // display, blit, sync, scheduled, wrapper, toast, fmlTick) and the frame-tail
+    // summaries print by, so a writable array would let a held reference rename a
+    // column and mislabel which loop part the split measured.
+    private static final java.util.List<String> TAIL_PARTS = java.util.List.of("loop", "tick", "render", "display",
+            "blit", "sync", "scheduled", "wrapper", "toast", "fmlTick");
+    private static final long[][] tailRows = new long[TAIL_BATCH][TAIL_PARTS.size()];
     private static int tailCount;
 
     private static void noteTail(long loop) {
@@ -133,15 +137,15 @@ public final class GameLoopTiming {
         }
         java.util.Arrays.sort(loops);
         long p90 = loops[TAIL_BATCH * 9 / 10];
-        double[] slow = new double[TAIL_PARTS.length];
-        double[] rest = new double[TAIL_PARTS.length];
+        double[] slow = new double[TAIL_PARTS.size()];
+        double[] rest = new double[TAIL_PARTS.size()];
         int slowCount = 0;
         int ticksSlow = 0;
         int ticksRest = 0;
         for (long[] r : tailRows) {
             boolean isSlow = r[0] >= p90;
             double[] into = isSlow ? slow : rest;
-            for (int k = 0; k < TAIL_PARTS.length; k++) {
+            for (int k = 0; k < TAIL_PARTS.size(); k++) {
                 into[k] += r[k];
             }
             if (isSlow) {
@@ -154,8 +158,8 @@ public final class GameLoopTiming {
         StringBuilder line = new StringBuilder("[Facet] FACET_FRAME_TAIL p90us=").append(p90 / 1000L)
                 .append(" slow=").append(slowCount).append(" tickLoopsSlow=").append(ticksSlow)
                 .append(" tickLoopsRest=").append(ticksRest);
-        for (int k = 0; k < TAIL_PARTS.length; k++) {
-            line.append(' ').append(TAIL_PARTS[k]).append("us=")
+        for (int k = 0; k < TAIL_PARTS.size(); k++) {
+            line.append(' ').append(TAIL_PARTS.get(k)).append("us=")
                     .append(Math.round(slow[k] / Math.max(1, slowCount) / 1000.0)).append('/')
                     .append(Math.round(rest[k] / Math.max(1, TAIL_BATCH - slowCount) / 1000.0));
         }
@@ -171,26 +175,26 @@ public final class GameLoopTiming {
         if (tickCountInBatch > 0) {
             java.util.Arrays.sort(tickLoops, 0, tickCountInBatch);
             long tickP90 = tickLoops[tickCountInBatch * 9 / 10];
-            double[] withTick = new double[TAIL_PARTS.length];
-            double[] tickSlow = new double[TAIL_PARTS.length];
-            double[] noTick = new double[TAIL_PARTS.length];
+            double[] withTick = new double[TAIL_PARTS.size()];
+            double[] tickSlow = new double[TAIL_PARTS.size()];
+            double[] noTick = new double[TAIL_PARTS.size()];
             int tickSlowCount = 0;
             for (long[] r : tailRows) {
                 double[] into = r[1] > 0 ? withTick : noTick;
-                for (int k = 0; k < TAIL_PARTS.length; k++) {
+                for (int k = 0; k < TAIL_PARTS.size(); k++) {
                     into[k] += r[k];
                 }
                 if (r[1] > 0 && r[0] >= tickP90) {
                     tickSlowCount++;
-                    for (int k = 0; k < TAIL_PARTS.length; k++) {
+                    for (int k = 0; k < TAIL_PARTS.size(); k++) {
                         tickSlow[k] += r[k];
                     }
                 }
             }
             StringBuilder split = new StringBuilder("[Facet] FACET_FRAME_TICK_SPLIT tickLoops=").append(tickCountInBatch)
                     .append(" tickP90us=").append(tickP90 / 1000L).append(" tickSlow=").append(tickSlowCount);
-            for (int k = 0; k < TAIL_PARTS.length; k++) {
-                split.append(' ').append(TAIL_PARTS[k]).append("us=")
+            for (int k = 0; k < TAIL_PARTS.size(); k++) {
+                split.append(' ').append(TAIL_PARTS.get(k)).append("us=")
                         .append(Math.round(tickSlow[k] / Math.max(1, tickSlowCount) / 1000.0)).append('/')
                         .append(Math.round(withTick[k] / tickCountInBatch / 1000.0)).append('/')
                         .append(Math.round(noTick[k] / Math.max(1, TAIL_BATCH - tickCountInBatch) / 1000.0));
