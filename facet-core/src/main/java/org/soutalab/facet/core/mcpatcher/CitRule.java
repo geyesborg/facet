@@ -39,6 +39,34 @@ public record CitRule(
         String sourceName,
         Map<String, Integer> enchantmentNameLevels) {
 
+    /**
+     * File frozen snapshots of every table, so a producer keeping a
+     * list or map it passed in - or a holder writing through an
+     * accessor - cannot move an installed rule's items, ranges,
+     * enchantment conditions, layer sheets or nbt conditions after
+     * the fact. The parse path already builds frozen tables; this
+     * makes the canonical constructor keep the same contract for
+     * every producer. Contents and order are unchanged (maps keep
+     * the source iteration order, as {@link #orderedCopy} does for
+     * the parse path), and a {@code null} table stays {@code null}.
+     */
+    public CitRule {
+        items = items == null ? null : List.copyOf(items);
+        layerTextures = layerTextures == null ? null : orderedCopy(layerTextures);
+        damageRanges = damageRanges == null ? null : List.copyOf(damageRanges);
+        stackRanges = stackRanges == null ? null : List.copyOf(stackRanges);
+        enchantmentIds = enchantmentIds == null ? null : List.copyOf(enchantmentIds);
+        enchantmentLevels =
+                enchantmentLevels == null ? null : List.copyOf(enchantmentLevels);
+        enchantmentIdRanges =
+                enchantmentIdRanges == null ? null : List.copyOf(enchantmentIdRanges);
+        enchantmentLevelRanges =
+                enchantmentLevelRanges == null ? null : List.copyOf(enchantmentLevelRanges);
+        nbt = nbt == null ? null : orderedCopy(nbt);
+        enchantmentNameLevels =
+                enchantmentNameLevels == null ? null : orderedCopy(enchantmentNameLevels);
+    }
+
     /** A rule with no modded-name enchantment conditions. */
     public CitRule(Type type, List<String> items, String texture,
             Map<String, String> layerTextures, String model, int damageMin, int damageMax,
