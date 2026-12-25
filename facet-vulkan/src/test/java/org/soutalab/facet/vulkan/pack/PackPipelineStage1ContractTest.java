@@ -315,7 +315,7 @@ class PackPipelineStage1ContractTest {
     @Test
     void p5PlaceholderShapeCoverageIsExhaustiveForAllGlslTypes() {
         Set<PackTextures.PlaceholderShape> prewarmed =
-                new HashSet<>(Arrays.asList(PackTextures.ALL_PLACEHOLDER_SHAPES));
+                new HashSet<>(PackTextures.ALL_PLACEHOLDER_SHAPES);
         assertEquals(9, prewarmed.size(), "3 dimensionalities x 3 component classes = 9 shapes");
 
         String[] allGlslSpellings = {
