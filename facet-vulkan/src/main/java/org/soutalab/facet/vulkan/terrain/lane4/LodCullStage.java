@@ -87,7 +87,7 @@ public final class LodCullStage {
 
         void addOpaque(int slot, int quads) {
             if (opaqueCount >= opaqueSlots.length) {
-                opaqueSlots = Arrays.copyOf(opaqueSlots, opaqueSlots.length * 2);
+                opaqueSlots = Arrays.copyOf(opaqueSlots, Math.max(1, opaqueSlots.length * 2));
             }
             opaqueSlots[opaqueCount++] = slot;
             opaqueQuads += quads;
@@ -95,7 +95,7 @@ public final class LodCullStage {
 
         void addTranslucent(int slot, int quads, float distSq) {
             if (translucentCount >= translucentSlots.length) {
-                int next = translucentSlots.length * 2;
+                int next = Math.max(1, translucentSlots.length * 2);
                 translucentSlots = Arrays.copyOf(translucentSlots, next);
                 translucentDistSq = Arrays.copyOf(translucentDistSq, next);
             }
@@ -137,9 +137,48 @@ public final class LodCullStage {
             FrustumPlanes frustum,
             VisibleSet out,
             boolean skipFullNearOverlap) {
+        // Refuse a desynced table before touching the VisibleSet. The old
+        // order reset the census, stamped testedTiles = tileCount and only
+        // then discovered the mismatch: a negative count or a null desc
+        // array returned silently with testedTiles breaking the census
+        // identity (tested = inactive + overlap-skip + frustum-culled +
+        // visible), a count past the array threw unnamed mid-loop after
+        // partial counts and slots were already published, and a null
+        // camera or a VisibleSet whose parallel translucent arrays had
+        // drifted apart threw the same way. Production passes the store
+        // snapshot count over its 2048-slot array; an empty table (count
+        // 0, null array or camera) stays legal, as does a null frustum.
+        if (out == null) {
+            throw new IllegalArgumentException("VisibleSet out must not be null");
+        }
+        if (tileCount < 0) {
+            throw new IllegalArgumentException("tileCount must not be negative, got " + tileCount);
+        }
+        if (tileCount > 0 && descs == null) {
+            throw new IllegalArgumentException(
+                    "descs must not be null for tileCount " + tileCount);
+        }
+        if (descs != null && tileCount > descs.length) {
+            throw new IllegalArgumentException(
+                    "tileCount " + tileCount + " exceeds descs length " + descs.length);
+        }
+        if (tileCount > 0 && camera == null) {
+            throw new IllegalArgumentException(
+                    "camera must not be null for tileCount " + tileCount);
+        }
+        if (out.opaqueSlots == null || out.translucentSlots == null
+                || out.translucentDistSq == null || out.dispositions == null) {
+            throw new IllegalArgumentException("VisibleSet slot/disposition arrays must not be null");
+        }
+        if (out.translucentDistSq.length < out.translucentSlots.length) {
+            throw new IllegalArgumentException(
+                    "VisibleSet translucentDistSq length " + out.translucentDistSq.length
+                            + " is shorter than translucentSlots length "
+                            + out.translucentSlots.length);
+        }
         out.reset();
         out.testedTiles = tileCount;
-        if (tileCount <= 0 || descs == null) {
+        if (tileCount == 0) {
             return;
         }
         if (out.dispositions.length < tileCount) {
