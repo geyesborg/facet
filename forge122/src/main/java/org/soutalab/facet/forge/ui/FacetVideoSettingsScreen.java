@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Facet's video settings screen: a section sidebar on the left (with the Facet version
@@ -1061,14 +1062,7 @@ public class FacetVideoSettingsScreen extends GuiScreen {
         List<String> lines = new ArrayList<>();
         int textColor = TEXT_MUTED;
         if (hoveredEntry != null) {
-            for (String paragraph : hoveredEntry.getTooltip().split("\n")) {
-                if (!paragraph.isEmpty()) {
-                    lines.addAll(wrap(paragraph, w));
-                }
-            }
-            if (lines.size() > 2) {
-                lines = new ArrayList<>(lines.subList(0, 2));
-            }
+            lines.addAll(tooltipLines(hoveredEntry.getTooltip(), paragraph -> wrap(paragraph, w)));
             lines.addAll(wrap(I18n.format(timingKey(hoveredEntry)), w));
             textColor = TEXT_PRIMARY;
         } else if (page.getKind() == OptionPage.Kind.SHADER_PACKS) {
@@ -1084,6 +1078,38 @@ public class FacetVideoSettingsScreen extends GuiScreen {
             this.fontRenderer.drawStringWithShadow(lines.get(i), x + 6, ty, color);
             ty += 10;
         }
+    }
+
+    /**
+     * The hovered entry's description lines, capped at two: scan the
+     * tooltip's paragraph bounds in place and wrap each paragraph as it is
+     * reached, stopping once the cap is met. This runs on every draw while
+     * the screen is open, so splitting the whole tooltip and wrapping every
+     * paragraph only to keep the first two lines allocated per frame for
+     * text that can never show. The rulings are the old
+     * {@code split("\n")} exactly: a paragraph ends at each newline, a
+     * carriage return before it stays in the paragraph, empty paragraphs
+     * are skipped without wrapping, and a wrap that returns several lines
+     * is truncated at the cap.
+     */
+    static List<String> tooltipLines(String tooltip, Function<String, List<String>> wrap) {
+        List<String> lines = new ArrayList<>(2);
+        int start = 0;
+        while (lines.size() < 2) {
+            int end = tooltip.indexOf('\n', start);
+            String paragraph = end < 0 ? tooltip.substring(start) : tooltip.substring(start, end);
+            if (!paragraph.isEmpty()) {
+                lines.addAll(wrap.apply(paragraph));
+            }
+            if (end < 0) {
+                break;
+            }
+            start = end + 1;
+        }
+        if (lines.size() > 2) {
+            return new ArrayList<>(lines.subList(0, 2));
+        }
+        return lines;
     }
 
     private void drawSidebarScrollbar(int left, int top, int panelH) {
