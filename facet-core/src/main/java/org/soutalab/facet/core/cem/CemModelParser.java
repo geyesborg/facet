@@ -9,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Parses G5 CEM {@code .jem} files (and referenced {@code .jpm} part models) into a validated
@@ -25,6 +26,26 @@ public final class CemModelParser {
     }
 
     private static final ResourceLoader NO_RESOURCES = path -> null;
+
+    // Perf seat 168 (under #1822): the four constant split sites below
+    // (two in resolveJpmPath per external .jpm reference, two in
+    // resolvePartPath per hierarchical part-path lookup) recompiled
+    // their pattern on every call through String.split. They now share
+    // these patterns, compiled from exactly the same text; the helpers
+    // keep the limit -1 ruling, so leading, doubled and trailing
+    // separators keep their empty segments exactly as before.
+    private static final Pattern SLASH_SPLIT_PATTERN = Pattern.compile("/");
+    private static final Pattern COLON_SPLIT_PATTERN = Pattern.compile(":");
+
+    /** Keep-trailing slash split, exactly as {@code String.split("/", -1)} ruled. */
+    static String[] splitSlashKeepTrailing(String path) {
+        return SLASH_SPLIT_PATTERN.split(path, -1);
+    }
+
+    /** Keep-trailing colon split, exactly as {@code String.split(":", -1)} ruled. */
+    static String[] splitColonKeepTrailing(String partPath) {
+        return COLON_SPLIT_PATTERN.split(partPath, -1);
+    }
 
     private CemModelParser() {}
 
@@ -62,7 +83,8 @@ public final class CemModelParser {
         String normalizedRef = modelRef.replace('\\', '/');
         // Only a .. path segment traverses; a .. substring inside a
         // name (hat..jpm, v1..2/hat) stays inside the pack.
-        for (String segment : normalizedRef.split("/", -1)) {
+        String[] segments = splitSlashKeepTrailing(normalizedRef);
+        for (String segment : segments) {
             if (segment.equals("..")) {
                 throw new CemParseException("External model path escapes pack root: " + modelRef);
             }
@@ -80,7 +102,6 @@ public final class CemModelParser {
         // authored prefix; a final "." stays part of the file name
         // spelling ("." alone still reads ..jpm), and ".." segments
         // already refused above.
-        String[] segments = normalizedRef.split("/", -1);
         String base;
         int firstSegment = 0;
         if (normalizedRef.startsWith("./")) {
@@ -615,9 +636,9 @@ public final class CemModelParser {
                 if (rest.isEmpty()) {
                     return -1;
                 }
-                return descendSubmodels(pe.customPart, rest.split(":", -1), 0);
+                return descendSubmodels(pe.customPart, splitColonKeepTrailing(rest), 0);
             }
-            String[] segs = partPath.split(":", -1);
+            String[] segs = splitColonKeepTrailing(partPath);
             String first = segs[0];
             int rootIdx = resolveRootSegment(first, pe);
             if (rootIdx < 0) {
