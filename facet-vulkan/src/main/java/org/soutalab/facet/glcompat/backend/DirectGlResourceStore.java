@@ -1607,8 +1607,9 @@ final class DirectGlResourceStore {
      * One probe: {@code getOrDefault} answers the recorded value when present and
      * the fallback when absent, which is the whole question here - a recorded
      * value equal to the fallback answers the same either way, so no
-     * absent-vs-recorded distinction is needed (unlike the sampler cross-ledger
-     * fallback and the max/base-level forwards, which keep {@code containsKey}).
+     * absent-vs-recorded distinction is needed (the sampler cross-ledger
+     * fallback keeps it with a get-first probe and a {@code containsKey} only
+     * on a zero answer; the max/base-level forwards still ask it first).
      * The int parameters in {@link #samplerParamsOf} already read this way.
      */
     private static float floatParamOr(DirectGlRecords.Texture rec, int pname, float fallback) {
@@ -1827,15 +1828,31 @@ final class DirectGlResourceStore {
     public int getSamplerParameteri(int sampler, int pname) {
         DirectGlRecords.Sampler rec = this.samplers.get(sampler);
         if (rec == null) return 0;
-        if (rec.intParams.containsKey(pname)) return rec.intParams.get(pname);
-        return rec.floatParams.containsKey(pname) ? Math.round(rec.floatParams.get(pname)) : 0;
+        // One probe on any non-zero answer: the int ledger's default return is
+        // 0, so only a 0 answer needs containsKey to tell a recorded int 0
+        // (which shadows the float ledger) from absent, where containsKey +
+        // get probed twice on every hit. The float fallback needs no
+        // distinction: an absent float reads 0.0f and rounds to the same 0 a
+        // recorded 0.0f rounds to.
+        int recorded = rec.intParams.get(pname);
+        if (recorded != 0 || rec.intParams.containsKey(pname)) {
+            return recorded;
+        }
+        return Math.round(rec.floatParams.get(pname));
     }
 
     public float getSamplerParameterf(int sampler, int pname) {
         DirectGlRecords.Sampler rec = this.samplers.get(sampler);
         if (rec == null) return 0f;
-        if (rec.floatParams.containsKey(pname)) return rec.floatParams.get(pname);
-        return rec.intParams.containsKey(pname) ? rec.intParams.get(pname) : 0f;
+        // The mirror of getSamplerParameteri: one probe on any non-zero float
+        // answer (NaN included), containsKey only to tell a recorded 0.0f /
+        // -0.0f (which shadows the int ledger) from absent; an absent int
+        // reads the same 0 the fallback answers.
+        float recorded = rec.floatParams.get(pname);
+        if (recorded != 0f || rec.floatParams.containsKey(pname)) {
+            return recorded;
+        }
+        return rec.intParams.get(pname);
     }
 
     public int[] getSamplerBorderColorI(int sampler) {
