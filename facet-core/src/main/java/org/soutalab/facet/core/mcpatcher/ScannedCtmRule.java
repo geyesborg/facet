@@ -149,13 +149,22 @@ public record ScannedCtmRule(
 
     /** The block name of a {@code matchBlocks} entry, without its property restrictions. */
     static String blockEntryName(String entry) {
-        // Limit -1 keeps a trailing empty segment ("minecraft:wool:"), so it reaches the
-        // property check instead of vanishing and reading as the plain block name.
-        String[] seg = entry.split(":", -1);
-        if (seg.length >= 2 && !seg[1].isEmpty() && !seg[1].contains("=")) {
-            return seg[0] + ":" + seg[1];
+        // Segment bounds are scanned in place instead of split(":", -1)
+        // allocating the segment array plus a string per segment on every
+        // match check. A trailing empty segment ("minecraft:wool:") still
+        // counts as the second segment, so it reaches the property check
+        // instead of vanishing and reading as the plain block name.
+        int first = entry.indexOf(':');
+        if (first < 0) {
+            return entry;
         }
-        return seg[0];
+        int second = entry.indexOf(':', first + 1);
+        int segEnd = second < 0 ? entry.length() : second;
+        int eq = entry.indexOf('=', first + 1);
+        if (segEnd > first + 1 && (eq < 0 || eq >= segEnd)) {
+            return entry.substring(0, segEnd);
+        }
+        return entry.substring(0, first);
     }
 
     /**
@@ -164,32 +173,67 @@ public record ScannedCtmRule(
      * written more than once keeps only the values every spelling allows.
      */
     static java.util.Map<String, java.util.Set<String>> blockEntryProperties(String entry) {
-        String[] seg = entry.split(":", -1);
-        int first = seg.length >= 2 && !seg[1].isEmpty() && !seg[1].contains("=") ? 2 : 1;
+        // Segment and value bounds are scanned in place instead of
+        // split(":", -1) allocating the segment array plus a string per
+        // segment, then a substring copy and split(",", -1) per property,
+        // on every match check. Only the retained property names and
+        // values are materialised, exactly as before.
+        int first = entry.indexOf(':');
+        if (first < 0) {
+            return new java.util.LinkedHashMap<>();
+        }
+        int second = entry.indexOf(':', first + 1);
+        int segEnd = second < 0 ? entry.length() : second;
+        int eq = entry.indexOf('=', first + 1);
+        // A namespaced name (second segment present, non-empty, no '=')
+        // starts its properties after the second colon; with no second
+        // colon there are none. Otherwise properties start after the
+        // first colon. A trailing colon still yields a final empty
+        // segment below, which is unreadable rather than vanishing.
+        int start;
+        if (segEnd > first + 1 && (eq < 0 || eq >= segEnd)) {
+            if (second < 0) {
+                return new java.util.LinkedHashMap<>();
+            }
+            start = second + 1;
+        } else {
+            start = first + 1;
+        }
         var properties = new java.util.LinkedHashMap<String, java.util.Set<String>>();
-        for (int i = first; i < seg.length; i++) {
-            int eq = seg[i].indexOf('=');
-            if (eq <= 0) {
+        while (true) {
+            int colon = entry.indexOf(':', start);
+            int end = colon < 0 ? entry.length() : colon;
+            int eqAt = entry.indexOf('=', start);
+            if (eqAt <= start || eqAt >= end) {
                 return null;
             }
             var values = new java.util.LinkedHashSet<String>();
-            // Limit -1 keeps a trailing empty value ("color=white,"), and an
-            // empty value anywhere in the list is unreadable like "color="
-            // alone, instead of being skipped so the rest lands as genuine.
-            for (String value : seg[i].substring(eq + 1).split(",", -1)) {
-                if (value.isEmpty()) {
+            // A trailing empty value ("color=white,") is kept as a final
+            // empty segment, and an empty value anywhere in the list is
+            // unreadable like "color=" alone, instead of being skipped so
+            // the rest lands as genuine.
+            int valueStart = eqAt + 1;
+            while (true) {
+                int comma = entry.indexOf(',', valueStart);
+                int valueEnd = comma < 0 || comma >= end ? end : comma;
+                if (valueEnd == valueStart) {
                     return null;
                 }
-                values.add(value);
+                values.add(entry.substring(valueStart, valueEnd));
+                if (valueEnd == end) {
+                    break;
+                }
+                valueStart = comma + 1;
             }
-            if (values.isEmpty()) {
-                return null;
-            }
-            properties.merge(seg[i].substring(0, eq), java.util.Set.copyOf(values), (a, c) -> {
+            properties.merge(entry.substring(start, eqAt), java.util.Set.copyOf(values), (a, c) -> {
                 var both = new java.util.LinkedHashSet<>(a);
                 both.retainAll(c);
                 return java.util.Set.copyOf(both);
             });
+            if (colon < 0) {
+                break;
+            }
+            start = colon + 1;
         }
         return properties;
     }
