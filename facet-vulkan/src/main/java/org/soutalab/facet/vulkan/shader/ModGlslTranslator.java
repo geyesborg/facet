@@ -440,6 +440,14 @@ public final class ModGlslTranslator {
     /** A vector constructor heading an exponent written as one call: the type name and the argument text. */
     private static final Pattern EXPONENT_CONSTRUCTOR = Pattern.compile("(vec[234])\\s*\\((.*)\\)",
             Pattern.DOTALL);
+    /** A condition number's integer suffix run, dropped before the digits are read. */
+    private static final Pattern CONDITION_NUMBER_SUFFIX = Pattern.compile("[uUlL]+$");
+    /** The digits a hexadecimal condition number may carry after its {@code 0x}. */
+    private static final Pattern CONDITION_HEX_DIGITS = Pattern.compile("[0-9a-fA-F]+");
+    /** The digits a leading-zero (octal) condition number may carry. */
+    private static final Pattern CONDITION_OCTAL_DIGITS = Pattern.compile("[0-7]+");
+    /** The digits a decimal condition number may carry. */
+    private static final Pattern CONDITION_DECIMAL_DIGITS = Pattern.compile("[0-9]+");
 
     private ModGlslTranslator() {
     }
@@ -3453,22 +3461,22 @@ public final class ModGlslTranslator {
 
     /** {@return an integer literal of a condition} (decimal, hex or octal, suffixes dropped), or undecidable. */
     private static long conditionNumber(String raw) {
-        String core = raw.replaceAll("[uUlL]+$", "");
+        String core = CONDITION_NUMBER_SUFFIX.matcher(raw).replaceAll("");
         try {
             if (core.startsWith("0x") || core.startsWith("0X")) {
                 String hex = core.substring(2);
-                if (hex.isEmpty() || !hex.matches("[0-9a-fA-F]+")) {
+                if (hex.isEmpty() || !CONDITION_HEX_DIGITS.matcher(hex).matches()) {
                     throw UNDECIDABLE;
                 }
                 return Long.parseUnsignedLong(hex, 16);
             }
             if (core.length() > 1 && core.startsWith("0")) {
-                if (!core.matches("[0-7]+")) {
+                if (!CONDITION_OCTAL_DIGITS.matcher(core).matches()) {
                     throw UNDECIDABLE;
                 }
                 return Long.parseUnsignedLong(core, 8);
             }
-            if (!core.matches("[0-9]+")) {
+            if (!CONDITION_DECIMAL_DIGITS.matcher(core).matches()) {
                 throw UNDECIDABLE;
             }
             return Long.parseUnsignedLong(core, 10);
