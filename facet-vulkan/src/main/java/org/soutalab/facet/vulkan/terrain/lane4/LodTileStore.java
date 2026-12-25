@@ -197,12 +197,33 @@ public final class LodTileStore {
         slabRegion.collectCompleted(completedTimelineValue);
     }
 
-    /** Writes all resident {@link LodTileDesc}s sequentially into {@code dst} (48 B stride). */
+    /**
+     * Writes all resident {@link LodTileDesc}s sequentially into {@code dst} (48 B stride) and,
+     * when {@code outCopy} is non-null, mirrors them into it slot for slot. Both destinations
+     * must hold every resident tile: the sizes are checked before anything is written, so a
+     * refused snapshot leaves {@code dst} and {@code outCopy} untouched instead of publishing
+     * a partial table whose returned count names slots that were never written.
+     */
     public synchronized int snapshotDescriptors(MemorySegment dst, LodTileDesc[] outCopy) {
+        if (dst == null) {
+            throw new IllegalArgumentException(
+                    "snapshotDescriptors dst must not be null (resident tiles=" + count + ")");
+        }
+        long neededBytes = (long) count * LodTileDesc.BYTE_SIZE;
+        if (dst.byteSize() < neededBytes) {
+            throw new IllegalArgumentException(
+                    "snapshotDescriptors dst is " + dst.byteSize() + " bytes but " + count
+                            + " resident tiles need " + neededBytes + " bytes");
+        }
+        if (outCopy != null && outCopy.length < count) {
+            throw new IllegalArgumentException(
+                    "snapshotDescriptors outCopy holds " + outCopy.length
+                            + " descriptors but " + count + " tiles are resident");
+        }
         for (int i = 0; i < count; i++) {
             LodTileDesc d = sortedDescs[i];
             d.writeTo(dst, (long) i * LodTileDesc.BYTE_SIZE);
-            if (outCopy != null && i < outCopy.length) {
+            if (outCopy != null) {
                 outCopy[i] = d;
             }
         }
