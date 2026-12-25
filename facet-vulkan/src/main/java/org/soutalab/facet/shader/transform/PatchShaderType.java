@@ -2,6 +2,8 @@ package org.soutalab.facet.shader.transform;
 
 import org.soutalab.facet.shader.model.ShaderType;
 
+import java.util.List;
+
 public enum PatchShaderType {
 	VERTEX(ShaderType.VERTEX),
 	GEOMETRY(ShaderType.GEOMETRY),
@@ -10,7 +12,16 @@ public enum PatchShaderType {
 	FRAGMENT(ShaderType.FRAGMENT),
 	COMPUTE(ShaderType.COMPUTE);
 
-	public static final PatchShaderType[] VALUES = values();
+	/**
+	 * Every stage in declaration order, frozen: the sole reader
+	 * ({@code ShaderTransformer.transformInternal}) iterates this table to
+	 * visit the stages a pack supplied, so a holder rewriting an entry of
+	 * the old public array would silently reorder or drop a stage for
+	 * every later transform. {@code List.of} keeps the same iteration
+	 * order and refuses writes.
+	 */
+	public static final List<PatchShaderType> VALUES = List.of(
+			VERTEX, GEOMETRY, TESS_CONTROL, TESS_EVAL, FRAGMENT, COMPUTE);
 
 	public final ShaderType glShaderType;
 
