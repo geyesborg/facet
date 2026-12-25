@@ -298,12 +298,24 @@ public class IdMap {
 
     static List<String> parseIdentifierList(String value, String fileName, String key) {
         if (value.indexOf('"') == -1 && value.indexOf('[') == -1) {
-            String[] parts = value.split("\\s+");
-            List<String> result = new ArrayList<>(parts.length);
-            for (String part : parts) {
-                if (!part.isEmpty()) {
-                    result.add(part);
+            // The old reading split on \s+ and dropped the empty parts,
+            // which is exactly the maximal non-whitespace runs; scan for
+            // those in place instead of compiling the regex and allocating
+            // the segment array on every identifier list at pack load.
+            List<String> result = new ArrayList<>();
+            int start = -1;
+            for (int i = 0; i < value.length(); i++) {
+                if (isAsciiWhitespace(value.charAt(i))) {
+                    if (start >= 0) {
+                        result.add(value.substring(start, i));
+                        start = -1;
+                    }
+                } else if (start < 0) {
+                    start = i;
                 }
+            }
+            if (start >= 0) {
+                result.add(value.substring(start));
             }
             return result;
         }
