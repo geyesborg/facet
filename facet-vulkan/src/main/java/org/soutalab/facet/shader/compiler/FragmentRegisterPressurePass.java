@@ -190,7 +190,18 @@ public final class FragmentRegisterPressurePass {
             if (isShadowedOrFunctionName(codeLines, cand.name, cand.lineIndex)) {
                 continue;
             }
-            if (isMutatedAnywhere(codeLines, cand.name, cand.lineIndex, outInoutFuncs)) {
+            // Step 2 already ruled mutation for every recorded top-level
+            // global, and the mutatedGlobals check above skips a mutated
+            // candidate, so re-running isMutatedAnywhere here only repeats
+            // a full line scan plus a fresh name-pattern compile per
+            // surviving candidate (100+ in the large packs this pass
+            // targets) to re-derive the same false. The recheck stays
+            // only when this candidate's declaration line is not the line
+            // step 2 recorded for its name (a duplicate declaration),
+            // where the two calls would skip different lines.
+            Integer recordedDeclLine = topLevelGlobalDeclLine.get(cand.name);
+            if ((recordedDeclLine == null || recordedDeclLine != cand.lineIndex)
+                    && isMutatedAnywhere(codeLines, cand.name, cand.lineIndex, outInoutFuncs)) {
                 continue;
             }
             eligibleByLine.put(cand.lineIndex, cand);
