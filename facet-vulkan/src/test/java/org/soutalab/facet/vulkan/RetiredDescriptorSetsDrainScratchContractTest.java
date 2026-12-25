@@ -85,13 +85,13 @@ class RetiredDescriptorSetsDrainScratchContractTest {
 
         // Third drain: one pool, more sets than the scratch capacity the
         // wide drain set, so it grows again - answers stay exact.
-        for (long set = 0L; set < 20L; set++) {
+        for (long set = 1L; set <= 20L; set++) {
             retired.add(400L, set);
         }
         Map<Long, long[]> grown = retired.drainGrouped();
         long[] expected = new long[20];
         for (int i = 0; i < expected.length; i++) {
-            expected[i] = i;
+            expected[i] = i + 1L;
         }
         assertArrayEquals(expected, grown.get(400L));
         assertNotSame(grownCounts, fieldOf(retired, "countsScratch"),

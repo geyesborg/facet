@@ -30,6 +30,12 @@ final class RetiredDescriptorSets {
     private int[] filledScratch = new int[0];
 
     void add(long pool, long set) {
+        if (pool == 0L) {
+            throw new IllegalArgumentException("pool must name a descriptor pool, not VK_NULL_HANDLE");
+        }
+        if (set == 0L) {
+            throw new IllegalArgumentException("set must name a descriptor set, not VK_NULL_HANDLE");
+        }
         this.pools.add(pool);
         this.sets.add(set);
     }
