@@ -191,15 +191,67 @@ public final class CitMatcher {
         if (id == null) {
             return "";
         }
-        String s = asciiLower(trimRawSpace(id));
-        int props = s.indexOf(":props");
-        if (props > 0 && s.indexOf(':', props + 1) < 0) {
-            // only strip when it is the CIT file-name suffix form name:props
-            if (s.substring(0, props).indexOf(':') >= 0) {
-                s = s.substring(0, props);
+        // One in-place scan instead of a trim copy, a lower-cased copy,
+        // a :props substring copy and a prefix concatenation: this runs
+        // on the stack id (and, unmemoised, every rule item) per match
+        // evaluation. The rulings are the old chain's exactly: ASCII
+        // raw-space trim bounds, ASCII-only lower-casing (the Kelvin
+        // sign and other Unicode lookalikes stay differing names), the
+        // first ":props" stripped only when a colon precedes it and no
+        // colon follows it, and the minecraft: prefix only when the
+        // surviving form has no colon. An already-normalized id (the
+        // common registry form) returns as-is with no copy at all;
+        // anything else is built once.
+        int start = 0;
+        int end = id.length();
+        while (start < end && isRawSpace(id.charAt(start))) {
+            start++;
+        }
+        while (end > start && isRawSpace(id.charAt(end - 1))) {
+            end--;
+        }
+        int firstColon = -1;
+        int lastColon = -1;
+        int props = -1;
+        int firstUpper = -1;
+        for (int i = start; i < end; i++) {
+            char c = id.charAt(i);
+            if (c >= 'A' && c <= 'Z' && firstUpper < 0) {
+                firstUpper = i;
+            }
+            if (c == ':') {
+                if (firstColon < 0) {
+                    firstColon = i;
+                }
+                lastColon = i;
+                if (props < 0 && i + 6 <= end
+                        && asciiLower(id.charAt(i + 1)) == 'p'
+                        && asciiLower(id.charAt(i + 2)) == 'r'
+                        && asciiLower(id.charAt(i + 3)) == 'o'
+                        && asciiLower(id.charAt(i + 4)) == 'p'
+                        && asciiLower(id.charAt(i + 5)) == 's') {
+                    props = i;
+                }
             }
         }
-        return s.indexOf(':') >= 0 ? s : "minecraft:" + s;
+        // only strip when it is the CIT file-name suffix form name:props
+        boolean stripProps = props > start && firstColon >= 0 && firstColon < props
+                && lastColon == props;
+        int limit = stripProps ? props : end;
+        boolean hasColon = stripProps || firstColon >= 0;
+        if (start == 0 && limit == id.length() && hasColon
+                && (firstUpper < 0 || firstUpper >= limit)) {
+            return id;
+        }
+        StringBuilder out = new StringBuilder(
+                (hasColon ? 0 : "minecraft:".length()) + limit - start);
+        if (!hasColon) {
+            out.append("minecraft:");
+        }
+        for (int i = start; i < limit; i++) {
+            out.append(asciiLower(id.charAt(i)));
+        }
+        return out.toString();
     }
 
     private static boolean damageMatches(CitRule rule, CitItemView stack) {
