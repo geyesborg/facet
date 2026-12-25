@@ -5,6 +5,7 @@ import org.soutalab.facet.vulkan.lane2.Lane2ImmediateState;
 
 import it.unimi.dsi.fastutil.objects.Object2LongMap;
 import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Reference2ObjectMap;
 import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Reference2ReferenceMap;
@@ -34,7 +35,6 @@ import java.nio.LongBuffer;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -3345,8 +3345,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     int openPassColorLayout;
     boolean openPassDiscardDepth;
 
-    /** Pipeline keys for the batcher, interned per record-reading twin object. */
-    final java.util.IdentityHashMap<Object, Integer> batchPipelineKeys = new java.util.IdentityHashMap<>();
+    /**
+     * Pipeline keys for the batcher, interned per record-reading twin object. Identity-keyed with a
+     * primitive value: the lookup runs per captured batch group, and keys are issued from 1 up, so
+     * the map's default 0 answers "not interned yet" exactly as the boxed map's null did.
+     */
+    final Reference2IntOpenHashMap<Object> batchPipelineKeys = new Reference2IntOpenHashMap<>();
 
     int batchNextPipelineKey = 1;
 
@@ -27808,11 +27812,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.jmDrawRecordProbe.facet$jmDrawRecordSlice(group, recordIndex,
                     this.drawRecords.recordAddress(recordIndex), captureTwin, this.frame.frameId);
         }
-        Integer keyBoxed = this.batchPipelineKeys.get(captureTwin);
-        int pipelineKey;
-        if (keyBoxed == null) {
+        int pipelineKey = this.batchPipelineKeys.getInt(captureTwin);
+        if (pipelineKey == 0) {
             pipelineKey = this.batchNextPipelineKey++;
-            this.batchPipelineKeys.put(captureTwin, Integer.valueOf(pipelineKey));
+            this.batchPipelineKeys.put(captureTwin, pipelineKey);
             this.batchTwinBindings.put(pipelineKey,
                     textureInRecord
                             ? new BatchTwinBinding(twinHandle, twinLayout, recordsSet, pushBytes,
@@ -27822,8 +27825,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                     captureTwin instanceof VulkanImmediateColourRecordsPipeline colourTwin
                                             && colourTwin.facet$lines(),
                                     facet$twinFrontFace(captureTwin)));
-        } else {
-            pipelineKey = keyBoxed.intValue();
         }
         if (!colour && !textureInRecord) {
             if (!this.batchTextureBindings.containsKey(textureSlot)) {
