@@ -33,8 +33,21 @@ import java.util.stream.IntStream;
  * instead of listing every metadata value by hand.
  */
 public final class FlatteningMap {
-    private static final Map<String, List<BlockEntry>> BY_MODERN_NAME = new HashMap<>();
-    private static final Map<String, List<BlockEntry>> BY_STATE = new HashMap<>();
+    // Frozen once registration finishes (static block below): the
+    // rows are built once at class load and only read after, but as
+    // plain HashMaps nothing stopped a stray write from rebinding a
+    // modern name (say grass_block) onto another legacy block for
+    // every later pack load in the process. The builders are cleared
+    // after the copy so no writable alias to the rows remains, and
+    // put/state refuse once their table is frozen instead of
+    // silently writing a builder nobody reads. Package-private so
+    // the contract test can read the tables, matching the earlier
+    // frozen-table seats. Same shape as ItemFlatteningMap's and
+    // EntityFlatteningMap's tables.
+    static final Map<String, List<BlockEntry>> BY_MODERN_NAME;
+    static final Map<String, List<BlockEntry>> BY_STATE;
+    private static final Map<String, List<BlockEntry>> BY_MODERN_NAME_BUILDER = new HashMap<>();
+    private static final Map<String, List<BlockEntry>> BY_STATE_BUILDER = new HashMap<>();
 
     // Frozen prefix tables: the index is the legacy metadata value
     // (dye colour for COLORS, species for WOOD_TYPES), so the order
@@ -48,8 +61,14 @@ public final class FlatteningMap {
             "oak", "spruce", "birch", "jungle", "acacia", "dark_oak");
 
     static {
+        // Both registrations run before either table freezes:
+        // registerStateMappings also registers name rows (metas).
         registerBlockMappings();
         registerStateMappings();
+        BY_MODERN_NAME = Map.copyOf(BY_MODERN_NAME_BUILDER);
+        BY_MODERN_NAME_BUILDER.clear();
+        BY_STATE = Map.copyOf(BY_STATE_BUILDER);
+        BY_STATE_BUILDER.clear();
     }
 
     /** Name-level mappings: renames, metadata splits, NBT carriers. */
@@ -759,7 +778,10 @@ public final class FlatteningMap {
     }
 
     private static void put(String modern, BlockEntry... entries) {
-        BY_MODERN_NAME.put(modern, List.of(entries));
+        if (BY_MODERN_NAME != null) {
+            throw new IllegalStateException("FlatteningMap name table is frozen");
+        }
+        BY_MODERN_NAME_BUILDER.put(modern, List.of(entries));
     }
 
     /** The block only changed its name. */
@@ -796,7 +818,10 @@ public final class FlatteningMap {
     }
 
     private static void state(String modern, String property, String value, BlockEntry... entries) {
-        BY_STATE.put(stateKey(modern, property, value), List.of(entries));
+        if (BY_STATE != null) {
+            throw new IllegalStateException("FlatteningMap state table is frozen");
+        }
+        BY_STATE_BUILDER.put(stateKey(modern, property, value), List.of(entries));
     }
 
     private static String stateKey(String modern, String property, String value) {
