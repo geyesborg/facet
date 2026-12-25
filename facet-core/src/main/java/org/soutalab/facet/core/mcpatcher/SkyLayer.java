@@ -233,16 +233,31 @@ public final class SkyLayer {
 
     /** Result of parsing a single sky layer properties file. */
     public record ParseResult(SkyLayer layer, String rejectionReason, List<String> warnings) {
+
+        public ParseResult {
+            // Freeze the warnings at construction: valid()/rejected()
+            // already copied the parser's list, but the record is
+            // public, so a direct caller retained its live list and
+            // warnings() handed that same mutable table back out -
+            // producer or holder writes after construction moved the
+            // result (and its equality/hash) the caller logs from.
+            // List.copyOf keeps the parser's warning order and
+            // refuses a null list or warning here instead of
+            // faulting the logging, as the sibling scanner results
+            // (SkyPackScanner.Result, MobPackScanner.Result) do.
+            warnings = List.copyOf(warnings);
+        }
+
         public boolean isValid() {
             return layer != null;
         }
 
         static ParseResult valid(SkyLayer layer, List<String> warnings) {
-            return new ParseResult(layer, null, List.copyOf(warnings));
+            return new ParseResult(layer, null, warnings);
         }
 
         static ParseResult rejected(String reason, List<String> warnings) {
-            return new ParseResult(null, reason, List.copyOf(warnings));
+            return new ParseResult(null, reason, warnings);
         }
     }
 
