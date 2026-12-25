@@ -4,7 +4,9 @@ import com.google.common.collect.ImmutableMap;
 import org.soutalab.facet.shader.shaderpack.OptionalBoolean;
 import org.soutalab.facet.shader.shaderpack.option.OptionSet;
 
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 
@@ -38,12 +40,22 @@ public class MutableOptionValues implements OptionValues {
 		return options;
 	}
 
+	/**
+	 * The non-default boolean overrides, as a snapshot: {@link #addAll}
+	 * strips values equal to the default so the table sizes are the
+	 * changed count, and handing the live table out let a holder insert a
+	 * default, an unknown name or a null - the null then NPEs the unboxing
+	 * in {@link #getBooleanValue} and {@link #toImmutable}'s copy, and any
+	 * inserted entry inflates {@link #getOptionsChanged}. Later
+	 * {@code addAll} calls do not move a table already handed out.
+	 */
 	public Map<String, Boolean> getBooleanValues() {
-		return booleanValues;
+		return Collections.unmodifiableMap(new LinkedHashMap<>(booleanValues));
 	}
 
+	/** The non-default string overrides; same snapshot rule as {@link #getBooleanValues}. */
 	public Map<String, String> getStringValues() {
-		return stringValues;
+		return Collections.unmodifiableMap(new LinkedHashMap<>(stringValues));
 	}
 
 	public void addAll(Map<String, String> values) {
