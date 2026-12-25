@@ -183,6 +183,11 @@ public final class FramebufferAttachmentTable {
 
     /** @return whether {@code framebuffer}'s recorded colour attachments name {@code texture} at any slot. */
     public boolean attachesColor(int framebuffer, int texture) {
+        // 0 is the GL "no name" value and is never stored as a texture, but an
+        // absent record and an empty slot both read as 0, so without this guard
+        // every framebuffer - recorded or not - "attaches" texture 0. The two
+        // self-healing resolutions already refuse 0 the same way.
+        if (texture == 0) return false;
         if (this.colorTexture(framebuffer) == texture) return true;
         int[] slots = this.colorSlotsByFbo.get(framebuffer);
         if (slots != null) {
