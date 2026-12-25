@@ -415,20 +415,32 @@ public final class SkyPackScanner {
                 || !regionMatchesAsciiIgnoreCase(path, path.length() - ".properties".length(), ".properties")) {
             return null;
         }
-        String[] seg = path.split("/");
-        if (seg.length != 6 || !equalsAsciiIgnoreCase("assets", seg[0])
-                || !equalsAsciiIgnoreCase("sky", seg[3])) {
+        // scan() runs this for every .properties path in the pack, and
+        // split("/") allocated a segment array plus one string per
+        // segment just to read six bounds. The suffix check above means
+        // the last segment is non-empty, so split drops no trailing
+        // empties here and exactly five slashes is exactly six
+        // segments, empty interior segments included; scan the bounds
+        // in place and substring only the segments actually kept.
+        int slash1 = path.indexOf('/');
+        int slash2 = slash1 < 0 ? -1 : path.indexOf('/', slash1 + 1);
+        int slash3 = slash2 < 0 ? -1 : path.indexOf('/', slash2 + 1);
+        int slash4 = slash3 < 0 ? -1 : path.indexOf('/', slash3 + 1);
+        int slash5 = slash4 < 0 ? -1 : path.indexOf('/', slash4 + 1);
+        if (slash5 < 0 || path.indexOf('/', slash5 + 1) >= 0
+                || !segmentEqualsAsciiIgnoreCase(path, 0, slash1, "assets")
+                || !segmentEqualsAsciiIgnoreCase(path, slash3 + 1, slash4, "sky")) {
             return null;
         }
         String root;
-        if (equalsAsciiIgnoreCase("mcpatcher", seg[2])) {
+        if (segmentEqualsAsciiIgnoreCase(path, slash2 + 1, slash3, "mcpatcher")) {
             root = "mcpatcher";
-        } else if (equalsAsciiIgnoreCase("optifine", seg[2])) {
+        } else if (segmentEqualsAsciiIgnoreCase(path, slash2 + 1, slash3, "optifine")) {
             root = "optifine";
         } else {
             return null;
         }
-        String worldSeg = seg[4];
+        String worldSeg = path.substring(slash4 + 1, slash5);
         if (worldSeg.length() <= "world".length()
                 || !regionMatchesAsciiIgnoreCase(worldSeg, 0, "world")) {
             return null;
@@ -456,13 +468,13 @@ public final class SkyPackScanner {
             return null;
         }
         int rank = 0;
-        if (!"assets".equals(seg[0])) {
+        if (!segmentEquals(path, 0, slash1, "assets")) {
             rank++;
         }
-        if (!root.equals(seg[2])) {
+        if (!segmentEquals(path, slash2 + 1, slash3, root)) {
             rank++;
         }
-        if (!"sky".equals(seg[3])) {
+        if (!segmentEquals(path, slash3 + 1, slash4, "sky")) {
             rank++;
         }
         if (!worldSeg.startsWith("world")) {
@@ -477,8 +489,11 @@ public final class SkyPackScanner {
                 && dimText.charAt(start + leadingZeros) == '0') {
             leadingZeros++;
         }
-        String dirPath = seg[0] + "/" + seg[1] + "/" + seg[2] + "/" + seg[3] + "/" + worldSeg;
-        return new WorldDir(seg[1], root, dim, dirPath, rank, leadingZeros);
+        // The directory path is the path up to the file segment, pack
+        // spelling kept, exactly the five segments joined before.
+        String dirPath = path.substring(0, slash5);
+        return new WorldDir(path.substring(slash1 + 1, slash2), root, dim, dirPath,
+                rank, leadingZeros);
     }
 
     // Folder segments and file extensions are fixed ASCII words
@@ -488,9 +503,17 @@ public final class SkyPackScanner {
     // folder/extension instead of staying dead like any other
     // mistyped segment. Match ASCII-only; source-path segment
     // folds in SkyLayer are a separate seat.
-    private static boolean equalsAsciiIgnoreCase(String a, String b) {
-        return a.length() == b.length()
-                && regionMatchesAsciiIgnoreCase(a, 0, b);
+    /** Whether {@code path[start..end)} is {@code word}, ASCII case-insensitive, without materialising the segment. */
+    private static boolean segmentEqualsAsciiIgnoreCase(String path, int start, int end,
+            String word) {
+        return end - start == word.length()
+                && regionMatchesAsciiIgnoreCase(path, start, word);
+    }
+
+    /** Whether {@code path[start..end)} is exactly {@code word}, without materialising the segment. */
+    private static boolean segmentEquals(String path, int start, int end, String word) {
+        return end - start == word.length()
+                && path.regionMatches(false, start, word, 0, word.length());
     }
 
     private static boolean regionMatchesAsciiIgnoreCase(String s, int offset, String word) {
