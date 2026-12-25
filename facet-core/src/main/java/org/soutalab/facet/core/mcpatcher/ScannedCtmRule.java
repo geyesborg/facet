@@ -93,9 +93,8 @@ public record ScannedCtmRule(
         if (blockName == null) {
             return false;
         }
-        String candidate = namespaced(blockName);
         for (String entry : effectiveMatchBlocks()) {
-            if (namespaced(blockEntryName(entry)).equals(candidate)) {
+            if (namespacedEquals(entry, blockEntryNameEnd(entry), blockName)) {
                 return true;
             }
         }
@@ -116,10 +115,9 @@ public record ScannedCtmRule(
         if (blockName == null) {
             return true;
         }
-        String candidate = namespaced(blockName);
         boolean restricted = false;
         for (String entry : effectiveMatchBlocks()) {
-            if (!namespaced(blockEntryName(entry)).equals(candidate)) {
+            if (!namespacedEquals(entry, blockEntryNameEnd(entry), blockName)) {
                 continue;
             }
             var properties = blockEntryProperties(entry);
@@ -149,6 +147,11 @@ public record ScannedCtmRule(
 
     /** The block name of a {@code matchBlocks} entry, without its property restrictions. */
     static String blockEntryName(String entry) {
+        return entry.substring(0, blockEntryNameEnd(entry));
+    }
+
+    /** End index of the block name of a {@code matchBlocks} entry, scanned in place. */
+    private static int blockEntryNameEnd(String entry) {
         // Segment bounds are scanned in place instead of split(":", -1)
         // allocating the segment array plus a string per segment on every
         // match check. A trailing empty segment ("minecraft:wool:") still
@@ -156,15 +159,15 @@ public record ScannedCtmRule(
         // instead of vanishing and reading as the plain block name.
         int first = entry.indexOf(':');
         if (first < 0) {
-            return entry;
+            return entry.length();
         }
         int second = entry.indexOf(':', first + 1);
         int segEnd = second < 0 ? entry.length() : second;
         int eq = entry.indexOf('=', first + 1);
         if (segEnd > first + 1 && (eq < 0 || eq >= segEnd)) {
-            return entry.substring(0, segEnd);
+            return segEnd;
         }
-        return entry.substring(0, first);
+        return first;
     }
 
     /**
@@ -257,6 +260,53 @@ public record ScannedCtmRule(
             return "minecraft" + lower;
         }
         return lower.indexOf(':') < 0 ? "minecraft:" + lower : lower;
+    }
+
+    /**
+     * Whether the entry name {@code entry[0, entryEnd)} and {@code candidate}
+     * canonicalise to the same {@link #namespaced} name, compared in place:
+     * the old check materialised the entry-name substring, its lower-cased
+     * copy and any {@code minecraft:} prefix (plus the candidate's copy) on
+     * every match check just to compare them. The canonical form is a
+     * virtual prefix ({@code minecraft} before a leading colon,
+     * {@code minecraft:} before a bare name, none for a namespaced name)
+     * followed by the ASCII-folded name, so Kelvin-sign/long-s/dotless-i
+     * spellings still differ exactly as the materialised form did.
+     */
+    private static boolean namespacedEquals(String entry, int entryEnd, String candidate) {
+        String entryPrefix = canonicalPrefix(entry, entryEnd);
+        String candidatePrefix = canonicalPrefix(candidate, candidate.length());
+        int entryLength = entryPrefix.length() + entryEnd;
+        if (entryLength != candidatePrefix.length() + candidate.length()) {
+            return false;
+        }
+        for (int i = 0; i < entryLength; i++) {
+            if (canonicalChar(entry, entryPrefix, i)
+                    != canonicalChar(candidate, candidatePrefix, i)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String canonicalPrefix(String name, int end) {
+        if (end > 0 && name.charAt(0) == ':') {
+            return "minecraft";
+        }
+        for (int i = 0; i < end; i++) {
+            if (name.charAt(i) == ':') {
+                return "";
+            }
+        }
+        return "minecraft:";
+    }
+
+    private static char canonicalChar(String name, String prefix, int index) {
+        if (index < prefix.length()) {
+            return prefix.charAt(index);
+        }
+        char c = name.charAt(index - prefix.length());
+        return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
     }
 
     private static String asciiLower(String s) {
