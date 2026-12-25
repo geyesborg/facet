@@ -226,6 +226,12 @@ public final class FramebufferAttachmentTable {
             this.colorLookupCacheVersion = this.version;
         }
         int result = 0;
+        // Framebuffer 0 is a stored owner, not "not found", so whether an
+        // owner was found is tracked apart from the answer: keying the MRT
+        // scan below on result == 0 let a texture that is framebuffer 0's
+        // slot-0 attachment and another framebuffer's MRT slot resolve to
+        // the MRT owner and overwrite the reverse entry with it.
+        boolean found = false;
         // One probe on a non-zero hit: absent reads as the 0 default, so only a
         // 0 answer needs containsKey to tell a stored framebuffer 0 from absent.
         // The presence answer is kept instead of re-probing below.
@@ -234,21 +240,23 @@ public final class FramebufferAttachmentTable {
         if (present) {
             if (this.attachesColor(cached, texture)) {
                 result = cached;
+                found = true;
             } else {
                 this.fboByColorTexture.remove(texture);
                 present = false;
             }
         }
-        if (result == 0 && !present) {
+        if (!found && !present) {
             for (Int2IntMap.Entry entry : this.colorTextureByFbo.int2IntEntrySet()) {
                 if (entry.getIntValue() == texture) {
                     this.fboByColorTexture.put(texture, entry.getIntKey());
                     result = entry.getIntKey();
+                    found = true;
                     break;
                 }
             }
         }
-        if (result == 0) {
+        if (!found) {
             outer:
             for (Int2ObjectMap.Entry<int[]> entry : this.colorSlotsByFbo.int2ObjectEntrySet()) {
                 int[] slots = entry.getValue();
