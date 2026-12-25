@@ -5,6 +5,7 @@ import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2BooleanMap;
 import it.unimi.dsi.fastutil.objects.Object2BooleanMaps;
+import it.unimi.dsi.fastutil.objects.Object2BooleanOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import lombok.Getter;
@@ -177,11 +178,22 @@ public class PackDirectives {
 		prepareBeforeShadow = directives.prepareBeforeShadow;
 		supportsColorCorrection = directives.supportsColorCorrection;
 		fallbackTex = directives.fallbackTex;
-		explicitFlips = directives.explicitFlips;
-		scaleOverrides = directives.scaleOverrides;
+		// The directive tables are copied, not shared, like the
+		// render-target/shadow settings and the warned sets: the copy is
+		// a separate pack state (per dimension), and textureMap /
+		// bufferObjects are handed out through their getters, so a
+		// write through the copy's table must not rewrite the source's
+		// declared flips, scale overrides, texture patching or buffer
+		// objects. The flip table's per-pass inner maps are copied too,
+		// since they are tables in their own right.
+		explicitFlips = new Object2ObjectOpenHashMap<>();
+		directives.explicitFlips.forEach((pass, flips) ->
+				explicitFlips.put(pass, new Object2BooleanOpenHashMap<>(flips)));
+		scaleOverrides = new Object2ObjectOpenHashMap<>(directives.scaleOverrides);
 		particleRenderingSettings = directives.particleRenderingSettings;
-		textureMap = directives.textureMap;
-		bufferObjects = directives.bufferObjects;
+		textureMap = directives.textureMap == null ? null
+				: new Object2ObjectOpenHashMap<>(directives.textureMap);
+		bufferObjects = new Int2ObjectOpenHashMap<>(directives.bufferObjects);
 		warnedInvalidScalarDirectives.addAll(directives.warnedInvalidScalarDirectives);
 		warnedUnknownFlipBuffers.addAll(directives.warnedUnknownFlipBuffers);
 	}
