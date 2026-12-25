@@ -162,10 +162,21 @@ public final class FacetParticleLightCache {
         int stripe = stripeIndex(key);
         synchronized (stripeLocks[stripe]) {
             Long2IntOpenHashMap map = stripes[stripe];
-            if (map.containsKey(key)) {
+            // One probe on the insert path (the per-cell-per-tick store after a
+            // lookup miss): put answers the previous value, and the stripes
+            // default to MISS while negative values are never stored (store and
+            // prefetch refuse them), so MISS is exactly "was absent". A duplicate
+            // store - only a race between lookup and store, or a prefetch of a
+            // cached cell - restores the first value under the same stripe lock
+            // every reader takes, so the overwrite is never observable; that
+            // rare path pays the second probe instead of the insert path.
+            // (fastutil 7.1 has no primitive putIfAbsent; the boxed Map default
+            // would allocate and probe twice.)
+            int previous = map.put(key, value);
+            if (previous != MISS) {
+                map.put(key, previous);
                 return false;
             }
-            map.put(key, value);
             return true;
         }
     }
