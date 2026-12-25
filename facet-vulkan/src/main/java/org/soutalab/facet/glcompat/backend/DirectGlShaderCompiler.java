@@ -3,6 +3,7 @@ package org.soutalab.facet.glcompat.backend;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.List;
+import java.util.Objects;
 
 import org.soutalab.facet.core.shader.SpirvModuleBundle;
 import static org.soutalab.facet.glcompat.backend.DirectGlRefusalCensus.Reason.*;
@@ -46,6 +47,18 @@ public final class DirectGlShaderCompiler {
             String failure,
             boolean compute,
             DirectGlRefusalCensus.Reason refusalReason) {
+
+        public CompiledProgram {
+            // The program store caches this record and answers GL queries
+            // (active uniforms/attributes, sampler units, block bindings)
+            // from its tables for the program's whole life, so the layout
+            // must not move after construction: freeze every table instead
+            // of retaining the caller's list and handing it back out live.
+            attributes = List.copyOf(Objects.requireNonNull(attributes, "attributes"));
+            uniforms = List.copyOf(Objects.requireNonNull(uniforms, "uniforms"));
+            samplers = List.copyOf(Objects.requireNonNull(samplers, "samplers"));
+            blocks = List.copyOf(Objects.requireNonNull(blocks, "blocks"));
+        }
 
         /** The graphics form: every field of the pair shape, not a compute program. */
         public CompiledProgram(SpirvModuleBundle bundle,
