@@ -22,14 +22,17 @@ public final class VanillaBlockTags {
     private VanillaBlockTags() {
     }
 
-    private static final String[] COLORS = {
+    // Frozen lists, not bare arrays: the order is the contract (colour
+    // index is the legacy meta order the wool/carpet/glass families
+    // expand in, wood order is the leaves/planks registration order),
+    // and a bare array would leave that order writable by any holder
+    // of the reference.
+    private static final List<String> COLORS = List.of(
             "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",
-            "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"
-    };
+            "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black");
 
-    private static final String[] WOODS = {
-            "oak", "spruce", "birch", "jungle", "acacia", "dark_oak"
-    };
+    private static final List<String> WOODS = List.of(
+            "oak", "spruce", "birch", "jungle", "acacia", "dark_oak");
 
     private static final Map<NamespacedId, List<NamespacedId>> TAGS;
 
@@ -257,8 +260,8 @@ public final class VanillaBlockTags {
         return out;
     }
 
-    private static List<String> suffixed(String[] bases, String suffix) {
-        List<String> out = new ArrayList<>(bases.length);
+    private static List<String> suffixed(List<String> bases, String suffix) {
+        List<String> out = new ArrayList<>(bases.size());
         for (String base : bases) {
             out.add(base + suffix);
         }
