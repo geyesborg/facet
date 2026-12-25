@@ -64,18 +64,42 @@ public final class CitMatcher {
      */
     private static final ConcurrentHashMap<String, Pattern> COMPILED_PATTERNS =
             new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Pattern> COMPILED_PATTERNS_CASE_INSENSITIVE =
+            new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Pattern> COMPILED_PATTERNS_DOTALL =
+            new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Pattern> COMPILED_PATTERNS_DOTALL_CASE_INSENSITIVE =
+            new ConcurrentHashMap<>();
 
     private static Pattern compileCached(String regex, int flags) {
-        String key = flags + "\0" + regex;
-        Pattern cached = COMPILED_PATTERNS.get(key);
+        // Only four flag combinations reach here (plain, case-insensitive,
+        // and each with the glob forms' DOTALL), so one map per combination
+        // keys by the pattern text itself. Keying a single map by
+        // flags + "\0" + regex built a fresh key string on every
+        // evaluation that reached a regex, hit or miss. Any other flags
+        // compile uncached, exactly what a cache miss did before; the
+        // 512 cap now bounds each combination's map.
+        ConcurrentHashMap<String, Pattern> cache = switch (flags) {
+            case 0 -> COMPILED_PATTERNS;
+            case Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE ->
+                    COMPILED_PATTERNS_CASE_INSENSITIVE;
+            case Pattern.DOTALL -> COMPILED_PATTERNS_DOTALL;
+            case Pattern.DOTALL | Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE ->
+                    COMPILED_PATTERNS_DOTALL_CASE_INSENSITIVE;
+            default -> null;
+        };
+        if (cache == null) {
+            return Pattern.compile(regex, flags);
+        }
+        Pattern cached = cache.get(regex);
         if (cached != null) {
             return cached;
         }
         Pattern compiled = Pattern.compile(regex, flags);
-        if (COMPILED_PATTERNS.size() >= 512) {
-            COMPILED_PATTERNS.clear();
+        if (cache.size() >= 512) {
+            cache.clear();
         }
-        COMPILED_PATTERNS.putIfAbsent(key, compiled);
+        cache.putIfAbsent(regex, compiled);
         return compiled;
     }
 
