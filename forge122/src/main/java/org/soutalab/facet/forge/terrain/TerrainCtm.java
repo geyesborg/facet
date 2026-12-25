@@ -653,6 +653,22 @@ final class TerrainCtm {
      */
     private boolean modConnects(ModCtmTexture.Joins joins, int state, int other) {
         if (!joins.connectTo().isEmpty()) {
+            // Get-first on both levels: neighbours() asks this for every
+            // neighbour cell of every joined face a mesher thread builds,
+            // and once a (list, neighbour state) pair is recorded the two
+            // computeIfAbsent calls - the inner one building a capturing
+            // lambda per ask - were the whole cost of the answer. Neither
+            // level ever stores null (the inner map is created whole and
+            // matchesConnectTo answers a Boolean), so a null get is exactly
+            // "not recorded yet" and only that path pays computeIfAbsent,
+            // which keeps the concurrent fill atomic exactly as before.
+            var byState = connectTo.get(joins);
+            if (byState != null) {
+                Boolean recorded = byState.get(other);
+                if (recorded != null) {
+                    return recorded;
+                }
+            }
             return connectTo.computeIfAbsent(joins, unused -> new java.util.concurrent.ConcurrentHashMap<>())
                     .computeIfAbsent(other, unused -> matchesConnectTo(joins, other));
         }
