@@ -5,14 +5,24 @@ import org.soutalab.facet.shader.stareval.function.FunctionReturn;
 import org.soutalab.facet.shader.stareval.function.TypedFunction;
 
 import java.util.Collection;
+import java.util.Objects;
 
 public class CallExpression implements Expression {
 	private final TypedFunction function;
 	private final Expression[] arguments;
 
 	public CallExpression(TypedFunction function, Expression[] arguments) {
-		this.function = function;
-		this.arguments = arguments;
+		this.function = Objects.requireNonNull(function, "function");
+		// A resolved call is retained and re-evaluated for the pack's
+		// lifetime, so it owns its argument table: retaining the
+		// producer's array would let a later write through that array
+		// rewrite the installed call's arguments (or null one out)
+		// after resolution, as FunctionCall's frozen args already
+		// prevent for the parse tree. Contents and order are unchanged.
+		this.arguments = Objects.requireNonNull(arguments, "arguments").clone();
+		for (int i = 0; i < this.arguments.length; i++) {
+			Objects.requireNonNull(this.arguments[i], "arguments[" + i + "]");
+		}
 	}
 
 	@Override
