@@ -72,9 +72,15 @@ public final class FontAtlasRegistry {
         snapshot = build(atlasTexture, pages, remaps, kept);
     }
 
-    /** Registers (or replaces) the atlas rectangle for one page texture's GL name. */
+    /**
+     * Registers (or replaces) the atlas rectangle for one page texture's GL name. A remap naming
+     * the page itself as its atlas is refused and stores nothing: a page cannot live inside
+     * itself, {@link #remapFor} never answers for the atlas texture, and storing it would only
+     * evict the page's live registration with one that can never resolve.
+     */
     public static synchronized void register(int pageTexture, FontAtlasRemap remap) {
-        if (pageTexture <= 0 || remap == null || remap.atlasTexture <= 0) {
+        if (pageTexture <= 0 || remap == null || remap.atlasTexture <= 0
+                || remap.atlasTexture == pageTexture) {
             return;
         }
         Snapshot old = snapshot;
