@@ -17,6 +17,7 @@ import org.lwjgl.opengl.GL15;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 import static org.soutalab.facet.glcompat.gtnh.bytebuf.MemoryUtilities.memAddress0;
@@ -43,8 +44,17 @@ public final class IndexedDrawBatchBuilder {
         captures.add(capture);
     }
 
+    /**
+     * The captures recorded so far, in record order, as a live read-only
+     * view: a holder grabbed before recording ends still sees later
+     * {@link #add} calls, exactly as with the raw list, but cannot write
+     * through it. Dropping or inserting a capture behind the builder's
+     * back would desync the placeholders {@link #build()} fills and the
+     * buffers the recorder's {@code free()} releases from the draws that
+     * were actually recorded.
+     */
     public List<IndexedDrawCapture> getCaptures() {
-        return captures;
+        return Collections.unmodifiableList(captures);
     }
 
     public List<IndexedDrawBatch> build() {
