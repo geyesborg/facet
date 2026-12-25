@@ -1,6 +1,7 @@
 package org.soutalab.facet.forge.mcpatcher;
 
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,7 +40,30 @@ public final class FacetCustomSky {
     private static final int GL_QUADS = 7;
     private static final double SKYBOX_HALF_EXTENT = 100.0;
 
-    private static volatile SkyPackScanner.Result activeResult = SkyPackScanner.Result.EMPTY;
+    /**
+     * The installed result with every texture it names already converted:
+     * each layer's source and each dimension's sun/moon override become a
+     * {@link ResourceLocation} once, at install. The per-frame seats
+     * (renderSky per visible layer, the sun/moon binds) then read the
+     * converted instance instead of re-running the pack-path conversion -
+     * backslash replace, two substrings and a fresh ResourceLocation -
+     * every frame for a path that cannot change until the next reload.
+     * One volatile bundle, so a reader never pairs a new result's layers
+     * with the previous result's textures. A layer or override whose path
+     * does not convert stores null, exactly the answer the per-frame
+     * conversion gave (layer skipped, vanilla celestial texture stands).
+     */
+    private record Installed(
+            SkyPackScanner.Result result,
+            Map<SkyLayer, ResourceLocation> layerTextures,
+            Map<Integer, ResourceLocation> sunTextures,
+            Map<Integer, ResourceLocation> moonTextures) {
+    }
+
+    private static final Installed EMPTY_INSTALLED = new Installed(
+            SkyPackScanner.Result.EMPTY, Map.of(), Map.of(), Map.of());
+
+    private static volatile Installed installed = EMPTY_INSTALLED;
 
     // Client-thread-only per-layer smooth state, cleared on reload and world switch.
     private static final Map<SkyLayer, SkySmoothState> smoothStates = new IdentityHashMap<>();
@@ -50,7 +74,7 @@ public final class FacetCustomSky {
 
     /** Clears all loaded sky layers and per-layer smoothing state. */
     public static void clear() {
-        activeResult = SkyPackScanner.Result.EMPTY;
+        installed = EMPTY_INSTALLED;
         smoothStates.clear();
         lastWorld = null;
     }
@@ -78,13 +102,35 @@ public final class FacetCustomSky {
 
     /** Installs a pre-scanned result (also used by unit tests). */
     public static void installResult(SkyPackScanner.Result result) {
-        activeResult = result == null ? SkyPackScanner.Result.EMPTY : result;
+        SkyPackScanner.Result held = result == null ? SkyPackScanner.Result.EMPTY : result;
+        Map<SkyLayer, ResourceLocation> layerTextures = new IdentityHashMap<>();
+        for (List<SkyLayer> layers : held.layersByDimension().values()) {
+            for (SkyLayer layer : layers) {
+                layerTextures.put(layer, toResourceLocation(layer.source()));
+            }
+        }
+        installed = new Installed(held, layerTextures,
+                celestialTextures(held.sunByDimension()),
+                celestialTextures(held.moonByDimension()));
         smoothStates.clear();
         lastWorld = null;
     }
 
+    private static Map<Integer, ResourceLocation> celestialTextures(
+            Map<Integer, SkyPackScanner.CelestialOverride> overrides) {
+        Map<Integer, ResourceLocation> textures = new HashMap<>();
+        overrides.forEach((dimension, override) ->
+                textures.put(dimension, toResourceLocation(override.sourceTexture())));
+        return textures;
+    }
+
+    /** The install-time converted texture for an installed layer; null when unconvertible or not installed. */
+    static ResourceLocation layerTexture(SkyLayer layer) {
+        return installed.layerTextures().get(layer);
+    }
+
     public static SkyPackScanner.Result currentResult() {
-        return activeResult;
+        return installed.result();
     }
 
     /** Returns {@code true} when the given world's dimension has at least one active custom sky layer. */
@@ -92,11 +138,11 @@ public final class FacetCustomSky {
         if (world == null || world.provider == null) {
             return false;
         }
-        return activeResult.hasSkyLayers(world.provider.getDimension());
+        return installed.result().hasSkyLayers(world.provider.getDimension());
     }
 
     public static boolean hasSkyLayers(int dimension) {
-        return activeResult.hasSkyLayers(dimension);
+        return installed.result().hasSkyLayers(dimension);
     }
 
     /**
@@ -114,7 +160,8 @@ public final class FacetCustomSky {
 
     /** Dimension-keyed form of {@link #sunTexture(World, ResourceLocation)}. */
     public static ResourceLocation sunTexture(int dimension, ResourceLocation vanilla) {
-        return resolveCelestial(activeResult.sunByDimension().get(dimension), vanilla);
+        ResourceLocation converted = installed.sunTextures().get(dimension);
+        return converted != null ? converted : vanilla;
     }
 
     /**
@@ -132,7 +179,8 @@ public final class FacetCustomSky {
 
     /** Dimension-keyed form of {@link #moonTexture(World, ResourceLocation)}. */
     public static ResourceLocation moonTexture(int dimension, ResourceLocation vanilla) {
-        return resolveCelestial(activeResult.moonByDimension().get(dimension), vanilla);
+        ResourceLocation converted = installed.moonTextures().get(dimension);
+        return converted != null ? converted : vanilla;
     }
 
     /**
@@ -161,7 +209,8 @@ public final class FacetCustomSky {
             return;
         }
         int dimension = world.provider.getDimension();
-        List<SkyLayer> layers = activeResult.layersFor(dimension);
+        Installed snapshot = installed;
+        List<SkyLayer> layers = snapshot.result().layersFor(dimension);
         if (layers.isEmpty()) {
             return;
         }
@@ -184,7 +233,7 @@ public final class FacetCustomSky {
             if (!eval.visible()) {
                 continue;
             }
-            ResourceLocation texture = toResourceLocation(layer.source());
+            ResourceLocation texture = snapshot.layerTextures().get(layer);
             if (texture == null) {
                 continue;
             }
