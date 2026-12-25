@@ -154,6 +154,20 @@ public final class GlslTransformHelpers {
         if (source == null || glslVersion < 130) {
             return source;
         }
+        // Every alternative in RESERVED_WORD_PATTERN is one of these literals,
+        // so when none of them appears the pattern cannot match and the
+        // full-source regex scan can be skipped. When one does appear the
+        // original word-boundary pattern still decides.
+        boolean anyReservedLiteral = false;
+        for (String reserved : RESERVED_WORDS) {
+            if (source.contains(reserved)) {
+                anyReservedLiteral = true;
+                break;
+            }
+        }
+        if (!anyReservedLiteral) {
+            return source;
+        }
         Matcher m = RESERVED_WORD_PATTERN.matcher(source);
         if (!m.find()) {
             return source;
