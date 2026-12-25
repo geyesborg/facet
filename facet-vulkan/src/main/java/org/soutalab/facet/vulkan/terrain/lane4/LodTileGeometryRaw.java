@@ -32,6 +32,42 @@ public record LodTileGeometryRaw(
 
     public LodTileGeometryRaw {
         requireKeyable(lodLevel, tileX, tileZ);
+        // The payload must fit the descriptor table it is uploaded into.
+        // A mask wider than 16 bits is masked by packLodAndFlags onto
+        // other sub-chunks, so the shader would discard the wrong part
+        // of the tile. The rest only surfaced inside uploadTile, after
+        // slab space was allocated (and partly copied): a short or null
+        // word array threw in the copy, a negative count or Y bounds
+        // outside packYBounds' 0..65535 domain threw building the
+        // descriptor, and every one of those throws leaked the slab
+        // allocation because the tile was never inserted. Refuse the
+        // payload here, where the key is already refused, instead.
+        if (nearOverlapMask16 < 0 || nearOverlapMask16 > 0xFFFF) {
+            throw new IllegalArgumentException(
+                    "nearOverlapMask16 must be a 16-bit mask, got " + nearOverlapMask16);
+        }
+        requireWords("opaque", opaqueWords, opaqueQuadCount);
+        requireWords("translucent", translucentWords, translucentQuadCount);
+        if (minY < 0 || minY > 0xFFFF || maxY < 0 || maxY > 0xFFFF || minY > maxY) {
+            throw new IllegalArgumentException(
+                    "Y bounds must be ordered within 0..65535, got " + minY + ".." + maxY);
+        }
+    }
+
+    private static void requireWords(String stream, int[] words, int quadCount) {
+        if (quadCount < 0) {
+            throw new IllegalArgumentException(
+                    stream + "QuadCount must not be negative, got " + quadCount);
+        }
+        if (words == null) {
+            throw new IllegalArgumentException(
+                    stream + "Words must not be null (empty stream is an empty array)");
+        }
+        if (words.length / 3 < quadCount) {
+            throw new IllegalArgumentException(
+                    stream + "Words holds " + words.length + " ints for "
+                            + quadCount + " quads (3 ints each)");
+        }
     }
 
     private static void requireKeyable(int lodLevel, int tileX, int tileZ) {
@@ -65,6 +101,6 @@ public record LodTileGeometryRaw(
     }
 
     public long totalBytes() {
-        return (long) (opaqueQuadCount + translucentQuadCount) * 12L;
+        return ((long) opaqueQuadCount + translucentQuadCount) * 12L;
     }
 }
