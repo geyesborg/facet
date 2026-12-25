@@ -6632,6 +6632,42 @@ public final class VulkanContext {
     private boolean intelFragmentSimd16Preferred;
     /** The memory profile the frame's upload path is built against (UMA zero-copy / ReBAR / staged). */
     private org.soutalab.facet.vulkan.hal.VulkanMemoryProfile memoryProfile;
+
+    /**
+     * Slab size for the context slab pools on a UMA device (memred-m1, issue #4619 PREREG-B):
+     * 16 MiB instead of the standard 64 MiB. The memprofhd1 census (issue #4619) showed the
+     * pools' entire 664,350,720-byte free reservation sitting inside ordinary and fixed-page
+     * slabs that held only 140,955,648 bytes used between them: size-band segregation gives
+     * every band its own slab, so at 64 MiB per slab each sparsely used band strands most of a
+     * slab. Quarter-size slabs bound that per-band tail waste to under 16 MiB while the slab
+     * cap is scaled by the same factor of four (see {@link #facet$slabCap(int)}), so each
+     * pool's total capacity ceiling is unchanged. Discrete devices keep the standard sizing:
+     * their pools back VRAM, where the reservation costs no system RAM.
+     */
+    static final long UMA_SLAB_SIZE_BYTES = 16L * 1024 * 1024;
+
+    /** How much the slab cap grows when the slab size shrinks to {@link #UMA_SLAB_SIZE_BYTES}. */
+    static final int UMA_SLAB_CAP_MULTIPLIER = 4;
+
+    /** {@return whether this context's slab pools use the UMA sizing of memred-m1}. */
+    boolean facet$umaSlabSizing() {
+        return this.memoryProfile
+                == org.soutalab.facet.vulkan.hal.VulkanMemoryProfile.UMA_ZERO_COPY;
+    }
+
+    /** {@return the slab size for a context slab pool on this device}. */
+    long facet$slabSizeBytes() {
+        return facet$umaSlabSizing() ? UMA_SLAB_SIZE_BYTES : SlabAllocator.DEFAULT_SLAB_SIZE;
+    }
+
+    /**
+     * {@return the slab cap for a context slab pool whose standard-profile cap is
+     * {@code baseCap}}: scaled by {@link #UMA_SLAB_CAP_MULTIPLIER} under UMA sizing, so the
+     * pool's capacity ceiling (cap x slab size) is the same on every profile.
+     */
+    int facet$slabCap(int baseCap) {
+        return facet$umaSlabSizing() ? baseCap * UMA_SLAB_CAP_MULTIPLIER : baseCap;
+    }
     /** {@code VkPhysicalDeviceVulkan11Features.shaderDrawParameters}: gl_DrawID in shaders, Vulkan 1.1. */
     private boolean shaderDrawParametersSupported;
     /** Whether the device can index one sampled-image array from the draw (section 11.6). */
@@ -9486,7 +9522,7 @@ public final class VulkanContext {
                 "the device-local slab pool");
         SlabAllocator allocator = this.deviceLocalSlabsByType.get(Integer.valueOf(type));
         if (allocator == null) {
-            allocator = new SlabAllocator(this, "deviceLocal", type, SlabAllocator.DEFAULT_SLAB_SIZE, 8, false);
+            allocator = new SlabAllocator(this, "deviceLocal", type, facet$slabSizeBytes(), facet$slabCap(8), false);
             this.deviceLocalSlabsByType.put(Integer.valueOf(type), allocator);
         }
         return allocator;
@@ -9507,7 +9543,7 @@ public final class VulkanContext {
                 "the host-visible slab pool");
         SlabAllocator allocator = this.hostVisibleSlabsByType.get(Integer.valueOf(type));
         if (allocator == null) {
-            allocator = new SlabAllocator(this, "hostVisible", type, SlabAllocator.DEFAULT_SLAB_SIZE, 8, true);
+            allocator = new SlabAllocator(this, "hostVisible", type, facet$slabSizeBytes(), facet$slabCap(8), true);
             this.hostVisibleSlabsByType.put(Integer.valueOf(type), allocator);
         }
         return allocator;
@@ -9526,7 +9562,7 @@ public final class VulkanContext {
                 "the device-local image slab pool");
         SlabAllocator allocator = this.deviceLocalImageSlabsByType.get(Integer.valueOf(type));
         if (allocator == null) {
-            allocator = new SlabAllocator(this, "deviceLocalImage", type, SlabAllocator.DEFAULT_SLAB_SIZE, 8,
+            allocator = new SlabAllocator(this, "deviceLocalImage", type, facet$slabSizeBytes(), facet$slabCap(8),
                     false);
             this.deviceLocalImageSlabsByType.put(Integer.valueOf(type), allocator);
         }
@@ -9548,7 +9584,7 @@ public final class VulkanContext {
                 "the frame-target image slab pool");
         SlabAllocator allocator = this.frameTargetImageSlabsByType.get(Integer.valueOf(type));
         if (allocator == null) {
-            allocator = new SlabAllocator(this, "frameTargetImage", type, SlabAllocator.DEFAULT_SLAB_SIZE, 48,
+            allocator = new SlabAllocator(this, "frameTargetImage", type, facet$slabSizeBytes(), facet$slabCap(48),
                     false);
             this.frameTargetImageSlabsByType.put(Integer.valueOf(type), allocator);
         }
