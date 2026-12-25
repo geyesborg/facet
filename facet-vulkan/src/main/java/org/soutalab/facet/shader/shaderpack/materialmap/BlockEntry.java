@@ -4,6 +4,8 @@ import lombok.Getter;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -26,9 +28,18 @@ public class BlockEntry {
 	public BlockEntry(NamespacedId id, Set<Integer> metas, Map<String, String> stateProperties,
 	                  Map<String, PropertiesTokenizer.NbtValue> nbtProperties) {
 		this.id = id;
-		this.metas = metas;
-		this.stateProperties = stateProperties;
-		this.nbtProperties = nbtProperties;
+		// Freeze the tables at construction instead of retaining the
+		// caller's: FlatteningMap shares one entry's metas set into
+		// another entry and parse() forwards the tokenizer's tables,
+		// while the Lombok getters hand the tables straight out, so
+		// any holder mutating one moved every entry sharing it (and
+		// its equals/hashCode). LinkedHash copies keep the producer's
+		// iteration order, and the NBT copy tolerates the null value
+		// a bare nbt.<path> predicate stores, which Map.copyOf
+		// refuses.
+		this.metas = Collections.unmodifiableSet(new LinkedHashSet<>(metas));
+		this.stateProperties = Collections.unmodifiableMap(new LinkedHashMap<>(stateProperties));
+		this.nbtProperties = Collections.unmodifiableMap(new LinkedHashMap<>(nbtProperties));
 	}
 
 	public boolean hasStateProperties() {
