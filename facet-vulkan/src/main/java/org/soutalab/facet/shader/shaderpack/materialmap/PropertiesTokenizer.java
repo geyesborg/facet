@@ -10,8 +10,17 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 public final class PropertiesTokenizer {
+	// splitBaseEntry splits every block entry on ':' and every state/meta
+	// segment on ','; String.split recompiled both constant patterns on
+	// each call, once per entry and segment in a pack's block.properties.
+	// Limit -1 at the call sites keeps trailing empty fields, exactly as
+	// the String.split ruling did.
+	private static final Pattern COLON_SPLIT_PATTERN = Pattern.compile(":");
+	private static final Pattern COMMA_SPLIT_PATTERN = Pattern.compile(",");
+
 	private PropertiesTokenizer() {
 	}
 
@@ -316,7 +325,7 @@ public final class PropertiesTokenizer {
 		// (minecraft:stone::facing=north, stone:facing=) refuse
 		// the whole entry so it cannot widen. Refuse the empty
 		// trailing field the same way; IdMap drops only it.
-		String[] splitStates = baseEntry.split(":", -1);
+		String[] splitStates = COLON_SPLIT_PATTERN.split(baseEntry, -1);
 
 		if (splitStates[splitStates.length - 1].isEmpty()) {
 			throw new IllegalArgumentException("Malformed block entry '" + entry
@@ -362,7 +371,7 @@ public final class PropertiesTokenizer {
 
 			if (segment.contains("=")) {
 				String lastKey = null;
-				for (String property : segment.split(",", -1)) {
+				for (String property : COMMA_SPLIT_PATTERN.split(segment, -1)) {
 					int separator = property.indexOf('=');
 					if (separator < 0 && lastKey != null && !property.isEmpty()) {
 						// Iris alternate values: facing=north,south selects
@@ -412,7 +421,7 @@ public final class PropertiesTokenizer {
 							asciiLower(property.substring(separator + 1)));
 				}
 			} else {
-				for (String metaPart : segment.split(",", -1)) {
+				for (String metaPart : COMMA_SPLIT_PATTERN.split(segment, -1)) {
 					try {
 						metas.add(parsePlainMeta(metaPart));
 					} catch (NumberFormatException e) {
