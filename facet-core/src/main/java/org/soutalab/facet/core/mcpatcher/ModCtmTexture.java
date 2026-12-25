@@ -4,7 +4,6 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
@@ -179,25 +178,67 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
      * @param extraKeys the keys of the section's {@code extra} object
      */
     public static Type supportedType(String type, int textures, Set<String> extraKeys) {
-        String name = type == null ? "normal" : type.toLowerCase(Locale.ROOT);
-        return switch (name) {
-            case "normal" -> ANY_TYPE_KEYS.containsAll(extraKeys) && textures == 0 ? Type.PLAIN : null;
-            case "ctm" -> JOINED_KEYS.containsAll(extraKeys) && textures == 1 ? Type.CTM : null;
-            case "edges" -> JOINED_KEYS.containsAll(extraKeys) && textures == 2 ? Type.EDGES : null;
-            case "edges_full" -> JOINED_KEYS.containsAll(extraKeys) && textures == 1
-                    ? Type.EDGES_FULL : null;
-            case "ctmh", "ctm_horizontal" -> JOINED_KEYS.containsAll(extraKeys) && textures == 0
-                    ? Type.HORIZONTAL : null;
-            case "sctm" -> JOINED_KEYS.containsAll(extraKeys) && textures == 0 ? Type.SIMPLE : null;
-            case "ctmv", "pillar" -> ANY_TYPE_KEYS.containsAll(extraKeys) && textures == 1
-                    ? Type.PILLAR : null;
-            case "pattern", "v", "random", "r" -> textures == 0 && GRID_KEYS.containsAll(extraKeys)
-                    ? (name.equals("pattern") || name.equals("v") ? Type.PATTERN : Type.RANDOM) : null;
-            case "ar" -> textures == 0 && ANY_TYPE_KEYS.containsAll(extraKeys) ? Type.ALTERNATE : null;
-            case "eldritch" -> textures == 0 && ANY_TYPE_KEYS.containsAll(extraKeys)
-                    ? Type.ELDRITCH : null;
-            default -> null;
-        };
+        // Compared in place, as CtmRule's keyword scans already are:
+        // every section paid a lower-cased copy of its type just to
+        // switch on these names. No name contains k, so the Kelvin
+        // sign String.toLowerCase folds to k never landed as one
+        // either; dotted capital I folds to i plus a combining dot,
+        // never the plain i in pillar/eldritch, and fullwidth/long-s
+        // spellings likewise stay unrecognised, exactly as the
+        // lower-cased switch ruled them. No trim either way: a padded
+        // type stayed unrecognised before and still does.
+        if (type == null || asciiEqualsIgnoreCase("normal", type)) {
+            return ANY_TYPE_KEYS.containsAll(extraKeys) && textures == 0 ? Type.PLAIN : null;
+        }
+        if (asciiEqualsIgnoreCase("ctm", type)) {
+            return JOINED_KEYS.containsAll(extraKeys) && textures == 1 ? Type.CTM : null;
+        }
+        if (asciiEqualsIgnoreCase("edges", type)) {
+            return JOINED_KEYS.containsAll(extraKeys) && textures == 2 ? Type.EDGES : null;
+        }
+        if (asciiEqualsIgnoreCase("edges_full", type)) {
+            return JOINED_KEYS.containsAll(extraKeys) && textures == 1 ? Type.EDGES_FULL : null;
+        }
+        if (asciiEqualsIgnoreCase("ctmh", type)
+                || asciiEqualsIgnoreCase("ctm_horizontal", type)) {
+            return JOINED_KEYS.containsAll(extraKeys) && textures == 0 ? Type.HORIZONTAL : null;
+        }
+        if (asciiEqualsIgnoreCase("sctm", type)) {
+            return JOINED_KEYS.containsAll(extraKeys) && textures == 0 ? Type.SIMPLE : null;
+        }
+        if (asciiEqualsIgnoreCase("ctmv", type) || asciiEqualsIgnoreCase("pillar", type)) {
+            return ANY_TYPE_KEYS.containsAll(extraKeys) && textures == 1 ? Type.PILLAR : null;
+        }
+        if (asciiEqualsIgnoreCase("pattern", type) || asciiEqualsIgnoreCase("v", type)) {
+            return textures == 0 && GRID_KEYS.containsAll(extraKeys) ? Type.PATTERN : null;
+        }
+        if (asciiEqualsIgnoreCase("random", type) || asciiEqualsIgnoreCase("r", type)) {
+            return textures == 0 && GRID_KEYS.containsAll(extraKeys) ? Type.RANDOM : null;
+        }
+        if (asciiEqualsIgnoreCase("ar", type)) {
+            return textures == 0 && ANY_TYPE_KEYS.containsAll(extraKeys) ? Type.ALTERNATE : null;
+        }
+        if (asciiEqualsIgnoreCase("eldritch", type)) {
+            return textures == 0 && ANY_TYPE_KEYS.containsAll(extraKeys) ? Type.ELDRITCH : null;
+        }
+        return null;
+    }
+
+    /** Whether {@code value} spells the lower-case ASCII {@code keyword}, in any ASCII case. */
+    private static boolean asciiEqualsIgnoreCase(String keyword, String value) {
+        if (value.length() != keyword.length()) {
+            return false;
+        }
+        for (int i = 0; i < keyword.length(); i++) {
+            char c = value.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                c = (char) (c + ('a' - 'A'));
+            }
+            if (c != keyword.charAt(i)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Whether a {@code "ctm"} section is a proxy section: a {@code proxy} key and nothing
