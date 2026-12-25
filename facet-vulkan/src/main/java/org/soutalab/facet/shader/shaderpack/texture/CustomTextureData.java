@@ -5,6 +5,22 @@ import org.soutalab.facet.shader.model.InternalTextureFormat;
 import org.soutalab.facet.shader.model.PixelFormat;
 import org.soutalab.facet.shader.model.PixelType;
 
+/**
+ * A pack custom texture's declared data.
+ * <p>
+ * Ownership contract for the {@code byte[]} content in {@link PngData} and
+ * {@link RawData}: the constructor <em>takes ownership</em> of the array.
+ * The producer must not retain or mutate it after handoff, and
+ * {@code getContent()} answers a <em>borrowed read-only view</em> - consumers
+ * must not mutate what it returns. Nothing is cloned: every in-tree producer
+ * hands over a fresh array it does not retain ({@code Files.readAllBytes} for
+ * pack PNG/raw files, the resource bridge for resource locations), and every
+ * consumer only reads, at pack-load time (decode, length checks, upload).
+ * Copying whole textures in and out would buy protection against a mutator
+ * that does not exist in-tree at load-time memory, GC and cache cost, with no
+ * frame-time benefit. If a future producer is genuinely untrusted or retains
+ * its array, clone once at that boundary rather than at every layer.
+ */
 public abstract class CustomTextureData {
 	CustomTextureData() {
 	}
