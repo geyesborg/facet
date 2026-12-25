@@ -147,7 +147,18 @@ public final class GlslTransformHelpers {
         if (source == null || !source.contains("texture")) {
             return source;
         }
-        return TEXTURE_VAR_PATTERN.matcher(source).replaceAll("iris_texture_var");
+        // The contains guard passes almost every fragment shader (texture2D
+        // and friends contain the literal), and replaceAll then copied the
+        // whole source even when no bare texture variable matched. Find
+        // first and return the source itself when the pattern finds
+        // nothing, the same shape renameReservedWords below uses;
+        // replaceAll resets the matcher, so a matched source rewrites
+        // exactly as before.
+        Matcher m = TEXTURE_VAR_PATTERN.matcher(source);
+        if (!m.find()) {
+            return source;
+        }
+        return m.replaceAll("iris_texture_var");
     }
 
     public static String renameReservedWords(String source, int glslVersion) {
