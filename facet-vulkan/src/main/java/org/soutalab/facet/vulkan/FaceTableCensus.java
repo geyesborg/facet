@@ -44,7 +44,11 @@ public final class FaceTableCensus {
         }
     }
 
-    private static final String[] DIR_NAMES = {"down", "up", "north", "south", "west", "east"};
+    // Frozen: each index is the TerrainDirs direction summary() labels a
+    // watched face's per-direction texture/cell by, so a writable array
+    // would let a held reference rename a direction and mislabel which
+    // face's baked cell the census reported.
+    private static final List<String> DIR_NAMES = List.of("down", "up", "north", "south", "west", "east");
 
     private static int generation = -1;
     private static int atlasWidthPx;
@@ -168,7 +172,7 @@ public final class FaceTableCensus {
             }
             out.append(" state=").append(face.stateId);
             for (int dir = 0; dir < 6; dir++) {
-                out.append(' ').append(DIR_NAMES[dir]).append(":tex=").append(face.textures[dir])
+                out.append(' ').append(DIR_NAMES.get(dir)).append(":tex=").append(face.textures[dir])
                         .append("/cell=(").append(PackedAxisQuad.cellU(face.cells[dir])).append(',')
                         .append(PackedAxisQuad.cellV(face.cells[dir])).append(')');
             }
