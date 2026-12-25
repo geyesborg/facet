@@ -15,25 +15,31 @@ import org.apache.logging.log4j.Logger;
 import org.lwjgl.opengl.ARBImaging;
 import org.lwjgl.opengl.GL11;
 
+import java.util.List;
+
 public class MatrixMode implements ISettableState<MatrixMode> {
     private static final Logger LOGGER = LogManager.getLogger(MatrixMode.class);
 
-    /** Accepted matrix modes, parallel to {@link #MATRIX_QUERIES}. */
-    private static final int[] MODES = {
+    /**
+     * Accepted matrix modes, parallel to {@link #MATRIX_QUERIES}. Frozen lists,
+     * aligned by index: the pairing is the contract {@link #getMatrix} reads, so
+     * neither table may be rewritten through a held reference.
+     */
+    private static final List<Integer> MODES = List.of(
         GL11.GL_MODELVIEW, GL11.GL_PROJECTION, GL11.GL_TEXTURE, GL11.GL_COLOR
-    };
+    );
 
     /** Matrix query token for each entry of {@link #MODES}, same index. */
-    private static final int[] MATRIX_QUERIES = {
+    private static final List<Integer> MATRIX_QUERIES = List.of(
         GL11.GL_MODELVIEW_MATRIX, GL11.GL_PROJECTION_MATRIX,
         GL11.GL_TEXTURE_MATRIX, ARBImaging.GL_COLOR_MATRIX
-    };
+    );
 
     protected int mode = GL11.GL_MODELVIEW;
 
     private static int indexOfMode(int candidate) {
-        for (int i = 0; i < MODES.length; i++) {
-            if (MODES[i] == candidate) return i;
+        for (int i = 0; i < MODES.size(); i++) {
+            if (MODES.get(i) == candidate) return i;
         }
         return -1;
     }
@@ -51,7 +57,7 @@ public class MatrixMode implements ISettableState<MatrixMode> {
 
     public int getMatrix() {
         final int index = indexOfMode(mode);
-        if (index >= 0) return MATRIX_QUERIES[index];
+        if (index >= 0) return MATRIX_QUERIES.get(index);
         LOGGER.warn("Unknown matrix mode {}, falling back to GL_MODELVIEW_MATRIX", mode);
         return GL11.GL_MODELVIEW_MATRIX;
     }
