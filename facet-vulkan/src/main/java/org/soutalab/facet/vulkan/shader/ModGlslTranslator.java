@@ -454,6 +454,8 @@ public final class ModGlslTranslator {
     private static final Pattern BLOCK_MEMBER_LINE_COMMENT = Pattern.compile("//[^\\n]*");
     /** A whitespace run inside interface-block member text, collapsed for the agreement form. */
     private static final Pattern BLOCK_MEMBER_WHITESPACE = Pattern.compile("\\s+");
+    /** A float literal's suffix, dropped before the digits are read as a double. */
+    private static final Pattern FLOAT_LITERAL_SUFFIX = Pattern.compile("(?:lf|LF|[fF])$");
 
     private ModGlslTranslator() {
     }
@@ -5381,7 +5383,7 @@ public final class ModGlslTranslator {
             return false;
         }
         try {
-            return Double.parseDouble(text.replaceAll("(?:lf|LF|[fF])$", "")) == target;
+            return Double.parseDouble(FLOAT_LITERAL_SUFFIX.matcher(text).replaceAll("")) == target;
         } catch (NumberFormatException notDecimal) {
             return false;
         }
@@ -5416,7 +5418,7 @@ public final class ModGlslTranslator {
         }
         double value;
         try {
-            value = Double.parseDouble(text.replaceAll("(?:lf|LF|[fF])$", ""));
+            value = Double.parseDouble(FLOAT_LITERAL_SUFFIX.matcher(text).replaceAll(""));
         } catch (NumberFormatException notDecimal) {
             // A hex literal: an integer by construction, never a fractional exponent this pass rewrites.
             return false;
