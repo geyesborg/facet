@@ -96,8 +96,35 @@ public final class ModGlVersionProfiles {
     private ModGlVersionProfiles() {
     }
 
-    /** Registers one profile. Code declaration only - there is no config path to this method. */
+    /**
+     * Registers one profile. Code declaration only - there is no config path to this method.
+     * A null profile, a profile with a null id or seat field, a duplicate id, or a duplicate
+     * judgment seat (same target class, caps owner and flag field) is refused before the table
+     * changes: both readers take the first match - the transformer rewrites a seat for the
+     * first profile claiming it and {@link #resolveAdvertisedFlag} answers for the first
+     * profile with the id - so a second declaration under either key would be silently dead,
+     * and a null entry would poison every later consult. The refusal is loud at declaration
+     * time instead, while the table keeps exactly the profiles already declared.
+     */
     public static synchronized void register(Profile profile) {
+        if (profile == null || profile.id == null || profile.targetClass == null
+                || profile.capsOwner == null || profile.flagField == null) {
+            throw new IllegalArgumentException(
+                    "mod GL profile and its id/targetClass/capsOwner/flagField must be non-null");
+        }
+        for (Profile declared : PROFILES) {
+            if (declared.id.equals(profile.id)) {
+                throw new IllegalArgumentException(
+                        "duplicate mod GL profile id: " + profile.id);
+            }
+            if (declared.targetClass.equals(profile.targetClass)
+                    && declared.capsOwner.equals(profile.capsOwner)
+                    && declared.flagField.equals(profile.flagField)) {
+                throw new IllegalArgumentException("duplicate mod GL profile seat: "
+                        + profile.targetClass + " reads " + profile.capsOwner + "."
+                        + profile.flagField + " already claimed by " + declared.id);
+            }
+        }
         PROFILES.add(profile);
     }
 
