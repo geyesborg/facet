@@ -74,12 +74,44 @@ public class ProgramSet {
 
 	private final ShaderPack pack;
 
+	// The folder name is the directory path with its leading and trailing
+	// slash runs trimmed. Scanned by bounds instead of two replaceAll
+	// regex compiles per ProgramSet construction (one per dimension
+	// folder at pack load); the rulings are the regexes' exactly: only
+	// '/' trims, interior slashes stay, an empty or all-slashes path
+	// answers the empty name, and a slash run before one final line
+	// terminator trims too, because the old "/+$" $ matched there - the
+	// terminator itself stays.
+	static String folderNameOf(String path) {
+		int start = 0;
+		int end = path.length();
+		while (start < end && path.charAt(start) == '/') {
+			start++;
+		}
+		int suffix = end;
+		if (end > start) {
+			char last = path.charAt(end - 1);
+			if (last == '\n' || last == '\r' || last == 0x85
+					|| last == 0x2028 || last == 0x2029) {
+				suffix = end - 1;
+				if (last == '\n' && suffix > start && path.charAt(suffix - 1) == '\r') {
+					suffix--;
+				}
+			}
+		}
+		end = suffix;
+		while (end > start && path.charAt(end - 1) == '/') {
+			end--;
+		}
+		return end == suffix ? path.substring(start)
+				: path.substring(start, end) + path.substring(suffix);
+	}
+
 	public ProgramSet(AbsolutePackPath directory, Function<AbsolutePackPath, String> sourceProvider,
 					  ShaderProperties shaderProperties, ShaderPack pack) {
 		this.packDirectives = new PackDirectives(PackRenderTargetDirectives.BASELINE_SUPPORTED_RENDER_TARGETS, shaderProperties);
 		this.pack = pack;
-		String path = directory.getPathString();
-		this.folderName = path.replaceAll("^/+", "").replaceAll("/+$", "");
+		this.folderName = folderNameOf(directory.getPathString());
 
 		// Note: Ensure that blending is properly overridden during the shadow pass. By default, blending is disabled
 		//       in the shadow pass. Shader packs expect this for colored shadows from stained glass and nether portals
