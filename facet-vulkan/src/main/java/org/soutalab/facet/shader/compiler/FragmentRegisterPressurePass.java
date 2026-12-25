@@ -335,11 +335,14 @@ public final class FragmentRegisterPressurePass {
 
     private static boolean isMutatedAnywhere(
             String[] codeLines, String name, int declLine, Set<String> outInoutFuncs) {
-        String quoted = Pattern.quote(name);
-        // Assignment (including compound and swizzle/index target) or ++/--
-        Pattern mutPat = Pattern.compile(
-                "(?<!\\.)\\b" + quoted + "(?:\\.[xyzwrgba]+|\\[[^\\]]*\\])?\\s*(?:[+\\-*/%&|^]?=(?!=)|<<=|>>=|\\+\\+|--)"
-                        + "|(?:\\+\\+|--)\\s*\\b" + quoted + "\\b");
+        // The mutation pattern is compiled lazily on the first line that
+        // contains the name: a global mentioned on no other line (the
+        // contains check below already skips every such line, and neither
+        // the pattern nor the out/inout check can fire without the name)
+        // used to pay a full Pattern.compile of this text per recorded
+        // top-level global in the sweep. When a line does contain the
+        // name, the pattern text and the ruling are exactly as before.
+        Pattern mutPat = null;
         for (int i = 0; i < codeLines.length; i++) {
             if (i == declLine) {
                 continue;
@@ -347,6 +350,13 @@ public final class FragmentRegisterPressurePass {
             String line = codeLines[i];
             if (!line.contains(name)) {
                 continue;
+            }
+            if (mutPat == null) {
+                String quoted = Pattern.quote(name);
+                // Assignment (including compound and swizzle/index target) or ++/--
+                mutPat = Pattern.compile(
+                        "(?<!\\.)\\b" + quoted + "(?:\\.[xyzwrgba]+|\\[[^\\]]*\\])?\\s*(?:[+\\-*/%&|^]?=(?!=)|<<=|>>=|\\+\\+|--)"
+                                + "|(?:\\+\\+|--)\\s*\\b" + quoted + "\\b");
             }
             if (mutPat.matcher(line).find()) {
                 return true;
@@ -371,11 +381,13 @@ public final class FragmentRegisterPressurePass {
     }
 
     private static boolean isShadowedOrFunctionName(String[] codeLines, String name, int declLine) {
-        String quoted = Pattern.quote(name);
-        Pattern shadowDecl = Pattern.compile(
-                "\\b(?:float|int|uint|bool|vec[234]|ivec[234]|uvec[234]|bvec[234]|mat[234](?:x[234])?|struct\\s+\\w+)\\s+"
-                        + quoted + "\\b");
-        Pattern funcCallOrDef = Pattern.compile("(?<!\\.)\\b" + quoted + "\\s*\\(");
+        // Both patterns compile lazily on the first line containing the
+        // name, as in isMutatedAnywhere: a candidate mentioned nowhere
+        // else paid two Pattern.compiles for scans the contains check
+        // already proved cannot match. Pattern texts and rulings are
+        // unchanged when a line does contain the name.
+        Pattern shadowDecl = null;
+        Pattern funcCallOrDef = null;
         for (int i = 0; i < codeLines.length; i++) {
             if (i == declLine) {
                 continue;
@@ -383,6 +395,13 @@ public final class FragmentRegisterPressurePass {
             String line = codeLines[i];
             if (!line.contains(name)) {
                 continue;
+            }
+            if (shadowDecl == null) {
+                String quoted = Pattern.quote(name);
+                shadowDecl = Pattern.compile(
+                        "\\b(?:float|int|uint|bool|vec[234]|ivec[234]|uvec[234]|bvec[234]|mat[234](?:x[234])?|struct\\s+\\w+)\\s+"
+                                + quoted + "\\b");
+                funcCallOrDef = Pattern.compile("(?<!\\.)\\b" + quoted + "\\s*\\(");
             }
             if (shadowDecl.matcher(line).find() || funcCallOrDef.matcher(line).find()) {
                 return true;
