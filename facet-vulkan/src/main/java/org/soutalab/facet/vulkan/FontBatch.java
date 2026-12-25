@@ -3,6 +3,7 @@ package org.soutalab.facet.vulkan;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.List;
 import org.soutalab.facet.core.DebugProps;
 
 /**
@@ -365,9 +366,12 @@ public final class FontBatch {
      * {@code key}); what the key does not carry stays a named comparison of its own - the alpha pair the key has no
      * slot for, and the binding the run submits under (texture, the conditional colour, scissor, target, matrices).
      */
-    private static final String[] WITNESS_NAMES = {"key", "alphaRef", "alphaFunc", "texture", "colour",
-            "scissor", "target", "projection", "modelView"};
-    private final int[] witnessMismatches = new int[WITNESS_NAMES.length];
+    // Frozen: each index is the witness slot facet$noteWitnessMismatch counts into
+    // witnessMismatches and facet$fontWitnessSummary prints by, so a writable array
+    // would let a held reference rename a slot and mislabel the census.
+    private static final List<String> WITNESS_NAMES = List.of("key", "alphaRef", "alphaFunc", "texture", "colour",
+            "scissor", "target", "projection", "modelView");
+    private final int[] witnessMismatches = new int[WITNESS_NAMES.size()];
 
     /** The run's vertices, owned by this batch and grown as needed; the font's own buffer is copied into it. */
     private ByteBuffer pendingVertices;
@@ -870,7 +874,7 @@ public final class FontBatch {
                 out.append(' ');
             }
             first = false;
-            out.append(WITNESS_NAMES[i]).append('=').append(this.witnessMismatches[i]);
+            out.append(WITNESS_NAMES.get(i)).append('=').append(this.witnessMismatches[i]);
         }
         return out.append(']').toString();
     }
