@@ -25,10 +25,10 @@ public interface TextureFormat {
 
     default List<String> getDefines() {
         List<String> defines = new ArrayList<>();
-        String defineName = name().toUpperCase(Locale.ROOT).replaceAll("-", "_");
+        String defineName = name().toUpperCase(Locale.ROOT).replace('-', '_');
         defines.add("MC_TEXTURE_FORMAT_" + defineName);
         if (version() != null) {
-            String defineVersion = version().replaceAll("[.-]", "_");
+            String defineVersion = version().replace('.', '_').replace('-', '_');
             defines.add("MC_TEXTURE_FORMAT_" + defineName + "_" + defineVersion);
         }
         return defines;
