@@ -3,7 +3,6 @@ package org.soutalab.facet.core.mcpatcher;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -105,13 +104,19 @@ public record CitRule(
             if (s == null) {
                 return ITEM;
             }
-            return switch (asciiTrim(s).toLowerCase(Locale.ROOT)) {
-                case "item" -> ITEM;
-                case "armor" -> ARMOR;
-                case "enchantment" -> ENCHANTMENT;
-                case "elytra" -> ELYTRA;
-                default -> UNKNOWN;
-            };
+            if (matchesTrimmedAsciiIgnoreCase(s, "item")) {
+                return ITEM;
+            }
+            if (matchesTrimmedAsciiIgnoreCase(s, "armor")) {
+                return ARMOR;
+            }
+            if (matchesTrimmedAsciiIgnoreCase(s, "enchantment")) {
+                return ENCHANTMENT;
+            }
+            if (matchesTrimmedAsciiIgnoreCase(s, "elytra")) {
+                return ELYTRA;
+            }
+            return UNKNOWN;
         }
     }
 
@@ -321,11 +326,17 @@ public record CitRule(
         if (v == null) {
             return fallback;
         }
-        return switch (asciiTrim(v).toLowerCase(Locale.ROOT)) {
-            case "true", "on", "yes" -> true;
-            case "false", "off", "no" -> false;
-            default -> fallback;
-        };
+        if (matchesTrimmedAsciiIgnoreCase(v, "true")
+                || matchesTrimmedAsciiIgnoreCase(v, "on")
+                || matchesTrimmedAsciiIgnoreCase(v, "yes")) {
+            return true;
+        }
+        if (matchesTrimmedAsciiIgnoreCase(v, "false")
+                || matchesTrimmedAsciiIgnoreCase(v, "off")
+                || matchesTrimmedAsciiIgnoreCase(v, "no")) {
+            return false;
+        }
+        return fallback;
     }
 
     private static boolean hasPrefix(String key, String prefix) {
@@ -353,6 +364,31 @@ public record CitRule(
     private static boolean equalsAsciiIgnoreCase(String a, String b) {
         return a.length() == b.length()
                 && regionMatchesAsciiIgnoreCase(a, 0, b);
+    }
+
+    // The type and boolean values are fixed ASCII spellings recognised
+    // in any ASCII case after ASCII padding. Matching them in place on
+    // the trimmed bounds replaces the trimmed copy and its Locale.ROOT
+    // lower-cased copy each switch built per rule just to recognise
+    // the value. ASCII-only matching keeps the same rulings: the only
+    // non-ASCII character whose ROOT lower-case is a plain ASCII
+    // letter is the Kelvin sign (to k), and no type or boolean
+    // spelling contains k, so a long-s, dotless-i or dotted-capital-I
+    // spelling (ye\u017f, \u0131tem, \u0130TEM) still misses like any
+    // other mistyped value, and control padding still misses because
+    // only ASCII whitespace trims. Package-private so the contract
+    // test can pin the ruling against the old copying form.
+    static boolean matchesTrimmedAsciiIgnoreCase(String s, String word) {
+        int start = 0;
+        int end = s.length();
+        while (start < end && isAsciiWhitespace(s.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(s.charAt(end - 1))) {
+            end--;
+        }
+        return end - start == word.length()
+                && regionMatchesAsciiIgnoreCase(s, start, word);
     }
 
     private static boolean regionMatchesAsciiIgnoreCase(String s, int offset, String word) {
@@ -802,10 +838,12 @@ public record CitRule(
     }
 
     private static boolean validBoolean(String s) {
-        return switch (asciiTrim(s).toLowerCase(java.util.Locale.ROOT)) {
-            case "true", "on", "yes", "false", "off", "no" -> true;
-            default -> false;
-        };
+        return matchesTrimmedAsciiIgnoreCase(s, "true")
+                || matchesTrimmedAsciiIgnoreCase(s, "on")
+                || matchesTrimmedAsciiIgnoreCase(s, "yes")
+                || matchesTrimmedAsciiIgnoreCase(s, "false")
+                || matchesTrimmedAsciiIgnoreCase(s, "off")
+                || matchesTrimmedAsciiIgnoreCase(s, "no");
     }
 
     /**
