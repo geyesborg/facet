@@ -6,6 +6,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
@@ -234,9 +235,27 @@ public final class CemAdapterRegistry {
 
     private CemAdapterRegistry() {}
 
+    /**
+     * Registers one kind in both tables. A model name and an entity class each
+     * register once: re-registering either would overwrite one table while
+     * the other kept the first pairing, so entity lookup, {@link #adapters()}
+     * and the shared-adapter candidates would disagree about the kind. A
+     * duplicate (or a null argument) is refused before either table changes.
+     */
     public static void register(String modelName, Class<? extends EntityLivingBase> entityClass,
             Map<String, String> partFields) {
-        BY_MODEL_NAME.put(modelName, new Adapter(modelName, partFields));
+        Objects.requireNonNull(modelName, "modelName");
+        Objects.requireNonNull(entityClass, "entityClass");
+        Objects.requireNonNull(partFields, "partFields");
+        if (BY_MODEL_NAME.containsKey(modelName)) {
+            throw new IllegalStateException("CEM adapter already registered for model " + modelName);
+        }
+        if (MODEL_NAME_BY_ENTITY.containsKey(entityClass)) {
+            throw new IllegalStateException("CEM adapter already registered for entity "
+                    + entityClass.getName() + " as " + MODEL_NAME_BY_ENTITY.get(entityClass));
+        }
+        Adapter adapter = new Adapter(modelName, partFields);
+        BY_MODEL_NAME.put(modelName, adapter);
         MODEL_NAME_BY_ENTITY.put(entityClass, modelName);
         MODEL_NAMES_BY_CLASS.clear();
         clearSharedAdapters();
