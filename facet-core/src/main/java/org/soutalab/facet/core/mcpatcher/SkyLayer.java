@@ -5,7 +5,6 @@ import java.util.Collections;
 import java.util.EnumSet;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -497,8 +496,8 @@ public final class SkyLayer {
     // case. equalsIgnoreCase also folds Unicode case, so a long-s
     // or dotless-i spelling landed as the known key instead of
     // warning as an unknown key like any other mistyped key.
-    // Match ASCII-only; value folds are separate seats.
-    private static boolean equalsAsciiIgnoreCase(String a, String b) {
+    // Match ASCII-only; the weather values below use it too.
+    static boolean equalsAsciiIgnoreCase(String a, String b) {
         if (a.length() != b.length()) {
             return false;
         }
@@ -508,6 +507,27 @@ public final class SkyLayer {
             }
         }
         return true;
+    }
+
+    // The fixed spelling the ASCII-trimmed bounds of a value spell,
+    // matched in place: the old weather/boolean forms materialised
+    // the trimmed copy and its Locale.ROOT lower-cased copy of
+    // every value just to switch on the fixed spellings. No
+    // spelling contains k, and the only non-ASCII ROOT fold to a
+    // plain ASCII letter is Kelvin to k, so long-s, dotless-i and
+    // dotted-capital-I spellings still miss like any other typo,
+    // and control padding stays in the bounds and misses too.
+    static boolean matchesTrimmedAsciiIgnoreCase(String raw, String fixed) {
+        int start = 0;
+        int end = raw.length();
+        while (start < end && isAsciiWhitespace(raw.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(raw.charAt(end - 1))) {
+            end--;
+        }
+        return end - start == fixed.length()
+                && regionMatchesAsciiIgnoreCase(raw, start, fixed);
     }
 
     // Same ASCII-only rule for a fixed spelling inside a longer
@@ -1078,11 +1098,17 @@ public final class SkyLayer {
         }
         EnumSet<Weather> set = EnumSet.noneOf(Weather.class);
         for (String token : tokens(props, "weather")) {
-            switch (token.toLowerCase(Locale.ROOT)) {
-                case "clear" -> set.add(Weather.CLEAR);
-                case "rain" -> set.add(Weather.RAIN);
-                case "thunder" -> set.add(Weather.THUNDER);
-                default -> warnings.add("unknown weather token '" + token + "' ignored");
+            // Match in place instead of lower-casing a copy of
+            // every token; see matchesTrimmedAsciiIgnoreCase for
+            // why the rulings are identical.
+            if (equalsAsciiIgnoreCase(token, "clear")) {
+                set.add(Weather.CLEAR);
+            } else if (equalsAsciiIgnoreCase(token, "rain")) {
+                set.add(Weather.RAIN);
+            } else if (equalsAsciiIgnoreCase(token, "thunder")) {
+                set.add(Weather.THUNDER);
+            } else {
+                warnings.add("unknown weather token '" + token + "' ignored");
             }
         }
         return set.isEmpty() ? null : Collections.unmodifiableSet(set);
@@ -1218,14 +1244,23 @@ public final class SkyLayer {
         if (raw == null || isAsciiBlank(raw)) {
             return true;
         }
-        return switch (asciiTrim(raw).toLowerCase(Locale.ROOT)) {
-            case "true", "1", "on", "yes" -> true;
-            case "false", "0", "off", "no" -> false;
-            default -> {
-                warnings.add("invalid " + key + " '" + asciiTrim(raw) + "'; using default true");
-                yield true;
-            }
-        };
+        // Match in place on the trimmed bounds instead of
+        // materialising the trimmed and lower-cased copies; the
+        // trimmed string is only built for the warning.
+        if (matchesTrimmedAsciiIgnoreCase(raw, "true")
+                || matchesTrimmedAsciiIgnoreCase(raw, "1")
+                || matchesTrimmedAsciiIgnoreCase(raw, "on")
+                || matchesTrimmedAsciiIgnoreCase(raw, "yes")) {
+            return true;
+        }
+        if (matchesTrimmedAsciiIgnoreCase(raw, "false")
+                || matchesTrimmedAsciiIgnoreCase(raw, "0")
+                || matchesTrimmedAsciiIgnoreCase(raw, "off")
+                || matchesTrimmedAsciiIgnoreCase(raw, "no")) {
+            return false;
+        }
+        warnings.add("invalid " + key + " '" + asciiTrim(raw) + "'; using default true");
+        return true;
     }
 
     /**
