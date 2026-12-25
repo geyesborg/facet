@@ -1075,7 +1075,7 @@ public class CompatShaderTransformer {
         String line,
         int directiveOffset,
         String directiveName,
-        CharSequence precedingShader,
+        StringBuilder precedingShader,
         boolean macroDirectiveSeen
     ) {
         if (macroDirectiveSeen || !isMacroDirective(directiveName)) {
@@ -1087,8 +1087,38 @@ public class CompatShaderTransformer {
             return false;
         }
 
-        final Pattern previousUse = Pattern.compile("\\b" + Pattern.quote(matcher.group(1)) + "\\b");
-        return !previousUse.matcher(precedingShader).find();
+        return !containsWordUse(precedingShader, matcher.group(1));
+    }
+
+    /**
+     * Whether {@code text} contains {@code word} as a whole word, ruling
+     * exactly as the {@code \b<word>\b} regex this replaces: Java's
+     * default word characters are {@code [A-Za-z0-9_]}, and a macro name
+     * from {@link #MACRO_NAME_PATTERN} starts and ends with one, so a
+     * match is an occurrence with a non-word character (or the text edge)
+     * on both sides. Scanning with {@code indexOf} avoids compiling a
+     * fresh pattern and regex-scanning the whole preceding shader for
+     * every late macro directive.
+     */
+    private static boolean containsWordUse(StringBuilder text, String word) {
+        int from = 0;
+        while (true) {
+            int at = text.indexOf(word, from);
+            if (at < 0) {
+                return false;
+            }
+            int end = at + word.length();
+            boolean beforeOk = at == 0 || !isWordChar(text.charAt(at - 1));
+            boolean afterOk = end == text.length() || !isWordChar(text.charAt(end));
+            if (beforeOk && afterOk) {
+                return true;
+            }
+            from = at + 1;
+        }
+    }
+
+    private static boolean isWordChar(char c) {
+        return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_';
     }
 
     private static boolean isMacroDirective(String directiveName) {
