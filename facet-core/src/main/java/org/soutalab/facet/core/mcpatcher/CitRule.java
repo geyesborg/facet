@@ -377,15 +377,43 @@ public record CitRule(
         // (U+212A) to k, so a kelvin-spelled material
         // (texture.dar\u212a_layer_1=) installed as the plain dark
         // sheet instead of refusing as a non-layer name.
-        String n = asciiLower(name);
-        for (String seat : List.of("layer_1_overlay", "layer_2_overlay", "layer_1", "layer_2")) {
-            if (n.endsWith("_" + seat) && n.length() > seat.length() + 1
-                    && n.substring(0, n.length() - seat.length() - 1)
-                            .matches("[a-z0-9_.-]+")) {
-                return seat;
+        // Scanned in place, allocating nothing: CitArmorTextures asks
+        // this for every named sheet on every armor layer ask, so the
+        // lowered copy, seat list, "_" + seat strings, material
+        // substring and regex compile this used to build per entry
+        // were per-frame garbage for a fixed four-seat suffix test.
+        String seat = layerSeat(name, "layer_1_overlay");
+        if (seat == null) {
+            seat = layerSeat(name, "layer_2_overlay");
+        }
+        if (seat == null) {
+            seat = layerSeat(name, "layer_1");
+        }
+        if (seat == null) {
+            seat = layerSeat(name, "layer_2");
+        }
+        return seat;
+    }
+
+    /** {@code seat} when {@code name} is {@code <material>_<seat>}, else null. */
+    private static String layerSeat(String name, String seat) {
+        int material = name.length() - seat.length() - 1;
+        if (material < 1 || name.charAt(material) != '_') {
+            return null;
+        }
+        for (int i = 0; i < seat.length(); i++) {
+            if (asciiLower(name.charAt(material + 1 + i)) != seat.charAt(i)) {
+                return null;
             }
         }
-        return null;
+        for (int i = 0; i < material; i++) {
+            char c = asciiLower(name.charAt(i));
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+                    || c == '_' || c == '.' || c == '-')) {
+                return null;
+            }
+        }
+        return seat;
     }
 
     /** Valid named layer sheets by full {@code <material>_layer_N[_overlay]} name. */
