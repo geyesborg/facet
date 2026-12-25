@@ -113,26 +113,57 @@ record BufferBlendDirective(String key, String value, String program, BufferBlen
 	}
 
 	private static GlBlendState parseFactors(String key, String value) {
-		String[] factors = asciiStrip(value).split("\\s+");
-		if (factors.length != 4) {
+		// Scan the factor runs in place instead of stripping a copy and
+		// compiling a regex split per directive: the ASCII whitespace
+		// set above is exactly the split's \\s set, so the factors are
+		// the maximal non-whitespace runs, in order. Only the four kept
+		// factors are substringed; a wrong count substrings none. The
+		// empty/all-whitespace value still reports one factor, as the
+		// stripped split of "" did, and Unicode/control padding stays
+		// inside its token and warn-and-drops as before.
+		int count = 0;
+		int start0 = -1, end0 = -1, start1 = -1, end1 = -1;
+		int start2 = -1, end2 = -1, start3 = -1, end3 = -1;
+		int i = 0;
+		while (i < value.length()) {
+			while (i < value.length() && isAsciiWhitespace(value.charAt(i))) {
+				i++;
+			}
+			if (i >= value.length()) {
+				break;
+			}
+			int start = i;
+			while (i < value.length() && !isAsciiWhitespace(value.charAt(i))) {
+				i++;
+			}
+			switch (count) {
+				case 0 -> { start0 = start; end0 = i; }
+				case 1 -> { start1 = start; end1 = i; }
+				case 2 -> { start2 = start; end2 = i; }
+				case 3 -> { start3 = start; end3 = i; }
+				default -> { }
+			}
+			count++;
+		}
+		if (count != 4) {
 			ShaderLogger.LOGGER.warn("Dropping blend directive '{}': expected four factors, found {} in '{}'",
-				key, factors.length, value);
+				key, count == 0 ? 1 : count, value);
 			return null;
 		}
 
-		int srcRgb = factorId(key, factors[0]);
+		int srcRgb = factorId(key, value.substring(start0, end0));
 		if (srcRgb == UNKNOWN_FACTOR) {
 			return null;
 		}
-		int dstRgb = factorId(key, factors[1]);
+		int dstRgb = factorId(key, value.substring(start1, end1));
 		if (dstRgb == UNKNOWN_FACTOR) {
 			return null;
 		}
-		int srcAlpha = factorId(key, factors[2]);
+		int srcAlpha = factorId(key, value.substring(start2, end2));
 		if (srcAlpha == UNKNOWN_FACTOR) {
 			return null;
 		}
-		int dstAlpha = factorId(key, factors[3]);
+		int dstAlpha = factorId(key, value.substring(start3, end3));
 		return dstAlpha == UNKNOWN_FACTOR ? null : new GlBlendState(srcRgb, dstRgb, srcAlpha, dstAlpha);
 	}
 
