@@ -36,6 +36,29 @@ public record VertexBindingSpan(long bufferHandle, long offsetBytes, int strideB
         if (vertexCount < 0) {
             throw new IllegalArgumentException("vertexCount must not be negative");
         }
+        if (attribs != null) {
+            int previousLocation = -1;
+            for (DirectGlVulkanSink.AttribDesc attrib : attribs) {
+                if (attrib == null) {
+                    throw new IllegalArgumentException("attribs must not contain a null entry");
+                }
+                if (attrib.location() < 0) {
+                    throw new IllegalArgumentException(
+                            "attrib location must not be negative: " + attrib.location());
+                }
+                if (attrib.location() <= previousLocation) {
+                    throw new IllegalArgumentException(
+                            "attribs must be in strictly ascending location order, one entry per"
+                                    + " location: " + attrib.location() + " after " + previousLocation);
+                }
+                if (attrib.vkFormat() <= 0) {
+                    throw new IllegalArgumentException(
+                            "attrib vkFormat must name a Vulkan format, not VK_FORMAT_UNDEFINED: "
+                                    + attrib.vkFormat() + " at location " + attrib.location());
+                }
+                previousLocation = attrib.location();
+            }
+        }
     }
 
     /** The byte length of the span. */
