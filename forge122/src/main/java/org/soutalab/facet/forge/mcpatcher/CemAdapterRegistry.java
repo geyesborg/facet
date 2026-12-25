@@ -60,8 +60,33 @@ public final class CemAdapterRegistry {
     /** One registered kind: CEM part id -&gt; vanilla ModelRenderer field name. */
     public record Adapter(String modelName, Map<String, String> partFields) {
         public Adapter {
+            Objects.requireNonNull(partFields, "partFields");
+            // A null or blank part id / field name can never resolve, and a null
+            // field name does worse than miss: resolveParts dereferences it, so
+            // one such entry would throw out of every sharedAdapter pick instead
+            // of staying failure-isolated to its own kind. Refuse the entry here,
+            // where the table is frozen, so no seat can file one.
+            for (Map.Entry<String, String> part : partFields.entrySet()) {
+                if (part.getKey() == null || isAsciiBlank(part.getKey())
+                        || part.getValue() == null || isAsciiBlank(part.getValue())) {
+                    throw new IllegalArgumentException(
+                            "CEM part id and field name must not be blank for model " + modelName);
+                }
+            }
             partFields = Collections.unmodifiableMap(new LinkedHashMap<>(partFields));
         }
+    }
+
+    // Name whitespace is ASCII, as at the other name seats: a Unicode-space-only
+    // name is a literal name that misses its lookup, not a blank one.
+    private static boolean isAsciiBlank(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != '\u000b' && c != '\u000c') {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static final Map<String, Adapter> BY_MODEL_NAME = new LinkedHashMap<>();
@@ -240,13 +265,19 @@ public final class CemAdapterRegistry {
      * register once: re-registering either would overwrite one table while
      * the other kept the first pairing, so entity lookup, {@link #adapters()}
      * and the shared-adapter candidates would disagree about the kind. A
-     * duplicate (or a null argument) is refused before either table changes.
+     * duplicate (or a null or blank argument) is refused before either table changes.
      */
     public static void register(String modelName, Class<? extends EntityLivingBase> entityClass,
             Map<String, String> partFields) {
         Objects.requireNonNull(modelName, "modelName");
         Objects.requireNonNull(entityClass, "entityClass");
         Objects.requireNonNull(partFields, "partFields");
+        if (isAsciiBlank(modelName)) {
+            // A blank model name is no .jem file stem: it can never be looked
+            // up, but registering it would still claim the entity class, so the
+            // kind's real registration would then be refused as a duplicate.
+            throw new IllegalArgumentException("CEM model name must not be blank");
+        }
         if (BY_MODEL_NAME.containsKey(modelName)) {
             throw new IllegalStateException("CEM adapter already registered for model " + modelName);
         }
