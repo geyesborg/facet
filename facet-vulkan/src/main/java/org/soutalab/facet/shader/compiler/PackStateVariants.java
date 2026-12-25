@@ -44,6 +44,12 @@ public final class PackStateVariants {
             return;
         }
         baseModules.put(programName, new BaseModule(baseFragWords, loweredFragment));
+        // Re-registration replaces the base (the half-res recompile seat
+        // re-registers its pass key and the later registration must win),
+        // so variants folded from the previous base are stale: drop the
+        // key's cached variants with it and let the next ask refold from
+        // the new base. Other keys' variants are untouched.
+        variants.remove(programName);
     }
 
     public boolean isRegistered(String programName) {
