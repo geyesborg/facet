@@ -446,7 +446,7 @@ public final class ModGlslTranslator {
     private static final Pattern CONDITION_HEX_DIGITS = Pattern.compile("[0-9a-fA-F]+");
     /** The digits a leading-zero (octal) condition number may carry. */
     private static final Pattern CONDITION_OCTAL_DIGITS = Pattern.compile("[0-7]+");
-    /** The digits a decimal condition number may carry. */
+    /** The digits a decimal condition number or a leading-zero initializer may carry. */
     private static final Pattern CONDITION_DECIMAL_DIGITS = Pattern.compile("[0-9]+");
     /** A block comment inside interface-block member text, dropped for the agreement form. */
     private static final Pattern BLOCK_MEMBER_BLOCK_COMMENT = Pattern.compile("(?s)/\\*.*?\\*/");
@@ -5731,7 +5731,7 @@ public final class ModGlslTranslator {
             if (body.endsWith("u") || body.endsWith("U")) {
                 body = body.substring(0, body.length() - 1);
             }
-            if (body.length() > 1 && body.startsWith("0") && body.matches("[0-9]+")) {
+            if (body.length() > 1 && body.startsWith("0") && CONDITION_DECIMAL_DIGITS.matcher(body).matches()) {
                 long v = Long.parseLong(body, 8);
                 return (float) (text.startsWith("-") ? -v : v);
             }
