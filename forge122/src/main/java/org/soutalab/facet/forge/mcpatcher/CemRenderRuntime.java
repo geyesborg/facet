@@ -225,14 +225,21 @@ public final class CemRenderRuntime {
                 .build();
         program.updateAll(entry.state(), ctx);
 
-        Map<String, WeakReference<ModelRenderer>> parts = PART_CACHE.computeIfAbsent(model, m -> {
-            Map<String, ModelRenderer> resolved = CemAdapterRegistry.resolveParts(m, adapter);
-            Map<String, WeakReference<ModelRenderer>> weak = new LinkedHashMap<>(resolved.size());
+        // Get-first instead of computeIfAbsent: this runs per CEM entity per frame and the
+        // steady state is always a hit, so the capturing mapping lambda would allocate on
+        // every call for a branch that is almost never taken. Stored values are never null
+        // (an empty resolved table stores an empty map, which isCemDriven relies on), so a
+        // null get is exactly "absent"; the miss path resolves before storing, as before,
+        // and applyLocked's lock makes the get/put pair atomic against other callers.
+        Map<String, WeakReference<ModelRenderer>> parts = PART_CACHE.get(model);
+        if (parts == null) {
+            Map<String, ModelRenderer> resolved = CemAdapterRegistry.resolveParts(model, adapter);
+            parts = new LinkedHashMap<>(resolved.size());
             for (Map.Entry<String, ModelRenderer> e : resolved.entrySet()) {
-                weak.put(e.getKey(), new WeakReference<>(e.getValue()));
+                parts.put(e.getKey(), new WeakReference<>(e.getValue()));
             }
-            return weak;
-        });
+            PART_CACHE.put(model, parts);
+        }
         CemState state = entry.state();
         for (CemProgram.PartSlot slot : program.parts()) {
             if (!slot.vanilla()) {
