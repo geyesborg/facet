@@ -375,14 +375,25 @@ public final class LodDiskStore {
             if (id < 0 || id > LodPalette.MAX_MATERIALS) {
                 return null;
             }
+            if (spanFlags < 0 || spanFlags > 0x1FF || materialClass < 0 || materialClass > 0xFF) {
+                // Snapshot entry does not fit the packed span/quad fields: refuse the
+                // whole chunk so the caller regenerates it instead of aliasing a material.
+                return null;
+            }
             if (remap != null && id > 0) {
                 if (id >= remap.length) {
                     int oldLength = remap.length;
                     remap = Arrays.copyOf(remap, id + 1);
                     Arrays.fill(remap, oldLength, remap.length, -1);
                 }
-                remap[id] = targetPalette.findOrRegisterSynthetic(
+                int remapped = targetPalette.findOrRegisterSynthetic(
                         rgb24, alpha6, spanFlags, materialClass, usesBiomeTint);
+                if (remapped == LodPalette.AIR_ID) {
+                    // Target palette is full and this material is not already in it:
+                    // refuse the chunk instead of rewriting its spans to stored air.
+                    return null;
+                }
+                remap[id] = remapped;
             }
         }
         int width = buf.getInt();

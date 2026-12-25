@@ -64,12 +64,29 @@ public final class LodPalette {
         entries[0] = new Entry(0, 0, 0, 0, LodQuad.MATERIAL_SOLID, false);
     }
 
-    /** Registers a synthetic material entry directly (used by unit tests and offline tools). */
+    /**
+     * Registers a synthetic material entry directly (used by unit tests and offline tools).
+     * <p>
+     * {@code spanFlags} must fit the 9-bit flag field of a {@link ColumnarSpan} and
+     * {@code materialClass} the 8-bit class field of a {@link LodQuad}; wider values would
+     * be masked downstream and alias a different material, so they are refused. When the
+     * palette is full this returns {@link #AIR_ID} (excluded, like decoration) instead of
+     * aliasing material 1; a tuple already registered still resolves through
+     * {@link #findOrRegisterSynthetic} at the cap.
+     */
     public synchronized int registerSynthetic(int rgb24, int alpha6, int spanFlags,
                                               int materialClass, boolean usesBiomeTint) {
+        if (spanFlags < 0 || spanFlags > 0x1FF) {
+            throw new IllegalArgumentException(
+                    "spanFlags = " + spanFlags + " is outside 0..511");
+        }
+        if (materialClass < 0 || materialClass > 0xFF) {
+            throw new IllegalArgumentException(
+                    "materialClass = " + materialClass + " is outside 0..255");
+        }
         int id = count;
         if (id >= MAX_MATERIALS) {
-            return 1;
+            return AIR_ID;
         }
         if (id >= entries.length) {
             entries = Arrays.copyOf(entries, Math.min(MAX_MATERIALS + 1, entries.length * 2));
