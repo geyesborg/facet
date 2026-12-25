@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -63,14 +64,14 @@ class CloudR3BracketTest {
 
     @Test void cloudR3NamesStayOutOfEverySubtractionSet() throws Exception {
         String[][] buckets = (String[][]) field(FrameBudgetTimings.class, "OTHER_BUCKETS");
-        String[] worldPassMembers = (String[]) field(FrameBudgetTimings.class, "WORLD_PASS_MEMBERS");
+        List<?> worldPassMembers = (List<?>) field(FrameBudgetTimings.class, "WORLD_PASS_MEMBERS");
         for (String name : CLOUD_R3) {
             for (String[] bucket : buckets) {
                 for (String member : bucket) {
                     assertNotEquals(member, name, name + " must not join an other-split bucket");
                 }
             }
-            for (String member : worldPassMembers) {
+            for (Object member : worldPassMembers) {
                 assertNotEquals(member, name, name + " must not join the world-pass members");
             }
         }
