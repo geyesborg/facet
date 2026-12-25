@@ -37,6 +37,16 @@ public final class GlVertexLayout {
     /** One layout: its format id, its stride and its fields in storage order. */
     public record Layout(int formatId, int strideBytes, List<FieldSpec> fields) {
 
+        public Layout {
+            // Snapshot the field table: layout() hands out the shared
+            // BY_ID entries, so a retained caller list would let one
+            // producer move a layout every later repack reads, and
+            // fields() would hand that same live list to every holder.
+            // The built-in table already passes List.of; this makes the
+            // freeze the record's contract instead of producer discipline.
+            fields = List.copyOf(fields);
+        }
+
         /** The spec of one semantic field, or null when the layout does not carry it. */
         public FieldSpec field(Field field) {
             for (FieldSpec spec : fields) {
