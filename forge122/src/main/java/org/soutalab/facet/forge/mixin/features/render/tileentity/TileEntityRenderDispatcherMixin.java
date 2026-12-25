@@ -123,8 +123,14 @@ public class TileEntityRenderDispatcherMixin {
     @Unique
     private static org.soutalab.facet.shader.block_rendering.BlockRenderingSettings facet$idMemoSettings;
 
+    // The inner table is primitive: the memo is probed for every tile entity rendered while a
+    // pack's block settings are installed, so a boxed HashMap<Integer, Integer> paid a hash-node
+    // probe and an Integer unbox per tile entity per frame. Int2IntOpenHashMap's absent answer
+    // is 0, and 0 is a resolvable block id, so a 0 answer is confirmed with containsKey - the
+    // only case that pays the second probe; -1 (unmapped) and every other id answer in one.
     @Unique
-    private static final java.util.Map<net.minecraft.block.Block, java.util.Map<Integer, Integer>>
+    private static final java.util.Map<net.minecraft.block.Block,
+            it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap>
             facet$idMemoByBlockMeta = new java.util.IdentityHashMap<>();
 
     @Unique
@@ -144,10 +150,11 @@ public class TileEntityRenderDispatcherMixin {
                 facet$idMemoByBlockMeta.clear();
                 facet$idMemoSettings = settings;
             } else {
-                java.util.Map<Integer, Integer> byMeta = facet$idMemoByBlockMeta.get(block);
+                it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap byMeta =
+                        facet$idMemoByBlockMeta.get(block);
                 if (byMeta != null) {
-                    Integer memo = byMeta.get(meta);
-                    if (memo != null) {
+                    int memo = byMeta.get(meta);
+                    if (memo != 0 || byMeta.containsKey(meta)) {
                         return memo;
                     }
                 }
@@ -157,9 +164,13 @@ public class TileEntityRenderDispatcherMixin {
                     new org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId(
                             name.getNamespace(), name.getPath()),
                     meta);
-            facet$idMemoByBlockMeta
-                    .computeIfAbsent(block, b -> new java.util.HashMap<>())
-                    .put(meta, resolved);
+            it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap byMeta =
+                    facet$idMemoByBlockMeta.get(block);
+            if (byMeta == null) {
+                byMeta = new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();
+                facet$idMemoByBlockMeta.put(block, byMeta);
+            }
+            byMeta.put(meta, resolved);
             return resolved;
         } catch (RuntimeException | LinkageError ignored) {
             return -1;
