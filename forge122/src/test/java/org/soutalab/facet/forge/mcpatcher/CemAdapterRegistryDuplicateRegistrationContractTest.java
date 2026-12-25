@@ -21,10 +21,16 @@ class CemAdapterRegistryDuplicateRegistrationContractTest {
 
     /** Distinct entity class, never registered by the static table. */
     private static final class DuplicateNameProbe extends EntityCow {
+        DuplicateNameProbe(net.minecraft.world.World world) {
+            super(world);
+        }
     }
 
     /** Distinct entity class, only ever offered with a null argument. */
     private static final class NullArgumentProbe extends EntityCow {
+        NullArgumentProbe(net.minecraft.world.World world) {
+            super(world);
+        }
     }
 
     @Test
