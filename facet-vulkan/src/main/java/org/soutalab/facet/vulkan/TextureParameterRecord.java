@@ -143,8 +143,14 @@ public final class TextureParameterRecord {
      * {@code GL_TEXTURE_BORDER_COLOR} per texture name, the one vector pname the scalar
      * records cannot hold. A texture with no entry reads GL's initial transparent black.
      * Same cap as the scalar records; past it the call is counted as overflow.
+     * Keyed primitively like the scalar side-records beside it: the setter's cap
+     * probe, the mirror's read and {@link #forget} all name the texture by its
+     * int name, which runs past the Integer cache in any real session, so the
+     * boxed table allocated the key on every one of those probes. A stored
+     * colour is never null, so a null read still means no colour recorded.
      */
-    private final java.util.Map<Integer, float[]> borderColors = new java.util.HashMap<>();
+    private final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<float[]> borderColors =
+            new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<float[]>();
     private final java.util.concurrent.atomic.AtomicInteger texParamCalls =
             new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.concurrent.atomic.AtomicInteger texParamUnbound =
