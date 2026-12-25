@@ -27,6 +27,8 @@ import org.soutalab.facet.shader.ShaderLogger;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 /**
  * Resolved block-id and render-layer mapping built from a shader pack's {@link IdMap}, keyed purely
@@ -526,7 +528,7 @@ public final class BlockRenderingSettings {
             boolean ignoreCase = wanted.startsWith("iregex:");
             String regex = wanted.substring(ignoreCase ? "iregex:".length() : "regex:".length());
             try {
-                return actual.matches(ignoreCase ? "(?i)" + regex : regex);
+                return compileCachedNbtRegex(regex, ignoreCase).matcher(actual).matches();
             } catch (java.util.regex.PatternSyntaxException e) {
                 // A pack typo in the predicate must fail closed, not
                 // crash entity/item resolution on the render path; no
@@ -538,6 +540,41 @@ public final class BlockRenderingSettings {
             return globMatch(wanted, actual, false);
         }
         return actual.equals(wanted);
+    }
+
+    /**
+     * Compiled {@code regex:}/{@code iregex:} NBT predicates, keyed by the
+     * pattern text itself (one map per case mode, so a hit builds no key
+     * string). This runs per NBT resolution on the render path, and the
+     * pack's pattern text never changes between resolutions, so compiling
+     * it per call repeated identical work. The cached pattern is compiled
+     * from exactly the text {@code String.matches} compiled before
+     * ({@code (?i)} prefixed for {@code iregex:}), so rulings cannot
+     * drift, inline flag groups included. An invalid pattern throws
+     * before anything is cached and fails closed at the caller, exactly
+     * as before. The cap only bounds accumulation across pack switches:
+     * clearing costs a recompile, never a different result, so there is
+     * nothing here to keep in sync with another system. Same shape as
+     * {@code CitMatcher}'s compiled-pattern cache.
+     */
+    private static final ConcurrentHashMap<String, Pattern> NBT_REGEX_PATTERNS =
+            new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Pattern> NBT_REGEX_PATTERNS_IGNORE_CASE =
+            new ConcurrentHashMap<>();
+
+    private static Pattern compileCachedNbtRegex(String regex, boolean ignoreCase) {
+        ConcurrentHashMap<String, Pattern> cache =
+                ignoreCase ? NBT_REGEX_PATTERNS_IGNORE_CASE : NBT_REGEX_PATTERNS;
+        Pattern cached = cache.get(regex);
+        if (cached != null) {
+            return cached;
+        }
+        Pattern compiled = Pattern.compile(ignoreCase ? "(?i)" + regex : regex);
+        if (cache.size() >= 512) {
+            cache.clear();
+        }
+        cache.putIfAbsent(regex, compiled);
+        return compiled;
     }
 
     /**
