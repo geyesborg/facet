@@ -73,15 +73,15 @@ public final class UploadBudgetLedger {
         long overrun = 0L;
         if (this.budgetBytes > 0L) {
             long overBefore = Math.max(0L, this.windowBytes - this.budgetBytes);
-            this.windowBytes += bytes;
+            this.windowBytes = saturatingAdd(this.windowBytes, bytes);
             long overAfter = Math.max(0L, this.windowBytes - this.budgetBytes);
             overrun = overAfter - overBefore;
             this.windowOverrunBytes = overAfter;
         } else {
-            this.windowBytes += bytes;
+            this.windowBytes = saturatingAdd(this.windowBytes, bytes);
         }
-        this.totalFlushedBytes += bytes;
-        this.totalOverrunBytes += overrun;
+        this.totalFlushedBytes = saturatingAdd(this.totalFlushedBytes, bytes);
+        this.totalOverrunBytes = saturatingAdd(this.totalOverrunBytes, overrun);
         return overrun;
     }
 
@@ -96,7 +96,7 @@ public final class UploadBudgetLedger {
             return false;
         }
         long inWindow = frameKey == this.windowKey ? this.windowBytes : 0L;
-        return inWindow + bytes > this.budgetBytes;
+        return bytes > this.budgetBytes - inWindow;
     }
 
     /**
@@ -107,13 +107,13 @@ public final class UploadBudgetLedger {
      */
     public boolean noteDeferred(long bytes) {
         requireNonNegativeBytes(bytes);
-        if (this.deferredCapBytes > 0L && this.deferredOutstandingBytes + bytes > this.deferredCapBytes) {
-            this.deferredCapForce++;
+        if (this.deferredCapBytes > 0L && bytes > this.deferredCapBytes - this.deferredOutstandingBytes) {
+            this.deferredCapForce = saturatingAdd(this.deferredCapForce, 1L);
             return false;
         }
-        this.deferredOutstandingBytes += bytes;
-        this.deferredTotalBytes += bytes;
-        this.deferredCount++;
+        this.deferredOutstandingBytes = saturatingAdd(this.deferredOutstandingBytes, bytes);
+        this.deferredTotalBytes = saturatingAdd(this.deferredTotalBytes, bytes);
+        this.deferredCount = saturatingAdd(this.deferredCount, 1L);
         return true;
     }
 
@@ -132,6 +132,15 @@ public final class UploadBudgetLedger {
         if (bytes < 0L) {
             throw new IllegalArgumentException("bytes must not be negative, got " + bytes);
         }
+    }
+
+    /**
+     * Byte accounts only ever grow by non-negative counts, so a sum that would pass
+     * {@link Long#MAX_VALUE} saturates there instead of wrapping negative: a wrapped window
+     * would read as under budget and a wrapped backlog as cap room it never freed.
+     */
+    private static long saturatingAdd(long account, long bytes) {
+        return bytes > Long.MAX_VALUE - account ? Long.MAX_VALUE : account + bytes;
     }
 
     /** {@return the per-window byte budget, or {@code <= 0} when unlimited}. */
