@@ -134,16 +134,19 @@ public final class ColumnarSpan {
     }
 
     public static int unpackR8(int rgb15) {
+        requireRange("rgb15", rgb15, 0, 0x7FFF);
         int r5 = rgb15 & 0x1F;
         return (r5 << 3) | (r5 >>> 2);
     }
 
     public static int unpackG8(int rgb15) {
+        requireRange("rgb15", rgb15, 0, 0x7FFF);
         int g5 = (rgb15 >>> 5) & 0x1F;
         return (g5 << 3) | (g5 >>> 2);
     }
 
     public static int unpackB8(int rgb15) {
+        requireRange("rgb15", rgb15, 0, 0x7FFF);
         int b5 = (rgb15 >>> 10) & 0x1F;
         return (b5 << 3) | (b5 >>> 2);
     }
