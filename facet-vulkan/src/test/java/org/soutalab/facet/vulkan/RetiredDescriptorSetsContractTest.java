@@ -7,6 +7,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -31,6 +32,28 @@ class RetiredDescriptorSetsContractTest {
         assertArrayEquals(new long[] {7L, 9L}, byPool.get(100L), "pool 100 gets its two sets in order");
         assertArrayEquals(new long[] {7L}, byPool.get(200L), "pool 200 gets its own 7, not pool 100's");
         assertTrue(retired.drainGrouped().isEmpty(), "a second drain has nothing left to hand off");
+    }
+
+    @Test
+    @DisplayName("a null pool or set handle is refused by name and stores nothing")
+    void nullHandlesAreRefused() {
+        RetiredDescriptorSets retired = new RetiredDescriptorSets();
+        assertThrows(IllegalArgumentException.class, () -> retired.add(0L, 7L),
+                "VK_NULL_HANDLE is not a pool the free can be addressed to");
+        assertThrows(IllegalArgumentException.class, () -> retired.add(100L, 0L),
+                "VK_NULL_HANDLE is not a set the free can hand back");
+        assertEquals(0, retired.size(), "a refused pair is not stored");
+        retired.add(100L, 7L);
+        assertArrayEquals(new long[] {7L}, retired.drainGrouped().get(100L),
+                "a real pair still retires and drains");
+
+        VulkanImmediateTextureRecordsPipeline.RetiredDescriptorSets twin =
+                new VulkanImmediateTextureRecordsPipeline.RetiredDescriptorSets();
+        assertThrows(IllegalArgumentException.class, () -> twin.add(0L, 7L),
+                "the textured twin refuses a null pool the same way");
+        assertThrows(IllegalArgumentException.class, () -> twin.add(100L, 0L),
+                "the textured twin refuses a null set the same way");
+        assertEquals(0, twin.size(), "a refused twin pair is not stored");
     }
 
     @Test
