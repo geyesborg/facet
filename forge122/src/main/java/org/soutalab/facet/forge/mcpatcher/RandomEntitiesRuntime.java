@@ -4,6 +4,8 @@ import java.lang.ref.WeakReference;
 import java.util.HashMap;
 import java.util.Map;
 
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.entity.monster.EntityZombieVillager;
 import net.minecraft.entity.passive.EntityVillager;
@@ -40,7 +42,12 @@ public final class RandomEntitiesRuntime {
 
     private static volatile MobPackScanner.Index mobIndex = MobPackScanner.Index.EMPTY;
     private static final RandomEntityCache<ResourceLocation> TEXTURE_CACHE = new RandomEntityCache<>();
-    private static final Map<Integer, ExtraInfo> EXTRA_INFO = new HashMap<>();
+    // Primitive entity-id keys (#1822 seat 83): resolve() probes this table
+    // per living entity per frame whenever the pack varies its texture, and
+    // entity ids run well past the Integer cache, so the boxed map allocated
+    // the key on every probe. Answers, pruning and clearing are unchanged.
+    private static final Int2ObjectOpenHashMap<ExtraInfo> EXTRA_INFO =
+            new Int2ObjectOpenHashMap<>();
     private static final Map<ResourceLocation, MobPackScanner.MobAsset> ASSET_CACHE = new HashMap<>();
 
     /**
