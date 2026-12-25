@@ -3,7 +3,6 @@ package org.soutalab.facet.vulkan;
 import org.soutalab.facet.vulkan.shader.ModShaderCompiler;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -231,7 +230,7 @@ public final class NativePassRegistry {
         this.targetRegistry = targetRegistry;
         this.compiler = compiler != null ? compiler : ModShaderCompiler::compile;
         for (PassStage stage : PassStage.values()) {
-            this.passesByStage.put(stage, new ArrayList<>());
+            this.passesByStage.put(stage, List.of());
         }
     }
 
@@ -287,7 +286,14 @@ public final class NativePassRegistry {
 
         RegisteredPass registered = new RegisteredPass(spec, vertexSpirv, fragmentSpirv, failure);
         this.passes.put(spec.name(), registered);
-        this.passesByStage.get(spec.stage()).add(registered);
+        // Copy-on-write: the stage table handed to the executor is an
+        // immutable snapshot, replaced whole here (register is a cold
+        // path) instead of mutated under a reader. passesFor used to
+        // return an unmodifiable view of this live list, so a list a
+        // caller held grew on the next register and emptied on clear.
+        List<RegisteredPass> stagePasses = new ArrayList<>(this.passesByStage.get(spec.stage()));
+        stagePasses.add(registered);
+        this.passesByStage.put(spec.stage(), List.copyOf(stagePasses));
         this.claimedOutputs.add(spec.outputTarget());
 
         if (registered.compiled()) {
@@ -307,11 +313,18 @@ public final class NativePassRegistry {
         return stage != null && !this.passesByStage.get(stage).isEmpty();
     }
 
+    /**
+     * The stage's passes in registration order, as an immutable snapshot:
+     * a later {@link #register} or {@link #clear()} replaces the table
+     * instead of moving a list a caller already holds, so the executor's
+     * per-frame iteration allocates nothing and cannot meet a
+     * concurrent modification from the registry's own writes.
+     */
     public List<RegisteredPass> passesFor(PassStage stage) {
         if (stage == null) {
-            return Collections.emptyList();
+            return List.of();
         }
-        return Collections.unmodifiableList(this.passesByStage.get(stage));
+        return this.passesByStage.get(stage);
     }
 
     public RegisteredPass pass(String name) {
@@ -364,8 +377,8 @@ public final class NativePassRegistry {
 
     public void clear() {
         this.passes.clear();
-        for (List<RegisteredPass> list : this.passesByStage.values()) {
-            list.clear();
+        for (PassStage stage : PassStage.values()) {
+            this.passesByStage.put(stage, List.of());
         }
         this.claimedOutputs.clear();
         this.compiledPrograms = 0;
