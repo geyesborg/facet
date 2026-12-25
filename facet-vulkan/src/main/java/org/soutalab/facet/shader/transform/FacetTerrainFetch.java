@@ -181,12 +181,27 @@ public final class FacetTerrainFetch {
         if (transformedVertexBody == null || transformedVertexBody.isEmpty()) {
             return FetchUsage.ALL;
         }
-        String stripped = INIT_FN_PATTERN.matcher(transformedVertexBody).replaceAll("");
-        stripped = LIGHT_DECL_PATTERN.matcher(stripped).replaceAll("");
-        boolean color = COLOR_USE_PATTERN.matcher(stripped).find();
-        boolean texCoord = TEXCOORD_USE_PATTERN.matcher(stripped).find();
-        boolean lightCoord = LIGHT_USE_PATTERN.matcher(stripped).find();
-        boolean normal = NORMAL_USE_PATTERN.matcher(stripped).find();
+        // Every pattern below requires its literal, so an absent literal proves
+        // the scan cannot match: skip the full-source replaceAll copies and the
+        // regex finds in that case. When the literal is present the original
+        // pattern still decides (longer names like facet_Color2 stay unmatched).
+        String stripped = transformedVertexBody;
+        if (stripped.contains("facet_terrain_init")) {
+            stripped = INIT_FN_PATTERN.matcher(stripped).replaceAll("");
+        }
+        if (stripped.contains("iris_LightTexCoord")) {
+            stripped = LIGHT_DECL_PATTERN.matcher(stripped).replaceAll("");
+        }
+        boolean color = stripped.contains("facet_Color")
+                && COLOR_USE_PATTERN.matcher(stripped).find();
+        boolean texCoord = stripped.contains("facet_TexCoord")
+                && TEXCOORD_USE_PATTERN.matcher(stripped).find();
+        boolean lightCoord = (stripped.contains("iris_LightTexCoord")
+                || stripped.contains("facet_LightCoord"))
+                && LIGHT_USE_PATTERN.matcher(stripped).find();
+        boolean normal = (stripped.contains("facet_Normal")
+                || stripped.contains("facet_fetchTangent"))
+                && NORMAL_USE_PATTERN.matcher(stripped).find();
         boolean ao = !shadowPass && (color || lightCoord);
         return new FetchUsage(color, texCoord, lightCoord, normal, ao);
     }
