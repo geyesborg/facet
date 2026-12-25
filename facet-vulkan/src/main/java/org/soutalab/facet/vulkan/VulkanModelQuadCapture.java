@@ -34,8 +34,9 @@ public final class VulkanModelQuadCapture {
     private static final int REFUSED_UNKNOWN_LIST = 0;
     private static final int REFUSED_UNKNOWN_TEXTURE = 1;
     private static final int REFUSED_DEGENERATE = 2;
-    private static final String[] REFUSAL_NAMES = { "unknown-list", "unknown-texture", "degenerate-quad" };
-    private static final long[] REFUSALS = new long[REFUSAL_NAMES.length];
+    static final java.util.List<String> REFUSAL_NAMES =
+            java.util.List.of("unknown-list", "unknown-texture", "degenerate-quad");
+    private static final long[] REFUSALS = new long[REFUSAL_NAMES.size()];
     /** One print per reason is the whole story; the counters carry the rest. */
     private static final it.unimi.dsi.fastutil.ints.IntOpenHashSet REFUSAL_REPORTED =
             new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
@@ -475,7 +476,7 @@ public final class VulkanModelQuadCapture {
     private static void facet$refuse(int reason, String detail, int count) {
         REFUSALS[reason]++;
         if (REFUSAL_REPORTED.add(reason)) {
-            System.out.println("[Facet] FACET_MODEL_QUAD_REFUSED reason=" + REFUSAL_NAMES[reason] + " " + detail
+            System.out.println("[Facet] FACET_MODEL_QUAD_REFUSED reason=" + REFUSAL_NAMES.get(reason) + " " + detail
                     + " vertices=" + count + " callSite=" + facet$callSite(4)
                     + " (kept out of the census: " + refusals() + ")");
         }
