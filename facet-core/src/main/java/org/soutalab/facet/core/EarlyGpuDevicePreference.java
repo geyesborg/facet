@@ -368,9 +368,64 @@ public final class EarlyGpuDevicePreference {
             }
             String literal = this.text.substring(start, this.index);
             if (!literal.equals("true") && !literal.equals("false") && !literal.equals("null")
-                    && !literal.matches("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?")) {
+                    && !isNumberLiteral(literal)) {
                 throw new Malformed();
             }
+        }
+
+        /**
+         * Whether {@code literal} is a JSON number, exactly the grammar
+         * {@code -?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?} the old
+         * {@code String.matches} check compiled a regex for on every skipped
+         * literal. Scanned by hand so skipping a config's numbers at boot
+         * compiles nothing.
+         */
+        private static boolean isNumberLiteral(String literal) {
+            int length = literal.length();
+            int i = 0;
+            if (i < length && literal.charAt(i) == '-') {
+                i++;
+            }
+            if (i >= length) {
+                return false;
+            }
+            char first = literal.charAt(i);
+            if (first == '0') {
+                i++;
+            } else if (first >= '1' && first <= '9') {
+                i++;
+                while (i < length && isDigit(literal.charAt(i))) {
+                    i++;
+                }
+            } else {
+                return false;
+            }
+            if (i < length && literal.charAt(i) == '.') {
+                i++;
+                if (i >= length || !isDigit(literal.charAt(i))) {
+                    return false;
+                }
+                while (i < length && isDigit(literal.charAt(i))) {
+                    i++;
+                }
+            }
+            if (i < length && (literal.charAt(i) == 'e' || literal.charAt(i) == 'E')) {
+                i++;
+                if (i < length && (literal.charAt(i) == '+' || literal.charAt(i) == '-')) {
+                    i++;
+                }
+                if (i >= length || !isDigit(literal.charAt(i))) {
+                    return false;
+                }
+                while (i < length && isDigit(literal.charAt(i))) {
+                    i++;
+                }
+            }
+            return i == length;
+        }
+
+        private static boolean isDigit(char c) {
+            return c >= '0' && c <= '9';
         }
 
         private String readString() throws Malformed {
