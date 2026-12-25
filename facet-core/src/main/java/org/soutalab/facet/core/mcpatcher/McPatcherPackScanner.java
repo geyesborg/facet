@@ -70,6 +70,22 @@ public final class McPatcherPackScanner {
     }
 
     /**
+     * The fixed-name colormap channels in declaration order.
+     * {@code Channel.values()} clones its array on every call, and the
+     * scanner asked inside its pack-load loops: once per surviving
+     * candidate in each of the 32 exactness passes per root in
+     * {@link #fixedNameColormaps}, once per colormap path in
+     * {@code consumedColormaps}, and once per scan for the declared
+     * palettes. Cache the one array
+     * instead, as {@link CustomColors} already does for its own loops.
+     * It is never returned and never written, so sharing it cannot move
+     * a channel or let a caller reorder the enum; iteration order is
+     * declaration order, exactly as each fresh clone gave.
+     * Package-private so the contract test can pin it.
+     */
+    static final CustomColors.Channel[] CHANNELS = CustomColors.Channel.values();
+
+    /**
      * Every CTM rule key a Facet consumer reads. A key outside this set
      * (a typo like {@code matchBlock=}, or a condition Facet has not
      * implemented) used to be silently ignored, so the rule applied
@@ -542,7 +558,7 @@ public final class McPatcherPackScanner {
                                             || seg[4].endsWith(".png") != exactPng) {
                                         continue;
                                     }
-                                    for (CustomColors.Channel channel : CustomColors.Channel.values()) {
+                                    for (CustomColors.Channel channel : CHANNELS) {
                                         if (isChannelColormap(seg[4], channel)
                                                 && seg[4].startsWith(channel.key + ".") == exactStem) {
                                             out.putIfAbsent(channel, path);
@@ -667,7 +683,7 @@ public final class McPatcherPackScanner {
             String[] seg = splitSlash(path);
             if (seg.length == 5 && asciiEqualsIgnoreCase(seg[0], "assets") && seg[3].equalsIgnoreCase("colormap")
                     && canonicalRoot(seg[2]) != null) {
-                for (CustomColors.Channel channel : CustomColors.Channel.values()) {
+                for (CustomColors.Channel channel : CHANNELS) {
                     if (isChannelColormap(seg[4], channel)) {
                         out.add(path);
                     }
@@ -684,7 +700,7 @@ public final class McPatcherPackScanner {
                 }
             }
             if (colorDir != null) {
-                for (CustomColors.Channel channel : CustomColors.Channel.values()) {
+                for (CustomColors.Channel channel : CHANNELS) {
                     String declared = colors.palettePath(channel);
                     if (declared != null) {
                         out.add(colorDir + declared);
