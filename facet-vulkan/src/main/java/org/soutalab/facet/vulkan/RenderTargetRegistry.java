@@ -941,7 +941,12 @@ public final class RenderTargetRegistry {
      * submit, buffer reset, a frame abandoned before submission - must not move it, or the next frame's
      * barrier names an {@code oldLayout} the image is not in.
      */
-    private final Map<Long, Map<String, Integer>> namedLayoutRecordings = new java.util.HashMap<>();
+    // Keyed primitively by command-buffer handle (#1822): the handle is a Vulkan pointer value,
+    // far past the Long cache, so the boxed table allocated a Long on every note, commit, abandon
+    // and begin probe. A recording map is never stored null, so get/remove answer recorded/absent
+    // exactly as the boxed table did; the inner per-target tables stay String-keyed as they were.
+    private final Long2ObjectOpenHashMap<Map<String, Integer>> namedLayoutRecordings =
+            new Long2ObjectOpenHashMap<>();
 
     /**
      * Clears recorded into one command buffer and not yet accepted by the queue, per named target: the frame
@@ -953,7 +958,8 @@ public final class RenderTargetRegistry {
      * target whose first clear sat in an abandoned recording would never be cleared at all
      * (lanechat #1596, the cleared-frame sibling of E2).
      */
-    private final Map<Long, Map<String, Long>> namedClearedRecordings = new java.util.HashMap<>();
+    private final Long2ObjectOpenHashMap<Map<String, Long>> namedClearedRecordings =
+            new Long2ObjectOpenHashMap<>();
 
     /**
      * Opens the named-target recording for a command buffer, dropping any uncommitted recording the
@@ -984,9 +990,12 @@ public final class RenderTargetRegistry {
         if (state == null) {
             return;
         }
-        this.namedLayoutRecordings
-                .computeIfAbsent(commandBuffer, key -> new java.util.LinkedHashMap<>())
-                .put(name, Integer.valueOf(layout));
+        Map<String, Integer> recording = this.namedLayoutRecordings.get(commandBuffer);
+        if (recording == null) {
+            recording = new java.util.LinkedHashMap<>();
+            this.namedLayoutRecordings.put(commandBuffer, recording);
+        }
+        recording.put(name, Integer.valueOf(layout));
         state.recordedLayout = layout;
     }
 
@@ -1001,9 +1010,12 @@ public final class RenderTargetRegistry {
         if (state == null) {
             return;
         }
-        this.namedClearedRecordings
-                .computeIfAbsent(commandBuffer, key -> new java.util.LinkedHashMap<>())
-                .put(name, Long.valueOf(frameSerial));
+        Map<String, Long> recording = this.namedClearedRecordings.get(commandBuffer);
+        if (recording == null) {
+            recording = new java.util.LinkedHashMap<>();
+            this.namedClearedRecordings.put(commandBuffer, recording);
+        }
+        recording.put(name, Long.valueOf(frameSerial));
         state.recordedClearedFrame = frameSerial;
     }
 
