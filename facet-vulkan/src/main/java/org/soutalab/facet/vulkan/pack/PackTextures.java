@@ -119,7 +119,7 @@ final class PackTextures implements AutoCloseable {
      * (3 dimensionalities x 3 component classes). Prewarming every member at activation time
      * eliminates synchronous {@code submitAndWait} uploads during frame recording (P-5).
      */
-    static final PlaceholderShape[] ALL_PLACEHOLDER_SHAPES = {
+    static final List<PlaceholderShape> ALL_PLACEHOLDER_SHAPES = List.of(
             new PlaceholderShape(TextureType.TEXTURE_1D, VK_FORMAT_R8G8B8A8_UNORM),
             new PlaceholderShape(TextureType.TEXTURE_1D, VK_FORMAT_R8G8B8A8_UINT),
             new PlaceholderShape(TextureType.TEXTURE_1D, VK_FORMAT_R8G8B8A8_SINT),
@@ -128,8 +128,7 @@ final class PackTextures implements AutoCloseable {
             new PlaceholderShape(TextureType.TEXTURE_2D, VK_FORMAT_R8G8B8A8_SINT),
             new PlaceholderShape(TextureType.TEXTURE_3D, VK_FORMAT_R8G8B8A8_UNORM),
             new PlaceholderShape(TextureType.TEXTURE_3D, VK_FORMAT_R8G8B8A8_UINT),
-            new PlaceholderShape(TextureType.TEXTURE_3D, VK_FORMAT_R8G8B8A8_SINT),
-    };
+            new PlaceholderShape(TextureType.TEXTURE_3D, VK_FORMAT_R8G8B8A8_SINT));
 
     long textureVersion() {
         return textureVersion;
