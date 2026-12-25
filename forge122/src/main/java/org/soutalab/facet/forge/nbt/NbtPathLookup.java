@@ -32,17 +32,39 @@ public final class NbtPathLookup implements BlockRenderingSettings.NbtAccess {
     @Nullable
     public String get(String path) {
         NBTBase current = root;
-        for (String segment : path.split("\\.")) {
-            if (current == null) {
-                return null;
-            }
-            if (current instanceof NBTTagCompound compound) {
-                current = compound.hasKey(segment) ? compound.getTag(segment) : null;
-            } else if (current instanceof NBTTagList list) {
-                int index = listIndex(segment);
-                current = (index >= 0 && index < list.tagCount()) ? list.get(index) : null;
-            } else {
-                return null;
+        // Scan the dotted segments in place: split("\\.") compiled a
+        // regex and allocated the segment array on every lookup. The
+        // rulings are the split's exactly - trailing empty segments
+        // drop (so "ench.0.id." still lands on the leaf), an all-dots
+        // path walks zero segments and answers the root, the empty
+        // path is one empty segment, and leading/interior empty
+        // segments stay and miss as before. A segment is substringed
+        // only for a compound key; a list index parses from its bounds.
+        int limit = path.length();
+        while (limit > 0 && path.charAt(limit - 1) == '.') {
+            limit--;
+        }
+        if (limit > 0 || path.isEmpty()) {
+            int start = 0;
+            while (true) {
+                int dot = path.indexOf('.', start);
+                int end = (dot < 0 || dot >= limit) ? limit : dot;
+                if (current == null) {
+                    return null;
+                }
+                if (current instanceof NBTTagCompound compound) {
+                    String segment = path.substring(start, end);
+                    current = compound.hasKey(segment) ? compound.getTag(segment) : null;
+                } else if (current instanceof NBTTagList list) {
+                    int index = listIndex(path, start, end);
+                    current = (index >= 0 && index < list.tagCount()) ? list.get(index) : null;
+                } else {
+                    return null;
+                }
+                if (end == limit) {
+                    break;
+                }
+                start = end + 1;
             }
         }
         if (current == null) {
@@ -70,20 +92,22 @@ public final class NbtPathLookup implements BlockRenderingSettings.NbtAccess {
      * misses like {@code ench.foo.id}. Leading zeros stay, mirroring
      * the {@code tiles=}/{@code weights=} plain-digit seats.
      */
-    private static int listIndex(String segment) {
-        if (segment.isEmpty()) {
+    private static int listIndex(String path, int start, int end) {
+        if (start == end) {
             return -1;
         }
-        for (int i = 0; i < segment.length(); i++) {
-            char c = segment.charAt(i);
+        int index = 0;
+        for (int i = start; i < end; i++) {
+            char c = path.charAt(i);
             if (c < '0' || c > '9') {
                 return -1;
             }
+            int digit = c - '0';
+            if (index > (Integer.MAX_VALUE - digit) / 10) {
+                return -1;
+            }
+            index = index * 10 + digit;
         }
-        try {
-            return Integer.parseInt(segment);
-        } catch (NumberFormatException overflow) {
-            return -1;
-        }
+        return index;
     }
 }
