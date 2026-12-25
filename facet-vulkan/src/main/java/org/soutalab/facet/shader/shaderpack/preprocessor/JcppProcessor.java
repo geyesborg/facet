@@ -9,8 +9,22 @@ import org.anarres.cpp.StringLexerSource;
 import org.anarres.cpp.Token;
 
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 public class JcppProcessor {
+	// The three directive-marker rewrites in markVersionAndExtensionDirectives,
+	// compiled once instead of on every GLSL source preprocessed (one set of
+	// compiles per cache-miss shader source in a pack load). Pattern is
+	// immutable and each call takes its own Matcher, so nothing here has to
+	// stay in sync with another system; the regex texts and replacements are
+	// exactly the inline replaceAll calls they replace.
+	private static final Pattern SPACED_DIRECTIVE_PATTERN = Pattern.compile(
+			"(?m)^([ \\t]*)#[ \\t]+(version|extension)(?=[ \\t]|$)");
+	private static final Pattern VERSION_DIRECTIVE_PATTERN = Pattern.compile(
+			"#version(?=[ \\t\\r\\n\\f\\u000B]|/[*]|//|$)");
+	private static final Pattern EXTENSION_DIRECTIVE_PATTERN = Pattern.compile(
+			"#extension(?=[ \\t\\r\\n\\f\\u000B]|/[*]|//|$)");
+
 	/**
 	 * Preprocesses a GLSL source identified by the content hash of the file and every file it includes.
 	 *
@@ -33,6 +47,40 @@ public class JcppProcessor {
 		return preprocessed;
 	}
 
+	/**
+	 * Normalises spaced {@code # version} / {@code # extension} spellings and
+	 * rewrites glued {@code #version} / {@code #extension} directives to the
+	 * {@code #warning} markers jcpp reports back for hoisting, in that order.
+	 * Package-private for the contract test; the patterns above are the exact
+	 * texts the inline {@code replaceAll} calls compiled per source before.
+	 */
+	static String markVersionAndExtensionDirectives(String source) {
+		// Whitespace between '#' and the directive name is legal GLSL
+		// preprocessor spelling ("# version 330") and jcpp accepts it
+		// for the directives it knows, but the marker rewrite below
+		// only matches the glued spelling, so a spaced #version or
+		// #extension reached jcpp raw and failed the whole source as
+		// an unknown directive. Normalise the spaced form at line
+		// start (where a directive must sit) to the glued form first;
+		// the word boundary keeps "# versionX" refused, and hoisting,
+		// inactive-branch and comment behaviour stay as they were.
+		source = SPACED_DIRECTIVE_PATTERN.matcher(source).replaceAll("$1#$2");
+		// The glued rewrite needs the same word boundary the spaced
+		// normalisation above has: a plain prefix replace turned a
+		// longer unknown directive into the marker warning, so
+		// "#versionX 330" hoisted as "#version X 330" and
+		// "#version330" silently repaired to "#version 330", while
+		// the spaced "# versionX" stayed refused. Only a directive
+		// name followed by whitespace, a comment, a line end or the
+		// end of the source is rewritten; a longer name reaches jcpp
+		// raw and is refused as unknown, like the spaced form.
+		source = VERSION_DIRECTIVE_PATTERN.matcher(source)
+				.replaceAll(GlslCollectingListener.VERSION_MARKER);
+		source = EXTENSION_DIRECTIVE_PATTERN.matcher(source)
+				.replaceAll(GlslCollectingListener.EXTENSION_MARKER);
+		return source;
+	}
+
 	// Derived from GlShader from Canvas, licenced under LGPL
 	public static String glslPreprocessSource(String source, Iterable<StringPair> environmentDefines) {
 		if (source.contains(GlslCollectingListener.VERSION_MARKER)
@@ -50,29 +98,7 @@ public class JcppProcessor {
 		//
 		// TODO: This allows #version to not appear as the first non-comment non-whitespace thing in the file.
 		//       That's not the behavior we want. If you're reading this, don't rely on this behavior.
-		// Whitespace between '#' and the directive name is legal GLSL
-		// preprocessor spelling ("# version 330") and jcpp accepts it
-		// for the directives it knows, but the marker rewrite below
-		// only matches the glued spelling, so a spaced #version or
-		// #extension reached jcpp raw and failed the whole source as
-		// an unknown directive. Normalise the spaced form at line
-		// start (where a directive must sit) to the glued form first;
-		// the word boundary keeps "# versionX" refused, and hoisting,
-		// inactive-branch and comment behaviour stay as they were.
-		source = source.replaceAll("(?m)^([ \\t]*)#[ \\t]+(version|extension)(?=[ \\t]|$)", "$1#$2");
-		// The glued rewrite needs the same word boundary the spaced
-		// normalisation above has: a plain prefix replace turned a
-		// longer unknown directive into the marker warning, so
-		// "#versionX 330" hoisted as "#version X 330" and
-		// "#version330" silently repaired to "#version 330", while
-		// the spaced "# versionX" stayed refused. Only a directive
-		// name followed by whitespace, a comment, a line end or the
-		// end of the source is rewritten; a longer name reaches jcpp
-		// raw and is refused as unknown, like the spaced form.
-		source = source.replaceAll("#version(?=[ \\t\\r\\n\\f\\u000B]|/[*]|//|$)",
-				GlslCollectingListener.VERSION_MARKER);
-		source = source.replaceAll("#extension(?=[ \\t\\r\\n\\f\\u000B]|/[*]|//|$)",
-				GlslCollectingListener.EXTENSION_MARKER);
+		source = markVersionAndExtensionDirectives(source);
 		source = source.replace("\u0000", "");
 
 		GlslCollectingListener listener = new GlslCollectingListener();
