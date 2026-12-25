@@ -138,15 +138,19 @@ public class GlslTransformUtils {
     }
 
     public static String renameReservedWords(String source, int targetVersion) {
-        if (!containsWholeWord(source, "sample") && !containsWholeWord(source, "new")
-            && (targetVersion < 400 || !containsWholeWord(source, "sampler"))) {
-            return source;
-        }
         for (var entry : VERSIONED_RESERVED_WORDS.entrySet()) {
             // Rename identifiers that become reserved words at or above this GLSL version
             if (targetVersion >= entry.getKey()) {
                 for (var rename : entry.getValue()) {
-                    source = rename.pattern().matcher(source).replaceAll(rename.replacement());
+                    // Each pattern only matches its needle between ASCII word
+                    // boundaries, which is exactly what containsWholeWord
+                    // checks, so an absent needle rules that regex scan out
+                    // without changing any outcome. Guarding per rename also
+                    // skips the scans for the words a shader does not use,
+                    // where a single all-absent early-out could not.
+                    if (containsWholeWord(source, rename.needle())) {
+                        source = rename.pattern().matcher(source).replaceAll(rename.replacement());
+                    }
                 }
             }
         }
@@ -179,6 +183,12 @@ public class GlslTransformUtils {
      * but a keyword from 400 on.
      */
     public static String restoreReservedWords(String source, int targetVersion) {
+        // Every restore target starts with the renamed prefix, so a source
+        // without it matched none of the replaces below and only paid for
+        // two to four full scans of the shader.
+        if (!source.contains(RENAMED_PREFIX)) {
+            return source;
+        }
         source = source.replace(RENAMED_PREFIX + "texture", "texture");
         source = source.replace(RENAMED_PREFIX + "new", "new");
         if (targetVersion < RESERVED_FROM_VERSION) {
