@@ -647,12 +647,12 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
                         VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                         VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
                 VkBufferImageCopy.Buffer uploadRegions = VkBufferImageCopy.calloc(
-                        PanoramaStageReadback.UPLOAD_READBACK_FACES.length, stack);
-                for (int slot = 0; slot < PanoramaStageReadback.UPLOAD_READBACK_FACES.length; slot++) {
+                        PanoramaStageReadback.UPLOAD_READBACK_FACES.size(), stack);
+                for (int slot = 0; slot < PanoramaStageReadback.UPLOAD_READBACK_FACES.size(); slot++) {
                     uploadRegions.get(slot).bufferOffset((long) slot * FACE_BYTES)
                             .bufferRowLength(0).bufferImageHeight(0);
                     uploadRegions.get(slot).imageSubresource().set(VK_IMAGE_ASPECT_COLOR_BIT, 0,
-                            PanoramaStageReadback.UPLOAD_READBACK_FACES[slot], 1);
+                            PanoramaStageReadback.UPLOAD_READBACK_FACES.get(slot), 1);
                     uploadRegions.get(slot).imageExtent().set(SIZE, SIZE, 1);
                 }
                 vkCmdCopyImageToBuffer(cmd, faceImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -734,7 +734,7 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
         long memory = 0;
         try {
             LongBuffer handle = stack.mallocLong(1);
-            int total = FACE_BYTES * PanoramaStageReadback.UPLOAD_READBACK_FACES.length;
+            int total = FACE_BYTES * PanoramaStageReadback.UPLOAD_READBACK_FACES.size();
             VkBufferCreateInfo bufferInfo = VkBufferCreateInfo.calloc(stack).sType$Default()
                     .size(total).usage(VK_BUFFER_USAGE_TRANSFER_DST_BIT)
                     .sharingMode(VK_SHARING_MODE_EXCLUSIVE);
@@ -767,7 +767,7 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
 
     /** Maps the K2 upload readback buffer after the submit fence; never throws into the frame path. */
     private void emitUploadReadback(MemoryStack stack) {
-        int total = FACE_BYTES * PanoramaStageReadback.UPLOAD_READBACK_FACES.length;
+        int total = FACE_BYTES * PanoramaStageReadback.UPLOAD_READBACK_FACES.size();
         boolean mapped = false;
         try {
             org.lwjgl.PointerBuffer data = stack.mallocPointer(1);
@@ -775,11 +775,11 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
                     "panorama upload readback map");
             mapped = true;
             ByteBuffer bytes = MemoryUtil.memByteBuffer(data.get(0), total);
-            for (int slot = 0; slot < PanoramaStageReadback.UPLOAD_READBACK_FACES.length; slot++) {
+            for (int slot = 0; slot < PanoramaStageReadback.UPLOAD_READBACK_FACES.size(); slot++) {
                 PanoramaStageReadback.MeanRgba mean = PanoramaStageReadback.computeMeanRgba(
                         bytes, slot * FACE_BYTES, SIZE * SIZE);
                 System.out.println(PanoramaStageReadback.formatUploadLine(
-                        PanoramaStageReadback.UPLOAD_READBACK_FACES[slot],
+                        PanoramaStageReadback.UPLOAD_READBACK_FACES.get(slot),
                         uploadedGeneration, mean));
             }
         } catch (Throwable failure) {
@@ -806,12 +806,12 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
                 VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
                 VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
         VkBufferImageCopy.Buffer regions = VkBufferImageCopy.calloc(
-                PanoramaStageReadback.DESCRIPTOR_READBACK_FACES.length, stack);
-        for (int slot = 0; slot < PanoramaStageReadback.DESCRIPTOR_READBACK_FACES.length; slot++) {
+                PanoramaStageReadback.DESCRIPTOR_READBACK_FACES.size(), stack);
+        for (int slot = 0; slot < PanoramaStageReadback.DESCRIPTOR_READBACK_FACES.size(); slot++) {
             regions.get(slot).bufferOffset((long) slot * FACE_BYTES)
                     .bufferRowLength(0).bufferImageHeight(0);
             regions.get(slot).imageSubresource().set(VK_IMAGE_ASPECT_COLOR_BIT, 0,
-                    PanoramaStageReadback.DESCRIPTOR_READBACK_FACES[slot], 1);
+                    PanoramaStageReadback.DESCRIPTOR_READBACK_FACES.get(slot), 1);
             regions.get(slot).imageExtent().set(SIZE, SIZE, 1);
         }
         vkCmdCopyImageToBuffer(cmd, boundImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -827,7 +827,7 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
         long memory = 0;
         try {
             LongBuffer handle = stack.mallocLong(1);
-            int total = FACE_BYTES * PanoramaStageReadback.DESCRIPTOR_READBACK_FACES.length;
+            int total = FACE_BYTES * PanoramaStageReadback.DESCRIPTOR_READBACK_FACES.size();
             VkBufferCreateInfo bufferInfo = VkBufferCreateInfo.calloc(stack).sType$Default()
                     .size(total).usage(VK_BUFFER_USAGE_TRANSFER_DST_BIT)
                     .sharingMode(VK_SHARING_MODE_EXCLUSIVE);
@@ -860,7 +860,7 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
 
     /** Maps the K4 descriptor readback buffer after the submit fence; never throws into the frame path. */
     private void emitDescriptorReadback(MemoryStack stack) {
-        int total = FACE_BYTES * PanoramaStageReadback.DESCRIPTOR_READBACK_FACES.length;
+        int total = FACE_BYTES * PanoramaStageReadback.DESCRIPTOR_READBACK_FACES.size();
         boolean mapped = false;
         try {
             org.lwjgl.PointerBuffer data = stack.mallocPointer(1);
@@ -871,12 +871,12 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
             int frame = ++descriptorFramesLogged;
             boolean matchesUpload = PanoramaStageReadback.descriptorMatchesUpload(
                     descriptorBoundImage, faceImage);
-            for (int slot = 0; slot < PanoramaStageReadback.DESCRIPTOR_READBACK_FACES.length; slot++) {
+            for (int slot = 0; slot < PanoramaStageReadback.DESCRIPTOR_READBACK_FACES.size(); slot++) {
                 PanoramaStageReadback.MeanRgba mean = PanoramaStageReadback.computeMeanRgba(
                         bytes, slot * FACE_BYTES, SIZE * SIZE);
                 System.out.println(PanoramaStageReadback.formatDescriptorLine(
                         frame, uploadedGeneration,
-                        PanoramaStageReadback.DESCRIPTOR_READBACK_FACES[slot],
+                        PanoramaStageReadback.DESCRIPTOR_READBACK_FACES.get(slot),
                         descriptorBoundView, descriptorBoundImage, matchesUpload, mean));
             }
         } catch (Throwable failure) {
@@ -965,7 +965,7 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
                 PanoramaStageReadback.MeanRgba mean = PanoramaStageReadback.computeMeanRgba(
                         bytes, stage * FACE_BYTES, pixels);
                 System.out.println(PanoramaStageReadback.formatLine(
-                        frame, uploadedGeneration, PanoramaStageReadback.STAGE_NAMES[stage],
+                        frame, uploadedGeneration, PanoramaStageReadback.STAGE_NAMES.get(stage),
                         SIZE, SIZE, mean));
             }
         } catch (Throwable failure) {
