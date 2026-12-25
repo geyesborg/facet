@@ -28,8 +28,82 @@ final class VanillaPostExecutor {
             "color_convolve", new Modules("post_sobel.vert", "post_color_convolve.frag", 1, true),
             "spider", new Modules("post_rotscale.vert", "post_spiderclip.frag", 2, true));
 
-    private record PipelineKey(String program, int format, int pushBytes) {}
-    private record LayoutKey(String program, boolean ubo) {}
+    // Pipeline/block tables probed per post pass per frame in prepare(). The keys are
+    // mutable so one reusable probe per table answers the hit path with no record
+    // allocation and no capturing computeIfAbsent lambda; a stored key is a fresh
+    // snapshot that is never mutated after insertion, and the probe itself is never
+    // inserted. Equality is field-for-field, exactly the records these replace
+    // (#1822 perf seat 120). Same single recording thread the plain HashMaps and
+    // run()'s reused scratch already assume.
+    static final class PipelineKey {
+        private String program;
+        private int format;
+        private int pushBytes;
+
+        PipelineKey() {}
+
+        private PipelineKey(String program, int format, int pushBytes) {
+            set(program, format, pushBytes);
+        }
+
+        PipelineKey set(String program, int format, int pushBytes) {
+            this.program = program;
+            this.format = format;
+            this.pushBytes = pushBytes;
+            return this;
+        }
+
+        PipelineKey snapshot() {
+            return new PipelineKey(program, format, pushBytes);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof PipelineKey key
+                    && format == key.format
+                    && pushBytes == key.pushBytes
+                    && Objects.equals(program, key.program);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * (31 * Objects.hashCode(program) + format) + pushBytes;
+        }
+    }
+
+    static final class LayoutKey {
+        private String program;
+        private boolean ubo;
+
+        LayoutKey() {}
+
+        private LayoutKey(String program, boolean ubo) {
+            set(program, ubo);
+        }
+
+        LayoutKey set(String program, boolean ubo) {
+            this.program = program;
+            this.ubo = ubo;
+            return this;
+        }
+
+        LayoutKey snapshot() {
+            return new LayoutKey(program, ubo);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof LayoutKey key
+                    && ubo == key.ubo
+                    && Objects.equals(program, key.program);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * Objects.hashCode(program) + Boolean.hashCode(ubo);
+        }
+    }
+
     record Target(long image, long view, int width, int height, TargetFormatClass format, int initialLayout) {}
     private record Scratch(Target target, TransientAttachmentSlab slab, TransientAttachmentSlab.Allocation allocation) {}
     record PassTargets(VanillaPostPassSpec spec, Target[] inputs, Target output) {}
@@ -41,6 +115,8 @@ final class VanillaPostExecutor {
 
     private final Map<PipelineKey, FullscreenPassPipeline> pipelines = new HashMap<>();
     private final Map<LayoutKey, SpirvBlock> blocks = new HashMap<>();
+    private final PipelineKey pipelineProbe = new PipelineKey();
+    private final LayoutKey layoutProbe = new LayoutKey();
     // Primitive-keyed (#1822 perf seat 104): allocateScratch probes this per
     // scratch target of every post run; a boxed HashMap<Integer, ...> plus a
     // capturing computeIfAbsent lambda allocated on every probe, hit or miss.
@@ -370,12 +446,18 @@ final class VanillaPostExecutor {
         VanillaPostPassSpec spec = targets.spec();
         Modules modules = PROGRAMS.get(spec.program());
         boolean ubo = usesUniformBuffer(spec.program(), spec.pushBytes(), maxPushConstants);
-        SpirvBlock pushBlock = blocks.computeIfAbsent(new LayoutKey(spec.program(), false),
-                key -> mergedBlock(modules.vertex(), modules.fragment()));
+        SpirvBlock pushBlock = blocks.get(layoutProbe.set(spec.program(), false));
+        if (pushBlock == null) {
+            pushBlock = mergedBlock(modules.vertex(), modules.fragment());
+            blocks.put(layoutProbe.snapshot(), pushBlock);
+        }
         SpirvBlock block = pushBlock;
         if (ubo) {
-            block = blocks.computeIfAbsent(new LayoutKey(spec.program(), true),
-                    key -> mergedBlock(uboVariant(modules.vertex()), uboVariant(modules.fragment())));
+            block = blocks.get(layoutProbe.set(spec.program(), true));
+            if (block == null) {
+                block = mergedBlock(uboVariant(modules.vertex()), uboVariant(modules.fragment()));
+                blocks.put(layoutProbe.snapshot(), block);
+            }
             if (!block.offsets.equals(pushBlock.offsets) || block.bytes != pushBlock.bytes) {
                 throw new Unsupported("uniform-buffer variant block differs for " + spec.program());
             }
@@ -384,14 +466,18 @@ final class VanillaPostExecutor {
         if (refusal != null) throw new Unsupported(refusal);
         int pushBytes = ubo ? 0 : spec.pushBytes();
         int format = targets.output().format().vkFormat();
-        PipelineKey key = new PipelineKey(spec.program(), format, pushBytes);
-        FullscreenPassPipeline pipeline = pipelines.computeIfAbsent(key, ignored -> new FullscreenPassPipeline(context,
-                moduleBytes(ubo ? uboVariant(modules.vertex()) : modules.vertex()),
-                moduleBytes(ubo ? uboVariant(modules.fragment()) : modules.fragment()),
-                modules.samplers(), pushBytes, ubo, false, format, VK_FORMAT_UNDEFINED,
-                VulkanColorBlendState.of(false, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE,
-                        VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, VK_BLEND_OP_ADD, 0xF),
-                false, false, VK_COMPARE_OP_ALWAYS, VulkanCullState.NONE));
+        FullscreenPassPipeline pipeline =
+                pipelines.get(pipelineProbe.set(spec.program(), format, pushBytes));
+        if (pipeline == null) {
+            pipeline = new FullscreenPassPipeline(context,
+                    moduleBytes(ubo ? uboVariant(modules.vertex()) : modules.vertex()),
+                    moduleBytes(ubo ? uboVariant(modules.fragment()) : modules.fragment()),
+                    modules.samplers(), pushBytes, ubo, false, format, VK_FORMAT_UNDEFINED,
+                    VulkanColorBlendState.of(false, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE,
+                            VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, VK_BLEND_OP_ADD, 0xF),
+                    false, false, VK_COMPARE_OP_ALWAYS, VulkanCullState.NONE);
+            pipelines.put(pipelineProbe.snapshot(), pipeline);
+        }
         long buffer = 0;
         long offset = 0;
         if (ubo) {
