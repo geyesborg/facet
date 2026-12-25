@@ -35,6 +35,19 @@ public interface LegacyNumericIdResolver {
 
     /** Resolved tokens, or the first token that refused (then {@code tokens} is empty). */
     record Resolution(List<String> tokens, String refusedToken) {
+
+        public Resolution {
+            // Freeze the tokens at construction: resolve() already
+            // copied its working list, but the record is public (a
+            // nested type of this interface), so a direct caller
+            // retained its live list and tokens() handed that same
+            // mutable table back out - producer or holder writes
+            // after construction moved the result (and its
+            // equality/hash) the scanner installs from. List.copyOf
+            // keeps token order and refuses a null list or token
+            // here instead of faulting the install.
+            tokens = List.copyOf(tokens);
+        }
     }
 
     /**
@@ -66,7 +79,7 @@ public interface LegacyNumericIdResolver {
             }
             out.add(name);
         }
-        return new Resolution(List.copyOf(out), null);
+        return new Resolution(out, null);
     }
 
     /** The numeric id a bare or {@code minecraft:}-prefixed token names, else null. */
