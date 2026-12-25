@@ -163,7 +163,9 @@ public class PropertiesPreprocessor {
 
 	/**
 	 * Trims every line, drops the empty ones and joins the rest with {@code \n} plus a trailing newline, without
-	 * allocating a list and a string per line the way the stream pipeline did.
+	 * allocating a list and a string per line the way the stream pipeline did. The trim runs on bounds in the
+	 * source itself, so a kept line costs one substring and a blank line none, instead of a substring for the
+	 * raw line plus a second one for its trimmed form.
 	 *
 	 * <p>Every separator {@code \R} matches also breaks a line here: a pack that ships a file with vertical tabs or
 	 * a Unicode line separator must split at the same places it always did.
@@ -181,15 +183,26 @@ public class PropertiesPreprocessor {
 				end++;
 			}
 
-			final String line = asciiTrim(source.substring(start, end));
+			// Properties/preprocessor whitespace is ASCII: String.trim also strips
+			// every control at or below space, which would let a control-padded
+			// directive line land as canonical while an em-space pad misses. Trim
+			// the bounds in place; only a kept line is materialised, once.
+			int lineStart = start;
+			int lineEnd = end;
+			while (lineStart < lineEnd && isAsciiWhitespace(source.charAt(lineStart))) {
+				lineStart++;
+			}
+			while (lineEnd > lineStart && isAsciiWhitespace(source.charAt(lineEnd - 1))) {
+				lineEnd--;
+			}
 
-			if (!line.isEmpty()) {
+			if (lineStart < lineEnd) {
 				if (!first) {
 					out.append('\n');
 				}
 
 				first = false;
-				out.append(cleanLine(line));
+				out.append(cleanLine(source.substring(lineStart, lineEnd)));
 			}
 
 			// \R matches \r\n as one break, so the \n must not start another empty line.
@@ -201,21 +214,6 @@ public class PropertiesPreprocessor {
 		}
 
 		return out.append('\n').toString();
-	}
-
-	// Properties/preprocessor whitespace is ASCII: String.trim also strips
-	// every control at or below space, which would let a control-padded
-	// directive line land as canonical while an em-space pad misses.
-	private static String asciiTrim(String s) {
-		int start = 0;
-		int end = s.length();
-		while (start < end && isAsciiWhitespace(s.charAt(start))) {
-			start++;
-		}
-		while (end > start && isAsciiWhitespace(s.charAt(end - 1))) {
-			end--;
-		}
-		return s.substring(start, end);
 	}
 
 	private static boolean isAsciiWhitespace(char c) {
