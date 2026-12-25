@@ -44,11 +44,12 @@ public class StringOption extends BaseOption {
 
 		// Split on whitespace runs and drop empties: a leading or doubled
 		// space in the bracket must not insert an empty allowed value the
-		// menu can cycle to (or shift the slider-range tokens).
-		String[] allowedValues = java.util.Arrays
-				.stream(comment.substring(openingBracket + 1, closingBracket).split("\\s+"))
-				.filter(value -> !value.isEmpty())
-				.toArray(String[]::new);
+		// menu can cycle to (or shift the slider-range tokens). Scanned
+		// in place: split-on-\s+-and-drop-empties is exactly the maximal
+		// non-whitespace runs, and isAsciiWhitespace below is the same
+		// ASCII set \s uses, so no bracket copy, regex compile or stream
+		// per option at pack load.
+		String[] allowedValues = bracketValues(comment, openingBracket + 1, closingBracket);
 		comment = comment.substring(0, openingBracket) + comment.substring(closingBracket + 1);
 		boolean allowedValuesContainsDefaultValue = false;
 
@@ -77,6 +78,24 @@ public class StringOption extends BaseOption {
 		}
 
 		return new StringOption(type, name, asciiTrim(comment), defaultValue, builder.build());
+	}
+
+	private static String[] bracketValues(String comment, int start, int end) {
+		java.util.ArrayList<String> values = new java.util.ArrayList<>();
+		int i = start;
+		while (i < end) {
+			while (i < end && isAsciiWhitespace(comment.charAt(i))) {
+				i++;
+			}
+			int valueStart = i;
+			while (i < end && !isAsciiWhitespace(comment.charAt(i))) {
+				i++;
+			}
+			if (valueStart < i) {
+				values.add(comment.substring(valueStart, i));
+			}
+		}
+		return values.toArray(String[]::new);
 	}
 
 	// Shaderpack whitespace is ASCII: String.trim also strips the
