@@ -117,8 +117,8 @@ class AtlasWriteJournalTest {
 
         // The colours are AARRGGBB and distinct: green for the first cell, orange for
         // the second - a wall can only show one of them, and each names a verdict.
-        assertEquals(0xFF00FF00, AtlasWriteJournal.POISON_COLORS[0]);
-        assertEquals(0xFFFF8000, AtlasWriteJournal.POISON_COLORS[1]);
+        assertEquals(0xFF00FF00, AtlasWriteJournal.POISON_COLORS.get(0).intValue());
+        assertEquals(0xFFFF8000, AtlasWriteJournal.POISON_COLORS.get(1).intValue());
     }
 
     @Test
