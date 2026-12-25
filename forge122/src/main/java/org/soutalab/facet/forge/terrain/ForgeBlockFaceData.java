@@ -3047,7 +3047,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                             (cornerUv[c * 2] - sprite.getMinU()) / du,
                             (cornerUv[c * 2 + 1] - sprite.getMinV()) / dv));
                 } else {
-                    uvs.add(org.soutalab.facet.core.geometry.GeneralQuad.FULL_SPRITE_UV_PACKED[c]);
+                    uvs.add(org.soutalab.facet.core.geometry.GeneralQuad.fullSpriteUvPacked(c));
                 }
             }
         } else {
@@ -3055,7 +3055,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 atlasUvs.add(Float.NaN);
             }
             for (int c = 0; c < 4; c++) {
-                uvs.add(org.soutalab.facet.core.geometry.GeneralQuad.FULL_SPRITE_UV_PACKED[c]);
+                uvs.add(org.soutalab.facet.core.geometry.GeneralQuad.fullSpriteUvPacked(c));
             }
             if (!spriteUsable) {
                 // No usable sprite and no readable UVs: the quad still enters the
@@ -3876,7 +3876,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             float dv = sprite == null ? 0.0f : sprite.getMaxV() - sprite.getMinV();
             for (int c = 0; c < 4; c++) {
                 dynUvs.add(sprite == null
-                        ? org.soutalab.facet.core.geometry.GeneralQuad.FULL_SPRITE_UV_PACKED[c]
+                        ? org.soutalab.facet.core.geometry.GeneralQuad.fullSpriteUvPacked(c)
                         : org.soutalab.facet.core.geometry.GeneralQuad.packUv(
                                 du > 0.0f ? (us[c] - sprite.getMinU()) / du : 0.0f,
                                 dv > 0.0f ? (vs[c] - sprite.getMinV()) / dv : 0.0f));

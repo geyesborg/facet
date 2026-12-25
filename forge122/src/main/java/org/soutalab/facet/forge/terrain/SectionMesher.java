@@ -59,6 +59,16 @@ public final class SectionMesher {
     };
     /** Top-surface inset matching vanilla {@code BlockFluidRenderer} (avoids Z-fighting under ceilings). */
     private static final float FLUID_TOP_EPSILON = 0.001f;
+    /**
+     * The mesher's own full-sprite UV words, copied once from {@link GeneralQuad}'s
+     * canonical assignment. Identity is the flat-water greedy-merge eligibility
+     * sentinel ({@code writeLiquidFace} returns this exact array for UP/DOWN faces),
+     * so it must stay one shared, never-mutated instance; it is private, never
+     * handed out, and {@code MeshBuffers} copies the words out of it. Keeping the
+     * sentinel here is what lets {@code GeneralQuad}'s table stay private without
+     * allocating a copy per liquid face.
+     */
+    private static final int[] FULL_SPRITE_UVS = GeneralQuad.fullSpriteUvPackedCopy();
 
     private final long[][] occl = new long[TerrainDirs.COUNT][WORDS];
     private final long[][] layerFull = new long[TerrainLayer.COUNT][WORDS];
@@ -2368,7 +2378,7 @@ public final class SectionMesher {
                     && layer == TerrainLayer.TRANSLUCENT.ordinal()
                     && !out.midEnabled() && !out.auxEnabled() && !out.midBlockEnabled()
                     && h00 == h01 && h01 == h11 && h11 == h10
-                    && uvs == GeneralQuad.FULL_SPRITE_UV_PACKED
+                    && uvs == FULL_SPRITE_UVS
                     && flatWaterSinglePlane) {
                 float surfaceY = by + Math.max(0.0f, h00 - FLUID_TOP_EPSILON);
                 if (flatWaterCount == 0) {
@@ -2422,7 +2432,7 @@ public final class SectionMesher {
             setCorner(p, 2, x1, h, z1);
             setCorner(p, 3, x1, h, z0);
             out.addGeneralQuad(layer, p, flatWaterTex[k], flatWaterLightWord[k], normal,
-                    flatWaterFlags[k], GeneralQuad.FULL_SPRITE_UV_PACKED, shade, flatWaterAlpha[k],
+                    flatWaterFlags[k], FULL_SPRITE_UVS, shade, flatWaterAlpha[k],
                     flatWaterL0[k], flatWaterL1[k], 0.0f, 0.0f, (short) 0, midBlockFields);
             countPath(flatWaterState[k], false);
         }
@@ -2502,7 +2512,7 @@ public final class SectionMesher {
                 setCorner(p, 2, x1, h, z1);
                 setCorner(p, 3, x1, h, z0);
                 out.addTiledGeneralQuad(layer, p, tex, lw, normal, fl,
-                        GeneralQuad.FULL_SPRITE_UV_PACKED, shade, al,
+                        FULL_SPRITE_UVS, shade, al,
                         extentX, extentZ, l0, l1, 0.0f, 0.0f, (short) 0, midBlockFields);
                 countPath(flatWaterState[k], false);
             }
@@ -2607,14 +2617,14 @@ public final class SectionMesher {
                 setCorner(p, 1, x0, y + Math.max(0.0f, h01 - FLUID_TOP_EPSILON), z1);
                 setCorner(p, 2, x1, y + Math.max(0.0f, h11 - FLUID_TOP_EPSILON), z1);
                 setCorner(p, 3, x1, y + Math.max(0.0f, h10 - FLUID_TOP_EPSILON), z0);
-                return GeneralQuad.FULL_SPRITE_UV_PACKED;
+                return FULL_SPRITE_UVS;
             }
             case TerrainDirs.DOWN -> {
                 setCorner(p, 0, x0, y0, z0);
                 setCorner(p, 1, x1, y0, z0);
                 setCorner(p, 2, x1, y0, z1);
                 setCorner(p, 3, x0, y0, z1);
-                return GeneralQuad.FULL_SPRITE_UV_PACKED;
+                return FULL_SPRITE_UVS;
             }
             case TerrainDirs.NORTH -> {
                 setCorner(p, 0, x1, y0, z0);

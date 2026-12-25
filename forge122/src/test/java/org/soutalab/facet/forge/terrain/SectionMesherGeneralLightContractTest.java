@@ -329,7 +329,7 @@ class SectionMesherGeneralLightContractTest {
                 new it.unimi.dsi.fastutil.floats.FloatArrayList(QUAD),
                 new it.unimi.dsi.fastutil.ints.IntArrayList(
                         new int[]{0, GeneralQuad.packNormal(0, 1, 0), -1, 0xFFFF}),
-                new it.unimi.dsi.fastutil.ints.IntArrayList(GeneralQuad.FULL_SPRITE_UV_PACKED),
+                new it.unimi.dsi.fastutil.ints.IntArrayList(GeneralQuad.fullSpriteUvPackedCopy()),
                 new it.unimi.dsi.fastutil.bytes.ByteArrayList(new byte[]{(byte) TerrainDirs.EAST}),
                 new it.unimi.dsi.fastutil.bytes.ByteArrayList(new byte[]{-1}),
                 capturedModelAo);

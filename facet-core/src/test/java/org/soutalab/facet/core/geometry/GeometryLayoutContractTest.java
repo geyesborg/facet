@@ -105,7 +105,7 @@ class GeometryLayoutContractTest {
     void generalQuadShadeWordRoundTrips() {
         float[] positions = {0f, 1f, 2f, 3f, 4f, 5f, 6f, 7f, 8f, 9f, 10f, 11f};
         GeneralQuad quad = new GeneralQuad(positions, 7, 3, 0, 0,
-                GeneralQuad.FULL_SPRITE_UV_PACKED, 153);
+                GeneralQuad.fullSpriteUvPackedCopy(), 153);
         assertEquals(153, quad.shade());
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment segment = arena.allocate(GeneralQuad.BYTE_SIZE);
@@ -123,7 +123,7 @@ class GeometryLayoutContractTest {
                 new GeneralQuad(positions, 7, 3, 0, 0).shade());
         assertEquals(255, GeneralQuad.NO_SHADE);
         assertThrows(IllegalArgumentException.class, () -> new GeneralQuad(
-                positions, 7, 3, 0, 0, GeneralQuad.FULL_SPRITE_UV_PACKED, 256));
+                positions, 7, 3, 0, 0, GeneralQuad.fullSpriteUvPackedCopy(), 256));
     }
 
     @Test

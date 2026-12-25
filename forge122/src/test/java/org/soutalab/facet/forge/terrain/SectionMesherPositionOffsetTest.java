@@ -142,7 +142,7 @@ class SectionMesherPositionOffsetTest {
         snapshot.states()[index] = PLANT;
         snapshot.setDynamicCellQuads(index, new FloatArrayList(CROSS),
                 new IntArrayList(new int[]{60, GeneralQuad.packNormal(0, 1, 0), -1, 0xFFFF}),
-                new IntArrayList(GeneralQuad.FULL_SPRITE_UV_PACKED),
+                new IntArrayList(GeneralQuad.fullSpriteUvPackedCopy()),
                 new ByteArrayList(new byte[]{-1}), new ByteArrayList(new byte[]{-1}));
         MeshBuffers out = mesh(snapshot, stub, MesherOptions.PACK_OFF);
         assertEquals(1, out.generalCount(LAYER));

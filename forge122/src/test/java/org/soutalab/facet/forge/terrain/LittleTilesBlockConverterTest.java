@@ -112,7 +112,7 @@ class LittleTilesBlockConverterTest {
         assertEquals(GeneralQuad.NO_SHADE, quad.shade());
         assertEquals(GeneralQuad.packNormal(0, 1, 0), quad.normalPacked());
         for (int c = 0; c < 4; c++) {
-            assertEquals(GeneralQuad.FULL_SPRITE_UV_PACKED[c], quad.uvPacked(c),
+            assertEquals(GeneralQuad.fullSpriteUvPacked(c), quad.uvPacked(c),
                     "corner " + c + " localises to the sprite corner");
         }
         int flatField = (15 * 4) | (15 << 12);
@@ -172,7 +172,7 @@ class LittleTilesBlockConverterTest {
         assertEquals(1, stats.spriteMisses);
         GeneralQuad quad = out.generalQuad(TerrainLayer.CUTOUT.ordinal(), 0);
         assertEquals(0, quad.textureIndex());
-        assertEquals(GeneralQuad.FULL_SPRITE_UV_PACKED[0], quad.uvPacked(0));
+        assertEquals(GeneralQuad.fullSpriteUvPacked(0), quad.uvPacked(0));
     }
 
     @Test
