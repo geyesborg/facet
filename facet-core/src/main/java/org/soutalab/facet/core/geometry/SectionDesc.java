@@ -114,11 +114,26 @@ public record SectionDesc(
         return (flags & FLAG_Y_BOUNDS_BAKED) != 0 ? (((flags >>> Y_MAX_SHIFT) & 15) + 1) : 16;
     }
 
+    private static void requireFace(int face) {
+        if (face < 0 || face > 5) {
+            throw new IllegalArgumentException("face must be in 0..5: " + face);
+        }
+    }
+
     /**
      * Returns the bit index (0..14) in {@link #flags()} for the unordered face pair
      * {@code (faceA, faceB)} where {@code faceA != faceB} and both lie in {@code 0..5}.
+     * Anything else is refused: the pair formula maps equal and out-of-range faces onto
+     * real pair bits (and, further out, onto the baked/sky flag bits), so an unchecked
+     * face would silently read or bake another pair's visibility.
      */
     public static int visibilityPairBit(int faceA, int faceB) {
+        requireFace(faceA);
+        requireFace(faceB);
+        if (faceA == faceB) {
+            throw new IllegalArgumentException(
+                    "face pair must be two different faces: " + faceA);
+        }
         int lo = Math.min(faceA, faceB);
         int hi = Math.max(faceA, faceB);
         return (lo * (11 - lo)) / 2 + (hi - lo - 1);
@@ -126,9 +141,13 @@ public record SectionDesc(
 
     /**
      * Whether a ray entering a section through {@code inFace} can exit through {@code outFace}
-     * without hitting an opaque block, according to {@code flags}.
+     * without hitting an opaque block, according to {@code flags}. Both faces must lie in
+     * {@code 0..5} (a sentinel such as a BFS root entry is not a face); unbaked flags and
+     * entering and leaving through the same face stay conservatively {@code true}.
      */
     public static boolean canSeeThrough(int flags, int inFace, int outFace) {
+        requireFace(inFace);
+        requireFace(outFace);
         if ((flags & FLAG_VISIBILITY_BAKED) == 0 || inFace == outFace) {
             return true;
         }
