@@ -150,15 +150,31 @@ public final class CitArmorTextures {
 
     /** {@code assets/<namespace>/<path>} → {@code <namespace>:<path>}. */
     private static String toResourceLocation(String resolved) {
-        String[] seg = resolved.split("/", 3);
         // resolveSource preserves the pack's ASSETS/ spelling (bare names
         // beside an ASSETS/... properties file, the ~/ form and a raw
         // ASSETS/... reference all carry it), so the segment is recognised
         // in any case: an exact match would fall through to a dead
         // minecraft:ASSETS/minecraft/... location. Namespace and path
         // spelling are the author's and stay untouched.
-        if (seg.length == 3 && equalsAsciiIgnoreCase(seg[0], "assets")) {
-            return seg[1] + ":" + seg[2];
+        //
+        // The two segment boundaries are scanned in place instead of
+        // split("/", 3): textureFor runs per armor layer ask, and the
+        // split built the segment array plus a string per segment for a
+        // fixed two-slash test. Exact: conversion happens only when the
+        // first segment is the six-letter assets word (any ASCII case,
+        // slash at index 6) and a second slash exists - the namespace is
+        // whatever sits between the slashes (empty included) and the path
+        // is everything after the second slash, further slashes kept,
+        // exactly the split's third segment. Anything else (no second
+        // slash, a longer first segment, a Unicode-fold spelling) keeps
+        // the minecraft: fallback over the whole resolved path.
+        if (resolved.length() > 6 && resolved.charAt(6) == '/'
+                && regionMatchesAsciiIgnoreCase(resolved, 0, "assets")) {
+            int secondSlash = resolved.indexOf('/', 7);
+            if (secondSlash >= 0) {
+                return resolved.substring(7, secondSlash) + ":"
+                        + resolved.substring(secondSlash + 1);
+            }
         }
         return "minecraft:" + resolved;
     }
@@ -200,17 +216,11 @@ public final class CitArmorTextures {
 
     // The assets segment, layer/overlay suffixes and .png extension
     // are fixed ASCII words recognised in any ASCII case
-    // (Windows-authored packs). equalsIgnoreCase and
-    // regionMatches(ignoreCase) also fold Unicode case, so a long-s
-    // a\u017fsets segment converted to the live namespace location
-    // instead of staying dead like any other mistyped segment.
-    // Match ASCII-only; _overlay, _layer_ and .png have no Unicode
-    // fold and move for parity.
-    private static boolean equalsAsciiIgnoreCase(String value, String word) {
-        return value.length() == word.length()
-                && regionMatchesAsciiIgnoreCase(value, 0, word);
-    }
-
+    // (Windows-authored packs). regionMatches(ignoreCase) also folds
+    // Unicode case, so a long-s a\u017fsets segment converted to the
+    // live namespace location instead of staying dead like any other
+    // mistyped segment. Match ASCII-only; _overlay, _layer_ and .png
+    // have no Unicode fold and move for parity.
     private static boolean regionMatchesAsciiIgnoreCase(String value, int offset, String word) {
         if (offset < 0 || offset + word.length() > value.length()) {
             return false;
