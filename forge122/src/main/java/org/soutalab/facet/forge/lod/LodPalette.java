@@ -97,9 +97,19 @@ public final class LodPalette {
         return id;
     }
 
+    /**
+     * The entry for a registered {@code materialId} ({@link #AIR_ID} is the air entry).
+     * An id this palette never registered — negative, at/past {@link #size()}, or left
+     * over from before {@link #clearBlockStates()} — is refused instead of silently
+     * returning the air entry: the span carrying such an id keeps the bogus id, so
+     * aliasing it to air here would render a desynced material as black/air with no
+     * signal that the palette and the spans disagree.
+     */
     public Entry entry(int materialId) {
-        if (materialId <= 0 || materialId >= count) {
-            return entries[0];
+        if (materialId < 0 || materialId >= count) {
+            throw new IllegalArgumentException(
+                    "materialId = " + materialId + " is outside 0.." + (count - 1)
+                            + " (palette size " + count + ")");
         }
         return entries[materialId];
     }
@@ -147,6 +157,10 @@ public final class LodPalette {
     /** Clears cached Minecraft block-state mappings (e.g. on resource pack reload). */
     public synchronized void clearBlockStates() {
         stateToId.clear();
+        // Drop the stale entries too, not just the count: ids from before the clear
+        // must not resolve (entry() refuses them) and up to MAX_MATERIALS entries
+        // must not stay retained behind a size-1 palette.
+        Arrays.fill(entries, 1, count, null);
         count = 1;
         resolvedCount = 0;
         unresolvedCount = 0;
