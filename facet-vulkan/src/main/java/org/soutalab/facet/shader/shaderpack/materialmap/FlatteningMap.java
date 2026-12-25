@@ -707,9 +707,25 @@ public final class FlatteningMap {
      * the candidates are the union over the values; intersection across
      * properties happens in {@link #toLegacy(String, Map)}.
      */
-    private static List<BlockEntry> stateCandidates(String modernName, String property, String value) {
+    // Package-private so the contract test can pin the alternate walk
+    // directly, matching the frozen-table seats above.
+    static List<BlockEntry> stateCandidates(String modernName, String property, String value) {
         List<BlockEntry> union = null;
-        for (String alternate : value.split(",", -1)) {
+        // Walk the comma alternates in place instead of split(",", -1):
+        // the common single-value property (facing=north) allocated a
+        // one-element array on every lookup, and a multi-value one an
+        // array plus a substring per alternate before any lookup ran.
+        // The walk keeps split's exact ruling -- alternates in order,
+        // empty alternates (leading, inner, trailing, and the empty
+        // value itself) still looked up, duplicates still unioned
+        // twice, no trimming -- and the single-value case reuses the
+        // value string itself as its one alternate.
+        int start = 0;
+        while (true) {
+            int comma = value.indexOf(',', start);
+            String alternate = comma < 0
+                    ? (start == 0 ? value : value.substring(start))
+                    : value.substring(start, comma);
             List<BlockEntry> candidates = BY_STATE.get(stateKey(modernName, property, alternate));
             if (candidates != null) {
                 if (union == null) {
@@ -718,8 +734,11 @@ public final class FlatteningMap {
                     union.addAll(candidates);
                 }
             }
+            if (comma < 0) {
+                return union;
+            }
+            start = comma + 1;
         }
-        return union;
     }
 
     /**
