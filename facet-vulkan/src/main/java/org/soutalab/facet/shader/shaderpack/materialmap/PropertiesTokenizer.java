@@ -27,17 +27,43 @@ public final class PropertiesTokenizer {
 		List<String> result = new ArrayList<>();
 		boolean whitespaceDelimiter = Character.isWhitespace(delimiter);
 
+		// Scan the segments in place instead of compiling a regex split
+		// per value: the whitespace branch's tokens are the maximal
+		// non-ASCII-whitespace runs (the \s set the split matched, so a
+		// Unicode space stays inside its token), and the delimiter
+		// branch's are the literal-delimiter segments with ASCII
+		// whitespace trimmed from their edges. Empty segments drop in
+		// both branches, exactly as the split-and-filter ruling did.
 		if (whitespaceDelimiter) {
-			for (String part : input.split("\\s+")) {
-				if (!part.isEmpty()) {
-					result.add(part);
+			int i = 0;
+			while (i < input.length()) {
+				while (i < input.length() && isAsciiWhitespace(input.charAt(i))) {
+					i++;
+				}
+				int start = i;
+				while (i < input.length() && !isAsciiWhitespace(input.charAt(i))) {
+					i++;
+				}
+				if (i > start) {
+					result.add(input.substring(start, i));
 				}
 			}
 		} else {
-			for (String part : input.split(java.util.regex.Pattern.quote(String.valueOf(delimiter)))) {
-				String trimmed = asciiTrim(part);
-				if (!trimmed.isEmpty()) {
-					result.add(trimmed);
+			int segmentStart = 0;
+			for (int i = 0; i <= input.length(); i++) {
+				if (i == input.length() || input.charAt(i) == delimiter) {
+					int start = segmentStart;
+					int end = i;
+					while (start < end && isAsciiWhitespace(input.charAt(start))) {
+						start++;
+					}
+					while (end > start && isAsciiWhitespace(input.charAt(end - 1))) {
+						end--;
+					}
+					if (end > start) {
+						result.add(input.substring(start, end));
+					}
+					segmentStart = i + 1;
 				}
 			}
 		}
