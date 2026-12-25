@@ -2,6 +2,7 @@ package org.soutalab.facet.glcompat.debug;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.List;
 import java.util.Objects;
 import java.util.StringJoiner;
 import java.util.function.BooleanSupplier;
@@ -21,10 +22,13 @@ import org.soutalab.facet.glcompat.gtnh.client.renderer.vertex.VertexFormatEleme
 /** Bounded draw and upload logs. The per-category counters belong to the render thread. */
 public final class DrawDiagnostics {
     private static final Logger LOGGER = LogManager.getLogger("GLSMDebug");
-    private static final String[] MODE_NAMES = {
+    // Frozen: the index is the GL primitive mode itself (GL_POINTS 0
+    // through GL_POLYGON 9), so a writable array would let a held
+    // reference rename a mode and mislabel which primitive a bounded
+    // draw log reported.
+    private static final List<String> MODE_NAMES = List.of(
         "POINTS", "LINES", "LINE_LOOP", "LINE_STRIP", "TRIANGLES", "TRIANGLE_STRIP",
-        "TRIANGLE_FAN", "QUADS", "QUAD_STRIP", "POLYGON"
-    };
+        "TRIANGLE_FAN", "QUADS", "QUAD_STRIP", "POLYGON");
     private static volatile boolean enabled = resolveEnabled(
         System.getProperty("facet.debug.drawDiagnostics"),
         org.soutalab.facet.core.FacetDebugFlags.probeString("facet.debug.drawDiagnostics", null),
@@ -290,7 +294,7 @@ public final class DrawDiagnostics {
     }
 
     private static String modeName(int mode) {
-        return mode >= GL11.GL_POINTS && mode <= GL11.GL_POLYGON ? MODE_NAMES[mode] : "0x" + hex(mode);
+        return mode >= GL11.GL_POINTS && mode <= GL11.GL_POLYGON ? MODE_NAMES.get(mode) : "0x" + hex(mode);
     }
 
     private static String hex(int value) {
