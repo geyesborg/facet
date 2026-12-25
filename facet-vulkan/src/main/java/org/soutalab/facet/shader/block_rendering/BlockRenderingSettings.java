@@ -115,20 +115,87 @@ public final class BlockRenderingSettings {
             boolean disableDirectionalShading,
             boolean useSeparateAo,
             boolean writeStainedGlassDepth) {
-        this.blockMetaIds = Collections.unmodifiableMap(blockMetaIds);
-        this.defaultBlockIds = defaultBlockIds;
-        this.blockPassOverrides = Collections.unmodifiableMap(blockPassOverrides);
-        this.entityIds = entityIds;
-        this.itemIds = itemIds;
-        this.itemIdsByName = indexItemIdsByName(itemIds);
-        this.blockIdsByName = indexItemIdsByName(defaultBlockIds);
-        this.blockMetaIdsByName = indexBlockMetaIdsByName(blockMetaIds);
-        this.itemNbtEntries = itemNbtEntries;
-        this.entityNbtEntries = entityNbtEntries;
+        // Freeze every table at construction. The by-name indexes below are
+        // snapshots, so retaining the caller's maps (or a view over them)
+        // would let a later producer mutation change the NamespacedId
+        // lookups while the two-string lookups kept answering from the
+        // snapshot - the two forms of the same question disagreeing.
+        this.blockMetaIds = freezeBlockMetaIds(blockMetaIds);
+        this.defaultBlockIds = freezeIds(defaultBlockIds);
+        this.blockPassOverrides = freezePassOverrides(blockPassOverrides);
+        this.entityIds = freezeIds(entityIds);
+        this.itemIds = freezeIds(itemIds);
+        this.itemIdsByName = indexItemIdsByName(this.itemIds);
+        this.blockIdsByName = indexItemIdsByName(this.defaultBlockIds);
+        this.blockMetaIdsByName = indexBlockMetaIdsByName(this.blockMetaIds);
+        this.itemNbtEntries = freezeNbtEntries(itemNbtEntries);
+        this.entityNbtEntries = freezeNbtEntries(entityNbtEntries);
         this.ambientOcclusionLevel = ambientOcclusionLevel;
         this.disableDirectionalShading = disableDirectionalShading;
         this.useSeparateAo = useSeparateAo;
         this.writeStainedGlassDepth = writeStainedGlassDepth;
+    }
+
+    /**
+     * Construction-time freezes for the tables above. A null table freezes to
+     * an empty one (the index builders already tolerated null; the lookups
+     * then answer {@link #UNMAPPED_ID} instead of dereferencing null), and a
+     * fastutil table's default return value is carried onto its copy, since
+     * the lookups fall through to it for unmapped names. The copies are
+     * private and never handed out, so no unmodifiable wrapper is needed on
+     * the fastutil tables; the two {@link Map} tables keep theirs.
+     */
+    static Map<NamespacedId, Int2IntMap> freezeBlockMetaIds(
+            Map<NamespacedId, Int2IntMap> blockMetaIds) {
+        if (blockMetaIds == null || blockMetaIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<NamespacedId, Int2IntMap> frozen = new Object2ObjectOpenHashMap<>();
+        for (Map.Entry<NamespacedId, Int2IntMap> entry : blockMetaIds.entrySet()) {
+            Int2IntMap metas = entry.getValue();
+            if (metas == null) {
+                // A null inner table is how "no meta mapping" was stored;
+                // both resolve forms already skip it.
+                frozen.put(entry.getKey(), null);
+                continue;
+            }
+            Int2IntOpenHashMap copy = new Int2IntOpenHashMap();
+            copy.defaultReturnValue(metas.defaultReturnValue());
+            copy.putAll(metas);
+            frozen.put(entry.getKey(), copy);
+        }
+        return Collections.unmodifiableMap(frozen);
+    }
+
+    static Object2IntMap<NamespacedId> freezeIds(Object2IntMap<NamespacedId> ids) {
+        Object2IntOpenHashMap<NamespacedId> frozen = new Object2IntOpenHashMap<>();
+        if (ids == null) {
+            frozen.defaultReturnValue(UNMAPPED_ID);
+            return frozen;
+        }
+        frozen.defaultReturnValue(ids.defaultReturnValue());
+        frozen.putAll(ids);
+        return frozen;
+    }
+
+    static Map<NamespacedId, TerrainPassKind> freezePassOverrides(
+            Map<NamespacedId, TerrainPassKind> blockPassOverrides) {
+        if (blockPassOverrides == null || blockPassOverrides.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        return Collections.unmodifiableMap(new Object2ObjectOpenHashMap<>(blockPassOverrides));
+    }
+
+    static Int2ObjectMap<List<BlockEntry>> freezeNbtEntries(
+            Int2ObjectMap<List<BlockEntry>> nbtEntries) {
+        Int2ObjectOpenHashMap<List<BlockEntry>> frozen = new Int2ObjectOpenHashMap<>();
+        if (nbtEntries != null) {
+            // List.copyOf also refuses a null list or element here, at
+            // construction, instead of mid-resolution on the render path.
+            nbtEntries.forEach((shaderId, entries) ->
+                    frozen.put(shaderId.intValue(), List.copyOf(entries)));
+        }
+        return frozen;
     }
 
     public static BlockRenderingSettings fromIdMap(
