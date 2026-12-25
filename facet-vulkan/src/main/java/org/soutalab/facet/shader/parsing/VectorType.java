@@ -9,7 +9,6 @@ import org.joml.Vector3i;
 import org.joml.Vector4f;
 import org.joml.Vector4i;
 
-import java.util.Arrays;
 import java.util.Objects;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
@@ -31,7 +30,7 @@ abstract public class VectorType extends Type.ObjectType {
 				.rangeClosed(2, 4)
 				.mapToObj(i -> new ArrayVector(type, i))
 		).toArray(ArrayVector[]::new);
-	public static final VectorType[] AllVectorTypes = Arrays.stream(Type.AllPrimitives)
+	public static final VectorType[] AllVectorTypes = Type.AllPrimitives.stream()
 		.flatMap(type ->
 			IntStream
 				.rangeClosed(2, 4)
