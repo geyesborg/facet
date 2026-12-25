@@ -7,7 +7,7 @@ package org.soutalab.facet.glcompat.gtnh.client.renderer.cel.model.quad.properti
  */
 
 
-import java.util.Arrays;
+import java.util.List;
 
 
 import org.soutalab.facet.glcompat.gtnh.client.renderer.cel.api.util.NormI8;
@@ -23,14 +23,18 @@ public enum ModelQuadFacing {
     NEG_Z(0, 0, -1, Axis.Z),
     UNASSIGNED(0, 0, 0, null);
 
-    public static final ModelQuadFacing[] VALUES = ModelQuadFacing.values();
-    public static final ModelQuadFacing[] DIRECTIONS = Arrays.stream(VALUES).filter(ModelQuadFacing::isDirection)
-            .toArray(ModelQuadFacing[]::new);
-    public static final ModelQuadFacing[] HORIZONTAL_DIRECTIONS = Arrays.stream(DIRECTIONS)
-            .filter(facing -> facing.axis != Axis.Y).toArray(ModelQuadFacing[]::new);
-    public static final Axis[] AXES = Axis.values();
+    // Frozen lists, not bare arrays: declaration order is the contract
+    // (COUNT/ALL derive from it and findNormalFace walks DIRECTIONS in
+    // order, so the first closest facing wins ties), and a public array
+    // would leave that order writable by any holder of the reference.
+    public static final List<ModelQuadFacing> VALUES = List.of(ModelQuadFacing.values());
+    public static final List<ModelQuadFacing> DIRECTIONS =
+            VALUES.stream().filter(ModelQuadFacing::isDirection).toList();
+    public static final List<ModelQuadFacing> HORIZONTAL_DIRECTIONS =
+            DIRECTIONS.stream().filter(facing -> facing.axis != Axis.Y).toList();
+    public static final List<Axis> AXES = List.of(Axis.values());
 
-    public static final int COUNT = VALUES.length;
+    public static final int COUNT = VALUES.size();
 
     public static final int NONE = 0;
     public static final int ALL = (1 << COUNT) - 1;
