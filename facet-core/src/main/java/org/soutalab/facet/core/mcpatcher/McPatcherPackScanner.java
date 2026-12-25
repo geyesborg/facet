@@ -474,6 +474,25 @@ public final class McPatcherPackScanner {
     static Map<CustomColors.Channel, String> fixedNameColormaps(List<String> paths) {
         List<String> sorted = new ArrayList<>(paths);
         sorted.sort(Comparator.naturalOrder());
+        // Split each path once and keep only the candidates the rank
+        // loops below can ever claim (five segments, assets and
+        // colormap folders and a known root, all ASCII
+        // case-insensitive). The loops used to re-split every pack
+        // path in every root x rank pass - 2 roots x 32 exactness
+        // combinations, 64 splits per path, nearly all of them for
+        // paths that are not colormaps at all. Candidate order stays
+        // sorted path order, so first-claim wins exactly as before.
+        List<String> candidatePaths = new ArrayList<>();
+        List<String[]> candidateSegs = new ArrayList<>();
+        for (String path : sorted) {
+            String[] seg = path.split("/");
+            if (seg.length == 5 && asciiEqualsIgnoreCase(seg[0], "assets")
+                    && asciiEqualsIgnoreCase(seg[3], "colormap")
+                    && canonicalRoot(seg[2]) != null) {
+                candidatePaths.add(path);
+                candidateSegs.add(seg);
+            }
+        }
         Map<CustomColors.Channel, String> out = new HashMap<>();
         for (String root : List.of("mcpatcher", "optifine")) {
             // The assets, root and colormap folders, channel stem and
@@ -495,13 +514,12 @@ public final class McPatcherPackScanner {
                     for (boolean exactFolder : List.of(true, false)) {
                         for (boolean exactStem : List.of(true, false)) {
                             for (boolean exactPng : List.of(true, false)) {
-                                for (String path : sorted) {
-                                    String[] seg = path.split("/");
-                                    if (seg.length != 5 || !asciiEqualsIgnoreCase(seg[0], "assets")
-                                            || seg[0].equals("assets") != exactAssets
+                                for (int i = 0; i < candidatePaths.size(); i++) {
+                                    String path = candidatePaths.get(i);
+                                    String[] seg = candidateSegs.get(i);
+                                    if (seg[0].equals("assets") != exactAssets
                                             || !asciiEqualsIgnoreCase(seg[2], root)
                                             || seg[2].equals(root) != exactRoot
-                                            || !asciiEqualsIgnoreCase(seg[3], "colormap")
                                             || seg[3].equals("colormap") != exactFolder
                                             || seg[4].endsWith(".png") != exactPng) {
                                         continue;
