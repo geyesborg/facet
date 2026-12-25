@@ -2,7 +2,6 @@ package org.soutalab.facet.core.mcpatcher;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.function.Predicate;
 
 /**
@@ -16,6 +15,17 @@ public final class RandomEntityVariants {
 
     private static final String PNG_SUFFIX = ".png";
     private static final String PROPERTIES_SUFFIX = ".properties";
+    private static final String PROPERTIES_SUFFIX_UPPER = ".PROPERTIES";
+
+    /**
+     * Every ASCII-case spelling of {@code .png} in probe order after
+     * the base's own spelling: the uniform {@code .png} / {@code .PNG}
+     * first, then the six mixed spellings. These are constants, so
+     * they are spelled out once here instead of being rebuilt with a
+     * {@code StringBuilder} per spelling on every enumeration.
+     */
+    private static final List<String> PNG_EXTENSION_SPELLINGS = List.of(
+            ".png", ".PNG", ".Png", ".pNg", ".PNg", ".pnG", ".PnG", ".pNG");
 
     /**
      * MCPatcher auxiliary texture suffixes stripped when falling back from
@@ -159,22 +169,11 @@ public final class RandomEntityVariants {
      * both when it is not itself uniform.
      */
     private static List<String> extensionSpellings(String preferredExtension) {
-        List<String> spellings = new ArrayList<>();
+        List<String> spellings = new ArrayList<>(PNG_EXTENSION_SPELLINGS.size() + 1);
         spellings.add(preferredExtension);
-        for (String uniform : List.of(PNG_SUFFIX, ".PNG")) {
-            if (!spellings.contains(uniform)) {
-                spellings.add(uniform);
-            }
-        }
-        for (int mask = 0; mask < 8; mask++) {
-            StringBuilder spelling = new StringBuilder(".");
-            for (int i = 0; i < PNG_SUFFIX.length() - 1; i++) {
-                char c = PNG_SUFFIX.charAt(i + 1);
-                spelling.append((mask & (1 << i)) != 0
-                        ? Character.toUpperCase(c) : c);
-            }
-            if (!spellings.contains(spelling.toString())) {
-                spellings.add(spelling.toString());
+        for (String spelling : PNG_EXTENSION_SPELLINGS) {
+            if (!spelling.equals(preferredExtension)) {
+                spellings.add(spelling);
             }
         }
         return List.copyOf(spellings);
@@ -236,7 +235,7 @@ public final class RandomEntityVariants {
         }
         String stem = candidate.substring(0, candidate.length() - PROPERTIES_SUFFIX.length());
         String alternate = stem + (candidate.endsWith(PROPERTIES_SUFFIX)
-                ? PROPERTIES_SUFFIX.toUpperCase(Locale.ROOT) : PROPERTIES_SUFFIX);
+                ? PROPERTIES_SUFFIX_UPPER : PROPERTIES_SUFFIX);
         return exists.test(alternate) ? alternate : null;
     }
 
