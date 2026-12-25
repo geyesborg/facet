@@ -40,6 +40,10 @@ public record RenderStateKey(int value) {
         if ((value & 0xFFFC0000) != 0) {
             throw new IllegalArgumentException("spare bits 18..31 must be zero: " + Integer.toHexString(value));
         }
+        if (((value >>> 8) & 0x3) > POLYGON_POINT) {
+            throw new IllegalArgumentException(
+                    "polygon mode bits 8..9 must be fill/line/point (0..2): " + Integer.toHexString(value));
+        }
     }
 
     public static Builder builder() {
