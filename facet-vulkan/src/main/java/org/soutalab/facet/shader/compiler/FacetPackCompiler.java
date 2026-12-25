@@ -2883,10 +2883,18 @@ public final class FacetPackCompiler {
         if (source == null) {
             return null;
         }
-        String baked = ENTITY_ID_DECLARATION.matcher(source)
-                .replaceAll("const int entityId = -1;");
-        return CURRENT_RENDERED_ITEM_ID_DECLARATION.matcher(baked)
-                .replaceAll("const int currentRenderedItemId = -1;");
+        // Each declaration pattern requires its literal name, so a stage
+        // that never mentions it cannot match and skips the full-source scan.
+        String baked = source;
+        if (baked.contains("entityId")) {
+            baked = ENTITY_ID_DECLARATION.matcher(baked)
+                    .replaceAll("const int entityId = -1;");
+        }
+        if (baked.contains("currentRenderedItemId")) {
+            baked = CURRENT_RENDERED_ITEM_ID_DECLARATION.matcher(baked)
+                    .replaceAll("const int currentRenderedItemId = -1;");
+        }
+        return baked;
     }
 
     /** The MC_RENDER_STAGE_* ordinal a terrain pass kind draws under, main and shadow alike. */
@@ -2909,6 +2917,9 @@ public final class FacetPackCompiler {
     private static String bakeRenderStage(String source, int stageOrdinal) {
         if (source == null) {
             return null;
+        }
+        if (!source.contains("renderStage")) {
+            return source;
         }
         return RENDER_STAGE_DECLARATION.matcher(source)
                 .replaceAll("const int renderStage = " + stageOrdinal + ";");
@@ -2936,6 +2947,11 @@ public final class FacetPackCompiler {
     static String bakeAlphaTest(String fragment, AlphaTest alphaTest) {
         if (fragment == null) {
             return null;
+        }
+        // Both the declaration and the discard pattern require this literal,
+        // so a fragment without it cannot match either scan.
+        if (!fragment.contains("iris_currentAlphaTest")) {
+            return fragment;
         }
         String baked = ALPHA_TEST_DECLARATION.matcher(fragment).replaceAll(
                 "const float iris_currentAlphaTest = " + floatLiteral(alphaTest.getReference()) + ";");
