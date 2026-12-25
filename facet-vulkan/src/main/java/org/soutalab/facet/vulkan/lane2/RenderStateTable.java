@@ -185,8 +185,19 @@ public final class RenderStateTable {
     /** Marks the start of the fog owner's mirror sync: fog writes inside it are not genuine feeds. */
     public void beginFogMirrorSync() { this.fogMirrorSyncDepth++; }
 
-    /** Marks the end of the fog owner's mirror sync. */
-    public void endFogMirrorSync() { this.fogMirrorSyncDepth--; }
+    /**
+     * Marks the end of the fog owner's mirror sync. Floored at zero: an end with no
+     * matching begin must not drive the depth negative, or every later classification
+     * inverts - genuine writes stop counting as feeds (depth never returns to zero
+     * outside a sync) while the next balanced mirror sync runs at depth zero and its
+     * republished tuple counts as a genuine feed, defeating the never-parameterised
+     * guard this depth exists for.
+     */
+    public void endFogMirrorSync() {
+        if (this.fogMirrorSyncDepth > 0) {
+            this.fogMirrorSyncDepth--;
+        }
+    }
 
     /** {@return whether a genuine fog parameter or colour supply reached this table}. */
     public boolean fogParametersFed() { return this.fogParametersFed; }
