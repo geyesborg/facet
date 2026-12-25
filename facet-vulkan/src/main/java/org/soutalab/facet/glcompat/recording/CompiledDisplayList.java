@@ -52,9 +52,15 @@ public final class CompiledDisplayList {
 
     public CompiledDisplayList(ByteBuffer commandBuffer, Object[] complexObjects, DisplayListVBO ownedVbos, List<IndexedDrawBatch> indexedBatches, GLContextState compileCtx) {
         this.commandBuffer = commandBuffer;
-        this.complexObjects = complexObjects;
+        // Snapshot both tables at the boundary: render() replays the
+        // complex objects by index and delete() releases exactly the
+        // batches and commands held here, so a producer or holder
+        // mutating a retained array/list would move replay and skip
+        // cleanup. Null stays null (EMPTY and the null checks in
+        // render/delete rely on it).
+        this.complexObjects = complexObjects == null ? null : complexObjects.clone();
         this.ownedVbos = ownedVbos;
-        this.indexedBatches = indexedBatches;
+        this.indexedBatches = indexedBatches == null ? null : List.copyOf(indexedBatches);
         this.compileCtx = compileCtx;
     }
 
@@ -116,9 +122,10 @@ public final class CompiledDisplayList {
 
     /**
      * Get complex objects for inlining into another display list (nested lists).
+     * A copy: the held array is what render() replays and delete() releases.
      */
     public Object[] getComplexObjects() {
-        return complexObjects;
+        return complexObjects == null ? null : complexObjects.clone();
     }
 
     public DisplayListVBO getOwnedVbos() {
