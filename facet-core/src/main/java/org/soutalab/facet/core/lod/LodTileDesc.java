@@ -75,6 +75,12 @@ public record LodTileDesc(
         if (opaqueQuadCount < 0 || translucentQuadCount < 0) {
             throw new IllegalArgumentException("quad counts must not be negative");
         }
+        int minY = packedYBounds & 0xFFFF;
+        int maxY = (packedYBounds >>> 16) & 0xFFFF;
+        if (minY > maxY) {
+            throw new IllegalArgumentException(
+                    "packedYBounds minY above maxY: " + minY + " > " + maxY);
+        }
     }
 
     public static int packLodAndFlags(int lodLevel, boolean active, int nearOverlapMask16) {
@@ -87,7 +93,15 @@ public record LodTileDesc(
     }
 
     public static int packYBounds(int minY, int maxY) {
-        return (minY & 0xFFFF) | ((maxY & 0xFFFF) << 16);
+        if (minY < 0 || minY > 0xFFFF || maxY < 0 || maxY > 0xFFFF) {
+            throw new IllegalArgumentException(
+                    "Y bounds out of 0..65535: " + minY + ".." + maxY);
+        }
+        if (minY > maxY) {
+            throw new IllegalArgumentException(
+                    "Y bounds minY above maxY: " + minY + " > " + maxY);
+        }
+        return minY | (maxY << 16);
     }
 
     public int lodLevel() {
