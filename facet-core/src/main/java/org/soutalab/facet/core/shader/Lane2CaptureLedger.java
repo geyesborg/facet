@@ -402,8 +402,7 @@ public final class Lane2CaptureLedger {
 
         /** Main-pass inputs captured but not yet consumed in the main view. */
         public long unconsumedMain() {
-            long skipped = skippedMain.values().stream().mapToLong(Long::longValue).sum();
-            return capturedMain - drawnMain - skipped;
+            return capturedMain - drawnMain - sumSkipped(skippedMain);
         }
 
         /**
@@ -414,8 +413,20 @@ public final class Lane2CaptureLedger {
          * {@code capturedShadowOnly} is zero and the reading is not a defect.
          */
         public long unconsumedShadow() {
-            long skipped = skippedShadow.values().stream().mapToLong(Long::longValue).sum();
-            return shadowEligible - drawnShadow - skipped;
+            return shadowEligible - drawnShadow - sumSkipped(skippedShadow);
+        }
+
+        // Plain loop, not a stream: these accessors run on the per-frame
+        // verification summary over a handful of skip reasons, and the
+        // stream pipeline allocated its machinery on every call to add
+        // them. Same sum, same overflow wrap, same NullPointerException
+        // on a null count (unboxing), in map iteration order.
+        private static long sumSkipped(Map<SkipReason, Long> skipped) {
+            long total = 0L;
+            for (Long count : skipped.values()) {
+                total += count;
+            }
+            return total;
         }
     }
 
