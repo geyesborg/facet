@@ -72,15 +72,29 @@ public class TextureInfoCache {
         if (id < 0) return null;
 
         if (GLStateManager.isSplashComplete()) {
-            return cache.computeIfAbsent(id, TextureInfo::new);
+            return getOrCreate(id);
         }
 
         lock.lock();
         try {
-            return cache.computeIfAbsent(id, TextureInfo::new);
+            return getOrCreate(id);
         } finally {
             lock.unlock();
         }
+    }
+
+    // Get-first, not computeIfAbsent: fastutil 7.1.0's Int2ObjectMap has no primitive
+    // computeIfAbsent, so cache.computeIfAbsent(id, TextureInfo::new) resolved to
+    // Map's boxed default and boxed the id on every call. Stored values are never
+    // null (this is the only put, and it stores the fresh instance), so a null get
+    // is exactly "absent", as computeIfAbsent treated it.
+    private TextureInfo getOrCreate(int id) {
+        TextureInfo info = cache.get(id);
+        if (info == null) {
+            info = new TextureInfo(id);
+            cache.put(id, info);
+        }
+        return info;
     }
 
     @Nullable
