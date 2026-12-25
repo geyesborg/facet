@@ -62,6 +62,21 @@ public final class PackStateVariants {
         if (base == null) {
             return null;
         }
+        // Probe both tables get-first: computeIfAbsent synchronizes on the
+        // bin head even when the entry is already present, and the inner
+        // lambda captures base, so it allocated on every ask. The steady
+        // state is a hit at both levels - a program's variant for the
+        // current bucket was folded on an earlier pipeline resolution - so
+        // it now costs two plain gets. computeIfAbsent stays for a first
+        // sight at either level, so racing first sights still meet there
+        // and fold at most once per (program, bucket).
+        Map<Integer, int[]> byBucket = variants.get(programName);
+        if (byBucket != null) {
+            int[] cached = byBucket.get(bucket);
+            if (cached != null) {
+                return cached;
+            }
+        }
         return variants.computeIfAbsent(programName, name -> new ConcurrentHashMap<>())
                 .computeIfAbsent(bucket, b -> fold(base, b));
     }
