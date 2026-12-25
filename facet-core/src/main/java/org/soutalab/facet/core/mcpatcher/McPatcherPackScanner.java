@@ -12,7 +12,6 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -631,12 +630,15 @@ public final class McPatcherPackScanner {
                 // Windows-authored pack may ship OPTIFINE/GUI/), so the
                 // warn-once entry fires instead of the feature being
                 // silently ignored; the label keeps the actual spelling.
-                String label = switch (seg[3].toLowerCase(Locale.ROOT)) {
-                    case "gui" -> "custom GUI";
-                    case "anim" -> "custom animations";
-                    case "lightmap" -> "custom lightmap";
-                    default -> null;
-                };
+                // Compared in place instead of lower-casing a copy of
+                // every pack path's folder segment: none of the three
+                // names contains k, the one letter a Unicode fold can
+                // reach (Kelvin sign), so the ASCII match rules exactly
+                // as the lower-cased switch did, lookalikes included.
+                String label = asciiEqualsIgnoreCase(seg[3], "gui") ? "custom GUI"
+                        : asciiEqualsIgnoreCase(seg[3], "anim") ? "custom animations"
+                        : asciiEqualsIgnoreCase(seg[3], "lightmap") ? "custom lightmap"
+                        : null;
                 if (label != null) {
                     counts.merge(label + " (" + root + "/" + seg[3] + "/)", 1, Integer::sum);
                 }
