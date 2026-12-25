@@ -18468,9 +18468,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     /** Per-site flush counts: which refusal/order path opened the windows, by id. */
     final long[] flushSiteCounts = new long[16];
 
-    static final String[] FLUSH_SITE_NAMES = {
+    // Frozen in site-id order: flushSiteSummary labels each count by
+    // position, so a holder rewriting an entry of a bare array would
+    // silently relabel which refusal/order path a count proves.
+    static final List<String> FLUSH_SITE_NAMES = List.of(
         "other", "copy-catch", "unsupported-mode", "drawing-disabled", "format-2-run", "raw-write",
-        "bind-framebuffer", "clear", "boundary", "present", "terrain-pass", "geometry"};
+        "bind-framebuffer", "clear", "boundary", "present", "terrain-pass", "geometry");
 
     void facet$noteFlushSite(int site) {
         if (site >= 0 && site < this.flushSiteCounts.length) {
@@ -18482,12 +18485,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     /** {@return the per-site flush counts, named and non-zero only}, for the diagnostics line. */
     String flushSiteSummary() {
         StringBuilder line = new StringBuilder();
-        for (int i = 0; i < this.flushSiteCounts.length && i < FLUSH_SITE_NAMES.length; i++) {
+        for (int i = 0; i < this.flushSiteCounts.length && i < FLUSH_SITE_NAMES.size(); i++) {
             if (this.flushSiteCounts[i] == 0L) {
                 continue;
             }
             if (line.length() > 0) line.append(' ');
-            line.append(FLUSH_SITE_NAMES[i]).append('=').append(this.flushSiteCounts[i]);
+            line.append(FLUSH_SITE_NAMES.get(i)).append('=').append(this.flushSiteCounts[i]);
         }
         return line.length() == 0 ? "none" : line.toString();
     }
@@ -23160,7 +23163,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         StringBuilder sites = new StringBuilder();
         for (int i = 0; i < this.flushSiteCounts.length; i++) {
             if (this.flushSiteCounts[i] > 0) {
-                sites.append(' ').append(i < FLUSH_SITE_NAMES.length ? FLUSH_SITE_NAMES[i] : String.valueOf(i))
+                sites.append(' ').append(i < FLUSH_SITE_NAMES.size() ? FLUSH_SITE_NAMES.get(i) : String.valueOf(i))
                         .append('=').append(this.flushSiteCounts[i]);
             }
         }
