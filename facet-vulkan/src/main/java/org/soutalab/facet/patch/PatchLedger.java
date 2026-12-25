@@ -31,10 +31,12 @@ import org.soutalab.facet.core.DebugProps;
  * Decision order for one group (the design's section 4.3): an essential group is always applied; then the kill
  * switch {@code -Dfacet.patch.<group>=off}; then {@code off.<group>=true} (or {@code =1}, the sibling
  * boolean grammar) in the file; then {@code quarantine.<group>=<reason>} in the file; otherwise the group
- * is applied. {@code off.<group>=false}/{@code =0} is a deliberate not-off and stays silent. A switch aimed
- * at an essential group, a key naming no group, and an {@code off.} value that is none of
- * {@code true}/{@code 1}/{@code false}/{@code 0} are not silently swallowed: they are reported through
- * {@link #ignoredLines()} so a typo or a misunderstood switch is visible in the log.
+ * is applied. {@code off.<group>=false}/{@code =0} and {@code -Dfacet.patch.<group>=on}/{@code =true} are
+ * deliberate not-off spellings and stay silent. A switch aimed at an essential group, a key naming no
+ * group, an {@code off.} value that is none of {@code true}/{@code 1}/{@code false}/{@code 0}, and a
+ * kill-switch value that is none of {@code off}/{@code false}/{@code on}/{@code true} are not silently
+ * swallowed: they are reported through {@link #ignoredLines()} so a typo or a misunderstood switch is
+ * visible in the log.
  * <p>
  * Small decisions recorded here, because the file is the user's repair surface (they delete one line to retry
  * a quarantined group):
@@ -170,7 +172,9 @@ public final class PatchLedger {
 
     private void decide() {
         for (String group : PatchGroups.groups()) {
-            boolean killSwitch = isOffValue(this.switches.get(SWITCH_PREFIX + group));
+            String switchValue = this.switches.get(SWITCH_PREFIX + group);
+            boolean killSwitch = isOffValue(switchValue);
+            boolean switchUnrecognised = switchValue != null && !killSwitch && !isOnValue(switchValue);
             String offValue = this.fileProperties.getProperty("off." + group);
             boolean offFile = isOffFileValue(offValue);
             boolean offUnrecognised = offValue != null && !offFile && !isOffFileFalseValue(offValue);
@@ -187,6 +191,9 @@ public final class PatchLedger {
                 if (offUnrecognised) {
                     this.ignored.add(unrecognisedOffLine(group));
                 }
+                if (switchUnrecognised) {
+                    this.ignored.add(unrecognisedSwitchLine(group));
+                }
                 if (quarantined) {
                     this.ignored.add("FACET_PATCH_IGNORED group=" + group
                             + " why=essential key=quarantine." + group);
@@ -195,6 +202,9 @@ public final class PatchLedger {
             }
             if (offUnrecognised) {
                 this.ignored.add(unrecognisedOffLine(group));
+            }
+            if (switchUnrecognised) {
+                this.ignored.add(unrecognisedSwitchLine(group));
             }
             if (killSwitch) {
                 this.skips.put(group, new Skip(SkipKind.KILL_SWITCH, ""));
@@ -287,7 +297,7 @@ public final class PatchLedger {
         }
     }
 
-    /** {@return the lines for switches that named an essential group, no group at all, or an unrecognised {@code off.} value, sorted for stability}. */
+    /** {@return the lines for switches that named an essential group, no group at all, or an unrecognised {@code off.} or kill-switch value, sorted for stability}. */
     public List<String> ignoredLines() {
         return Collections.unmodifiableList(new ArrayList<String>(this.ignored));
     }
@@ -407,6 +417,19 @@ public final class PatchLedger {
     private static String unrecognisedOffLine(String group) {
         return "FACET_PATCH_IGNORED group=" + group
                 + " why=unrecognised-off-value key=off." + group + " expected=true/1/false/0";
+    }
+
+    /** The deliberate not-off kill-switch spellings: {@code on}/{@code true}, same trim and case rules, stay silent. */
+    private static boolean isOnValue(String value) {
+        String lowered = asciiTrim(value).toLowerCase(Locale.ROOT);
+        return "on".equals(lowered) || "true".equals(lowered);
+    }
+
+    /** One bounded line per group; the raw value is not echoed, so a garbled value cannot garble the log. */
+    private static String unrecognisedSwitchLine(String group) {
+        return "FACET_PATCH_IGNORED group=" + group
+                + " why=unrecognised-switch-value key=" + SWITCH_PREFIX + group
+                + " expected=off/false/on/true";
     }
 
     private static boolean isOffValue(String value) {
