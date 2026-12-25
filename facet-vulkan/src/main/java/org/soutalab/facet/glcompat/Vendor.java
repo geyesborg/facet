@@ -9,6 +9,8 @@ package org.soutalab.facet.glcompat;
  */
 
 
+import java.util.List;
+
 /// Matches
 public enum Vendor {
     // Real AMD drivers do not report "AMD" as GL_VENDOR: the Windows
@@ -25,10 +27,13 @@ public enum Vendor {
     NVIDIA("nvidia"),
     UNKNOWN("");
 
-    final String[] names;
+    // Frozen: match order is the contract (AMD's full company names are
+    // checked before NVIDIA, UNKNOWN's "" matches everything last), and a
+    // bare array left that order writable by any holder in the package.
+    final List<String> names;
 
     Vendor(String... names) {
-        this.names = names;
+        this.names = List.of(names);
     }
 
     public static Vendor getVendor(String vendorString) {
