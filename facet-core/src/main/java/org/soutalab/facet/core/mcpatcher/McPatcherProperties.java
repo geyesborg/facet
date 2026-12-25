@@ -334,14 +334,56 @@ public final class McPatcherProperties {
 
     public boolean getBoolean(String key, boolean fallback) {
         String v = get(key);
-        if (v == null) {
-            return fallback;
+        return v == null ? fallback : parseBoolean(v, fallback);
+    }
+
+    // Match the six fixed spellings in place over the value's
+    // trimUnescapedPadding bounds instead of materialising the
+    // trimmed copy and its Locale.ROOT lower-cased copy on every
+    // call just to switch on them. ASCII-only folding keeps the
+    // same rulings: the only non-ASCII codepoint whose ROOT
+    // lower-case is a plain ASCII letter is the Kelvin sign (to
+    // 'k'), and no spelling contains 'k', so long-s, dotless-i,
+    // dotted-capital-I, fullwidth and Greek-omicron spellings
+    // still miss and take the fallback, as do control pads (the
+    // bounds strip ASCII whitespace only, and an escaped trailing
+    // space still stops the trailing trim).
+    static boolean parseBoolean(String v, boolean fallback) {
+        int start = 0;
+        while (start < v.length() && isAsciiWhitespace(v.charAt(start))) {
+            start++;
         }
-        return switch (trimUnescapedPadding(v).toLowerCase(java.util.Locale.ROOT)) {
-            case "true", "on", "yes" -> true;
-            case "false", "off", "no" -> false;
-            default -> fallback;
-        };
+        int end = v.length();
+        while (end > start && isAsciiWhitespace(v.charAt(end - 1)) && !isEscaped(v, end - 1)) {
+            end--;
+        }
+        if (matchesAsciiIgnoreCase(v, start, end, "true")
+                || matchesAsciiIgnoreCase(v, start, end, "on")
+                || matchesAsciiIgnoreCase(v, start, end, "yes")) {
+            return true;
+        }
+        if (matchesAsciiIgnoreCase(v, start, end, "false")
+                || matchesAsciiIgnoreCase(v, start, end, "off")
+                || matchesAsciiIgnoreCase(v, start, end, "no")) {
+            return false;
+        }
+        return fallback;
+    }
+
+    private static boolean matchesAsciiIgnoreCase(String s, int start, int end, String word) {
+        if (end - start != word.length()) {
+            return false;
+        }
+        for (int i = 0; i < word.length(); i++) {
+            char c = s.charAt(start + i);
+            if (c >= 'A' && c <= 'Z') {
+                c = (char) (c + ('a' - 'A'));
+            }
+            if (c != word.charAt(i)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public Map<String, List<String>> asMap() {
