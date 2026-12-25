@@ -6,6 +6,8 @@ import org.soutalab.facet.shader.model.UniformType;
 import org.soutalab.facet.shader.parsing.MatrixType;
 import org.soutalab.facet.shader.parsing.VectorType;
 
+import java.util.List;
+
 public abstract class Type {
 	public static final Boolean Boolean = new Boolean();
 	public static final Int Int = new Int();
@@ -13,7 +15,16 @@ public abstract class Type {
 	public static final Parameter BooleanParameter = new Parameter(Boolean);
 	public static final Parameter IntParameter = new Parameter(Int);
 	public static final Parameter FloatParameter = new Parameter(Float);
-	public static final Primitive[] AllPrimitives = {Type.Boolean, Type.Int, Type.Float};
+	/**
+	 * Every primitive type in registration order (Boolean, Int, Float),
+	 * frozen: {@code VectorType} derives {@code AllVectorTypes} by streaming
+	 * this table and {@code IrisFunctions} registers its {@code if} forms by
+	 * iterating it, so a holder rewriting an entry of the old public array
+	 * would silently change which vector types and function forms get
+	 * registered. {@code List.of} keeps the same order and refuses writes.
+	 */
+	public static final List<Primitive> AllPrimitives =
+			List.of(Type.Boolean, Type.Int, Type.Float);
 
 	public static UniformType convert(Type type) {
 		if (type == Type.Int) return UniformType.INT;
