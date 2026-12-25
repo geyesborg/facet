@@ -106,7 +106,10 @@ public class ShaderProperties {
 	@Getter private final Map<String, List<String>> profiles = new LinkedHashMap<>();
     @Getter private final Map<String, List<String>> profiles2 = new LinkedHashMap<>();
 	private List<String> mainScreenOptions = null;
-	@Getter private final Map<String, List<String>> subScreenOptions = new HashMap<>();
+	// Insertion-ordered like profiles above: OptionMenuContainer builds the
+	// sub-screens in this order, and its dangling-link warnings are documented
+	// first-seen - a HashMap here made both hash-bucket order, not declaration.
+	@Getter private final Map<String, List<String>> subScreenOptions = new LinkedHashMap<>();
 	private Integer mainScreenColumnCount = null;
 	@Getter private final Map<String, Integer> subScreenColumnCount = new HashMap<>();
 	@Getter private int fallbackTex = 0;

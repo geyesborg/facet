@@ -10,6 +10,7 @@ import org.soutalab.facet.shader.shaderpack.option.ShaderPackOptions;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -18,7 +19,10 @@ import java.util.Set;
 
 public class OptionMenuContainer {
 	public final OptionMenuElementScreen mainScreen;
-	public final Map<String, OptionMenuElementScreen> subScreens = new HashMap<>();
+	// Declaration order, matching getSubScreenOptions(): the dangling-link scan
+	// below walks subScreens.values(), so a HashMap here scrambled the
+	// first-seen order danglingLinkTargets promises.
+	public final Map<String, OptionMenuElementScreen> subScreens = new LinkedHashMap<>();
 	/** Link targets with no declared sub-screen, in first-seen order; warned once each below. */
 	public final List<String> danglingLinkTargets = new ArrayList<>();
 
