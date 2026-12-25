@@ -49,8 +49,46 @@ public final class FacetTextLayoutCache {
      */
     public static final int MAX_KEY_LENGTH = 512;
 
-    /** One wrap request: the string and the wrap width, the two inputs of {@code listFormattedStringToWidth}. */
-    private record WrapKey(String text, int width) {
+    /**
+     * One wrap request: the string and the wrap width, the two inputs of {@code listFormattedStringToWidth}.
+     * A class rather than a record so the single reusable {@link #wrapProbe} can be re-set per lookup; keys
+     * actually stored in {@link #wraps} are never mutated after insertion. Equality and hashing are the
+     * record's: text by value, width by value.
+     */
+    private static final class WrapKey {
+        // Non-final only so the reusable probe can be re-set per lookup.
+        private String text;
+        private int width;
+
+        WrapKey(String text, int width) {
+            this.text = text;
+            this.width = width;
+        }
+
+        /** Re-sets the reusable probe to one lookup's inputs; never called on a stored key. */
+        WrapKey set(String text, int width) {
+            this.text = text;
+            this.width = width;
+            return this;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) {
+                return true;
+            }
+            if (!(other instanceof WrapKey)) {
+                return false;
+            }
+            WrapKey that = (WrapKey) other;
+            return this.width == that.width
+                    && (this.text == null ? that.text == null : this.text.equals(that.text));
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * (31 + (this.text == null ? 0 : this.text.hashCode())) + this.width;
+        }
     }
 
     private final Thread owner;
@@ -58,6 +96,14 @@ public final class FacetTextLayoutCache {
     private final int wrapCapacity;
     private final LinkedHashMap<String, Integer> widths;
     private final LinkedHashMap<WrapKey, List<String>> wraps;
+
+    /**
+     * Reusable lookup probe for {@link #wrap}: re-set to the call's inputs before the map lookup, so a hit
+     * allocates no key at all (the wrap question is asked every frame by HUD, chat and tooltips). It is never
+     * stored in {@link #wraps} - an insertion stores its own fresh {@link WrapKey}. Owner thread only, like
+     * the rest of this cache; the same pattern as {@code SignTextCache}'s split probe.
+     */
+    private final WrapKey wrapProbe = new WrapKey(null, 0);
 
     private long widthHits;
     private long widthMisses;
@@ -127,7 +173,7 @@ public final class FacetTextLayoutCache {
             bypassed++;
             return null;
         }
-        List<String> cached = wraps.get(new WrapKey(text, wrapWidth));
+        List<String> cached = wraps.get(wrapProbe.set(text, wrapWidth));
         if (cached != null) {
             wrapHits++;
             // The caller receives its own list: vanilla returns a fresh ArrayList and a mod that mutates the
