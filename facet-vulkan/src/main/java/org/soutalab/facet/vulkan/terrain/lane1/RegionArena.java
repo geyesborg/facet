@@ -1,9 +1,9 @@
 package org.soutalab.facet.vulkan.terrain.lane1;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * The region-arena page pool (final-form Step 6): the {@link SlabAllocator} ledger that
@@ -75,8 +75,15 @@ public final class RegionArena implements SlabAllocator {
     private final int[] classHeads;
     /** Coalesced runs of free pages, [startPage, count] pairs ordered by start page. */
     private final List<int[]> freePageRuns = new ArrayList<>();
-    /** Large allocations by start offset: [startPage, pageCountTaken]. */
-    private final Map<Long, int[]> largeTakes = new HashMap<>();
+    /**
+     * Large allocations by start offset: [startPage, pageCountTaken]. Keyed
+     * primitively because {@link #reclaim} probes this table with the released
+     * offset on every reclaim - small in-page ranges included, since only a hit
+     * here tells a page-run take from an in-page one - so a boxed map paid a
+     * Long box per range of every section teardown. Stored values are never
+     * null, so a null remove answer still means exactly "not a large take".
+     */
+    private final Long2ObjectOpenHashMap<int[]> largeTakes = new Long2ObjectOpenHashMap<>();
     // Deferred releases as primitive parallel arrays (offset / size / timelineValue),
     // grown geometrically: the release path runs per slab range of every section
     // residency teardown, so it must not allocate a long[3] per release.
