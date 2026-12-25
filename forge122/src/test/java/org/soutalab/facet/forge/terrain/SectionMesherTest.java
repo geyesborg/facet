@@ -444,6 +444,29 @@ class SectionMesherTest {
     }
 
     @Test
+    void eldritchFaceBetweenSameCullNeighboursIsCulledNotSubdivided() {
+        // #5134: the eldritch exclusion runs before the same-state
+        // correction, so without a guard the subdivision seat resurrects a
+        // face that same-state culling would have removed. The neighbour
+        // here occludes nothing (the glass-family shape), so the shared
+        // faces survive the occlusion mask and only same-state culling can
+        // drop them.
+        Stub stub = eldritchStub();
+        stub.rows[ELD].occludes = false;
+        stub.rows[ELD].cullsSame = true;
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 5, 5, 5, ELD);
+        set(snap, 6, 5, 5, ELD);
+        MeshBuffers out = mesh(snap, stub, MesherOptions.PACK_OFF);
+        int solid = TerrainLayer.SOLID.ordinal();
+        assertEquals(0, out.axisCount(solid),
+                "the culled shared faces must not reappear on the axis path either");
+        // Ten exposed faces subdivided; the two shared faces are culled,
+        // not resurrected as subdivided eldritch quads (which would be 48).
+        assertEquals(40, out.generalCount(solid));
+    }
+
+    @Test
     void nonEldritchFaceIsByteIdenticalWithAnEldritchCtmPresent() {
         WorldSectionSnapshot snap = snapshot();
         set(snap, 5, 5, 5, STONE);
@@ -775,6 +798,33 @@ class SectionMesherTest {
                 NativeLeafCulling.Mode.DEFAULT, true,
                 org.soutalab.facet.core.shader.TerrainVertexRequirements.NONE, true));
         assertEquals(0, quadsWithTexture(out, TerrainLayer.CUTOUT.ordinal(), 61).size());
+    }
+
+    @Test
+    void emissiveSheetFollowsTranslucentBaseLayerAndAlphaOnTheAxisPath() {
+        // #5133: the general path preserves the base face's layer and alpha
+        // for the emissive sheet; the axis seat must do the same instead of
+        // forcing CUTOUT with alpha 255.
+        Stub stub = new Stub();
+        stub.rows[STONE].layer = TerrainLayer.TRANSLUCENT.ordinal();
+        stub.rows[STONE].alpha = 128;
+        stub.ctm = emissiveCtm(java.util.Map.of(10, new TerrainCtm.Tile(61, 4)));
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 6, 6, 6, STONE);
+        MeshBuffers out = mesh(snap, stub, MesherOptions.PACK_OFF);
+        int translucent = TerrainLayer.TRANSLUCENT.ordinal();
+        assertEquals(6, quadsWithTexture(out, translucent, 10).size(),
+                "the base faces stay in the translucent pass");
+        var emissive = quadsWithTexture(out, translucent, 61);
+        assertEquals(6, emissive.size(),
+                "the emissive sheet follows the base into the translucent pass");
+        assertEquals(0, quadsWithTexture(out, TerrainLayer.CUTOUT.ordinal(), 61).size(),
+                "no emissive sheet is forced into the cutout pass");
+        for (PackedAxisQuad quad : emissive) {
+            assertEquals(128, quad.alpha(), "the sheet carries the face's alpha");
+            assertEquals(15, quad.skyLight(), "the sheet stays fullbright (sky)");
+            assertEquals(15, quad.blockLight(), "the sheet stays fullbright (block)");
+        }
     }
 
     @Test

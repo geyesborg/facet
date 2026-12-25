@@ -546,6 +546,17 @@ public final class SectionMesher {
      * in {@link TerrainCtm}'s mod-texture map, not in the baked UV shape. The
      * exclusion and the subdivision seat land together - clearing the mask
      * bit alone would delete the face outright.
+     *
+     * <p>Same-cull guard (#5134): this correction runs before
+     * {@link #correctSameState}, and the subdivision seat re-emits taken
+     * faces unconditionally, so a face the same-state correction would have
+     * culled must not be taken here. Such a face is simply left in the mask:
+     * {@code correctSameState} then clears it exactly as it would have
+     * without the eldritch seat, and nothing is emitted for it on either
+     * path. The check mirrors {@code correctSameState}'s own candidate set
+     * (the mergeable board, an in-range neighbour, {@link #sameCullThins}),
+     * so faces outside that set - including apron cells whose neighbour is
+     * outside the snapshot - are taken exactly as before.
      */
     private void correctEldritchFaces(WorldSectionSnapshot snapshot, BlockFaceData data,
                                       int[] states, int dir) {
@@ -564,6 +575,13 @@ public final class SectionMesher {
                     continue;
                 }
                 int state = states[i];
+                if ((mergeable[w] & (1L << bit)) != 0L) {
+                    int neighbor = i + WorldSectionSnapshot.offset(dir);
+                    if (neighbor >= 0 && neighbor < WorldSectionSnapshot.VOLUME
+                            && sameCullThins(data, state, states[neighbor])) {
+                        continue;
+                    }
+                }
                 BlockFaceData.FaceLook look = faceLook(snapshot, data, state, dir,
                         i % size - 1, i / (size * size) - 1, i / size % size - 1);
                 int original = look == null ? data.faceTexture(state, dir) : look.texture();
@@ -1115,21 +1133,28 @@ public final class SectionMesher {
             out.addAxisQuadWords(TerrainLayer.CUTOUT.ordinal(), dw0, dw1, dw2, dw3, overlayTex, aux,
                     lightLo, lightHi, midU, midV, midBlockFields);
         }
-        // Emissive sheet (#2158): a second quad over the base face, in CUTOUT
-        // after SOLID like the CTM overlay, but fullbright - word 2 carries
-        // sky/block 15/15 and every corner field is the fullbright field, so
-        // the sheet glows at full brightness in darkness. The axis form needs
+        // Emissive sheet (#2158): a second quad over the base face, but
+        // fullbright - word 2 carries sky/block 15/15 and every corner field
+        // is the fullbright field, so the sheet glows at full brightness in
+        // darkness. The sheet's layer and alpha follow the base face exactly
+        // as on the general path (#5133): CUTOUT only when the base emitted
+        // as SOLID (so it draws after it, like the CTM overlay), otherwise
+        // the base's own emit layer, and the face's alpha instead of a
+        // hardcoded 255 - a TRANSLUCENT base keeps its sheet in the
+        // translucent pass with its own blending. The axis form needs
         // the sheet on the cell grid; a sheet that does not fit it (cell -1)
         // is left to the general path.
         TerrainCtm.Tile emissive = emissiveTile(data, options, texture);
         if (emissive != null && emissive.cell() >= 0) {
+            int emissiveLayer = emitLayer == TerrainLayer.SOLID.ordinal()
+                    ? TerrainLayer.CUTOUT.ordinal() : emitLayer;
             int emissiveCellU = PackedAxisQuad.cellU(emissive.cell());
             int emissiveCellV = PackedAxisQuad.cellV(emissive.cell());
             int ew0 = PackedAxisQuad.packWord0(cornerX, cornerY, cornerZ, axis, negativeFacing,
-                    emissiveCellU, emissiveCellV, 255);
+                    emissiveCellU, emissiveCellV, faceAlpha);
             int ew1 = PackedAxisQuad.packWord1(extentU, extentV, emissive.texture());
             int ew2 = PackedAxisQuad.packWord2(emissiveCellU, emissiveCellV, 15, 15, shade);
-            int ew3 = PackedAxisQuad.packWord3(0, 0, 0, 0, 255);
+            int ew3 = PackedAxisQuad.packWord3(0, 0, 0, 0, faceAlpha);
             float emissiveMidU = 0.0f;
             float emissiveMidV = 0.0f;
             if (options.requirements().midTexCoord()) {
@@ -1138,7 +1163,7 @@ public final class SectionMesher {
                 emissiveMidV = spriteRect[1] + spriteRect[3] * 0.5f;
             }
             int fullbright = FULLBRIGHT_CORNER_FIELD | (FULLBRIGHT_CORNER_FIELD << 16);
-            out.addAxisQuadWords(TerrainLayer.CUTOUT.ordinal(), ew0, ew1, ew2, ew3,
+            out.addAxisQuadWords(emissiveLayer, ew0, ew1, ew2, ew3,
                     emissive.texture(), aux, fullbright, fullbright,
                     emissiveMidU, emissiveMidV, midBlockFields);
         }
