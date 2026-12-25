@@ -24,7 +24,9 @@ import org.junit.jupiter.api.Test;
 class LodQuadUnnamedBitsContractTest {
 
     private static LodQuad quad(int axis, int reservedNibble) {
-        int w0 = LodQuad.packWord0(3, 4, 64, axis, false, 1, 1);
+        // Raw axis bits: packWord0 itself refuses axis 3 now, so build the
+        // unnamed-axis word directly to keep testing the compact constructor.
+        int w0 = LodQuad.packWord0(3, 4, 64, LodQuad.AXIS_X, false, 1, 1) | (axis << 18);
         int w1 = LodQuad.packWord1(10, 20, 30, 63, false, false);
         int w2 = LodQuad.packWord2(15, 15, 0, LodQuad.MATERIAL_SOLID, 0)
                 | (reservedNibble << 28);
@@ -51,6 +53,44 @@ class LodQuadUnnamedBitsContractTest {
     void nonzeroReservedNibbleIsRefused() {
         assertThrows(IllegalArgumentException.class, () -> quad(LodQuad.AXIS_X, 1));
         assertThrows(IllegalArgumentException.class, () -> quad(LodQuad.AXIS_X, 0xF));
+    }
+
+    @Test
+    void packersRefuseOutOfFieldValuesInsteadOfMasking() {
+        // Each of these used to mask into a different valid quad.
+        assertThrows(IllegalArgumentException.class,
+                () -> LodQuad.packWord0(32, 4, 64, LodQuad.AXIS_X, false, 1, 1));
+        assertThrows(IllegalArgumentException.class,
+                () -> LodQuad.packWord0(3, 4, 64, 3, false, 1, 1));
+        assertThrows(IllegalArgumentException.class,
+                () -> LodQuad.packWord0(3, 4, 64, LodQuad.AXIS_X, false, 0, 1));
+        assertThrows(IllegalArgumentException.class,
+                () -> LodQuad.packWord0(3, 4, 256, LodQuad.AXIS_X, false, 1, 65));
+        assertThrows(IllegalArgumentException.class,
+                () -> LodQuad.packWord1(256, 20, 30, 63, false, false));
+        assertThrows(IllegalArgumentException.class,
+                () -> LodQuad.packWord1(10, 20, 30, 64, false, false));
+        assertThrows(IllegalArgumentException.class,
+                () -> LodQuad.packWord2(16, 15, 0, LodQuad.MATERIAL_SOLID, 0));
+        assertThrows(IllegalArgumentException.class,
+                () -> LodQuad.packWord2(15, 15, 0, 256, 16));
+        assertThrows(IllegalArgumentException.class, () -> LodQuad.packAo4(0, 1, 2, 4));
+        // Widest in-range values still pack exactly as before.
+        assertEquals(0xFF, LodQuad.packAo4(3, 3, 3, 3));
+        LodQuad widest = new LodQuad(
+                LodQuad.packWord0(31, 31, 255, LodQuad.AXIS_Z, true, 32, 64),
+                LodQuad.packWord1(255, 255, 255, 63, true, true),
+                LodQuad.packWord2(15, 15, 255, 255, 15));
+        assertEquals(31, widest.x());
+        assertEquals(64, widest.extV());
+        assertEquals(255, widest.materialClass());
+    }
+
+    @Test
+    void aoCornerRefusesIndexOutsideFourCorners() {
+        LodQuad q = quad(LodQuad.AXIS_Y, 0);
+        assertThrows(IllegalArgumentException.class, () -> q.aoCorner(4));
+        assertThrows(IllegalArgumentException.class, () -> q.aoCorner(-1));
     }
 
     @Test
