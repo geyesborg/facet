@@ -5,7 +5,6 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -414,8 +413,15 @@ public final class MobRuleList {
             boolean skinsUnparseable = false;
             List<Integer> skins = new ArrayList<>();
             for (String token : skinBudgetRefusal == null ? skinTokens : List.<String>of()) {
-                String lower = token.toLowerCase(Locale.ROOT);
-                if (lower.equals("*") || lower.equals("all") || lower.equals("any")) {
+                // Match the wildcard spellings in place: the old form
+                // lower-cased a copy of every skins token just to compare
+                // against three fixed words. Matching stays ASCII-only,
+                // so a fullwidth or Greek-alpha spelling still refuses
+                // the entry instead of folding onto the wildcard (no
+                // non-ASCII character lower-cases to a, l, n or y, so
+                // the old Locale.ROOT copy ruled the same way).
+                if (token.equals("*") || asciiEqualsIgnoreCase(token, "all")
+                        || asciiEqualsIgnoreCase(token, "any")) {
                     // The wildcard is only valid as the sole token: beside
                     // anything else it would swallow a garbage token (or a
                     // real index whose weights slot then shifts), so the
@@ -528,10 +534,18 @@ public final class MobRuleList {
             Boolean baby = null;
             if (props.contains(actualKey.apply("baby"))) {
                 String babyText = props.get(actualKey.apply("baby"));
-                String babyValue = babyText == null ? "" : asciiTrim(babyText).toLowerCase(Locale.ROOT);
-                if (babyValue.equals("true")) {
+                // Match on the ASCII-trimmed bounds in place: the old
+                // form materialised the trimmed copy and its lower-cased
+                // copy of every baby value just to compare against two
+                // fixed words. Matching stays ASCII-only, so a long-s
+                // fal\u017fe or a fullwidth spelling still refuses the
+                // entry instead of folding onto the known value (no
+                // non-ASCII character lower-cases to t, r, u, e, f, a,
+                // l or s), and a control or em-space pad stays in the
+                // value and refuses whole, as before.
+                if (babyText != null && asciiTrimmedEqualsIgnoreCase(babyText, "true")) {
                     baby = Boolean.TRUE;
-                } else if (babyValue.equals("false")) {
+                } else if (babyText != null && asciiTrimmedEqualsIgnoreCase(babyText, "false")) {
                     baby = Boolean.FALSE;
                 } else {
                     neverMatches = true;
@@ -917,6 +931,19 @@ public final class MobRuleList {
             return 5;
         }
         return null;
+    }
+
+    /** ASCII-only case-insensitive match of the ASCII-trimmed bounds of {@code s} against a lowercase word. */
+    private static boolean asciiTrimmedEqualsIgnoreCase(String s, String word) {
+        int start = 0;
+        int end = s.length();
+        while (start < end && isAsciiWhitespace(s.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(s.charAt(end - 1))) {
+            end--;
+        }
+        return asciiEqualsIgnoreCase(s, start, end, word);
     }
 
     /** ASCII-only case-insensitive match of {@code s[start, end)} against a lowercase word. */
