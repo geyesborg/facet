@@ -11,11 +11,13 @@ import org.soutalab.facet.vulkan.VulkanContext;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The named-attachment region readback probe: the missing instrument the
@@ -150,8 +152,21 @@ final class PackAttachmentReadbackProbe implements AutoCloseable {
     }
 
     /** The parsed instrument configuration. */
-    record Config(List<String> targets, List<Region> regions, EnumSet<Point> points,
+    record Config(List<String> targets, List<Region> regions, Set<Point> points,
                   int firstFrame, int frameCount, int dumpLimit) {
+
+        Config {
+            // Freeze all three tables as built: parseConfig copied the
+            // two lists but handed its working EnumSet over bare, so any
+            // holder could add or remove a capture point after parsing
+            // and change which frame points the armed probe captures at,
+            // while targets/regions refused the same write. The points
+            // copy keeps EnumSet's capture-order iteration.
+            targets = List.copyOf(targets);
+            regions = List.copyOf(regions);
+            points = Collections.unmodifiableSet(points.isEmpty()
+                    ? EnumSet.noneOf(Point.class) : EnumSet.copyOf(points));
+        }
     }
 
     /** Statistics of one decoded region. */
@@ -322,7 +337,7 @@ final class PackAttachmentReadbackProbe implements AutoCloseable {
             points = EnumSet.allOf(Point.class);
         }
 
-        return new Config(List.copyOf(targets), List.copyOf(regions), points,
+        return new Config(targets, regions, points,
                 Math.max(0, firstFrame), Math.max(0, frameCount), Math.max(0, dumpLimit));
     }
 
