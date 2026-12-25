@@ -41,7 +41,8 @@ public final class RandomEntitiesRuntime {
     private static final Object LOCK = new Object();
 
     private static volatile MobPackScanner.Index mobIndex = MobPackScanner.Index.EMPTY;
-    private static final RandomEntityCache<ResourceLocation> TEXTURE_CACHE = new RandomEntityCache<>();
+    private static final RandomEntityCache<ResourceLocation, ResourceLocation> TEXTURE_CACHE =
+            new RandomEntityCache<>();
     // Primitive entity-id keys (#1822 seat 83): resolve() probes this table
     // per living entity per frame whenever the pack varies its texture, and
     // entity ids run well past the Integer cache, so the boxed map allocated
@@ -142,7 +143,6 @@ public final class RandomEntitiesRuntime {
                 return baseTexture;
             }
 
-            String cacheKey = RandomEntityCache.key(baseTexture.toString(), entityId);
             ExtraInfo existing = EXTRA_INFO.get(entityId);
             if (existing != null && existing.entityRef.get() == entity) {
                 Integer profession = professionOf(entity);
@@ -156,7 +156,7 @@ public final class RandomEntitiesRuntime {
                     existing.profession = profession;
                     TEXTURE_CACHE.evictEntity(entityId);
                 } else {
-                    ResourceLocation cached = TEXTURE_CACHE.get(cacheKey);
+                    ResourceLocation cached = TEXTURE_CACHE.get(baseTexture, entityId);
                     if (cached != null) {
                         return cached;
                     }
@@ -183,7 +183,7 @@ public final class RandomEntitiesRuntime {
             ResourceLocation resolved = chosenPath.equals(baseAssetPath)
                     ? baseTexture
                     : toResourceLocation(chosenPath, baseTexture);
-            TEXTURE_CACHE.put(cacheKey, resolved);
+            TEXTURE_CACHE.put(baseTexture, entityId, resolved);
             return resolved;
         }
     }
