@@ -4580,6 +4580,32 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     final float[] prevSecondSlotInterveningRect = {Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE};
 
+    /**
+     * Each park's own screen rectangle (#5110): the union of the batches the parked group
+     * itself took, in the same NDC terms as the intervening unions. A previous-park
+     * reopen moves the parked group forward past the intervening group, so its disjoint
+     * branch needs this rectangle against the intervening union, not only the offered
+     * batch's. {@code secondSlotOwnRectValid} is false when no batch of the group was
+     * ever measured into {@link #secondSlotOpenRect} (a group built off the accept path,
+     * for example by the font sink), and an unmeasured rectangle never counts as
+     * disjoint. The open group's union is tracked in {@code secondSlotOpenRect}, keyed
+     * by mesh identity: a different open mesh starts a new union, and a reopen seeds it
+     * from the park so the reopened group keeps growing its own rectangle.
+     */
+    final float[] secondSlotOwnRect = {Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE};
+
+    boolean secondSlotOwnRectValid;
+
+    final float[] prevSecondSlotOwnRect = {Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE};
+
+    boolean prevSecondSlotOwnRectValid;
+
+    final float[] secondSlotOpenRect = {Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE};
+
+    VulkanDynamicMesh secondSlotOpenRectMesh;
+
+    boolean secondSlotOpenRectValid;
+
     /** The key of the group before the current one, kept only for the merge census's A-B-A count. */
     int censusPrevGroupFormatId = -1;
 
@@ -25336,6 +25362,20 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             facet$censusBatchRect(vertexAddress, vertexStride, vertexCount, this.secondSlotBatchRect);
             facet$rectUnion(this.prevSecondSlotInterveningRect, this.secondSlotBatchRect);
         }
+        if (GUI_ABA_SECOND_SLOT) {
+            // The open group's own rectangle union (#5110), tracked only under the kill
+            // switch: it becomes the group's own-rectangle sidecar when the group parks.
+            // A different open mesh starts a new union; a reopen seeds the union from the
+            // park in facet$restoreSecondSlot, so the marker already matches there.
+            if (this.currentImmediateMesh != this.secondSlotOpenRectMesh) {
+                facet$rectEmpty(this.secondSlotOpenRect);
+                this.secondSlotOpenRectMesh = this.currentImmediateMesh;
+                this.secondSlotOpenRectValid = false;
+            }
+            facet$censusBatchRect(vertexAddress, vertexStride, vertexCount, this.secondSlotBatchRect);
+            facet$rectUnion(this.secondSlotOpenRect, this.secondSlotBatchRect);
+            this.secondSlotOpenRectValid = true;
+        }
         if (MERGE_CENSUS && retained == null) {
             // The open group's screen rectangle, the union of every batch it took (fast merge or not): what an
             // A-B-A opening has to stay clear of to be merged back into A without changing the picture.
@@ -25371,6 +25411,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.prevSecondSlotSiteTag = this.secondSlotSiteTag;
         this.prevSecondSlotCallerKey = this.secondSlotCallerKey;
         System.arraycopy(this.secondSlotInterveningRect, 0, this.prevSecondSlotInterveningRect, 0, 4);
+        System.arraycopy(this.secondSlotOwnRect, 0, this.prevSecondSlotOwnRect, 0, 4);
+        this.prevSecondSlotOwnRectValid = this.secondSlotOwnRectValid;
         this.secondSlotGroup = group;
         System.arraycopy(this.currentGroupProjection, 0, this.secondSlotProjection, 0, 16);
         this.secondSlotClipDepthMode = this.currentGroupClipDepthMode;
@@ -25383,6 +25425,17 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.secondSlotElement = this.currentGroupElement;
         this.secondSlotSiteTag = this.currentGroupSiteTag;
         this.secondSlotCallerKey = this.currentGroupCallerKey;
+        // The closing group's own rectangle (#5110): the open union belongs to this
+        // group only when it was measured against this group's mesh; a group built off
+        // the accept path parks with no measured rectangle and so can never take the
+        // previous-park disjoint branch.
+        if (this.secondSlotOpenRectValid && this.secondSlotOpenRectMesh == group.mesh) {
+            System.arraycopy(this.secondSlotOpenRect, 0, this.secondSlotOwnRect, 0, 4);
+            this.secondSlotOwnRectValid = true;
+        } else {
+            facet$rectEmpty(this.secondSlotOwnRect);
+            this.secondSlotOwnRectValid = false;
+        }
         facet$rectEmpty(this.secondSlotInterveningRect);
     }
 
@@ -25422,7 +25475,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             if (park == 1) facet$swapSecondSlotParks();
             int attempt = facet$attemptReopenSecondSlot(formatId, boundTexture, stateKey, drawMode,
                     offerPointSize, drawnLineWidth, prepared, state, retained, vertexAddress,
-                    vertexStride, vertexCount, offerUnit1Tint);
+                    vertexStride, vertexCount, offerUnit1Tint, park == 1);
             if (park == 1) facet$swapSecondSlotParks();
             if (attempt == 0) return true;
             if (reason < 0 || (reason == 1 && attempt != 1)) reason = attempt;
@@ -25481,6 +25534,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         float[] rect = this.secondSlotInterveningRect.clone();
         System.arraycopy(this.prevSecondSlotInterveningRect, 0, this.secondSlotInterveningRect, 0, 4);
         System.arraycopy(rect, 0, this.prevSecondSlotInterveningRect, 0, 4);
+        float[] own = this.secondSlotOwnRect.clone();
+        System.arraycopy(this.prevSecondSlotOwnRect, 0, this.secondSlotOwnRect, 0, 4);
+        System.arraycopy(own, 0, this.prevSecondSlotOwnRect, 0, 4);
+        boolean ownValid = this.secondSlotOwnRectValid;
+        this.secondSlotOwnRectValid = this.prevSecondSlotOwnRectValid;
+        this.prevSecondSlotOwnRectValid = ownValid;
     }
 
     /**
@@ -25490,7 +25549,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     int facet$attemptReopenSecondSlot(int formatId, int boundTexture, long stateKey, int drawMode,
             float offerPointSize, float drawnLineWidth, PreparedImmediate prepared, int[] state,
-            Object retained, long vertexAddress, int vertexStride, int vertexCount, float[] offerUnit1Tint) {
+            Object retained, long vertexAddress, int vertexStride, int vertexCount, float[] offerUnit1Tint,
+            boolean previousPark) {
         ImmediateGroup slot = this.secondSlotGroup;
         if (slot == null || retained != null || prepared == null || state == null || slot.state == null
                 || slot.prepared == null) {
@@ -25518,14 +25578,33 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                 : VulkanTextureRegistry.captureStore().textureUploadSerial(boundTexture, 0)))) {
             return 2;
         }
+        // #5111: the per-draw terms both merge predicates enforce but the checks above
+        // do not - the raster-owned values, the current colour, the texture affine /
+        // texGen rows and the lightmap coordinates / image. The restore below installs
+        // the parked captures as the reopened group's state, so any of these that moved
+        // since the park would silently draw the offered batch with the parked value.
+        if (facet$secondSlotPerDrawStateMoved(slot, formatId)) {
+            return 2;
+        }
         facet$censusBatchRect(vertexAddress, vertexStride, vertexCount, this.secondSlotBatchRect);
         boolean orderFree = GuiAbaMergeGate.orderFree(this.immediateState.blendEnabled(),
                 this.immediateState.depthTestEnabled(), this.immediateState.depthMask());
         boolean disjoint = GuiAbaMergeGate.rectsDisjoint(this.secondSlotBatchRect,
                 this.secondSlotInterveningRect);
-        if (!GuiAbaMergeGate.canMergeIntoSecondSlot(
-                org.soutalab.facet.vulkan.FramePassTimings.guiSectionActive(),
-                GUI_ABA_SECOND_SLOT, true, orderFree, disjoint)) {
+        // #5110: a previous-park reopen also moves the parked group itself forward past
+        // the intervening group, so its disjoint branch needs the parked group's own
+        // rectangle disjoint from the intervening union as well.
+        boolean parkedDisjoint = this.secondSlotOwnRectValid
+                && GuiAbaMergeGate.rectsDisjoint(this.secondSlotOwnRect,
+                        this.secondSlotInterveningRect);
+        boolean gatePasses = previousPark
+                ? GuiAbaMergeGate.canMergeIntoPreviousSlot(
+                        org.soutalab.facet.vulkan.FramePassTimings.guiSectionActive(),
+                        GUI_ABA_SECOND_SLOT, true, orderFree, disjoint, parkedDisjoint)
+                : GuiAbaMergeGate.canMergeIntoSecondSlot(
+                        org.soutalab.facet.vulkan.FramePassTimings.guiSectionActive(),
+                        GUI_ABA_SECOND_SLOT, true, orderFree, disjoint);
+        if (!gatePasses) {
             return 3;
         }
         if (!this.immediateGroups.remove(slot)) {
@@ -25601,6 +25680,86 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.currentGroupSiteTag = this.secondSlotSiteTag;
         this.currentGroupCallerKey = this.secondSlotCallerKey;
         this.currentGroupCensusStack = this.secondSlotCensusStack;
+        // The reopened group keeps growing its own rectangle (#5110): seed the open
+        // union from the park so the batches appended from here extend the parked
+        // group's rectangle instead of starting a new one.
+        System.arraycopy(this.secondSlotOwnRect, 0, this.secondSlotOpenRect, 0, 4);
+        this.secondSlotOpenRectMesh = slot.mesh;
+        this.secondSlotOpenRectValid = this.secondSlotOwnRectValid;
+    }
+
+    /**
+     * Whether any per-draw term the ordinary merge predicates compare has moved since
+     * the park (#5111), judged against the parked group's captures - the slot-side
+     * counterpart of {@link #facet$groupMaterialMatches}. The raster-owned terms are
+     * read only when the live raster version differs from the park's capture version,
+     * the same shortcut the merge predicates take: every input they read is owned by
+     * that version, so an equal version means none of them can have moved.
+     */
+    boolean facet$secondSlotPerDrawStateMoved(ImmediateGroup slot, int formatId) {
+        if (facet$rasterMoved(this.secondSlotRasterVersion, this.rasterState.version())) {
+            if (!GuiAbaMergeGate.scissorMatches(slot.scissorEnabled, slot.scissorBox,
+                    this.rasterState.scissorTest() && this.rasterState.scissorCalled(),
+                    this.rasterState.scissorX(), this.rasterState.scissorY(),
+                    this.rasterState.scissorWidth(), this.rasterState.scissorHeight())) {
+                return true;
+            }
+            if (facet$secondSlotRasterTermsMoved(slot)) {
+                return true;
+            }
+        }
+        if (VulkanImmediateFormats.usesCurrentColor(formatId) && this.hasColorMirrorValue()
+                && !GuiAbaMergeGate.colourMatches(slot.color, this.immediateState.colorRed(),
+                        this.immediateState.colorGreen(), this.immediateState.colorBlue(),
+                        this.immediateState.colorAlpha())) {
+            return true;
+        }
+        if (formatId == VulkanImmediateFormats.POSITION_COLOR_TEXGEN) {
+            // A texgen group carries its eye rows in the texMatrix slot (see the restore).
+            if (!GuiAbaMergeGate.capturedRowsMatch(
+                    this.groupChange.facet$texGenEyeRows(this.texGenScratch), slot.texMatrix)) {
+                return true;
+            }
+        } else if (VulkanImmediateFormats.samplesTexture(formatId)) {
+            boolean liveAffine = this.groupChange.facet$readTextureAffine(this.textureAffineScratch);
+            if (!GuiAbaMergeGate.affineMatches(liveAffine, this.textureAffineScratch, slot.texMatrix)) {
+                return true;
+            }
+        }
+        boolean usesLightmap = (slot.state != null && slot.state.length > 8 && slot.state[8] != 0)
+                || (slot.stateKey & ITEM_LIGHTMAP_KEY_BIT) != 0;
+        if (usesLightmap && (!GuiAbaMergeGate.capturedRowsMatch(
+                        this.owner.facet$lightmapForCapture(), slot.lightmapCoords)
+                || this.secondSlotLightmapImage != this.lightmapTexture)) {
+            return true;
+        }
+        return this.secondSlotClipDepthMode
+                != org.soutalab.facet.vulkan.ClipControlState.current().depthMode();
+    }
+
+    /**
+     * The raster-owned half of {@link #facet$secondSlotPerDrawStateMoved} (#5111): the
+     * blend colour (gated on the parked state's factors naming a constant, as in
+     * {@link #facet$blendColorMoved}), the stencil state, the depth range and the
+     * polygon offset, each compared against the parked group's capture instead of the
+     * open group's.
+     */
+    boolean facet$secondSlotRasterTermsMoved(ImmediateGroup slot) {
+        int[] st = slot.state;
+        boolean blendColorMoved = st != null && st.length > 10 && st[0] != 0
+                && (facet$blendFactorUsesConstant(st[1]) || facet$blendFactorUsesConstant(st[2])
+                        || facet$blendFactorUsesConstant(st[9]) || facet$blendFactorUsesConstant(st[10]))
+                && (this.rasterState.blendColorR() != slot.blendColorR
+                        || this.rasterState.blendColorG() != slot.blendColorG
+                        || this.rasterState.blendColorB() != slot.blendColorB
+                        || this.rasterState.blendColorA() != slot.blendColorA);
+        return blendColorMoved
+                || Lane2StencilState.splits(slot.stencil, this.rasterState.stencilCapture())
+                || this.rasterState.depthRangeNear() != slot.depthRangeNear
+                || this.rasterState.depthRangeFar() != slot.depthRangeFar
+                || facet$polygonOffsetSplits(slot.polygonOffsetEnabled, slot.polygonOffsetFactor,
+                        slot.polygonOffsetUnits, this.rasterState.polygonOffsetEffective(),
+                        this.rasterState.polygonOffsetFactor(), this.rasterState.polygonOffsetUnits());
     }
 
     void facet$abaGateProbe(boolean orderFree, boolean disjoint) {
