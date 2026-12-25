@@ -150,7 +150,13 @@ public class IdMap {
     }
 
     static boolean hasLegacySection(String rawBlockProperties) {
-        return rawBlockProperties != null && LEGACY_DIRECTIVE_PATTERN.matcher(rawBlockProperties).find();
+        // The pattern cannot match without the literal MC_VERSION, so a
+        // block.properties that never mentions it (the common modern pack)
+        // skips the multiline regex scan of the whole file; when the literal
+        // is present the pattern still rules exactly as before.
+        return rawBlockProperties != null
+                && rawBlockProperties.contains("MC_VERSION")
+                && LEGACY_DIRECTIVE_PATTERN.matcher(rawBlockProperties).find();
     }
 
     public boolean hasLegacySection() {
