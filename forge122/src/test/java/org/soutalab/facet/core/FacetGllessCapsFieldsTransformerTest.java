@@ -48,14 +48,14 @@ class FacetGllessCapsFieldsTransformerTest {
 
     @Test
     void canonicalSetIsTheMeasuredReferenceSet() {
-        String[] canonical = FacetGllessCapsFieldsTransformer.capabilityFields();
-        assertEquals(459, canonical.length, "the LWJGL 3.4.3 capability census is 459 boolean fields");
-        assertEquals(459, new HashSet<>(List.of(canonical)).size(), "the canonical set has no duplicates");
+        List<String> canonical = FacetGllessCapsFieldsTransformer.capabilityFields();
+        assertEquals(459, canonical.size(), "the LWJGL 3.4.3 capability census is 459 boolean fields");
+        assertEquals(459, new HashSet<>(canonical).size(), "the canonical set has no duplicates");
         for (String pruned : MEASURED_PRUNED) {
-            assertTrue(List.of(canonical).contains(pruned),
+            assertTrue(canonical.contains(pruned),
                     "the field the Android build prunes must be in the canonical set: " + pruned);
         }
-        assertFalse(List.of(canonical).contains("forwardCompatible"),
+        assertFalse(canonical.contains("forwardCompatible"),
                 "forwardCompatible is a constructor-set property, not a capability flag");
     }
 
@@ -65,7 +65,7 @@ class FacetGllessCapsFieldsTransformerTest {
         byte[] result = new FacetGllessCapsFieldsTransformer().transform(CAPS, CAPS, pruned);
 
         Map<String, String> fields = fieldDescriptors(result);
-        Set<String> expected = new HashSet<>(List.of(FacetGllessCapsFieldsTransformer.capabilityFields()));
+        Set<String> expected = new HashSet<>(FacetGllessCapsFieldsTransformer.capabilityFields());
         expected.add("forwardCompatible");
         assertEquals(expected, booleanFieldNames(fields),
                 "the completed class declares the whole canonical set plus its own non-capability fields");
@@ -92,7 +92,7 @@ class FacetGllessCapsFieldsTransformerTest {
 
     @Test
     void passesACompleteClassThroughUntouched() {
-        byte[] complete = syntheticCaps(FacetGllessCapsFieldsTransformer.capabilityFields());
+        byte[] complete = syntheticCaps(FacetGllessCapsFieldsTransformer.capabilityFields().toArray(new String[0]));
         byte[] result = new FacetGllessCapsFieldsTransformer().transform(CAPS, CAPS, complete);
         assertSame(complete, result, "a build that declares the full set is not rewritten at all");
     }
