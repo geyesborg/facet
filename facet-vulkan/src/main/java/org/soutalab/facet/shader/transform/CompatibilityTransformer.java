@@ -82,6 +82,12 @@ public class CompatibilityTransformer {
     }
 
     static String patchVolumetricCloudReferenceDistance(String fragment) {
+        // The reference-distance pattern requires the literal "lViewPosM", so
+        // its absence proves the scan cannot match; skip it on the common
+        // fragment that never mentions it.
+        if (!fragment.contains("lViewPosM")) {
+            return fragment;
+        }
         Matcher referenceMatcher = VLC_REFERENCE_DISTANCE.matcher(fragment);
         if (!referenceMatcher.find()) {
             return fragment;
@@ -126,6 +132,12 @@ public class CompatibilityTransformer {
     }
 
     static String patchCloudMovementTime(String fragment) {
+        // The cloud-movement pattern requires the literal "cloud_movement",
+        // so its absence proves the scan cannot match; skip it on the common
+        // fragment that never mentions it.
+        if (!fragment.contains("cloud_movement")) {
+            return fragment;
+        }
         Matcher cloudMatcher = CLOUD_MOVEMENT_TIME.matcher(fragment);
         if (!cloudMatcher.find()) {
             return fragment;
