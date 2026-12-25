@@ -14,6 +14,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 
@@ -75,6 +76,32 @@ public final class McPatcherPackScanner {
      */
     public record Result(McPatcherPackIndex index, List<String> skipped, Map<String, String> refusals,
                          List<String> unsupported) {
+
+        /**
+         * Freezes {@code skipped}, {@code refusals} and {@code unsupported}. The
+         * scanner already built its result that way (the refusals copy keeping
+         * alphabetical scan order, so the caller's one-warning-per-refusal log
+         * lines stay in that order), but the record itself retained the caller's
+         * tables and handed them back out through the accessors: a caller keeping
+         * a source table, or any holder reaching one through an accessor, could
+         * add, remove or reorder a skipped path, refusal or unsupported feature
+         * after construction, and move this record's equality and hash under the
+         * reload that logs from it. The refusals copy keeps the order the table
+         * was built in; {@link Map#copyOf} would discard it. A null index, table,
+         * path or reason is refused here instead of faulting the reload logging.
+         */
+        public Result {
+            Objects.requireNonNull(index, "index");
+            skipped = List.copyOf(skipped);
+            Map<String, String> refusalsCopy = new LinkedHashMap<>(refusals.size());
+            for (Map.Entry<String, String> entry : refusals.entrySet()) {
+                refusalsCopy.put(Objects.requireNonNull(entry.getKey()),
+                        Objects.requireNonNull(entry.getValue()));
+            }
+            refusals = Collections.unmodifiableMap(refusalsCopy);
+            unsupported = List.copyOf(unsupported);
+        }
+
         public Result(McPatcherPackIndex index, List<String> skipped) {
             this(index, skipped, Map.of(), List.of());
         }
