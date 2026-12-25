@@ -363,7 +363,14 @@ public final class MobPackScanner {
         return false;
     }
 
-    /** {@link #equalsAsciiIgnoreCase(String, String)} over the segment {@code path[start..end)} without materialising it. */
+    // Folder segments are fixed ASCII words recognised in any ASCII
+    // case (Windows-authored packs). equalsIgnoreCase also folds
+    // Unicode case, so a long-s or dotless-i spelling landed as the
+    // known folder instead of staying dead like any other mistyped
+    // segment. Match ASCII-only over the segment
+    // {@code path[start..end)} without materialising it; the
+    // .png/.properties extension folds in RandomEntityVariants are a
+    // separate seat.
     private static boolean segmentEqualsAsciiIgnoreCase(String path, int start, int end, String word) {
         if (end - start != word.length()) {
             return false;
@@ -411,42 +418,57 @@ public final class MobPackScanner {
      * spelling beats both.
      */
     private static int spellingRank(String path) {
-        String[] seg = path.split("/", -1);
         int rank = (path.endsWith(".png") || path.endsWith(".properties")) ? 1 : 0;
-        if (isMobAssetPath(path)) {
-            if (seg[0].equals("assets")) {
-                rank += 2;
+        if (!isMobAssetPath(path)) {
+            return rank;
+        }
+        // The gate above has already proved the root and kind segments
+        // (and the entity segment under random) are ASCII case-variants
+        // of the known folder words, so "segment equals its lowercase"
+        // is exactly "segment is the lowercase word". Scan the first
+        // five segment boundaries in place instead of split("/")
+        // building a segment array and a string per segment, plus up
+        // to three lowercase copies, on every both-spellings comparison
+        // at scan time.
+        int s0 = -1, s1 = -1, s2 = -1, s3 = -1, s4 = -1;
+        for (int i = 0; i < path.length() && s4 < 0; i++) {
+            if (path.charAt(i) != '/') {
+                continue;
             }
-            if (seg[2].equals(seg[2].toLowerCase(Locale.ROOT))) {
-                rank += 2;
+            if (s0 < 0) {
+                s0 = i;
+            } else if (s1 < 0) {
+                s1 = i;
+            } else if (s2 < 0) {
+                s2 = i;
+            } else if (s3 < 0) {
+                s3 = i;
+            } else {
+                s4 = i;
             }
-            if (seg[3].equals(seg[3].toLowerCase(Locale.ROOT))) {
-                rank += 2;
-            }
-            if (equalsAsciiIgnoreCase(seg[3], "random")
-                    && seg[4].equals(seg[4].toLowerCase(Locale.ROOT))) {
-                rank += 2;
-            }
+        }
+        if (segmentEquals(path, 0, s0, "assets")) {
+            rank += 2;
+        }
+        if (segmentEquals(path, s1 + 1, s2, "optifine")
+                || segmentEquals(path, s1 + 1, s2, "mcpatcher")) {
+            rank += 2;
+        }
+        if (segmentEquals(path, s2 + 1, s3, "mob")
+                || segmentEquals(path, s2 + 1, s3, "random")) {
+            rank += 2;
+        }
+        if (segmentEqualsAsciiIgnoreCase(path, s2 + 1, s3, "random")
+                && s4 >= 0 && segmentEquals(path, s3 + 1, s4, "entity")) {
+            rank += 2;
         }
         return rank;
     }
 
-    // Folder segments are fixed ASCII words recognised in any ASCII
-    // case (Windows-authored packs). equalsIgnoreCase also folds
-    // Unicode case, so a long-s or dotless-i spelling landed as the
-    // known folder instead of staying dead like any other mistyped
-    // segment. Match ASCII-only; .png/.properties extension folds in
-    // RandomEntityVariants are a separate seat.
-    private static boolean equalsAsciiIgnoreCase(String a, String b) {
-        if (a.length() != b.length()) {
-            return false;
-        }
-        for (int i = 0; i < a.length(); i++) {
-            if (asciiLower(a.charAt(i)) != asciiLower(b.charAt(i))) {
-                return false;
-            }
-        }
-        return true;
+    /** Whether the segment {@code path[start..end)} is exactly {@code word}, without materialising it. */
+    private static boolean segmentEquals(String path, int start, int end, String word) {
+        return end - start == word.length()
+                && path.regionMatches(start, word, 0, word.length());
     }
 
     private static char asciiLower(char c) {
