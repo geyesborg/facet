@@ -54,6 +54,10 @@ import java.util.regex.Pattern;
  * the shader source code fall out of sync with the annotations.
  */
 public final class OptionAnnotatedSource {
+	// Compiled once: String.split recompiles its regex on every call, and
+	// every shader source file is line-split on construction below.
+	private static final Pattern LINE_BREAK_PATTERN = Pattern.compile("\\R");
+
 	/**
 	 * The content of each line within this shader source file.
 	 */
@@ -192,9 +196,18 @@ public final class OptionAnnotatedSource {
 	}
 
 	public OptionAnnotatedSource(final String source) {
-		// Match any valid newline sequence
-		// https://stackoverflow.com/a/31060125
-		this(ImmutableList.copyOf(source.split("\\R")));
+		this(ImmutableList.copyOf(splitLines(source)));
+	}
+
+	// Match any valid newline sequence
+	// https://stackoverflow.com/a/31060125
+	// Package-private pure seat so the contract test judges the split
+	// (every Unicode line break, CRLF as one break, trailing empty lines
+	// dropped exactly as String.split dropped them) without a pack.
+	// Pattern is immutable and split takes its own Matcher per call, so
+	// sharing it cannot drift between constructions.
+	static String[] splitLines(String source) {
+		return LINE_BREAK_PATTERN.split(source);
 	}
 
 	/**
