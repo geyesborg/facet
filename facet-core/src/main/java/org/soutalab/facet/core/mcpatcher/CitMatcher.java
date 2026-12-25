@@ -305,11 +305,14 @@ public final class CitMatcher {
         boolean negate = expected != null && expected.startsWith("!");
         String want = negate ? expected.substring(1) : expected;
         List<Object> values = new ArrayList<>();
-        // Limit -1 keeps a trailing empty segment ("display.Name."), so it
-        // reads as the same literal empty-key lookup an interior or leading
-        // empty segment already is, instead of vanishing and landing as the
-        // genuine path without the dot.
-        collect(nbt, path.split("\\.", -1), 0, values);
+        // Walk the path in place instead of splitting it into a segment
+        // array (plus split's own list) on every condition evaluation -
+        // once per armor layer per entity per frame for a matching rule.
+        // The segments are exactly the split's, trailing empty segment
+        // included ("display.Name." reads as the same literal empty-key
+        // lookup an interior or leading empty segment already is,
+        // instead of vanishing and landing as the genuine path).
+        collect(nbt, path, 0, values);
         if (want != null && hasExistsPrefix(want)) {
             // Presence, not value: exists:true matches when the path is
             // defined (for a * segment, when any element defines it),
@@ -331,17 +334,29 @@ public final class CitMatcher {
         return negate != any;
     }
 
-    private static void collect(Object node, String[] parts, int depth, List<Object> out) {
+    /**
+     * Collect the values at {@code path} from {@code pos} on. {@code pos}
+     * is the start of the next segment, or {@code path.length() + 1} when
+     * no segment remains; a segment runs to the next dot or the end of
+     * the path, so a trailing dot yields one last empty segment and an
+     * empty path is one empty segment, exactly as the split this
+     * replaced segmented them.
+     */
+    private static void collect(Object node, String path, int pos, List<Object> out) {
+        if (pos > path.length()) {
+            if (node != null) {
+                out.add(node);
+            }
+            return;
+        }
         if (node == null) {
             return;
         }
-        if (depth == parts.length) {
-            out.add(node);
-            return;
-        }
-        String part = parts[depth];
+        int dot = path.indexOf('.', pos);
+        String part = dot < 0 ? path.substring(pos) : path.substring(pos, dot);
+        int next = dot < 0 ? path.length() + 1 : dot + 1;
         if (node instanceof Map<?, ?> map) {
-            collect(map.get(part), parts, depth + 1, out);
+            collect(map.get(part), path, next, out);
         } else if (node instanceof List<?> list) {
             // The reserved list-size segment is recognised in any
             // case (COUNT means count), as the exists: form beside
@@ -350,10 +365,10 @@ public final class CitMatcher {
             // stays a literal key lookup above, and every other
             // path segment keeps its exact case.
             if (asciiEqualsIgnoreCase("count", part)) {
-                collect(list.size(), parts, depth + 1, out);
+                collect(list.size(), path, next, out);
             } else if (part.equals("*")) {
                 for (Object element : list) {
-                    collect(element, parts, depth + 1, out);
+                    collect(element, path, next, out);
                 }
             } else if (isPlainDigits(part)) {
                 // Plain digits only: parseInt would also accept a
@@ -363,7 +378,7 @@ public final class CitMatcher {
                 try {
                     int index = Integer.parseInt(part);
                     if (index >= 0 && index < list.size()) {
-                        collect(list.get(index), parts, depth + 1, out);
+                        collect(list.get(index), path, next, out);
                     }
                 } catch (NumberFormatException ignored) {
                     // a non-numeric segment on a list matches nothing
