@@ -63,4 +63,83 @@ final class GuiAbaMergeGate {
                                           boolean keyMatches, boolean orderFree, boolean rectsDisjoint) {
         return guiSectionActive && slotEnabled && keyMatches && (orderFree || rectsDisjoint);
     }
+
+    /**
+     * The previous-park gate (#5110). Reopening the previous park does not move only the
+     * offered batch: the parked group A itself is removed from before the intervening
+     * group B and re-appended after it, so A1 crosses B as well. The order-free branch
+     * covers that move (A1 shares the offered batch's key/state, so the same order
+     * freedom applies), but the disjoint branch as checked for the newest park covers
+     * only the offered batch against B. A previous-park reopen on the disjoint branch
+     * therefore additionally requires the parked group's own rectangle to be disjoint
+     * from the intervening union; a parked rectangle that was never captured counts as
+     * not disjoint, so the branch refuses rather than guesses.
+     */
+    static boolean canMergeIntoPreviousSlot(boolean guiSectionActive, boolean slotEnabled,
+                                            boolean keyMatches, boolean orderFree,
+                                            boolean offeredDisjoint, boolean parkedDisjoint) {
+        return guiSectionActive && slotEnabled && keyMatches
+                && (orderFree || (offeredDisjoint && parkedDisjoint));
+    }
+
+    /**
+     * Whether the live clip is the one a parked group was captured under (#5111): the
+     * comparison is between two clips, not two boxes - the test being enabled and a box
+     * having been set are part of the state, exactly as in
+     * {@code GroupChange.facet$sameScissor} for an open group.
+     */
+    static boolean scissorMatches(boolean capturedEnabled, int[] capturedBox, boolean liveApplies,
+                                  int liveX, int liveY, int liveWidth, int liveHeight) {
+        boolean capturedApplies = capturedEnabled && capturedBox != null;
+        if (capturedApplies != liveApplies) {
+            return false;
+        }
+        if (!liveApplies) {
+            return true;
+        }
+        return capturedBox[0] == liveX && capturedBox[1] == liveY
+                && capturedBox[2] == liveWidth && capturedBox[3] == liveHeight;
+    }
+
+    /**
+     * Whether the live current colour equals a parked group's capture (#5111). A
+     * {@code null} capture means the group's format takes no colour at all, which the
+     * merge predicates treat as a difference whenever a colour mirror exists, so it
+     * never matches here either.
+     */
+    static boolean colourMatches(float[] captured, float red, float green, float blue, float alpha) {
+        if (captured == null) {
+            return false;
+        }
+        return captured[0] == red && captured[1] == green && captured[2] == blue && captured[3] == alpha;
+    }
+
+    /**
+     * Whether the live texture affine equals a parked group's capture (#5111), in the
+     * {@code GroupChange.facet$textureAffineMoved} terms: {@code null} is the identity
+     * on either side, so a move to or from the identity is a difference like any other.
+     */
+    static boolean affineMatches(boolean liveNonIdentity, float[] liveAffine, float[] captured) {
+        if (!liveNonIdentity || captured == null) {
+            return liveNonIdentity == (captured != null);
+        }
+        for (int i = 0; i < 6; i++) {
+            if (liveAffine[i] != captured[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Whether two captured float rows are the same row (#5111): both absent, or equal
+     * element by element. Used for the texGen eye rows and the lightmap coordinate
+     * pair a parked group carries.
+     */
+    static boolean capturedRowsMatch(float[] live, float[] captured) {
+        if (live == null || captured == null) {
+            return live == captured;
+        }
+        return java.util.Arrays.equals(live, captured);
+    }
 }
