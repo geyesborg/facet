@@ -738,21 +738,47 @@ public class ShaderPack {
 		// A trailing colon ("minecraft:") splits to a single part: there is no
 		// location to resolve, so warn and treat the value as a plain pack
 		// path below (its read then fails as an ordinary missing file, which
-		// callers already skip per-texture). Indexing parts[1] unguarded used
+		// callers already skip per-texture). Indexing the location part unguarded used
 		// to throw ArrayIndexOutOfBoundsException, which the IOException-only
 		// catch at the call sites never caught, killing the whole pack load
 		// (bug hunt 9, BH9-2 seat 3).
-		String[] resourceParts = path.contains(":") ? path.split(":") : null;
-		if (resourceParts != null && resourceParts.length < 2) {
-			ShaderLogger.LOGGER.warn("Resource location " + path + " has no location part, treating it as a plain texture path");
-			resourceParts = null;
-		}
-		if (resourceParts != null) {
-			String[] parts = resourceParts;
-
-			if (parts.length > 2) {
-				ShaderLogger.LOGGER.warn("Resource location " + path + " contained more than two parts?");
+		// Walk the colons in place instead of splitting: only the namespace
+		// and location are ever read, so the split array and the substrings
+		// for any further parts were allocated per texture just to be
+		// discarded. The walk keeps split(":")'s exact rulings, including
+		// its dropping of trailing empty parts: a value whose text after
+		// the first colon is only more colons ("minecraft:", "::") splits
+		// to fewer than two parts and takes the no-location warning above,
+		// "a::b" has an empty location, "a:b:" is exactly two parts, and
+		// only a non-colon character after a second colon ("a:b:c",
+		// "a::c") is more than two parts.
+		int colon = path.indexOf(':');
+		String namespace = null;
+		String location = null;
+		if (colon >= 0) {
+			int secondColon = path.indexOf(':', colon + 1);
+			boolean hasLocation = false;
+			boolean moreThanTwoParts = false;
+			for (int i = colon + 1; i < path.length(); i++) {
+				if (path.charAt(i) != ':') {
+					hasLocation = true;
+					if (secondColon >= 0 && i > secondColon) {
+						moreThanTwoParts = true;
+						break;
+					}
+				}
 			}
+			if (!hasLocation) {
+				ShaderLogger.LOGGER.warn("Resource location " + path + " has no location part, treating it as a plain texture path");
+			} else {
+				if (moreThanTwoParts) {
+					ShaderLogger.LOGGER.warn("Resource location " + path + " contained more than two parts?");
+				}
+				namespace = path.substring(0, colon);
+				location = secondColon >= 0 ? path.substring(colon + 1, secondColon) : path.substring(colon + 1);
+			}
+		}
+		if (namespace != null) {
 
 			// Resource locations are case-insensitive identifiers (the game
 			// normalises them to lowercase), so the lightmap spelling is
@@ -762,7 +788,7 @@ public class ShaderPack {
 			// folds Unicode case, so a dotless-i spelling answered with
 			// the lightmap marker instead of resolving as an ordinary
 			// resource location like any other mistyped location.
-			if (asciiEqualsIgnoreCase(parts[0], "minecraft") && (asciiEqualsIgnoreCase(parts[1], "dynamic/lightmap_1") || asciiEqualsIgnoreCase(parts[1], "dynamic/light_map_1"))) {
+			if (asciiEqualsIgnoreCase(namespace, "minecraft") && (asciiEqualsIgnoreCase(location, "dynamic/lightmap_1") || asciiEqualsIgnoreCase(location, "dynamic/light_map_1"))) {
 				customTextureData = new CustomTextureData.LightmapMarker();
 			} else {
 				// A resource location the game side can answer is read here, at
@@ -772,13 +798,13 @@ public class ShaderPack {
 				// the 1x1 white fallback. Unresolvable locations keep the
 				// ResourceData marker and that same fallback behaviour.
 				org.soutalab.facet.vulkan.ResourceTextureSource.ResourceTexture resolved =
-						org.soutalab.facet.vulkan.ResourceTextureSource.load(parts[0], parts[1]);
+						org.soutalab.facet.vulkan.ResourceTextureSource.load(namespace, location);
 				if (resolved != null) {
 					customTextureData = new CustomTextureData.PngData(
 							new TextureFilteringData(resolved.blur(), resolved.clamp()),
 							resolved.pngBytes());
 				} else {
-					customTextureData = new CustomTextureData.ResourceData(parts[0], parts[1]);
+					customTextureData = new CustomTextureData.ResourceData(namespace, location);
 				}
 			}
 		} else {
