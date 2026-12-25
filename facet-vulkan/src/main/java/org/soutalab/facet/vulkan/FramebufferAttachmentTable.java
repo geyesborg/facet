@@ -92,17 +92,25 @@ public final class FramebufferAttachmentTable {
 
     /** A deleted texture stops being any framebuffer's attachment, in both directions. */
     public void textureDeleted(int texture) {
-        if (this.fboByColorTexture.containsKey(texture)) {
-            int colorFbo = this.fboByColorTexture.remove(texture);
-            this.colorTextureByFbo.remove(colorFbo);
-            int[] slots = this.colorSlotsByFbo.get(colorFbo);
-            if (slots != null) {
-                for (int i = 0; i < slots.length; i++) if (slots[i] == texture) slots[i] = 0;
-            }
+        // The reverse maps name only the last framebuffer a texture was attached to, and a
+        // colour texture attached only at slots 1..7 has no reverse entry at all, so clearing
+        // just the reverse-named owner left the texture recorded on every other sharing
+        // framebuffer (and in those MRT slots) - and the self-healing resolutions then
+        // resurrected the reverse entry for a texture that no longer exists. Sweep every
+        // forward record instead, as framebuffersWithColorTexture already does for the same
+        // delete notify; this runs on texture deletion, not per frame.
+        this.fboByColorTexture.remove(texture);
+        for (java.util.Iterator<Int2IntMap.Entry> it =
+                this.colorTextureByFbo.int2IntEntrySet().iterator(); it.hasNext(); ) {
+            if (it.next().getIntValue() == texture) it.remove();
         }
-        if (this.fboByDepthTexture.containsKey(texture)) {
-            int depthFbo = this.fboByDepthTexture.remove(texture);
-            this.depthTextureByFbo.remove(depthFbo);
+        for (int[] slots : this.colorSlotsByFbo.values()) {
+            for (int i = 0; i < slots.length; i++) if (slots[i] == texture) slots[i] = 0;
+        }
+        this.fboByDepthTexture.remove(texture);
+        for (java.util.Iterator<Int2IntMap.Entry> it =
+                this.depthTextureByFbo.int2IntEntrySet().iterator(); it.hasNext(); ) {
+            if (it.next().getIntValue() == texture) it.remove();
         }
         this.version++;
     }
