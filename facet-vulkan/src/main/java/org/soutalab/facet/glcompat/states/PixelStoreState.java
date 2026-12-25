@@ -40,11 +40,6 @@ public record PixelStoreState(int alignment, int rowLength, int skipRows, int sk
     private static final java.util.Set<Integer> REJECTION_WARNED =
         java.util.concurrent.ConcurrentHashMap.newKeySet();
 
-    /** The eight pnames of the pack family, held as a set so classification is a membership test. */
-    private static final java.util.Set<Integer> PACK_PNAMES = java.util.Set.of(
-        GL11.GL_PACK_ALIGNMENT, GL11.GL_PACK_ROW_LENGTH, GL11.GL_PACK_SKIP_ROWS, GL11.GL_PACK_SKIP_PIXELS,
-        GL12.GL_PACK_IMAGE_HEIGHT, GL12.GL_PACK_SKIP_IMAGES, GL11.GL_PACK_SWAP_BYTES, GL11.GL_PACK_LSB_FIRST);
-
     public boolean isDefault() {
         return DEFAULT.equals(this);
     }
@@ -54,7 +49,17 @@ public record PixelStoreState(int alignment, int rowLength, int skipRows, int sk
      * unpack pnames and unknown pnames, is not a pack pname.
      */
     public static boolean isPack(int pname) {
-        return PACK_PNAMES.contains(pname);
+        // A switch over the eight pack pnames, the same shape with() already
+        // classifies by: the previous Set<Integer> membership test boxed the
+        // pname and hash-probed on every glPixelStorei, which texture
+        // uploads issue per upload. Answers are unchanged - the eight pack
+        // pnames are pack, unpack and unknown pnames are not.
+        return switch (pname) {
+            case GL11.GL_PACK_ALIGNMENT, GL11.GL_PACK_ROW_LENGTH, GL11.GL_PACK_SKIP_ROWS,
+                 GL11.GL_PACK_SKIP_PIXELS, GL12.GL_PACK_IMAGE_HEIGHT, GL12.GL_PACK_SKIP_IMAGES,
+                 GL11.GL_PACK_SWAP_BYTES, GL11.GL_PACK_LSB_FIRST -> true;
+            default -> false;
+        };
     }
 
     /**
