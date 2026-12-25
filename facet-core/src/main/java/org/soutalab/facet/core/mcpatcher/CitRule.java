@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * One parsed CIT rule ({@code mcpatcher/cit/**.properties}).
@@ -249,12 +250,25 @@ public record CitRule(
                 && (t.charAt(0) <= ' ' || t.charAt(t.length() - 1) <= ' ');
     }
 
+    // Package-private so the contract test can pin the shared pattern.
+    // Both token-list sites split on this one constant text; compiling
+    // it once here replaces the per-call Pattern.compile that
+    // String.split("\\s+") ran for every items=/damage=/stackSize=
+    // list on every CIT rule parse. Pattern is immutable and the
+    // compile input never changes, so the split cannot drift.
+    static final Pattern WHITESPACE_SPLIT_PATTERN = Pattern.compile("\\s+");
+
+    /** Whitespace-split an already ASCII-trimmed token list. */
+    static List<String> splitWhitespace(String asciiTrimmed) {
+        return List.of(WHITESPACE_SPLIT_PATTERN.split(asciiTrimmed));
+    }
+
     private static List<String> tokens(McPatcherProperties props, String key) {
         String v = value(props, key);
         if (v == null || isAsciiBlank(v)) {
             return List.of();
         }
-        return List.of(asciiTrim(v).split("\\s+"));
+        return splitWhitespace(asciiTrim(v));
     }
 
     /** The {@code items=} tokens, for the scanner's numeric-id resolution. */
@@ -1113,7 +1127,7 @@ public record CitRule(
         if (s == null || isAsciiBlank(s)) {
             return List.of();
         }
-        return List.of(asciiTrim(s).split("\\s+"));
+        return splitWhitespace(asciiTrim(s));
     }
 
     /**
