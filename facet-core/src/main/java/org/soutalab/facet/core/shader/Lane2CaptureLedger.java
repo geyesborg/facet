@@ -503,6 +503,15 @@ public final class Lane2CaptureLedger {
             captureAfterSeal++;
             return -1L;
         }
+        // Refuse a null kind before the id is burned or the slot joins the
+        // inputs: unlike skySubStage there is no NONE kind to normalise to
+        // (OTHER is a real classification, not a guess this table may make),
+        // and a null kind poisons the session - counters() merges it into
+        // an EnumMap and programName()/castsShadow() switch on it, so every
+        // later reading throws with no way to remove the input. After the
+        // seal check, so a late capture still returns -1 and counts as
+        // captureAfterSeal exactly as before.
+        Objects.requireNonNull(kind, "kind");
         long id = nextId++;
         ensureMarkCapacity((int) (id - 1L));
         SkySubStage stage = skySubStage == null ? SkySubStage.NONE : skySubStage;
