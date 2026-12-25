@@ -5,7 +5,6 @@ import org.soutalab.facet.shader.shaderpack.materialmap.BlockEntry;
 import org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -114,13 +113,20 @@ public class LegacyIdMap {
         put(blockIdMap, 111, "lily_pad");
     }
 
-    /** Binds one numeric id to an explicit list of modern block names. */
+    /**
+     * Binds one numeric id to an explicit list of modern block names.
+     * Frozen like the parsed block map's lists: {@code IdMap} hands this
+     * table out through {@code getBlockProperties()} behind only an
+     * unmodifiable map, so a settable {@code Arrays.asList} here would
+     * let one holder rewrite a legacy id's blocks for every later reader
+     * of the same map.
+     */
     private static void put(Int2ObjectMap<List<BlockEntry>> blockIdMap, int id, String... names) {
         BlockEntry[] entries = new BlockEntry[names.length];
         for (int i = 0; i < names.length; i++) {
             entries[i] = block(names[i]);
         }
-        blockIdMap.put(id, Arrays.asList(entries));
+        blockIdMap.put(id, List.of(entries));
     }
 
     /** Binds one numeric id to a whole prefix family (colours, woods). */
@@ -130,7 +136,9 @@ public class LegacyIdMap {
         for (String prefix : prefixes) {
             entries.add(block(prefix + suffix));
         }
-        blockIdMap.put(id, entries);
+        // Frozen copy, for the same reason as put(): the expanded
+        // families are handed out in the same table.
+        blockIdMap.put(id, List.copyOf(entries));
     }
 
     private static BlockEntry block(String name) {
