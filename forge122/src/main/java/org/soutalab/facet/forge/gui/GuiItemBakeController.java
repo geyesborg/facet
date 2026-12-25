@@ -1,5 +1,6 @@
 package org.soutalab.facet.forge.gui;
 
+import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.ScaledResolution;
@@ -91,7 +92,13 @@ public final class GuiItemBakeController {
     private static final int DETECTOR_ANIMATED = 1;
     private static final int DETECTOR_HAS_QUAD = 2;
 
-    private final IdentityHashMap<IBakedModel, Integer> detectorCache = new IdentityHashMap<>(64);
+    // Primitive-valued identity memo: detectorBits is probed on every GUI item draw
+    // (hasAnimatedSprite and hasAnyQuad both ask), so the boxed Integer the old
+    // identity map handed back was dereferenced per probe.
+    // Reference2IntOpenHashMap keys by identity exactly as IdentityHashMap did; the
+    // -1 default return separates "absent" from a stored 0 (a quad-less, unanimated
+    // model), since scanDetectorBits only ever returns bits 0..3.
+    private final Reference2IntOpenHashMap<IBakedModel> detectorCache = new Reference2IntOpenHashMap<>(64);
     private final GuiItemBakeCache.LookupResult lookupResult = new GuiItemBakeCache.LookupResult();
 
     private int lastPackIdentity;
@@ -108,6 +115,7 @@ public final class GuiItemBakeController {
 
     GuiItemBakeController(RuntimeBridge bridge) {
         this.bridge = bridge;
+        this.detectorCache.defaultReturnValue(-1);
     }
 
     /** Clears model-info memo and invalidates all baked cells on resource reload. */
@@ -158,15 +166,15 @@ public final class GuiItemBakeController {
     }
 
     private int detectorBits(IBakedModel model) {
-        Integer cached = this.detectorCache.get(model);
-        if (cached != null) {
-            return cached.intValue();
+        int cached = this.detectorCache.getInt(model);
+        if (cached >= 0) {
+            return cached;
         }
         int bits = scanDetectorBits(model);
         if (this.detectorCache.size() >= MODEL_INFO_CAP) {
             this.detectorCache.clear();
         }
-        this.detectorCache.put(model, Integer.valueOf(bits));
+        this.detectorCache.put(model, bits);
         return bits;
     }
 
