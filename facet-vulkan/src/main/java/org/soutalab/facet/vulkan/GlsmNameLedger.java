@@ -65,6 +65,16 @@ public final class GlsmNameLedger {
     // every gen/delete/glIs* dispatch for no semantic gain.
     private final IntOpenHashSet liveNames = new IntOpenHashSet();
     private final Int2ObjectOpenHashMap<NameKind> nameKinds = new Int2ObjectOpenHashMap<NameKind>();
+    /**
+     * Names two different families have claimed while live (a shader drawing a live texture's
+     * number, per the SHADER/PROGRAM seat below). One tag slot cannot answer for both, and
+     * last-wins would flip the first family's glIs* answer to false while its object is still
+     * live, so a claimed-by-two name carries no tag at all: kindOf reads UNKNOWN and the
+     * glIs* seats fall back to the flat existence answer for both families. The mark lasts
+     * until the name is retired in {@link #removeName(int)} - a later re-registration of one
+     * family must not quietly re-tag a name the other family may still hold.
+     */
+    private final IntOpenHashSet multiKindNames = new IntOpenHashSet();
     private final LongOpenHashSet liveSync = new LongOpenHashSet();
     /**
      * The lease generation of each name: how many times the name has passed from not-live to
@@ -165,7 +175,17 @@ public final class GlsmNameLedger {
             addName(name);
         }
         if (kind != null && kind != NameKind.UNKNOWN) {
-            this.nameKinds.put(name, kind);
+            NameKind existing = this.nameKinds.get(name);
+            if (this.multiKindNames.contains(name)) {
+                this.nameKinds.remove(name);
+            } else if (existing != null && existing != kind) {
+                // A second family claims a live name: drop the tag rather than overwrite it,
+                // so neither family's glIs* answer flips to false (see multiKindNames).
+                this.nameKinds.remove(name);
+                this.multiKindNames.add(name);
+            } else {
+                this.nameKinds.put(name, kind);
+            }
         } else {
             this.nameKinds.remove(name);
         }
@@ -183,6 +203,7 @@ public final class GlsmNameLedger {
     public boolean removeName(int name) {
         this.nullAllocatedNames.remove(name);
         this.nameKinds.remove(name);
+        this.multiKindNames.remove(name);
         return this.liveNames.remove(name);
     }
 
