@@ -305,7 +305,8 @@ public final class AtlasSpriteIndex {
 
     /**
      * The registered sprite whose atlas rectangle contains the whole rectangle
-     * {@code (minU, minV) - (maxU, maxV)}, or null when none does; smallest wins, as in
+     * {@code (minU, minV) - (maxU, maxV)}, or null when none does (a NaN or
+     * inverted query rectangle is contained by nothing); smallest wins, as in
      * {@link #spriteContaining}. The face table's correction asks this first (Neeyo N2,
      * q-facet-v040-1075): a quad re-based on a sprite that contains only its centroid has
      * its outlying corners clamped to that sprite's edge by the Q1.15 local-UV packing,
@@ -314,12 +315,21 @@ public final class AtlasSpriteIndex {
      */
     public synchronized TextureAtlasSprite spriteContainingRect(float minU, float minV,
                                                                 float maxU, float maxV) {
+        // A NaN or inverted query rectangle is contained by nothing, but
+        // every comparison below is false for NaN, so without this guard a
+        // quad carrying NaN UVs "fit" the smallest registered sprite and
+        // the face table re-based it onto that sprite instead of leaving
+        // it uncorrected. The negated <= refuses NaN on either side and
+        // inverted bounds in one check.
+        if (!(minU <= maxU) || !(minV <= maxV)) {
+            return null;
+        }
         TextureAtlasSprite best = null;
         float bestArea = Float.POSITIVE_INFINITY;
         for (TextureAtlasSprite sprite : indices.keySet()) {
             float du = sprite.getMaxU() - sprite.getMinU();
             float dv = sprite.getMaxV() - sprite.getMinV();
-            if (du <= 0.0f || dv <= 0.0f) {
+            if (!(du > 0.0f) || !(dv > 0.0f)) {
                 continue;
             }
             if (minU < sprite.getMinU() || maxU > sprite.getMaxU()
