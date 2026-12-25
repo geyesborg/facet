@@ -448,6 +448,12 @@ public final class ModGlslTranslator {
     private static final Pattern CONDITION_OCTAL_DIGITS = Pattern.compile("[0-7]+");
     /** The digits a decimal condition number may carry. */
     private static final Pattern CONDITION_DECIMAL_DIGITS = Pattern.compile("[0-9]+");
+    /** A block comment inside interface-block member text, dropped for the agreement form. */
+    private static final Pattern BLOCK_MEMBER_BLOCK_COMMENT = Pattern.compile("(?s)/\\*.*?\\*/");
+    /** A line comment inside interface-block member text, dropped for the agreement form. */
+    private static final Pattern BLOCK_MEMBER_LINE_COMMENT = Pattern.compile("//[^\\n]*");
+    /** A whitespace run inside interface-block member text, collapsed for the agreement form. */
+    private static final Pattern BLOCK_MEMBER_WHITESPACE = Pattern.compile("\\s+");
 
     private ModGlslTranslator() {
     }
@@ -2498,8 +2504,9 @@ public final class ModGlslTranslator {
 
     /** Member text with comments stripped and whitespace collapsed: the cross-stage agreement form. */
     private static String normalizeBlockMembers(String members) {
-        String withoutComments = members.replaceAll("(?s)/\\*.*?\\*/", " ").replaceAll("//[^\\n]*", " ");
-        return withoutComments.replaceAll("\\s+", " ").trim();
+        String withoutComments = BLOCK_MEMBER_LINE_COMMENT
+                .matcher(BLOCK_MEMBER_BLOCK_COMMENT.matcher(members).replaceAll(" ")).replaceAll(" ");
+        return BLOCK_MEMBER_WHITESPACE.matcher(withoutComments).replaceAll(" ").trim();
     }
 
     /**
