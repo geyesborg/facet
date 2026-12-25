@@ -962,8 +962,31 @@ public class CompatShaderTransformer {
                 pos = start;
                 return null;
             }
-            // Strip optional integer suffixes (1u, 10l, 0x1Full).
-            final String digits = token.replaceAll("[uUlL]+$", "").replace("'", "");
+            // Strip optional integer suffixes (1u, 10l, 0x1Full) and digit
+            // separators by scanning in place: the old reading compiled a
+            // regex and copied the token twice for every literal. The
+            // order is the old reading's exactly -- the trailing suffix
+            // run goes first, so a quote after the suffix (1u') leaves
+            // the suffix in the digit string and still refuses, while
+            // 1'000u reads as 1000. The token starts with a digit, so
+            // the scan never empties it.
+            int end = token.length();
+            while (end > 0 && isIntegerSuffix(token.charAt(end - 1))) {
+                end--;
+            }
+            final String digits;
+            if (token.indexOf('\'') < 0) {
+                digits = end == token.length() ? token : token.substring(0, end);
+            } else {
+                final StringBuilder unseparated = new StringBuilder(end);
+                for (int i = 0; i < end; i++) {
+                    final char c = token.charAt(i);
+                    if (c != '\'') {
+                        unseparated.append(c);
+                    }
+                }
+                digits = unseparated.toString();
+            }
             final int radix = digits.startsWith("0x") || digits.startsWith("0X") ? 16
                     : digits.length() > 1 && digits.startsWith("0") ? 8 : 10;
             // The value is the radix value, not the digit string: the
@@ -981,6 +1004,10 @@ public class CompatShaderTransformer {
 
         private static boolean isAsciiLiteralChar(char c) {
             return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '\'';
+        }
+
+        private static boolean isIntegerSuffix(char c) {
+            return c == 'u' || c == 'U' || c == 'l' || c == 'L';
         }
 
         private boolean match(String token) {
