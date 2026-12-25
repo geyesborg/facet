@@ -290,11 +290,22 @@ public final class PatchLedger {
                         + SWITCH_PREFIX + groupId + "=off";
             case OFF_FILE:
                 return "FACET_PATCH_SKIPPED group=" + groupId + " why=off-file key=off." + groupId
-                        + " remedy=delete off." + groupId + " from config/" + FILE_NAME + " to retry";
+                        + " remedy=delete off." + groupId + " from " + remedyFile() + " to retry";
             default:
                 return "FACET_PATCH_SKIPPED group=" + groupId + " why=quarantined reason=" + skip.reason()
-                        + " remedy=delete quarantine." + groupId + " from config/" + FILE_NAME + " to retry";
+                        + " remedy=delete quarantine." + groupId + " from " + remedyFile() + " to retry";
         }
+    }
+
+    /**
+     * The file the remedy names: the ledger this instance actually read. Naming the default
+     * {@code config/facet-patches.cfg} unconditionally sent a {@code -Dfacet.patch.file} launch to
+     * repair a file that launch never read, so the delete changed nothing and the group stayed
+     * skipped. The default path keeps its established forward-slash spelling; a relocated ledger
+     * is named as given, the same way {@link #tableLine} names an unreadable one.
+     */
+    private String remedyFile() {
+        return Paths.get("config", FILE_NAME).equals(this.file) ? "config/" + FILE_NAME : String.valueOf(this.file);
     }
 
     /** {@return the lines for switches that named an essential group, no group at all, or an unrecognised {@code off.} or kill-switch value, sorted for stability}. */
