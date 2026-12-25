@@ -145,8 +145,13 @@ final class AtlasWriteJournal {
     static final String POISON_PROPERTY = "facet.debug.atlasPoisonCells";
     /** The default poison cells: the concrete cell and the missingno cell of the R-125 symptom. */
     private static final int[][] DEFAULT_POISON_CELLS = {{11, 6}, {26, 25}};
-    /** Poison colours as AARRGGBB, one per cell in order: green, then orange. */
-    static final int[] POISON_COLORS = {0xFF00FF00, 0xFFFF8000};
+    /**
+     * Poison colours as AARRGGBB, one per cell in order: green, then orange. Frozen list, not a
+     * bare array: the colour is the verdict a poisoned wall reports (green names the concrete
+     * cell, orange the missingno cell), so a holder rewriting an entry would silently swap
+     * which cell a colour proves. {@code List.of} keeps the cell order and refuses writes.
+     */
+    static final List<Integer> POISON_COLORS = List.of(0xFF00FF00, 0xFFFF8000);
     /** Atlas cell extent in level-0 pixels (the sprite size the rect table is built on). */
     private static final int CELL_PIXELS = 16;
 
@@ -299,7 +304,7 @@ final class AtlasWriteJournal {
         try {
             StringBuilder fired = new StringBuilder();
             for (int i = 0; i < cells.length; i++) {
-                int argb = POISON_COLORS[i];
+                int argb = POISON_COLORS.get(i);
                 int x = cells[i][0] * CELL_PIXELS;
                 int y = cells[i][1] * CELL_PIXELS;
                 if (x + CELL_PIXELS > image.width() || y + CELL_PIXELS > image.height()) {
