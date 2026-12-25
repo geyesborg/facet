@@ -74,21 +74,36 @@ final class ShaderPackDescriptionText {
         if (text == null || text.isBlank() || maxLines <= 0) {
             return lines;
         }
-        for (String paragraph : text.split("\r?\n")) {
-            if (paragraph.isEmpty()) {
-                continue;
-            }
-            List<String> wrapped = wrap.apply(paragraph);
-            if (wrapped == null) {
-                continue;
-            }
-            for (String line : wrapped) {
-                if (lines.size() >= maxLines) {
-                    return lines;
+        // Scan the paragraph bounds in place instead of split("\r?\n"):
+        // the draw path asks for these lines every frame the screen is
+        // open, and the split compiled the regex and allocated every
+        // paragraph up front even though the field caps at maxLines.
+        // The rulings are the split's exactly: a paragraph ends at each
+        // '\n', a '\r' immediately before that '\n' belongs to the
+        // separator, any other '\r' (lone, doubled, or trailing with no
+        // '\n' after it) stays in the paragraph, and empty paragraphs
+        // are skipped.
+        int start = 0;
+        while (true) {
+            int newline = text.indexOf('\n', start);
+            int end = newline < 0 ? text.length() : newline;
+            int paragraphEnd = newline >= 0 && end > start && text.charAt(end - 1) == '\r'
+                    ? end - 1 : end;
+            if (paragraphEnd > start) {
+                List<String> wrapped = wrap.apply(text.substring(start, paragraphEnd));
+                if (wrapped != null) {
+                    for (String line : wrapped) {
+                        if (lines.size() >= maxLines) {
+                            return lines;
+                        }
+                        lines.add(line);
+                    }
                 }
-                lines.add(line);
             }
+            if (newline < 0) {
+                return lines;
+            }
+            start = newline + 1;
         }
-        return lines;
     }
 }
