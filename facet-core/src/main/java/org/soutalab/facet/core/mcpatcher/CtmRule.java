@@ -2,7 +2,6 @@ package org.soutalab.facet.core.mcpatcher;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 
@@ -116,7 +115,9 @@ public record CtmRule(
      * known CTM key canonicalised to that key instead of warning as
      * unknown like other mistyped keys.
      */
-    private static boolean asciiEqualsIgnoreCase(String expected, String value) {
+    // Package-private so CtmResolver's face match shares this one scan
+    // instead of lower-casing each faces= token per rule evaluation.
+    static boolean asciiEqualsIgnoreCase(String expected, String value) {
         return asciiEqualsIgnoreCase(expected, value, 0, value.length());
     }
 
@@ -561,12 +562,26 @@ public record CtmRule(
                 return "faces= has no face name";
             }
             for (String face : faces) {
-                switch (face.toLowerCase(Locale.ROOT)) {
-                    case "all", "sides", "top", "bottom", "up", "down",
-                            "north", "south", "east", "west" -> { }
-                    default -> {
-                        return "faces= has an unrecognised face '" + face + "'";
-                    }
+                // Compared in place, as Method.parse/Connect.parse
+                // already are: every faces= token paid a lower-cased
+                // copy just to switch on these ten names. No name
+                // contains k, so the Kelvin sign String.toLowerCase
+                // folds to k never landed as one either; dotted
+                // capital I folds to i plus a combining dot, never
+                // the plain i in sides, and fullwidth/long-s
+                // spellings likewise stay unrecognised, exactly as
+                // the lower-cased switch ruled them.
+                if (!asciiEqualsIgnoreCase("all", face)
+                        && !asciiEqualsIgnoreCase("sides", face)
+                        && !asciiEqualsIgnoreCase("top", face)
+                        && !asciiEqualsIgnoreCase("bottom", face)
+                        && !asciiEqualsIgnoreCase("up", face)
+                        && !asciiEqualsIgnoreCase("down", face)
+                        && !asciiEqualsIgnoreCase("north", face)
+                        && !asciiEqualsIgnoreCase("south", face)
+                        && !asciiEqualsIgnoreCase("east", face)
+                        && !asciiEqualsIgnoreCase("west", face)) {
+                    return "faces= has an unrecognised face '" + face + "'";
                 }
             }
         }
