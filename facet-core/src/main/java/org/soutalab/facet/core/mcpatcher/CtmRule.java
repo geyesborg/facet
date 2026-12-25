@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * One parsed CTM rule ({@code mcpatcher/ctm/**.properties}).
@@ -146,12 +147,31 @@ public record CtmRule(
         return out.toString();
     }
 
+    // Package-private so the contract test can pin the shared pattern.
+    // tokens() splits on this one constant text for every token-list
+    // key (tiles/weights/connect/matchTiles/matchBlocks/faces/biomes/
+    // heights, plus the scanner's tiles/metadata reads); compiling it
+    // once here replaces the per-call Pattern.compile that
+    // String.split("\\s+") ran on every CTM rule parse. Pattern is
+    // immutable and the compile input never changes, so the split
+    // cannot drift and there is nothing to keep in sync.
+    static final Pattern WHITESPACE_SPLIT_PATTERN = Pattern.compile("\\s+");
+
+    /** Whitespace-split an already ASCII-trimmed token list. */
+    static List<String> splitWhitespace(String asciiTrimmed) {
+        return List.of(WHITESPACE_SPLIT_PATTERN.split(asciiTrimmed));
+    }
+
     public static List<String> tokens(McPatcherProperties props, String key) {
         String v = value(props, key);
-        if (v == null || asciiTrim(v).isEmpty()) {
+        if (v == null) {
             return List.of();
         }
-        return List.of(asciiTrim(v).split("\\s+"));
+        String trimmed = asciiTrim(v);
+        if (trimmed.isEmpty()) {
+            return List.of();
+        }
+        return splitWhitespace(trimmed);
     }
 
     public static int intValue(McPatcherProperties props, String key, int fallback) {
