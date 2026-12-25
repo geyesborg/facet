@@ -1,6 +1,7 @@
 package org.soutalab.facet.core.frame;
 
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -36,6 +37,16 @@ public final class BakedGeometryStore implements StaticBlockEntityBake.GeometryS
      * for it (zero for a decline), and the signature those quads (or the decline) were
      * produced under. */
     public record Entry(String kind, int quadCount, String signature) {
+        public Entry {
+            // A null kind or signature stored here poisons the table: the
+            // freshness check dereferences the stored signature on every
+            // call, so one bad write would throw per frame instead of
+            // failing at the write, and the entry would stay. Refuse
+            // before either map changes, like the quad-count check.
+            Objects.requireNonNull(kind, "kind");
+            Objects.requireNonNull(signature, "signature");
+        }
+
         /** Whether this entry represents real baked geometry (versus a recorded decline). */
         public boolean baked() {
             return quadCount > 0;
@@ -97,6 +108,11 @@ public final class BakedGeometryStore implements StaticBlockEntityBake.GeometryS
      * first bake scheduled.
      */
     public boolean noteStale(int x, int y, int z, String kind, String currentSignature) {
+        // A null kind would file an absent-request under a key no real
+        // kind can ever match or clear, and a null signature cannot be
+        // compared or recorded; refuse both before either map changes.
+        Objects.requireNonNull(kind, "kind");
+        Objects.requireNonNull(currentSignature, "currentSignature");
         Key key = new Key(packPos(x, y, z), kind);
         Entry entry = entries.get(key);
         if (entry == null) {
