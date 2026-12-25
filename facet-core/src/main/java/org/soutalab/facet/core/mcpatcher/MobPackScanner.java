@@ -52,6 +52,14 @@ public final class MobPackScanner {
             List<String> variants,
             MobRuleList rules,
             String propertiesPath) {
+
+        public MobAsset {
+            // The lookup hands out a frozen variant list, but the record
+            // is public and the asset is cached per texture: retaining
+            // the caller's list would let producer or accessor mutation
+            // move a cached asset's variants after construction.
+            variants = List.copyOf(variants);
+        }
     }
 
     /** A fail-closed Random Entities entry (path of its rule file plus the reason), for WARN logging. */
@@ -60,6 +68,14 @@ public final class MobPackScanner {
 
     /** Scan outcome: indexed mob pack data, any unreadable/malformed properties paths, and fail-closed entry warnings. */
     public record Result(Index index, List<String> skipped, List<WarningEntry> warnings) {
+
+        public Result {
+            // The scan builds both tables frozen, in scan order for the
+            // caller's one-warning-per-entry log lines; freeze here too
+            // so no construction path retains a caller's live table.
+            skipped = List.copyOf(skipped);
+            warnings = List.copyOf(warnings);
+        }
     }
 
     /** Immutable index of mob variants and rule files discovered in a resource pack. */
