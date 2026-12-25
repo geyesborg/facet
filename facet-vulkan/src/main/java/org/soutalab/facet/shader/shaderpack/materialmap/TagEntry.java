@@ -23,54 +23,76 @@ public record TagEntry(NamespacedId id, Map<String, String> propertyPredicates) 
 		}
 
 		String tag = entry.charAt(0) == '%' ? entry.substring(1) : entry;
-		String[] fields = tag.split(":", -1);
-		if (fields.length > 1 && fields[fields.length - 1].isEmpty()) {
+		// Scan the colon bounds in place instead of split(":", -1): the
+		// fields are exactly the runs between colons, empty interior
+		// fields included, and substrings are taken only for the id
+		// parts and predicate key/value actually kept. The trailing
+		// colon is refused first, so no empty trailing field reaches
+		// the predicate walk.
+		int firstColon = tag.indexOf(':');
+		if (firstColon >= 0 && tag.charAt(tag.length() - 1) == ':') {
 			// A trailing colon leaves an empty field the author meant to narrow
 			// with; dropping it would widen the tag to every member, so the
 			// whole entry is refused (IdMap logs and drops it).
 			throw new IllegalArgumentException("Malformed material tag '" + entry
 					+ "'. A trailing ':' needs a field after it.");
 		}
-		if (fields.length == 1) {
+		if (firstColon < 0) {
 			return new TagEntry(new NamespacedId("minecraft", tag), Map.of());
 		}
 
+		int secondColon = tag.indexOf(':', firstColon + 1);
+		int secondEnd = secondColon < 0 ? tag.length() : secondColon;
 		// An assignment in the second field belongs to a tag in the default namespace.
-		boolean namespaced = fields[1].indexOf('=') < 0;
-		int firstPredicate = namespaced ? 2 : 1;
+		int secondEquals = tag.indexOf('=', firstColon + 1);
+		boolean namespaced = secondEquals < 0 || secondEquals >= secondEnd;
 		NamespacedId id = namespaced
-			? new NamespacedId(fields[0], fields[1])
-			: new NamespacedId("minecraft", fields[0]);
-		if (firstPredicate == fields.length) {
+			? new NamespacedId(tag.substring(0, firstColon),
+					tag.substring(firstColon + 1, secondEnd))
+			: new NamespacedId("minecraft", tag.substring(0, firstColon));
+		int fieldStart = namespaced ? secondColon + 1 : firstColon + 1;
+		if (namespaced && secondColon < 0) {
 			return new TagEntry(id, Map.of());
 		}
 
 		Map<String, String> predicates = new HashMap<>();
-		for (int i = firstPredicate; i < fields.length; i++) {
-			String[] assignment = fields[i].split("=", -1);
+		while (true) {
+			int colon = tag.indexOf(':', fieldStart);
+			int fieldEnd = colon < 0 ? tag.length() : colon;
+			// split("=", -1) length 2 is exactly one '=' inside the field.
+			int equals = tag.indexOf('=', fieldStart);
+			int secondFieldEquals = equals < 0 ? -1 : tag.indexOf('=', equals + 1);
+			boolean singleEquals = equals >= 0 && equals < fieldEnd
+					&& (secondFieldEquals < 0 || secondFieldEquals >= fieldEnd);
 			// An empty key (=y) is a predicate no state property can
 			// match, and a repeated key (axis=y:axis=z, in any case)
 			// silently overwrote the first narrowing with the second;
 			// both are malformed narrowings and refuse below like the
 			// neighbouring empty-value and empty-component forms.
-			String key = assignment.length == 2 ? asciiLower(assignment[0]) : "";
-			if (assignment.length == 2 && !key.isEmpty() && !predicates.containsKey(key)
-					&& !assignment[1].isEmpty()
-					&& !assignment[1].startsWith(",") && !assignment[1].endsWith(",")
-					&& !assignment[1].contains(",,")) {
+			String key = singleEquals ? asciiLower(tag.substring(fieldStart, equals)) : "";
+			String value = singleEquals ? tag.substring(equals + 1, fieldEnd) : "";
+			if (singleEquals && !key.isEmpty() && !predicates.containsKey(key)
+					&& !value.isEmpty()
+					&& !value.startsWith(",") && !value.endsWith(",")
+					&& !value.contains(",,")) {
 				// A comma lists alternate values for the property
 				// (axis=y,z), resolved as a union by FlatteningMap; an
 				// empty component is a malformed narrowing, refused below.
 				// Lowercase like the tag id: registry state names and
 				// values are lowercase, and a verbatim Persistent=False
 				// misses the flattening table and widens the tag.
-				predicates.put(key, asciiLower(assignment[1]));
+				predicates.put(key, asciiLower(value));
 			} else {
 				// Skipping it would widen the tag to every member the author meant to
 				// narrow, so the whole entry is refused (IdMap logs and drops it).
-				throw new IllegalArgumentException("Malformed property filter '" + fields[i]
+				throw new IllegalArgumentException("Malformed property filter '"
+					+ tag.substring(fieldStart, fieldEnd)
 					+ "' in material tag '" + entry + "'. Expected key=value.");
 			}
+			if (colon < 0) {
+				break;
+			}
+			fieldStart = colon + 1;
 		}
 		return new TagEntry(id, predicates);
 	}
