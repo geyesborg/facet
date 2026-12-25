@@ -2,6 +2,7 @@ package org.soutalab.facet.vulkan;
 
 import static org.lwjgl.vulkan.VK10.*;
 
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntPredicate;
 
@@ -41,41 +42,43 @@ import org.lwjgl.vulkan.VkPhysicalDeviceProperties;
  */
 public final class VulkanDepthFormat {
 
-    /** The stencil-bearing formats first (the main target's contract), then the closest equivalents. */
-    private static final int[] CANDIDATES = {
+    /**
+     * The stencil-bearing formats first (the main target's contract), then the closest equivalents.
+     * Frozen lists, aligned by index: the order is the preference contract and {@link #NAMES} names
+     * the candidate at the same index, so neither table may be rewritten through a held reference.
+     */
+    private static final List<Integer> CANDIDATES = List.of(
             VK_FORMAT_D32_SFLOAT_S8_UINT,
             VK_FORMAT_D24_UNORM_S8_UINT,
             VK_FORMAT_D16_UNORM_S8_UINT,
             VK_FORMAT_D32_SFLOAT,
             VK_FORMAT_X8_D24_UNORM_PACK32,
-            VK_FORMAT_D16_UNORM,
-    };
+            VK_FORMAT_D16_UNORM);
 
-    private static final String[] NAMES = {
+    private static final List<String> NAMES = List.of(
             "D32_SFLOAT_S8_UINT",
             "D24_UNORM_S8_UINT",
             "D16_UNORM_S8_UINT",
             "D32_SFLOAT",
             "X8_D24_UNORM_PACK32",
-            "D16_UNORM",
-    };
+            "D16_UNORM");
 
     /** The override property, so an unusual device can be pinned without a rebuild. */
     public static final String OVERRIDE_PROPERTY = "facet.vulkan.depthFormat";
 
     /** {@return how many depth formats this renderer will consider}, most preferred first (item 431 pin). */
     static int candidateCount() {
-        return CANDIDATES.length;
+        return CANDIDATES.size();
     }
 
     /** {@return the candidate at {@code index} in preference order} (item 431 pin). */
     static int candidateAt(int index) {
-        return CANDIDATES[index];
+        return CANDIDATES.get(index);
     }
 
     /** {@return the candidate name at {@code index}, aligned with {@link #candidateAt(int)}} (item 431 pin). */
     static String candidateNameAt(int index) {
-        return NAMES[index];
+        return NAMES.get(index);
     }
 
     /**
@@ -98,8 +101,8 @@ public final class VulkanDepthFormat {
      * renderer never reached. Pure: the device half is the probe the caller supplies (item 431 pin).
      */
     static int firstUsableIndex(IntPredicate usable) {
-        for (int i = 0; i < CANDIDATES.length; i++) {
-            if (usable.test(CANDIDATES[i])) {
+        for (int i = 0; i < CANDIDATES.size(); i++) {
+            if (usable.test(CANDIDATES.get(i))) {
                 return i;
             }
         }
@@ -267,22 +270,22 @@ public final class VulkanDepthFormat {
             vkGetPhysicalDeviceProperties(device, props);
             if (props.deviceType() == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
                     && usable(device, VK_FORMAT_D24_UNORM_S8_UINT)) {
-                chosenName = NAMES[1];
-                decision = "chose " + NAMES[1] + " (integrated GPU 4-byte depth preference)"
+                chosenName = NAMES.get(1);
+                decision = "chose " + NAMES.get(1) + " (integrated GPU 4-byte depth preference)"
                         + capabilityNote(device);
                 return VK_FORMAT_D24_UNORM_S8_UINT;
             }
         }
         int picked = firstUsableIndex(format -> usable(device, format));
         if (picked >= 0) {
-            chosenName = NAMES[picked];
-            decision = "chose " + NAMES[picked] + " (candidate " + (picked + 1) + " of " + CANDIDATES.length + ")"
+            chosenName = NAMES.get(picked);
+            decision = "chose " + NAMES.get(picked) + " (candidate " + (picked + 1) + " of " + CANDIDATES.size() + ")"
                     + capabilityNote(device);
-            return CANDIDATES[picked];
+            return CANDIDATES.get(picked);
         }
         StringBuilder why = new StringBuilder();
-        for (int i = 0; i < CANDIDATES.length; i++) {
-            why.append(why.length() == 0 ? "" : ", ").append(NAMES[i]).append(": rejected");
+        for (int i = 0; i < CANDIDATES.size(); i++) {
+            why.append(why.length() == 0 ? "" : ", ").append(NAMES.get(i)).append(": rejected");
         }
         throw new IllegalStateException("no sampled depth format: none of " + String.join(", ", NAMES)
                 + " supports DEPTH_STENCIL_ATTACHMENT|SAMPLED_IMAGE as a single-sample 2D optimal-tiling attachment"
@@ -324,9 +327,9 @@ public final class VulkanDepthFormat {
     // folds Unicode case (a long-s or dotless-i spelling landed as the
     // canonical format instead of refusing like any mistyped override).
     static int formatNamed(String name) {
-        for (int i = 0; i < NAMES.length; i++) {
-            if (asciiEqualsIgnoreCase(NAMES[i], name)) {
-                return CANDIDATES[i];
+        for (int i = 0; i < NAMES.size(); i++) {
+            if (asciiEqualsIgnoreCase(NAMES.get(i), name)) {
+                return CANDIDATES.get(i);
             }
         }
         return VK_FORMAT_UNDEFINED;
