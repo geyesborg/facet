@@ -60,7 +60,9 @@ public final class PatchGroups {
             this.title = title;
             this.essential = essential;
             this.cost = cost;
-            this.members = Collections.unmodifiableList(members);
+            // Frozen copy, not a view: no writable alias to a group's
+            // membership remains once the table is built.
+            this.members = List.copyOf(members);
         }
 
         /** {@return the group id as it appears in the kill switch ({@code facet.patch.<id>}) and in diagnostics}. */
@@ -89,23 +91,44 @@ public final class PatchGroups {
         }
     }
 
-    private static final Map<String, Group> GROUPS = new LinkedHashMap<String, Group>();
-    private static final Map<String, String> GROUP_OF_MIXIN = new LinkedHashMap<String, String>();
+    // Frozen once the table is built (static block below): both maps
+    // are filled once at class load and only read after, but as plain
+    // LinkedHashMaps nothing stopped a stray write from moving a mixin
+    // into a quarantinable group (or dropping a group) for every later
+    // gate decision in the process. The builders are cleared after the
+    // copy so no writable alias to the rows remains, and group()
+    // refuses once the table is frozen instead of silently writing a
+    // builder nobody reads. Not Map.copyOf: group order is the table
+    // order groups() promises, so the frozen copy keeps LinkedHashMap
+    // order behind an unmodifiable wrapper. Package-private so the
+    // contract test can read the tables, matching the earlier
+    // frozen-table seats.
+    static final Map<String, Group> GROUPS;
+    static final Map<String, String> GROUP_OF_MIXIN;
+    private static final Map<String, Group> GROUPS_BUILDER = new LinkedHashMap<String, Group>();
+    private static final Map<String, String> GROUP_OF_MIXIN_BUILDER = new LinkedHashMap<String, String>();
 
     static {
         table();
+        GROUPS = Collections.unmodifiableMap(new LinkedHashMap<String, Group>(GROUPS_BUILDER));
+        GROUPS_BUILDER.clear();
+        GROUP_OF_MIXIN = Collections.unmodifiableMap(new LinkedHashMap<String, String>(GROUP_OF_MIXIN_BUILDER));
+        GROUP_OF_MIXIN_BUILDER.clear();
     }
 
     private PatchGroups() {
     }
 
     private static void group(String id, String title, boolean essential, String cost, String... members) {
+        if (GROUPS != null) {
+            throw new IllegalStateException("PatchGroups table is frozen");
+        }
         List<String> list = new ArrayList<String>(members.length);
         Collections.addAll(list, members);
         Group group = new Group(id, title, essential, cost, list);
-        GROUPS.put(id, group);
+        GROUPS_BUILDER.put(id, group);
         for (String member : members) {
-            GROUP_OF_MIXIN.put(member, id);
+            GROUP_OF_MIXIN_BUILDER.put(member, id);
         }
     }
 
