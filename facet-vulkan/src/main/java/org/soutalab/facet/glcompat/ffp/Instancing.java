@@ -8,6 +8,7 @@ package org.soutalab.facet.glcompat.ffp;
  * own DirectGlVulkanSink through DirectGlExecutor.
  */
 
+import java.util.List;
 
 public enum Instancing {
     NONE(""),
@@ -16,7 +17,16 @@ public enum Instancing {
     PARTICLE("_particleinstanced"),
     WEATHER("_weatherinstanced");
 
-    public static final Instancing[] VALUES = values();
+    /**
+     * Every kind in declaration (ordinal) order, frozen: {@code VertexKey}
+     * decodes its packed instancing bits through this table
+     * ({@code VALUES.get(ordinal)}) and guards the field width with its
+     * size, so a holder rewriting an entry of the old public array would
+     * silently decode packed keys to the wrong instancing kind. {@code List.of}
+     * keeps the same ordinal order and refuses writes.
+     */
+    public static final List<Instancing> VALUES = List.of(
+            NONE, TEMPLATE, CUBE, PARTICLE, WEATHER);
 
     public final String variantSuffix;
 

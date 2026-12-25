@@ -69,7 +69,7 @@ public final class VertexKey {
     private static final long INSTANCING_MASK        = 0x7L;
 
     static {
-        if (Instancing.VALUES.length > INSTANCING_MASK + 1) {
+        if (Instancing.VALUES.size() > INSTANCING_MASK + 1) {
             throw new IllegalStateException("Instancing has outgrown the VertexKey field; widen INSTANCING_MASK");
         }
     }
@@ -135,7 +135,7 @@ public final class VertexKey {
     public boolean clipDepthZeroToOne()  { return bit(BIT_CLIP_DEPTH_ZERO_TO_ONE); }
     public boolean clipPlanesEnabled()    { return bit(BIT_CLIP_PLANES); }
     public boolean lineStipple()          { return bit(BIT_LINE_STIPPLE); }
-    public Instancing instancing()        { return Instancing.VALUES[(int) ((packed >> BIT_INSTANCING) & INSTANCING_MASK)]; }
+    public Instancing instancing()        { return Instancing.VALUES.get((int) ((packed >> BIT_INSTANCING) & INSTANCING_MASK)); }
     public boolean lineQuads()            { return bit(BIT_LINE_QUADS); }
 
     public boolean cmReplacesAmbient()    { final int m = colorMaterialMode(); return m == CM_AMBIENT || m == CM_AMBIENT_AND_DIFFUSE; }
