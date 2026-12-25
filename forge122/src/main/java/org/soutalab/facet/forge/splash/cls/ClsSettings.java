@@ -2,15 +2,20 @@ package org.soutalab.facet.forge.splash.cls;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 
 record ClsSettings(boolean enabled, String root, List<String> random, int fps) {
+    private static final Pattern LINE_SEPARATOR = Pattern.compile("\\R");
+    private static final Pattern RANDOM_CONFIGS_OPEN =
+            Pattern.compile("S:random_configs\\s*<");
+
     static ClsSettings parse(String config) {
         boolean enabled = true;
         String root = "sample/default";
         int fps = 75;
         List<String> random = new ArrayList<>();
         boolean list = false;
-        for (String raw : config.split("\\R")) {
+        for (String raw : LINE_SEPARATOR.split(config)) {
             String line = asciiStrip(raw);
             if (line.isEmpty() || line.startsWith("#")) continue;
             if (list) {
@@ -18,7 +23,7 @@ record ClsSettings(boolean enabled, String root, List<String> random, int fps) {
                 else if (random.size() < 128) random.add(line);
                 continue;
             }
-            if (line.matches("S:random_configs\\s*<")) {
+            if (RANDOM_CONFIGS_OPEN.matcher(line).matches()) {
                 list = true;
                 continue;
             }
