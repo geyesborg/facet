@@ -3,22 +3,28 @@ package org.soutalab.facet.shader.shaderpack.option;
 import com.google.common.collect.ImmutableSet;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.Objects;
+
 public class MergedBooleanOption {
     private final BooleanOption option;
     private final ImmutableSet<OptionLocation> locations;
 
     MergedBooleanOption(BooleanOption option, ImmutableSet<OptionLocation> locations) {
-        this.option = option;
-        this.locations = locations;
+        this.option = Objects.requireNonNull(option, "option");
+        this.locations = Objects.requireNonNull(locations, "locations");
+        if (this.locations.isEmpty()) {
+            throw new IllegalArgumentException("locations must not be empty");
+        }
     }
 
     public MergedBooleanOption(OptionLocation location, BooleanOption option) {
-        this.option = option;
-        this.locations = ImmutableSet.of(location);
+        this.option = Objects.requireNonNull(option, "option");
+        this.locations = ImmutableSet.of(Objects.requireNonNull(location, "location"));
     }
 
     @Nullable
     public MergedBooleanOption merge(MergedBooleanOption other) {
+        Objects.requireNonNull(other, "other");
         if (this.option.getDefaultValue() != other.option.getDefaultValue()) {
             return null;
         }
