@@ -104,6 +104,41 @@ public final class McPatcherPackScanner {
             "tintIndex", "tintBlock", "layer");
 
     /**
+     * The keys in {@code keys} no CTM consumer reads, in sorted order:
+     * exactly the list the old stream pipeline ruled (ASCII-only
+     * known-key match, natural sort, unmodifiable result), walked in
+     * plain loops instead. Every applied CTM rule paid that pipeline
+     * plus a nested {@code KNOWN_CTM_KEYS} stream per key on every
+     * pack scan, even though the usual rule names only known keys and
+     * the answer is empty; the list is now allocated only when an
+     * unknown key is actually found. Package-private so the contract
+     * test can drive it.
+     */
+    static List<String> unknownCtmKeyNames(Set<String> keys) {
+        List<String> unknown = null;
+        for (String key : keys) {
+            boolean known = false;
+            for (String knownKey : KNOWN_CTM_KEYS) {
+                if (asciiEqualsIgnoreCase(key, knownKey)) {
+                    known = true;
+                    break;
+                }
+            }
+            if (!known) {
+                if (unknown == null) {
+                    unknown = new ArrayList<>();
+                }
+                unknown.add(key);
+            }
+        }
+        if (unknown == null) {
+            return List.of();
+        }
+        Collections.sort(unknown);
+        return Collections.unmodifiableList(unknown);
+    }
+
+    /**
      * {@code refusals} maps the path of each rule that was refused to the reason, so a
      * caller can log it, iterating in the alphabetical scan order the refusals were found
      * in; every refused path is also in {@code skipped}, in that same order. {@code unsupported}
@@ -439,11 +474,7 @@ public final class McPatcherPackScanner {
                 // dotless-i m\u0131nHeight counted as known and stayed
                 // silent, while no consumer ever read it and the rule
                 // applied wider than the pack wrote it.
-                List<String> unknown = props.asMap().keySet().stream()
-                        .filter(key -> KNOWN_CTM_KEYS.stream()
-                                .noneMatch(known -> asciiEqualsIgnoreCase(key, known)))
-                        .sorted()
-                        .toList();
+                List<String> unknown = unknownCtmKeyNames(props.asMap().keySet());
                 if (!unknown.isEmpty()) {
                     unknownCtmKeys.add("unknown CTM key(s) " + unknown + " in " + path
                             + " (ignored; the rule applies without them)");
