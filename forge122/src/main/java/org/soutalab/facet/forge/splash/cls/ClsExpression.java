@@ -324,7 +324,14 @@ final class ClsExpression {
                 } while (take(","));
                 require(")");
             }
-            int height = arguments.stream().mapToInt(Node::depth).max().orElse(0);
+            // Deepest argument decides the call depth (0 for no
+            // arguments). A stream pipeline here allocated its
+            // machinery for every call node compiled; the list is
+            // at most 32 long, so walk it in place.
+            int height = 0;
+            for (Node argument : arguments) {
+                if (argument.depth > height) height = argument.depth;
+            }
             return node(height + 1, (state, locals) -> {
                 List<Object> values = new ArrayList<>(arguments.size());
                 for (Node argument : arguments) values.add(argument.eval(state, locals));
