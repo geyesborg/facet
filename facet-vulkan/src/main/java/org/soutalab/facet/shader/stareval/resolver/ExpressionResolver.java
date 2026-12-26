@@ -20,7 +20,6 @@ import org.soutalab.facet.shader.stareval.function.TypedFunction;
 import org.soutalab.facet.shader.stareval.function.TypedFunction.Parameter;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -188,7 +187,7 @@ public class ExpressionResolver {
             return this.resolveCallExpression(targetType, token.op().name(), Collections.singletonList(token.inner()),
                 allowNonImplicit, allowImplicit);
         } else if (expression instanceof BinaryExpressionElement token) {
-            return this.resolveCallExpression(targetType, token.op().name(), Arrays.asList(token.left(), token.right()),
+            return this.resolveCallExpression(targetType, token.op().name(), List.of(token.left(), token.right()),
                 allowNonImplicit, allowImplicit);
         } else if (expression instanceof FunctionCall token) {
             return this.resolveCallExpression(targetType, token.id(), token.args(),
