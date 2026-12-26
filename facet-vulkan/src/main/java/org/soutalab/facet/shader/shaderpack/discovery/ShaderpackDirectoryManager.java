@@ -197,16 +197,20 @@ public class ShaderpackDirectoryManager {
 			// instead of copying it through two char arrays.
 			return formatted;
 		}
-		char[] original = formatted.toCharArray();
-		char[] cleaned = new char[original.length];
+		// Scan the name in place into the one cleaned array instead of
+		// copying it with toCharArray first just to walk it once. A
+		// section sign still skips the character after it, including a
+		// trailing section sign skipping past the end.
+		char[] cleaned = new char[formatted.length()];
 		int c = 0;
 
-		for (int i = 0; i < original.length; i++) {
+		for (int i = 0; i < formatted.length(); i++) {
+			char ch = formatted.charAt(i);
 			// check if it's a section sign
-			if (original[i] == '\u00a7') {
+			if (ch == '\u00a7') {
 				i++;
 			} else {
-				cleaned[c++] = original[i];
+				cleaned[c++] = ch;
 			}
 		}
 
