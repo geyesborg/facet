@@ -63,12 +63,18 @@ final class GlDeviceIdentity {
     }
 
     static String hex(ByteBuffer bytes) {
-        char[] digits = "0123456789abcdef".toCharArray();
-        StringBuilder result = new StringBuilder(bytes.remaining() * 2);
-        for (int i = bytes.position(); i < bytes.limit(); i++) {
+        int start = bytes.position();
+        char[] result = new char[(bytes.limit() - start) * 2];
+        int out = 0;
+        for (int i = start; i < bytes.limit(); i++) {
             int value = bytes.get(i) & 255;
-            result.append(digits[value >>> 4]).append(digits[value & 15]);
+            result[out++] = digit(value >>> 4);
+            result[out++] = digit(value & 15);
         }
-        return result.toString();
+        return new String(result);
+    }
+
+    private static char digit(int nibble) {
+        return (char) (nibble < 10 ? '0' + nibble : 'a' + nibble - 10);
     }
 }
