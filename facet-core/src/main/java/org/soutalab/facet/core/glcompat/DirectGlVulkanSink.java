@@ -449,6 +449,23 @@ public interface DirectGlVulkanSink {
             float lineWidth, float depthRangeNear, float depthRangeFar, float pointSize,
             java.util.List<AttachmentBlend> perAttachmentBlend, long hash) {
 
+        public ExtendedFixedState {
+            // Freeze the per-attachment table at construction, not only in
+            // of(): hash folds every entry of this table and the sink keys
+            // its pipeline cache on that hash while reading the table
+            // itself, so a directly built state retaining the producer's
+            // live list let a later mutation move the blend state under a
+            // hash folded over the old one - the pipeline cache then
+            // answered for a state the record no longer described, and the
+            // accessor handed that same live list to every holder. A null
+            // table froze too and only died unnamed where the sink first
+            // asked whether it was empty. of() already passes a frozen
+            // list, which List.copyOf returns as-is, so the producer path
+            // pays nothing for the freeze becoming the record's contract.
+            perAttachmentBlend = java.util.List.copyOf(
+                    java.util.Objects.requireNonNull(perAttachmentBlend, "perAttachmentBlend"));
+        }
+
         /**
          * One colour attachment's blend state (Vulkan enum values as plain ints, like the
          * enclosing record): the per-draw-buffer form of the uniform fields above, from
