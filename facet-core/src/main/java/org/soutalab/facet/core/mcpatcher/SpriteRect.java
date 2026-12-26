@@ -10,6 +10,12 @@ package org.soutalab.facet.core.mcpatcher;
 public record SpriteRect(float u0, float v0, float u1, float v1) {
 
     public SpriteRect {
+        if (!Float.isFinite(u0) || !Float.isFinite(v0)
+                || !Float.isFinite(u1) || !Float.isFinite(v1)
+                || !Float.isFinite(u1 - u0) || !Float.isFinite(v1 - v0)) {
+            throw new IllegalArgumentException(
+                    "non-finite sprite rect (" + u0 + ", " + v0 + ")-(" + u1 + ", " + v1 + ")");
+        }
         if (!(u1 > u0) || !(v1 > v0)) {
             throw new IllegalArgumentException(
                     "degenerate sprite rect (" + u0 + "," + v0 + ")-(" + u1 + "," + v1 + ")");
