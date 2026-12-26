@@ -122,8 +122,14 @@ public class ShaderpackDirectoryManager {
 		}
 
 		// File systems and users write the extension in any case (MyPack.ZIP); a case-sensitive
-		// suffix test hid such a pack from the list.
-		if (pack.toString().toLowerCase(java.util.Locale.ROOT).endsWith(".zip")) {
+		// suffix test hid such a pack from the list. Only the last four
+		// characters decide it, so fold those instead of lowercasing a
+		// copy of the whole path for every file in the pack list. ASCII
+		// only, matching the old ROOT-lowercase test exactly: the only
+		// characters that lowercase to '.', 'z', 'i' or 'p' are those
+		// letters in either ASCII case (a dotted capital I expands to
+		// two characters and never matched).
+		if (hasZipExtension(pack.toString())) {
 			try (FileSystem zipSystem = FileSystems.newFileSystem(pack, ShaderpackDirectoryManager.class.getClassLoader())) {
 				final Path zipRoot = zipSystem.getRootDirectories().iterator().next();
 				try (Stream<Path> stream = Files.walk(zipRoot)) {
@@ -167,6 +173,15 @@ public class ShaderpackDirectoryManager {
 			}
 		}
 		return true;
+	}
+
+	private static boolean hasZipExtension(String path) {
+		int n = path.length();
+		return n >= 4
+				&& path.charAt(n - 4) == '.'
+				&& asciiLower(path.charAt(n - 3)) == 'z'
+				&& asciiLower(path.charAt(n - 2)) == 'i'
+				&& asciiLower(path.charAt(n - 1)) == 'p';
 	}
 
 	private static char asciiLower(char c) {
