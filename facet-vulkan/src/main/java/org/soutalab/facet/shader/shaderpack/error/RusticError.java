@@ -1,5 +1,6 @@
 package org.soutalab.facet.shader.shaderpack.error;
 
+import java.util.Objects;
 
 public class RusticError {
 	private final String severity;
@@ -10,12 +11,18 @@ public class RusticError {
 	private final String badLine;
 
 	public RusticError(String severity, String message, String detailMessage, String file, int lineNumber, String badLine) {
-		this.severity = severity;
-		this.message = message;
-		this.detailMessage = detailMessage;
-		this.file = file;
+		// Frozen into the include-failure table and rendered later:
+		// a null field stored here dies unnamed in toString (the
+		// badLine caret repeat) exactly when the diagnostic is
+		// shown. Refuse each by name at construction. An empty
+		// badLine and a -1 lineNumber stay legal: the budget and
+		// cycle errors use both.
+		this.severity = Objects.requireNonNull(severity, "severity");
+		this.message = Objects.requireNonNull(message, "message");
+		this.detailMessage = Objects.requireNonNull(detailMessage, "detailMessage");
+		this.file = Objects.requireNonNull(file, "file");
 		this.lineNumber = lineNumber;
-		this.badLine = badLine;
+		this.badLine = Objects.requireNonNull(badLine, "badLine");
 	}
 
 	public String getSeverity() {
