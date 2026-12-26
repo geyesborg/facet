@@ -1,5 +1,7 @@
 package org.soutalab.facet.shader.model;
 
+import java.util.Objects;
+
 public class AlphaTest {
 	public static final AlphaTest ALWAYS = new AlphaTest(AlphaTestFunction.ALWAYS, 0.0f);
 
@@ -7,7 +9,10 @@ public class AlphaTest {
 	private final float reference;
 
 	public AlphaTest(AlphaTestFunction function, float reference) {
-		this.function = function;
+		this.function = Objects.requireNonNull(function, "function");
+		if (!Float.isFinite(reference)) {
+			throw new IllegalArgumentException("reference must be finite: " + reference);
+		}
 		this.reference = reference;
 	}
 
