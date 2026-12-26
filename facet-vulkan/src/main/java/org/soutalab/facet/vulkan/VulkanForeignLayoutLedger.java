@@ -852,9 +852,19 @@ final class VulkanForeignLayoutLedger {
     }
 
 
-    /** Drops one wrapper's reference to its image's shared fact, removing the fact with the last wrapper. */
+    /**
+     * Drops one wrapper's reference to its image's shared fact, removing the fact with the last wrapper.
+     * <p>
+     * A state the table no longer holds is a stale release: its fact was already removed with its last
+     * wrapper, and the handle may since have been reused by a new image whose own fact now sits under the
+     * same key. Removing by handle alone would evict that new fact, so a stale release changes nothing -
+     * the same identity rule {@link #clearOwnedFrameImage(long)} applies to the owned-image registration.
+     */
     static void releaseForeignImage(VulkanGlTexture.ForeignLayoutState state) {
         synchronized (VulkanForeignLayoutLedger.class) {
+            if (state == null || FOREIGN_STATES.get(state.image) != state) {
+                return;
+            }
             state.wrappers--;
             if (state.wrappers <= 0) {
                 FOREIGN_STATES.remove(state.image);
