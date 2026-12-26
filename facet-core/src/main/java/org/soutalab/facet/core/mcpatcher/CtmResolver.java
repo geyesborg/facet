@@ -1,5 +1,8 @@
 package org.soutalab.facet.core.mcpatcher;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -40,11 +43,7 @@ public final class CtmResolver {
     public CtmResolver(McPatcherPackIndex index) {
         // weight= is a rule priority, not the random method's weights=: a
         // higher weight is checked first, alphabetical file order breaks ties.
-        this.rules = index.ctmRules().stream()
-                .sorted(java.util.Comparator
-                        .comparingInt((ScannedCtmRule rule) -> rule.rule().weight()).reversed()
-                        .thenComparing(rule -> rule.rule().sourceName()))
-                .toList();
+        this.rules = precedenceOrder(index.ctmRules());
     }
 
     /** One resolved face: the winning rule, the slot chosen, and the tile it names. */
@@ -96,6 +95,27 @@ public final class CtmResolver {
                 matching(rulesByBlock, q.blockName(), ScannedCtmRule::matchesBlock), byTile);
     }
 
+    /** The scanned rules in precedence order; the scanned list itself is left as it was. */
+    static List<ScannedCtmRule> precedenceOrder(List<ScannedCtmRule> scanned) {
+        var ordered = new ArrayList<>(scanned);
+        ordered.sort(Comparator
+                .comparingInt((ScannedCtmRule rule) -> rule.rule().weight()).reversed()
+                .thenComparing(rule -> rule.rule().sourceName()));
+        return Collections.unmodifiableList(ordered);
+    }
+
+    /** The rules naming {@code name}, in the order {@code rules} already carries. */
+    static ScannedCtmRule[] matchingRules(List<ScannedCtmRule> rules, String name,
+                                          BiPredicate<ScannedCtmRule, String> names) {
+        var matched = new ArrayList<ScannedCtmRule>();
+        for (ScannedCtmRule rule : rules) {
+            if (names.test(rule, name)) {
+                matched.add(rule);
+            }
+        }
+        return matched.toArray(new ScannedCtmRule[0]);
+    }
+
     /** The rules naming {@code name}, in precedence order; a null name is named by none. */
     private ScannedCtmRule[] matching(ConcurrentHashMap<String, ScannedCtmRule[]> known, String name,
                                       BiPredicate<ScannedCtmRule, String> names) {
@@ -104,7 +124,7 @@ public final class CtmResolver {
         }
         ScannedCtmRule[] found = known.get(name);
         if (found == null) {
-            found = rules.stream().filter(rule -> names.test(rule, name)).toArray(ScannedCtmRule[]::new);
+            found = matchingRules(rules, name, names);
             known.put(name, found);
         }
         return found;
