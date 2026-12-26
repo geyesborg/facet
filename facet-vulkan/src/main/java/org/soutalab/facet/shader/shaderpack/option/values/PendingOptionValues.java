@@ -7,6 +7,7 @@ import org.soutalab.facet.shader.shaderpack.option.OptionSet;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -31,8 +32,11 @@ public final class PendingOptionValues implements OptionValues {
 	private final Map<String, String> pending;
 
 	public PendingOptionValues(OptionValues applied, Map<String, String> pending) {
-		this.applied = applied;
-		this.pending = pending;
+		// A null side froze into the view and every read then died
+		// unnamed; refuse it here, by name. Null entries inside the
+		// pending map stay legal - the reads already ignore them.
+		this.applied = Objects.requireNonNull(applied, "A pending option-values view needs its applied values");
+		this.pending = Objects.requireNonNull(pending, "A pending option-values view needs its pending overrides");
 	}
 
 	@Override
