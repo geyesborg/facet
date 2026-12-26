@@ -331,7 +331,11 @@ public final class SpirvPhiWebSplitPass {
         Set<Integer> usedBeforeSplit = new HashSet<>();
         for (int idx = blockRanges.get(bestBlock)[0] + 1; idx < mainEnd; idx++) {
             Insn in = insns.get(idx);
-            for (int opWordPos : idOperandPositions(words, in)) {
+            long range = idOperandRange(in);
+            int count = (int) ((range >>> 8) & 0xFFFF);
+            int stride = (int) (range >>> 24);
+            for (int i = 0, opWordPos = in.wordOffset + (int) (range & 0xFF);
+                    i < count; i++, opWordPos += stride) {
                 int id = words[opWordPos];
                 if (!candSet.contains(id)) continue;
                 if (idx <= splitInsertAfterInsn) {
@@ -445,7 +449,11 @@ public final class SpirvPhiWebSplitPass {
         int delta = remStart - splitInsertWord;
         for (int idx = splitInsertAfterInsn + 1; idx < mainEnd; idx++) {
             Insn in = insns.get(idx);
-            for (int opWordPos : idOperandPositions(words, in)) {
+            long range = idOperandRange(in);
+            int count = (int) ((range >>> 8) & 0xFFFF);
+            int stride = (int) (range >>> 24);
+            for (int i = 0, opWordPos = in.wordOffset + (int) (range & 0xFF);
+                    i < count; i++, opWordPos += stride) {
                 Integer repl = replaceMap.get(words[opWordPos]);
                 if (repl != null) {
                     out[opWordPos + delta] = repl;
@@ -463,42 +471,33 @@ public final class SpirvPhiWebSplitPass {
     }
 
     /**
-     * Returns word indices in {@code words} that hold SSA value ID operands (excluding result
-     * type, result ID, labels, and literal constants) for a function-body instruction.
+     * The word positions holding SSA value ID operands (excluding result type,
+     * result ID, labels, and literal constants) for a function-body
+     * instruction, packed as start offset (bits 0-7), count (bits 8-23) and
+     * stride (bits 24-31) relative to the instruction's first word. Every
+     * shape is a run at a fixed stride -- OpPhi values sit every other word,
+     * the rest are consecutive -- so the first-use scan and the replacement
+     * loop walk the range in place instead of allocating an {@code int[]} of
+     * positions for every instruction they visit.
      */
-    private static int[] idOperandPositions(int[] words, Insn in) {
-        int w0 = in.wordOffset;
+    private static long idOperandRange(Insn in) {
         int wc = in.wordCount;
         return switch (in.opcode) {
             case OP_LABEL, OP_BRANCH, OP_RETURN, OP_KILL, OP_UNREACHABLE, OP_TERMINATE_INVOCATION,
-                    OP_LOOP_MERGE, OP_SELECTION_MERGE -> new int[0];
-            case OP_BRANCH_CONDITIONAL -> wc >= 2 ? new int[]{w0 + 1} : new int[0];
-            case OP_SWITCH -> wc >= 2 ? new int[]{w0 + 1} : new int[0];
-            case OP_RETURN_VALUE -> wc >= 2 ? new int[]{w0 + 1} : new int[0];
-            case OP_STORE -> wc >= 3 ? new int[]{w0 + 1, w0 + 2} : new int[0];
-            case OP_LOAD -> wc >= 4 ? new int[]{w0 + 3} : new int[0];
-            case OP_COMPOSITE_EXTRACT -> wc >= 4 ? new int[]{w0 + 3} : new int[0];
-            case OP_COMPOSITE_INSERT -> wc >= 5 ? new int[]{w0 + 3, w0 + 4} : new int[0];
-            case OP_VECTOR_SHUFFLE -> wc >= 5 ? new int[]{w0 + 3, w0 + 4} : new int[0];
-            case OP_EXT_INST -> {
-                int n = Math.max(0, wc - 5);
-                int[] pos = new int[n];
-                for (int i = 0; i < n; i++) pos[i] = w0 + 5 + i;
-                yield pos;
-            }
-            case OP_PHI -> {
-                int pairs = Math.max(0, (wc - 3) / 2);
-                int[] pos = new int[pairs];
-                for (int i = 0; i < pairs; i++) pos[i] = w0 + 3 + i * 2;
-                yield pos;
-            }
-            default -> {
-                // Standard result-bearing instructions: [opcode, resultType, resultId, operands...]
-                int n = Math.max(0, wc - 3);
-                int[] pos = new int[n];
-                for (int i = 0; i < n; i++) pos[i] = w0 + 3 + i;
-                yield pos;
-            }
+                    OP_LOOP_MERGE, OP_SELECTION_MERGE -> 0L;
+            case OP_BRANCH_CONDITIONAL, OP_SWITCH, OP_RETURN_VALUE ->
+                    wc >= 2 ? packRange(1, 1, 1) : 0L;
+            case OP_STORE -> wc >= 3 ? packRange(1, 2, 1) : 0L;
+            case OP_LOAD, OP_COMPOSITE_EXTRACT -> wc >= 4 ? packRange(3, 1, 1) : 0L;
+            case OP_COMPOSITE_INSERT, OP_VECTOR_SHUFFLE -> wc >= 5 ? packRange(3, 2, 1) : 0L;
+            case OP_EXT_INST -> packRange(5, Math.max(0, wc - 5), 1);
+            case OP_PHI -> packRange(3, Math.max(0, (wc - 3) / 2), 2);
+            // Standard result-bearing instructions: [opcode, resultType, resultId, operands...]
+            default -> packRange(3, Math.max(0, wc - 3), 1);
         };
+    }
+
+    private static long packRange(int start, int count, int stride) {
+        return start | ((long) count << 8) | ((long) stride << 24);
     }
 }
