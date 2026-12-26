@@ -62,22 +62,53 @@ public final class Profile {
 		private final LinkedHashSet<String> disabledPrograms = new LinkedHashSet<>();
 
 		public Builder(String name) {
+			// Refuse a profile nothing can select by name before it
+			// freezes in: the properties parser already refuses an
+			// empty profile name, and ProfileSet.parse drops empty
+			// option/program tokens the same way, but a directly built
+			// profile (or a hand-built tree handed to fromTree) could
+			// carry the empty forms unchecked as phantoms that inflate
+			// precedence and match nothing. Nulls died unnamed in the
+			// Immutable copy at build(). IllegalArgumentException, not
+			// NullPointerException, so fromTree's per-profile catch
+			// skips only the malformed profile instead of aborting the
+			// pack. An empty option value is not refused: a pack may
+			// declare it as an allowed spelling.
+			if (name == null || name.isEmpty()) {
+				throw new IllegalArgumentException("A profile needs a non-empty name");
+			}
 			this.name = name;
 		}
 
 		public Builder option(String optionId, String value) {
+			if (optionId == null || optionId.isEmpty()) {
+				throw new IllegalArgumentException(
+						"A profile option needs a non-empty option id");
+			}
+			if (value == null) {
+				throw new IllegalArgumentException(
+						"A profile option needs a value for '" + optionId + "'");
+			}
 			this.optionValues.put(optionId, value);
 
 			return this;
 		}
 
 		public Builder disableProgram(String programId) {
+			if (programId == null || programId.isEmpty()) {
+				throw new IllegalArgumentException(
+						"A disabled program needs a non-empty program id");
+			}
 			this.disabledPrograms.add(programId);
 
 			return this;
 		}
 
 		public Builder addAll(Profile other) {
+			if (other == null) {
+				throw new IllegalArgumentException(
+						"A profile include needs a profile to include");
+			}
 			this.optionValues.putAll(other.optionValues);
 			this.disabledPrograms.addAll(other.disabledPrograms);
 
