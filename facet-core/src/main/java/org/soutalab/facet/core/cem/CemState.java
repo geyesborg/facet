@@ -1,5 +1,7 @@
 package org.soutalab.facet.core.cem;
 
+import java.util.Objects;
+
 /**
  * Per-entity mutable evaluation state for a {@link CemProgram}. Holds live values for the 12
  * transform variables of every part in the program plus a CEM-isolated {@link CemSmoother}.
@@ -14,12 +16,22 @@ public final class CemState {
     private final CemSmoother smoother;
 
     public CemState(int partCount, float[] initialValues, CemSmoother smoother) {
-        if (partCount < 0 || initialValues.length != partCount * STRIDE) {
+        // The length check must not overflow: partCount * STRIDE in int
+        // wraps for a huge partCount (357913942 * 12 wraps to 8), so an
+        // 8-float array froze a state claiming hundreds of millions of
+        // parts whose get/set/localMatrix then read past the array.
+        // Compare in long, like Colormap's width * height cover check.
+        // A null smoother likewise froze a state whose smooth()
+        // evaluations fail later, far from the construction that
+        // dropped it; the sole producer (CemProgram.createState)
+        // always passes a fresh smoother.
+        if (partCount < 0 || initialValues == null
+                || initialValues.length != (long) partCount * STRIDE) {
             throw new IllegalArgumentException("initialValues length must equal partCount * 12");
         }
         this.partCount = partCount;
         this.values = initialValues.clone();
-        this.smoother = smoother;
+        this.smoother = Objects.requireNonNull(smoother, "smoother");
     }
 
     public int partCount() {
