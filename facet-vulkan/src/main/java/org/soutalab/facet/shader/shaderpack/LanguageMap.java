@@ -7,16 +7,18 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.PushbackReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
-import java.util.stream.Stream;
 
 public class LanguageMap {
 	private final Map<String, Map<String, String>> translationMaps;
@@ -35,14 +37,22 @@ public class LanguageMap {
 			// falls through - a regular file named lang keeps the
 			// warn-and-ignore below. Name order keeps the pick deterministic
 			// when several case spellings ship (exact LANG sorts first).
-			try (Stream<Path> siblings = Files.list(parent)) {
-				root = siblings
-						.filter(path -> Files.isDirectory(path)
-								&& "lang".equalsIgnoreCase(path.getFileName().toString()))
-						.sorted(java.util.Comparator
-								.comparing((Path path) -> path.getFileName().toString()))
-						.findFirst()
-						.orElse(root);
+			// Plain loop over the listing instead of a stream pipeline: the
+			// sorted().findFirst() pick is the smallest folder name among the
+			// case spellings, which tracking the minimum answers directly.
+			Path picked = null;
+			try (DirectoryStream<Path> siblings = Files.newDirectoryStream(parent)) {
+				for (Path path : siblings) {
+					String name = path.getFileName().toString();
+					if (Files.isDirectory(path) && "lang".equalsIgnoreCase(name)
+							&& (picked == null
+									|| name.compareTo(picked.getFileName().toString()) < 0)) {
+						picked = path;
+					}
+				}
+			}
+			if (picked != null) {
+				root = picked;
 			}
 		}
 
@@ -59,7 +69,7 @@ public class LanguageMap {
 		// we also want to avoid any directories while filtering
 		// Basically, we want the immediate files nested in the path for the langFolder
 		// There is also Files.list which can be used for similar behavior
-		try (Stream<Path> stream = Files.list(root)) {
+		{
 			// Sorted so that when both en-us.lang and en_us.lang ship, they merge
 			// per key below and the canonical underscore spelling wins shared
 			// keys deterministically ('-' sorts before '_', so it loads last).
@@ -76,14 +86,21 @@ public class LanguageMap {
 			// ones the comparator used, so the load order is unchanged.
 			record LangFile(Path path, String name, String lowerName) {
 			}
-			List<LangFile> langFiles = stream.filter(path -> !Files.isDirectory(path))
-					.map(path -> {
+			// Plain loop over the listing instead of a stream pipeline, then
+			// the same sort on the same precomputed keys: the load order (and
+			// so which spelling wins a shared key) is unchanged. The listing
+			// is closed once collected; files are read by path below.
+			List<LangFile> langFiles = new ArrayList<>();
+			try (DirectoryStream<Path> listing = Files.newDirectoryStream(root)) {
+				for (Path path : listing) {
+					if (!Files.isDirectory(path)) {
 						String name = path.getFileName().toString();
-						return new LangFile(path, name, name.toLowerCase(Locale.ROOT));
-					})
-					.sorted(java.util.Comparator.comparing(LangFile::lowerName)
-							.thenComparing(LangFile::name))
-					.toList();
+						langFiles.add(new LangFile(path, name, name.toLowerCase(Locale.ROOT)));
+					}
+				}
+			}
+			langFiles.sort(Comparator.comparing(LangFile::lowerName)
+					.thenComparing(LangFile::name));
 			for (LangFile langFile : langFiles) {
 				Path path = langFile.path();
 				// Also note that OptiFine uses a property scheme for loading language entries to keep parity with other
