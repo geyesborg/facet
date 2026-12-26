@@ -7,7 +7,6 @@ import org.soutalab.facet.shader.shaderpack.include.ShaderPackSourceNames;
 import org.soutalab.facet.shader.shaderpack.loading.ProgramId;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
@@ -284,33 +283,36 @@ public class ProgramSet {
 		programs.add(shadowSolid);
 		programs.add(shadowCutout);
 		programs.add(shadowWater);
-		programs.addAll(Arrays.asList(shadowcomp));
-		programs.addAll(Arrays.asList(begin));
-		programs.addAll(Arrays.asList(prepare));
+		// Collections.addAll appends each array directly; wrapping every
+		// array in Arrays.asList first allocated a throwaway list per array
+		// (the compute loops below run over ~500 inner arrays per pack load).
+		Collections.addAll(programs, shadowcomp);
+		Collections.addAll(programs, begin);
+		Collections.addAll(programs, prepare);
 
-		programs.addAll (Arrays.asList(
+		Collections.addAll(programs,
 				gbuffersBasic, gbuffersLine, gbuffersBeaconBeam, gbuffersTextured, gbuffersTexturedLit,
 				gbuffersTerrain, gbuffersTerrainSolid, gbuffersTerrainCutoutMip, gbuffersTerrainCutout,
 				gbuffersDamagedBlock, gbuffersSkyBasic, gbuffersSkyTextured, gbuffersClouds, gbuffersWeather,
 				gbuffersEntities, gbuffersEntitiesTrans, gbuffersEntitiesGlowing, gbuffersParticles, gbuffersParticlesTrans,
 				gbuffersGlint, gbuffersEntityEyes, gbuffersItem, gbuffersBlock, gbuffersBlockTrans,
 				gbuffersHand, dhShadow, dhTerrain, dhGeneric, dhWater
-		));
+		);
 
 		for (ComputeSource[] computeSources : compositeCompute) {
-			computes.addAll(Arrays.asList(computeSources));
+			Collections.addAll(computes, computeSources);
 		}
 
 		for (ComputeSource[] computeSources : deferredCompute) {
-			computes.addAll(Arrays.asList(computeSources));
+			Collections.addAll(computes, computeSources);
 		}
 
 		for (ComputeSource[] computeSources : prepareCompute) {
-			computes.addAll(Arrays.asList(computeSources));
+			Collections.addAll(computes, computeSources);
 		}
 
 		for (ComputeSource[] computeSources : shadowCompCompute) {
-			computes.addAll(Arrays.asList(computeSources));
+			Collections.addAll(computes, computeSources);
 		}
 
 		for (ComputeSource computeSource : setup) {
@@ -320,7 +322,7 @@ public class ProgramSet {
 		}
 
 		for (ComputeSource[] computeSources : beginCompute) {
-			computes.addAll(Arrays.asList(computeSources));
+			Collections.addAll(computes, computeSources);
 		}
 
 		Collections.addAll(computes, finalCompute);
@@ -340,10 +342,10 @@ public class ProgramSet {
 			}
 		}
 
-		programs.addAll(Arrays.asList(deferred));
+		Collections.addAll(programs, deferred);
 		programs.add(gbuffersWater);
 		programs.add(gbuffersHandWater);
-		programs.addAll(Arrays.asList(composite));
+		Collections.addAll(programs, composite);
 		programs.add(compositeFinal);
 
 		DispatchingDirectiveHolder packDirectiveHolder = new DispatchingDirectiveHolder();
