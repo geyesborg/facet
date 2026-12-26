@@ -10,11 +10,14 @@ public enum ParticleRenderingSettings {
 	AFTER;
 
 	public static Optional<ParticleRenderingSettings> fromString(String name) {
-		try {
-			return Optional.of(ParticleRenderingSettings.valueOf(name));
-		} catch (IllegalArgumentException e) {
-			ShaderLogger.LOGGER.warn("Invalid particle rendering settings! " + name);
-			return Optional.empty();
-		}
+		return switch (name) {
+			case "BEFORE" -> Optional.of(BEFORE);
+			case "MIXED" -> Optional.of(MIXED);
+			case "AFTER" -> Optional.of(AFTER);
+			default -> {
+				ShaderLogger.LOGGER.warn("Invalid particle rendering settings! " + name);
+				yield Optional.empty();
+			}
+		};
 	}
 }
