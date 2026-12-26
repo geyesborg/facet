@@ -3,6 +3,8 @@ package org.soutalab.facet.shader.stareval.parser;
 import it.unimi.dsi.fastutil.chars.Char2ObjectMap;
 import it.unimi.dsi.fastutil.chars.Char2ObjectOpenHashMap;
 
+import java.util.Objects;
+
 public final class ParserOptions {
 	private final Char2ObjectMap<? extends OpResolver<? extends UnaryOp>> unaryOpResolvers;
 	private final Char2ObjectMap<? extends OpResolver<? extends BinaryOp>> binaryOpResolvers;
@@ -93,6 +95,17 @@ public final class ParserOptions {
 		}
 
 		public void addUnaryOp(String s, UnaryOp op) {
+			// Refuse before the table changes: a null op was only
+			// refused inside OpResolver.Builder.multiChar, after
+			// computeIfAbsent had already filed an empty builder
+			// for the first character, so build() then died on a
+			// phantom empty resolver. A null/empty operator string
+			// likewise died unnamed in charAt(0).
+			Objects.requireNonNull(s, "s");
+			Objects.requireNonNull(op, "op");
+			if (s.isEmpty()) {
+				throw new IllegalArgumentException("operator string must not be empty");
+			}
 			char first = s.charAt(0);
 			String trailing = s.substring(1);
 
@@ -100,6 +113,11 @@ public final class ParserOptions {
 		}
 
 		public void addBinaryOp(String s, BinaryOp op) {
+			Objects.requireNonNull(s, "s");
+			Objects.requireNonNull(op, "op");
+			if (s.isEmpty()) {
+				throw new IllegalArgumentException("operator string must not be empty");
+			}
 			char first = s.charAt(0);
 			String trailing = s.substring(1);
 
@@ -107,7 +125,9 @@ public final class ParserOptions {
 		}
 
 		public void setTokenRules(TokenRules tokenRules) {
-			this.tokenRules = tokenRules;
+			// A null rule set was filed silently and only surfaced
+			// unnamed when Tokenizer first consulted it.
+			this.tokenRules = Objects.requireNonNull(tokenRules, "tokenRules");
 		}
 
 		public ParserOptions build() {
