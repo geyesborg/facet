@@ -32,6 +32,16 @@ public record NamedDescriptorBinding(String name, int binding, DescriptorBinding
     public NamedDescriptorBinding {
         Objects.requireNonNull(name, "name");
         Objects.requireNonNull(kind, "kind");
+        if (name.isBlank()) {
+            throw new IllegalArgumentException("name must not be blank");
+        }
+        // A blank declared type is not the documented "no spelling" state -
+        // that is null, which the executor reads as no shape knowledge. A
+        // blank string would be read as a spelling and match no placeholder
+        // shape, so refuse it where the binding freezes.
+        if (declaredType != null && declaredType.isBlank()) {
+            throw new IllegalArgumentException("declaredType must not be blank");
+        }
         if (binding < 0) {
             throw new IllegalArgumentException("binding must not be negative: " + binding);
         }
