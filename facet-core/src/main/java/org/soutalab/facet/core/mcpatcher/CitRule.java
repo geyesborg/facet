@@ -568,6 +568,22 @@ public record CitRule(
     private static final Set<String> METADATA_KEYS = Set.of("author", "comment");
 
     /**
+     * Whether any token is not a value/range, scanned in list order with
+     * the same short-circuit the stream anyMatch had: refusal() runs for
+     * every CIT rule at pack load, and the stream pipeline plus its
+     * lambda were allocated twice per rule (damage= and stackSize=)
+     * only to walk a short token list strictRange already parses.
+     */
+    private static boolean hasInvalidRangeToken(List<String> tokens) {
+        for (String token : tokens) {
+            if (strictRange(token) == null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Why this rule must not be used, or null when every property it carries is honored
      * exactly. Anything Facet cannot match exactly refuses the whole rule: a garbled
      * value must never widen the match to every item, and an unimplemented condition must
@@ -610,7 +626,7 @@ public record CitRule(
             // The percent form is a single value or range (damage=0-50%); a list
             // token carrying its own % has no era reading, so refuse it whole.
             if (tokens.isEmpty() || (percentSuffix && tokens.size() > 1)
-                    || tokens.stream().anyMatch(token -> strictRange(token) == null)) {
+                    || hasInvalidRangeToken(tokens)) {
                 return "damage=" + d + " is not a value, range or list of them";
             }
             // No item has negative damage, and a percentage past 100 is never reached: such a
@@ -629,7 +645,7 @@ public record CitRule(
         if (stack != null) {
             List<String> tokens = listTokens(stack);
             if (tokens.isEmpty()
-                    || tokens.stream().anyMatch(token -> strictRange(token) == null)) {
+                    || hasInvalidRangeToken(tokens)) {
                 return "stackSize=" + asciiTrim(stack) + " is not a value, range or list of them";
             }
             for (String token : tokens) {
