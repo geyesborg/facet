@@ -7,6 +7,7 @@ import org.soutalab.facet.shader.ShaderLogger;
 import java.util.LinkedHashMap;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 public class OptionSet {
@@ -62,6 +63,7 @@ public class OptionSet {
 		}
 
 		public void addAll(OptionSet other) {
+			Objects.requireNonNull(other, "other");
 			// Ambiguity recorded in the other set still applies here: a name
 			// that conflicted there must not survive from this builder either.
 			for (String name : other.ambiguousBooleanOptions) {
@@ -95,11 +97,14 @@ public class OptionSet {
 		}
 
 		public void addBooleanOption(OptionLocation location, BooleanOption option) {
+			Objects.requireNonNull(location, "location");
+			Objects.requireNonNull(option, "option");
 			addBooleanOption(new MergedBooleanOption(location, option));
 		}
 
 		public void addBooleanOption(MergedBooleanOption proposed) {
-			BooleanOption option = proposed.getOption();
+			Objects.requireNonNull(proposed, "proposed");
+			BooleanOption option = Objects.requireNonNull(proposed.getOption(), "proposed.option");
 
 			if (ambiguousBooleanOptions.contains(option.getName())) {
 				return;
@@ -127,11 +132,14 @@ public class OptionSet {
 		}
 
 		public void addStringOption(OptionLocation location, StringOption option) {
+			Objects.requireNonNull(location, "location");
+			Objects.requireNonNull(option, "option");
 			addStringOption(new MergedStringOption(location, option));
 		}
 
 		public void addStringOption(MergedStringOption proposed) {
-			StringOption option = proposed.getOption();
+			Objects.requireNonNull(proposed, "proposed");
+			StringOption option = Objects.requireNonNull(proposed.getOption(), "proposed.option");
 
 			if (ambiguousStringOptions.contains(option.getName())) {
 				return;
