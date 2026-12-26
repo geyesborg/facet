@@ -191,6 +191,16 @@ public record SectionDesc(
         if (axisQuadCount < 0 || generalQuadCount < 0) {
             throw new IllegalArgumentException("quad counts must not be negative");
         }
+        // totalQuadCount() sums the two counts in int arithmetic and its readers compare
+        // it against int array lengths (TerrainSectionStore's mc_Entity / mid-texcoord /
+        // mid-block column gates), so a pair whose sum overflows would wrap to a negative
+        // or small-positive total and desync those gates from the counts the GPU reads.
+        // Refuse the pair here; readFrom goes through the same constructor.
+        if (axisQuadCount > Integer.MAX_VALUE - generalQuadCount) {
+            throw new IllegalArgumentException(
+                    "quad counts overflow totalQuadCount: axis=" + axisQuadCount
+                            + " general=" + generalQuadCount);
+        }
         // Bits 26..31 name nothing: every reader masks them out, while equality, hashing
         // and writeTo carry them, so two descriptors that read identically could differ
         // on the GPU and in the store. Refuse them instead of letting them ride along.
