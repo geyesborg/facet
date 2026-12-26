@@ -45,8 +45,8 @@ public enum BlockRenderType {
 		// Exact canonical spellings (the documented upper-case form and
 		// the lower-case form callers normalise to) resolve directly:
 		// lower-casing first copied every upper-case name and rescanned
-		// every lower-case one. Mixed-case and garbage spellings
-		// keep the general lower-casing path below unchanged.
+		// every lower-case one. Mixed-case spellings compare in place
+		// below instead of paying a lower-cased copy per layer entry.
 		switch (trimmed) {
 			case "SOLID":
 			case "solid":
@@ -63,18 +63,40 @@ public enum BlockRenderType {
 			default:
 				break;
 		}
-		switch (trimmed.toLowerCase(java.util.Locale.ROOT)) {
-			case "solid":
-				return Optional.of(SOLID);
-			case "cutout":
-				return Optional.of(CUTOUT);
-			case "cutout_mipped":
-				return Optional.of(CUTOUT_MIPPED);
-			case "translucent":
-				return Optional.of(TRANSLUCENT);
-			default:
-				return Optional.empty();
+		// No render-type name contains k, the one ASCII letter a
+		// non-ASCII character (the Kelvin sign) lower-cases to, so an
+		// ASCII in-place compare rules every spelling exactly as the
+		// lower-cased switch did: long-s, dotted-I and fullwidth
+		// lookalikes still miss.
+		if (asciiEqualsIgnoreCase(trimmed, "solid")) {
+			return Optional.of(SOLID);
 		}
+		if (asciiEqualsIgnoreCase(trimmed, "cutout")) {
+			return Optional.of(CUTOUT);
+		}
+		if (asciiEqualsIgnoreCase(trimmed, "cutout_mipped")) {
+			return Optional.of(CUTOUT_MIPPED);
+		}
+		if (asciiEqualsIgnoreCase(trimmed, "translucent")) {
+			return Optional.of(TRANSLUCENT);
+		}
+		return Optional.empty();
+	}
+
+	private static boolean asciiEqualsIgnoreCase(String value, String lowerCaseAscii) {
+		if (value.length() != lowerCaseAscii.length()) {
+			return false;
+		}
+		for (int i = 0; i < value.length(); i++) {
+			char c = value.charAt(i);
+			if (c >= 'A' && c <= 'Z') {
+				c += 'a' - 'A';
+			}
+			if (c != lowerCaseAscii.charAt(i)) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	private static String asciiTrim(String value) {
