@@ -40,11 +40,31 @@ public enum PixelType {
 	}
 
 	public static Optional<PixelType> fromString(String name) {
-		try {
-			return Optional.of(PixelType.valueOf(name));
-		} catch (IllegalArgumentException e) {
-			return Optional.empty();
-		}
+		return switch (name) {
+			case "BYTE" -> Optional.of(BYTE);
+			case "SHORT" -> Optional.of(SHORT);
+			case "INT" -> Optional.of(INT);
+			case "HALF_FLOAT" -> Optional.of(HALF_FLOAT);
+			case "FLOAT" -> Optional.of(FLOAT);
+			case "UNSIGNED_BYTE" -> Optional.of(UNSIGNED_BYTE);
+			case "UNSIGNED_BYTE_3_3_2" -> Optional.of(UNSIGNED_BYTE_3_3_2);
+			case "UNSIGNED_BYTE_2_3_3_REV" -> Optional.of(UNSIGNED_BYTE_2_3_3_REV);
+			case "UNSIGNED_SHORT" -> Optional.of(UNSIGNED_SHORT);
+			case "UNSIGNED_SHORT_5_6_5" -> Optional.of(UNSIGNED_SHORT_5_6_5);
+			case "UNSIGNED_SHORT_5_6_5_REV" -> Optional.of(UNSIGNED_SHORT_5_6_5_REV);
+			case "UNSIGNED_SHORT_4_4_4_4" -> Optional.of(UNSIGNED_SHORT_4_4_4_4);
+			case "UNSIGNED_SHORT_4_4_4_4_REV" -> Optional.of(UNSIGNED_SHORT_4_4_4_4_REV);
+			case "UNSIGNED_SHORT_5_5_5_1" -> Optional.of(UNSIGNED_SHORT_5_5_5_1);
+			case "UNSIGNED_SHORT_1_5_5_5_REV" -> Optional.of(UNSIGNED_SHORT_1_5_5_5_REV);
+			case "UNSIGNED_INT" -> Optional.of(UNSIGNED_INT);
+			case "UNSIGNED_INT_8_8_8_8" -> Optional.of(UNSIGNED_INT_8_8_8_8);
+			case "UNSIGNED_INT_8_8_8_8_REV" -> Optional.of(UNSIGNED_INT_8_8_8_8_REV);
+			case "UNSIGNED_INT_10_10_10_2" -> Optional.of(UNSIGNED_INT_10_10_10_2);
+			case "UNSIGNED_INT_2_10_10_10_REV" -> Optional.of(UNSIGNED_INT_2_10_10_10_REV);
+			case "UNSIGNED_INT_10F_11F_11F_REV" -> Optional.of(UNSIGNED_INT_10F_11F_11F_REV);
+			case "UNSIGNED_INT_5_9_9_9_REV" -> Optional.of(UNSIGNED_INT_5_9_9_9_REV);
+			default -> Optional.empty();
+		};
 	}
 
 	public int getGlFormat() {
