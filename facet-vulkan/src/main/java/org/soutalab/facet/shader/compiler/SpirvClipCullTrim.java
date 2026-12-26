@@ -6,6 +6,7 @@ package org.soutalab.facet.shader.compiler;
 import org.soutalab.facet.core.shader.SpirvModuleBundle;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -418,9 +419,12 @@ public final class SpirvClipCullTrim {
         if (!present) {
             return words;
         }
-        List<Integer> out = new ArrayList<>(words.length);
+        // The output only drops instructions, so it never outgrows the input:
+        // a plain word buffer replaces the boxed list and stream unboxing.
+        int[] out = new int[words.length];
+        int count = 0;
         for (int k = 0; k < 5; k++) {
-            out.add(words[k]);
+            out[count++] = words[k];
         }
         i = 5;
         while (i < words.length) {
@@ -434,16 +438,16 @@ public final class SpirvClipCullTrim {
                             || (cull && words[i + 1] == CAPABILITY_CULL_DISTANCE));
             if (!drop) {
                 for (int k = 0; k < wordCount; k++) {
-                    out.add(words[i + k]);
+                    out[count++] = words[i + k];
                 }
             }
             i += wordCount;
         }
         while (i < words.length) {
-            out.add(words[i]);
+            out[count++] = words[i];
             i++;
         }
-        return out.stream().mapToInt(Integer::intValue).toArray();
+        return Arrays.copyOf(out, count);
     }
 
     private static boolean limitsUsable(int maxClip, int maxCull, int maxCombined) {
@@ -1329,9 +1333,13 @@ public final class SpirvClipCullTrim {
      * instruction is copied verbatim and no id is created.
      */
     private static int[] applyRemovals(int[] words, Map<Integer, Set<Integer>> removals) {
-        List<Integer> out = new ArrayList<>(words.length);
+        // The output only drops members and their decorations, so it never
+        // outgrows the input: a plain word buffer replaces the boxed list
+        // and stream unboxing.
+        int[] out = new int[words.length];
+        int count = 0;
         for (int k = 0; k < 5; k++) {
-            out.add(words[k]);
+            out[count++] = words[k];
         }
         int i = 5;
         while (i < words.length) {
@@ -1349,26 +1357,26 @@ public final class SpirvClipCullTrim {
                     && removedMembers.contains(words[i + 2]);
             if (!drop) {
                 if (opcode == OP_TYPE_STRUCT && removedMembers != null) {
-                    out.add(((wordCount - removedMembers.size()) << 16) | opcode);
-                    out.add(words[i + 1]);
+                    out[count++] = ((wordCount - removedMembers.size()) << 16) | opcode;
+                    out[count++] = words[i + 1];
                     for (int m = 0; m < wordCount - 2; m++) {
                         if (!removedMembers.contains(m)) {
-                            out.add(words[i + 2 + m]);
+                            out[count++] = words[i + 2 + m];
                         }
                     }
                 } else {
                     for (int k = 0; k < wordCount; k++) {
-                        out.add(words[i + k]);
+                        out[count++] = words[i + k];
                     }
                 }
             }
             i += wordCount;
         }
         while (i < words.length) {
-            out.add(words[i]);
+            out[count++] = words[i];
             i++;
         }
-        return out.stream().mapToInt(Integer::intValue).toArray();
+        return Arrays.copyOf(out, count);
     }
 
     /**
