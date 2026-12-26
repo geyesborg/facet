@@ -50,6 +50,22 @@ public final class NonTerrainProgramCatalog {
             Objects.requireNonNull(blendSpec, "blendSpec");
             Objects.requireNonNull(bindings, "bindings");
             Objects.requireNonNull(depthCompareOp, "depthCompareOp");
+            // BlendStateSpec carries one entry per colour attachment of the
+            // program's AttachmentFormatKey, and the pipeline factory reads
+            // entry i for colour attachment i. A spec covering fewer (or
+            // more) attachments than targetFormats declares therefore
+            // desyncs blend state from the formats it is keyed beside:
+            // short reads past the spec, long carries entries no attachment
+            // answers for. The one producer scatters the spec over the
+            // stage union whose size also sizes targetFormats, and
+            // TerrainStageProgram already refuses the same mismatch, so
+            // refuse it here instead of at pipeline creation.
+            if (blendSpec.attachmentCount() != targetFormats.colorAttachmentCount()) {
+                throw new IllegalArgumentException(
+                        "program '" + programName + "' blend spec covers "
+                                + blendSpec.attachmentCount() + " attachments but its target formats declare "
+                                + targetFormats.colorAttachmentCount());
+            }
         }
     }
 
