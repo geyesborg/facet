@@ -127,11 +127,13 @@ public record CitRule(
             if (hasPrefix(e.getKey(), "nbt.") && !e.getValue().isEmpty()) {
                 nbt.put(e.getKey().substring("nbt.".length()), e.getValue().get(e.getValue().size() - 1));
             }
-            if (hasPrefix(e.getKey(), "texture.") && !e.getValue().isEmpty()
-                    && layerKey(e.getKey().substring("texture.".length())) != null) {
-                String value = asciiTrim(e.getValue().get(e.getValue().size() - 1));
-                if (!isAsciiBlank(value)) {
-                    layerTextures.put(asciiLower(e.getKey().substring("texture.".length())), value);
+            if (hasPrefix(e.getKey(), "texture.") && !e.getValue().isEmpty()) {
+                String name = e.getKey().substring("texture.".length());
+                if (layerKey(name) != null) {
+                    String value = asciiTrim(e.getValue().get(e.getValue().size() - 1));
+                    if (!isAsciiBlank(value)) {
+                        layerTextures.put(asciiLower(name), value);
+                    }
                 }
             }
         }
@@ -492,11 +494,13 @@ public record CitRule(
     private static Map<String, String> layerTextures(McPatcherProperties props) {
         Map<String, String> sheets = new LinkedHashMap<>();
         for (Map.Entry<String, List<String>> e : props.asMap().entrySet()) {
-            if (hasPrefix(e.getKey(), "texture.") && !e.getValue().isEmpty()
-                    && layerKey(e.getKey().substring("texture.".length())) != null) {
-                String value = asciiTrim(e.getValue().get(e.getValue().size() - 1));
-                if (!isAsciiBlank(value)) {
-                    sheets.put(asciiLower(e.getKey().substring("texture.".length())), value);
+            if (hasPrefix(e.getKey(), "texture.") && !e.getValue().isEmpty()) {
+                String name = e.getKey().substring("texture.".length());
+                if (layerKey(name) != null) {
+                    String value = asciiTrim(e.getValue().get(e.getValue().size() - 1));
+                    if (!isAsciiBlank(value)) {
+                        sheets.put(asciiLower(name), value);
+                    }
                 }
             }
         }
@@ -529,8 +533,9 @@ public record CitRule(
             if (hasControlEdge(e.getValue().get(e.getValue().size() - 1))) {
                 return key + "= has a control-padded sheet value";
             }
-            String owner = seatOwner.putIfAbsent(seat, asciiLower(name));
-            if (owner != null && !owner.equals(asciiLower(name))) {
+            String lowered = asciiLower(name);
+            String owner = seatOwner.putIfAbsent(seat, lowered);
+            if (owner != null && !owner.equals(lowered)) {
                 return key + "= and texture." + owner + "= both name the " + seat
                         + " sheet, and the armor consumer cannot tell materials apart";
             }
