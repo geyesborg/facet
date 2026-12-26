@@ -33,6 +33,11 @@ import java.util.Map;
  *       colormap for that biome (biome name lower case, with or
  *       without a namespace: the namespace is dropped, as
  *       {@link #resolve} drops it from the name it looks up).</li>
+ *   <li>{@code map.<name>} / {@code dye.<name>} — the era fixed
+ *       colours for the vanilla map/dye tables (#2730), parsed here
+ *       into table-index entries; the forge side swaps them into
+ *       {@code MapColor}/{@code EnumDyeColor} at reload and restores
+ *       the captured vanilla values on removal or failed reload.</li>
  *   <li>{@code lilypad} — the real OptiFine fixed hex colour for lily
  *       pads (round 23 F39, follow-up named in #2151), consumed at the
  *       existing block-colour seat, which the held/inventory item form
@@ -85,6 +90,11 @@ public final class CustomColors {
     // do not count, exactly as the map sizes it replaces ruled.
     private int channelEntries;
     private final List<String> unsupportedKeys = new ArrayList<>();
+    // map.*/dye.* entries by vanilla table index (MapColor
+    // colorIndex / EnumDyeColor metadata), frozen at parse: the
+    // reload-time swap reads them once per install, never per frame.
+    private Map<Integer, Integer> mapColors = Map.of();
+    private Map<Integer, Integer> dyeColors = Map.of();
     private Integer sky;
     private Integer fog;
     private Integer lilypad;
@@ -151,12 +161,117 @@ public final class CustomColors {
                 out.channelEntries++;
             }
         }
+        out.mapColors = parseTableColors(props, "map", MAP_NAMES, MAP_ALIASES);
+        out.dyeColors = parseTableColors(props, "dye", DYE_NAMES, DYE_ALIASES);
         out.sky = parseHex(value(props, "sky"));
         out.fog = parseHex(value(props, "fog"));
         out.lilypad = parseHex(value(props, "lilypad"));
         out.paletteFormat = parsePaletteFormat(value(props, "palette.format"));
         out.collectUnsupportedKeys(props);
         return out;
+    }
+
+    // Vanilla 1.12.2 MapColor entries in colorIndex order, under
+    // the names color.properties writes for them: index 8 is SNOW
+    // (map.white), 15 ADOBE (map.orange), 22 SILVER
+    // (map.light_gray), and 36..51 the stained-hardened-clay
+    // (terracotta) entries in dye order. Names with no 1.12.2 entry
+    // (map.podzol, the crimson/warped family) stay unsupported.
+    private static final String[] MAP_NAMES = {
+            "air", "grass", "sand", "cloth", "tnt", "ice", "iron",
+            "foliage", "white", "clay", "dirt", "stone", "water",
+            "wood", "quartz", "orange", "magenta", "light_blue",
+            "yellow", "lime", "pink", "gray", "light_gray", "cyan",
+            "purple", "blue", "brown", "green", "red", "black",
+            "gold", "diamond", "lapis", "emerald", "obsidian",
+            "netherrack", "white_terracotta", "orange_terracotta",
+            "magenta_terracotta", "light_blue_terracotta",
+            "yellow_terracotta", "lime_terracotta", "pink_terracotta",
+            "gray_terracotta", "light_gray_terracotta",
+            "cyan_terracotta", "purple_terracotta", "blue_terracotta",
+            "brown_terracotta", "green_terracotta", "red_terracotta",
+            "black_terracotta",
+    };
+
+    // EnumDyeColor entries in metadata order; index 8 is SILVER.
+    private static final String[] DYE_NAMES = {
+            "white", "orange", "magenta", "light_blue", "yellow",
+            "lime", "pink", "gray", "light_gray", "cyan", "purple",
+            "blue", "brown", "green", "red", "black",
+    };
+
+    // Era alias spellings packs ship for the same entries, as the
+    // OptiFine sample file lists them, plus the 1.12.2
+    // stained-hardened-clay spelling of the terracotta entries.
+    private static final Map<String, String> MAP_ALIASES = Map.ofEntries(
+            Map.entry("snow", "white"),
+            Map.entry("adobe", "orange"),
+            Map.entry("silver", "light_gray"),
+            Map.entry("lightblue", "light_blue"),
+            Map.entry("white_stained_hardened_clay", "white_terracotta"),
+            Map.entry("orange_stained_hardened_clay", "orange_terracotta"),
+            Map.entry("magenta_stained_hardened_clay", "magenta_terracotta"),
+            Map.entry("light_blue_stained_hardened_clay", "light_blue_terracotta"),
+            Map.entry("yellow_stained_hardened_clay", "yellow_terracotta"),
+            Map.entry("lime_stained_hardened_clay", "lime_terracotta"),
+            Map.entry("pink_stained_hardened_clay", "pink_terracotta"),
+            Map.entry("gray_stained_hardened_clay", "gray_terracotta"),
+            Map.entry("silver_stained_hardened_clay", "light_gray_terracotta"),
+            Map.entry("light_gray_stained_hardened_clay", "light_gray_terracotta"),
+            Map.entry("cyan_stained_hardened_clay", "cyan_terracotta"),
+            Map.entry("purple_stained_hardened_clay", "purple_terracotta"),
+            Map.entry("blue_stained_hardened_clay", "blue_terracotta"),
+            Map.entry("brown_stained_hardened_clay", "brown_terracotta"),
+            Map.entry("green_stained_hardened_clay", "green_terracotta"),
+            Map.entry("red_stained_hardened_clay", "red_terracotta"),
+            Map.entry("black_stained_hardened_clay", "black_terracotta"));
+
+    private static final Map<String, String> DYE_ALIASES = Map.of(
+            "silver", "light_gray",
+            "lightblue", "light_blue");
+
+    /** The table index a {@code map.}/{@code dye.} name segment names, or -1. */
+    private static int tableIndex(String segment, String[] names,
+                                  Map<String, String> aliases) {
+        String name = asciiLowerCase(asciiTrim(segment));
+        name = aliases.getOrDefault(name, name);
+        for (int i = 0; i < names.length; i++) {
+            if (names[i].equals(name)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static Map<Integer, Integer> parseTableColors(
+            McPatcherProperties props, String prefix, String[] names,
+            Map<String, String> aliases) {
+        Map<Integer, Integer> out = new HashMap<>();
+        java.util.Set<Integer> canonical = new java.util.HashSet<>();
+        for (Map.Entry<String, List<String>> e : props.asMap().entrySet()) {
+            if (!startsWithAsciiIgnoreCase(e.getKey(), prefix + ".")
+                    || e.getValue().isEmpty()) {
+                continue;
+            }
+            int index = tableIndex(e.getKey().substring(prefix.length() + 1),
+                    names, aliases);
+            Integer colour = parseHex(e.getValue().get(e.getValue().size() - 1));
+            if (index < 0 || colour == null) {
+                continue;
+            }
+            // The exact canonical spelling wins when both ship, as
+            // value() already rules for the bare keys; alias and
+            // case-variant spellings among themselves keep
+            // last-in-file order and never override the canonical.
+            boolean exact = e.getKey().equals(prefix + "." + names[index]);
+            if (exact || !canonical.contains(index)) {
+                out.put(index, colour);
+                if (exact) {
+                    canonical.add(index);
+                }
+            }
+        }
+        return Map.copyOf(out);
     }
 
     /**
@@ -499,6 +614,14 @@ public final class CustomColors {
                         && parseHex(value) != null;
             }
         }
+        if (startsWithAsciiIgnoreCase(key, "map.")) {
+            return tableIndex(key.substring(4), MAP_NAMES, MAP_ALIASES) >= 0
+                    && parseHex(value) != null;
+        }
+        if (startsWithAsciiIgnoreCase(key, "dye.")) {
+            return tableIndex(key.substring(4), DYE_NAMES, DYE_ALIASES) >= 0
+                    && parseHex(value) != null;
+        }
         if (equalsAsciiIgnoreCase(key, "lilypad")) {
             return parseHex(value) != null;
         }
@@ -532,8 +655,18 @@ public final class CustomColors {
         return lilypad;
     }
 
+    /** Pack {@code map.*} colours by MapColor index; empty when none ship. */
+    public Map<Integer, Integer> mapColors() {
+        return mapColors;
+    }
+
+    /** Pack {@code dye.*} colours by EnumDyeColor metadata; empty when none ship. */
+    public Map<Integer, Integer> dyeColors() {
+        return dyeColors;
+    }
+
     public boolean isEmpty() {
-        return channelEntries == 0
+        return channelEntries == 0 && mapColors.isEmpty() && dyeColors.isEmpty()
                 && sky == null && fog == null && lilypad == null;
     }
 }
