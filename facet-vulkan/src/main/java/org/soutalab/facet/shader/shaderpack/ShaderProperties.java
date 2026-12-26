@@ -1932,20 +1932,6 @@ public class ShaderProperties {
 				return;
 			}
 
-			// Refuse a non-positive extent here, log-and-drop like the other
-			// malformed seats: stored as-is it only fails later, when the
-			// plan's CustomImageSpec constructor throws during pack compile.
-			final boolean validDimensions = imageInfo.depth() > 0 && (imageInfo.isRelative()
-					? Float.isFinite(imageInfo.relativeWidth()) && imageInfo.relativeWidth() > 0.0f
-						&& Float.isFinite(imageInfo.relativeHeight()) && imageInfo.relativeHeight() > 0.0f
-					: imageInfo.width() > 0 && imageInfo.height() > 0);
-			if (!validDimensions) {
-				ShaderLogger.LOGGER.error("Invalid dimensions for custom image {}: {}x{}x{} (isRelative={}, relative {}x{}), ignoring",
-						imageName, imageInfo.width(), imageInfo.height(), imageInfo.depth(), imageInfo.isRelative(),
-						imageInfo.relativeWidth(), imageInfo.relativeHeight());
-				return;
-			}
-
 			// Refuse a claim collision here, log-and-drop like the other
 			// malformed seats: a name claimed by two images has no honest
 			// resolution, and reaching PackCustomImages.nameIndex with one
@@ -1969,6 +1955,12 @@ public class ShaderProperties {
 
 		} catch (NumberFormatException e) {
 			ShaderLogger.LOGGER.error("Failed to parse dimensions for custom image {}: {}", imageName, e.getMessage());
+		} catch (IllegalArgumentException e) {
+			// ImageInformation refuses a non-positive/non-finite extent in
+			// its constructor; log-and-drop the directive like the other
+			// malformed seats instead of letting it throw out of the scan
+			// or fail later in the plan's CustomImageSpec constructor.
+			ShaderLogger.LOGGER.error("Invalid dimensions for custom image {}: {}, ignoring", imageName, e.getMessage());
 		}
 	}
 
