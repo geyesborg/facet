@@ -886,6 +886,31 @@ public final class SkyLayer {
         if (raw == null) {
             return null;
         }
+        // Already-normalized names (a plain lowercase registry id with
+        // no namespace, separator or alias left to apply) are their own
+        // canonical form; SkyFrameInputs runs this on the camera biome
+        // every construction and pack load runs it per biomes= token,
+        // so hand the immutable input back instead of building a
+        // StringBuilder and a fresh copy of the same characters. Any
+        // character the general path would drop, fold, reject or treat
+        // as a namespace colon keeps that path below unchanged.
+        if (!raw.isEmpty() && !"nether".equals(raw) && !"thenether".equals(raw)) {
+            boolean alreadyNormalized = true;
+            for (int i = 0; i < raw.length(); i++) {
+                char c = raw.charAt(i);
+                if (c == ':' || c == '_' || c == '-'
+                        || (c >= 'A' && c <= 'Z')
+                        || (c <= ' ' && !isAsciiWhitespace(c))
+                        || isAsciiWhitespace(c)
+                        || (c > ' ' && Character.isWhitespace(c))) {
+                    alreadyNormalized = false;
+                    break;
+                }
+            }
+            if (alreadyNormalized) {
+                return raw;
+            }
+        }
         StringBuilder sb = new StringBuilder(raw.length());
         for (int i = 0; i < raw.length(); i++) {
             char c = raw.charAt(i);
