@@ -212,32 +212,25 @@ public final class CtmResolver {
         if (biomes.isEmpty()) {
             return true;
         }
-        if (biome == null) {
-            return false;
-        }
-        String wanted = canonicalBiome(biome);
-        if (wanted.isEmpty()) {
+        if (biome == null || canonicalBiomeIsEmpty(biome)) {
             return false;
         }
         String first = biomes.get(0);
         if (first.startsWith("!")) {
             // Whole-list inversion: matches when the biome is in none of them. The legacy
             // spelling "!jungle !deep_ocean" marks every token, so the leading "!" is
-            // stripped from each one; only token 0 used to be, and "!deep_ocean" never
+            // skipped on each one; only token 0 used to be, and "!deep_ocean" never
             // equalled the wanted biome, so the rule still matched there.
             for (int i = 0; i < biomes.size(); i++) {
                 String b = biomes.get(i);
-                if (b.startsWith("!")) {
-                    b = b.substring(1);
-                }
-                if (canonicalBiome(b).equals(wanted)) {
+                if (canonicalBiomeEquals(b, b.startsWith("!") ? 1 : 0, biome)) {
                     return false;
                 }
             }
             return true;
         }
         for (String b : biomes) {
-            if (canonicalBiome(b).equals(wanted)) {
+            if (canonicalBiomeEquals(b, 0, biome)) {
                 return true;
             }
         }
@@ -245,13 +238,77 @@ public final class CtmResolver {
     }
 
     /**
-     * Canonical biome name for comparison: namespace stripped, then the
-     * Random Entities canonicalization ({@link MobRuleList#normalizeBiome}:
-     * lowercase, space/{@code _}/{@code -} dropped), so the legacy pack
+     * Whether {@code token} (read from {@code tokenOffset}, past an
+     * inversion {@code !}) and {@code biome} have the same canonical
+     * biome name, compared in place. Canonical is namespace stripped
+     * ({@link ScannedCtmRule#bareName}: after the first {@code :}, up
+     * to any second one), then the Random Entities canonicalization
+     * ({@link MobRuleList#normalizeBiome}: ASCII lowercase, ASCII
+     * whitespace/{@code _}/{@code -} dropped), so the legacy pack
      * spelling {@code ExtremeHills} matches the registry id
-     * {@code minecraft:extreme_hills} the scanner captures.
+     * {@code minecraft:extreme_hills} the scanner captures. This runs
+     * for every candidate rule on every face, and building both
+     * canonical strings allocated a substring plus a normalized copy
+     * per token per face even when nothing matched; walking both
+     * windows allocates nothing. Non-ASCII characters are kept as-is
+     * on both sides, exactly as {@code normalizeBiome} keeps them, so
+     * a Kelvin-sign or NBSP spelling stays a differing name.
      */
-    private static String canonicalBiome(String biome) {
-        return MobRuleList.normalizeBiome(ScannedCtmRule.bareName(biome));
+    static boolean canonicalBiomeEquals(String token, int tokenOffset, String biome) {
+        int tokenPos = canonicalStart(token, tokenOffset);
+        int tokenEnd = canonicalEnd(token, tokenOffset, tokenPos);
+        int biomePos = canonicalStart(biome, 0);
+        int biomeEnd = canonicalEnd(biome, 0, biomePos);
+        while (true) {
+            tokenPos = nextCanonical(token, tokenPos, tokenEnd);
+            biomePos = nextCanonical(biome, biomePos, biomeEnd);
+            if (tokenPos >= tokenEnd || biomePos >= biomeEnd) {
+                return tokenPos >= tokenEnd && biomePos >= biomeEnd;
+            }
+            if (foldAscii(token.charAt(tokenPos)) != foldAscii(biome.charAt(biomePos))) {
+                return false;
+            }
+            tokenPos++;
+            biomePos++;
+        }
+    }
+
+    /** Whether {@code biome}'s canonical name (see above) is empty. */
+    private static boolean canonicalBiomeIsEmpty(String biome) {
+        int start = canonicalStart(biome, 0);
+        int end = canonicalEnd(biome, 0, start);
+        return nextCanonical(biome, start, end) >= end;
+    }
+
+    /** Start of the {@code bareName} window of {@code s} read from {@code offset}. */
+    private static int canonicalStart(String s, int offset) {
+        int colon = s.indexOf(':', offset);
+        return colon >= 0 ? colon + 1 : offset;
+    }
+
+    /** End of the {@code bareName} window: a second {@code :} starts a props suffix. */
+    private static int canonicalEnd(String s, int offset, int start) {
+        if (start == offset) {
+            return s.length();
+        }
+        int props = s.indexOf(':', start);
+        return props >= 0 ? props : s.length();
+    }
+
+    /** First index at or after {@code pos} whose character survives canonicalization. */
+    private static int nextCanonical(String s, int pos, int end) {
+        while (pos < end) {
+            char c = s.charAt(pos);
+            if (c != '_' && c != '-' && c != ' ' && c != '\t' && c != '\n'
+                    && c != '\r' && c != 0x0B && c != '\f') {
+                break;
+            }
+            pos++;
+        }
+        return pos;
+    }
+
+    private static char foldAscii(char c) {
+        return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
     }
 }
