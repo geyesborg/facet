@@ -11,6 +11,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
@@ -31,6 +32,24 @@ public class ProfileSet {
 		// in scan() but had no place in the cycle order it reads next/previous
 		// from, an added one cycled and constrained options without ever
 		// matching, and size() disagreed with forEach().
+		// Check the entries before freezing them in: a null or empty name
+		// is a phantom profile nothing can select by name (the properties
+		// parser already refuses an empty profile name), and a null
+		// profile froze in unchecked when it was the only entry - the
+		// precedence sort never compares a single element - then died
+		// unnamed in scan()/constrainedOptionNames(). A null table died
+		// unnamed in the freeze copy.
+		Objects.requireNonNull(orderedProfiles, "A profile set needs its ordered profile table");
+		for (Map.Entry<String, Profile> entry : orderedProfiles.entrySet()) {
+			if (entry.getKey() == null || entry.getKey().isEmpty()) {
+				throw new IllegalArgumentException(
+						"A profile set entry needs a profile name, got: " + entry.getKey());
+			}
+			if (entry.getValue() == null) {
+				throw new IllegalArgumentException(
+						"A profile set entry needs a profile for name: " + entry.getKey());
+			}
+		}
 		orderedProfiles = new LinkedHashMap<>(orderedProfiles);
 		List<Profile> sorted = new ArrayList<>(orderedProfiles.values());
 
