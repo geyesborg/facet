@@ -12,7 +12,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * location, option or merged entry by name. Each used to die unnamed
  * deep in the merge (or, for a merged entry holding a null option,
  * on its first name lookup), so the failure named neither the call
- * nor the argument that was wrong.
+ * nor the argument that was wrong. A merged entry holding a null
+ * option is now refused by its own constructor ("option") before
+ * registration ever sees it, so that is the name asserted below.
  */
 class OptionSetNullRegistrationContractTest {
 
@@ -44,7 +46,7 @@ class OptionSetNullRegistrationContractTest {
                 () -> builder.addBooleanOption(location(), (BooleanOption) null)).getMessage());
         assertEquals("proposed", assertThrows(NullPointerException.class,
                 () -> builder.addBooleanOption((MergedBooleanOption) null)).getMessage());
-        assertEquals("proposed.option", assertThrows(NullPointerException.class,
+        assertEquals("option", assertThrows(NullPointerException.class,
                 () -> builder.addBooleanOption(new MergedBooleanOption(location(), null))).getMessage());
     }
 
@@ -57,7 +59,7 @@ class OptionSetNullRegistrationContractTest {
                 () -> builder.addStringOption(location(), (StringOption) null)).getMessage());
         assertEquals("proposed", assertThrows(NullPointerException.class,
                 () -> builder.addStringOption((MergedStringOption) null)).getMessage());
-        assertEquals("proposed.option", assertThrows(NullPointerException.class,
+        assertEquals("option", assertThrows(NullPointerException.class,
                 () -> builder.addStringOption(new MergedStringOption(location(), null))).getMessage());
     }
 
