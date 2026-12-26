@@ -22,7 +22,11 @@ public abstract class AbstractTypedFunction implements TypedFunction {
 
 	public AbstractTypedFunction(Type returnType, Type[] parameterType) {
 		this.returnType = returnType;
-		this.parameters = Arrays.stream(parameterType).map(Parameter::new).toArray(Parameter[]::new);
+		Parameter[] built = new Parameter[parameterType.length];
+		for (int i = 0; i < parameterType.length; i++) {
+			built[i] = new Parameter(parameterType[i]);
+		}
+		this.parameters = built;
 		this.priority = 0;
 		this.isPure = true;
 	}
