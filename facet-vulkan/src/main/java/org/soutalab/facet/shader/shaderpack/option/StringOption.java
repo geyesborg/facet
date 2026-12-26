@@ -70,7 +70,14 @@ public class StringOption extends BaseOption {
 		if (isSliderBracket(allowedValues)) {
 			builder.add(allowedValues);
 		} else {
-			builder.add(java.util.Arrays.stream(allowedValues).distinct().toArray(String[]::new));
+			// Plain loop instead of a stream distinct per string option
+			// at pack load; first-seen order is the menu order.
+			java.util.HashSet<String> seen = new java.util.HashSet<>();
+			for (String value : allowedValues) {
+				if (seen.add(value)) {
+					builder.add(value);
+				}
+			}
 		}
 
 		if (!allowedValuesContainsDefaultValue) {
