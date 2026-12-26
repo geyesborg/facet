@@ -1291,8 +1291,12 @@ public final class CitMatcher {
     }
 
     private static boolean globMatches(String glob, String value, boolean caseInsensitive) {
+        // Scan the glob in place instead of copying it with toCharArray
+        // on every pattern:/ipattern: evaluation: the regex built below
+        // is character-for-character the one the copy produced.
         StringBuilder regex = new StringBuilder();
-        for (char c : glob.toCharArray()) {
+        for (int i = 0; i < glob.length(); i++) {
+            char c = glob.charAt(i);
             switch (c) {
                 case '*' -> regex.append(".*");
                 case '?' -> regex.append('.');
