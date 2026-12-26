@@ -49,6 +49,14 @@ final class PackUpsampleSetLedger {
      */
     int acquire(int slot, long epochAtFrameHead, long epoch,
                 long v0, long v1, long v2, long v3, long v4) {
+        if (epoch < epochAtFrameHead) {
+            // The frame head is in the past, so a current epoch before it means the
+            // caller's epoch went backwards. Trusting the head would mark sets
+            // stamped in later epochs as ended and hand one back for rewriting
+            // while its recording can still be submitted.
+            throw new IllegalArgumentException(
+                    "epoch " + epoch + " is before the epoch at frame head " + epochAtFrameHead);
+        }
         long[] slotViews = views[slot];
         long[] slotEpochs = epochs[slot];
         int count = counts[slot];
