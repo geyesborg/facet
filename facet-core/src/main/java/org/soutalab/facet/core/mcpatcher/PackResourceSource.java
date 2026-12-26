@@ -10,6 +10,7 @@ import java.util.Enumeration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeMap;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
@@ -36,6 +37,7 @@ public interface PackResourceSource {
 
     /** A pack unpacked on disk. */
     static PackResourceSource ofDirectory(Path root) {
+        Objects.requireNonNull(root, "root");
         return new PackResourceSource() {
             @Override
             public List<String> paths() {
@@ -59,6 +61,7 @@ public interface PackResourceSource {
 
     /** A zipped pack ({@code .zip} resource pack). Entries are listed eagerly. */
     static PackResourceSource ofZip(Path zipPath) {
+        Objects.requireNonNull(zipPath, "zipPath");
         // Some Windows zip tools write entry names with backslash
         // separators. The directory source already reports those paths
         // with '/' (see ofDirectory), and every scanner seat splits on
@@ -113,13 +116,15 @@ public interface PackResourceSource {
 
     /** An in-memory pack; the shape tests and embedded fixtures use. */
     static PackResourceSource ofMap(Map<String, byte[]> files) {
+        Objects.requireNonNull(files, "files");
         // Clone each array in, matching the clone read() hands out:
         // copying only the map left the source sharing the caller's
         // arrays, so a caller reusing or mutating a buffer after
         // construction silently rewrote the pack's bytes.
         Map<String, byte[]> copy = new TreeMap<>();
-        files.forEach((path, bytes) ->
-                copy.put(path, bytes == null ? null : bytes.clone()));
+        files.forEach((path, bytes) -> copy.put(
+                Objects.requireNonNull(path, "files key"),
+                bytes == null ? null : bytes.clone()));
         return new PackResourceSource() {
             @Override
             public List<String> paths() {
