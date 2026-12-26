@@ -16,6 +16,10 @@ public record IndexSpan(long bufferHandle, long offsetBytes, int indexCount, Ind
             throw new IllegalArgumentException("indexCount must not be negative");
         }
         Objects.requireNonNull(indexType, "indexType");
+        if (offsetBytes > Long.MAX_VALUE - (long) indexCount * indexType.byteSize()) {
+            throw new IllegalArgumentException("index span end overflows: offsetBytes "
+                    + offsetBytes + " + " + (long) indexCount * indexType.byteSize() + " bytes");
+        }
     }
 
     public long byteLength() {
