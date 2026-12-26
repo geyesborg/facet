@@ -235,6 +235,14 @@ final class ClsExpression {
         private static final List<List<String>> OPERATORS = List.of(
                 List.of("||"), List.of("&&"), List.of("|"), List.of("^"), List.of("&"), List.of("==", "!="),
                 List.of("<=", ">=", "<", ">"), List.of(">>>", ">>", "<<"), List.of("+", "-"), List.of("*", "/", "%"));
+        // Longest first, so >>> wins over >> and <= over <. Built once:
+        // operator() and prefix() run per token while compiling, and a
+        // List.of there allocated a fresh list (and backing array) for
+        // every operand and operator check.
+        private static final List<String> OPERATOR_TOKENS = List.of(
+                ">>>", "<<", ">>", "&&", "||", "==", "!=", "<=", ">=",
+                "+", "-", "*", "/", "%", "<", ">", "&", "|", "^");
+        private static final List<String> UNARY_TOKENS = List.of("-", "+", "!", "~");
         private final String source;
         private int cursor;
 
@@ -276,7 +284,7 @@ final class ClsExpression {
                 require(")");
                 return result;
             }
-            for (String unary : List.of("-", "+", "!", "~")) {
+            for (String unary : UNARY_TOKENS) {
                 if (!take(unary)) continue;
                 // Unary operators bind more tightly than all binary operators.
                 Node operand = expression(12, depth + 1);
@@ -325,8 +333,7 @@ final class ClsExpression {
         }
 
         private String operator() {
-            for (String op : List.of(">>>", "<<", ">>", "&&", "||", "==", "!=", "<=", ">=",
-                    "+", "-", "*", "/", "%", "<", ">", "&", "|", "^")) {
+            for (String op : OPERATOR_TOKENS) {
                 if (peek(op)) return op;
             }
             return "";
