@@ -41,6 +41,29 @@ public record TileRef(Kind kind, String path) {
 
     public enum Kind { SPRITE, SKIP, DEFAULT }
 
+    public TileRef {
+        // Kind and path are one fact, not two: a SPRITE slot is only its
+        // path (every consumer dereferences path() once kind is SPRITE,
+        // e.g. CtmAtlas stitching and composeModSources), while SKIP and
+        // DEFAULT select nothing / the original texture and carry no
+        // path at all. A desynced pair froze into rule tables as a
+        // SPRITE that NPEs at stitch time, or a SKIP/DEFAULT whose dead
+        // path still keyed dedupe maps differently from SKIP_REF /
+        // DEFAULT_REF. Refuse it where it is built.
+        if (kind == null) {
+            throw new IllegalArgumentException("TileRef kind must not be null");
+        }
+        if (kind == Kind.SPRITE) {
+            if (path == null || path.isBlank()) {
+                throw new IllegalArgumentException(
+                        "TileRef SPRITE must carry a non-blank path, got: " + path);
+            }
+        } else if (path != null) {
+            throw new IllegalArgumentException(
+                    "TileRef " + kind + " must not carry a path, got: " + path);
+        }
+    }
+
     /**
      * Total expanded-slot budget per rule at this expansion site (issue
      * #2773 ruling), mirroring {@link TileRange#MAX_EXPANDED_SLOTS}: the
