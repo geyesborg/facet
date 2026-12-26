@@ -38,6 +38,23 @@ public final class SamplerAnisotropy {
      *                             with the anisotropy feature, so nothing could be enabled
      */
     public record Resolved(boolean enabled, float maxAnisotropy, boolean wantedButUnsupported) {
+
+        public Resolved {
+            if (enabled) {
+                if (!(maxAnisotropy > DISABLED) || !Float.isFinite(maxAnisotropy)) {
+                    throw new IllegalArgumentException(
+                            "enabled anisotropy requires a finite maxAnisotropy above 1.0: "
+                                    + maxAnisotropy);
+                }
+                if (wantedButUnsupported) {
+                    throw new IllegalArgumentException(
+                            "enabled anisotropy cannot also be wantedButUnsupported");
+                }
+            } else if (maxAnisotropy != DISABLED) {
+                throw new IllegalArgumentException(
+                        "disabled anisotropy requires maxAnisotropy exactly 1.0: " + maxAnisotropy);
+            }
+        }
     }
 
     private static final Resolved OFF = new Resolved(false, DISABLED, false);
