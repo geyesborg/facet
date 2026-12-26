@@ -20,6 +20,22 @@ public record TagEntry(NamespacedId id, Map<String, String> propertyPredicates) 
 		// holder could widen or narrow an installed tag after the fact
 		// by mutating it. The snapshot keeps the handed-in order; a null
 		// table stays null, as before.
+		if (propertyPredicates != null) {
+			// parse() refuses an empty predicate key or value as a
+			// malformed narrowing, but a directly built table froze
+			// null/empty entries in unchecked: a null key or value
+			// can never match a state property, and an empty one is
+			// the same malformed narrowing parse() drops the entry
+			// for. Refuse them where the table freezes instead of
+			// installing a narrowing nothing can satisfy.
+			for (Map.Entry<String, String> predicate : propertyPredicates.entrySet()) {
+				if (predicate.getKey() == null || predicate.getKey().isEmpty()
+						|| predicate.getValue() == null || predicate.getValue().isEmpty()) {
+					throw new IllegalArgumentException(
+							"A material tag predicate needs a non-empty key and value");
+				}
+			}
+		}
 		propertyPredicates = propertyPredicates == null ? null
 				: Collections.unmodifiableMap(new LinkedHashMap<>(propertyPredicates));
 	}
