@@ -12,7 +12,6 @@ import org.anarres.cpp.Token;
 
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -163,12 +162,18 @@ public class PropertiesPreprocessor {
 	 * matches at a word boundary, so a holder rewriting an entry of the
 	 * old array could make a real directive read as a comment (or a
 	 * comment as a directive) for every later properties file.
-	 * {@code Stream.toList()} keeps the derivation order and refuses
-	 * writes.
+	 * The frozen copy keeps the derivation order and refuses writes.
 	 */
-	static final List<String> DIRECTIVE_NAMES = Arrays.stream(PreprocessorCommand.values())
-		.map(command -> command.name().replace("PP_", "").toLowerCase(Locale.ROOT))
-		.toList();
+	static final List<String> DIRECTIVE_NAMES = directiveNames();
+
+	private static List<String> directiveNames() {
+		PreprocessorCommand[] commands = PreprocessorCommand.values();
+		List<String> names = new ArrayList<>(commands.length);
+		for (PreprocessorCommand command : commands) {
+			names.add(command.name().replace("PP_", "").toLowerCase(Locale.ROOT));
+		}
+		return List.copyOf(names);
+	}
 
 	/**
 	 * Trims every line, drops the empty ones (except the one blank after a continuation that
