@@ -93,11 +93,9 @@ public class ShaderPackSourceNames {
 		if (dot < 0 || dot == candidate.length() - 1) {
 			return ImmutableList.of(candidate);
 		}
-		String stem = candidate.substring(0, dot + 1);
-		String extension = candidate.substring(dot + 1);
 		int letters = 0;
-		for (int i = 0; i < extension.length(); i++) {
-			char c = extension.charAt(i);
+		for (int i = dot + 1; i < candidate.length(); i++) {
+			char c = candidate.charAt(i);
 			if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
 				letters++;
 			}
@@ -108,34 +106,41 @@ public class ShaderPackSourceNames {
 		if (letters > 4) {
 			// Program extensions are three letters; a longer extension keeps
 			// the old two spellings instead of enumerating 2^n case variants.
-			String upper = stem + extension.toUpperCase(java.util.Locale.ROOT);
+			String upper = candidate.substring(0, dot + 1)
+					+ candidate.substring(dot + 1).toUpperCase(java.util.Locale.ROOT);
 			return upper.equals(candidate) ? ImmutableList.of(candidate)
 					: ImmutableList.of(candidate, upper);
 		}
+		// Each mask forces the case of every extension letter, so two
+		// masks differ at the first letter whose bit differs: the
+		// spellings are distinct by construction and need no dedup list.
+		// One char template of the candidate, cloned per spelling, also
+		// replaces the stem/extension substrings and a StringBuilder
+		// (plus its backing array) per spelling.
+		char[] template = candidate.toCharArray();
 		ImmutableList.Builder<String> spellings = ImmutableList.builder();
-		java.util.List<String> seen = new java.util.ArrayList<>();
 		int allUpper = (1 << letters) - 1;
 		for (int pass = 0; pass <= allUpper; pass++) {
-			// Preference order: mask 0 (as authored), all-uppercase, then
-			// the remaining mixed masks in increasing order.
+			// Preference order: mask 0 (all lowercase), all-uppercase,
+			// then the remaining mixed masks in increasing order.
 			int mask = pass == 0 ? 0 : pass == 1 ? allUpper : pass - 1;
-			StringBuilder spelling = new StringBuilder(stem);
+			char[] spelling = template.clone();
 			int letter = 0;
-			for (int i = 0; i < extension.length(); i++) {
-				char c = extension.charAt(i);
-				if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
-					boolean upper = (mask & (1 << letter)) != 0;
-					spelling.append(upper ? Character.toUpperCase(c) : Character.toLowerCase(c));
+			for (int i = dot + 1; i < spelling.length; i++) {
+				char c = spelling[i];
+				if (c >= 'a' && c <= 'z') {
+					if ((mask & (1 << letter)) != 0) {
+						spelling[i] = (char) (c - ('a' - 'A'));
+					}
 					letter++;
-				} else {
-					spelling.append(c);
+				} else if (c >= 'A' && c <= 'Z') {
+					if ((mask & (1 << letter)) == 0) {
+						spelling[i] = (char) (c + ('a' - 'A'));
+					}
+					letter++;
 				}
 			}
-			String built = spelling.toString();
-			if (!seen.contains(built)) {
-				seen.add(built);
-				spellings.add(built);
-			}
+			spellings.add(new String(spelling));
 		}
 		return spellings.build();
 	}
