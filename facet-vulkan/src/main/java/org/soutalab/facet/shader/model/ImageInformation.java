@@ -25,13 +25,13 @@ public record ImageInformation(String name, String samplerName, TextureType targ
 	public ImageInformation {
 		Objects.requireNonNull(name, "name");
 		if (name.isEmpty() || name.indexOf('.') >= 0 || name.indexOf('/') >= 0
-				|| name.chars().anyMatch(Character::isWhitespace)) {
+				|| containsWhitespace(name)) {
 			throw new IllegalArgumentException(
 					"name must be a plain identifier (non-empty, no dot, slash or whitespace): " + name);
 		}
 		if (samplerName != null && (samplerName.isEmpty() || samplerName.indexOf('.') >= 0
 				|| samplerName.indexOf('/') >= 0
-				|| samplerName.chars().anyMatch(Character::isWhitespace)
+				|| containsWhitespace(samplerName)
 				|| samplerName.equalsIgnoreCase("none") || samplerName.equalsIgnoreCase("null"))) {
 			throw new IllegalArgumentException(
 					"samplerName must be null (no sampler) or a plain identifier: " + samplerName);
@@ -60,5 +60,17 @@ public record ImageInformation(String name, String samplerName, TextureType targ
 				throw new IllegalArgumentException("height must be positive: " + height);
 			}
 		}
+	}
+
+	// Plain in-place scan instead of a chars() stream pipeline per
+	// declaration at pack load; Character.isWhitespace over the same
+	// UTF-16 code units chars() yielded, so the refused set is identical.
+	static boolean containsWhitespace(String value) {
+		for (int i = 0; i < value.length(); i++) {
+			if (Character.isWhitespace(value.charAt(i))) {
+				return true;
+			}
+		}
+		return false;
 	}
 }
