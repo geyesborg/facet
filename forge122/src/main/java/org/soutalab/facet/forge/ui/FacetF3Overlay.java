@@ -99,6 +99,26 @@ public final class FacetF3Overlay {
     private static long cachedSectionBuiltAt;
     private static long sectionRebuilds;
 
+    // The header line, cached against the version string it was built
+    // from. It cannot be a static final: FacetMod.VERSION is assigned in
+    // onConstruct, and this class is already touched before that (the
+    // engine-settings push during FacetMod's static init calls the
+    // override setters above), so a class-init line would bake in
+    // "(null)". Keying on the version's identity rebuilds exactly when
+    // VERSION is (re)assigned and otherwise hands back the same string
+    // every F3 frame instead of a fresh String.format (Formatter,
+    // varargs array and result string) per frame for a constant line.
+    private static String rendererLineVersion;
+    private static String rendererLine;
+
+    static String rendererLine(String version) {
+        if (rendererLine == null || rendererLineVersion != version) {
+            rendererLineVersion = version;
+            rendererLine = ChatFormatting.AQUA + "Facet Renderer (" + version + ")";
+        }
+        return rendererLine;
+    }
+
     private static long f3Events;
     private static long f3ReducedReturns;
 
@@ -202,7 +222,7 @@ public final class FacetF3Overlay {
 
         List<String> strings = event.getRight();
         strings.add("");
-        strings.add(String.format("%s%s Renderer (%s)", ChatFormatting.AQUA, "Facet", FacetMod.VERSION));
+        strings.add(rendererLine(FacetMod.VERSION));
 
         if (Minecraft.getMinecraft().isReducedDebug()) {
             noteF3Event(0, true);
