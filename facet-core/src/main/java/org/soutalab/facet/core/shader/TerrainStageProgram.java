@@ -36,6 +36,19 @@ public record TerrainStageProgram(
         Objects.requireNonNull(blendSpec, "blendSpec");
         Objects.requireNonNull(bindings, "bindings");
         Objects.requireNonNull(depthCompareOp, "depthCompareOp");
+        // The threshold is already resolved by the time a program exists in
+        // this form: a pass default or the pack's alpha-test override, and
+        // AlphaTest refuses a non-finite reference where the override is
+        // parsed. A NaN or infinite threshold therefore only arrives by
+        // direct construction, and freezing it would carry a discard
+        // comparison no fragment alpha can satisfy or fail consistently
+        // (every comparison against NaN is false) in a record whose other
+        // desyncs are refused here. Finite values stay unclamped, as the
+        // override contract pins.
+        if (!Float.isFinite(alphaDiscardThreshold)) {
+            throw new IllegalArgumentException(
+                    "alphaDiscardThreshold must be finite: " + alphaDiscardThreshold);
+        }
         if (depthPrepassFragmentWords != null) {
             if (depthPrepassFragmentWords.length == 0
                     || depthPrepassFragmentWords[0] != SpirvModuleBundle.SPIRV_MAGIC) {
