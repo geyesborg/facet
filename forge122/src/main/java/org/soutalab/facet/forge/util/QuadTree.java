@@ -3,8 +3,10 @@ package org.soutalab.facet.forge.util;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.function.Function;
+import java.util.function.ToIntFunction;
 
 /**
  * @author XFactHD (used under terms of LGPL-3.0 with some small modifications)
@@ -22,6 +24,28 @@ public final class QuadTree<T> extends Rect2i
     @SuppressWarnings("unchecked")
     public static <T> QuadTree<T> empty() {
         return (QuadTree<T>)EMPTY;
+    }
+
+    /**
+     * The smallest size {@code size} reports over {@code contents}: the {@code minSize} a tree
+     * over those contents is built with, so subdivision stops at the smallest entry. One plain
+     * loop in encounter order, every entry sized exactly once; an empty collection refuses with
+     * the same {@link NoSuchElementException} the stream minimum this replaced threw.
+     */
+    public static <T> int minSize(Collection<T> contents, ToIntFunction<T> size) {
+        boolean found = false;
+        int min = 0;
+        for (T entry : contents) {
+            int entrySize = size.applyAsInt(entry);
+            if (!found || entrySize < min) {
+                found = true;
+                min = entrySize;
+            }
+        }
+        if (!found) {
+            throw new NoSuchElementException("No value present");
+        }
+        return min;
     }
 
     public QuadTree(Rect2i rect, int minSize, Collection<T> contents, Function<T, Rect2i> sizeFactory)
