@@ -1,5 +1,6 @@
 package org.soutalab.facet.forge.terrain;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -159,12 +160,33 @@ final class TerrainCtm {
                IntFunction<?> materials, Map<TileRef, Tile> tiles, Map<Integer, ModTexture> mods,
                Map<String, ModTexture> pairs, Function<TileRef, Tile> modTiles, ModSettings modSettings,
                StateProperties properties, Map<Integer, Tile> emissive) {
-        var overlayRules = rules.ctmRules().stream()
-                .filter(rule -> rule.rule().method().isOverlayVariant() && rule.cutoutOverlay()).toList();
+        // One pass over the pack rules instead of four stream walks
+        // (overlay filter, plain filter, packRules, usesBiomes): a big
+        // pack carries thousands of rules and this constructor runs on
+        // every atlas load. The partition is exact - cutout overlays to
+        // the overlay resolver, every non-overlay rule to the plain
+        // resolver, a non-cutout overlay to neither, order kept - and
+        // McPatcherPackIndex freezes the lists handed to it, so the
+        // plain ArrayLists here cannot move the installed resolvers.
+        // usesBiomes still reads every rule, overlays included.
+        var overlayRules = new ArrayList<ScannedCtmRule>();
+        var plainRules = new ArrayList<ScannedCtmRule>();
+        boolean anyBiomes = false;
+        for (var rule : rules.ctmRules()) {
+            if (rule.rule().method().isOverlayVariant()) {
+                if (rule.cutoutOverlay()) {
+                    overlayRules.add(rule);
+                }
+            } else {
+                plainRules.add(rule);
+            }
+            if (!anyBiomes && !rule.rule().biomes().isEmpty()) {
+                anyBiomes = true;
+            }
+        }
         overlays = overlayRules.isEmpty() ? null
                 : new CtmResolver(new McPatcherPackIndex(overlayRules, List.of(), List.of()));
-        this.resolver = new CtmResolver(new McPatcherPackIndex(rules.ctmRules().stream()
-                .filter(rule -> !rule.rule().method().isOverlayVariant()).toList(),
+        this.resolver = new CtmResolver(new McPatcherPackIndex(plainRules,
                 List.of(), List.of()));
         this.spriteNames = spriteNames;
         this.blockNames = blockNames;
@@ -177,10 +199,16 @@ final class TerrainCtm {
         this.modTiles = modTiles;
         this.modSettings = modSettings;
         this.properties = properties;
-        this.packRules = rules.ctmRules().stream().anyMatch(rule -> !rule.rule().method().isOverlayVariant());
-        usesBiomes = rules.ctmRules().stream().anyMatch(rule -> !rule.rule().biomes().isEmpty());
-        hasPillars = mods.values().stream()
-                .anyMatch(mod -> mod.texture().type() == ModCtmTexture.Type.PILLAR);
+        this.packRules = !plainRules.isEmpty();
+        usesBiomes = anyBiomes;
+        boolean anyPillar = false;
+        for (var mod : mods.values()) {
+            if (mod.texture().type() == ModCtmTexture.Type.PILLAR) {
+                anyPillar = true;
+                break;
+            }
+        }
+        hasPillars = anyPillar;
     }
 
     /**
