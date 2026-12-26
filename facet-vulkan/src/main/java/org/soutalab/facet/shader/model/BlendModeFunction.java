@@ -41,6 +41,10 @@ public enum BlendModeFunction {
             // second underscore before a capital after one, so Src_Alpha became SRC__ALPHA and
             // the whole blend directive dropped, while SRC_ALPHA, src_alpha and srcAlpha all
             // named the same factor.
+            final BlendModeFunction exact = exactPackSpelling(name);
+            if (exact != null) {
+                return Optional.of(exact);
+            }
             for (final String normalized : new String[] {toEnumSpelling(name), asciiUpper(name)}) {
                 if (!normalized.equals(name)) {
                     try {
@@ -54,6 +58,30 @@ public enum BlendModeFunction {
             ShaderLogger.LOGGER.warn("Invalid blend mode! " + name);
             return Optional.empty();
         }
+    }
+
+    /**
+     * The exact camelCase and lower-case underscore spellings packs write,
+     * resolved directly: each one used to build both normalised strings
+     * (two builders, two fresh strings and a spelling array) and run a
+     * second {@code valueOf} before landing on the same factor. Any other
+     * spelling still takes the general normalising path below unchanged.
+     */
+    private static BlendModeFunction exactPackSpelling(String name) {
+        return switch (name) {
+            case "zero" -> ZERO;
+            case "one" -> ONE;
+            case "srcColor", "src_color" -> SRC_COLOR;
+            case "oneMinusSrcColor", "one_minus_src_color" -> ONE_MINUS_SRC_COLOR;
+            case "dstColor", "dst_color" -> DST_COLOR;
+            case "oneMinusDstColor", "one_minus_dst_color" -> ONE_MINUS_DST_COLOR;
+            case "srcAlpha", "src_alpha" -> SRC_ALPHA;
+            case "oneMinusSrcAlpha", "one_minus_src_alpha" -> ONE_MINUS_SRC_ALPHA;
+            case "dstAlpha", "dst_alpha" -> DST_ALPHA;
+            case "oneMinusDstAlpha", "one_minus_dst_alpha" -> ONE_MINUS_DST_ALPHA;
+            case "srcAlphaSaturate", "src_alpha_saturate" -> SRC_ALPHA_SATURATE;
+            default -> null;
+        };
     }
 
     private static String toEnumSpelling(String name) {
