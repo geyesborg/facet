@@ -38,7 +38,11 @@ public class ProfileSet {
 		// profile froze in unchecked when it was the only entry - the
 		// precedence sort never compares a single element - then died
 		// unnamed in scan()/constrainedOptionNames(). A null table died
-		// unnamed in the freeze copy.
+		// unnamed in the freeze copy. A key that disagrees with the
+		// profile's own name froze in too: forEach() handed out the key
+		// while scan() returned the profile under its own name, so the
+		// cycle order and the matched profile named different profiles
+		// (fromTree always stores a profile under its own name).
 		Objects.requireNonNull(orderedProfiles, "A profile set needs its ordered profile table");
 		for (Map.Entry<String, Profile> entry : orderedProfiles.entrySet()) {
 			if (entry.getKey() == null || entry.getKey().isEmpty()) {
@@ -48,6 +52,11 @@ public class ProfileSet {
 			if (entry.getValue() == null) {
 				throw new IllegalArgumentException(
 						"A profile set entry needs a profile for name: " + entry.getKey());
+			}
+			if (!entry.getKey().equals(entry.getValue().name)) {
+				throw new IllegalArgumentException(
+						"A profile set entry name must match the profile name, got '"
+								+ entry.getKey() + "' for profile '" + entry.getValue().name + "'");
 			}
 		}
 		orderedProfiles = new LinkedHashMap<>(orderedProfiles);
