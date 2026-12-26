@@ -41,7 +41,29 @@ public enum BlockRenderType {
 		// every control at or below space, so a control-padded
 		// name would land as canonical even though properties
 		// whitespace is ASCII (an em-space pad already misses).
-		switch (asciiTrim(name).toLowerCase(java.util.Locale.ROOT)) {
+		String trimmed = asciiTrim(name);
+		// Exact canonical spellings (the documented upper-case form and
+		// the lower-case form callers normalise to) resolve directly:
+		// lower-casing first copied every upper-case name and rescanned
+		// every lower-case one. Mixed-case and garbage spellings
+		// keep the general lower-casing path below unchanged.
+		switch (trimmed) {
+			case "SOLID":
+			case "solid":
+				return Optional.of(SOLID);
+			case "CUTOUT":
+			case "cutout":
+				return Optional.of(CUTOUT);
+			case "CUTOUT_MIPPED":
+			case "cutout_mipped":
+				return Optional.of(CUTOUT_MIPPED);
+			case "TRANSLUCENT":
+			case "translucent":
+				return Optional.of(TRANSLUCENT);
+			default:
+				break;
+		}
+		switch (trimmed.toLowerCase(java.util.Locale.ROOT)) {
 			case "solid":
 				return Optional.of(SOLID);
 			case "cutout":
