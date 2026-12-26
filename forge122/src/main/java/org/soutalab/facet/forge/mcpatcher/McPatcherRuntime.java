@@ -55,6 +55,14 @@ public final class McPatcherRuntime {
     public static void clear() {
         citRules = List.of();
         customColors = null;
+        // Pack removal restores the captured vanilla map/dye tables
+        // exactly (#2730); clear() runs at every atlas reload start,
+        // so a failed scan after it also leaves vanilla in place.
+        List<String> restoreFailures = CustomColorTableSwap.restore();
+        if (!restoreFailures.isEmpty()) {
+            LOGGER.warn("Custom Colors: could not restore vanilla map/dye colours: {}",
+                    restoreFailures);
+        }
         RandomEntitiesRuntime.clear();
     }
 
@@ -63,6 +71,14 @@ public final class McPatcherRuntime {
         citRules = index.citRules() == null ? List.of() : List.copyOf(index.citRules());
         CustomColors colors = index.customColors();
         customColors = colors;
+        // Reload-time map.*/dye.* table swap (#2730): validated as a
+        // whole before any entry is written; a failed application
+        // restores vanilla and names every entry it could not write,
+        // once per reload like the unsupported-key warning below.
+        List<String> swapFailures = CustomColorTableSwap.apply(colors);
+        if (!swapFailures.isEmpty()) {
+            LOGGER.warn("Custom Colors: map/dye colours not applied: {}", swapFailures);
+        }
         List<String> ignoredColorKeys = ignoredCustomColorKeys(colors);
         if (!ignoredColorKeys.isEmpty()) {
             LOGGER.warn("Custom Colors: unsupported color.properties keys ignored: {}", ignoredColorKeys);
