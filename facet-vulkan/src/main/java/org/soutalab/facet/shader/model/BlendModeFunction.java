@@ -33,42 +33,62 @@ public enum BlendModeFunction {
     public static Optional<BlendModeFunction> fromString(String name) {
         // The exact pack spellings are disjoint from the enum names, so
         // checking them first resolves the same factors without the
-        // valueOf throw (and its stack trace) every camelCase and
-        // lower-case spelling used to pay before reaching the switch.
+        // throw (and its stack trace) every camelCase and lower-case
+        // spelling used to pay before reaching the switch.
         final BlendModeFunction exact = exactPackSpelling(name);
         if (exact != null) {
             return Optional.of(exact);
         }
-        try {
-            return Optional.of(BlendModeFunction.valueOf(name));
-        } catch (IllegalArgumentException e) {
-            // Not an enum name. Some packs spell blend factors in the camelCase form used by the
-            // GLSL / OptiFine documentation (srcAlpha, oneMinusSrcAlpha, ...); accept those too by
-            // normalizing to the enum spelling before giving up. The underscore spelling folds
-            // case the same way (src_alpha already resolved): camel-normalizing it inserted a
-            // second underscore before a capital after one, so Src_Alpha became SRC__ALPHA and
-            // the whole blend directive dropped, while SRC_ALPHA, src_alpha and srcAlpha all
-            // named the same factor.
-            for (final String normalized : new String[] {toEnumSpelling(name), asciiUpper(name)}) {
-                if (!normalized.equals(name)) {
-                    try {
-                        return Optional.of(BlendModeFunction.valueOf(normalized));
-                    } catch (IllegalArgumentException ignored) {
-                        // Try the next spelling, then fall through to the warning below.
-                    }
+        // Exact switch instead of valueOf in a try/catch: a mixed-case
+        // or mistyped pack spelling is refused (or normalised below)
+        // without throwing and catching an IllegalArgumentException.
+        final BlendModeFunction canonical = canonicalName(name);
+        if (canonical != null) {
+            return Optional.of(canonical);
+        }
+        // Not an enum name. Some packs spell blend factors in the camelCase form used by the
+        // GLSL / OptiFine documentation (srcAlpha, oneMinusSrcAlpha, ...); accept those too by
+        // normalizing to the enum spelling before giving up. The underscore spelling folds
+        // case the same way (src_alpha already resolved): camel-normalizing it inserted a
+        // second underscore before a capital after one, so Src_Alpha became SRC__ALPHA and
+        // the whole blend directive dropped, while SRC_ALPHA, src_alpha and srcAlpha all
+        // named the same factor.
+        for (final String normalized : new String[] {toEnumSpelling(name), asciiUpper(name)}) {
+            if (!normalized.equals(name)) {
+                final BlendModeFunction resolved = canonicalName(normalized);
+                if (resolved != null) {
+                    return Optional.of(resolved);
                 }
             }
-
-            ShaderLogger.LOGGER.warn("Invalid blend mode! " + name);
-            return Optional.empty();
         }
+
+        ShaderLogger.LOGGER.warn("Invalid blend mode! " + name);
+        return Optional.empty();
+    }
+
+    /** The canonical enum names, resolved by exact switch: see {@link #fromString}. */
+    private static BlendModeFunction canonicalName(String name) {
+        return switch (name) {
+            case "ZERO" -> ZERO;
+            case "ONE" -> ONE;
+            case "SRC_COLOR" -> SRC_COLOR;
+            case "ONE_MINUS_SRC_COLOR" -> ONE_MINUS_SRC_COLOR;
+            case "DST_COLOR" -> DST_COLOR;
+            case "ONE_MINUS_DST_COLOR" -> ONE_MINUS_DST_COLOR;
+            case "SRC_ALPHA" -> SRC_ALPHA;
+            case "ONE_MINUS_SRC_ALPHA" -> ONE_MINUS_SRC_ALPHA;
+            case "DST_ALPHA" -> DST_ALPHA;
+            case "ONE_MINUS_DST_ALPHA" -> ONE_MINUS_DST_ALPHA;
+            case "SRC_ALPHA_SATURATE" -> SRC_ALPHA_SATURATE;
+            default -> null;
+        };
     }
 
     /**
      * The exact camelCase and lower-case underscore spellings packs write,
      * resolved directly: each one used to build both normalised strings
      * (two builders, two fresh strings and a spelling array) and run a
-     * second {@code valueOf} before landing on the same factor. Any other
+     * second lookup before landing on the same factor. Any other
      * spelling still takes the general normalising path below unchanged.
      */
     private static BlendModeFunction exactPackSpelling(String name) {
