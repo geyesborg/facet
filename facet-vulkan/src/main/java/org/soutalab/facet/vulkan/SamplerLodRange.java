@@ -61,6 +61,21 @@ public final class SamplerLodRange {
      * @param mipLodBias the {@code mipLodBias}, within the device's limit
      */
     public record Resolved(float minLod, float maxLod, float mipLodBias) {
+
+        public Resolved {
+            if (!Float.isFinite(minLod) || minLod < 0.0f) {
+                throw new IllegalArgumentException(
+                        "resolved minLod must be finite and at or above the base level: " + minLod);
+            }
+            if (!Float.isFinite(maxLod) || maxLod < minLod) {
+                throw new IllegalArgumentException(
+                        "resolved maxLod must be finite and at or above minLod " + minLod + ": " + maxLod);
+            }
+            if (!Float.isFinite(mipLodBias)) {
+                throw new IllegalArgumentException(
+                        "resolved mipLodBias must be finite: " + mipLodBias);
+            }
+        }
     }
 
     private SamplerLodRange() {
