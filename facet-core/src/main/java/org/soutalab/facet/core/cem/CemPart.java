@@ -1,6 +1,7 @@
 package org.soutalab.facet.core.cem;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Immutable value representation of one custom CEM part (or submodel).
@@ -61,9 +62,12 @@ public record CemPart(
             throw new IllegalArgumentException(
                     "CemPart texture size must be positive: " + textureWidth + "x" + textureHeight);
         }
-        boxes = List.copyOf(boxes);
-        sprites = List.copyOf(sprites);
-        submodels = List.copyOf(submodels);
+        // The parser always hands over real lists (possibly empty); a null
+        // list or element died as an unnamed NPE inside List.copyOf, naming
+        // neither the part nor which of its three tables was missing.
+        boxes = copyNamed("boxes", boxes);
+        sprites = copyNamed("sprites", sprites);
+        submodels = copyNamed("submodels", submodels);
         // A submodel's parent slot is this part: the parser builds children
         // with parentIndex = the parent's index, and the flat part table
         // resolves the child through that slot. A child naming another slot
@@ -77,6 +81,14 @@ public record CemPart(
             }
         }
         invertAxis = invertAxis == null ? "" : invertAxis;
+    }
+
+    private static <T> List<T> copyNamed(String field, List<T> values) {
+        Objects.requireNonNull(values, field);
+        for (int i = 0; i < values.size(); i++) {
+            Objects.requireNonNull(values.get(i), field + "[" + i + "]");
+        }
+        return List.copyOf(values);
     }
 
     private static void requireFinite(String field, float value) {
