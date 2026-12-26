@@ -206,6 +206,24 @@ public final class MobRuleList {
         if (biome == null) {
             return "";
         }
+        // Already canonical (no ASCII whitespace, separator or
+        // uppercase left to drop or fold): the immutable input is its
+        // own normalized form, so hand it back instead of building a
+        // copy of the same characters. This runs in matchesBiome on
+        // every mob check and per biomes= token at pack load; the
+        // namespace colon is stripNamespace's, so it stays.
+        boolean canonical = true;
+        for (int i = 0; i < biome.length(); i++) {
+            char c = biome.charAt(i);
+            if (isAsciiWhitespace(c) || c == '_' || c == '-'
+                    || (c >= 'A' && c <= 'Z')) {
+                canonical = false;
+                break;
+            }
+        }
+        if (canonical) {
+            return biome;
+        }
         StringBuilder out = new StringBuilder(biome.length());
         for (int i = 0; i < biome.length(); i++) {
             char c = biome.charAt(i);
