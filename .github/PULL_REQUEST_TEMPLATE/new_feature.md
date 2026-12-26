@@ -29,5 +29,5 @@ Provide a detailed description of what your pull request changes and how it is i
 
 ### Testing
 
-Describe how you verified the change: which tests you ran, and — for rendering changes — what you ran in game
+Describe how you verified the change: which tests you ran, and, for rendering changes, what you ran in game
 (which GPU, which scene or mods), or state plainly what you did not run.

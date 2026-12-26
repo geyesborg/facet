@@ -26,18 +26,18 @@ that tree.
   of a depth texture reads level 0 whatever its implicit derivatives
   compute (the sampler LOD pin, issue #429 section 8 item 4).
 
-## `depthtex` — the camera depth family
+## `depthtex`: the camera depth family
 
 The three names are three points in the frame's stage order, not three
 independent renders. The G-buffer stage renders in two halves around the
 deferred passes, and the separations below are built purely by where the
-snapshot copy sits in that order — never by withholding depth writes from
+snapshot copy sits in that order, never by withholding depth writes from
 any draw.
 
 | Name | Content |
 | --- | --- |
 | `depthtex0` | The live scene depth. Written by the opaque G-buffer half, then by the translucent half, then by the hand pass. Its final content is the depth of **everything drawn this frame**: opaque and translucent geometry, and the hand. This is the texture `centerDepth` is sampled from, at the point where its content is final. |
-| `depthtex1` | A snapshot of `depthtex0` taken by the `depthtex1-copy` depth copy pass, which sits **after the opaque G-buffer half and before the deferred passes**. Base content: the opaque scene only — solid/cutout terrain, sky, entities. **No translucent geometry, no hand.** Exception: see "the hand rule" below. |
+| `depthtex1` | A snapshot of `depthtex0` taken by the `depthtex1-copy` depth copy pass, which sits **after the opaque G-buffer half and before the deferred passes**. Base content: the opaque scene only, solid/cutout terrain, sky, entities. **No translucent geometry, no hand.** Exception: see "the hand rule" below. |
 | `depthtex2` | The same snapshot point as `depthtex1`, and therefore the same base content: opaque scene only, **never the hand**. See "the hand rule" for when it is a distinct image. |
 
 ### The hand rule (depthtex1 vs depthtex2)
@@ -60,8 +60,8 @@ switches to the distinct form (R-333 Plan D):
 
 Consequences a pack author can rely on:
 
-- In a frame (or a pack) with no hand separation — only one of the two
-  names sampled, or no hand content drawn — `depthtex1` and `depthtex2`
+- In a frame (or a pack) with no hand separation, only one of the two
+  names sampled, or no hand content drawn, `depthtex1` and `depthtex2`
   are the same content under two names.
 - `depthtex2` never contains the hand, in any configuration.
 - Neither snapshot ever contains translucent geometry, in any
@@ -75,7 +75,7 @@ per-frame copy is recorded (`pruneUnreferencedSnapshots`). A pack sampling
 only `depthtex2` still gets the copy, because the snapshot is referenced
 under either of its two names.
 
-## `shadowtex` — the shadow map depth family
+## `shadowtex`: the shadow map depth family
 
 Same construction, one stage earlier: the shadow pass renders the scene
 from the shadow light's point of view in two phases around a snapshot
@@ -84,7 +84,7 @@ copy.
 | Name | Content |
 | --- | --- |
 | `shadowtex0` | The live shadow depth. Written by the opaque caster phase, then by the translucent caster phase. Final content: **all shadow casters** the pack's shadow directives admit (terrain solid/cutout, entities, block entities, and translucent casters when translucent shadow rendering is on). |
-| `shadowtex1` | A snapshot of `shadowtex0` copied by the executor **between the opaque and translucent caster phases**. Content: **opaque casters only** — translucent casters' depth must not reach it (BH10-3). |
+| `shadowtex1` | A snapshot of `shadowtex0` copied by the executor **between the opaque and translucent caster phases**. Content: **opaque casters only**: translucent casters' depth must not reach it (BH10-3). |
 | `shadowtex0HW` / `shadowtex1HW` | Not separate textures. These are the *sampled spellings* of `shadowtex0` / `shadowtex1` read through a hardware comparison sampler (a `sampler*Shadow` binding; the comparison follows the binding's GLSL declaration type). The raw spellings are plain depth reads of the same images. The comparison sampler tests `LESS_OR_EQUAL`. |
 
 Two executor/compiler behaviours complete the contract:

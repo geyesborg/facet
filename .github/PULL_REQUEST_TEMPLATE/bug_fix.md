@@ -30,5 +30,5 @@ Provide a detailed description of what your pull request changes, including the 
 
 ### Testing
 
-Describe how you verified the fix: which tests you ran, and — for rendering changes — what you ran in game
+Describe how you verified the fix: which tests you ran, and, for rendering changes, what you ran in game
 (which GPU, which scene or mods), or state plainly what you did not run.

@@ -1,7 +1,7 @@
 # Contributing to Facet
 
 Thanks for your interest in Facet. Bug reports, fixes, and improvements are all
-welcome — especially from hardware and setups we don't have on hand. A report
+welcome, especially from hardware and setups we don't have on hand. A report
 from a real machine we can't test on is often worth more than a guess from one
 we can.
 
@@ -9,7 +9,7 @@ we can.
 
 English is the repository language: issues, pull requests, commit messages,
 discussions, code comments, and documentation are all written in English so
-anyone can follow along. Don't worry about perfect English — clear and
+anyone can follow along. Don't worry about perfect English, clear and
 specific beats polished.
 
 - **Questions, ideas, hardware reports, show-and-tell** →
@@ -32,7 +32,7 @@ Until 0.4.0, the way to test current `main` is the
 README's "Trying a CI build" section).
 CI artifacts are experimental snapshots: always cite the commit hash when
 reporting results from one, and never present one as a release. Versioning is
-Semantic Versioning in 0.x form — minor bumps are the breaking boundary,
+Semantic Versioning in 0.x form, minor bumps are the breaking boundary,
 patch bumps are fixes.
 
 ## AI-assisted contributions are welcome
@@ -54,7 +54,7 @@ What we ask in return:
 
 ## Everything goes through review
 
-Every change — human-written or AI-assisted — goes through the same gate:
+Every change, human-written or AI-assisted, goes through the same gate:
 
 - **CI must be fully green.** A pull request with failing checks will not be
   merged.
@@ -77,14 +77,14 @@ stating what changed and why.
 
 Rendering changes pass through three distinct states, and we keep the words
 separate: **landed** (merged to `main` with green CI), **measured** (run on
-real hardware in a benchmark or acceptance "leg" — a scripted in-game run
+real hardware in a benchmark or acceptance "leg", a scripted in-game run
 that captures frames and timings), and **accepted** (the captured frames were
 inspected and the numbers meet the bar). A change can be landed without being
 measured, and measured without being accepted. If your change affects
 presentation or performance, say which state your evidence reaches; a
 maintainer may run a leg on project hardware before accepting. Static
 evidence (code reading, unit and contract tests) is preferred wherever it is
-sufficient — legs are for what static evidence cannot show: real frame
+sufficient, legs are for what static evidence cannot show: real frame
 presentation and real timings.
 
 ## Reporting issues
@@ -95,7 +95,7 @@ about the problem. Please include:
 - **Environment:** OS, GPU, driver version, Wayland or X11 (and compositor /
   scaling, if relevant), Java version, Cleanroom version, and Facet version
   or commit.
-- **Modpack / mod list**, if the problem involves other mods — or say plainly
+- **Modpack / mod list**, if the problem involves other mods: or say plainly
   that it reproduces with Facet alone.
 - **Steps to reproduce**, and what you expected versus what happened.
 - **Logs.** The full game log is more useful than an excerpt; attach it or
@@ -103,8 +103,8 @@ about the problem. Please include:
 - Screenshots or video for visual defects, if you can.
 
 **Retesting on real hardware is especially valuable.** If we ship a fix for a
-setup we can't test ourselves, a follow-up saying "fixed on my machine" — or
-"still broken, here's the new log" — is what actually closes the issue.
+setup we can't test ourselves, a follow-up saying "fixed on my machine", or
+"still broken, here's the new log", is what actually closes the issue.
 
 ## Pull requests
 
@@ -112,7 +112,7 @@ setup we can't test ourselves, a follow-up saying "fixed on my machine" — or
 - **Explain the root cause**, not just the symptom. What was actually wrong,
   and why does this change fix it rather than mask it?
 - **Say how you verified it, and state the limits.** Which tests ran, whether
-  you ran the game, on what GPU/OS/modpack — and what you could *not* test.
+  you ran the game, on what GPU/OS/modpack, and what you could *not* test.
   "Static review only, no NVIDIA hardware available" is a perfectly good
   answer; silently implying more coverage than you had is not.
 - **Performance numbers need a source.** If you claim a speedup, include the
