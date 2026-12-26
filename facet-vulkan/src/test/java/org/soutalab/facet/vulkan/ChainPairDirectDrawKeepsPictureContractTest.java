@@ -1,5 +1,7 @@
 package org.soutalab.facet.vulkan;
 
+import it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import org.junit.jupiter.api.BeforeEach;
@@ -8,6 +10,7 @@ import org.soutalab.facet.vulkan.RenderTargetRegistry.ImageSlot;
 
 import java.lang.reflect.Field;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -21,6 +24,9 @@ class ChainPairDirectDrawKeepsPictureContractTest {
 
     private static final long PAIR = 41L;
     private static final long PAIR_IMAGE = 0x68L;
+    private static final int TEXTURE = 32;
+    /** The identity of a pair made for the texture before its framebuffer was bound. */
+    private static final long EARLY = RenderTargetRegistry.rawColorTextureIdentity(TEXTURE);
 
     private Lane2ImmediateRecorder recorder;
 
@@ -42,6 +48,15 @@ class ChainPairDirectDrawKeepsPictureContractTest {
         set(this.recorder, "glsmFrameState", new GlsmFrameState());
         this.recorder.frameTarget = target;
         this.recorder.facet$presentCount = 5;
+
+        set(pair, "colorView", 1L);
+        set(pair, "depthView", 2L);
+        set(target, "defaultPair", TestInstances.allocate(pair.getClass()));
+        PresentSwapchain swapchain = TestInstances.allocate(PresentSwapchain.class);
+        set(swapchain, "publishedFrameImageIdentities", new Int2LongOpenHashMap());
+        this.recorder.presentSwapchain = swapchain;
+        set(this.recorder, "publishedTextures", new PublishedFrameTextures());
+        set(this.recorder, "framebufferIdentityIsMain", new Long2BooleanOpenHashMap());
     }
 
     @Test
@@ -73,6 +88,52 @@ class ChainPairDirectDrawKeepsPictureContractTest {
     void anImageThatIsNoPairsChangesNothing() throws ReflectiveOperationException {
         this.recorder.facet$settleChainPairForDirectGl(0x99L);
         assertTrue(windowClears());
+    }
+
+    @Test
+    void aFramebufferTakesOverThePairMadeForItsTexture() throws ReflectiveOperationException {
+        GllessFrameTarget target = (GllessFrameTarget) this.recorder.frameTarget;
+        assertTrue(target.handOverChainPair(PAIR, EARLY));
+        this.recorder.presentSwapchain.publishedFrameImageIdentities.put(TEXTURE, EARLY);
+        GllessFrameTarget.RecordingSnapshot beforeTheDraw = target.snapshotRecording(null);
+
+        this.recorder.publishedTextures.bindColorTexture(PAIR, TEXTURE, 64, 64);
+        this.recorder.facet$settleChainPairForDirectGl(PAIR_IMAGE);
+
+        assertEquals(PAIR_IMAGE, target.chainPairColorImage(PAIR), "the framebuffer has the image the mod draws into");
+        assertEquals(PAIR, target.chainPairIdentityForImage(PAIR_IMAGE));
+        assertFalse(target.chainPairExists(EARLY));
+        assertEquals(PAIR, this.recorder.presentSwapchain.publishedFrameImageIdentities.get(TEXTURE));
+        assertFalse(windowClears(), "the framebuffer's first window keeps the mod's picture");
+
+        set(pairOf(target), "acquired", false);
+        target.rollbackRecording(beforeTheDraw);
+        assertTrue(target.chainPairAcquired(PAIR), "a rollback finds the pair under its new identity");
+    }
+
+    @Test
+    void thePairStaysWhileNoFramebufferOwnsTheTexture() {
+        GllessFrameTarget target = (GllessFrameTarget) this.recorder.frameTarget;
+        assertTrue(target.handOverChainPair(PAIR, EARLY));
+        this.recorder.facet$settleChainPairForDirectGl(PAIR_IMAGE);
+        assertTrue(target.chainPairExists(EARLY));
+        assertFalse(target.handOverChainPair(PAIR, EARLY), "there is nothing to hand over");
+    }
+
+    @Test
+    void onlyATextureIdentityNamesATexture() {
+        assertEquals(TEXTURE, RenderTargetRegistry.colorTextureOfRawIdentity(EARLY));
+        assertEquals(0, RenderTargetRegistry.colorTextureOfRawIdentity(0x50589385L));
+        assertEquals(0, RenderTargetRegistry.colorTextureOfRawIdentity(RenderTargetRegistry.rawFramebufferIdentity(31)));
+        assertEquals(0, RenderTargetRegistry.colorTextureOfRawIdentity(
+                RenderTargetRegistry.rawColorDepthIdentity(TEXTURE, 33)));
+        assertEquals(0, RenderTargetRegistry.colorTextureOfRawIdentity(Long.MIN_VALUE));
+    }
+
+    private static Object pairOf(GllessFrameTarget target) throws ReflectiveOperationException {
+        Field field = GllessFrameTarget.class.getDeclaredField("chainPairs");
+        field.setAccessible(true);
+        return ((Long2ObjectLinkedOpenHashMap<?>) field.get(target)).get(PAIR);
     }
 
     private boolean windowClears() throws ReflectiveOperationException {

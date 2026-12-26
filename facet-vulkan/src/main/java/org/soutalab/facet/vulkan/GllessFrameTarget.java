@@ -1520,7 +1520,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
         // Parallel arrays, not two boxed maps: a snapshot is taken for every window flush (~10 a frame) and covers
         // every chain pair, while a rollback that reads it back is rare.
         private int chainCount;
-        private long[] chainKeys;
+        // The pairs themselves, not their identities: a pair can change identity after the snapshot.
+        private Pair[] chain;
         private boolean[] chainAcquired;
         private int[] chainColorLayouts;
     }
@@ -1553,8 +1554,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
         snapshot.defaultAcquired = this.defaultPair.acquired;
         snapshot.deferredReleaseOwed = this.deferredReleaseOwed;
         int size = this.chainPairs.size();
-        if (snapshot.chainKeys == null || snapshot.chainKeys.length < size) {
-            snapshot.chainKeys = new long[size];
+        if (snapshot.chain == null || snapshot.chain.length < size) {
+            snapshot.chain = new Pair[size];
             snapshot.chainAcquired = new boolean[size];
             snapshot.chainColorLayouts = new int[size];
         }
@@ -1564,7 +1565,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
         while (it.hasNext()) {
             it.unimi.dsi.fastutil.longs.Long2ObjectMap.Entry<Pair> entry = it.next();
             Pair pair = entry.getValue();
-            snapshot.chainKeys[n] = entry.getLongKey();
+            snapshot.chain[n] = pair;
             snapshot.chainAcquired[n] = pair.acquired;
             snapshot.chainColorLayouts[n] = pair.colorImageLayout;
             n++;
@@ -1597,11 +1598,9 @@ public final class GllessFrameTarget implements FrameImageTarget {
         this.defaultPair.acquired = snapshot.defaultAcquired;
         this.deferredReleaseOwed = snapshot.deferredReleaseOwed;
         for (int i = 0; i < snapshot.chainCount; i++) {
-            Pair pair = this.chainPairs.get(snapshot.chainKeys[i]);
-            if (pair != null) {
-                pair.acquired = snapshot.chainAcquired[i];
-                pair.colorImageLayout = snapshot.chainColorLayouts[i];
-            }
+            Pair pair = snapshot.chain[i];
+            pair.acquired = snapshot.chainAcquired[i];
+            pair.colorImageLayout = snapshot.chainColorLayouts[i];
         }
         this.recordingRollbacks++;
     }
@@ -2787,6 +2786,28 @@ public final class GllessFrameTarget implements FrameImageTarget {
             }
             pair.retire();
         }
+    }
+
+    /**
+     * Hands the pair held under {@code from} to {@code to}, images and content included, when {@code to} has none.
+     *
+     * @return whether the pair moved
+     */
+    boolean handOverChainPair(long from, long to) {
+        Pair pair = existingChainPair(from);
+        if (from == to || pair == null || !pair.exists() || chainPairExists(to)) {
+            return false;
+        }
+        this.chainPairs.remove(from);
+        this.chainPairs.put(to, pair);
+        this.chainPairOwners.put(pair.colorImage, to);
+        long[] extras = pair.extraColorImageSnapshot();
+        if (extras != null) {
+            for (long extra : extras) {
+                this.chainPairOwners.put(extra, to);
+            }
+        }
+        return true;
     }
 
     /** {@return whether the identity's chain pair exists}, i.e. whether that framebuffer has drawn into it. */

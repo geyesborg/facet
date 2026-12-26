@@ -1743,6 +1743,19 @@ final class PresentSwapchain {
     final it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap publishedFrameImageSlots =
             new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();
 
+    /** Follows a chain pair handed over to another identity: its names now belong to that one. */
+    void facet$notePairHandedOver(long from, long to) {
+        for (it.unimi.dsi.fastutil.ints.Int2LongMap.Entry entry
+                : this.publishedFrameImageIdentities.int2LongEntrySet()) {
+            if (entry.getLongValue() == from) {
+                entry.setValue(to);
+            }
+        }
+        if (this.publishedChainOutput != null && this.publishedChainIdentity == from) {
+            this.publishedChainIdentity = to;
+        }
+    }
+
     /** GL name -> the chain-pair identity its published image belongs to. MIN_VALUE/absent = not a chain image. */
     final it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap publishedFrameImageIdentities =
             createPublishedFrameImageIdentities();
