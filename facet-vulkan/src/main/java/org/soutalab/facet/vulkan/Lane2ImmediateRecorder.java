@@ -23630,6 +23630,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (identity == Long.MIN_VALUE) {
             return;
         }
+        identity = facet$handOverToFramebuffer(offTarget, identity);
         long serial = facet$frameSerial();
         boolean acquired = offTarget.chainPairAcquired(identity);
         if (acquired && !this.glsmFrameState.clearState().hasPending(identity)) {
@@ -23644,6 +23645,30 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.targetRegistry.noteChainPairCleared(identity, -1L, identity);
         facet$consumeRoutedTargetClear(offTarget, identity, offTarget.chainPairSharedDepthKey(identity));
         this.targetRegistry.noteChainPairDrawnDirectly(identity, serial);
+    }
+
+    /**
+     * Gives a pair made for a bare colour texture to the framebuffer that owns the texture by now.
+     * <p>
+     * A framebuffer's texture can be published before the game first binds the framebuffer, and its pair is then
+     * keyed by the texture alone. The framebuffer's first Lane 2 window looked for a pair under its own identity,
+     * found none and made a second, cleared one: what a mod's program had just drawn was gone for that frame.
+     *
+     * @return the identity that holds the pair now
+     */
+    private long facet$handOverToFramebuffer(GllessFrameTarget offTarget, long identity) {
+        int texture = RenderTargetRegistry.colorTextureOfRawIdentity(identity);
+        if (this.publishedTextures.identityForColorTexture(texture) == identity) {
+            return identity;
+        }
+        long owner = facet$framebufferIdentityForColorTexture(texture);
+        if (owner == Long.MIN_VALUE || owner == 0L || owner == this.targetRegistry.mainIdentity()
+                || owner == this.gameFramebufferIdentity || this.framebufferIdentityIsMain.get(owner)
+                || !offTarget.handOverChainPair(identity, owner)) {
+            return identity;
+        }
+        this.presentSwapchain.facet$notePairHandedOver(identity, owner);
+        return owner;
     }
 
 

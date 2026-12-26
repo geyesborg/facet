@@ -51,6 +51,11 @@ public final class RenderTargetRegistry {
         return (1L << 41) | (colorTexture & 0xFFFFFFFFL);
     }
 
+    /** {@return the colour texture a {@link #rawColorTextureIdentity} identity names}, or 0 for any other identity. */
+    public static int colorTextureOfRawIdentity(long identity) {
+        return identity >>> 32 == 1L << 9 ? (int) identity : 0;
+    }
+
     /**
      * Canonical identity for a raw GL framebuffer that attaches both a colour texture and a depth texture
      * (such as Iris/Demonica G-buffer and shadow FBOs). Multiple GL FBOs attaching the same {@code (colorTexture,
