@@ -21,6 +21,14 @@ public final class CloudCellIndex {
      * in its own texel units. Both offsets use signed remainders and repeat on sampling.
      */
     public static float textureOffsetCorrection(int offset, int maskSize, int forgeSize) {
+        // Both sizes are texture dimensions, so a non-positive one is a caller
+        // bug: zero divides by zero here, and a negative size would hand back
+        // a correction for a texture that cannot exist instead of failing at
+        // the call that supplied it.
+        if (maskSize <= 0 || forgeSize <= 0) {
+            throw new IllegalArgumentException(
+                    "texture sizes must be positive: maskSize=" + maskSize + " forgeSize=" + forgeSize);
+        }
         return (offset % maskSize) / (float) maskSize - (offset % forgeSize) / 256.0F;
     }
 
@@ -32,9 +40,22 @@ public final class CloudCellIndex {
      * {@code Math.floorMod(offset + from + k, period)}.
      */
     public static int[] axisIndices(int offset, int from, int count, int period) {
+        // The period is a mask dimension and the count an array length, so
+        // both are refused when impossible instead of failing later and
+        // elsewhere: a negative period makes floorMod answer negative
+        // "wrapped" indices that then index the mask, and a negative count
+        // is a NegativeArraySizeException with no parameter named. The sum
+        // is widened before wrapping so an offset near the int ends wraps
+        // as the formula above states instead of overflowing first.
+        if (period <= 0) {
+            throw new IllegalArgumentException("period must be positive: " + period);
+        }
+        if (count < 0) {
+            throw new IllegalArgumentException("count must not be negative: " + count);
+        }
         int[] indices = new int[count];
         for (int k = 0; k < count; k++) {
-            indices[k] = Math.floorMod(offset + from + k, period);
+            indices[k] = (int) Math.floorMod((long) offset + from + k, (long) period);
         }
         return indices;
     }
