@@ -8,4 +8,13 @@ package org.soutalab.facet.shader.shaderpack;
  * which is where the pack-declared index becomes a real binding.
  */
 public record FilledIndirectPointer(int buffer, long offset) {
+
+    public FilledIndirectPointer {
+        // Same shape as the declared pointer it resolves: the arena slot
+        // index is the pack-declared SSBO index and the offset rides
+        // through unchanged, so refuse anything IndirectPointer refuses
+        // instead of freezing a resolved pointer no declaration could
+        // have produced.
+        IndirectPointer.requireValid(buffer, offset);
+    }
 }
