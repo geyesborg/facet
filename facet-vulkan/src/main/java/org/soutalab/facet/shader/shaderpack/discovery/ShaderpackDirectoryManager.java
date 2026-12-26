@@ -11,8 +11,10 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
-import java.util.stream.Collectors;
+import java.util.Set;
 import java.util.stream.Stream;
 import java.util.zip.ZipError;
 
@@ -36,26 +38,43 @@ public class ShaderpackDirectoryManager {
 			// Use for loops instead of forEach due to createDirectory throwing an IOException
 			// which requires additional handling when used in a lambda
 
-			// Copy all sub folders, collected as a list in order to prevent issues with non-ordered sets
+			// Copy all sub folders, collected as a list in order to prevent issues with non-ordered sets.
+			// A plain iterator loop fills the list in the same walk order the
+			// stream collect produced, without the stream machinery.
+			List<Path> folders = new ArrayList<>();
 			try (Stream<Path> stream = Files.walk(source)) {
-				for (Path p : stream.filter(Files::isDirectory).collect(Collectors.toList())) {
-					Path folder = source.relativize(p);
-
-					if (Files.exists(folder)) {
-						continue;
+				for (Iterator<Path> it = stream.iterator(); it.hasNext(); ) {
+					Path p = it.next();
+					if (Files.isDirectory(p)) {
+						folders.add(p);
 					}
-
-					Files.createDirectory(target.resolve(folder));
 				}
 			}
+			for (Path p : folders) {
+				Path folder = source.relativize(p);
 
-			// Copy all non-folder files
-			try (Stream<Path> stream = Files.walk(source)) {
-				for (Path p : stream.filter(p -> !Files.isDirectory(p)).collect(Collectors.toSet())) {
-					Path file = source.relativize(p);
-
-					Files.copy(p, target.resolve(file));
+				if (Files.exists(folder)) {
+					continue;
 				}
+
+				Files.createDirectory(target.resolve(folder));
+			}
+
+			// Copy all non-folder files, collected into the same HashSet the
+			// stream collect produced, filled by a plain iterator loop.
+			Set<Path> files = new HashSet<>();
+			try (Stream<Path> stream = Files.walk(source)) {
+				for (Iterator<Path> it = stream.iterator(); it.hasNext(); ) {
+					Path p = it.next();
+					if (!Files.isDirectory(p)) {
+						files.add(p);
+					}
+				}
+			}
+			for (Path p : files) {
+				Path file = source.relativize(p);
+
+				Files.copy(p, target.resolve(file));
 			}
 		}
 	}
@@ -68,11 +87,16 @@ public class ShaderpackDirectoryManager {
 		// We also ignore chat formatting characters when sorting - some shader packs include chat
 		// formatting in the file name so that they have fancy text when displayed in the shaders list.
 		Comparator<String> baseComparator = String.CASE_INSENSITIVE_ORDER.thenComparing(Comparator.naturalOrder());
-		List<String> names;
+		// A plain iterator loop collects the valid pack names in the same
+		// listing order the stream collect produced.
+		List<String> names = new ArrayList<>();
 		try (Stream<Path> list = Files.list(root)) {
-			names = list.filter(this::isValidShaderpack)
-				.map(path -> path.getFileName().toString())
-				.collect(Collectors.toList());
+			for (Iterator<Path> it = list.iterator(); it.hasNext(); ) {
+				Path path = it.next();
+				if (isValidShaderpack(path)) {
+					names.add(path.getFileName().toString());
+				}
+			}
 		}
 
 		// Strip the formatting once per name instead of inside the
@@ -109,11 +133,16 @@ public class ShaderpackDirectoryManager {
 				return false;
 			}
 			try (Stream<Path> stream = Files.walk(pack)) {
-				return stream.filter(Files::isDirectory)
+				for (Iterator<Path> it = stream.iterator(); it.hasNext(); ) {
+					Path path = it.next();
 					// Prevent a pack simply named "shaders" from being
 					// identified as a valid pack
-					.filter(path -> !path.equals(pack))
-					.anyMatch(ShaderpackDirectoryManager::isShadersDirectory);
+					if (Files.isDirectory(path) && !path.equals(pack)
+							&& isShadersDirectory(path)) {
+						return true;
+					}
+				}
+				return false;
 			} catch (IOException e) {
 				// Not a valid pack, but never fail silently: this is what makes a
 				// configured pack vanish from the selection list.
@@ -133,8 +162,13 @@ public class ShaderpackDirectoryManager {
 			try (FileSystem zipSystem = FileSystems.newFileSystem(pack, ShaderpackDirectoryManager.class.getClassLoader())) {
 				final Path zipRoot = zipSystem.getRootDirectories().iterator().next();
 				try (Stream<Path> stream = Files.walk(zipRoot)) {
-					return stream.filter(Files::isDirectory)
-							.anyMatch(ShaderpackDirectoryManager::isShadersDirectory);
+					for (Iterator<Path> it = stream.iterator(); it.hasNext(); ) {
+						Path path = it.next();
+						if (Files.isDirectory(path) && isShadersDirectory(path)) {
+							return true;
+						}
+					}
+					return false;
 				}
 			} catch (ZipError zipError) {
 				// Java 8 seems to throw a ZipError instead of a subclass of IOException
