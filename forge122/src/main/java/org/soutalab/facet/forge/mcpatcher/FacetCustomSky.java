@@ -377,48 +377,43 @@ public final class FacetCustomSky {
     }
 
     /**
-     * Draws a 6-face skybox mapped onto the standard 3x2 Custom Sky texture grid:
-     * row 0 = bottom (-Y), top (+Y), north (-Z);
-     * row 1 = west (-X), south (+Z), east (+X).
+     * Where each tile of the 3x2 Custom Sky picture sits on the box, tiles in reading order:
+     * row 0 = bottom (-Y), top (+Y), +X; row 1 = +Z, -X, -Z. Each tile names its corners as the picture
+     * shows them: top left, bottom left, bottom right, top right. This is MCPatcher's layout, which packs are
+     * drawn for: every side stands upright, and tiles that touch in row 1, like the top tile and the one
+     * below it, also touch on the box.
      */
+    private static final int[][] SKYBOX_TILES = {
+            {-1, -1, 1, 1, -1, 1, 1, -1, -1, -1, -1, -1},
+            {1, 1, 1, -1, 1, 1, -1, 1, -1, 1, 1, -1},
+            {1, 1, -1, 1, -1, -1, 1, -1, 1, 1, 1, 1},
+            {1, 1, 1, 1, -1, 1, -1, -1, 1, -1, 1, 1},
+            {-1, 1, 1, -1, -1, 1, -1, -1, -1, -1, 1, -1},
+            {-1, 1, -1, -1, -1, -1, 1, -1, -1, 1, 1, -1},
+    };
+
     private static void drawSkybox(Tessellator tessellator) {
         BufferBuilder buffer = tessellator.getBuffer();
-        for (int face = 0; face < 6; face++) {
-            GlStateManager.pushMatrix();
-            switch (face) {
-                case 0 -> { /* bottom (-Y): identity */ }
-                case 1 -> GlStateManager.rotate(90.0F, 1.0F, 0.0F, 0.0F);
-                case 2 -> GlStateManager.rotate(-90.0F, 1.0F, 0.0F, 0.0F);
-                case 3 -> GlStateManager.rotate(180.0F, 1.0F, 0.0F, 0.0F);
-                case 4 -> GlStateManager.rotate(90.0F, 0.0F, 0.0F, 1.0F);
-                case 5 -> GlStateManager.rotate(-90.0F, 0.0F, 0.0F, 1.0F);
-                default -> { }
+        buffer.begin(GL_QUADS, DefaultVertexFormats.POSITION_TEX);
+        emitSkybox(buffer);
+        tessellator.draw();
+    }
+
+    /** Adds the box's six sides to {@code buffer} as {@code POSITION_TEX} quads. */
+    static void emitSkybox(BufferBuilder buffer) {
+        for (int tile = 0; tile < SKYBOX_TILES.length; tile++) {
+            int[] corners = SKYBOX_TILES[tile];
+            int col = tile % 3;
+            int row = tile / 3;
+            for (int corner = 0; corner < 4; corner++) {
+                boolean right = corner >= 2;
+                boolean bottom = corner == 1 || corner == 2;
+                buffer.pos(corners[corner * 3] * SKYBOX_HALF_EXTENT,
+                                corners[corner * 3 + 1] * SKYBOX_HALF_EXTENT,
+                                corners[corner * 3 + 2] * SKYBOX_HALF_EXTENT)
+                        .tex((right ? col + 1 : col) / 3.0, (bottom ? row + 1 : row) * 0.5)
+                        .endVertex();
             }
-
-            int col;
-            int row;
-            switch (face) {
-                case 0 -> { col = 0; row = 0; } // bottom
-                case 1 -> { col = 2; row = 0; } // north
-                case 2 -> { col = 1; row = 1; } // south
-                case 3 -> { col = 1; row = 0; } // top
-                case 4 -> { col = 2; row = 1; } // east
-                case 5 -> { col = 0; row = 1; } // west
-                default -> { col = 0; row = 0; }
-            }
-
-            double u0 = col / 3.0;
-            double u1 = (col + 1) / 3.0;
-            double v0 = row * 0.5;
-            double v1 = (row + 1) * 0.5;
-
-            buffer.begin(GL_QUADS, DefaultVertexFormats.POSITION_TEX);
-            buffer.pos(-SKYBOX_HALF_EXTENT, -SKYBOX_HALF_EXTENT, -SKYBOX_HALF_EXTENT).tex(u0, v0).endVertex();
-            buffer.pos(-SKYBOX_HALF_EXTENT, -SKYBOX_HALF_EXTENT, SKYBOX_HALF_EXTENT).tex(u0, v1).endVertex();
-            buffer.pos(SKYBOX_HALF_EXTENT, -SKYBOX_HALF_EXTENT, SKYBOX_HALF_EXTENT).tex(u1, v1).endVertex();
-            buffer.pos(SKYBOX_HALF_EXTENT, -SKYBOX_HALF_EXTENT, -SKYBOX_HALF_EXTENT).tex(u1, v0).endVertex();
-            tessellator.draw();
-            GlStateManager.popMatrix();
         }
     }
 
