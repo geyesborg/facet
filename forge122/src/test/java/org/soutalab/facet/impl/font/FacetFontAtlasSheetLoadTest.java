@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -137,5 +138,25 @@ class FacetFontAtlasSheetLoadTest {
         long lines = log.lines().filter(line -> line.contains("failed to load")).count();
         assertTrue(lines >= 1 && lines < 20,
                 "warning lines are rate-limited below the failure count, got " + lines);
+    }
+
+    @Test
+    void pageLocationsMatchTheOldFormatAndAreShared() {
+        for (int page = 0; page < 256; page++) {
+            assertEquals(String.format("textures/font/unicode_page_%02x.png", page),
+                    FacetFontAtlas.unicodePagePath("textures", page));
+            assertEquals(new ResourceLocation(String.format("textures/font/unicode_page_%02x.png", page)),
+                    FacetFontAtlas.pageLocation(page));
+            assertEquals(new ResourceLocation(String.format("mcpatcher/font/unicode_page_%02x.png", page)),
+                    FacetFontAtlas.alternatePageLocation(true, page));
+            assertEquals(new ResourceLocation(String.format("optifine/font/unicode_page_%02x.png", page)),
+                    FacetFontAtlas.alternatePageLocation(false, page));
+            assertSame(FacetFontAtlas.pageLocation(page), FacetFontAtlas.pageLocation(page),
+                    "repeat probes hand back the shared instance");
+            assertSame(FacetFontAtlas.alternatePageLocation(true, page),
+                    FacetFontAtlas.alternatePageLocation(true, page));
+            assertSame(FacetFontAtlas.alternatePageLocation(false, page),
+                    FacetFontAtlas.alternatePageLocation(false, page));
+        }
     }
 }

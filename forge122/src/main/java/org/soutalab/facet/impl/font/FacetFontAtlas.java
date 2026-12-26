@@ -11,7 +11,6 @@ import java.awt.image.BufferedImage;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.imageio.ImageIO;
@@ -61,6 +60,32 @@ public final class FacetFontAtlas {
 
     /** The ASCII sheet every build loads, named once so the load sites share the failure wording. */
     private static final ResourceLocation ASCII_LOCATION = new ResourceLocation("textures/font/ascii.png");
+
+    /**
+     * The 256 unicode page locations, named once: every rasterise probes all 256 pages at the vanilla
+     * path and both alternate roots, and every build/reload re-registers remaps for all 256, so formatting
+     * {@code unicode_page_%02x} and allocating a fresh {@link ResourceLocation} per probe was pure repeat
+     * work. Locations are immutable and compared by namespace/path, so sharing the instances changes
+     * nothing a caller can observe.
+     */
+    private static final ResourceLocation[] UNICODE_PAGE_LOCATIONS = pageLocations("textures");
+    private static final ResourceLocation[] MCPATCHER_PAGE_LOCATIONS = pageLocations("mcpatcher");
+    private static final ResourceLocation[] OPTIFINE_PAGE_LOCATIONS = pageLocations("optifine");
+
+    /** {@return the 256 page locations under {@code root}, page {@code p} at index {@code p}} */
+    private static ResourceLocation[] pageLocations(String root) {
+        ResourceLocation[] locations = new ResourceLocation[256];
+        for (int p = 0; p < locations.length; p++) {
+            locations[p] = new ResourceLocation(unicodePagePath(root, p));
+        }
+        return locations;
+    }
+
+    /** {@return {@code <root>/font/unicode_page_<pp>.png} with {@code pp} two lowercase hex digits} */
+    static String unicodePagePath(String root, int p) {
+        String hex = "0123456789abcdef";
+        return root + "/font/unicode_page_" + hex.charAt((p >> 4) & 15) + hex.charAt(p & 15) + ".png";
+    }
 
     /** Read once: the mirror request runs on every atlas rebuild and the dump path on every dump decision. */
     private static final boolean MIRROR_FONT_ATLAS = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.debug.mirrorFontAtlas");
@@ -608,8 +633,7 @@ public final class FacetFontAtlas {
             return;
         }
         for (int p = 0; p < 256; p++) {
-            net.minecraft.client.renderer.texture.ITextureObject page = tm.getTexture(new ResourceLocation(
-                    String.format("textures/font/unicode_page_%02x.png", p)));
+            net.minecraft.client.renderer.texture.ITextureObject page = tm.getTexture(pageLocation(p));
             if (page != null && page.getGlTextureId() > 0) {
                 org.soutalab.facet.vulkan.FontAtlasRegistry.register(page.getGlTextureId(),
                         new org.soutalab.facet.vulkan.FontAtlasRemap(atlasName,
@@ -747,8 +771,13 @@ public final class FacetFontAtlas {
      * and the caller builds the ARGB image exactly as before, so a coloured or odd-sized pack loses nothing.
      */
     /** {@return the resource location of unicode page {@code p}}. */
-    private static ResourceLocation pageLocation(int p) {
-        return new ResourceLocation(String.format("textures/font/unicode_page_%02x.png", p));
+    static ResourceLocation pageLocation(int p) {
+        return UNICODE_PAGE_LOCATIONS[p];
+    }
+
+    /** {@return the {@code mcpatcher/} (or {@code optifine/}) alternate location of unicode page {@code p}}. */
+    static ResourceLocation alternatePageLocation(boolean mcpatcher, int p) {
+        return mcpatcher ? MCPATCHER_PAGE_LOCATIONS[p] : OPTIFINE_PAGE_LOCATIONS[p];
     }
 
     /** Whether the atlas raster came from a pack unicode page (alternate path or custom metrics). */
@@ -763,13 +792,8 @@ public final class FacetFontAtlas {
         if (sheetExists(mc, pageLocation(p))) {
             return true;
         }
-        for (String root : List.of("mcpatcher", "optifine")) {
-            if (sheetExists(mc, new ResourceLocation(
-                    String.format("%s/font/unicode_page_%02x.png", root, p)))) {
-                return true;
-            }
-        }
-        return false;
+        return sheetExists(mc, alternatePageLocation(true, p))
+                || sheetExists(mc, alternatePageLocation(false, p));
     }
 
     /**
