@@ -135,6 +135,19 @@ final class PackRepackCache implements AutoCloseable {
     }
 
     record Hit(long buffer, long offset, int vertexCount, boolean persistent) {
+        Hit {
+            // A hit is bound verbatim on every later lookup, so it must name a
+            // real staged span: buffer 0 is VK_NULL_HANDLE, a negative offset
+            // is outside any buffer, and producers refuse non-positive vertex
+            // counts before recording. Refuse here instead of freezing an
+            // unbindable entry into the intra-frame/persistent tables.
+            if (buffer == 0L || offset < 0L || vertexCount <= 0) {
+                throw new IllegalArgumentException(
+                        "repack cache hit needs a non-zero buffer, non-negative offset"
+                                + " and positive vertex count, got buffer=" + buffer
+                                + " offset=" + offset + " vertexCount=" + vertexCount);
+            }
+        }
     }
 
     /**
