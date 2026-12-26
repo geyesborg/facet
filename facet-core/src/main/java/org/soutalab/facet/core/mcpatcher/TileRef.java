@@ -2,6 +2,7 @@ package org.soutalab.facet.core.mcpatcher;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * One expanded {@code tiles=} slot of a CTM rule, resolved to a
@@ -91,6 +92,13 @@ public record TileRef(Kind kind, String path) {
      *                     {@code assets/minecraft})
      */
     public static List<TileRef> expand(List<String> tokens, String propertiesDir, String assetsRoot) {
+        // A null directory did not refuse: it froze into every slot as
+        // the literal path segment "null/..." (string concatenation),
+        // a tile no pack file has, so the rule silently never matched.
+        // Name it where the table is built; blank directories keep
+        // their existing meaning.
+        Objects.requireNonNull(propertiesDir, "propertiesDir");
+        Objects.requireNonNull(assetsRoot, "assetsRoot");
         String refusal = budgetRefusal("tiles", tokens);
         if (refusal != null) {
             throw new IllegalArgumentException(refusal);
@@ -159,8 +167,13 @@ public record TileRef(Kind kind, String path) {
      * token contributes one.
      */
     public static long expandedSlotCount(List<String> tokens) {
+        // A null token table or element died unnamed in the trim
+        // below; name both where the count is taken (expand and
+        // budgetRefusal both pass through here).
+        Objects.requireNonNull(tokens, "tokens");
         long total = 0;
         for (String raw : tokens) {
+            Objects.requireNonNull(raw, "tokens element");
             String s = TileRange.asciiTrim(raw);
             if (s.isEmpty()) {
                 continue;
@@ -180,6 +193,7 @@ public record TileRef(Kind kind, String path) {
      * when the expansion fits {@link #MAX_EXPANDED_SLOTS}.
      */
     public static String budgetRefusal(String key, List<String> tokens) {
+        Objects.requireNonNull(key, "key");
         long count = expandedSlotCount(tokens);
         if (count <= MAX_EXPANDED_SLOTS) {
             return null;
