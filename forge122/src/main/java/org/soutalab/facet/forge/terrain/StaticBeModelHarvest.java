@@ -189,6 +189,20 @@ public final class StaticBeModelHarvest {
         return out;
     }
 
+    /**
+     * Appends the back face of every quad currently in {@code quads}, in the
+     * same order, with a plain loop over the size captured before appending
+     * (so appended back faces are not themselves re-processed) instead of a
+     * stream pipeline per bake. Package-private for the producer's contract
+     * tests.
+     */
+    static void addBackFaces(List<Quad> quads) {
+        int original = quads.size();
+        for (int i = 0; i < original; i++) {
+            quads.add(quads.get(i).backFace());
+        }
+    }
+
     private static void harvestPart(ModelRenderer part, Mat parent, float scale, List<Quad> out) {
         if (part.isHidden || !part.showModel) {
             return;
