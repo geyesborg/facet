@@ -4,6 +4,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * The result of scanning one pack (MP-11): every CTM and CIT rule found
@@ -35,7 +36,20 @@ public record McPatcherPackIndex(
         ctmRules = List.copyOf(ctmRules);
         citRules = List.copyOf(citRules);
         scannedProperties = List.copyOf(scannedProperties);
-        emissiveTextures = Collections.unmodifiableMap(new LinkedHashMap<>(emissiveTextures));
+        // The three lists refuse a null element at construction
+        // (List.copyOf), but the LinkedHashMap copy retained a null
+        // emissive base or sheet path: the pair froze into the index
+        // and died unnamed where the atlas stitches and binds it
+        // (location(key)/location(value)). The scanner's pairs() can
+        // never produce one - it pairs listed paths only - so refuse
+        // the pair here, where the table is built, keeping order.
+        Map<String, String> emissive = new LinkedHashMap<>();
+        for (Map.Entry<String, String> pair : emissiveTextures.entrySet()) {
+            emissive.put(
+                    Objects.requireNonNull(pair.getKey(), "emissiveTextures base path"),
+                    Objects.requireNonNull(pair.getValue(), "emissiveTextures sheet path"));
+        }
+        emissiveTextures = Collections.unmodifiableMap(emissive);
     }
 
     public McPatcherPackIndex(List<ScannedCtmRule> ctmRules, List<CitRule> citRules,
