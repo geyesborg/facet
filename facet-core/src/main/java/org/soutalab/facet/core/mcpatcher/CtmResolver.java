@@ -2,7 +2,9 @@ package org.soutalab.facet.core.mcpatcher;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.ToIntFunction;
+import java.util.function.BiPredicate;
 import java.util.function.Predicate;
 
 /**
@@ -25,7 +27,15 @@ import java.util.function.Predicate;
  */
 public final class CtmResolver {
 
+    private static final ScannedCtmRule[] NONE = new ScannedCtmRule[0];
+
     private final List<ScannedCtmRule> rules;
+
+    // Which rules name a tile or a block never changes for one resolver, and a pack has hundreds of
+    // rules while a face is named by few. Filled per name on first use, from any mesh worker; bounded
+    // by the names the game registers.
+    private final ConcurrentHashMap<String, ScannedCtmRule[]> rulesByTile = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, ScannedCtmRule[]> rulesByBlock = new ConcurrentHashMap<>();
 
     public CtmResolver(McPatcherPackIndex index) {
         // weight= is a rule priority, not the random method's weights=: a
@@ -80,16 +90,40 @@ public final class CtmResolver {
 
     public Optional<Resolved> resolve(FaceQuery q, ToIntFunction<ScannedCtmRule> neighbourhood,
                                        Predicate<ScannedCtmRule> eligible, Predicate<TileRef> available) {
-        Optional<Resolved> tileMatch = resolve(q, neighbourhood, eligible, available, true);
-        return tileMatch.isPresent() ? tileMatch : resolve(q, neighbourhood, eligible, available, false);
+        ScannedCtmRule[] byTile = matching(rulesByTile, q.tileName(), ScannedCtmRule::matchesTile);
+        Optional<Resolved> tileMatch = resolve(q, neighbourhood, eligible, available, byTile, NONE);
+        return tileMatch.isPresent() ? tileMatch : resolve(q, neighbourhood, eligible, available,
+                matching(rulesByBlock, q.blockName(), ScannedCtmRule::matchesBlock), byTile);
     }
 
-    private Optional<Resolved> resolve(FaceQuery q, ToIntFunction<ScannedCtmRule> neighbourhood,
-                                       Predicate<ScannedCtmRule> eligible, Predicate<TileRef> available,
-                                       boolean matchTile) {
-        for (ScannedCtmRule s : rules) {
-            boolean matchesTile = s.matchesTile(q.tileName());
-            if (matchTile ? !matchesTile : matchesTile || !s.matchesBlock(q.blockName())) {
+    /** The rules naming {@code name}, in precedence order; a null name is named by none. */
+    private ScannedCtmRule[] matching(ConcurrentHashMap<String, ScannedCtmRule[]> known, String name,
+                                      BiPredicate<ScannedCtmRule, String> names) {
+        if (name == null) {
+            return NONE;
+        }
+        ScannedCtmRule[] found = known.get(name);
+        if (found == null) {
+            found = rules.stream().filter(rule -> names.test(rule, name)).toArray(ScannedCtmRule[]::new);
+            known.put(name, found);
+        }
+        return found;
+    }
+
+    private static boolean contains(ScannedCtmRule[] rules, ScannedCtmRule wanted) {
+        for (ScannedCtmRule rule : rules) {
+            if (rule == wanted) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Optional<Resolved> resolve(FaceQuery q, ToIntFunction<ScannedCtmRule> neighbourhood,
+                                              Predicate<ScannedCtmRule> eligible, Predicate<TileRef> available,
+                                              ScannedCtmRule[] candidates, ScannedCtmRule[] alreadyWalked) {
+        for (ScannedCtmRule s : candidates) {
+            if (contains(alreadyWalked, s)) {
                 continue;
             }
             if (!faceMatches(s.rule(), q.faceName())
