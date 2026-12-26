@@ -67,7 +67,8 @@ public class TextureAtlasMixin implements TextureMapExtension {
         this.celeritas$width = stitcher.getCurrentWidth();
         this.celeritas$height = stitcher.getCurrentHeight();
         Rect2i treeRect = new Rect2i(0, 0, celeritas$width, celeritas$height);
-        int minSize = this.mapUploadedSprites.values().stream().mapToInt(sprite -> Math.max(sprite.getIconWidth(), sprite.getIconHeight())).min().getAsInt();
+        int minSize = QuadTree.minSize(this.mapUploadedSprites.values(),
+                sprite -> Math.max(sprite.getIconWidth(), sprite.getIconHeight()));
         this.celeritas$quadTree = new QuadTree<>(treeRect, minSize, this.mapUploadedSprites.values(), sprite -> new Rect2i(sprite.getOriginX(), sprite.getOriginY(), sprite.getIconWidth(), sprite.getIconHeight()));
     }
 
