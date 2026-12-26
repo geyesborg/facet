@@ -3,6 +3,7 @@ package org.soutalab.facet.shader.shaderpack.option;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.Objects;
 import java.util.Optional;
 
 public abstract class BaseOption {
@@ -14,8 +15,11 @@ public abstract class BaseOption {
 	private final String comment;
 
 	BaseOption(@NotNull OptionType type, @NotNull String name, @Nullable String comment) {
-		this.type = type;
-		this.name = name;
+		// type/name are the frozen table key identity (@NotNull above):
+		// refuse a null here by name instead of freezing it into the
+		// option tables, where registration/lookup dies unnamed later.
+		this.type = Objects.requireNonNull(type, "type");
+		this.name = Objects.requireNonNull(name, "name");
 
 		if (comment == null || comment.isEmpty()) {
 			this.comment = null;
