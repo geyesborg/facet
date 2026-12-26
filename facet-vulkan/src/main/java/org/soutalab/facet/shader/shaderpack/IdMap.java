@@ -31,6 +31,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -743,7 +744,19 @@ public class IdMap {
                                     + " [" + key + "]: " + part);
                             continue;
                         }
-                        ids = members.stream().map(BlockEntry::getId).distinct().toList();
+                        // Plain loop instead of a stream pipeline per
+                        // %tag layer entry at pack load: the linked set
+                        // keeps first-encounter order and the same
+                        // equals-based dedupe distinct() applied (an
+                        // extra-leaves entry can repeat a vanilla leaf),
+                        // and List.copyOf keeps the frozen result (and
+                        // its null rejection) Stream.toList gave.
+                        LinkedHashSet<NamespacedId> distinct =
+                                new LinkedHashSet<>(members.size());
+                        for (BlockEntry member : members) {
+                            distinct.add(member.getId());
+                        }
+                        ids = List.copyOf(distinct);
                     } else {
                         ids = List.of(BlockEntry.parse(part).getId());
                     }
