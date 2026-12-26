@@ -36,6 +36,12 @@ public record VertexBindingSpan(long bufferHandle, long offsetBytes, int strideB
         if (vertexCount < 0) {
             throw new IllegalArgumentException("vertexCount must not be negative");
         }
+        long byteLength = (long) strideBytes * vertexCount;
+        if (offsetBytes > Long.MAX_VALUE - byteLength) {
+            throw new IllegalArgumentException(
+                    "vertex span end overflows: offsetBytes " + offsetBytes
+                            + " + byteLength " + byteLength);
+        }
         if (attribs != null) {
             int previousLocation = -1;
             for (DirectGlVulkanSink.AttribDesc attrib : attribs) {
