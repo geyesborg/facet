@@ -3,7 +3,6 @@ package org.soutalab.facet.impl.font;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.List;
 import java.util.Properties;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
@@ -62,17 +61,19 @@ public final class PackFont {
         // root precedence (mcpatcher, then optifine, then vanilla) and the
         // exact stem are unchanged. The vanilla root's first segment is
         // "textures" where the alternate roots drop it.
-        List<List<String>> roots = List.of(
-                folderVariants("mcpatcher", relative),
-                folderVariants("optifine", relative),
-                folderVariants("textures", relative));
-        for (int root = 0; root < roots.size(); root++) {
-            for (String candidate : roots.get(root)) {
+        // Each spelling is built only when its probe is reached: building
+        // all twelve candidates (and each .PNG fallback) up front paid for
+        // spellings after the first hit on every font-page load.
+        for (int root = 0; root < 3; root++) {
+            String rootName = root == 0 ? "mcpatcher" : root == 1 ? "optifine" : "textures";
+            for (int variant = 0; variant < 4; variant++) {
+                String candidate = folderVariant(rootName, relative, variant);
                 // A Windows-authored pack may ship ascii.PNG: probe the uppercase
                 // extension as a fallback within each folder spelling, so the
                 // canonical lowercase spelling wins when both ship.
-                for (String path : List.of(candidate,
-                        candidate.substring(0, candidate.length() - 4) + ".PNG")) {
+                for (int extension = 0; extension < 2; extension++) {
+                    String path = extension == 0 ? candidate
+                            : candidate.substring(0, candidate.length() - 4) + ".PNG";
                     BufferedImage image = image(resources, path);
                     if (image == null) continue;
                     boolean alternate = root < 2;
@@ -88,18 +89,15 @@ public final class PackFont {
     }
 
     /**
-     * Folder-spelling variants for one root, exact first: the root segment
-     * and the {@code font} folder each in lowercase or uppercase. The file
-     * stem in {@code relative} stays exact.
+     * One folder-spelling variant for a root, in probe order: the root
+     * segment and the {@code font} folder each in lowercase or uppercase,
+     * exact first. The file stem in {@code relative} stays exact. Only the
+     * requested spelling is built.
      */
-    private static List<String> folderVariants(String root, String relative) {
-        String upperRoot = root.toUpperCase(java.util.Locale.ROOT);
-        String upperFont = "FONT" + relative.substring("font".length());
-        return List.of(
-                root + "/" + relative,
-                upperRoot + "/" + relative,
-                root + "/" + upperFont,
-                upperRoot + "/" + upperFont);
+    private static String folderVariant(String root, String relative, int variant) {
+        String rootSegment = (variant & 1) == 0 ? root : root.toUpperCase(java.util.Locale.ROOT);
+        String folder = (variant & 2) == 0 ? relative : "FONT" + relative.substring("font".length());
+        return rootSegment + "/" + folder;
     }
 
     static Metrics metrics(BufferedImage image, Properties properties, boolean alternate) {
