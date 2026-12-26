@@ -3,10 +3,10 @@
  */
 package org.soutalab.facet.core.shader;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 
 /**
  * The per-draw supply of a Lane 2 window draw, in its Vulkan-native form
@@ -66,8 +66,17 @@ public final class PackDrawData {
             // wherever it appears, the struct body included.
             new Field("entityColor", "overlay", "vec4", 336, 16));
 
-    private static final Map<String, Field> BY_PLAN_NAME = FIELDS.stream()
-            .collect(Collectors.toUnmodifiableMap(Field::planName, Function.identity()));
+    private static final Map<String, Field> BY_PLAN_NAME = byPlanName();
+
+    private static Map<String, Field> byPlanName() {
+        Map<String, Field> byPlanName = new LinkedHashMap<>(FIELDS.size() * 2);
+        for (Field field : FIELDS) {
+            if (byPlanName.putIfAbsent(field.planName(), field) != null) {
+                throw new IllegalStateException("Duplicate key " + field.planName());
+            }
+        }
+        return Collections.unmodifiableMap(byPlanName);
+    }
 
     private PackDrawData() {
     }
