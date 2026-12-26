@@ -5,7 +5,6 @@
 package org.soutalab.facet.shader.features;
 
 import java.util.List;
-import java.util.Locale;
 import java.util.function.Predicate;
 
 public enum FeatureFlags {
@@ -96,19 +95,22 @@ public enum FeatureFlags {
     }
 
     public String getHumanReadableName() {
-        String lower = name().replace('_', ' ').toLowerCase(Locale.ROOT);
-        StringBuilder out = new StringBuilder(lower.length());
+        // Flag names are fixed ASCII constants: build the title-case form
+        // in one pass over name() instead of cutting a replaced copy and
+        // a lower-cased copy of it first.
+        String name = name();
+        StringBuilder out = new StringBuilder(name.length());
         boolean cap = true;
-        for (int i = 0; i < lower.length(); i++) {
-            char c = lower.charAt(i);
-            if (c == ' ') {
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c == '_') {
                 cap = true;
-                out.append(c);
+                out.append(' ');
             } else if (cap) {
-                out.append(Character.toUpperCase(c));
+                out.append(asciiUpperCase(c));
                 cap = false;
             } else {
-                out.append(c);
+                out.append(c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c);
             }
         }
         return out.toString();
