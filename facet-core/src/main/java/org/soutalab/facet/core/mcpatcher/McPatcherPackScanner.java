@@ -69,6 +69,54 @@ public final class McPatcherPackScanner {
     }
 
     /**
+     * The property keys in natural sorted order, as the CIT-global
+     * report lists them. Plain copy + sort instead of a stream
+     * pipeline per global config file at pack load; same members,
+     * same order. Package-private so the contract test can pin it.
+     */
+    static List<String> sortedKeys(Set<String> keys) {
+        List<String> sorted = new ArrayList<>(keys);
+        Collections.sort(sorted);
+        return sorted;
+    }
+
+    /**
+     * The unimplemented CTM keys ({@code name} / {@code ctm.*}, either
+     * in any case) in natural sorted order, as the refusal names
+     * them. One plain filter loop + sort instead of a stream
+     * pipeline per CTM rule file at pack load; same predicate, same
+     * members, same order. Package-private so the contract test can
+     * pin it.
+     */
+    static List<String> unimplementedCtmKeys(Set<String> keys) {
+        List<String> unimplemented = new ArrayList<>();
+        for (String key : keys) {
+            if (key.equalsIgnoreCase("name")
+                    || key.regionMatches(true, 0, "ctm.", 0, 4)) {
+                unimplemented.add(key);
+            }
+        }
+        Collections.sort(unimplemented);
+        return unimplemented;
+    }
+
+    /**
+     * Whether every key is {@code suffix.emissive} in ASCII case, as
+     * the emissive clean-keys check ruled (an empty file is clean).
+     * Plain short-circuit loop instead of a stream pipeline per
+     * declared-suffix file at pack load. Package-private so the
+     * contract test can pin it.
+     */
+    static boolean onlySuffixEmissiveKeys(Set<String> keys) {
+        for (String key : keys) {
+            if (!asciiEqualsIgnoreCase(key, "suffix.emissive")) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * The fixed-name colormap channels in declaration order.
      * {@code Channel.values()} clones its array on every call, and the
      * scanner asked inside its pack-load loops: once per surviving
@@ -258,7 +306,7 @@ public final class McPatcherPackScanner {
                 // was invisible. Record the keys present so the caller
                 // warns once naming them; an empty file asks for nothing
                 // and stays silent. Support follows type=enchantment.
-                List<String> keys = props.asMap().keySet().stream().sorted().toList();
+                List<String> keys = sortedKeys(props.asMap().keySet());
                 if (!keys.isEmpty()) {
                     citGlobal.add("CIT global properties (" + path + ": "
                             + String.join(", ", keys)
@@ -276,11 +324,7 @@ public final class McPatcherPackScanner {
                 // refusing whole is right, but skipped() alone reaches the
                 // caller at debug only, so the pack half-applied silently.
                 // Record the reason like a CIT refusal so it warns once.
-                List<String> unimplemented = props.asMap().keySet().stream()
-                        .filter(key -> key.equalsIgnoreCase("name")
-                                || key.regionMatches(true, 0, "ctm.", 0, 4))
-                        .sorted()
-                        .toList();
+                List<String> unimplemented = unimplementedCtmKeys(props.asMap().keySet());
                 if (!unimplemented.isEmpty()) {
                     skipped.add(path);
                     refusals.put(path, "unimplemented CTM key(s) " + unimplemented);
@@ -897,8 +941,7 @@ public final class McPatcherPackScanner {
             }
             String suffix = value != null && EmissiveTextures.validSuffix(asciiTrim(value))
                     ? asciiTrim(value) : null;
-            boolean clean = props.asMap().keySet().stream()
-                    .allMatch(key -> asciiEqualsIgnoreCase(key, "suffix.emissive"));
+            boolean clean = onlySuffixEmissiveKeys(props.asMap().keySet());
             return new DeclaredSuffix(suffix, clean, value != null);
         } catch (IOException | RuntimeException e) {
             // Unreadable config: default pairing, still reported unsupported.
