@@ -35,6 +35,14 @@ public record CemPart(
         List<CemPart> submodels) {
 
     public CemPart {
+        if (index < 0) {
+            throw new IllegalArgumentException("CemPart index must not be negative: " + index);
+        }
+        if (parentIndex < -1 || parentIndex >= index) {
+            throw new IllegalArgumentException(
+                    "CemPart parentIndex must be -1 or an earlier part slot: parentIndex="
+                            + parentIndex + " index=" + index);
+        }
         boxes = List.copyOf(boxes);
         sprites = List.copyOf(sprites);
         submodels = List.copyOf(submodels);
