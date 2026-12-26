@@ -523,6 +523,18 @@ public final class FragmentRegisterPressurePass {
         boolean inBlock = false;
         for (int i = 0; i < lines.length; i++) {
             String line = lines[i];
+            // A line outside a block comment with no comment opener
+            // strips to itself: the scan below would append every
+            // character (a lone '/' or a stray "*/" included) and copy
+            // the result, so most lines of a large fragment shader paid
+            // a builder plus a copy for an identical string, in both
+            // apply() and annotateBranchTextureLoops(). Lines with an
+            // opener, and every line inside a block comment, take the
+            // scan exactly as before.
+            if (!inBlock && line.indexOf("//") < 0 && line.indexOf("/*") < 0) {
+                out[i] = line;
+                continue;
+            }
             StringBuilder sb = new StringBuilder(line.length());
             int j = 0;
             while (j < line.length()) {
