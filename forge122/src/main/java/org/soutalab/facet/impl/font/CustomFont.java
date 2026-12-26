@@ -9,7 +9,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Locale;
 import java.util.stream.Stream;
 
 /**
@@ -39,23 +38,32 @@ public final class CustomFont {
      */
     static final long MAX_FONT_BYTES = 64L << 20;
 
-    private static final List<String> EXTENSIONS = List.of(".ttf", ".otf", ".ttc");
-
     private CustomFont() {
     }
 
     /** {@return whether {@code name} carries a font file extension the loader accepts}. */
     public static boolean isFontFileName(String name) {
-        if (name == null) {
+        // Fold only the four extension characters in place instead of
+        // lower-casing a copy of the whole name for every file in the
+        // fonts-folder listing. Exact against the old ROOT lower-case:
+        // only ASCII T/O/F/C fold onto the extension letters, and a
+        // dotted capital I in the suffix expands under lower-casing,
+        // so it never landed on an extension either.
+        if (name == null || name.length() < 4) {
             return false;
         }
-        String lower = name.toLowerCase(Locale.ROOT);
-        for (String extension : EXTENSIONS) {
-            if (lower.endsWith(extension)) {
-                return true;
-            }
+        int dot = name.length() - 4;
+        if (name.charAt(dot) != '.' || asciiLower(name.charAt(dot + 2)) != 't') {
+            return false;
         }
-        return false;
+        char first = asciiLower(name.charAt(dot + 1));
+        char last = asciiLower(name.charAt(dot + 3));
+        return (first == 't' && (last == 'f' || last == 'c'))
+                || (first == 'o' && last == 'f');
+    }
+
+    private static char asciiLower(char c) {
+        return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
     }
 
     /**
