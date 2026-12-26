@@ -96,7 +96,14 @@ public interface TextureFormat {
 
         @Nullable
         public TextureFormat create(String name, @Nullable String version) {
-            Factory f = factories.get(name.toLowerCase(Locale.ROOT));
+            // Stored keys are already lower-case (register folds), so an
+            // exact hit is the same factory the folded lookup would find;
+            // only a miss pays for the locale lower-case. Both current
+            // callers pass the exact "lab-pbr" spelling.
+            Factory f = factories.get(name);
+            if (f == null) {
+                f = factories.get(name.toLowerCase(Locale.ROOT));
+            }
             return f != null ? f.create(name, version) : null;
         }
 
