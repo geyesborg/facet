@@ -45,7 +45,41 @@ public enum AlphaTestFunction {
 		// String.toUpperCase also folds Unicode case, so a long-s
 		// spelling of LESS or GL_ALWAYS landed as the canonical function
 		// instead of refusing as unknown like any mistyped name.
-		String token = asciiUpper(asciiStrip(name));
+		String trimmed = asciiStrip(name);
+		// Exact canonical spellings resolve directly: the upper-case
+		// names otherwise paid the asciiUpper scan plus valueOf, and
+		// the lower-case names allocated a builder and an upper-case
+		// copy on the way to the same valueOf. Mixed-case spellings
+		// fall through to the general path below unchanged.
+		switch (trimmed) {
+			case "NEVER", "never" -> {
+				return Optional.of(NEVER);
+			}
+			case "LESS", "less" -> {
+				return Optional.of(LESS);
+			}
+			case "EQUAL", "equal" -> {
+				return Optional.of(EQUAL);
+			}
+			case "LEQUAL", "lequal" -> {
+				return Optional.of(LEQUAL);
+			}
+			case "GREATER", "greater" -> {
+				return Optional.of(GREATER);
+			}
+			case "NOTEQUAL", "notequal" -> {
+				return Optional.of(NOTEQUAL);
+			}
+			case "GEQUAL", "gequal" -> {
+				return Optional.of(GEQUAL);
+			}
+			case "ALWAYS", "always", "GL_ALWAYS", "gl_always" -> {
+				return Optional.of(ALWAYS);
+			}
+			default -> {
+			}
+		}
+		String token = asciiUpper(trimmed);
 		if ("GL_ALWAYS".equals(token)) {
 			// shaders.properties states that GL_ALWAYS is the name to use, but I haven't verified that this actually
 			// matches the implementation... All of the other names do not have the GL_ prefix.
