@@ -104,6 +104,53 @@ class PresentFlipLatchContractTest {
         assertFalse(latch.resolve(0L, live::get));
     }
 
+    @Test
+    void anOpenRecordingKeepsItsDirectionWhenTheClientMovesOn() {
+        // The frame worker opened a recording on a borrowed present image. The client thread is already
+        // queueing the next frame: it advances the id and asks before that frame has any image.
+        FrameCoordinator coordinator = new FrameCoordinator(null, null);
+        openRecording(coordinator, true);
+        coordinator.frameId++;
+        assertTrue(coordinator.mainTargetFlipLatched(),
+                "the open recording draws into the borrowed image until it closes");
+        coordinator.frameBufferOpen = false;
+        assertFalse(coordinator.mainTargetFlipLatched(), "with no recording open the live borrow answers");
+    }
+
+    @Test
+    void queuedDrawsFollowTheImageTheirRecordingOpensWith() throws Exception {
+        // Queueing asks nothing about the direction; what the client could have read here (no borrow yet)
+        // must not reach the draws, which the worker records once the present image is acquired.
+        FrameCoordinator coordinator = new FrameCoordinator(null, null);
+        Lane2ImmediateRecorder recorder = TestInstances.allocate(Lane2ImmediateRecorder.class);
+        set(recorder, "frame", coordinator);
+        set(recorder, "frameTarget", TestInstances.allocate(GllessFrameTarget.class));
+        assertFalse(recorder.facet$currentTargetFlipped(), "nothing is borrowed while the frame is queued");
+
+        openRecording(coordinator, true);
+        assertTrue(recorder.facet$currentTargetFlipped(), "the borrowed image is stored top row first");
+        coordinator.frameBufferOpen = false;
+        openRecording(coordinator, false);
+        assertFalse(recorder.facet$currentTargetFlipped(), "the frame's own image is stored bottom row first");
+
+        for (java.lang.reflect.Field field : FullFrameRenderThread.Op.class.getDeclaredFields()) {
+            assertFalse(field.getName().toLowerCase(java.util.Locale.ROOT).contains("flip"),
+                    "a queued op cannot know the direction of an image not acquired yet: " + field.getName());
+        }
+    }
+
+    /** What the frame head does: decide the direction from the acquired image, then open the recording. */
+    private static void openRecording(FrameCoordinator coordinator, boolean borrowed) {
+        coordinator.mainTargetFlipLatch.latch(coordinator.frameId, borrowed);
+        coordinator.frameBufferOpen = true;
+    }
+
+    private static void set(Object owner, String name, Object value) throws Exception {
+        java.lang.reflect.Field field = owner.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(owner, value);
+    }
+
     private static final String ADAPTER =
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanBackendAdapter.java";
     private static final String DYNAMIC_RENDERING =

@@ -395,35 +395,6 @@ class DynamicStateIssuanceContractTest {
                         + " direct fallback draw");
     }
 
-    // #2547, fullscreen half: the flash reproduces only in fullscreen, where the main
-    // target is the borrowed present image and the flip seats (negative-height viewport,
-    // inverted front face, composite row order) are live; windowed composed present never
-    // borrows. Deferred composite/groups ops captured the target extent but not the flip
-    // value, so replay re-read the live flip latch on the worker - after the borrow could
-    // have churned - and could paint one frame with the wrong row order/viewport flip.
-    // Capture must stamp the flip value and replay must consume the stamp.
-    @Test
-    void deferredOpsStampAndReplayTheCaptureFrameFlip() throws IOException {
-        String source = read(VULKAN + "Lane2ImmediateRecorder.java");
-        String compositeCapture = methodBody(source, "void facet$compositeHudCacheFront(");
-        assertTrue(compositeCapture.contains("op.targetFlipped = this.frame.mainTargetFlipLatched()"),
-                "the composite op must stamp the capture frame's flip value");
-        String groupsCapture = methodBody(source, "boolean facet$captureDeferredGroupsOp(");
-        assertTrue(groupsCapture.contains("op.targetFlipped = this.frame.mainTargetFlipLatched()"),
-                "the groups op must stamp the capture frame's flip value");
-        String compositeReplay = methodBody(source, "void facet$replayDeferredHudComposite(");
-        assertTrue(compositeReplay.contains("boolean dstDisplayOrder = op.targetFlipped;"),
-                "composite replay must use the stamped flip value, not the live latch");
-        assertTrue(!compositeReplay.contains("mainTargetFlipLatched()"),
-                "composite replay must not re-read the live flip latch");
-        String groupsReplay = methodBody(source, "void facet$replayDeferredGroupsOp(");
-        assertTrue(groupsReplay.contains("this.replayTargetFlipped = op.targetFlipped;"),
-                "groups replay must install the stamped flip value for the flip predicate");
-        String predicate = methodBody(source, "boolean facet$currentTargetFlipped()");
-        assertTrue(predicate.contains("this.replayTargetFlipped"),
-                "the flip predicate must consult the replay stamp during deferred replay");
-    }
-
     // The pairing census: for every pipeline-creation seat that declares the front face
     // dynamic, the file named here must carry the issuance seat its draws run under. A new
     // declaring seat fails this test until its issuance seat is named - the audit that
