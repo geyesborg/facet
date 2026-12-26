@@ -460,8 +460,23 @@ public record CtmRule(
         }
     }
 
-    /** One inclusive {@code heights=} range; {@code min <= max}. */
+    /**
+     * One inclusive {@code heights=} range; {@code min <= max}. The
+     * parser files a reversed token ({@code heights=16-0}) as the
+     * range it names, so the compact constructor canonicalises the
+     * ends the same way: a directly built {@code HeightRange(16, 0)}
+     * previously kept the inverted pair, broke the documented
+     * invariant and matched no height at all, while the same range
+     * from a pack matched 0..16.
+     */
     public record HeightRange(int min, int max) {
+        public HeightRange {
+            int lo = Math.min(min, max);
+            int hi = Math.max(min, max);
+            min = lo;
+            max = hi;
+        }
+
         boolean contains(int y) {
             return y >= min && y <= max;
         }
@@ -832,8 +847,8 @@ public record CtmRule(
         }
         Integer min = parseHeight(token.substring(0, dash));
         Integer max = parseHeight(token.substring(dash + 1));
-        return min == null || max == null ? null
-                : new HeightRange(Math.min(min, max), Math.max(min, max));
+        // HeightRange canonicalises a reversed token (16-0) itself.
+        return min == null || max == null ? null : new HeightRange(min, max);
     }
 
     private static Integer parseHeight(String text) {
