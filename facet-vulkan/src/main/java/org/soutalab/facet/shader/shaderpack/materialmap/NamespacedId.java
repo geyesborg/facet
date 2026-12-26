@@ -16,6 +16,23 @@ public class NamespacedId {
 	private final String name;
 
 	public NamespacedId(String combined) {
+		// The common pack spelling already names the default namespace
+		// exactly (or leaves it empty), and both normalise to the
+		// "minecraft" constant: take it directly instead of substringing
+		// the namespace out and rescanning it for uppercase on every id
+		// parsed at pack load. Any other namespace spelling (mixed case
+		// included) takes the general path below unchanged.
+		if (combined.startsWith("minecraft:")) {
+			namespace = "minecraft";
+			name = normalise(combined.substring("minecraft:".length()));
+			return;
+		}
+		if (combined.startsWith(":")) {
+			namespace = "minecraft";
+			name = normalise(combined.substring(1));
+			return;
+		}
+
 		int colonIdx = combined.indexOf(':');
 
 		if (colonIdx == -1) {
