@@ -470,7 +470,7 @@ public final class StaticBeBaker {
                 List.of(head ? model.headPiece : model.footPiece), mat, MODEL_SCALE);
         // The atlas leaves the joining face transparent. Preserve the inside of
         // the slab that can be seen through that face in the TESR draw.
-        quads.addAll(quads.stream().map(StaticBeModelHarvest.Quad::backFace).toList());
+        StaticBeModelHarvest.addBackFaces(quads);
         quads.addAll(StaticBeModelHarvest.harvest(List.of(model.legs), mat, MODEL_SCALE));
         return quads;
     }
