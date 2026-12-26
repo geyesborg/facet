@@ -27,6 +27,22 @@ public record DrawCommand(
         if (!indexed && vertexCount == 0) {
             throw new IllegalArgumentException("an unindexed draw needs at least one vertex");
         }
+        // Indexed and the counts are one fact, not two: the sink branches
+        // on indexed and reads only that half (vkCmdDrawIndexed vs
+        // vkCmdDraw), and the factories zero the unused half, so a direct
+        // construction carrying the other half's values froze into draw
+        // tables as a command that draws one thing while keying dedupe /
+        // census maps as another. Refuse it where it is built.
+        if (indexed && (vertexCount != 0 || firstVertex != 0)) {
+            throw new IllegalArgumentException(
+                    "an indexed draw carries no vertexCount/firstVertex, got "
+                            + vertexCount + "/" + firstVertex);
+        }
+        if (!indexed && (indexCount != 0 || firstIndex != 0 || vertexOffset != 0)) {
+            throw new IllegalArgumentException(
+                    "an unindexed draw carries no indexCount/firstIndex/vertexOffset, got "
+                            + indexCount + "/" + firstIndex + "/" + vertexOffset);
+        }
     }
 
     public static DrawCommand draw(int vertexCount, int firstVertex) {
