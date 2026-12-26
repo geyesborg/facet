@@ -2,6 +2,8 @@ package org.soutalab.facet.shader.shaderpack.option;
 
 import org.soutalab.facet.shader.shaderpack.include.AbsolutePackPath;
 
+import java.util.Objects;
+
 /**
  * Encapsulates a single location of an option.
  */
@@ -10,7 +12,10 @@ public class OptionLocation {
     private final int lineIndex;
 
     public OptionLocation(AbsolutePackPath filePath, int lineIndex) {
-        this.filePath = filePath;
+        this.filePath = Objects.requireNonNull(filePath, "filePath");
+        if (lineIndex < 0) {
+            throw new IllegalArgumentException("lineIndex must not be negative: " + lineIndex);
+        }
         this.lineIndex = lineIndex;
     }
 
