@@ -1613,6 +1613,13 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
      * own recording).
      */
     private long openMainGeneration;
+    /** Whether the HUD cache was capturing when the held instance opened; the other kind never joins it. */
+    private boolean openMainCapturing;
+    /**
+     * The HUD cache face the held instance draws into, or null when it draws into the frame itself. The face
+     * is owned and GL-ordered, so nothing drawn into it takes the borrowed present image's flip.
+     */
+    private DirectGlFrameBridge.HudCapture openMainCapture;
 
     /**
      * Joins the main instance already held open on {@code cmd} for the published {@code main}
@@ -1626,7 +1633,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             return;
         }
         FrameCoordinator.applyWaitingMainClearAny(cmd);
-        if (this.openMainCmd == cmd && this.openMainTarget == main
+        boolean capturing = DirectGlFrameBridge.hudCaptureActive();
+        if (this.openMainCmd == cmd && this.openMainTarget == main && this.openMainCapturing == capturing
                 && this.openMainGeneration == DirectGlFrameBridge.frameGeneration()) {
             applyDeferredMainDepthClearIfAny(cmd, stack, main);
             return;
@@ -1636,6 +1644,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         this.dynamicStateLedger.invalidate();
         this.openMainCmd = cmd;
         this.openMainTarget = main;
+        this.openMainCapturing = capturing;
         this.openMainGeneration = DirectGlFrameBridge.frameGeneration();
         applyDeferredMainDepthClearIfAny(cmd, stack, main);
     }
@@ -1919,6 +1928,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         }
         this.openMainCmd = null;
         this.openMainTarget = null;
+        this.openMainCapturing = false;
+        this.openMainCapture = null;
         this.openMainGeneration = 0L;
     }
 
@@ -1941,6 +1952,9 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         if (main == null) {
             return;
         }
+        DirectGlFrameBridge.HudCapture capture = DirectGlFrameBridge.openHudCapture(cmd, stack, main);
+        this.openMainCapture = capture;
+        ActiveRenderTargets drawn = capture == null ? main : capture.targets();
         // LOAD in the next rendering instance must see the previous instance's STORE.
         long stages = VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT
                 | VK13.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
@@ -1953,26 +1967,30 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         // Trusted-array build (#1822): the stream + intermediate list shape paid a
         // second backing array in the record's defensive copy on every resume.
-        List<ActiveRenderTargets.RenderTargetView> mainColors = main.colorAttachments();
+        ActiveRenderTargets.LoadOp load = capture != null && capture.needsClear()
+                ? ActiveRenderTargets.LoadOp.CLEAR : ActiveRenderTargets.LoadOp.LOAD;
+        List<ActiveRenderTargets.RenderTargetView> mainColors = drawn.colorAttachments();
         ActiveRenderTargets.RenderTargetView[] resumedColors =
                 new ActiveRenderTargets.RenderTargetView[mainColors.size()];
         for (int i = 0; i < resumedColors.length; i++) {
-            resumedColors[i] = loadView(mainColors.get(i));
+            resumedColors[i] = loadView(mainColors.get(i), load);
         }
         ActiveRenderTargets resumed = new ActiveRenderTargets(
                 ActiveRenderTargets.immutableColorList(resumedColors, resumedColors.length),
-                main.depthAttachment() == null ? null : loadView(main.depthAttachment()),
-                main.width(), main.height());
-        DirectGlFrameBridge.MainImages images = DirectGlFrameBridge.mainImages();
+                drawn.depthAttachment() == null ? null : loadView(drawn.depthAttachment(), load),
+                drawn.width(), drawn.height());
+        DirectGlFrameBridge.MainImages images = capture == null
+                ? DirectGlFrameBridge.mainImages() : capture.images();
         VulkanDynamicRendering.beginRendering(cmd, stack, resumed, null, 1.0f, 0,
                 images == null ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : images.colorLayout(),
                 images == null ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : images.depthLayout(),
                 images != null && images.stencilAttached());
     }
 
-    private static ActiveRenderTargets.RenderTargetView loadView(ActiveRenderTargets.RenderTargetView view) {
+    private static ActiveRenderTargets.RenderTargetView loadView(ActiveRenderTargets.RenderTargetView view,
+                                                                 ActiveRenderTargets.LoadOp load) {
         return new ActiveRenderTargets.RenderTargetView(view.imageViewHandle(), view.format(),
-                ActiveRenderTargets.LoadOp.LOAD, view.storeOp());
+                load, view.storeOp());
     }
 
     // The side bracket's dependency shape (bundle K, R-229): a side image's consumers are its
@@ -2115,7 +2133,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         // the guest's GL-order viewport and scissor convert to the image's display order.
         // An offscreen draw (renderTargetId != 0) keeps the positive form and (+1, 0) even
         // during a borrowed frame: its FBO image is owned and stays in GL order.
-        boolean flip = mainTarget && FrameCoordinator.mainTargetFlipLatchedAny();
+        // A draw captured by the HUD cache keeps it too, for the same reason.
+        boolean flip = mainTarget && this.openMainCapture == null && FrameCoordinator.mainTargetFlipLatchedAny();
         int frameHeight = targets.height();
         int vpWidth = state.viewportWidth() > 0 ? state.viewportWidth() : targets.width();
         int vpHeight = state.viewportHeight() > 0 ? state.viewportHeight() : targets.height();
@@ -3916,14 +3935,6 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         if (x0 >= x1 || y0 >= y1) {
             return;
         }
-        if (framebufferId == 0 && FrameCoordinator.mainTargetFlipLatchedAny()) {
-            // P21: the borrowed image is display order and the clear rectangle (the guest's
-            // GL scissor box) is GL order: convert its Y to display rows. The full-frame
-            // rectangle is its own conversion and passes through unchanged in effect.
-            int displayY = PresentFlip.flipY(targets.height(), y0, y1 - y0);
-            y1 = displayY + (y1 - y0);
-            y0 = displayY;
-        }
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkClearAttachment.Buffer attachments = VkClearAttachment.calloc(count, stack);
@@ -3938,11 +3949,6 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 attachments.get(colorCount).aspectMask(depthStencil).clearValue().depthStencil()
                         .set(spec.depth(), spec.stencil());
             }
-            VkClearRect.Buffer rectangles = VkClearRect.calloc(1, stack);
-            VkClearRect rect = rectangles.get(0).baseArrayLayer(0).layerCount(1);
-            rect.rect().offset().set(x0, y0);
-            rect.rect().extent().set(x1 - x0, y1 - y0);
-
             if (fbo != null) {
                 closeOpenMainRendering(cmd);
                 beginSideRendering(cmd, stack, fbo, targets);
@@ -3951,7 +3957,19 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 // A main-target clear names the same target as the coalesced bracket:
                 // it joins the held instance when one is open for this recording.
                 ensureMainRendering(cmd, stack, main);
+                if (this.openMainCapture == null && FrameCoordinator.mainTargetFlipLatchedAny()) {
+                    // P21: the borrowed image is display order and the clear rectangle (the guest's
+                    // GL scissor box) is GL order: convert its Y to display rows. The full-frame
+                    // rectangle is its own conversion and passes through unchanged in effect.
+                    int displayY = PresentFlip.flipY(targets.height(), y0, y1 - y0);
+                    y1 = displayY + (y1 - y0);
+                    y0 = displayY;
+                }
             }
+            VkClearRect.Buffer rectangles = VkClearRect.calloc(1, stack);
+            VkClearRect rect = rectangles.get(0).baseArrayLayer(0).layerCount(1);
+            rect.rect().offset().set(x0, y0);
+            rect.rect().extent().set(x1 - x0, y1 - y0);
             try {
                 if (maskedColor || maskedStencil) {
                     if (this.maskedClearDraw == null) {
@@ -4013,8 +4031,9 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             return;
         }
         ActiveRenderTargets main = DirectGlFrameBridge.mainTargets();
-        FboRec src = srcId == 0 ? mainFramebuffer(main) : this.framebuffers.get(srcId);
-        FboRec dst = dstId == 0 ? mainFramebuffer(main) : this.framebuffers.get(dstId);
+        DirectGlFrameBridge.MainImages mainImages = DirectGlFrameBridge.mainImages();
+        FboRec src = srcId == 0 ? mainFramebuffer(main, mainImages) : this.framebuffers.get(srcId);
+        FboRec dst = dstId == 0 ? mainFramebuffer(main, mainImages) : this.framebuffers.get(dstId);
         if (src == null || dst == null) {
             return;
         }
@@ -4024,19 +4043,31 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 aspectMask, linearFilter, src.targets, dst.targets)) {
             return;
         }
-        // P21: exactly one side borrowed (FBO 0 over a live borrow) means the two images
-        // disagree about row order: the borrowed side's GL-order Y endpoints convert to
-        // display order, and the transfer must run as a blit - a plain copy cannot flip.
-        // Both sides borrowed is the same image (refused below as a self-blit); neither
-        // borrowed is the GL-order pair the straight conversion already serves.
-        boolean srcBorrowed = srcId == 0 && FrameCoordinator.mainTargetFlipLatchedAny();
-        boolean dstBorrowed = dstId == 0 && FrameCoordinator.mainTargetFlipLatchedAny();
-        boolean forceBlit = srcBorrowed != dstBorrowed;
-        if (forceBlit) {
-            facet$flipBlitRegionYInto(region, srcBorrowed, dstBorrowed,
-                    src.targets.height(), dst.targets.height());
-        }
         try (MemoryStack stack = MemoryStack.stackPush()) {
+            boolean captured = false;
+            if (dstId == 0 && srcId != 0 && DirectGlFrameBridge.hudCaptureActive()) {
+                // A blit onto the main target while the HUD cache captures belongs in the cache, like a
+                // draw. The instance is opened first because opening it settles the clear a new rebuild
+                // owes the face; the transfer below closes it again.
+                ensureMainRendering(cmd, stack, main);
+                DirectGlFrameBridge.HudCapture capture = this.openMainCapture;
+                if (capture != null) {
+                    dst = mainFramebuffer(capture.targets(), capture.images());
+                    captured = true;
+                }
+            }
+            // P21: exactly one side borrowed (FBO 0 over a live borrow) means the two images
+            // disagree about row order: the borrowed side's GL-order Y endpoints convert to
+            // display order, and the transfer must run as a blit - a plain copy cannot flip.
+            // Both sides borrowed is the same image (refused below as a self-blit); neither
+            // borrowed is the GL-order pair the straight conversion already serves.
+            boolean srcBorrowed = srcId == 0 && FrameCoordinator.mainTargetFlipLatchedAny();
+            boolean dstBorrowed = dstId == 0 && !captured && FrameCoordinator.mainTargetFlipLatchedAny();
+            boolean forceBlit = srcBorrowed != dstBorrowed;
+            if (forceBlit) {
+                facet$flipBlitRegionYInto(region, srcBorrowed, dstBorrowed,
+                        src.targets.height(), dst.targets.height());
+            }
             boolean hasColor = facet$blitTransferInto(this.blitColorScratch, cmd, stack, src.color, dst.color,
                     region, VK10.VK_IMAGE_ASPECT_COLOR_BIT, forceBlit);
             boolean hasDepthStencil = facet$blitTransferInto(this.blitDepthStencilScratch, cmd, stack, src.depth,
@@ -4052,8 +4083,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         }
     }
 
-    private static FboRec mainFramebuffer(ActiveRenderTargets main) {
-        DirectGlFrameBridge.MainImages images = DirectGlFrameBridge.mainImages();
+    private static FboRec mainFramebuffer(ActiveRenderTargets main, DirectGlFrameBridge.MainImages images) {
         if (main == null || images == null) {
             return null;
         }
