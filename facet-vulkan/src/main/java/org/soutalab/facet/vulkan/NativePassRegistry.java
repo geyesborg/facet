@@ -99,6 +99,16 @@ public final class NativePassRegistry {
             if (pushBytes < 0) {
                 throw new IllegalArgumentException("pushBytes must be >= 0, got " + pushBytes);
             }
+            // pushBytes reaches VkPushConstantRange.size raw
+            // (FullscreenPassPipeline), where Vulkan requires the size to
+            // be a multiple of 4; refuse an unaligned count here, where
+            // the state is frozen, instead of at pipeline-layout
+            // creation. The size ceiling itself is the selected device's
+            // maxPushConstantsSize, so no fixed cap belongs here.
+            if ((pushBytes & 3) != 0) {
+                throw new IllegalArgumentException(
+                        "pushBytes must be a multiple of 4, got " + pushBytes);
+            }
             // depthCompareOp reaches VkPipelineDepthStencilStateCreateInfo
             // raw (FullscreenPassPipeline), where only the VkCompareOp
             // range is valid; refuse anything outside it here, where the
