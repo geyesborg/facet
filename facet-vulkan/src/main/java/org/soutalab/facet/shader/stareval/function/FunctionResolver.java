@@ -12,7 +12,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Supplier;
-import java.util.stream.Collectors;
 
 public class FunctionResolver {
 	private final Map<String, Map<Type, List<TypedFunction>>> functions;
@@ -98,20 +97,25 @@ public class FunctionResolver {
 				overloads.putAll(normal);
 
 			Map<Type, List<Supplier<? extends TypedFunction>>> dynamic = this.dynamicFunctions.get(name);
-			if (dynamic != null)
-				overloads.putAll(
-					dynamic
-						.entrySet()
-						.stream()
-						.collect(Collectors.toMap(
-								Map.Entry::getKey,
-								entry -> entry.getValue()
-									.stream()
-									.map(Supplier::get)
-									.collect(Collectors.toList())
-							)
-						)
-				);
+			if (dynamic != null) {
+				// Fill each overload list directly, presized, in registration
+				// order: the stream form collected into a HashMap first, so
+				// dynamic-only return types printed in hash order instead of
+				// the registration order the frozen tables keep. A dynamic
+				// entry still replaces a normal entry of the same type in
+				// place, suppliers still run once each in order, and a
+				// throwing supplier still stops the log before this name
+				// prints anything.
+				for (Map.Entry<Type, List<Supplier<? extends TypedFunction>>> entry
+						: dynamic.entrySet()) {
+					List<Supplier<? extends TypedFunction>> suppliers = entry.getValue();
+					List<TypedFunction> materialized = new ArrayList<>(suppliers.size());
+					for (Supplier<? extends TypedFunction> supplier : suppliers) {
+						materialized.add(supplier.get());
+					}
+					overloads.put(entry.getKey(), materialized);
+				}
+			}
 
 			for (Map.Entry<Type, List<TypedFunction>> returnTypeOverloads : overloads.entrySet()) {
 				for (TypedFunction typedFunction : returnTypeOverloads.getValue()) {
