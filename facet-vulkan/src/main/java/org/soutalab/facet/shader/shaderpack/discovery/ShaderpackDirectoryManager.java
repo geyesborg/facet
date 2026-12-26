@@ -8,8 +8,10 @@ import java.nio.file.FileSystem;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.ZipError;
@@ -66,18 +68,30 @@ public class ShaderpackDirectoryManager {
 		// We also ignore chat formatting characters when sorting - some shader packs include chat
 		// formatting in the file name so that they have fancy text when displayed in the shaders list.
 		Comparator<String> baseComparator = String.CASE_INSENSITIVE_ORDER.thenComparing(Comparator.naturalOrder());
-		Comparator<String> comparator = (a, b) -> {
-			a = removeFormatting(a);
-			b = removeFormatting(b);
-
-			return baseComparator.compare(a, b);
-		};
-
+		List<String> names;
 		try (Stream<Path> list = Files.list(root)) {
-			return list.filter(this::isValidShaderpack)
+			names = list.filter(this::isValidShaderpack)
 				.map(path -> path.getFileName().toString())
-				.sorted(comparator).collect(Collectors.toList());
+				.collect(Collectors.toList());
 		}
+
+		// Strip the formatting once per name instead of inside the
+		// comparator, where every comparison re-stripped both names
+		// (two char arrays and a string each, O(n log n) times for a
+		// list refresh). The sort keys and their comparison are the
+		// same, and the sort is stable, so ties keep list order
+		// exactly as the comparator version left them.
+		List<String[]> keyed = new ArrayList<>(names.size());
+		for (String name : names) {
+			keyed.add(new String[] {removeFormatting(name), name});
+		}
+		keyed.sort((a, b) -> baseComparator.compare(a[0], b[0]));
+
+		List<String> sorted = new ArrayList<>(names.size());
+		for (String[] entry : keyed) {
+			sorted.add(entry[1]);
+		}
+		return sorted;
 	}
 
 	/**
@@ -163,6 +177,11 @@ public class ShaderpackDirectoryManager {
 	 * Straightforward method to use section-sign based chat formatting from a String
 	 */
 	private static String removeFormatting(String formatted) {
+		if (formatted.indexOf('\u00a7') < 0) {
+			// Most pack names carry no formatting: hand the name back
+			// instead of copying it through two char arrays.
+			return formatted;
+		}
 		char[] original = formatted.toCharArray();
 		char[] cleaned = new char[original.length];
 		int c = 0;
