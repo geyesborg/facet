@@ -184,19 +184,63 @@ public class GlslTransformUtils {
      */
     public static String restoreReservedWords(String source, int targetVersion) {
         // Every restore target starts with the renamed prefix, so a source
-        // without it matched none of the replaces below and only paid for
-        // two to four full scans of the shader.
-        if (!source.contains(RENAMED_PREFIX)) {
+        // without it matched none of the replaces this used to run and only
+        // paid for two to four full scans of the shader. One pass now finds
+        // each prefix and restores the word after it, instead of rescanning
+        // the whole shader once per word. "sampler" is tried before
+        // "sample" because the latter is a prefix of it, and the doubled
+        // prefix before "sampler" restores too: the old sampler pass turned
+        // prefix+prefix+"sampler" into prefix+"sampler", which the sample
+        // pass then matched as prefix+"sample" plus the trailing "r".
+        // A prefix with no restorable word after it is left as written, and
+        // a source with nothing to restore is returned untouched.
+        int from = source.indexOf(RENAMED_PREFIX);
+        if (from < 0) {
             return source;
         }
-        source = source.replace(RENAMED_PREFIX + "texture", "texture");
-        source = source.replace(RENAMED_PREFIX + "new", "new");
-        if (targetVersion < RESERVED_FROM_VERSION) {
-            // "sampler" first: the "sample" rename is a prefix of it.
-            source = source.replace(RENAMED_PREFIX + "sampler", "sampler");
-            source = source.replace(RENAMED_PREFIX + "sample", "sample");
+        final boolean restoreSample = targetVersion < RESERVED_FROM_VERSION;
+        StringBuilder out = null;
+        int copied = 0;
+        while (true) {
+            final int at = source.indexOf(RENAMED_PREFIX, from);
+            if (at < 0) {
+                break;
+            }
+            final int wordAt = at + RENAMED_PREFIX.length();
+            String word = null;
+            int consume = 0;
+            if (source.startsWith("texture", wordAt)) {
+                word = "texture";
+                consume = RENAMED_PREFIX.length() + word.length();
+            } else if (source.startsWith("new", wordAt)) {
+                word = "new";
+                consume = RENAMED_PREFIX.length() + word.length();
+            } else if (restoreSample && source.startsWith("sampler", wordAt)) {
+                word = "sampler";
+                consume = RENAMED_PREFIX.length() + word.length();
+            } else if (restoreSample && source.startsWith("sample", wordAt)) {
+                word = "sample";
+                consume = RENAMED_PREFIX.length() + word.length();
+            } else if (restoreSample
+                    && source.startsWith(RENAMED_PREFIX + "sampler", wordAt)) {
+                word = "sampler";
+                consume = 2 * RENAMED_PREFIX.length() + word.length();
+            }
+            if (word == null) {
+                from = at + 1;
+                continue;
+            }
+            if (out == null) {
+                out = new StringBuilder(source.length());
+            }
+            out.append(source, copied, at).append(word);
+            copied = at + consume;
+            from = copied;
         }
-        return source;
+        if (out == null) {
+            return source;
+        }
+        return out.append(source, copied, source.length()).toString();
     }
 
     /** Restore renamed reserved words in place so the tree prints the original identifiers. */
