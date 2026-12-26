@@ -64,15 +64,20 @@ public class FunctionResolver {
 		if (dynamic != null) {
 			List<Supplier<? extends TypedFunction>> p = dynamic.get(returnType);
 			if (p != null) {
-				List<? extends TypedFunction> uDynamic = p.stream().map(Supplier::get).collect(Collectors.toList());
-				if (u == null) {
-					u = uDynamic;
-				} else {
-					List<TypedFunction> newU = new ArrayList<>(u.size() + uDynamic.size());
-					newU.addAll(u);
-					newU.addAll(uDynamic);
-					u = newU;
+				// Fill the result list directly, presized: the stream form
+				// built a collected intermediate list on every resolve, and
+				// copied it again into the merged list when normal overloads
+				// existed. Suppliers still run once each, in order, and a
+				// throwing supplier still stops the resolve there.
+				List<TypedFunction> merged =
+						new ArrayList<>((u == null ? 0 : u.size()) + p.size());
+				if (u != null) {
+					merged.addAll(u);
 				}
+				for (Supplier<? extends TypedFunction> supplier : p) {
+					merged.add(supplier.get());
+				}
+				u = merged;
 			}
 
 		}
