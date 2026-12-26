@@ -22,11 +22,13 @@ public final class AtlasSpriteIndex {
     // stays distinct from never-asked.
     private final Reference2IntOpenHashMap<TextureAtlasSprite> indices = new Reference2IntOpenHashMap<>();
     private final Reference2IntOpenHashMap<TextureAtlasSprite> cells = new Reference2IntOpenHashMap<>();
-    private final java.util.List<TextureAtlasSprite> byIndex = new java.util.ArrayList<>();
+    // Read without the monitor by the mesh workers (per quad) and the render thread (per
+    // frame): an entry is stored before nextIndex, the volatile count that publishes it.
+    private volatile TextureAtlasSprite[] byIndex = new TextureAtlasSprite[64];
     private volatile boolean[] opaqueByIndex = new boolean[0];
-    private int atlasWidthPx;
-    private int atlasHeightPx;
-    private int nextIndex;
+    private volatile int atlasWidthPx;
+    private volatile int atlasHeightPx;
+    private volatile int nextIndex;
 
     public AtlasSpriteIndex() {
         indices.defaultReturnValue(0);
@@ -48,12 +50,14 @@ public final class AtlasSpriteIndex {
         if (existing != 0) {
             return existing;
         }
-        int index = ++nextIndex;
+        int index = nextIndex + 1;
         indices.put(sprite, index);
-        while (byIndex.size() <= index) {
-            byIndex.add(null);
+        TextureAtlasSprite[] sprites = byIndex;
+        if (index >= sprites.length) {
+            sprites = java.util.Arrays.copyOf(sprites, sprites.length * 2);
+            byIndex = sprites;
         }
-        byIndex.set(index, sprite);
+        sprites[index] = sprite;
         boolean opaque = computeSpriteOpaque(sprite);
         boolean[] table = opaqueByIndex;
         if (index >= table.length) {
@@ -63,6 +67,7 @@ public final class AtlasSpriteIndex {
         } else {
             table[index] = opaque;
         }
+        nextIndex = index;
         return index;
     }
 
@@ -107,8 +112,7 @@ public final class AtlasSpriteIndex {
     public synchronized int[] cellTable() {
         int[] table = new int[nextIndex + 1];
         for (int i = 1; i <= nextIndex; i++) {
-            TextureAtlasSprite sprite = i < byIndex.size() ? byIndex.get(i) : null;
-            table[i] = sprite != null ? cellFor(sprite) : 0;
+            table[i] = cellFor(byIndex[i]);
         }
         return table;
     }
@@ -122,24 +126,37 @@ public final class AtlasSpriteIndex {
      */
     public synchronized float[] rectTable() {
         float[] table = new float[(nextIndex + 1) * 4];
-        if (atlasWidthPx > 0 && atlasHeightPx > 0) {
-            table[2] = 16.0f / atlasWidthPx;
-            table[3] = 16.0f / atlasHeightPx;
-        } else {
-            table[2] = 1.0f;
-            table[3] = 1.0f;
-        }
-        for (int i = 1; i <= nextIndex; i++) {
-            TextureAtlasSprite sprite = i < byIndex.size() ? byIndex.get(i) : null;
-            if (sprite == null) {
-                continue;
-            }
-            table[i * 4] = sprite.getMinU();
-            table[i * 4 + 1] = sprite.getMinV();
-            table[i * 4 + 2] = sprite.getMaxU() - sprite.getMinU();
-            table[i * 4 + 3] = sprite.getMaxV() - sprite.getMinV();
+        for (int i = 0; i <= nextIndex; i++) {
+            writeRect(i, table, i * 4);
         }
         return table;
+    }
+
+    /**
+     * Writes the {@link #rectTable()} entry of one index into {@code out[0..3]}; an index outside
+     * the table answers entry 0. Asked per general quad by the mesh workers, so it takes neither
+     * the monitor nor a copy of the table.
+     */
+    public void rectInto(int index, float[] out) {
+        writeRect(index > 0 && index <= nextIndex ? index : 0, out, 0);
+    }
+
+    private void writeRect(int index, float[] out, int at) {
+        if (index == 0) {
+            int width = atlasWidthPx;
+            int height = atlasHeightPx;
+            boolean sized = width > 0 && height > 0;
+            out[at] = 0.0f;
+            out[at + 1] = 0.0f;
+            out[at + 2] = sized ? 16.0f / width : 1.0f;
+            out[at + 3] = sized ? 16.0f / height : 1.0f;
+            return;
+        }
+        TextureAtlasSprite sprite = byIndex[index];
+        out[at] = sprite.getMinU();
+        out[at + 1] = sprite.getMinV();
+        out[at + 2] = sprite.getMaxU() - sprite.getMinU();
+        out[at + 3] = sprite.getMaxV() - sprite.getMinV();
     }
 
     /**
@@ -237,8 +254,8 @@ public final class AtlasSpriteIndex {
         return packed;
     }
 
-    public synchronized int size() {
-        return indices.size();
+    public int size() {
+        return nextIndex;
     }
 
     /** The index assigned to the sprite, or -1 when it was never registered; never registers. */
@@ -251,8 +268,8 @@ public final class AtlasSpriteIndex {
     }
 
     /** The sprite registered at {@code index}, or null when the index is unassigned. */
-    public synchronized TextureAtlasSprite spriteAt(int index) {
-        return index >= 0 && index < byIndex.size() ? byIndex.get(index) : null;
+    public TextureAtlasSprite spriteAt(int index) {
+        return index > 0 && index <= nextIndex ? byIndex[index] : null;
     }
 
     /** A snapshot of the registered sprites' icon names by index (entry 0 is null). */
