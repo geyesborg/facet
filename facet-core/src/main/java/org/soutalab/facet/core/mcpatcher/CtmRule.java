@@ -742,7 +742,22 @@ public record CtmRule(
      * returning one made every named random rule resolve to no tile.
      */
     public int randomSlot(int x, int y, int z, int face, long seed) {
-        int groupedFace = face < 0 ? 0 : face / symmetry;
+        // A scanner-installed rule always carries its tiles/weights tables, a
+        // symmetry divisor of 1, 2 or 6 (symmetryDivisor) and a randomLoops in
+        // [0, MAX_RANDOM_LOOPS] (the scanner refuses the rule whole outside
+        // it). A directly built rule can desync every one of those - the test
+        // dummies already build symmetry 0 with null weights - and this seat
+        // then divided by that zero, dereferenced the null table, silently
+        // read a negative loop count as 0, or paid an unbounded hash loop per
+        // pick. Mirror the scanner instead: no table or an out-of-range loop
+        // count picks nothing, and a divisor the grammar never produces reads
+        // as 1 (faces distinct), exactly as an unknown symmetry= keyword does.
+        if (weights == null || tiles == null
+                || randomLoops < 0 || randomLoops > MAX_RANDOM_LOOPS) {
+            return TileRange.SKIP;
+        }
+        int divisor = symmetry == 2 || symmetry == 6 ? symmetry : 1;
+        int groupedFace = face < 0 ? 0 : face / divisor;
         int slot = WeightedRandomPicker.pickForPosition(weights, x, y, z, groupedFace, seed, randomLoops);
         return slot < 0 || slot >= tiles.size() ? TileRange.SKIP : slot;
     }
