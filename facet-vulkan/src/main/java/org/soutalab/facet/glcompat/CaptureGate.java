@@ -92,10 +92,50 @@ public final class CaptureGate {
 
     static boolean detectFromMaps(List<String> mapLines) {
         for (int i = 0; i < mapLines.size(); i++) {
-            final String line = mapLines.get(i).toLowerCase(Locale.ROOT);
-            for (String lib : CAPTURE_LIBS) {
-                if (line.contains(lib)) return true;
+            final String line = mapLines.get(i);
+            // Scan in place instead of lower-casing every maps line
+            // (thousands of them at startup) to look for four ASCII
+            // library names. An ASCII case-insensitive hit is a hit
+            // the old lower-cased contains would also find, since
+            // toLowerCase folds those same ASCII letters. A line
+            // with no ASCII hit but a non-ASCII character keeps the
+            // old path, so any Unicode fold into a library name
+            // still resolves exactly as before.
+            boolean nonAscii = false;
+            for (int j = 0; j < line.length(); j++) {
+                if (line.charAt(j) > 0x7f) {
+                    nonAscii = true;
+                    break;
+                }
             }
+            for (String lib : CAPTURE_LIBS) {
+                if (containsAsciiIgnoreCase(line, lib)) return true;
+            }
+            if (nonAscii) {
+                final String folded = line.toLowerCase(Locale.ROOT);
+                for (String lib : CAPTURE_LIBS) {
+                    if (folded.contains(lib)) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean containsAsciiIgnoreCase(String line, String lib) {
+        final int last = line.length() - lib.length();
+        for (int start = 0; start <= last; start++) {
+            boolean match = true;
+            for (int j = 0; j < lib.length(); j++) {
+                char c = line.charAt(start + j);
+                if (c >= 'A' && c <= 'Z') {
+                    c = (char) (c + ('a' - 'A'));
+                }
+                if (c != lib.charAt(j)) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) return true;
         }
         return false;
     }
