@@ -138,9 +138,9 @@ public enum FeatureFlags {
             return UNKNOWN;
         }
         // Packs write the canonical upper-case spellings exactly: resolve
-        // those without the upper-case copy below. Every other spelling
+        // those without the folded matching below. Every other spelling
         // (lower/mixed case, the one-L alias, unknown, Unicode) falls
-        // through to the folded lookup unchanged.
+        // through to that matching unchanged.
         switch (value) {
             case "SEPARATE_HARDWARE_SAMPLERS" -> {
                 return SEPARATE_HARDWARE_SAMPLERS;
@@ -182,17 +182,46 @@ public enum FeatureFlags {
                 // Fall through to the folded lookup.
             }
         }
-        // Flag names are ASCII: fold ASCII case only, so a long-s or
+        // Flag names are ASCII: match ASCII case only, so a long-s or
         // dotless-i spelling reads unrecognised (UNKNOWN) instead of
-        // canonicalising to a usable flag.
-        if (asciiEqualsIgnoreCase(value, "TESSELATION_SHADERS")) {
-            value = "TESSELLATION_SHADERS";
+        // canonicalising to a usable flag. Matching the names directly
+        // needs neither the upper-case copy nor a valueOf throw/catch
+        // for every lower/mixed-case, alias or unknown spelling.
+        if (asciiEqualsIgnoreCase(value, "SEPARATE_HARDWARE_SAMPLERS")) {
+            return SEPARATE_HARDWARE_SAMPLERS;
         }
-        try {
-            return FeatureFlags.valueOf(asciiUpperCase(value));
-        } catch (IllegalArgumentException e) {
-            return UNKNOWN;
+        if (asciiEqualsIgnoreCase(value, "PER_BUFFER_BLENDING")) {
+            return PER_BUFFER_BLENDING;
         }
+        if (asciiEqualsIgnoreCase(value, "COMPUTE_SHADERS")) {
+            return COMPUTE_SHADERS;
+        }
+        if (asciiEqualsIgnoreCase(value, "ENTITY_TRANSLUCENT")) {
+            return ENTITY_TRANSLUCENT;
+        }
+        if (asciiEqualsIgnoreCase(value, "BLOCK_EMISSION_ATTRIBUTE")) {
+            return BLOCK_EMISSION_ATTRIBUTE;
+        }
+        if (asciiEqualsIgnoreCase(value, "CUSTOM_IMAGES")) {
+            return CUSTOM_IMAGES;
+        }
+        if (asciiEqualsIgnoreCase(value, "SSBO")) {
+            return SSBO;
+        }
+        if (asciiEqualsIgnoreCase(value, "HIGHER_SHADOWCOLOR")) {
+            return HIGHER_SHADOWCOLOR;
+        }
+        if (asciiEqualsIgnoreCase(value, "TESSELLATION_SHADERS")
+                || asciiEqualsIgnoreCase(value, "TESSELATION_SHADERS")) {
+            return TESSELLATION_SHADERS;
+        }
+        if (asciiEqualsIgnoreCase(value, "REVERSED_CULLING")) {
+            return REVERSED_CULLING;
+        }
+        if (asciiEqualsIgnoreCase(value, "CAN_DISABLE_WEATHER")) {
+            return CAN_DISABLE_WEATHER;
+        }
+        return UNKNOWN;
     }
 
     private static boolean asciiEqualsIgnoreCase(String value, String ascii) {
@@ -205,14 +234,6 @@ public enum FeatureFlags {
             }
         }
         return true;
-    }
-
-    private static String asciiUpperCase(String value) {
-        StringBuilder out = new StringBuilder(value.length());
-        for (int i = 0; i < value.length(); i++) {
-            out.append(asciiUpperCase(value.charAt(i)));
-        }
-        return out.toString();
     }
 
     private static char asciiUpperCase(char c) {
