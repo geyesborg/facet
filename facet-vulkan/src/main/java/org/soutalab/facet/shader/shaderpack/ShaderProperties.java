@@ -512,7 +512,7 @@ public class ShaderProperties {
 				// dimension-qualified (world0/composite), per-buffer and
 				// any-case prefix forms carry no whitespace and are
 				// unchanged.
-				if (pass.chars().anyMatch(Character::isWhitespace)) {
+				if (containsWhitespace(pass)) {
 					ShaderLogger.LOGGER.warn("Ignoring directive \"" + key
 							+ "\" in shaders.properties: whitespace blend name \"" + pass + "\"");
 					return;
@@ -692,7 +692,7 @@ public class ShaderProperties {
 				// log-and-drop here only, so the flip. two-arg
 				// sibling stays untouched, before any slot is spent.
 				if (samplerName.indexOf('/') >= 0
-						|| samplerName.chars().anyMatch(Character::isWhitespace)) {
+						|| containsWhitespace(samplerName)) {
 					ShaderLogger.LOGGER.warn("Ignoring malformed texture directive \"" + key
 							+ "\" in shaders.properties: expected texture.<stage>.<sampler>");
 					return;
@@ -822,8 +822,8 @@ public class ShaderProperties {
 				// here only, so texture.<stage>.<sampler> in the shared
 				// two-arg handler stays untouched; plain,
 				// dimension-qualified and any-case forms unchanged.
-				if (pass.chars().anyMatch(Character::isWhitespace)
-						|| buffer.chars().anyMatch(Character::isWhitespace)) {
+				if (containsWhitespace(pass)
+						|| containsWhitespace(buffer)) {
 					ShaderLogger.LOGGER.warn("Ignoring malformed flip directive \"" + key
 							+ "\" in shaders.properties: expected flip.<pass>.<buffer>");
 					return;
@@ -853,7 +853,7 @@ public class ShaderProperties {
 				// and the dotted program. name, before the slot is spent.
 				if (imageName.isEmpty() || imageName.indexOf('.') >= 0
 						|| imageName.indexOf('/') >= 0
-						|| imageName.chars().anyMatch(Character::isWhitespace)) {
+						|| containsWhitespace(imageName)) {
 					ShaderLogger.LOGGER.warn("Ignoring malformed image directive \"" + key
 							+ "\" in shaders.properties: expected image.<name>");
 					return;
@@ -885,7 +885,7 @@ public class ShaderProperties {
 				// different: it truncates to the first sampler segment.)
 				if (samplerName.isEmpty() || samplerName.indexOf('.') >= 0
 						|| samplerName.indexOf('/') >= 0
-						|| samplerName.chars().anyMatch(Character::isWhitespace)) {
+						|| containsWhitespace(samplerName)) {
 					ShaderLogger.LOGGER.warn("Ignoring malformed customTexture directive \"" + key
 							+ "\" in shaders.properties: expected customTexture.<name>");
 					return;
@@ -938,7 +938,7 @@ public class ShaderProperties {
                 // log-and-drop like the slash image/customTexture
                 // names.
                 if (parts[1].isEmpty() || parts[1].indexOf('/') >= 0
-                        || parts[1].chars().anyMatch(Character::isWhitespace)) {
+                        || containsWhitespace(parts[1])) {
                     ShaderLogger.LOGGER.warn("Custom variables should take the form of `variable.<type>.<name> = <expression>. Ignoring " + key);
                     return;
                 }
@@ -961,7 +961,7 @@ public class ShaderProperties {
 				// uniform no GLSL identifier lookup can match. Refuse
 				// log-and-drop; named and any-case forms unchanged.
 				if (parts[1].isEmpty() || parts[1].indexOf('/') >= 0
-						|| parts[1].chars().anyMatch(Character::isWhitespace)) {
+						|| containsWhitespace(parts[1])) {
 					ShaderLogger.LOGGER.warn("Custom uniforms should take the form of `uniform.<type>.<name> = <expression>. Ignoring " + key);
 					return;
 				}
@@ -1265,6 +1265,20 @@ public class ShaderProperties {
 	// cannot drift from the inline texts they replace.
 	static final Pattern WHITESPACE_SPLIT_PATTERN = Pattern.compile("\\s+");
 	static final Pattern DOT_SPLIT_PATTERN = Pattern.compile("\\.");
+	// The twelve whitespace-name refusals above judged a directive name
+	// through a chars().anyMatch/noneMatch stream pipeline on every
+	// pack load. This in-place scan judges the same UTF-16 code units
+	// chars() streamed, with the same Character.isWhitespace ruling -
+	// so NBSP and zero-width space stay accepted exactly as before -
+	// without building a stream per name.
+	static boolean containsWhitespace(String value) {
+		for (int i = 0; i < value.length(); i++) {
+			if (Character.isWhitespace(value.charAt(i))) {
+				return true;
+			}
+		}
+		return false;
+	}
 
 	static String[] splitWhitespace(String value) {
 		return WHITESPACE_SPLIT_PATTERN.split(value);
@@ -1440,7 +1454,7 @@ public class ShaderProperties {
 			// unchanged.
 			if (affixStrippedKey.indexOf('.') >= 0
 					|| affixStrippedKey.indexOf('/') >= 0
-					|| affixStrippedKey.chars().anyMatch(Character::isWhitespace)) {
+					|| containsWhitespace(affixStrippedKey)) {
 				ShaderLogger.LOGGER.warn("Ignoring malformed screen columns directive \"" + key
 						+ "\" in shaders.properties: expected screen.<name>.columns");
 				return true;
@@ -1519,7 +1533,7 @@ public class ShaderProperties {
 	// (world0/composite) carry no whitespace and are unchanged,
 	// as are plain names.
 	private boolean refuseWhitespacePassName(String key, String pass) {
-		if (pass.chars().noneMatch(Character::isWhitespace)) {
+		if (!containsWhitespace(pass)) {
 			return false;
 		}
 		ShaderLogger.LOGGER.warn("Ignoring directive \"" + key
@@ -1584,7 +1598,7 @@ public class ShaderProperties {
 		if (program.isEmpty() || program.indexOf('.') >= 0
 				|| program.startsWith("/") || program.endsWith("/")
 				|| program.contains("//")
-				|| program.chars().anyMatch(Character::isWhitespace)) {
+				|| containsWhitespace(program)) {
 			ShaderLogger.LOGGER.warn("Ignoring malformed program directive \"" + key
 					+ "\" in shaders.properties: bad program name \"" + program + "\"");
 			return;
@@ -1695,7 +1709,7 @@ public class ShaderProperties {
 			// profile or sub-screen no menu entry can select, the
 			// whitespace sibling of the dotted/slash names above.
 			// Refuse log-and-drop; named entries unchanged.
-			if (prefixStrippedKey.chars().anyMatch(Character::isWhitespace)) {
+			if (containsWhitespace(prefixStrippedKey)) {
 				ShaderLogger.LOGGER.warn("Ignoring malformed directive \"" + key
 						+ "\" in shaders.properties: expected " + prefix + "<name>");
 				return;
