@@ -763,7 +763,7 @@ public final class MobRuleList {
             // Plain digits only: parseInt would also accept a leading
             // '+' (+5) and signed zero (-0), landing them as the plain
             // form, mirroring heights.N= values.
-            if (t.isEmpty() || !t.chars().allMatch(c -> c >= '0' && c <= '9')) {
+            if (!isAllAsciiDigits(t, 0)) {
                 return null;
             }
             try {
@@ -992,7 +992,7 @@ public final class MobRuleList {
      */
     private static Integer parsePlainDigits(String s) {
         String t = asciiTrim(s);
-        if (t.isEmpty() || !t.chars().allMatch(c -> c >= '0' && c <= '9')) {
+        if (!isAllAsciiDigits(t, 0)) {
             return null;
         }
         return parseSignedInt(t);
@@ -1017,12 +1017,46 @@ public final class MobRuleList {
      */
     private static Integer parseHeightInt(String s) {
         String t = asciiTrim(s);
-        String digits = t.startsWith("-") ? t.substring(1) : t;
-        if (digits.isEmpty() || !digits.chars().allMatch(c -> c >= '0' && c <= '9')
-                || (t.startsWith("-") && digits.chars().allMatch(c -> c == '0'))) {
+        boolean negative = t.startsWith("-");
+        int start = negative ? 1 : 0;
+        if (!isAllAsciiDigits(t, start)
+                || (negative && isAllAsciiZeroes(t, start))) {
             return null;
         }
         return parseSignedInt(t);
+    }
+
+    /**
+     * True when {@code s[start..]} is non-empty and all ASCII digits,
+     * scanned in place: the stream form allocated an {@code IntStream}
+     * (and its lambda) for every entry index, skin, weight and height
+     * token at pack load. ASCII-only, so a Unicode digit still refuses
+     * exactly as the stream check did.
+     */
+    private static boolean isAllAsciiDigits(String s, int start) {
+        if (start >= s.length()) {
+            return false;
+        }
+        for (int i = start; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** True when {@code s[start..]} is non-empty and all {@code '0'}. */
+    private static boolean isAllAsciiZeroes(String s, int start) {
+        if (start >= s.length()) {
+            return false;
+        }
+        for (int i = start; i < s.length(); i++) {
+            if (s.charAt(i) != '0') {
+                return false;
+            }
+        }
+        return true;
     }
 
     // Properties whitespace is ASCII: String.trim also strips the
