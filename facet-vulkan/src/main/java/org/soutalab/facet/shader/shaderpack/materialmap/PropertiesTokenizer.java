@@ -9,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 public final class PropertiesTokenizer {
@@ -558,6 +559,47 @@ public final class PropertiesTokenizer {
 		Map<String, NbtValue> nbtProperties
 	) {
 		public ParsedBlockIdentifier {
+			// The id is what BlockEntry installs and every table
+			// lookup keys on, but a null id froze in unchecked, and
+			// the tables below died unnamed in their freeze copies.
+			// A null meta, a null/empty state key or value, and a
+			// null/empty NBT key likewise froze in as predicates no
+			// block can match (the tokenizer itself refuses the
+			// empty-key bracket form). Refuse them where the tables
+			// freeze, as BlockEntry and TagEntry already do; a null
+			// NBT value stays allowed, as the bare nbt.<path>
+			// predicate stores it deliberately.
+			Objects.requireNonNull(id,
+					"A parsed block identifier needs an identifier");
+			Objects.requireNonNull(metas,
+					"A parsed block identifier needs a meta table");
+			for (Integer meta : metas) {
+				if (meta == null) {
+					throw new IllegalArgumentException(
+							"A parsed block identifier meta needs a value, got 'null' for '"
+									+ id + "'");
+				}
+			}
+			Objects.requireNonNull(stateProperties,
+					"A parsed block identifier needs a state property table");
+			for (Map.Entry<String, String> property : stateProperties.entrySet()) {
+				if (property.getKey() == null || property.getKey().isEmpty()
+						|| property.getValue() == null || property.getValue().isEmpty()) {
+					throw new IllegalArgumentException(
+							"A parsed block identifier state property needs a non-empty key and value, got '"
+									+ property.getKey() + "=" + property.getValue()
+									+ "' for '" + id + "'");
+				}
+			}
+			Objects.requireNonNull(nbtProperties,
+					"A parsed block identifier needs an NBT property table");
+			for (String nbtKey : nbtProperties.keySet()) {
+				if (nbtKey == null || nbtKey.isEmpty()) {
+					throw new IllegalArgumentException(
+							"A parsed block identifier NBT property needs a non-empty key, got '"
+									+ nbtKey + "' for '" + id + "'");
+				}
+			}
 			// Freeze the tables at construction: splitBaseEntry hands
 			// over its live HashSet/LinkedHashMaps (and the NBT map
 			// parseBlockIdentifier filled), so a caller mutating a
