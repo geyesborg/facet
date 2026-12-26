@@ -4,6 +4,7 @@
 package org.soutalab.facet.core.shader;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * The GL-side vertex layouts the Lane 2 capture can meet, keyed by the same format id the
@@ -32,6 +33,29 @@ public final class GlVertexLayout {
 
     /** One field of a layout: semantic, byte offset inside the vertex, storage, components. */
     public record FieldSpec(Field field, int offsetBytes, Storage storage, int components) {
+
+        public FieldSpec {
+            Objects.requireNonNull(field, "field");
+            Objects.requireNonNull(storage, "storage");
+            if (offsetBytes < 0) {
+                throw new IllegalArgumentException(
+                        "field offsetBytes must not be negative: " + field + " at " + offsetBytes);
+            }
+            if (components < 1 || components > 4) {
+                throw new IllegalArgumentException(
+                        "field components must be 1..4: " + field + " has " + components);
+            }
+        }
+
+        /** The byte width of this field inside one vertex. */
+        public int byteLength() {
+            int componentBytes = switch (storage) {
+                case FLOAT32 -> 4;
+                case SHORT16 -> 2;
+                case UBYTE8, SBYTE8 -> 1;
+            };
+            return components * componentBytes;
+        }
     }
 
     /** One layout: its format id, its stride and its fields in storage order. */
@@ -44,7 +68,31 @@ public final class GlVertexLayout {
             // fields() would hand that same live list to every holder.
             // The built-in table already passes List.of; this makes the
             // freeze the record's contract instead of producer discipline.
-            fields = List.copyOf(fields);
+            fields = List.copyOf(Objects.requireNonNull(fields, "fields"));
+            if (formatId < 0) {
+                throw new IllegalArgumentException("formatId must not be negative: " + formatId);
+            }
+            if (strideBytes <= 0) {
+                throw new IllegalArgumentException(
+                        "strideBytes must be positive: layout " + formatId + " has " + strideBytes);
+            }
+            // Readers size-check a source as strideBytes * vertexCount and
+            // then read each field at offsetBytes within every vertex, so a
+            // field reaching past the stride reads the next vertex's bytes
+            // (and past the checked end on the last vertex) instead of the
+            // field it names. Refuse that here, where the layout freezes.
+            // A repeated semantic stays legal: field() answers the first
+            // match, which is how a multi-UV layout names only its first set.
+            for (FieldSpec spec : fields) {
+                long end = (long) spec.offsetBytes() + spec.byteLength();
+                if (end > strideBytes) {
+                    throw new IllegalArgumentException(
+                            "field " + spec.field() + " at offset " + spec.offsetBytes()
+                                    + " with byte length " + spec.byteLength()
+                                    + " extends past strideBytes " + strideBytes
+                                    + " of layout " + formatId);
+                }
+            }
         }
 
         /** The spec of one semantic field, or null when the layout does not carry it. */
