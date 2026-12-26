@@ -121,9 +121,14 @@ class DeferredPatchBatchOrderTest {
         int end = source.indexOf("private void transitionToShaderRead()", entry);
         assertTrue(end > entry, "transitionToShaderRead is declared after destroyImageResources");
         String body = source.substring(entry, end);
-        int release = body.indexOf("retiredAllocation.owner().release(retiredAllocation,");
-        int key = body.indexOf("context.facet$slabReleaseValue()", Math.max(0, release));
-        assertTrue(release >= 0 && key > release,
+        assertTrue(body.contains("context.facet$releaseSlabAfterQueuedFrames(retiredAllocation);"),
+                "the slab range is returned through the context, which waits for frames not recorded yet");
+        String context = Files.readString(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanContext.java")).replace("\r\n", "\n");
+        int helper = context.indexOf("public void facet$releaseSlabAfterQueuedFrames(");
+        assertTrue(helper >= 0, "the release helper is declared");
+        assertTrue(context.substring(helper, context.indexOf("\n    }", helper))
+                        .contains("allocation.owner().release(allocation, facet$slabReleaseValue())"),
                 "the slab range is returned keyed on the context's completion currency, so a frame still"
                         + " sampling the retired image keeps the range out of reuse until it completes");
     }
