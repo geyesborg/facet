@@ -8,8 +8,9 @@ import org.soutalab.facet.shader.shaderpack.loading.ProgramId;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.Set;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -34,11 +35,17 @@ public class ShaderPackSourceNames {
 
 		boolean anyFound = false;
 
-		Set<String> found;
+		// Plain loop into the name set instead of a stream pipeline: this
+		// runs for every enumerated pack directory at load, and the set is
+		// only ever probed with contains below, so neither encounter order
+		// nor the collector's set type is observable. Files.list itself
+		// stays, so a listing failure still surfaces exactly as before.
+		Set<String> found = new HashSet<>();
 		try (Stream<Path> stream = Files.list(directoryPath)) {
-			found = stream
-					.map(path -> path.getFileName().toString())
-					.collect(Collectors.toSet());
+			Iterator<Path> entries = stream.iterator();
+			while (entries.hasNext()) {
+				found.add(entries.next().getFileName().toString());
+			}
 		}
 
 		for (String candidate : candidates) {
