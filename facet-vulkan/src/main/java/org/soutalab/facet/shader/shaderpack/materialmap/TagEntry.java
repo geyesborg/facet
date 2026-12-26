@@ -4,10 +4,17 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 
 /** A block tag and the state properties its members must match for a material mapping. */
 public record TagEntry(NamespacedId id, Map<String, String> propertyPredicates) {
 	public TagEntry {
+		// The id is what expand() looks the tag up by and what the
+		// unknown-tag warning names: a null id froze into the entry,
+		// missed every table lookup, and then died unnamed in that
+		// warning instead of being refused where it was built. The
+		// predicate table itself may still be null, as before.
+		Objects.requireNonNull(id, "A material tag entry needs an identifier");
 		// Freeze the narrowing at construction: parse hands in its live
 		// HashMap and the accessor handed that same map back out, so any
 		// holder could widen or narrow an installed tag after the fact
