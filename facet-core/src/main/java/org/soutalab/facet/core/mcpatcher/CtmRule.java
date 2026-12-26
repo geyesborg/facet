@@ -645,7 +645,7 @@ public record CtmRule(
             // Plain digits only: parseInt would also accept a leading
             // '+' (+5) and signed zero (-0), landing them as the plain
             // form, mirroring tiles=/heights= ends.
-            if (!t.isEmpty() && t.chars().allMatch(c -> c >= '0' && c <= '9')) {
+            if (!t.isEmpty() && allAsciiDigits(t, 0)) {
                 try {
                     Integer.parseInt(t);
                     continue;
@@ -861,9 +861,9 @@ public record CtmRule(
         // parseInt would also accept a leading '+' (+64) and signed
         // zero (-0), landing them as the plain form, mirroring CIT
         // range ends.
-        String digits = t.startsWith("-") ? t.substring(1) : t;
-        if (digits.isEmpty() || !digits.chars().allMatch(c -> c >= '0' && c <= '9')
-                || (t.startsWith("-") && digits.chars().allMatch(c -> c == '0'))) {
+        int digitsFrom = t.startsWith("-") ? 1 : 0;
+        if (digitsFrom == t.length() || !allAsciiDigits(t, digitsFrom)
+                || (digitsFrom == 1 && allZeros(t, digitsFrom))) {
             return null;
         }
         try {
@@ -875,5 +875,30 @@ public record CtmRule(
         } catch (NumberFormatException e) {
             return null;
         }
+    }
+
+    // In-place digit scans: the chars() streams these replace built a
+    // stream pipeline per weights= token / heights= end at pack scan,
+    // and parseHeight also copied the digits with substring. An empty
+    // range reads true, exactly as allMatch ruled it; callers keep
+    // their own emptiness checks. ASCII only, so a Unicode digit
+    // still refuses like the stream predicate ruled it.
+    private static boolean allAsciiDigits(String text, int from) {
+        for (int i = from; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean allZeros(String text, int from) {
+        for (int i = from; i < text.length(); i++) {
+            if (text.charAt(i) != '0') {
+                return false;
+            }
+        }
+        return true;
     }
 }
