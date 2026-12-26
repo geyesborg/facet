@@ -13,6 +13,8 @@ public record Tri<X, Y, Z>(X first, Y second, Z third) {
 
 	@Override
 	public String toString() {
-		return "First: " + first.toString() + " Second: " + second.toString() + " Third: " + third.toString();
+		// equals above is null-tolerant, so a null component is a legal
+		// value; concatenation renders it as "null" instead of throwing.
+		return "First: " + first + " Second: " + second + " Third: " + third;
 	}
 }
