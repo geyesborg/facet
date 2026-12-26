@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
@@ -67,18 +68,31 @@ public class LanguageMap {
 			// uppercase sorts before lowercase), so the canonical lowercase
 			// filename loads last and wins conflicts instead of Files.list
 			// order deciding; keys unique to any spelling survive the merge.
-			stream.filter(path -> !Files.isDirectory(path))
-					.sorted(java.util.Comparator
-							.comparing((Path path) -> path.getFileName().toString().toLowerCase(Locale.ROOT))
-							.thenComparing(path -> path.getFileName().toString()))
-					.forEach(path -> {
+			// Precompute each file's sort keys once: a comparator key
+			// extractor runs on every comparison, so the lower-cased
+			// filename (and the filename itself) was rebuilt and
+			// re-allocated for both sides of every compare instead of
+			// once per file. The keys and tie-break are exactly the
+			// ones the comparator used, so the load order is unchanged.
+			record LangFile(Path path, String name, String lowerName) {
+			}
+			List<LangFile> langFiles = stream.filter(path -> !Files.isDirectory(path))
+					.map(path -> {
+						String name = path.getFileName().toString();
+						return new LangFile(path, name, name.toLowerCase(Locale.ROOT));
+					})
+					.sorted(java.util.Comparator.comparing(LangFile::lowerName)
+							.thenComparing(LangFile::name))
+					.toList();
+			for (LangFile langFile : langFiles) {
+				Path path = langFile.path();
 				// Also note that OptiFine uses a property scheme for loading language entries to keep parity with other
 				// OptiFine features
 				final String currentFileName = asciiLowerCase(path.getFileName().toString());
 
 				if (!currentFileName.endsWith(".lang")) {
 					// This file lacks a .lang file extension and should be ignored.
-					return;
+					continue;
 				}
 
 				// Normalise the file side too: en-us.lang must be reachable as en_us,
@@ -124,7 +138,7 @@ public class LanguageMap {
 						translationMaps.getOrDefault(currentLangCode, Map.of()));
 				properties.forEach((key, value) -> merged.put(key.toString(), value.toString()));
 				translationMaps.put(currentLangCode, ImmutableMap.copyOf(merged));
-			});
+			}
 		}
 	}
 
