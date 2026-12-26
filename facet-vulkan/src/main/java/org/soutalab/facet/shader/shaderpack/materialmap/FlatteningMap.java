@@ -5,11 +5,10 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Collectors;
-import java.util.stream.IntStream;
 
 /**
  * Translates modern (post-flattening) block names back to the legacy
@@ -884,9 +883,19 @@ public final class FlatteningMap {
     }
 
     private static BlockEntry entryMetas(String legacyName, int... metaValues) {
-        Set<Integer> metas = IntStream.of(metaValues).boxed()
-                .collect(Collectors.toUnmodifiableSet());
-        return new BlockEntry(new NamespacedId("minecraft", legacyName), metas);
+        // Plain loop instead of a stream pipeline plus collector:
+        // this runs for every state row at class load (over a
+        // thousand rows), and the stream machinery was allocated
+        // per row for a handful of metadata values. The set keeps
+        // the same ruling -- duplicates collapse, the result is
+        // unmodifiable -- and now also keeps declaration order,
+        // which BlockEntry's freeze copy preserves.
+        Set<Integer> metas = new LinkedHashSet<>();
+        for (int meta : metaValues) {
+            metas.add(meta);
+        }
+        return new BlockEntry(new NamespacedId("minecraft", legacyName),
+                Collections.unmodifiableSet(metas));
     }
 
     private static BlockEntry nbtEntry(String legacyName,
@@ -907,9 +916,24 @@ public final class FlatteningMap {
     }
 
     private static int[] metasMatching(int mask, int value, int bound) {
-        return IntStream.range(0, bound)
-                .filter(meta -> (meta & mask) == value)
-                .toArray();
+        // Count-then-fill loop instead of a stream range/filter:
+        // same ascending values below bound whose bits under mask
+        // equal value, without a stream per state family at class
+        // load.
+        int count = 0;
+        for (int meta = 0; meta < bound; meta++) {
+            if ((meta & mask) == value) {
+                count++;
+            }
+        }
+        int[] metas = new int[count];
+        int index = 0;
+        for (int meta = 0; meta < bound; meta++) {
+            if ((meta & mask) == value) {
+                metas[index++] = meta;
+            }
+        }
+        return metas;
     }
 
     private static void logVariants(String logName, String woodName, int typeOffset) {
