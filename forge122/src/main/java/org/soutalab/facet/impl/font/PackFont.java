@@ -3,6 +3,7 @@ package org.soutalab.facet.impl.font;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Objects;
 import java.util.Properties;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
@@ -19,7 +20,16 @@ public final class PackFont {
         InputStream open(String path) throws IOException;
     }
 
-    public record Page(String path, BufferedImage image, Metrics metrics) {}
+    public record Page(String path, BufferedImage image, Metrics metrics) {
+        public Page {
+            // A loaded page always names where it came from and carries its
+            // sheet; consumers dereference both unnamed (path().equals,
+            // image().getWidth). Metrics stays nullable: a vanilla page
+            // carries none, and consumers already branch on that.
+            Objects.requireNonNull(path, "path");
+            Objects.requireNonNull(image, "image");
+        }
+    }
 
     public static final class Metrics {
         private final float[] ink;
