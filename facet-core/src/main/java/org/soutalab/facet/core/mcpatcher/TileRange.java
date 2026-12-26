@@ -2,6 +2,7 @@ package org.soutalab.facet.core.mcpatcher;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * The {@code tiles=} list grammar shared by CTM and CIT: single indices,
@@ -33,6 +34,7 @@ public final class TileRange {
      * range wider than the cap collapsing to one SKIP) contributes one.
      */
     public static long expandedSlotCount(List<String> tokens) {
+        Objects.requireNonNull(tokens, "tokens");
         long total = 0;
         for (String token : tokens) {
             String s = asciiTrim(token);
@@ -159,6 +161,7 @@ public final class TileRange {
      * intended share instead of dropping to 1. Extra weights are ignored.
      */
     public static int[] weights(List<String> tokens, int slots) {
+        Objects.requireNonNull(tokens, "tokens");
         int[] w = new int[Math.max(slots, 0)];
         java.util.Arrays.fill(w, 1);
         int defined = Math.min(tokens.size(), w.length);
@@ -188,6 +191,7 @@ public final class TileRange {
      * expansion sites agree.
      */
     static String asciiTrim(String s) {
+        Objects.requireNonNull(s, "token");
         int start = 0;
         int end = s.length();
         while (start < end && isAsciiWhitespace(s.charAt(start))) {
