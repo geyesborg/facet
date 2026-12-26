@@ -420,6 +420,30 @@ class FacetLogLimiterTest {
         assertTrue(hand.contains("FacetLogLimiter.emit(\"[Facet] FACET_HAND_LIGHT"));
     }
 
+    /** The model mesh tag was on the list, yet 96 of its lines reached the log: they were printed past the limiter. */
+    @Test
+    void aBoundedTagIsNeverPrintedPastTheLimiter() throws IOException {
+        java.util.regex.Pattern print =
+                java.util.regex.Pattern.compile("System\\.out\\.println\\(\\s*\"\\[Facet\\] ([A-Za-z_0-9]+)");
+        java.util.List<String> past = new java.util.ArrayList<>();
+        for (String root : new String[] {"facet-vulkan/src/main/java", "forge122/src/main/java"}) {
+            try (java.util.stream.Stream<Path> files = Files.walk(source(root))) {
+                for (Path file : files.filter(f -> f.toString().endsWith(".java")).toList()) {
+                    String text = Files.readString(file);
+                    java.util.regex.Matcher m = print.matcher(text);
+                    while (m.find()) {
+                        String before = text.substring(Math.max(0, m.start() - 700), m.start());
+                        if (FacetLogLimiter.isBounded(m.group(1))
+                                && !before.contains("admitTag(\"" + m.group(1) + "\")")) {
+                            past.add(file.getFileName() + " " + m.group(1));
+                        }
+                    }
+                }
+            }
+        }
+        assertEquals(java.util.List.of(), past);
+    }
+
     private static Path source(String repoRelative) {
         Path direct = Path.of(repoRelative);
         return Files.exists(direct) ? direct : Path.of("..").resolve(repoRelative);
