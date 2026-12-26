@@ -9164,11 +9164,20 @@ public final class VulkanContext {
      * @param destroy  the destruction to run later
      */
     public void facet$retireCleanup(String site, Runnable destroy) {
-        this.retiredCleanups.add(new RetiredCleanup(currentSubmitSequence(), site, destroy));
-        if (this.retiredCleanupLogs < 8) {
-            this.retiredCleanupLogs++;
-            System.out.println("[Facet] FACET_CLEANUP_RETIRED site=" + site + " outstanding="
-                    + this.retiredCleanups.size() + " sequence=" + currentSubmitSequence());
+        // A frame queued for the full-frame worker has no submission yet, so the sequence is read after it is recorded.
+        QueuedFrameHolds.afterQueuedFrames(() -> facet$stampCleanup(site, destroy));
+    }
+
+    /** Runs on the client thread or on the full-frame worker, whichever ends the last frame that can name it. */
+    private void facet$stampCleanup(String site, Runnable destroy) {
+        long sequence = currentSubmitSequence();
+        synchronized (this.retiredCleanups) {
+            this.retiredCleanups.add(new RetiredCleanup(sequence, site, destroy));
+            if (this.retiredCleanupLogs < 8) {
+                this.retiredCleanupLogs++;
+                System.out.println("[Facet] FACET_CLEANUP_RETIRED site=" + site + " outstanding="
+                        + this.retiredCleanups.size() + " sequence=" + sequence);
+            }
         }
     }
 
@@ -9178,20 +9187,30 @@ public final class VulkanContext {
      * @return how many ran
      */
     public int facet$runRetiredCleanups() {
-        if (this.retiredCleanups.isEmpty()) {
+        long completed = currentCompletedSequence();
+        java.util.ArrayList<RetiredCleanup> ready = null;
+        synchronized (this.retiredCleanups) {
+            java.util.Iterator<RetiredCleanup> it = this.retiredCleanups.iterator();
+            while (it.hasNext()) {
+                RetiredCleanup cleanup = it.next();
+                // The recording that could name the resource is submitted after it retired, so the confirmation of the
+                // sequence that was current at retirement is not enough; wait for one more.
+                if (cleanup.sequence >= completed) {
+                    continue;
+                }
+                it.remove();
+                if (ready == null) {
+                    ready = new java.util.ArrayList<>();
+                }
+                ready.add(cleanup);
+            }
+        }
+        if (ready == null) {
             return 0;
         }
-        long completed = currentCompletedSequence();
         int ran = 0;
-        java.util.Iterator<RetiredCleanup> it = this.retiredCleanups.iterator();
-        while (it.hasNext()) {
-            RetiredCleanup cleanup = it.next();
-            // The recording that could name the resource is submitted after it retired, so the confirmation of the
-            // sequence that was current at retirement is not enough; wait for one more.
-            if (cleanup.sequence >= completed) {
-                continue;
-            }
-            it.remove();
+        // Without the lock: a teardown takes its owner's own.
+        for (RetiredCleanup cleanup : ready) {
             try {
                 cleanup.destroy.run();
                 this.retiredCleanupsRan++;
