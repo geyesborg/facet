@@ -44,6 +44,37 @@ public enum TextureStage {
 		if (name == null) {
 			return Optional.empty();
 		}
+		// Exact canonical spellings, lower or upper as packs write
+		// them (texture.COMPOSITE.<name>), skip the trim scan and
+		// the lower-case copy below: each label is unchanged by
+		// the trim and folds to itself, so an exact hit is the
+		// stage the folded switch would return. Anything else
+		// (mixed case, padded, unknown) falls through unchanged.
+		switch (name) {
+			case "setup":
+			case "SETUP":
+				return Optional.of(SETUP);
+			case "begin":
+			case "BEGIN":
+				return Optional.of(BEGIN);
+			case "shadowcomp":
+			case "SHADOWCOMP":
+				return Optional.of(SHADOWCOMP);
+			case "prepare":
+			case "PREPARE":
+				return Optional.of(PREPARE);
+			case "gbuffers":
+			case "GBUFFERS":
+				return Optional.of(GBUFFERS_AND_SHADOW);
+			case "deferred":
+			case "DEFERRED":
+				return Optional.of(DEFERRED);
+			case "composite":
+			case "COMPOSITE":
+				return Optional.of(COMPOSITE_AND_FINAL);
+			default:
+				break;
+		}
 		// The stage is a single token from pack text
 		// (texture.COMPOSITE.<name> in shaders.properties); the
 		// raw-definition tokens in the same directive are
