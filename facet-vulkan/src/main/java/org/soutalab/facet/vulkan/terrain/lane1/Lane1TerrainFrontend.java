@@ -3058,12 +3058,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             }
             int scratchIdx = idxCursor - startIdxCursor;
             if (tdsSortedScratch.length < scratchIdx + totalIndices) {
-                tdsSortedScratch = new short[Math.max(scratchIdx + totalIndices,
-                        tdsSortedScratch.length * 2)];
+                // Earlier groups of this pass are already in the scratch: growing keeps them.
+                tdsSortedScratch = java.util.Arrays.copyOf(tdsSortedScratch,
+                        Math.max(scratchIdx + totalIndices, tdsSortedScratch.length * 2));
             }
             int cmdWords = (cmdCursor - indirectBase + 1) * 5;
             if (tdsIndirectScratch.length < cmdWords) {
-                tdsIndirectScratch = new int[Math.max(cmdWords, tdsIndirectScratch.length * 2)];
+                tdsIndirectScratch = java.util.Arrays.copyOf(tdsIndirectScratch,
+                        Math.max(cmdWords, tdsIndirectScratch.length * 2));
             }
             int firstIndex = idxCursor;
             for (int c = k; c < gEnd; c++) {
