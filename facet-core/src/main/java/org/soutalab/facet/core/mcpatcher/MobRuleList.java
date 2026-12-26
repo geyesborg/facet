@@ -264,9 +264,9 @@ public final class MobRuleList {
      * fold ({@code textures}/{@code weights}/{@code maxHeight}/
      * {@code baby}) move to the same match for parity.
      */
-    private static String canonicalPrefix(String prefix) {
+    private static String canonicalPrefix(String key, int start, int end) {
         for (String supported : SUPPORTED_PREFIXES) {
-            if (asciiEqualsIgnoreCase(prefix, supported)) {
+            if (asciiEqualsIgnoreCase(key, start, end, supported)) {
                 return supported;
             }
         }
@@ -315,13 +315,17 @@ public final class MobRuleList {
         Map<Integer, List<String>> garbledKeys = new LinkedHashMap<>();
         List<String> unnumberedGarbledKeys = new ArrayList<>();
         for (String key : props.asMap().keySet()) {
+            // Read the head, prefix and index text in place: cutting
+            // them out allocated a head substring for every key and
+            // the index text up to three times per key at pack load.
             int headDot = key.indexOf('.');
-            String head = headDot < 0 ? key : key.substring(0, headDot);
-            if (canonicalPrefix(head) != null
+            int headEnd = headDot < 0 ? key.length() : headDot;
+            if (canonicalPrefix(key, 0, headEnd) != null
                     && (headDot < 0 || key.indexOf('.', headDot + 1) < 0)) {
-                String suffix = headDot < 0 ? "" : key.substring(headDot + 1);
-                if (parseNonNegativeInt(suffix) == null && !isOverflowIndex(suffix)) {
-                    Integer named = leadingIndex(suffix);
+                int suffixStart = headDot < 0 ? key.length() : headDot + 1;
+                if (parseNonNegativeInt(key, suffixStart, key.length()) == null
+                        && !isOverflowIndex(key, suffixStart, key.length())) {
+                    Integer named = leadingIndex(key, suffixStart, key.length());
                     if (named == null) {
                         unnumberedGarbledKeys.add(key);
                     } else {
@@ -335,12 +339,12 @@ public final class MobRuleList {
             if (dot <= 0 || dot + 1 >= key.length()) {
                 continue;
             }
-            Integer n = parseNonNegativeInt(key.substring(dot + 1));
-            String prefix = key.substring(0, dot);
-            if (n == null && isOverflowIndex(key.substring(dot + 1))) {
+            Integer n = parseNonNegativeInt(key, dot + 1, key.length());
+            int prefixEnd = dot;
+            if (n == null && isOverflowIndex(key, dot + 1, key.length())) {
                 // Not a skipped key: the entry exists, it just cannot be numbered. Dropping it
                 // let a sole entry widen to uniform selection everywhere.
-                overflowIndices.add(asciiTrim(key.substring(dot + 1)));
+                overflowIndices.add(asciiTrimmed(key, dot + 1, key.length()));
                 continue;
             }
             if (n == null) {
@@ -354,21 +358,21 @@ public final class MobRuleList {
                 if (firstDot <= 0 || secondDot < 0 || secondDot + 1 >= key.length()) {
                     continue;
                 }
-                n = parseNonNegativeInt(key.substring(firstDot + 1, secondDot));
-                if (n == null && isOverflowIndex(key.substring(firstDot + 1, secondDot))) {
-                    overflowIndices.add(asciiTrim(key.substring(firstDot + 1, secondDot)));
+                n = parseNonNegativeInt(key, firstDot + 1, secondDot);
+                if (n == null && isOverflowIndex(key, firstDot + 1, secondDot)) {
+                    overflowIndices.add(asciiTrimmed(key, firstDot + 1, secondDot));
                     continue;
                 }
                 if (n == null) {
                     continue;
                 }
-                prefix = key;
+                prefixEnd = key.length();
             }
             // Any *.N key creates its entry, not only skins.N/textures.N:
             // a condition-only entry (biomes.N, name.N, ...) dropped here
             // would broaden a sole entry to uniform selection.
             indices.add(n);
-            String canonical = canonicalPrefix(prefix);
+            String canonical = canonicalPrefix(key, 0, prefixEnd);
             if (canonical == null) {
                 unsupported.computeIfAbsent(n, k -> new ArrayList<>()).add(key);
             } else {
@@ -381,15 +385,19 @@ public final class MobRuleList {
                     // as for the sibling CIT/CTM/Sky keys. Any other second
                     // spelling (skins.01 beside skins.1, SKINS.01 beside
                     // skins.1) stays ambiguous and fails closed.
-                    String previousPrefix = previous.substring(0, previous.lastIndexOf('.'));
-                    String previousIndex = previous.substring(previous.lastIndexOf('.') + 1);
-                    String keyIndex = key.substring(key.lastIndexOf('.') + 1);
-                    boolean sameIndexText = previousIndex.equals(keyIndex);
-                    if (sameIndexText && canonical.equals(prefix)
-                            && !canonical.equals(previousPrefix)) {
+                    int previousDot = previous.lastIndexOf('.');
+                    int keyDot = key.lastIndexOf('.');
+                    boolean sameIndexText = previous.length() - previousDot
+                                    == key.length() - keyDot
+                            && previous.regionMatches(previousDot + 1, key, keyDot + 1,
+                                    key.length() - keyDot - 1);
+                    boolean keyIsCanonical = canonical.length() == prefixEnd
+                            && key.regionMatches(0, canonical, 0, prefixEnd);
+                    boolean previousIsCanonical = canonical.length() == previousDot
+                            && previous.regionMatches(0, canonical, 0, previousDot);
+                    if (sameIndexText && keyIsCanonical && !previousIsCanonical) {
                         keysForEntry.put(canonical, key);
-                    } else if (!(sameIndexText && canonical.equals(previousPrefix)
-                            && !canonical.equals(prefix))) {
+                    } else if (!(sameIndexText && previousIsCanonical && !keyIsCanonical)) {
                         duplicateSpellings.computeIfAbsent(n, k -> new ArrayList<>())
                                 .add("duplicate '" + previous + "'/'" + key
                                         + "' spellings for one entry");
@@ -614,17 +622,24 @@ public final class MobRuleList {
     }
 
     /** True for non-empty ASCII digits that {@link Integer#parseInt} cannot hold. */
-    private static boolean isOverflowIndex(String text) {
-        String t = asciiTrim(text);
-        if (t.isEmpty()) {
+    private static boolean isOverflowIndex(String s, int start, int end) {
+        int first = start;
+        int last = end;
+        while (first < last && isAsciiWhitespace(s.charAt(first))) {
+            first++;
+        }
+        while (last > first && isAsciiWhitespace(s.charAt(last - 1))) {
+            last--;
+        }
+        if (first >= last) {
             return false;
         }
-        for (int i = 0; i < t.length(); i++) {
-            if (t.charAt(i) < '0' || t.charAt(i) > '9') {
+        for (int i = first; i < last; i++) {
+            if (s.charAt(i) < '0' || s.charAt(i) > '9') {
                 return false;
             }
         }
-        return parseSignedInt(t) == null;
+        return parseNonNegativeInt(s, first, last) == null;
     }
 
     /**
@@ -634,25 +649,33 @@ public final class MobRuleList {
      * ({@code abc}, the empty suffix of {@code skins.}, a digit run past
      * {@link Integer#MAX_VALUE}).
      */
-    private static Integer leadingIndex(String suffix) {
-        String t = asciiTrim(suffix);
-        int i = t.startsWith("-") || t.startsWith("+") ? 1 : 0;
-        int start = i;
-        while (i < t.length() && t.charAt(i) >= '0' && t.charAt(i) <= '9') {
+    private static Integer leadingIndex(String s, int start, int end) {
+        int first = start;
+        int last = end;
+        while (first < last && isAsciiWhitespace(s.charAt(first))) {
+            first++;
+        }
+        while (last > first && isAsciiWhitespace(s.charAt(last - 1))) {
+            last--;
+        }
+        int i = first < last && (s.charAt(first) == '-' || s.charAt(first) == '+')
+                ? first + 1 : first;
+        int digitsStart = i;
+        while (i < last && s.charAt(i) >= '0' && s.charAt(i) <= '9') {
             i++;
         }
-        if (i == start) {
+        if (i == digitsStart) {
             return null;
         }
         // Strip leading zeroes in place (keeping one for an all-zero
         // run, as the old replaceFirst("^0+(?!$)") did) instead of
         // compiling that regex and allocating both substrings per
         // garbled key at pack load.
-        int first = start;
-        while (first < i - 1 && t.charAt(first) == '0') {
-            first++;
+        int firstDigit = digitsStart;
+        while (firstDigit < i - 1 && s.charAt(firstDigit) == '0') {
+            firstDigit++;
         }
-        return i - first > 10 ? null : parseNonNegativeInt(t.substring(first, i));
+        return i - firstDigit > 10 ? null : parseNonNegativeInt(s, firstDigit, i);
     }
 
     /** Sentinel for a present-but-unparseable minHeight/maxHeight pair. */
@@ -964,17 +987,21 @@ public final class MobRuleList {
         return asciiEqualsIgnoreCase(s, start, end, word);
     }
 
-    /** ASCII-only case-insensitive match of {@code s[start, end)} against a lowercase word. */
+    /** ASCII-only case-insensitive match of {@code s[start, end)} against a word. */
     private static boolean asciiEqualsIgnoreCase(String s, int start, int end, String word) {
         if (end - start != word.length()) {
             return false;
         }
         for (int i = 0; i < word.length(); i++) {
             char c = s.charAt(start + i);
+            char w = word.charAt(i);
             if (c >= 'A' && c <= 'Z') {
                 c = (char) (c + ('a' - 'A'));
             }
-            if (c != word.charAt(i)) {
+            if (w >= 'A' && w <= 'Z') {
+                w = (char) (w + ('a' - 'A'));
+            }
+            if (c != w) {
                 return false;
             }
         }
@@ -998,8 +1025,39 @@ public final class MobRuleList {
         return parseSignedInt(t);
     }
 
-    private static Integer parseNonNegativeInt(String s) {
-        return parsePlainDigits(s);
+    /**
+     * Plain ASCII digits in {@code s[start, end)} (ASCII-whitespace
+     * padded, as the substring form trimmed), parsed in place: a
+     * leading {@code +}, a sign, a Unicode digit or a value past
+     * {@link Integer#MAX_VALUE} refuses exactly as
+     * {@link #parsePlainDigits} did on the cut-out text, and a long
+     * leading-zero run still lands on its value.
+     */
+    private static Integer parseNonNegativeInt(String s, int start, int end) {
+        int first = start;
+        int last = end;
+        while (first < last && isAsciiWhitespace(s.charAt(first))) {
+            first++;
+        }
+        while (last > first && isAsciiWhitespace(s.charAt(last - 1))) {
+            last--;
+        }
+        if (first >= last) {
+            return null;
+        }
+        int value = 0;
+        for (int i = first; i < last; i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') {
+                return null;
+            }
+            int digit = c - '0';
+            if (value > (Integer.MAX_VALUE - digit) / 10) {
+                return null;
+            }
+            value = value * 10 + digit;
+        }
+        return value;
     }
 
     private static Integer parsePositiveInt(String s) {
@@ -1070,6 +1128,19 @@ public final class MobRuleList {
     private static boolean isAsciiWhitespace(char c) {
         return c == ' ' || c == '\t' || c == '\n' || c == '\r'
                 || c == 0x0B || c == '\f';
+    }
+
+    /** The ASCII-trimmed {@code s[start, end)} as a string, cut only when retained. */
+    private static String asciiTrimmed(String s, int start, int end) {
+        int first = start;
+        int last = end;
+        while (first < last && isAsciiWhitespace(s.charAt(first))) {
+            first++;
+        }
+        while (last > first && isAsciiWhitespace(s.charAt(last - 1))) {
+            last--;
+        }
+        return s.substring(first, last);
     }
 
     private static String asciiTrim(String s) {
