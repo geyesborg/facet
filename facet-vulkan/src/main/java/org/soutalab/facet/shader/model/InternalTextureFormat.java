@@ -105,19 +105,79 @@ public enum InternalTextureFormat {
             return Optional.empty();
         }
 
-        try {
-            // Format tokens are fixed known names, recognised in any ASCII
-            // case: GAUX4FORMAT and the shaders.properties texture entries
-            // already upper-case before lookup, so a const directive written
-            // colortex0Format = rgba16f names the same format, not an
-            // unknown one to warn about and ignore. The upper-casing is
-            // ASCII-only, because String.toUpperCase also folds Unicode
-            // case: a long-s or dotless-i spelling landed as the canonical
-            // format instead of refusing as unknown like any mistyped one.
-            return Optional.of(InternalTextureFormat.valueOf(asciiUpperCase(name)));
-        } catch (IllegalArgumentException e) {
-            return Optional.empty();
-        }
+        // Format tokens are fixed known names, recognised in any ASCII
+        // case: GAUX4FORMAT and the shaders.properties texture entries
+        // already upper-case before lookup, so a const directive written
+        // colortex0Format = rgba16f names the same format, not an
+        // unknown one to warn about and ignore. The upper-casing is
+        // ASCII-only, because String.toUpperCase also folds Unicode
+        // case: a long-s or dotless-i spelling landed as the canonical
+        // format instead of refusing as unknown like any mistyped one.
+        // Exact switch instead of valueOf in a try/catch: a mistyped
+        // spelling refuses as empty without throwing and catching an
+        // IllegalArgumentException first. Only the canonical names
+        // resolve, exactly as valueOf resolved them.
+        return switch (asciiUpperCase(name)) {
+            case "RGBA" -> Optional.of(RGBA);
+            case "R8" -> Optional.of(R8);
+            case "RG8" -> Optional.of(RG8);
+            case "RGB8" -> Optional.of(RGB8);
+            case "RGBA8" -> Optional.of(RGBA8);
+            case "R8_SNORM" -> Optional.of(R8_SNORM);
+            case "RG8_SNORM" -> Optional.of(RG8_SNORM);
+            case "RGB8_SNORM" -> Optional.of(RGB8_SNORM);
+            case "RGBA8_SNORM" -> Optional.of(RGBA8_SNORM);
+            case "R16" -> Optional.of(R16);
+            case "RG16" -> Optional.of(RG16);
+            case "RGB16" -> Optional.of(RGB16);
+            case "RGBA16" -> Optional.of(RGBA16);
+            case "R16_SNORM" -> Optional.of(R16_SNORM);
+            case "RG16_SNORM" -> Optional.of(RG16_SNORM);
+            case "RGB16_SNORM" -> Optional.of(RGB16_SNORM);
+            case "RGBA16_SNORM" -> Optional.of(RGBA16_SNORM);
+            case "R16F" -> Optional.of(R16F);
+            case "RG16F" -> Optional.of(RG16F);
+            case "RGB16F" -> Optional.of(RGB16F);
+            case "RGBA16F" -> Optional.of(RGBA16F);
+            case "R32F" -> Optional.of(R32F);
+            case "RG32F" -> Optional.of(RG32F);
+            case "RGB32F" -> Optional.of(RGB32F);
+            case "RGBA32F" -> Optional.of(RGBA32F);
+            case "R8I" -> Optional.of(R8I);
+            case "RG8I" -> Optional.of(RG8I);
+            case "RGB8I" -> Optional.of(RGB8I);
+            case "RGBA8I" -> Optional.of(RGBA8I);
+            case "R8UI" -> Optional.of(R8UI);
+            case "RG8UI" -> Optional.of(RG8UI);
+            case "RGB8UI" -> Optional.of(RGB8UI);
+            case "RGBA8UI" -> Optional.of(RGBA8UI);
+            case "R16I" -> Optional.of(R16I);
+            case "RG16I" -> Optional.of(RG16I);
+            case "RGB16I" -> Optional.of(RGB16I);
+            case "RGBA16I" -> Optional.of(RGBA16I);
+            case "R16UI" -> Optional.of(R16UI);
+            case "RG16UI" -> Optional.of(RG16UI);
+            case "RGB16UI" -> Optional.of(RGB16UI);
+            case "RGBA16UI" -> Optional.of(RGBA16UI);
+            case "R32I" -> Optional.of(R32I);
+            case "RG32I" -> Optional.of(RG32I);
+            case "RGB32I" -> Optional.of(RGB32I);
+            case "RGBA32I" -> Optional.of(RGBA32I);
+            case "R32UI" -> Optional.of(R32UI);
+            case "RG32UI" -> Optional.of(RG32UI);
+            case "RGB32UI" -> Optional.of(RGB32UI);
+            case "RGBA32UI" -> Optional.of(RGBA32UI);
+            case "RGBA2" -> Optional.of(RGBA2);
+            case "RGBA4" -> Optional.of(RGBA4);
+            case "R3_G3_B2" -> Optional.of(R3_G3_B2);
+            case "RGB5_A1" -> Optional.of(RGB5_A1);
+            case "RGB565" -> Optional.of(RGB565);
+            case "RGB10_A2" -> Optional.of(RGB10_A2);
+            case "RGB10_A2UI" -> Optional.of(RGB10_A2UI);
+            case "R11F_G11F_B10F" -> Optional.of(R11F_G11F_B10F);
+            case "RGB9_E5" -> Optional.of(RGB9_E5);
+            default -> Optional.empty();
+        };
     }
 
     // Package-private so the contract test can pin the no-allocation
@@ -126,7 +186,7 @@ public enum InternalTextureFormat {
     // body built a StringBuilder and a fresh String for every lookup
     // regardless. Scan first and hand the input back unchanged when no
     // ASCII lower-case is present; strings are immutable, so sharing
-    // the instance cannot move the valueOf lookup. Only a lower/mixed
+    // the instance cannot move the exact-switch lookup. Only a lower/mixed
     // spelling pays for the folded copy, seeded with the prefix
     // already scanned.
     static String asciiUpperCase(String name) {
