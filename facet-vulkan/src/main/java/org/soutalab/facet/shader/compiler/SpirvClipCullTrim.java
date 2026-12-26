@@ -1154,6 +1154,24 @@ public final class SpirvClipCullTrim {
     }
 
     /**
+     * Whether any member of a struct carries the clip or cull built-in.
+     * A plain loop, not a stream: this runs once per composite construct /
+     * constant composite naming a struct type in the module, on the pack
+     * compile path, and the member map holds at most the struct's members.
+     * Iteration order and short-circuiting match the stream form it
+     * replaces, including unboxing each value as it is reached.
+     */
+    private static boolean carriesClipOrCull(Map<Integer, Integer> members) {
+        for (Integer member : members.values()) {
+            if (member == BUILT_IN_CLIP_DISTANCE
+                    || member == BUILT_IN_CULL_DISTANCE) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Settles, per built-in, whether its declaration may be removed outright.
      * The candidate shape is narrow: the access proof held with a needed size
      * of exactly 0, every declaration site is the struct-member form, no
@@ -1188,9 +1206,7 @@ public final class SpirvClipCullTrim {
                     || opcode == OP_SPEC_CONSTANT_COMPOSITE) && wordCount >= 3) {
                 Map<Integer, Integer> members = memberBuiltIns.get(words[i + 1]);
                 if (members != null && structMembers.containsKey(words[i + 1])
-                        && members.values().stream().anyMatch(member ->
-                                member == BUILT_IN_CLIP_DISTANCE
-                                        || member == BUILT_IN_CULL_DISTANCE)) {
+                        && carriesClipOrCull(members)) {
                     builtStructs.add(words[i + 1]);
                 }
             }
