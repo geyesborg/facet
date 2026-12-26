@@ -42,8 +42,12 @@ final class StackWalkUtil {
 
     static StackTraceElement[] stackWalkArray(Object[] a) {
         if (modern()) {
-            return Arrays.stream(((StackWalker.StackFrame[]) a)).map(StackWalker.StackFrame::toStackTraceElement)
-                    .toArray(StackTraceElement[]::new);
+            StackWalker.StackFrame[] frames = (StackWalker.StackFrame[]) a;
+            StackTraceElement[] elements = new StackTraceElement[frames.length];
+            for (int i = 0; i < frames.length; i++) {
+                elements[i] = frames[i].toStackTraceElement();
+            }
+            return elements;
         }
         return (StackTraceElement[]) a;
     }
