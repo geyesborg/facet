@@ -31,6 +31,14 @@ public enum BlendModeFunction {
     }
 
     public static Optional<BlendModeFunction> fromString(String name) {
+        // The exact pack spellings are disjoint from the enum names, so
+        // checking them first resolves the same factors without the
+        // valueOf throw (and its stack trace) every camelCase and
+        // lower-case spelling used to pay before reaching the switch.
+        final BlendModeFunction exact = exactPackSpelling(name);
+        if (exact != null) {
+            return Optional.of(exact);
+        }
         try {
             return Optional.of(BlendModeFunction.valueOf(name));
         } catch (IllegalArgumentException e) {
@@ -41,10 +49,6 @@ public enum BlendModeFunction {
             // second underscore before a capital after one, so Src_Alpha became SRC__ALPHA and
             // the whole blend directive dropped, while SRC_ALPHA, src_alpha and srcAlpha all
             // named the same factor.
-            final BlendModeFunction exact = exactPackSpelling(name);
-            if (exact != null) {
-                return Optional.of(exact);
-            }
             for (final String normalized : new String[] {toEnumSpelling(name), asciiUpper(name)}) {
                 if (!normalized.equals(name)) {
                     try {
