@@ -5,11 +5,13 @@ import org.soutalab.facet.shader.stareval.element.PriorityOperatorElement;
 import org.soutalab.facet.shader.stareval.element.tree.UnaryExpressionElement;
 import org.soutalab.facet.shader.stareval.parser.UnaryOp;
 
+import java.util.Objects;
+
 public class UnaryOperatorToken extends Token implements PriorityOperatorElement {
 	private final UnaryOp op;
 
 	public UnaryOperatorToken(UnaryOp op) {
-		this.op = op;
+		this.op = Objects.requireNonNull(op, "op");
 	}
 
 	@Override
