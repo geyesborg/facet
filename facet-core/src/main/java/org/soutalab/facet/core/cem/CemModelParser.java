@@ -486,9 +486,9 @@ public final class CemModelParser {
                     throw new CemParseException("Total boxes count exceeds max " + CemLimits.MAX_TOTAL_BOXES);
                 }
                 float[] coords = requireFloatArray(bObj, "coordinates", 6);
-                float x = invX ? -coords[0] - coords[3] : coords[0];
-                float y = invY ? -coords[1] - coords[4] : coords[1];
-                float z = invZ ? -coords[2] - coords[5] : coords[2];
+                float x = invertedCoordinate(coords[0], coords[3], invX);
+                float y = invertedCoordinate(coords[1], coords[4], invY);
+                float z = invertedCoordinate(coords[2], coords[5], invZ);
                 // G5 reads sizeAdd only (never sizesAdd)
                 float sizeAdd = optionalFloat(bObj, "sizeAdd", 0.0f);
 
@@ -541,9 +541,9 @@ public final class CemModelParser {
                 }
                 int[] uv = optionalIntPair(sObj, "textureOffset", 0, 0);
                 float[] coords = requireFloatArray(sObj, "coordinates", 6);
-                float x = invX ? -coords[0] - coords[3] : coords[0];
-                float y = invY ? -coords[1] - coords[4] : coords[1];
-                float z = invZ ? -coords[2] - coords[5] : coords[2];
+                float x = invertedCoordinate(coords[0], coords[3], invX);
+                float y = invertedCoordinate(coords[1], coords[4], invY);
+                float z = invertedCoordinate(coords[2], coords[5], invZ);
                 float sizeAdd = optionalFloat(sObj, "sizeAdd", 0.0f);
                 out.add(new CemSprite(uv[0], uv[1], x, y, z, coords[3], coords[4], coords[5], sizeAdd));
             }
@@ -802,6 +802,25 @@ public final class CemModelParser {
                         "Field '" + key + "' must be a finite number, got " + n.value());
             }
             return f;
+        }
+
+        /**
+         * The {@code invertAxis} adjustment {@code -coordinate - size} combines two
+         * values {@link #finiteFloat} already accepted, yet their sum can still pass
+         * {@link Float#MAX_VALUE}: {@code coordinates} of {@code [3e38,0,0,3e38,1,1]}
+         * under {@code invertAxis:"x"} froze a box at {@code x = -Infinity}. Refuse
+         * the whole .jem naming the field, like the sibling non-finite fields, so the
+         * pack scan skips this model instead of the record guard escaping as an
+         * uncaught exception.
+         */
+        private static float invertedCoordinate(float coordinate, float size, boolean invert) {
+            float adjusted = invert ? -coordinate - size : coordinate;
+            if (!Float.isFinite(adjusted)) {
+                throw new CemParseException(
+                        "Field 'coordinates' must stay finite after invertAxis, got "
+                                + coordinate + " with size " + size);
+            }
+            return adjusted;
         }
 
         /**
