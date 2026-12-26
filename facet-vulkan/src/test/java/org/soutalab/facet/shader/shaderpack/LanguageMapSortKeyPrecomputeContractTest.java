@@ -17,10 +17,12 @@ import org.junit.jupiter.api.io.TempDir;
  * The lang-file sort precomputes each filename's lower-cased key and
  * exact name once instead of rebuilding both for every comparator
  * comparison. The keys and tie-break are unchanged, so the load order
- * that decides duplicate-locale precedence is unchanged: hyphen and
- * mixed-case spellings load before the canonical underscore lowercase
- * spelling, which still wins shared keys, and non-lang files and
- * directories are still ignored.
+ * that decides duplicate-locale precedence is unchanged: the hyphen
+ * spelling loads before the canonical underscore lowercase spelling,
+ * which still wins shared keys, and non-lang files and directories are
+ * still ignored. (A mixed-case spelling cannot sit beside the
+ * canonical one on a case-insensitive filesystem, so it is not staged
+ * here.)
  */
 class LanguageMapSortKeyPrecomputeContractTest {
 
@@ -43,8 +45,6 @@ class LanguageMapSortKeyPrecomputeContractTest {
         }
         write(lang.resolve("en-us.lang"),
                 "option.ONLY_HYPHEN=Hyphen Only\noption.SHARED=Hyphen\n");
-        write(lang.resolve("en_US.lang"),
-                "option.ONLY_MIXED=Mixed Only\noption.SHARED=Mixed\n");
         write(lang.resolve("en_us.lang"),
                 "option.ONLY_CANONICAL=Canonical Only\noption.SHARED=Canonical\n");
         write(lang.resolve("notes.txt"), "option.SHARED=Not A Lang File\n");
@@ -53,7 +53,6 @@ class LanguageMapSortKeyPrecomputeContractTest {
         LanguageMap map = new LanguageMap(lang);
 
         assertEquals(Optional.of("Hyphen Only"), map.translate("en_us", "option.ONLY_HYPHEN"));
-        assertEquals(Optional.of("Mixed Only"), map.translate("en_us", "option.ONLY_MIXED"));
         assertEquals(Optional.of("Canonical Only"),
                 map.translate("en_us", "option.ONLY_CANONICAL"));
         assertEquals(Optional.of("Canonical"), map.translate("en_us", "option.SHARED"),
