@@ -218,6 +218,8 @@ public final class FacetTerrainDriver {
     }
 
     private WorldClient world;
+    /** Reports accepted sections to mods that watch vanilla's chunk worker; made with the first one. */
+    private ChunkWorkerSignal chunkWorkerSignal;
     private TerrainBuildScheduler scheduler;
     private ForgeBlockFaceData faceData;
     private AtlasSpriteIndex spriteIndex;
@@ -3399,6 +3401,10 @@ public final class FacetTerrainDriver {
                         }
                         starvedUntil.remove(k);
                         uploads++;
+                        if (chunkWorkerSignal == null) {
+                            chunkWorkerSignal = new ChunkWorkerSignal();
+                        }
+                        chunkWorkerSignal.sectionBuilt(world, keyX(k), keyY(k), keyZ(k));
                     } else {
                         // The store refused the upload (slab pressure): keep the section
                         // dirty so it is rebuilt and retried once space frees, instead of
