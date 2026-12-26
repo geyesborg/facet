@@ -190,11 +190,11 @@ public abstract class ShaderGroupMixin {
     }
 
     /**
-     * A chain left to GL draws nothing on the GL-less path, so each way out is named (the log limiter bounds the line
-     * per tag): the outline group ran once and never again in leg postshader4-glow-amd-1 with no line saying why.
+     * A chain left to GL draws nothing on the GL-less path, so each way out is named, once per reason (a chain a mod
+     * keeps on screen comes through here every frame): the outline group ran once and never again in leg postshader4-glow-amd-1 with no line saying why.
      */
     private static void facet$skip(String reason) {
-        System.out.println("[Facet] FACET_CHAIN_SKIP reason=" + reason);
+        org.soutalab.facet.vulkan.FacetLogLimiter.emitDistinct("[Facet] FACET_CHAIN_SKIP reason=" + reason);
     }
 
     /** Program-set signatures already printed by the K36 instrument, deduped process-wide. */
