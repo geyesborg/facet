@@ -17,7 +17,6 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -947,18 +946,57 @@ public final class SpirvRadvFp16Pass {
         return abs >= FP16_MIN_NORMAL && abs <= FP16_MAX_SAFE;
     }
 
-    private static boolean isProtectedDepthOrShadowName(String name) {
+    // Package-private for the contract test. The needles are plain ASCII and
+    // contain neither 'i' nor 'k', the only letters a non-ASCII character can
+    // lower-case to under Locale.ROOT (U+0130 expands to "i" plus a combining
+    // dot, U+212A lowers to 'k'), so folding only A-Z in place matches the
+    // old toLowerCase(Locale.ROOT) test on every name without copying it.
+    // The contains tests also cover the old depthtex/gdepthtex/shadowtex
+    // startsWith tests, which they subsume.
+    static boolean isProtectedDepthOrShadowName(String name) {
         if (name == null || name.isEmpty()) {
             return false;
         }
-        String lower = name.toLowerCase(Locale.ROOT);
-        return lower.startsWith("depthtex")
-                || lower.startsWith("gdepthtex")
-                || lower.startsWith("shadowtex")
-                || lower.equals("shadow")
-                || lower.equals("watershadow")
-                || lower.contains("depthtex")
-                || lower.contains("shadowtex");
+        return containsAsciiFold(name, "depthtex")
+                || containsAsciiFold(name, "shadowtex")
+                || equalsAsciiFold(name, "shadow")
+                || equalsAsciiFold(name, "watershadow");
+    }
+
+    private static char asciiLower(char c) {
+        return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
+    }
+
+    private static boolean equalsAsciiFold(String name, String needle) {
+        if (name.length() != needle.length()) {
+            return false;
+        }
+        for (int i = 0; i < needle.length(); i++) {
+            if (asciiLower(name.charAt(i)) != needle.charAt(i)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean containsAsciiFold(String name, String needle) {
+        int lastStart = name.length() - needle.length();
+        for (int start = 0; start <= lastStart; start++) {
+            if (asciiLower(name.charAt(start)) != needle.charAt(0)) {
+                continue;
+            }
+            boolean matches = true;
+            for (int i = 1; i < needle.length(); i++) {
+                if (asciiLower(name.charAt(start + i)) != needle.charAt(i)) {
+                    matches = false;
+                    break;
+                }
+            }
+            if (matches) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static long packSetBinding(int set, int binding) {
