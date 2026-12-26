@@ -1473,17 +1473,32 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         }
     }
 
+    /**
+     * {@return the table the game's own state calls write}, or {@code null} while the native ledgers answer instead.
+     * {@code GlStateManager} writes only this table; the ledgers are brought up to date when a converter excursion
+     * opens, so outside one they can hold what an earlier excursion saw. Inside one they are the live record.
+     */
+    static org.soutalab.facet.vulkan.lane2.RenderStateTable gameStateTable() {
+        return org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE && !DirectGlDispatcher.inLane3()
+                ? org.soutalab.facet.vulkan.lane2.RenderStateTable.current() : null;
+    }
+
     /** {@return whether a capability is enabled}, answered from the same records {@link #setCapability} writes. */
     public static boolean sharedEnabled(int cap) {
+        org.soutalab.facet.vulkan.lane2.RenderStateTable game = gameStateTable();
         switch (cap) {
             case 0x0B60: return ImmediateFogState.current().enabled(); // GL_FOG
-            case 0x0BE2: return NativeRasterState.current().blendEnabled(); // GL_BLEND
+            case 0x0BE2: // GL_BLEND
+                return game != null ? game.blendEnabled() : NativeRasterState.current().blendEnabled();
             case 0x0B44: return NativeRasterState.current().cullEnabled(); // GL_CULL_FACE
             case 0x0C11: return NativeRasterState.current().scissorTest(); // GL_SCISSOR_TEST
             case 0x8037: return NativeRasterState.current().polygonOffsetFillEnabled(); // GL_POLYGON_OFFSET_FILL
             case 0x2A02: return NativeRasterState.current().polygonOffsetLineEnabled(); // GL_POLYGON_OFFSET_LINE
             case 0x2A01: return NativeRasterState.current().polygonOffsetPointEnabled(); // GL_POLYGON_OFFSET_POINT
             case 0x0DE1: { // GL_TEXTURE_2D
+                if (game != null) {
+                    return game.texture2dEnabled(game.activeTextureUnit());
+                }
                 NativeTextureBindings textures = NativeTextureBindings.current();
                 return textures.enabled2d(textures.activeUnit());
             }

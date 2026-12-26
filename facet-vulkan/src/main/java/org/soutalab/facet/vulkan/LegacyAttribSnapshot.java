@@ -162,6 +162,16 @@ public final class LegacyAttribSnapshot {
     /** {@code GL_ACTIVE_TEXTURE}'s unit index and the texture bound to {@code GL_TEXTURE_2D} on it. */
     public int activeTextureUnit;
     public int texture2d;
+    /** What the game's own state calls had set, saved apart from the ledgers above, which can lag behind it. */
+    public boolean gameCaptured;
+    public int gameBlendSourceRgb;
+    public int gameBlendDestinationRgb;
+    public int gameBlendSourceAlpha;
+    public int gameBlendDestinationAlpha;
+    public int gameBlendEquationRgb;
+    public int gameBlendEquationAlpha;
+    public int gameTextureUnit;
+    public int gameTexture2d;
     /**
      * The restorable part of {@code GL_LIGHTING_BIT}: the two lights' eye-space directions and diffuse colours, the
      * light-model ambient and the shade model.

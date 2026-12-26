@@ -108,6 +108,20 @@ final class DirectGlCaptureAttribStacks {
         snapshot.listBase = GLStateManager.getListBase();
         snapshot.activeTextureUnit = NativeTextureBindings.current().activeUnit();
         snapshot.texture2d = NativeTextureBindings.current().texture2d();
+        // The ledgers can be older than the game's own last call, so what the game set is saved beside them and
+        // each store gets its own value back.
+        org.soutalab.facet.vulkan.lane2.RenderStateTable game = DirectGlCaptureEntry.gameStateTable();
+        if (game != null) {
+            snapshot.gameCaptured = true;
+            snapshot.gameBlendSourceRgb = game.blendSrcRgb();
+            snapshot.gameBlendDestinationRgb = game.blendDstRgb();
+            snapshot.gameBlendSourceAlpha = game.blendSrcAlpha();
+            snapshot.gameBlendDestinationAlpha = game.blendDstAlpha();
+            snapshot.gameBlendEquationRgb = game.blendEquationRgb();
+            snapshot.gameBlendEquationAlpha = game.blendEquationAlpha();
+            snapshot.gameTextureUnit = game.activeTextureUnit();
+            snapshot.gameTexture2d = game.boundTextureId();
+        }
         // GL_LIGHTING_BIT's restorable part. The authority is the backend's immediate-state mirror, which is where the
         // game's GlStateManager path and the raw glLightfv route both write; this stub keeps no second copy, and
         // reading one would be the "restore a copy of a copy" shape the rest of this push avoids.
@@ -206,9 +220,15 @@ final class DirectGlCaptureAttribStacks {
             if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
                 org.soutalab.facet.vulkan.lane2.RenderStateTable table =
                         org.soutalab.facet.vulkan.lane2.RenderStateTable.current();
-                table.setBlendFuncSeparate(snapshot.blendSourceRgb, snapshot.blendDestinationRgb,
-                        snapshot.blendSourceAlpha, snapshot.blendDestinationAlpha);
-                table.setBlendEquation(snapshot.blendEquationRgb, snapshot.blendEquationAlpha);
+                if (snapshot.gameCaptured) {
+                    table.setBlendFuncSeparate(snapshot.gameBlendSourceRgb, snapshot.gameBlendDestinationRgb,
+                            snapshot.gameBlendSourceAlpha, snapshot.gameBlendDestinationAlpha);
+                    table.setBlendEquation(snapshot.gameBlendEquationRgb, snapshot.gameBlendEquationAlpha);
+                } else {
+                    table.setBlendFuncSeparate(snapshot.blendSourceRgb, snapshot.blendDestinationRgb,
+                            snapshot.blendSourceAlpha, snapshot.blendDestinationAlpha);
+                    table.setBlendEquation(snapshot.blendEquationRgb, snapshot.blendEquationAlpha);
+                }
                 table.setColorMask(snapshot.colorMask);
             }
             entry.attribAlphaFunc = snapshot.alphaFunc;
@@ -251,6 +271,13 @@ final class DirectGlCaptureAttribStacks {
         if (restoresAttrib(snapshot, LegacyAttribSnapshot.TEXTURE_BIT)) {
             NativeTextureBindings.current().activeUnit(snapshot.activeTextureUnit);
             NativeTextureBindings.current().bindTexture2d(snapshot.texture2d);
+            if (snapshot.gameCaptured) {
+                // The game's next bind and draw read the table, not the ledger.
+                org.soutalab.facet.vulkan.lane2.RenderStateTable table =
+                        org.soutalab.facet.vulkan.lane2.RenderStateTable.current();
+                table.setActiveTextureUnit(snapshot.gameTextureUnit);
+                table.bindTexture(snapshot.gameTextureUnit, snapshot.gameTexture2d);
+            }
             restored |= LegacyAttribSnapshot.TEXTURE_BIT;
         }
         if (restoresAttrib(snapshot, LegacyAttribSnapshot.LIGHTING_BIT) && snapshot.lightingCaptured
