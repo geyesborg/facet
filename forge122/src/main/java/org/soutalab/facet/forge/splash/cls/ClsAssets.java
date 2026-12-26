@@ -29,7 +29,6 @@ final class ClsAssets {
     private static final Pattern LINE_SEPARATOR = Pattern.compile("\\R");
     private static final Pattern ID_SEPARATOR = Pattern.compile(":");
     private static final Pattern NAMESPACE_NAME = Pattern.compile("[a-z0-9_.-]+");
-    private static final Pattern PATH_SEPARATOR = Pattern.compile("/");
 
     interface Defaults {
         InputStream open(String namespace, String path) throws IOException;
@@ -154,20 +153,29 @@ final class ClsAssets {
 
     static boolean safe(String path) {
         if (path.length() > 512 || path.indexOf('\\') >= 0 || path.indexOf(':') >= 0) return false;
-        for (String part : PATH_SEPARATOR.split(path, -1)) {
-            if (asciiBlank(part) || part.equals(".") || part.equals("..") || part.chars().anyMatch(Character::isISOControl)) {
-                return false;
+        // Scan the '/'-separated segments in place instead of splitting
+        // the path into an array of substrings and opening a char stream
+        // per segment. Segment rulings are unchanged: an empty or
+        // ASCII-blank segment, "." and "..", and any ISO control
+        // character reject the path; Unicode whitespace stays literal.
+        int start = 0;
+        while (true) {
+            int slash = path.indexOf('/', start);
+            int end = slash < 0 ? path.length() : slash;
+            boolean asciiBlank = true;
+            for (int i = start; i < end; i++) {
+                char c = path.charAt(i);
+                if (Character.isISOControl(c)) return false;
+                if (c != ' ' && c != '\t' && c != '\n' && c != '\u000b' && c != '\f' && c != '\r') {
+                    asciiBlank = false;
+                }
             }
+            if (asciiBlank) return false;
+            if (end - start == 1 && path.charAt(start) == '.') return false;
+            if (end - start == 2 && path.charAt(start) == '.' && path.charAt(start + 1) == '.') return false;
+            if (slash < 0) return true;
+            start = slash + 1;
         }
-        return true;
-    }
-
-    private static boolean asciiBlank(String part) {
-        for (int i = 0; i < part.length(); i++) {
-            char c = part.charAt(i);
-            if (c != ' ' && c != '\t' && c != '\n' && c != '\u000b' && c != '\f' && c != '\r') return false;
-        }
-        return true;
     }
 
     private static byte[] read(Path file, int limit) throws IOException {
