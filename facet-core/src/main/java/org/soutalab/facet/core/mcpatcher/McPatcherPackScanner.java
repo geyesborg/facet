@@ -839,8 +839,12 @@ public final class McPatcherPackScanner {
         for (String path : configs) {
             String[] seg = splitSlash(path);
             String twin = "assets/" + seg[1] + "/mcpatcher/emissive.properties";
-            boolean shadowed = "optifine".equals(canonicalRoot(seg[2])) && configs.stream()
-                    .anyMatch(c -> canonicalPackPath(c).equals(twin));
+            // byCanonical's keys are already each config's canonical
+            // path, so the twin check is one map lookup; streaming the
+            // configs and re-canonicalising each (split, case folds,
+            // join) for every optifine config repeated work in hand.
+            boolean shadowed = "optifine".equals(canonicalRoot(seg[2]))
+                    && byCanonical.containsKey(twin);
             if (shadowed) {
                 honoured.add(path);
             } else {
