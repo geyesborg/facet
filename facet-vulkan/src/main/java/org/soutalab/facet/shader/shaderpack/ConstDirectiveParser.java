@@ -405,7 +405,10 @@ public class ConstDirectiveParser {
 		// fullwidth), which would mint a const directive key no GLSL
 		// identifier can reference instead of refusing like other
 		// invalid syntax.
-		for (char character : text.toCharArray()) {
+		// Scan in place: toCharArray() copied the whole key on every
+		// const-directive parse just to walk it once.
+		for (int i = 0; i < text.length(); i++) {
+			char character = text.charAt(i);
 			boolean asciiWord = character >= '0' && character <= '9'
 					|| character >= 'a' && character <= 'z'
 					|| character >= 'A' && character <= 'Z'
