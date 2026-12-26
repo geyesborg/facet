@@ -9,6 +9,12 @@ public class Rect2i {
     protected final int height;
 
     public Rect2i(int x, int y, int width, int height) {
+        if (width < 0) {
+            throw new IllegalArgumentException("width must not be negative: " + width);
+        }
+        if (height < 0) {
+            throw new IllegalArgumentException("height must not be negative: " + height);
+        }
         this.x = x;
         this.y = y;
         this.width = width;
@@ -16,17 +22,25 @@ public class Rect2i {
     }
 
     public Rect2i(Rect2i other) {
-        this(other.x(), other.y(), other.width(), other.height());
+        this(Objects.requireNonNull(other, "other").x(), other.y(), other.width(), other.height());
     }
 
     public boolean contains(int x, int y) {
-        return x >= this.x && y >= this.y && x < this.x + this.width && y < this.y + this.height;
+        return x >= this.x && y >= this.y && (long) x - this.x < this.width && (long) y - this.y < this.height;
     }
 
     public boolean contains(Rect2i r2)
     {
+        Objects.requireNonNull(r2, "r2");
         Rect2i r1 = this;
-        return r1.contains(r2.x(), r2.y()) && r1.contains(r2.x() + r2.width() - 1, r2.y() + r2.height() - 1);
+        // Last covered pixel in long arithmetic: x + width - 1 overflows
+        // int for a rectangle reaching past Integer.MAX_VALUE, which made
+        // a fully covered rectangle read as outside.
+        long lastX = (long) r2.x() + r2.width() - 1;
+        long lastY = (long) r2.y() + r2.height() - 1;
+        return r1.contains(r2.x(), r2.y())
+                && lastX >= r1.x() && lastY >= r1.y()
+                && lastX - r1.x() < r1.width() && lastY - r1.y() < r1.height();
     }
 
     public int x() {
