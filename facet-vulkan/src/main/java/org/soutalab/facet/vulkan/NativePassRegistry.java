@@ -113,7 +113,7 @@ public final class NativePassRegistry {
             // outside the encoding would silently alias another state,
             // and the winding bit alone (encode discards the winding
             // when culling is off, so it never produces that value)
-            // reads as culling in culls() while selecting no cull mode.
+            // would key a second pipeline for the culling-off state.
             if (cull < VulkanCullState.NONE
                     || cull > (VulkanCullState.FRONT_AND_BACK | VulkanCullState.FRONT_FACE_CW)
                     || cull == VulkanCullState.FRONT_FACE_CW) {

@@ -92,9 +92,17 @@ public final class VulkanCullState {
         return (state & FRONT_FACE_CW) != 0 ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
     }
 
-    /** {@return whether culling is on}. The old boolean's question, answered from the encoded slot. */
+    /**
+     * {@return whether culling is on}. The old boolean's question, answered from the encoded slot's
+     * mode bits - the same bits {@link #vkCullMode} and {@link #describe} read - so the three
+     * decoders cannot disagree. The winding bit alone ({@code FRONT_FACE_CW}, a value
+     * {@link #encode} never produces because a disabled cull discards the winding) selects
+     * {@code VK_CULL_MODE_NONE} and describes as {@code "off"}, so it does not cull; answering
+     * {@code state != NONE} called it culling, which a consumer guarding its own state table
+     * ({@code NativePassRegistry.PassState}) already had to refuse by name.
+     */
     public static boolean culls(int state) {
-        return state != NONE;
+        return (state & MODE_MASK) != NONE;
     }
 
     /** {@return a short name for one encoded state}, for the per-group diagnostics. */
