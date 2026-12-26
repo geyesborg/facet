@@ -28,6 +28,23 @@ public class BlockEntry {
 	public BlockEntry(NamespacedId id, Set<Integer> metas, Map<String, String> stateProperties,
 	                  Map<String, PropertiesTokenizer.NbtValue> nbtProperties) {
 		this.id = id;
+		// Refuse a state property no block state can match before it
+		// freezes in: parse() already refuses the empty-key and
+		// empty-value forms as malformed narrowings, but a directly
+		// built table (or a tag predicate table handed through
+		// VanillaBlockTags.expand) could carry a null/empty key or
+		// value unchecked. A null table already died in the freeze
+		// copy below; name it instead of leaving that NPE unnamed.
+		Objects.requireNonNull(stateProperties,
+				"A block entry needs a state property table");
+		for (Map.Entry<String, String> property : stateProperties.entrySet()) {
+			if (property.getKey() == null || property.getKey().isEmpty()
+					|| property.getValue() == null || property.getValue().isEmpty()) {
+				throw new IllegalArgumentException(
+						"A block entry state property needs a non-empty key and value, got '"
+								+ property.getKey() + "=" + property.getValue() + "'");
+			}
+		}
 		// Freeze the tables at construction instead of retaining the
 		// caller's: FlatteningMap shares one entry's metas set into
 		// another entry and parse() forwards the tokenizer's tables,
