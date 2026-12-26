@@ -15,7 +15,6 @@ import java.net.URI;
 import java.net.URL;
 import java.nio.file.*;
 import java.util.*;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 public class FacetMixinPlugin implements IMixinConfigPlugin {
@@ -98,19 +97,19 @@ public class FacetMixinPlugin implements IMixinConfigPlugin {
     public List<String> getMixins() {
         List<Path> rootPaths = new ArrayList<>();
 
-        rootPaths.addAll(Stream.of("org.soutalab.facet.forge.mixin")
-                .flatMap(str -> {
-                    URL url = FacetMixinPlugin.class.getResource("/" + str.replace('.', '/'));
-                    if (url == null) {
-                        return Stream.empty();
-                    }
-                    try {
-                        return Stream.of(Paths.get(url.toURI()));
-                    } catch (Exception e) {
-                        return Stream.empty();
-                    }
-                })
-                .collect(Collectors.toList()));
+        // The one package root, resolved directly instead of through a
+        // single-element stream pipeline: a missing resource or an
+        // unconvertible URI still leaves rootPaths empty, which is what
+        // sends discovery to the mixins.facet.json fallback below.
+        URL packageUrl = FacetMixinPlugin.class.getResource("/org/soutalab/facet/forge/mixin");
+        if (packageUrl != null) {
+            try {
+                rootPaths.add(Paths.get(packageUrl.toURI()));
+            } catch (Exception e) {
+                // Fall through to the fallback below, as the empty
+                // stream result did.
+            }
+        }
 
         if (rootPaths.isEmpty()) {
             try {
@@ -129,12 +128,8 @@ public class FacetMixinPlugin implements IMixinConfigPlugin {
 
         Set<String> possibleMixinClasses = new HashSet<>();
         for(Path rootPath : rootPaths) {
-            try(Stream<Path> mixinStream = Files.find(rootPath, Integer.MAX_VALUE, (path, attrs) -> attrs.isRegularFile() && path.getFileName().toString().endsWith(".class"))) {
-                mixinStream
-                        .map(Path::toAbsolutePath)
-                        .filter(MixinClassValidator::isMixinClass)
-                        .map(path -> mixinClassify(rootPath, path))
-                        .forEach(possibleMixinClasses::add);
+            try {
+                collectPossibleMixinClasses(rootPath, possibleMixinClasses);
             } catch(IOException e) {
                 e.printStackTrace();
             }
@@ -173,6 +168,29 @@ public class FacetMixinPlugin implements IMixinConfigPlugin {
             LOGGER.warn("FACET_PATCH_TABLE announce=failed error={}", error.getClass().getSimpleName());
         }
         return registered;
+    }
+
+    /**
+     * Adds the relative name of every {@code @Mixin} class file under
+     * {@code rootPath} to {@code possibleMixinClasses}. The walk is the
+     * same {@code Files.find} over regular {@code .class} files the
+     * stream pipeline ran at boot, walked with a plain iterator instead
+     * of map/filter/map/forEach stages per class file: each candidate is
+     * still made absolute, still probed by
+     * {@link MixinClassValidator#isMixinClass(Path)}, and still classified
+     * against the same root, so the discovered set is unchanged.
+     */
+    static void collectPossibleMixinClasses(Path rootPath, Set<String> possibleMixinClasses) throws IOException {
+        try (Stream<Path> mixinStream = Files.find(rootPath, Integer.MAX_VALUE,
+                (path, attrs) -> attrs.isRegularFile() && path.getFileName().toString().endsWith(".class"))) {
+            Iterator<Path> candidates = mixinStream.iterator();
+            while (candidates.hasNext()) {
+                Path path = candidates.next().toAbsolutePath();
+                if (MixinClassValidator.isMixinClass(path)) {
+                    possibleMixinClasses.add(mixinClassify(rootPath, path));
+                }
+            }
+        }
     }
 
     /**
