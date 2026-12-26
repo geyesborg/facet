@@ -19,6 +19,23 @@ public record AttachmentFormatKey(List<Integer> colorFormats, int depthFormat, i
 
     public AttachmentFormatKey {
         colorFormats = List.copyOf(Objects.requireNonNull(colorFormats, "colorFormats"));
+        for (int i = 0; i < colorFormats.size(); i++) {
+            int format = colorFormats.get(i);
+            if (format <= FORMAT_UNDEFINED) {
+                throw new IllegalArgumentException(
+                        "colorFormats[" + i + "] must name a Vulkan format, not "
+                                + (format == FORMAT_UNDEFINED ? "VK_FORMAT_UNDEFINED" : format));
+            }
+        }
+        if (depthFormat < FORMAT_UNDEFINED) {
+            throw new IllegalArgumentException(
+                    "depthFormat must be VK_FORMAT_UNDEFINED or name a Vulkan format: " + depthFormat);
+        }
+        if (stencilFormat < FORMAT_UNDEFINED) {
+            throw new IllegalArgumentException(
+                    "stencilFormat must be VK_FORMAT_UNDEFINED or name a Vulkan format: "
+                            + stencilFormat);
+        }
     }
 
     public static AttachmentFormatKey of(int[] colorFormats, int depthFormat, int stencilFormat) {
