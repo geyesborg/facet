@@ -98,7 +98,12 @@ public class ConstDirectiveParser {
 		if (!source.contains("/*")) {
 			return source;
 		}
-		char[] masked = source.toCharArray();
+		// Copy lazily, only when a character is actually blanked: a
+		// source whose only "/*" sits in a line comment, or opens an
+		// unterminated comment, masks nothing, and copying the whole
+		// shader source (and rebuilding it as a string) for those
+		// cases bought nothing.
+		char[] masked = null;
 		int i = 0;
 		while (i + 1 < source.length()) {
 			if (source.charAt(i) == '/' && source.charAt(i + 1) == '/') {
@@ -117,6 +122,9 @@ public class ConstDirectiveParser {
 					}
 				}
 				if (sameLine && close >= 0) {
+					if (masked == null) {
+						masked = source.toCharArray();
+					}
 					for (int j = i; j < end; j++) {
 						masked[j] = ' ';
 					}
@@ -125,6 +133,9 @@ public class ConstDirectiveParser {
 					// opening one would honour a directive on the
 					// opening line, which was ignored before.
 					if (close >= 0) {
+						if (masked == null) {
+							masked = source.toCharArray();
+						}
 						masked[close] = ' ';
 						masked[close + 1] = ' ';
 					}
@@ -134,7 +145,7 @@ public class ConstDirectiveParser {
 				i++;
 			}
 		}
-		return new String(masked);
+		return masked == null ? source : new String(masked);
 	}
 
 	private static boolean isLineBreak(char c) {
