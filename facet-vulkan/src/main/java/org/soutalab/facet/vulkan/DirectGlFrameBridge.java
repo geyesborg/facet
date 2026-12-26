@@ -2,6 +2,7 @@ package org.soutalab.facet.vulkan;
 
 import java.util.function.DoubleSupplier;
 import java.util.function.IntPredicate;
+import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.soutalab.facet.core.frame.ActiveRenderTargets;
 
@@ -33,12 +34,38 @@ public final class DirectGlFrameBridge {
                          long generation) {
     }
 
+    /**
+     * The HUD cache's back face, standing in for the main target while a rebuild captures.
+     *
+     * @param needsClear whether this is the rebuild's first use of the face, so its old picture must go
+     */
+    record HudCapture(ActiveRenderTargets targets, MainImages images, boolean needsClear) {
+    }
+
+    /**
+     * The HUD cache's side of a main-target draw. While a rebuild captures, whatever the HUD draws on the
+     * main target belongs in the cache; a draw that lands on the frame itself is on screen for the rebuild
+     * frame only and missing from every frame the cache serves until the next one.
+     */
+    interface HudCaptureSource {
+        /** Whether main-target drawing is being captured now. */
+        boolean active();
+
+        /**
+         * Moves the face into its attachment layouts in {@code buffer}, outside any rendering instance.
+         *
+         * @return the face to draw into, or {@code null} when none fits {@code main} and the frame keeps the draw
+         */
+        HudCapture open(VkCommandBuffer buffer, MemoryStack stack, ActiveRenderTargets main);
+    }
+
     private static volatile Frame frame;
     private static long nextGeneration = 1L;
 
     private static volatile VulkanDirectGlSink converterSink;
     private static volatile DoubleSupplier deferredMainDepthClearConsumer;
     private static volatile IntPredicate framebufferColorTexturePublisher;
+    private static volatile HudCaptureSource hudCaptureSource;
 
     private DirectGlFrameBridge() {
     }
@@ -72,6 +99,24 @@ public final class DirectGlFrameBridge {
         frame = null;
         deferredMainDepthClearConsumer = null;
         framebufferColorTexturePublisher = null;
+        hudCaptureSource = null;
+    }
+
+    /** Registers the Lane 2 recorder's HUD cache capture for the open frame. */
+    static void registerHudCaptureSource(HudCaptureSource source) {
+        hudCaptureSource = source;
+    }
+
+    /** {@return whether main-target drawing belongs in the HUD cache now}. */
+    static boolean hudCaptureActive() {
+        HudCaptureSource source = hudCaptureSource;
+        return source != null && source.active();
+    }
+
+    /** Opens the HUD cache's face for main-target drawing, or answers {@code null} when the frame keeps it. */
+    static HudCapture openHudCapture(VkCommandBuffer buffer, MemoryStack stack, ActiveRenderTargets main) {
+        HudCaptureSource source = hudCaptureSource;
+        return source == null || !source.active() ? null : source.open(buffer, stack, main);
     }
 
     /**

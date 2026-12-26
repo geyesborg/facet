@@ -1,5 +1,6 @@
 package org.soutalab.facet.vulkan;
 
+import org.soutalab.facet.core.frame.ActiveRenderTargets;
 import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.vulkan.lane2.Lane2ImmediateState;
 
@@ -9914,6 +9915,86 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     private int[] hudSnapRect;
     private boolean hudSnapSwapRedBlue;
 
+    /** Moves the HUD cache's back face into its attachment layouts, ahead of a pass that draws into it. */
+    private static void facet$prepareHudBackFace(VkCommandBuffer commandBuffer, MemoryStack stack,
+            org.soutalab.facet.vulkan.hud.HudCacheTarget hudTarget, int backFace, int depthFormat) {
+        int backLayout = hudTarget.faceLayout(backFace);
+        if (backLayout != VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT) {
+            FullscreenPassPipeline.transition(commandBuffer, stack, hudTarget.faceImage(backFace),
+                    VK_IMAGE_ASPECT_COLOR_BIT, backLayout,
+                    VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT,
+                    FullscreenPassPipeline.hudCacheSrcStage(backLayout),
+                    FullscreenPassPipeline.hudCacheSrcAccess(backLayout),
+                    VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK13.VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT
+                            | VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+            hudTarget.noteFaceLayout(backFace, VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT);
+        }
+        int depthLayout = hudTarget.depthLayout();
+        if (depthLayout != VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT) {
+            int depthAspect = VK_IMAGE_ASPECT_DEPTH_BIT
+                    | (VulkanDepthFormat.hasStencil(depthFormat) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
+            FullscreenPassPipeline.transition(commandBuffer, stack, hudTarget.depthImage(),
+                    depthAspect, depthLayout,
+                    VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT,
+                    FullscreenPassPipeline.hudCacheSrcStage(depthLayout),
+                    FullscreenPassPipeline.hudCacheSrcAccess(depthLayout),
+                    VK13.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
+                            | VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                    VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT
+                            | VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+            hudTarget.noteDepthLayout(VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT);
+        }
+    }
+
+    /**
+     * The HUD cache's face for drawing that does not come through this recorder: a mod's own GL program
+     * ({@link VulkanDirectGlSink}). Same redirect, same face, same one-shot clear as this recorder's windows.
+     */
+    final DirectGlFrameBridge.HudCaptureSource directGlHudCapture = new DirectGlFrameBridge.HudCaptureSource() {
+        @Override
+        public boolean active() {
+            return Lane2ImmediateRecorder.this.hudCacheRedirectActive;
+        }
+
+        @Override
+        public DirectGlFrameBridge.HudCapture open(VkCommandBuffer commandBuffer, MemoryStack stack,
+                                                   ActiveRenderTargets main) {
+            return facet$openHudCaptureForDirectGl(commandBuffer, stack, main);
+        }
+    };
+
+    DirectGlFrameBridge.HudCapture facet$openHudCaptureForDirectGl(VkCommandBuffer commandBuffer,
+            MemoryStack stack, ActiveRenderTargets main) {
+        if (main.colorAttachments().isEmpty() || main.depthAttachment() == null) {
+            return null;
+        }
+        int colorFormat = main.colorAttachments().getFirst().format();
+        int depthFormat = main.depthAttachment().format();
+        if (!org.soutalab.facet.vulkan.hud.HudCacheRuntime.acquireBackFacePass(
+                main.width(), main.height(), colorFormat, depthFormat, this.hudBackFacePass)) {
+            return null;
+        }
+        org.soutalab.facet.vulkan.hud.HudCacheTarget hudTarget = this.hudBackFacePass.target;
+        int backFace = this.hudBackFacePass.backFace;
+        boolean needsClear = this.hudBackFacePass.needsClear;
+        this.hudBackFacePass.target = null;
+        facet$prepareHudBackFace(commandBuffer, stack, hudTarget, backFace, depthFormat);
+        org.soutalab.facet.vulkan.hud.HudCacheRuntime.noteCaptureWindow(
+                this.frameTarget instanceof GllessFrameTarget borrowTarget && borrowTarget.hasLivePresentBorrow());
+        return new DirectGlFrameBridge.HudCapture(
+                new ActiveRenderTargets(
+                        java.util.List.of(new ActiveRenderTargets.RenderTargetView(hudTarget.faceView(backFace),
+                                colorFormat, ActiveRenderTargets.LoadOp.LOAD, ActiveRenderTargets.StoreOp.STORE)),
+                        new ActiveRenderTargets.RenderTargetView(hudTarget.depthView(),
+                                depthFormat, ActiveRenderTargets.LoadOp.LOAD, ActiveRenderTargets.StoreOp.STORE),
+                        main.width(), main.height()),
+                new DirectGlFrameBridge.MainImages(hudTarget.faceImage(backFace),
+                        VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT, hudTarget.depthImage(),
+                        VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT, VulkanDepthFormat.hasStencil(depthFormat)),
+                needsClear);
+    }
+
     @Override
     public void setHudCacheRedirect(boolean active) {
         if (this.hudCacheRedirectActive == active) {
@@ -9934,6 +10015,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.frame.flushDeferredFrameAndAwaitIdle("hud-cache-redirect");
         }
         this.frame.closeMainCoalescedPassIfOpen();
+        // A mod's own-program draws may hold an instance open too: on the frame before a capture, on the
+        // cache's face after one. The composite moves that face to its sampling layout next.
+        DirectGlFrameBridge.closeConverterRendering(this.frame.commandBuffer);
         this.hudCacheRedirectActive = active;
         this.hudCacheOverrideSuspendedOffMain = false;
         facet$setHudCacheOverride(active);
@@ -21399,33 +21483,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             long backView = hudTarget.faceView(backFace);
             long cacheDepthImage = hudTarget.depthImage();
             long cacheDepthView = hudTarget.depthView();
-            int backLayout = hudTarget.faceLayout(backFace);
-            if (backLayout != VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT) {
-                FullscreenPassPipeline.transition(this.frame.commandBuffer, stack, backImage,
-                        VK_IMAGE_ASPECT_COLOR_BIT, backLayout,
-                        VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT,
-                        FullscreenPassPipeline.hudCacheSrcStage(backLayout),
-                        FullscreenPassPipeline.hudCacheSrcAccess(backLayout),
-                        VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                        VK13.VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT
-                                | VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-                hudTarget.noteFaceLayout(backFace, VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT);
-            }
-            int depthLayout = hudTarget.depthLayout();
-            if (depthLayout != VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT) {
-                int depthAspect = VK_IMAGE_ASPECT_DEPTH_BIT
-                        | (VulkanDepthFormat.hasStencil(passDepthFormat) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
-                FullscreenPassPipeline.transition(this.frame.commandBuffer, stack, cacheDepthImage,
-                        depthAspect, depthLayout,
-                        VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT,
-                        FullscreenPassPipeline.hudCacheSrcStage(depthLayout),
-                        FullscreenPassPipeline.hudCacheSrcAccess(depthLayout),
-                        VK13.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
-                                | VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-                        VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT
-                                | VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
-                hudTarget.noteDepthLayout(VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT);
-            }
+            facet$prepareHudBackFace(this.frame.commandBuffer, stack, hudTarget, backFace, passDepthFormat);
             passColorViews.put(0, backView);
             passDepthView = cacheDepthView;
             this.passAttachedColorImage = backImage;

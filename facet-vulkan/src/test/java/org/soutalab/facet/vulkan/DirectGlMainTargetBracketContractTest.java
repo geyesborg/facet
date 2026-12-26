@@ -156,9 +156,10 @@ class DirectGlMainTargetBracketContractTest {
         // The three seats are the Lane 2 capture's held-draw emit (Sol ruling,
         // SOL-LANE2WINDOWS-RULING-2026-11-29), the draw and the clear: a main-target
         // recording held during the capture is emitted at the settle through the same
-        // bracket, so the count names the draw, the clear and the held emit - nothing else.
-        assertEquals(3, joins,
-                "exactly the draw, the clear and the capture's held emit join the main bracket");
+        // bracket. The fourth is a blit onto the main target while the HUD cache captures: it
+        // opens the cache's face through the bracket, which settles the clear the face is owed.
+        assertEquals(4, joins,
+                "exactly the draw, the clear, the capture's held emit and a captured blit join the main bracket");
     }
 
     @Test
