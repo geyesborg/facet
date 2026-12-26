@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 public final class Profile {
 	public final String name;
@@ -23,6 +24,15 @@ public final class Profile {
 	}
 
 	public boolean matches(OptionSet options, OptionValues values) {
+		// Refuse by name before the loop: with no option entries the
+		// loop never dereferenced either argument, so a null option
+		// set or values silently matched everything, while a profile
+		// with entries died unnamed on the same call - whether a
+		// missing table was an error depended on profile emptiness.
+		Objects.requireNonNull(options,
+				"Profile '" + name + "' needs an option set to match against");
+		Objects.requireNonNull(values,
+				"Profile '" + name + "' needs option values to match against");
 		for (Map.Entry<String, String> entry : this.optionValues.entrySet()) {
 			String option = entry.getKey();
 			String value = entry.getValue();
@@ -128,6 +138,12 @@ public final class Profile {
 		 * precedence, outrank a real profile, and apply its disabled programs.
 		 */
 		public Profile build(OptionSet options) {
+			// Same emptiness trap as matches(): an entry-less builder
+			// never dereferenced a null option set and froze in at
+			// precedence 0 as if the pack declared nothing, while a
+			// builder with entries died unnamed.
+			Objects.requireNonNull(options,
+					"Profile '" + name + "' needs an option set to build against");
 			int precedence = 0;
 			for (String option : optionValues.keySet()) {
 				if (options.getBooleanOptions().containsKey(option)
