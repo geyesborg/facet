@@ -144,6 +144,22 @@ public final class FacetLogLimiter {
         }
     }
 
+    /** How many distinct lines {@link #emitDistinct(String)} prints in a session. */
+    static final int DISTINCT_LIMIT = 256;
+
+    private static final Set<String> DISTINCT_LINES = ConcurrentHashMap.newKeySet();
+
+    /**
+     * Prints a line the first time that exact text is seen. For a per-frame line whose text names a reason: a per-tag
+     * count would let one reason that repeats every frame use up the bound and hide the next one.
+     */
+    public static void emitDistinct(String line) {
+        if (PeriodicLog.enabled() || VulkanDiagnostics.enabled()
+                || DISTINCT_LINES.size() < DISTINCT_LIMIT && DISTINCT_LINES.add(line)) {
+            System.out.println(line);
+        }
+    }
+
     /** {@return the tag a line is counted under}, or null for a line that is not the renderer's. */
     static String tagOf(String line) {
         if (line == null) {

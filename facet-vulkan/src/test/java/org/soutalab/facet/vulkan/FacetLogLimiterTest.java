@@ -256,6 +256,29 @@ class FacetLogLimiterTest {
     }
 
     @Test
+    void aReasonThatRepeatsEveryFrameIsPrintedOnceAndHidesNoOtherReason() {
+        // 2026-12-25 operator log: a mod's blur behind the inventory wrote the same FACET_CHAIN_SKIP line 2,792 times.
+        PrintStream original = System.out;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        try {
+            System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
+            for (int frame = 0; frame < 1000; frame++) {
+                FacetLogLimiter.emitDistinct("[Facet] FACET_DISTINCT_TEST reason=first");
+            }
+            FacetLogLimiter.emitDistinct("[Facet] FACET_DISTINCT_TEST reason=second");
+            for (int i = 0; i < FacetLogLimiter.DISTINCT_LIMIT + 50; i++) {
+                FacetLogLimiter.emitDistinct("[Facet] FACET_DISTINCT_TEST changing=" + i);
+            }
+        } finally {
+            System.setOut(original);
+        }
+        String out = captured.toString(StandardCharsets.UTF_8);
+        assertEquals(1, out.lines().filter(line -> line.endsWith("reason=first")).count());
+        assertEquals(1, out.lines().filter(line -> line.endsWith("reason=second")).count());
+        assertTrue(out.lines().count() <= FacetLogLimiter.DISTINCT_LIMIT, "lines that never repeat are bounded too");
+    }
+
+    @Test
     void emitErrWritesAdmittedLinesToThePlainSystemErr() {
         // The async-compute census seat is System.err; bounding it must not
         // move the line to stdout. FACET_GROUP_VIEWPORT stands in as a bounded
