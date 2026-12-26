@@ -1,5 +1,7 @@
 package org.soutalab.facet.vulkan;
 
+import java.util.Objects;
+
 /**
  * Live-context registry for the native panorama sink (#1609 step 3).
  *
@@ -18,7 +20,7 @@ public final class PanoramaSinkRegistry {
     }
 
     public static void noteLiveContext(VulkanContext context) {
-        liveContext = context;
+        liveContext = Objects.requireNonNull(context, "context");
     }
 
     /** The most recently installed backend's context, or null before install. */
