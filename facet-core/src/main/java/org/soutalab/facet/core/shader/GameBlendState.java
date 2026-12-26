@@ -80,20 +80,56 @@ public final class GameBlendState {
         if (key == UNKNOWN) {
             throw new IllegalArgumentException("an unknown blend state has no attachment form");
         }
+        if ((key & CAPTURED) == 0) {
+            throw new IllegalArgumentException("blend state key 0x" + Integer.toHexString(key)
+                    + " carries no captured state; only pack() keys and UNKNOWN are valid");
+        }
         if ((key & ENABLED) == 0) {
+            int stray = key & (1 << WRITE_MASK_SHIFT) - 2;
+            if (stray != 0) {
+                throw new IllegalArgumentException("disabled blend state key 0x"
+                        + Integer.toHexString(key) + " carries factor/equation bits 0x"
+                        + Integer.toHexString(stray) + " that pack() drops");
+            }
             return new AttachmentBlendSpec(false,
                     BlendFactor.ONE, BlendFactor.ZERO, BlendOp.ADD,
                     BlendFactor.ONE, BlendFactor.ZERO, BlendOp.ADD,
                     colorWriteMask(key));
         }
-        return new AttachmentBlendSpec(true,
-                FACTORS[key >>> SRC_RGB_SHIFT & FACTOR_MASK],
-                FACTORS[key >>> DST_RGB_SHIFT & FACTOR_MASK],
-                OPS[key >>> OP_RGB_SHIFT & OP_MASK],
-                FACTORS[key >>> SRC_ALPHA_SHIFT & FACTOR_MASK],
-                FACTORS[key >>> DST_ALPHA_SHIFT & FACTOR_MASK],
-                OPS[key >>> OP_ALPHA_SHIFT & OP_MASK],
-                colorWriteMask(key));
+        BlendFactor srcColor = factorAt(key, SRC_RGB_SHIFT, "srcColorFactor");
+        BlendFactor dstColor = factorAt(key, DST_RGB_SHIFT, "dstColorFactor");
+        BlendOp colorOp = opAt(key, OP_RGB_SHIFT, "colorOp");
+        BlendFactor srcAlpha = factorAt(key, SRC_ALPHA_SHIFT, "srcAlphaFactor");
+        BlendFactor dstAlpha = factorAt(key, DST_ALPHA_SHIFT, "dstAlphaFactor");
+        BlendOp alphaOp = opAt(key, OP_ALPHA_SHIFT, "alphaOp");
+        if (srcColor == BlendFactor.ONE && dstColor == BlendFactor.ZERO
+                && srcAlpha == BlendFactor.ONE && dstAlpha == BlendFactor.ZERO
+                && colorOp == BlendOp.ADD && alphaOp == BlendOp.ADD) {
+            throw new IllegalArgumentException("blend state key 0x" + Integer.toHexString(key)
+                    + " is the enabled ONE/ZERO/ADD form pack() canonicalises to disabled");
+        }
+        return new AttachmentBlendSpec(true, srcColor, dstColor, colorOp,
+                srcAlpha, dstAlpha, alphaOp, colorWriteMask(key));
+    }
+
+    private static BlendFactor factorAt(int key, int shift, String field) {
+        int ordinal = key >>> shift & FACTOR_MASK;
+        if (ordinal >= FACTORS.length) {
+            throw new IllegalArgumentException("blend state key 0x" + Integer.toHexString(key)
+                    + " names " + field + " ordinal " + ordinal
+                    + " but only " + FACTORS.length + " blend factors exist");
+        }
+        return FACTORS[ordinal];
+    }
+
+    private static BlendOp opAt(int key, int shift, String field) {
+        int ordinal = key >>> shift & OP_MASK;
+        if (ordinal >= OPS.length) {
+            throw new IllegalArgumentException("blend state key 0x" + Integer.toHexString(key)
+                    + " names " + field + " ordinal " + ordinal
+                    + " but only " + OPS.length + " blend equations exist");
+        }
+        return OPS[ordinal];
     }
 
     /** The factor's ordinal, or -1 for the constant-colour and dual-source ones pack pipelines do not set up. */
