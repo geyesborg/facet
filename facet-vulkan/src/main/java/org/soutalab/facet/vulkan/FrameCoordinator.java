@@ -1011,6 +1011,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         private long frameId = Long.MIN_VALUE;
         private boolean value;
         private boolean armed;
+        private boolean recordingValue;
 
         synchronized boolean resolve(long frameId, java.util.function.BooleanSupplier liveRead) {
             if (this.armed && this.frameId == frameId) {
@@ -1032,6 +1033,12 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             this.frameId = frameId;
             this.value = value;
             this.armed = true;
+            this.recordingValue = value;
+        }
+
+        /** The value {@link #latch} last took at a frame head: the direction of the recording that head opened. */
+        synchronized boolean recordingValue() {
+            return this.recordingValue;
         }
 
         /** The frame the latch is armed for, or {@code Long.MIN_VALUE} before the first resolve. */
@@ -1040,14 +1047,21 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         }
     }
 
-    private final FlipLatch mainTargetFlipLatch = new FlipLatch();
+    final FlipLatch mainTargetFlipLatch = new FlipLatch();
 
     /**
      * This frame's borrowed-present flip value, latched on first read (#2087):
      * the adapter's viewport seat and the terrain frontend's front-face seat
      * both consume this, never a live re-read, so the pair cannot split.
+     * <p>
+     * While a recording is open its own value answers, whatever the frame id says. The client thread advances
+     * the id, and can resolve the latch for the frame it is queueing, while the frame worker still records an
+     * earlier frame; keyed by the id alone, that recording could change direction halfway.
      */
     boolean mainTargetFlipLatched() {
+        if (this.frameBufferOpen) {
+            return this.mainTargetFlipLatch.recordingValue();
+        }
         return this.mainTargetFlipLatch.resolve(this.frameId, this::mainTargetBorrowed);
     }
 

@@ -10450,7 +10450,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 FullFrameRenderThread.Op op = new FullFrameRenderThread.Op(FullFrameRenderThread.OP_HUD_COMPOSITE);
                 op.hudTarget = hudTarget;
                 op.hudFrontFace = frontFace;
-                op.targetFlipped = this.frame.mainTargetFlipLatched();
                 op.targetWidth = this.targetWidth;
                 op.targetHeight = this.targetHeight;
                 this.frame.activeDeferredPacket.addOp(op);
@@ -28722,11 +28721,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             return false;
         }
         GllessFrameTarget target = offTargetTarget();
-        if (this.replayTargetFlipped != null) {
-            // Deferred replay (#2547): the capture frame's stamp decides, not the live
-            // latch - the borrow may have churned since capture (fullscreen present).
-            return target != null && this.replayTargetFlipped;
-        }
         return target != null && this.frame.mainTargetFlipLatched();
     }
 
@@ -29426,8 +29420,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     private java.util.List<ImmediateGroup> replayExplicitGroups;
     private QueuedClear replayExplicitPreClear;
-    /** Capture-frame flip stamp installed for a deferred groups replay (#2547); null outside one. */
-    private Boolean replayTargetFlipped;
     private FullFrameRenderThread.Op replayHudBackFaceOp;
 
     /** Mod Wave 2 (#1878): drains FullFrameRenderThread before Client-thread texture uploads touch VulkanContext. */
@@ -29515,7 +29507,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             op.groups = new java.util.ArrayList<ImmediateGroup>(0);
         }
         op.targetIdentity = mainId;
-        op.targetFlipped = this.frame.mainTargetFlipLatched();
         op.targetWidth = this.targetWidth;
         op.targetHeight = this.targetHeight;
         op.windowTrigger = windowTrigger;
@@ -29582,13 +29573,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 this.reusingMainCoalescedPass = reuseMain;
                 this.replayExplicitGroups = op.groups != null ? op.groups : java.util.Collections.emptyList();
                 this.replayExplicitPreClear = op.deferredMainPreClear;
-                this.replayTargetFlipped = op.targetFlipped;
                 try (MemoryStack stack = MemoryStack.stackPush()) {
                     recordImmediateOnlyPass(stack);
                 } finally {
                     this.replayExplicitGroups = null;
                     this.replayExplicitPreClear = null;
-                    this.replayTargetFlipped = null;
                     this.reusingMainCoalescedPass = false;
                 }
             }
@@ -29620,10 +29609,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             if (this.hudCacheCompositePass == null) {
                 this.hudCacheCompositePass = new HudCacheCompositePass(this.context);
             }
-            // The capture frame's flip stamp, not the live latch (#2547): replay can run
-            // after the borrow churned, and the composite row order must match the frame
-            // the HUD face was captured for.
-            boolean dstDisplayOrder = op.targetFlipped;
+            // The direction of the image this recording draws into, decided when the recording opened.
+            boolean dstDisplayOrder = this.frame.mainTargetFlipLatched();
             if (HUD_COMPOSITE_COALESCE_ENABLED
                     && this.frame.mainCoalescedPassOpen
                     && op.hudTarget.faceLayout(op.hudFrontFace)
