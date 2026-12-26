@@ -51,6 +51,24 @@ import org.soutalab.facet.core.mcpatcher.TileRef;
 /** Registers the CTM sprites in the block atlas before the stitch takes its input snapshot. */
 public final class CtmAtlas {
     private static final Logger LOGGER = LogManager.getLogger("FacetCTM");
+    /** Keys a CTM mod texture's {@code "ctm"} section may carry; any other leaves it to the mod. */
+    static final Set<String> CTM_SECTION_KEYS =
+            Set.of("ctm_version", "type", "textures", "layer", "extra");
+    /** Keys a {@code connect_to} entry may carry beside its {@code block}. */
+    static final Set<String> CONNECT_TO_KEYS = Set.of("block", "predicate");
+    /** Keys a plain (single-texture) {@code ctm_overrides} entry may carry. */
+    static final Set<String> OVERRIDE_KEYS = Set.of("ctm_version", "type", "textures");
+
+    /** Whether every key of {@code object} is in {@code known}; an empty object qualifies. */
+    static boolean onlyKnownKeys(JsonObject object, Set<String> known) {
+        for (var entry : object.entrySet()) {
+            if (!known.contains(entry.getKey())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     // Written during block-atlas reload and bound to a new face table on the client thread.
     private static List<ScannedCtmRule> stitchedRules = List.of();
     /** Emissive pairs of the winning pack scan (#2158): base texture path to its {@code *_e.png}. */
@@ -1312,8 +1330,7 @@ public final class CtmAtlas {
         JsonObject extra = ctm.has("extra") ? ctm.getAsJsonObject("extra") : new JsonObject();
         Set<String> extraKeys = new HashSet<>();
         extra.entrySet().forEach(entry -> extraKeys.add(entry.getKey()));
-        boolean unknownKeys = ctm.entrySet().stream().anyMatch(entry ->
-                !Set.of("ctm_version", "type", "textures", "layer", "extra").contains(entry.getKey()));
+        boolean unknownKeys = !onlyKnownKeys(ctm, CTM_SECTION_KEYS);
         if (unknownKeys || (ctm.has("layer") && layerOf(ctm) == null)) {
             return null;
         }
@@ -1546,8 +1563,7 @@ public final class CtmAtlas {
             return null;
         }
         JsonObject object = element.getAsJsonObject();
-        if (!object.has("block") || object.entrySet().stream()
-                .anyMatch(entry -> !Set.of("block", "predicate").contains(entry.getKey()))) {
+        if (!object.has("block") || !onlyKnownKeys(object, CONNECT_TO_KEYS)) {
             return null;
         }
         String block = new ResourceLocation(object.get("block").getAsString()).toString();
@@ -1876,8 +1892,7 @@ public final class CtmAtlas {
                     || !(override.get("textures") instanceof JsonArray textures) || textures.size() == 0) {
                 continue;
             }
-            boolean plain = textures.size() == 1 && override.entrySet().stream()
-                    .allMatch(key -> Set.of("ctm_version", "type", "textures").contains(key.getKey()));
+            boolean plain = textures.size() == 1 && onlyKnownKeys(override, OVERRIDE_KEYS);
             String sheet = textures.get(0).getAsString();
             for (var element : elements) {
                 if (!(element instanceof JsonObject part) || !(part.get("faces") instanceof JsonObject faces)) {
