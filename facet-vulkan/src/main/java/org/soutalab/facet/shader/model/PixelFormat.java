@@ -32,11 +32,25 @@ public enum PixelFormat {
 	}
 
 	public static Optional<PixelFormat> fromString(String name) {
-		try {
-			return Optional.of(PixelFormat.valueOf(name));
-		} catch (IllegalArgumentException e) {
-			return Optional.empty();
-		}
+		// Exact switch instead of valueOf in a try/catch: a mistyped
+		// pack spelling is refused without throwing. Only the twelve
+		// canonical names resolve, exactly as valueOf resolved them;
+		// null still throws NullPointerException from the switch.
+		return switch (name) {
+			case "RED" -> Optional.of(RED);
+			case "RG" -> Optional.of(RG);
+			case "RGB" -> Optional.of(RGB);
+			case "BGR" -> Optional.of(BGR);
+			case "RGBA" -> Optional.of(RGBA);
+			case "BGRA" -> Optional.of(BGRA);
+			case "RED_INTEGER" -> Optional.of(RED_INTEGER);
+			case "RG_INTEGER" -> Optional.of(RG_INTEGER);
+			case "RGB_INTEGER" -> Optional.of(RGB_INTEGER);
+			case "BGR_INTEGER" -> Optional.of(BGR_INTEGER);
+			case "RGBA_INTEGER" -> Optional.of(RGBA_INTEGER);
+			case "BGRA_INTEGER" -> Optional.of(BGRA_INTEGER);
+			default -> Optional.empty();
+		};
 	}
 
 	public int getGlFormat() {
