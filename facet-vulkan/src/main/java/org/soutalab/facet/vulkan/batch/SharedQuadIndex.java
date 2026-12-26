@@ -2,6 +2,7 @@ package org.soutalab.facet.vulkan.batch;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.Objects;
 
 /**
  * The one shared static index buffer every immediate quad draw uses (new-architecture design
@@ -40,7 +41,20 @@ public final class SharedQuadIndex {
         return indices;
     }
 
+    /**
+     * Writes the pattern for {@code quads} quads into the head of {@code indices}, refusing a
+     * quad count outside {@code 0..MAX_QUADS} or an array too small for the pattern before
+     * writing anything, exactly as the {@link ByteBuffer} overload refuses a small destination.
+     * Without the refusal a negative count silently wrote nothing and a small array was left
+     * half-written when the write ran off its end.
+     */
     static void fill(int[] indices, int quads) {
+        Objects.requireNonNull(indices, "indices");
+        int count = indexCountForQuads(quads);
+        if (indices.length < count) {
+            throw new IllegalArgumentException("destination holds " + indices.length
+                    + " indices, pattern needs " + count);
+        }
         int p = 0;
         for (int quad = 0; quad < quads; quad++) {
             int base = quad * VERTICES_PER_QUAD;
