@@ -1,12 +1,14 @@
 package org.soutalab.facet.forge.mixin;
 
 import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.tree.AnnotationNode;
 import org.objectweb.asm.tree.ClassNode;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -21,10 +23,13 @@ public class MixinClassValidator {
         List<String> mixins = new ArrayList<>();
         try (Stream<Path> stream = Files.find(packageRoot, Integer.MAX_VALUE,
                 (path, attrs) -> attrs.isRegularFile() && path.getFileName().toString().endsWith(".class"))) {
-            stream.map(Path::toAbsolutePath)
-                    .filter(MixinClassValidator::isMixinClass)
-                    .map(path -> classifyMixin(packageRoot, path))
-                    .forEach(mixins::add);
+            Iterator<Path> paths = stream.iterator();
+            while (paths.hasNext()) {
+                Path path = paths.next().toAbsolutePath();
+                if (isMixinClass(path)) {
+                    mixins.add(classifyMixin(packageRoot, path));
+                }
+            }
         } catch (IOException e) {
             e.printStackTrace();
         }
@@ -73,6 +78,11 @@ public class MixinClassValidator {
             return false;
         }
 
-        return node.invisibleAnnotations.stream().anyMatch(annotation -> annotation.desc.equals(MIXIN_DESC));
+        for (AnnotationNode annotation : node.invisibleAnnotations) {
+            if (annotation.desc.equals(MIXIN_DESC)) {
+                return true;
+            }
+        }
+        return false;
     }
 }
