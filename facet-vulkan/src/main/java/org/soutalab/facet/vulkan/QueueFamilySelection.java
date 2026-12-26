@@ -41,18 +41,29 @@ final class QueueFamilySelection {
      *                       probed (the historical first-fit choice is then reproduced exactly)
      * @return the chosen family index, or {@code -1} when no family qualifies - which, under a probe,
      *         means every graphics+transfer family was reported unable to present
+     *         <p>
+     *         The arrays are read the way {@link #chooseDedicatedComputeQueueFamily} reads its pair:
+     *         a {@code null} flags or counts array chooses nothing, and only the families both arrays
+     *         describe are candidates. A family past the end of {@code presentSupport}, or carrying a
+     *         value outside the tri-state, was not probed either way, so it reads as
+     *         {@link #PRESENT_UNKNOWN} rather than as a driver's "no".
      */
     static int chooseQueueFamily(int[] queueFlags, int[] queueCounts, int[] presentSupport) {
+        if (queueFlags == null || queueCounts == null) {
+            return -1;
+        }
+        int len = Math.min(queueFlags.length, queueCounts.length);
         int firstUnknown = -1;
-        for (int i = 0; i < queueFlags.length; i++) {
+        for (int i = 0; i < len; i++) {
             if (!qualifies(queueFlags[i], queueCounts[i])) {
                 continue;
             }
-            int present = presentSupport == null ? PRESENT_UNKNOWN : presentSupport[i];
+            int present = presentSupport == null || i >= presentSupport.length
+                    ? PRESENT_UNKNOWN : presentSupport[i];
             if (present == PRESENT_SUPPORTED) {
                 return i;
             }
-            if (present == PRESENT_UNKNOWN && firstUnknown < 0) {
+            if (present != PRESENT_UNSUPPORTED && firstUnknown < 0) {
                 firstUnknown = i;
             }
         }
