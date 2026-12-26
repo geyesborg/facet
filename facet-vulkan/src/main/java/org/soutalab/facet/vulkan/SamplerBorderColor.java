@@ -60,6 +60,37 @@ public final class SamplerBorderColor {
     public record Resolved(int borderColor, float red, float green, float blue, float alpha,
             boolean wantedButUnsupported) {
 
+        public Resolved {
+            if (!Float.isFinite(red) || !Float.isFinite(green)
+                    || !Float.isFinite(blue) || !Float.isFinite(alpha)) {
+                throw new IllegalArgumentException(
+                        "resolved border colour components must be finite: "
+                                + red + ", " + green + ", " + blue + ", " + alpha);
+            }
+            boolean zero = red == 0.0f && green == 0.0f && blue == 0.0f && alpha == 0.0f;
+            if (borderColor == VK_BORDER_COLOR_FLOAT_CUSTOM_EXT) {
+                if (zero) {
+                    throw new IllegalArgumentException(
+                            "a custom border colour needs a non-zero component; "
+                                    + "transparent black carries no custom chain");
+                }
+                if (wantedButUnsupported) {
+                    throw new IllegalArgumentException(
+                            "a custom border colour cannot also be wantedButUnsupported");
+                }
+            } else if (borderColor == VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK) {
+                if (!zero) {
+                    throw new IllegalArgumentException(
+                            "transparent black requires zero components: "
+                                    + red + ", " + green + ", " + blue + ", " + alpha);
+                }
+            } else {
+                throw new IllegalArgumentException(
+                        "resolved border colour must be transparent black or custom: "
+                                + borderColor);
+            }
+        }
+
         /** {@return whether the sampler carries a custom colour on its pNext chain}. */
         public boolean custom() {
             return this.borderColor == VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
