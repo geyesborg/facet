@@ -110,7 +110,14 @@ public enum DimensionId {
 
     private static DimensionId lookup(String dimensionName) {
         Objects.requireNonNull(dimensionName, "dimensionName");
-        return BY_NAME.get(dimensionName.toLowerCase(Locale.ROOT));
+        // Every key in BY_NAME is already lower-case, so an exact hit is
+        // the same entry the lower-cased lookup would return: vanilla
+        // provider names ("overworld", "the_nether", "the_end") resolve
+        // without the locale lower-case scan on every call. Only a miss
+        // pays for the fold, which keeps mixed-case spellings
+        // resolving exactly as before.
+        DimensionId exact = BY_NAME.get(dimensionName);
+        return exact != null ? exact : BY_NAME.get(dimensionName.toLowerCase(Locale.ROOT));
     }
 
     /** This dimension's canonical shader-pack key. */
