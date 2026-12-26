@@ -74,13 +74,16 @@ public class ParsedString {
 
 		int position = 0;
 
-		for (char character : text.toCharArray()) {
+		// Scan the leading word in place: toCharArray() copied the
+		// whole remaining line first, though only its first word is
+		// read here.
+		while (position < text.length()) {
 			// GLSL identifiers and option words write ASCII letters,
 			// digits and underscores. Character.isDigit/isAlphabetic
 			// also accept Unicode decimal digits and letters (for
 			// example fullwidth forms), which would mint a phantom
 			// option no shader line can reference.
-			if (!isAsciiWordCharacter(character)) {
+			if (!isAsciiWordCharacter(text.charAt(position))) {
 				break;
 			}
 
