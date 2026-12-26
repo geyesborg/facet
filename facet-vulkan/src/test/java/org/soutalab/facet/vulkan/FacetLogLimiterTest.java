@@ -406,4 +406,22 @@ class FacetLogLimiterTest {
         throw new IllegalStateException("cannot locate " + repoRelative + " from "
                 + Paths.get("").toAbsolutePath());
     }
+
+    /** Counted in one short session: 133 hand light lines while walking, and two refusal lines per screen opened. */
+    @Test
+    void linesThatRepeatWhilePlayingAreBounded() throws IOException {
+        assertTrue(FacetLogLimiter.isBounded("FACET_HAND_LIGHT"));
+        assertTrue(FacetLogLimiter.isBounded("FACET_SHADER_PROGRAM_REFUSED"));
+        String recorder = Files.readString(source("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/"
+                + "Lane2ImmediateRecorder.java"));
+        assertTrue(recorder.contains("admitTag(\"FACET_SHADER_PROGRAM_REFUSED\")"));
+        String hand = Files.readString(source("forge122/src/main/java/org/soutalab/facet/forge/mixin/core/"
+                + "EntityRendererMixin.java"));
+        assertTrue(hand.contains("FacetLogLimiter.emit(\"[Facet] FACET_HAND_LIGHT"));
+    }
+
+    private static Path source(String repoRelative) {
+        Path direct = Path.of(repoRelative);
+        return Files.exists(direct) ? direct : Path.of("..").resolve(repoRelative);
+    }
 }

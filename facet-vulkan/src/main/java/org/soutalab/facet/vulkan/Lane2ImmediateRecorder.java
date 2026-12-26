@@ -15515,7 +15515,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // program starts at 1 exactly as get(...) + 1 did, and an existing entry keeps its
         // insertion position (neither form moves it).
         this.shaderProgramRefusedPrograms.addTo(boundProgram, 1);
-        if (seenCount == null) {
+        if (seenCount == null && FacetLogLimiter.admitTag("FACET_SHADER_PROGRAM_REFUSED")) {
             System.out.println("[Facet] FACET_SHADER_PROGRAM_REFUSED program=" + boundProgram
                     + " format=" + formatId
                     + " (first batch refused with this program bound)");
