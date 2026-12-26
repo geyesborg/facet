@@ -66,7 +66,7 @@ public class ProgramDirectives {
 		Optional<CommentDirective> optionalCommentDirective = getAppliedDirective(optionalDrawbuffersDirective, optionalRendertargetsDirective);
 		final int[] parsedDrawBuffers = optionalCommentDirective.map(commentDirective -> {
 			if (commentDirective.getType() == CommentDirective.Type.DRAWBUFFERS) {
-				return parseDigits(commentDirective.getDirective().toCharArray());
+				return parseDigits(commentDirective.getDirective());
 			} else if (commentDirective.getType() == CommentDirective.Type.RENDERTARGETS) {
 				return parseDigitList(commentDirective.getDirective());
 			} else {
@@ -240,17 +240,19 @@ public class ProgramDirectives {
 	 * a target, and dropping it would move every later output onto the wrong attachment, so it
 	 * makes the whole directive unusable: null.
 	 */
-	static int[] parseDigits(char[] directiveChars) {
-		// Scan into a plain array instead of a boxed LinkedHashSet plus a
-		// stream unboxing at the end, as parseDigitList already does for
-		// RENDERTARGETS: a pack load parses one DRAWBUFFERS list per
-		// program, and the success path now allocates only the result
-		// array. At most ten distinct ASCII digits exist, so the seen
+	static int[] parseDigits(String directive) {
+		// Scan the directive string in place into a plain array, as
+		// parseDigitList already does for RENDERTARGETS: a pack load
+		// parses one DRAWBUFFERS list per program, and the success path
+		// now allocates only the result array - no toCharArray copy of
+		// the directive at the call site. At most ten distinct ASCII
+		// digits exist, so the seen
 		// scan below stays bounded.
 		int[] buffers = new int[10];
 		int count = 0;
 
-		for (char buffer : directiveChars) {
+		for (int pos = 0; pos < directive.length(); pos++) {
+			char buffer = directive.charAt(pos);
 			// ASCII whitespace only: Character.isWhitespace also skips
 			// Unicode spaces (em, ideographic, line separator) and the
 			// FS-GS-RS-US controls, which would land as plain spacing

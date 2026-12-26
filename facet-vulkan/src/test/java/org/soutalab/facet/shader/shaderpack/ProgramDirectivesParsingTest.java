@@ -45,7 +45,7 @@ class ProgramDirectivesParsingTest {
 
     @Test
     void digitParsersNeverEmitNegativeIndices() {
-        org.junit.jupiter.api.Assertions.assertNull(ProgramDirectives.parseDigits("0N3".toCharArray()));
+        org.junit.jupiter.api.Assertions.assertNull(ProgramDirectives.parseDigits("0N3"));
         assertArrayEquals(new int[]{0, 1}, ProgramDirectives.parseDigitList("0, 1"));
         assertArrayEquals(new int[]{}, ProgramDirectives.parseDigitList(""));
     }
