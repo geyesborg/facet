@@ -5,6 +5,7 @@ import org.soutalab.facet.shader.shaderpack.OptionalBoolean;
 import org.soutalab.facet.shader.shaderpack.option.OptionSet;
 
 import java.util.HashMap;
+import java.util.Objects;
 import java.util.Optional;
 
 public class ImmutableOptionValues implements OptionValues {
@@ -14,9 +15,9 @@ public class ImmutableOptionValues implements OptionValues {
 
 	ImmutableOptionValues(OptionSet options, ImmutableMap<String, Boolean> booleanValues,
 						  ImmutableMap<String, String> stringValues) {
-		this.options = options;
-		this.booleanValues = booleanValues;
-		this.stringValues = stringValues;
+		this.options = Objects.requireNonNull(options, "options");
+		this.booleanValues = Objects.requireNonNull(booleanValues, "booleanValues");
+		this.stringValues = Objects.requireNonNull(stringValues, "stringValues");
 	}
 
 	@Override
