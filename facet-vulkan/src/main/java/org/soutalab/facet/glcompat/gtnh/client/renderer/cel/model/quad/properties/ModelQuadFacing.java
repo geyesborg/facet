@@ -7,6 +7,7 @@ package org.soutalab.facet.glcompat.gtnh.client.renderer.cel.model.quad.properti
  */
 
 
+import java.util.ArrayList;
 import java.util.List;
 
 
@@ -28,10 +29,34 @@ public enum ModelQuadFacing {
     // order, so the first closest facing wins ties), and a public array
     // would leave that order writable by any holder of the reference.
     public static final List<ModelQuadFacing> VALUES = List.of(ModelQuadFacing.values());
-    public static final List<ModelQuadFacing> DIRECTIONS =
-            VALUES.stream().filter(ModelQuadFacing::isDirection).toList();
+    public static final List<ModelQuadFacing> DIRECTIONS = directions();
     public static final List<ModelQuadFacing> HORIZONTAL_DIRECTIONS =
-            DIRECTIONS.stream().filter(facing -> facing.axis != Axis.Y).toList();
+            horizontalDirections();
+
+    // Plain loops, not stream pipelines: these tables are built once at
+    // class load from seven constants, so the stream machinery is pure
+    // overhead there. Members and declaration order are unchanged, and
+    // List.copyOf keeps both tables frozen exactly as Stream.toList did.
+    private static List<ModelQuadFacing> directions() {
+        List<ModelQuadFacing> directions = new ArrayList<>(VALUES.size());
+        for (ModelQuadFacing facing : VALUES) {
+            if (facing.isDirection()) {
+                directions.add(facing);
+            }
+        }
+        return List.copyOf(directions);
+    }
+
+    private static List<ModelQuadFacing> horizontalDirections() {
+        List<ModelQuadFacing> horizontal = new ArrayList<>(DIRECTIONS.size());
+        for (ModelQuadFacing facing : DIRECTIONS) {
+            if (facing.axis != Axis.Y) {
+                horizontal.add(facing);
+            }
+        }
+        return List.copyOf(horizontal);
+    }
+
     public static final List<Axis> AXES = List.of(Axis.values());
 
     public static final int COUNT = VALUES.size();
