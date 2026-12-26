@@ -31,7 +31,14 @@ public enum PBRType {
     public String appendToFileLocation(String fileLocation) {
         int extensionIndex = extensionIndex(fileLocation);
         if (extensionIndex != -1) {
-            return fileLocation.substring(0, extensionIndex) + suffix + fileLocation.substring(extensionIndex);
+            // Splice the suffix in place: the two substrings this used to
+            // concatenate were throwaway copies of the whole location,
+            // paid per companion sprite on atlas load.
+            return new StringBuilder(fileLocation.length() + suffix.length())
+                    .append(fileLocation, 0, extensionIndex)
+                    .append(suffix)
+                    .append(fileLocation, extensionIndex, fileLocation.length())
+                    .toString();
         }
         return fileLocation + suffix;
     }
@@ -54,9 +61,14 @@ public enum PBRType {
     @Nullable
     public static PBRType fromFileLocation(String fileLocation) {
         int extensionIndex = extensionIndex(fileLocation);
-        String base = extensionIndex != -1 ? fileLocation.substring(0, extensionIndex) : fileLocation;
+        int baseEnd = extensionIndex != -1 ? extensionIndex : fileLocation.length();
         for (PBRType type : VALUES) {
-            if (base.endsWith(type.suffix)) {
+            // The suffix ending at baseEnd is exactly the old
+            // substring(0, baseEnd).endsWith(suffix) test, without
+            // copying the base to ask it.
+            if (baseEnd >= type.suffix.length()
+                    && fileLocation.regionMatches(baseEnd - type.suffix.length(),
+                            type.suffix, 0, type.suffix.length())) {
                 return type;
             }
         }
