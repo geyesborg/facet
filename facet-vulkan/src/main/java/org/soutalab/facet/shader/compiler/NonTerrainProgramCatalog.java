@@ -66,6 +66,24 @@ public final class NonTerrainProgramCatalog {
                                 + blendSpec.attachmentCount() + " attachments but its target formats declare "
                                 + targetFormats.colorAttachmentCount());
             }
+            // gameBlendSlots is a bit set over those same attachments: bit i
+            // marks attachment i as taking the game's blend state, and
+            // BlendStateSpec.underGameState only ever reads bits below the
+            // attachment count. A bit at or above the count (a negative mask
+            // included) therefore names an attachment the program does not
+            // have: it is silently inert at draw time yet still splits spec
+            // equality, so refuse the desync here. The one producer sets
+            // only bits at stage-union indices, and the union sizes
+            // targetFormats, so its masks always agree. At 32 or more
+            // attachments every int bit names a real attachment.
+            int attachments = targetFormats.colorAttachmentCount();
+            if (attachments < Integer.SIZE && (gameBlendSlots >>> attachments) != 0) {
+                throw new IllegalArgumentException(
+                        "program '" + programName + "' gameBlendSlots 0x"
+                                + Integer.toHexString(gameBlendSlots)
+                                + " names attachments beyond its " + attachments
+                                + " target formats");
+            }
         }
     }
 
