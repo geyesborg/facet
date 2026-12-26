@@ -27,7 +27,37 @@ public class BlockEntry {
 
 	public BlockEntry(NamespacedId id, Set<Integer> metas, Map<String, String> stateProperties,
 	                  Map<String, PropertiesTokenizer.NbtValue> nbtProperties) {
-		this.id = id;
+		// The id is what every table lookup keys on: a null id froze
+		// into the entry, missed every lookup, and only surfaced
+		// unnamed wherever a warning tried to name it (the same
+		// refusal TagEntry already makes). The metas and NBT tables
+		// below likewise died unnamed in their freeze copies, a null
+		// meta froze in as a value no block metadata can equal, and
+		// a null/empty NBT key is a predicate no tag path can match
+		// (the tokenizer already refuses the empty-key bracket
+		// form). Refuse them where the tables freeze; a null NBT
+		// value stays allowed, as the bare nbt.<path> predicate
+		// stores it deliberately.
+		this.id = Objects.requireNonNull(id,
+				"A block entry needs an identifier");
+		Objects.requireNonNull(metas,
+				"A block entry needs a meta table");
+		for (Integer meta : metas) {
+			if (meta == null) {
+				throw new IllegalArgumentException(
+						"A block entry meta needs a value, got 'null' for '"
+								+ id + "'");
+			}
+		}
+		Objects.requireNonNull(nbtProperties,
+				"A block entry needs an NBT property table");
+		for (String nbtKey : nbtProperties.keySet()) {
+			if (nbtKey == null || nbtKey.isEmpty()) {
+				throw new IllegalArgumentException(
+						"A block entry NBT property needs a non-empty key, got '"
+								+ nbtKey + "' for '" + id + "'");
+			}
+		}
 		// Refuse a state property no block state can match before it
 		// freezes in: parse() already refuses the empty-key and
 		// empty-value forms as malformed narrowings, but a directly
