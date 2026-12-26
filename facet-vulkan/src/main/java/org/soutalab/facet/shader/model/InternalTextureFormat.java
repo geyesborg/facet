@@ -120,14 +120,33 @@ public enum InternalTextureFormat {
         }
     }
 
-    private static String asciiUpperCase(String name) {
-        final StringBuilder builder = new StringBuilder(name.length());
-
+    // Package-private so the contract test can pin the no-allocation
+    // ruling. Canonical format tokens are already upper-case (and the
+    // shaders.properties seats upper-case before lookup), but the old
+    // body built a StringBuilder and a fresh String for every lookup
+    // regardless. Scan first and hand the input back unchanged when no
+    // ASCII lower-case is present; strings are immutable, so sharing
+    // the instance cannot move the valueOf lookup. Only a lower/mixed
+    // spelling pays for the folded copy, seeded with the prefix
+    // already scanned.
+    static String asciiUpperCase(String name) {
+        int firstLower = -1;
         for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c >= 'a' && c <= 'z') {
+                firstLower = i;
+                break;
+            }
+        }
+        if (firstLower < 0) {
+            return name;
+        }
+        final StringBuilder builder = new StringBuilder(name.length());
+        builder.append(name, 0, firstLower);
+        for (int i = firstLower; i < name.length(); i++) {
             final char c = name.charAt(i);
             builder.append(c >= 'a' && c <= 'z' ? (char) (c - ('a' - 'A')) : c);
         }
-
         return builder.toString();
     }
 
