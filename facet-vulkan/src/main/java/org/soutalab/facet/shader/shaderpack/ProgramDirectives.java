@@ -241,7 +241,14 @@ public class ProgramDirectives {
 	 * makes the whole directive unusable: null.
 	 */
 	static int[] parseDigits(char[] directiveChars) {
-		java.util.LinkedHashSet<Integer> buffers = new java.util.LinkedHashSet<>();
+		// Scan into a plain array instead of a boxed LinkedHashSet plus a
+		// stream unboxing at the end, as parseDigitList already does for
+		// RENDERTARGETS: a pack load parses one DRAWBUFFERS list per
+		// program, and the success path now allocates only the result
+		// array. At most ten distinct ASCII digits exist, so the seen
+		// scan below stays bounded.
+		int[] buffers = new int[10];
+		int count = 0;
 
 		for (char buffer : directiveChars) {
 			// ASCII whitespace only: Character.isWhitespace also skips
@@ -263,10 +270,21 @@ public class ProgramDirectives {
 				return null;
 			}
 
-			buffers.add(digit);
+			// Each target once, first occurrence wins (the LinkedHashSet
+			// order this replaces).
+			boolean seen = false;
+			for (int i = 0; i < count; i++) {
+				if (buffers[i] == digit) {
+					seen = true;
+					break;
+				}
+			}
+			if (!seen) {
+				buffers[count++] = digit;
+			}
 		}
 
-		return buffers.stream().mapToInt(Integer::intValue).toArray();
+		return Arrays.copyOf(buffers, count);
 	}
 
 	/**
