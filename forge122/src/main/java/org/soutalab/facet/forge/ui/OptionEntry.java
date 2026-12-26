@@ -69,6 +69,15 @@ public abstract class OptionEntry<T> {
         return this.enabledWhen.getAsBoolean();
     }
 
+    /** Freezes a settings table, refusing a null table or element by name. */
+    private static <E> List<E> copyFrozen(List<E> table, String name) {
+        Objects.requireNonNull(table, name);
+        for (int i = 0; i < table.size(); i++) {
+            Objects.requireNonNull(table.get(i), name + "[" + i + "]");
+        }
+        return List.copyOf(table);
+    }
+
     public final void refreshFromStorage() {
         this.originalValue = this.getter.get();
         this.pendingValue = this.originalValue;
@@ -253,7 +262,7 @@ public abstract class OptionEntry<T> {
             if (values == null || values.isEmpty()) {
                 throw new IllegalArgumentException("values must not be empty");
             }
-            this.values = List.copyOf(values);
+            this.values = copyFrozen(values, "values");
             this.labelProvider = Objects.requireNonNull(labelProvider, "labelProvider");
         }
 
@@ -312,7 +321,7 @@ public abstract class OptionEntry<T> {
 
         public OptionGroup(String titleKey, List<OptionEntry<?>> options) {
             this.titleKey = titleKey;
-            this.options = List.copyOf(options);
+            this.options = copyFrozen(options, "options");
         }
 
         public String getTitle() {
@@ -348,7 +357,7 @@ public abstract class OptionEntry<T> {
         public OptionPage(String id, String titleKey, List<OptionGroup> groups, Kind kind) {
             this.id = Objects.requireNonNull(id, "id");
             this.titleKey = Objects.requireNonNull(titleKey, "titleKey");
-            this.groups = List.copyOf(groups);
+            this.groups = copyFrozen(groups, "groups");
             this.kind = Objects.requireNonNull(kind, "kind");
         }
 
