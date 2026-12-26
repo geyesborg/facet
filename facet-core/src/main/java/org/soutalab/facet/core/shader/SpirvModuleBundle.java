@@ -23,10 +23,13 @@ public record SpirvModuleBundle(int[] vertexWords, int[] fragmentWords, int[] ge
 
     public SpirvModuleBundle {
         if (computeWords != null) {
+            if (vertexWords != null || fragmentWords != null || geometryWords != null) {
+                throw new IllegalArgumentException(
+                        "a compute SpirvModuleBundle carries the compute module alone, not also "
+                                + (vertexWords != null ? "vertexWords"
+                                        : fragmentWords != null ? "fragmentWords" : "geometryWords"));
+            }
             computeWords = checkedCopy("computeWords", computeWords);
-            vertexWords = vertexWords == null ? null : checkedCopy("vertexWords", vertexWords);
-            fragmentWords = fragmentWords == null ? null : checkedCopy("fragmentWords", fragmentWords);
-            geometryWords = geometryWords == null ? null : checkedCopy("geometryWords", geometryWords);
         } else {
             vertexWords = checkedCopy("vertexWords", vertexWords);
             fragmentWords = checkedCopy("fragmentWords", fragmentWords);
