@@ -350,7 +350,11 @@ public final class FacetTerrainDriver {
      * walking every loaded tile entity twice per frame. Tile entities whose render box
      * escapes their section (an infinite box included) sit in
      * {@link #unsectionedTileEntities} and are always tested individually, exactly as the
-     * old full walk tested everything.
+     * old full walk tested everything. Tile entities whose renderer is a global
+     * renderer ({@code TileEntitySpecialRenderer.isGlobalRenderer}, #5934) are
+     * unsectioned too and are exempt from the frustum and Hi-Z tests in the drive:
+     * vanilla drives them with no frustum test on the render box, so a contained
+     * box must not let Facet cull a draw that is not bounded by that box.
      */
     private final Long2ObjectOpenHashMap<TileEntitySectionBucket> tileEntitiesBySection =
             new Long2ObjectOpenHashMap<>();
@@ -2337,12 +2341,14 @@ public final class FacetTerrainDriver {
         }
         for (TileEntity te : teMap.values()) {
             tileEntityPopulation++;
-            if (TileEntityRendererDispatcher.instance.getRenderer(te) == null) {
+            net.minecraft.client.renderer.tileentity.TileEntitySpecialRenderer<?> renderer =
+                    TileEntityRendererDispatcher.instance.getRenderer(te);
+            if (renderer == null) {
                 continue;
             }
             net.minecraft.util.math.BlockPos pos = te.getPos();
             boolean sectioned = false;
-            if (pos != null) {
+            if (pos != null && !isGlobalRenderer(renderer, te)) {
                 int sx = pos.getX() >> 4;
                 int sy = pos.getY() >> 4;
                 int sz = pos.getZ() >> 4;
@@ -2406,6 +2412,45 @@ public final class FacetTerrainDriver {
         return box.minX >= minX && box.maxX <= minX + 16.0
                 && box.minY >= minY && box.maxY <= minY + 16.0
                 && box.minZ >= minZ && box.maxZ <= minZ + 16.0;
+    }
+
+    /**
+     * Whether the tile entity's renderer declares itself global for it
+     * ({@code TileEntitySpecialRenderer.isGlobalRenderer}, #5934). A renderer
+     * that throws when asked cannot prove it is global, so the answer is
+     * false and the entity keeps the ordinary culling discipline.
+     */
+    static boolean isGlobalRenderer(TileEntity te) {
+        return isGlobalRenderer(TileEntityRendererDispatcher.instance.getRenderer(te), te);
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private static boolean isGlobalRenderer(
+            net.minecraft.client.renderer.tileentity.TileEntitySpecialRenderer renderer,
+            TileEntity te) {
+        if (renderer == null) {
+            return false;
+        }
+        try {
+            return renderer.isGlobalRenderer(te);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * The per-entity culling verdict of the main block-entity drive (#5934):
+     * a global renderer is always driven (vanilla applies no frustum test to
+     * it; distance limiting still happens inside
+     * {@code TileEntityRendererDispatcher.render}), any other entity must
+     * pass the camera's frustum test on its render box. A null camera drives
+     * everything, as before.
+     */
+    static boolean blockEntityPassesFrustum(TileEntity te, ICamera camera) {
+        if (camera == null) {
+            return true;
+        }
+        return camera.isBoundingBoxInFrustum(te.getRenderBoundingBox()) || isGlobalRenderer(te);
     }
 
     /** Rebuilds sections that were meshed before their chunk's light was populated. */
@@ -3919,7 +3964,7 @@ public final class FacetTerrainDriver {
             walkLoadedTileEntities(world.loadedTileEntityList, te -> {
                 if (te.shouldRenderInPass(pass)
                         && TileEntityRendererDispatcher.instance.getRenderer(te) != null
-                        && (camera == null || camera.isBoundingBoxInFrustum(te.getRenderBoundingBox()))) {
+                        && blockEntityPassesFrustum(te, camera)) {
                     mainDrivenBlockEntities.add(te);
                     if (shouldInvokeStaticBeTesr(te)) {
                         renderBlockEntityTimed(te, partialTicks, beCensusOn, pass);
@@ -3934,30 +3979,36 @@ public final class FacetTerrainDriver {
                 Long2ObjectMap.Entry<TileEntitySectionBucket> entry = it.next();
                 long sectionKey = entry.getLongKey();
                 TileEntitySectionBucket bucket = entry.getValue();
-                if (camera != null && !camera.isBoundingBoxInFrustum(bucket.box)) {
-                    continue;
-                }
+                boolean bucketInFrustum = camera == null || camera.isBoundingBoxInFrustum(bucket.box);
                 // Everything Culling Step 2: skip the entire section's block entities when
                 // the shared Hi-Z pyramid confirmed this section is occluded.
-                if (backend != null && !backend.facet$isSectionOcclusionVisible(
-                        keyX(sectionKey), keyY(sectionKey), keyZ(sectionKey))) {
-                    continue;
-                }
+                boolean sectionOcclusionVisible = backend == null
+                        || backend.facet$isSectionOcclusionVisible(
+                                keyX(sectionKey), keyY(sectionKey), keyZ(sectionKey));
                 ArrayList<TileEntity> bucketEntities = bucket.entities;
                 for (int i = 0, n = bucketEntities.size(); i < n; i++) {
                     TileEntity te = bucketEntities.get(i);
                     if (!te.shouldRenderInPass(pass)) {
                         continue;
                     }
+                    // #5934: a global renderer is exempt from every culling
+                    // test in this seat. The index keeps globals unsectioned,
+                    // so one can only appear here if its renderer changed
+                    // after indexing; the exemption is applied anyway so the
+                    // seat's discipline does not depend on that timing.
+                    boolean globalRenderer = isGlobalRenderer(te);
+                    if (!globalRenderer && (!bucketInFrustum || !sectionOcclusionVisible)) {
+                        continue;
+                    }
                     net.minecraft.util.math.AxisAlignedBB box = te.getRenderBoundingBox();
-                    if (camera != null && !camera.isBoundingBoxInFrustum(box)) {
+                    if (!globalRenderer && camera != null && !camera.isBoundingBoxInFrustum(box)) {
                         continue;
                     }
                     // Everything Culling Step 3: per-block-entity Hi-Z test.
                     // Bit 37 sits in the unused upper bits of 1.12.2 BlockPos.toLong()'s 12-bit Y
                     // field (valid world Y is 0..255), keeping Entity IDs (bits 0..31) disjoint
                     // without clobbering X's sign bit (bit 63).
-                    if (backend != null && box != null
+                    if (!globalRenderer && backend != null && box != null
                             && !TileEntity.INFINITE_EXTENT_AABB.equals(box)
                             && !backend.facet$queryBoxOcclusionVisible(
                                     (1L << 37) | te.getPos().toLong(),
@@ -3974,7 +4025,7 @@ public final class FacetTerrainDriver {
             }
             for (TileEntity te : unsectionedTileEntities) {
                 if (te.shouldRenderInPass(pass)
-                        && (camera == null || camera.isBoundingBoxInFrustum(te.getRenderBoundingBox()))) {
+                        && blockEntityPassesFrustum(te, camera)) {
                     mainDrivenBlockEntities.add(te);
                     if (shouldInvokeStaticBeTesr(te)) {
                         renderBlockEntityTimed(te, partialTicks, beCensusOn, pass);
