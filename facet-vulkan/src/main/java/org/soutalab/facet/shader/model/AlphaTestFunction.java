@@ -47,10 +47,10 @@ public enum AlphaTestFunction {
 		// instead of refusing as unknown like any mistyped name.
 		String trimmed = asciiStrip(name);
 		// Exact canonical spellings resolve directly: the upper-case
-		// names otherwise paid the asciiUpper scan plus valueOf, and
-		// the lower-case names allocated a builder and an upper-case
-		// copy on the way to the same valueOf. Mixed-case spellings
-		// fall through to the general path below unchanged.
+		// names otherwise paid the asciiUpper scan, and the lower-case
+		// names allocated a builder and an upper-case copy on the way
+		// to the same lookup. Mixed-case spellings fall through to
+		// the general path below unchanged.
 		switch (trimmed) {
 			case "NEVER", "never" -> {
 				return Optional.of(NEVER);
@@ -79,21 +79,27 @@ public enum AlphaTestFunction {
 			default -> {
 			}
 		}
-		String token = asciiUpper(trimmed);
-		if ("GL_ALWAYS".equals(token)) {
-			// shaders.properties states that GL_ALWAYS is the name to use, but I haven't verified that this actually
-			// matches the implementation... All of the other names do not have the GL_ prefix.
-			//
-			// We'll support it here just to be safe, even though just a plain ALWAYS seems more likely to be what it
-			// parses.
-			return Optional.of(AlphaTestFunction.ALWAYS);
-		}
-
-		try {
-			return Optional.of(AlphaTestFunction.valueOf(token));
-		} catch (IllegalArgumentException e) {
-			return Optional.empty();
-		}
+		// Mixed-case spellings resolve by exact switch on the
+		// ASCII-uppered token, not valueOf in a try/catch: every
+		// mistyped spelling otherwise threw and caught an
+		// IllegalArgumentException before refusing as unknown.
+		// shaders.properties states that GL_ALWAYS is the name to
+		// use, but I haven't verified that this actually matches
+		// the implementation... All of the other names do not have
+		// the GL_ prefix. We'll support it here just to be safe,
+		// even though just a plain ALWAYS seems more likely to be
+		// what it parses.
+		return switch (asciiUpper(trimmed)) {
+			case "NEVER" -> Optional.of(NEVER);
+			case "LESS" -> Optional.of(LESS);
+			case "EQUAL" -> Optional.of(EQUAL);
+			case "LEQUAL" -> Optional.of(LEQUAL);
+			case "GREATER" -> Optional.of(GREATER);
+			case "NOTEQUAL" -> Optional.of(NOTEQUAL);
+			case "GEQUAL" -> Optional.of(GEQUAL);
+			case "ALWAYS", "GL_ALWAYS" -> Optional.of(ALWAYS);
+			default -> Optional.empty();
+		};
 	}
 
 	/**
