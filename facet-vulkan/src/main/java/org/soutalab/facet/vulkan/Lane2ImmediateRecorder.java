@@ -23616,6 +23616,38 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
 
     /**
+     * Settles a chain pair's clear before a mod's own program draws into its image.
+     * <p>
+     * The first Lane 2 window of a frame clears the pair it draws into. A mod can draw there earlier in the frame
+     * through the direct-GL sink, and that window then wiped its picture: a loading screen drawn by a mod's shader
+     * under vanilla's text showed the text on plain white. A {@code glClear} still waiting for a window is applied
+     * here, ahead of the draw as the game issued it; either way the pair counts as cleared for this frame. With no
+     * {@code glClear} waiting nothing is cleared: GL keeps what the framebuffer holds.
+     */
+    void facet$settleChainPairForDirectGl(long colorImage) {
+        GllessFrameTarget offTarget = offTargetTarget();
+        long identity = offTarget == null ? Long.MIN_VALUE : offTarget.chainPairIdentityForImage(colorImage);
+        if (identity == Long.MIN_VALUE) {
+            return;
+        }
+        long serial = facet$frameSerial();
+        boolean acquired = offTarget.chainPairAcquired(identity);
+        if (acquired && !this.glsmFrameState.clearState().hasPending(identity)) {
+            if (this.targetRegistry.chainPairClearedFrame(identity) != serial) {
+                this.targetRegistry.noteChainPairDrawnDirectly(identity, serial);
+            }
+            return;
+        }
+        this.owner.facet$syncPublishedChainOutput(identity, offTarget.chainPairColorImage(identity));
+        this.owner.facet$transitionPublishedFrameTextures(true, colorImage, 0L);
+        // The waiting clear is owed even when an earlier window of this frame already cleared the pair.
+        this.targetRegistry.noteChainPairCleared(identity, -1L, identity);
+        facet$consumeRoutedTargetClear(offTarget, identity, offTarget.chainPairSharedDepthKey(identity));
+        this.targetRegistry.noteChainPairDrawnDirectly(identity, serial);
+    }
+
+
+    /**
      * Opens a timed pass slot for the pack route, mirroring the native pass's arming in
      * {@code recordRenderPass}: the top-of-pipe write lands at the pass' head, and
      * {@link #facet$closePackPassTimestamp} writes the pair and registers the slot under the pack
@@ -24197,6 +24229,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // latch before this one was consumed; keyed by identity, it cannot.
         this.glsmFrameState.clearState().latch(identity, mask, rgba[0], rgba[1], rgba[2],
                 rgba[3], depth, drawFbo, channelMask);
+        this.targetRegistry.reopenChainPairClearAfterDirectDraw(identity, facet$frameSerial());
         this.gameClearsLatchedForPairs++;
         Discrim1494PresentProbe.noteK37PairClear(glless.chainPairColorImage(identity), identity,
                 "game-latch");

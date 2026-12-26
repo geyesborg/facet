@@ -635,6 +635,18 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         }
     }
 
+    /**
+     * Settles what a side framebuffer owes before a direct-GL recording into {@code colorImage}, the way
+     * {@link #applyWaitingMainClearAny} does for the main one. An image that is no chain pair's owes nothing.
+     */
+    static void settleChainPairForDirectGlAny(VkCommandBuffer buffer, long colorImage) {
+        FrameCoordinator authority = packWindowAuthority;
+        if (authority == null || buffer == null || authority.commandBuffer != buffer || authority.funnel == null) {
+            return;
+        }
+        authority.funnel.facet$settleChainPairForDirectGl(colorImage);
+    }
+
     /** #1494 K2: whether {@code colorViewHandle} is the live borrowed present image's view. */
     public static boolean facet$isBorrowedColorView(long colorViewHandle) {
         FrameCoordinator authority = packWindowAuthority;

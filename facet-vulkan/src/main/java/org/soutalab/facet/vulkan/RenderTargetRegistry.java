@@ -6,6 +6,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import org.soutalab.facet.core.DebugProps;
 
@@ -410,12 +411,20 @@ public final class RenderTargetRegistry {
 
     /** identity -> {frame serial of its last clear, the content identity it then held}. */
     private final Long2ObjectOpenHashMap<long[]> chainPairClears = new Long2ObjectOpenHashMap<long[]>();
+
+    /** The frame each chain pair was last drawn into by a mod's own program ahead of any Lane 2 clear. */
+    private final Long2LongOpenHashMap chainPairDirectDraws = new Long2LongOpenHashMap();
+
+    {
+        this.chainPairDirectDraws.defaultReturnValue(-1L);
+    }
     /** identity -> {layout, generation noted at}. */
     private final Long2ObjectOpenHashMap<long[]> chainPairLayouts = new Long2ObjectOpenHashMap<long[]>();
 
     /** Drops per-target bookkeeping once its owner has deleted the framebuffer. */
     public void forgetChainPair(long identity) {
         this.chainPairClears.remove(identity);
+        this.chainPairDirectDraws.remove(identity);
         this.chainPairLayouts.remove(identity);
         this.aliases.remove(identity);
         if (this.lastAliasIdentity == identity) {
@@ -440,6 +449,26 @@ public final class RenderTargetRegistry {
         }
         entry[0] = frameSerial;
         entry[1] = contentIdentity;
+    }
+
+    /**
+     * Records that a mod's own program drew into the identity's chain pair in this frame. The pair then holds a
+     * picture, so this frame's first Lane 2 window must not start by clearing it.
+     */
+    public void noteChainPairDrawnDirectly(long identity, long frameSerial) {
+        noteChainPairCleared(identity, frameSerial, identity);
+        this.chainPairDirectDraws.put(identity, frameSerial);
+    }
+
+    /**
+     * A {@code glClear} issued after such a draw is owed again: it erases what the draw left, and the next window
+     * has to apply it.
+     */
+    public void reopenChainPairClearAfterDirectDraw(long identity, long frameSerial) {
+        if (this.chainPairDirectDraws.get(identity) == frameSerial) {
+            this.chainPairDirectDraws.remove(identity);
+            noteChainPairCleared(identity, -1L, identity);
+        }
     }
 
     /** {@return the identity whose content the identity's chain pair held when it was last cleared}. */

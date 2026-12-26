@@ -2025,6 +2025,11 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
     private static void beginSideRendering(VkCommandBuffer cmd, MemoryStack stack, FboRec fbo,
                                            ActiveRenderTargets targets) {
+        for (FramebufferImage color : fbo.colorImages) {
+            if (color != null && color.externalTexture() != null) {
+                FrameCoordinator.settleChainPairForDirectGlAny(cmd, color.handle());
+            }
+        }
         int depthLayout = restingLayout(cmd, fbo.depth);
         // Every colour point the framebuffer carries transitions, not only point 0: a
         // point the current routing does not name keeps its contents, and leaving it in
