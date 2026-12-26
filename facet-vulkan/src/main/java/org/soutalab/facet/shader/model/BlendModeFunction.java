@@ -150,11 +150,25 @@ public enum BlendModeFunction {
     }
 
     public static BlendFactor toBlendFactor(int glId) {
-        for (BlendModeFunction fn : values()) {
-            if (fn.glId == glId) {
-                return fn.blendFactor;
-            }
-        }
-        return BlendFactor.ONE;
+        // Switch on the GL constants instead of scanning values():
+        // values() clones the eleven-element enum array on every call,
+        // and GlBlendState.toAttachmentBlendSpec() calls this four
+        // times per blend state it converts. The constants are the
+        // same glIds the enum entries carry, and an unknown id still
+        // falls back to ONE.
+        return switch (glId) {
+            case GL11.GL_ZERO -> BlendFactor.ZERO;
+            case GL11.GL_ONE -> BlendFactor.ONE;
+            case GL11.GL_SRC_COLOR -> BlendFactor.SRC_COLOR;
+            case GL11.GL_ONE_MINUS_SRC_COLOR -> BlendFactor.ONE_MINUS_SRC_COLOR;
+            case GL11.GL_DST_COLOR -> BlendFactor.DST_COLOR;
+            case GL11.GL_ONE_MINUS_DST_COLOR -> BlendFactor.ONE_MINUS_DST_COLOR;
+            case GL11.GL_SRC_ALPHA -> BlendFactor.SRC_ALPHA;
+            case GL11.GL_ONE_MINUS_SRC_ALPHA -> BlendFactor.ONE_MINUS_SRC_ALPHA;
+            case GL11.GL_DST_ALPHA -> BlendFactor.DST_ALPHA;
+            case GL11.GL_ONE_MINUS_DST_ALPHA -> BlendFactor.ONE_MINUS_DST_ALPHA;
+            case GL11.GL_SRC_ALPHA_SATURATE -> BlendFactor.SRC_ALPHA_SATURATE;
+            default -> BlendFactor.ONE;
+        };
     }
 }
