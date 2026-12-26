@@ -2807,6 +2807,12 @@ public final class GllessFrameTarget implements FrameImageTarget {
         return pair != null && pair.acquired;
     }
 
+    /** {@return the key of the shared depth the identity's chain pair borrows}, or 0 when its depth is its own. */
+    long chainPairSharedDepthKey(long identity) {
+        Pair pair = existingChainPair(identity);
+        return pair == null ? 0L : pair.sharedDepthKey;
+    }
+
     /** {@return how many times the identity's chain pair has been created, or -1 before it exists}. */
     public int chainPairCreations(long identity) {
         Pair pair = existingChainPair(identity);
