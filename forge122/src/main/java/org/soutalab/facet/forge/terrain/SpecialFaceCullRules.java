@@ -1,5 +1,6 @@
 package org.soutalab.facet.forge.terrain;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -120,14 +121,39 @@ public final class SpecialFaceCullRules {
         }
     }
 
+    /** The checklist in declaration order, built once; the contract test pins that it covers every subject. */
+    private static final List<Subject> SUBJECTS = buildSubjects();
+
+    /** The subjects this table executes (the only rows that may change pixels), built once. */
+    private static final List<Subject> EXECUTED = buildExecuted();
+
+    private static List<Subject> buildSubjects() {
+        Subject[] values = Subject.values();
+        List<Subject> subjects = new ArrayList<>(values.length);
+        for (Subject subject : values) {
+            subjects.add(subject);
+        }
+        return List.copyOf(subjects);
+    }
+
+    private static List<Subject> buildExecuted() {
+        List<Subject> executed = new ArrayList<>();
+        for (Subject subject : SUBJECTS) {
+            if (subject.coverage() == Coverage.SELF_RULE) {
+                executed.add(subject);
+            }
+        }
+        return List.copyOf(executed);
+    }
+
     /** The checklist in declaration order; the contract test pins that it covers every subject. */
     public static List<Subject> subjects() {
-        return List.of(Subject.values());
+        return SUBJECTS;
     }
 
     /** The subjects this table executes (the only rows that may change pixels). */
     public static List<Subject> executed() {
-        return subjects().stream().filter(s -> s.coverage() == Coverage.SELF_RULE).toList();
+        return EXECUTED;
     }
 
     // ---------------------------------------------------------------------------------------------
