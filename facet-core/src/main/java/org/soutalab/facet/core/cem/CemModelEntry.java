@@ -29,6 +29,13 @@ public record CemModelEntry(
                     "CemModelEntry vanillaPartIndex must not be negative: " + vanillaPartIndex);
         }
         Objects.requireNonNull(customPart, "customPart");
+        // The parser hands over an empty list for a part with no animations
+        // and real entries otherwise, never null; a directly built entry
+        // with a null table or element used to die unnamed in List.copyOf.
+        Objects.requireNonNull(animations, "animations");
+        for (int i = 0; i < animations.size(); i++) {
+            Objects.requireNonNull(animations.get(i), "animations[" + i + "]");
+        }
         animations = List.copyOf(animations);
     }
 }
