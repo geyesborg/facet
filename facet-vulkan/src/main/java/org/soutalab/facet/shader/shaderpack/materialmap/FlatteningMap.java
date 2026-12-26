@@ -7,7 +7,6 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -691,14 +690,26 @@ public final class FlatteningMap {
         if (stateProperties == null || stateProperties.isEmpty()) {
             return stateProperties;
         }
-        Map<String, String> remaining = stateProperties.entrySet().stream()
-                .filter(property -> stateCandidates(modernName, property.getKey(), property.getValue()) == null)
-                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue,
-                        (first, second) -> first, LinkedHashMap::new));
-        if (remaining.size() == stateProperties.size()) {
-            return stateProperties;
+        // Walk the entries in input order instead of stream-collecting
+        // them: this runs per block entry at pack load, and the stream
+        // pipeline plus its collector were allocated even when every
+        // property turned out unmapped and the input map itself is
+        // returned below. The loop keeps the same ruling -- a property
+        // is consumed exactly when it has state candidates, the
+        // remaining map is a LinkedHashMap in input order.
+        Map<String, String> remaining = null;
+        for (Map.Entry<String, String> property : stateProperties.entrySet()) {
+            if (stateCandidates(modernName, property.getKey(), property.getValue()) == null) {
+                if (remaining == null) {
+                    remaining = new LinkedHashMap<>();
+                }
+                remaining.put(property.getKey(), property.getValue());
+            }
         }
-        return remaining.isEmpty() ? Collections.emptyMap() : remaining;
+        if (remaining == null) {
+            return Collections.emptyMap();
+        }
+        return remaining.size() == stateProperties.size() ? stateProperties : remaining;
     }
 
     /**
@@ -750,20 +761,26 @@ public final class FlatteningMap {
      */
     public static List<BlockEntry> toLegacy(String modernName, Map<String, String> stateProperties) {
         if (stateProperties != null && !stateProperties.isEmpty()) {
-            List<List<BlockEntry>> propertyResults = stateProperties.entrySet().stream()
-                    .map(property -> stateCandidates(modernName, property.getKey(), property.getValue()))
-                    .filter(Objects::nonNull)
-                    .toList();
-            if (propertyResults.size() == 1) {
-                return propertyResults.get(0);
-            }
-            if (propertyResults.size() > 1) {
-                List<BlockEntry> combined = propertyResults.stream()
-                        .reduce(FlatteningMap::intersectBlockEntries)
-                        .orElseThrow();
-                if (!combined.isEmpty()) {
-                    return combined;
+            // Fold the mapped properties' candidates in entry order
+            // with a plain loop instead of a stream pipeline, its
+            // collected intermediate list, and a stream reduce: this
+            // runs per block entry at pack load. The fold is the same
+            // left-to-right intersection, the single mapped property
+            // still returns its candidate list itself, and an empty
+            // intersection still falls back to the name-level mapping.
+            List<BlockEntry> combined = null;
+            int mapped = 0;
+            for (Map.Entry<String, String> property : stateProperties.entrySet()) {
+                List<BlockEntry> candidates =
+                        stateCandidates(modernName, property.getKey(), property.getValue());
+                if (candidates != null) {
+                    combined = mapped == 0 ? candidates
+                            : intersectBlockEntries(combined, candidates);
+                    mapped++;
                 }
+            }
+            if (mapped == 1 || (mapped > 1 && !combined.isEmpty())) {
+                return combined;
             }
         }
         return BY_MODERN_NAME.get(modernName);
@@ -775,12 +792,21 @@ public final class FlatteningMap {
      * the other side and adopts it.
      */
     private static List<BlockEntry> intersectBlockEntries(List<BlockEntry> a, List<BlockEntry> b) {
-        return a.stream()
-                .flatMap(entryA -> b.stream()
-                        .filter(entryB -> entryA.getId().equals(entryB.getId()))
-                        .map(entryB -> intersectPair(entryA, entryB))
-                        .filter(Objects::nonNull))
-                .toList();
+        // Nested loops in the same a-major, b-minor order the stream
+        // flatMap produced, without a stream per entry of a. The
+        // result stays unmodifiable, as Stream.toList made it.
+        List<BlockEntry> combined = new ArrayList<>();
+        for (BlockEntry entryA : a) {
+            for (BlockEntry entryB : b) {
+                if (entryA.getId().equals(entryB.getId())) {
+                    BlockEntry intersected = intersectPair(entryA, entryB);
+                    if (intersected != null) {
+                        combined.add(intersected);
+                    }
+                }
+            }
+        }
+        return Collections.unmodifiableList(combined);
     }
 
     private static BlockEntry intersectPair(BlockEntry entryA, BlockEntry entryB) {
