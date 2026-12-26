@@ -142,8 +142,13 @@ public record LodTileDesc(
         return (packedYBounds >>> 16) & 0xFFFF;
     }
 
-    public int totalQuadCount() {
-        return opaqueQuadCount + translucentQuadCount;
+    /**
+     * Total quads in both streams, widened before adding: each count is a
+     * non-negative int, so their sum can pass {@link Integer#MAX_VALUE} and
+     * an int total would wrap negative into the tile store's long census.
+     */
+    public long totalQuadCount() {
+        return (long) opaqueQuadCount + translucentQuadCount;
     }
 
     public LodTileDesc withNearOverlapMask16(int mask16) {
