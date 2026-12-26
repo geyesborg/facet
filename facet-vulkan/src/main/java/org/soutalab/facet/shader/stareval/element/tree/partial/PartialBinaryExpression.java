@@ -5,13 +5,15 @@ import org.soutalab.facet.shader.stareval.element.PriorityOperatorElement;
 import org.soutalab.facet.shader.stareval.element.tree.BinaryExpressionElement;
 import org.soutalab.facet.shader.stareval.parser.BinaryOp;
 
+import java.util.Objects;
+
 public class PartialBinaryExpression extends PartialExpression implements PriorityOperatorElement {
 	private final ExpressionElement left;
 	private final BinaryOp op;
 
 	public PartialBinaryExpression(ExpressionElement left, BinaryOp op) {
-		this.left = left;
-		this.op = op;
+		this.left = Objects.requireNonNull(left, "left");
+		this.op = Objects.requireNonNull(op, "op");
 	}
 
 	@Override
@@ -26,6 +28,6 @@ public class PartialBinaryExpression extends PartialExpression implements Priori
 
 	@Override
 	public BinaryExpressionElement resolveWith(ExpressionElement right) {
-		return new BinaryExpressionElement(this.op, this.left, right);
+		return new BinaryExpressionElement(this.op, this.left, Objects.requireNonNull(right, "right"));
 	}
 }
