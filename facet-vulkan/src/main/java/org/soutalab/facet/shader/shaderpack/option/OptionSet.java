@@ -32,6 +32,9 @@ public class OptionSet {
 	}
 
 	public boolean isBooleanOption(String name) {
+		// ImmutableMap.containsKey(null) dies with an unnamed NPE inside
+		// Guava; refuse the null lookup key by name at this frozen table.
+		Objects.requireNonNull(name, "name");
 		return booleanOptions.containsKey(name);
 	}
 
