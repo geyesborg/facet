@@ -135,6 +135,51 @@ public enum FeatureFlags {
         if (value == null) {
             return UNKNOWN;
         }
+        // Packs write the canonical upper-case spellings exactly: resolve
+        // those without the upper-case copy below. Every other spelling
+        // (lower/mixed case, the one-L alias, unknown, Unicode) falls
+        // through to the folded lookup unchanged.
+        switch (value) {
+            case "SEPARATE_HARDWARE_SAMPLERS" -> {
+                return SEPARATE_HARDWARE_SAMPLERS;
+            }
+            case "PER_BUFFER_BLENDING" -> {
+                return PER_BUFFER_BLENDING;
+            }
+            case "COMPUTE_SHADERS" -> {
+                return COMPUTE_SHADERS;
+            }
+            case "ENTITY_TRANSLUCENT" -> {
+                return ENTITY_TRANSLUCENT;
+            }
+            case "BLOCK_EMISSION_ATTRIBUTE" -> {
+                return BLOCK_EMISSION_ATTRIBUTE;
+            }
+            case "CUSTOM_IMAGES" -> {
+                return CUSTOM_IMAGES;
+            }
+            case "SSBO" -> {
+                return SSBO;
+            }
+            case "HIGHER_SHADOWCOLOR" -> {
+                return HIGHER_SHADOWCOLOR;
+            }
+            case "TESSELLATION_SHADERS" -> {
+                return TESSELLATION_SHADERS;
+            }
+            case "REVERSED_CULLING" -> {
+                return REVERSED_CULLING;
+            }
+            case "CAN_DISABLE_WEATHER" -> {
+                return CAN_DISABLE_WEATHER;
+            }
+            case "UNKNOWN" -> {
+                return UNKNOWN;
+            }
+            default -> {
+                // Fall through to the folded lookup.
+            }
+        }
         // Flag names are ASCII: fold ASCII case only, so a long-s or
         // dotless-i spelling reads unrecognised (UNKNOWN) instead of
         // canonicalising to a usable flag.
