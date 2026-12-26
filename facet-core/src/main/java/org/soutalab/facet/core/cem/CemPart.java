@@ -43,9 +43,46 @@ public record CemPart(
                     "CemPart parentIndex must be -1 or an earlier part slot: parentIndex="
                             + parentIndex + " index=" + index);
         }
+        // As in CemBox/CemSprite: the parser refuses non-finite JSON numbers and
+        // non-positive texture sizes, but a directly built part bypasses the
+        // parser. Freeze only a transform that can actually be placed, on a
+        // sheet with a real extent.
+        requireFinite("translateX", translateX);
+        requireFinite("translateY", translateY);
+        requireFinite("translateZ", translateZ);
+        requireFinite("rotateX", rotateX);
+        requireFinite("rotateY", rotateY);
+        requireFinite("rotateZ", rotateZ);
+        requireFinite("scale", scale);
+        requireFinite("offsetX", offsetX);
+        requireFinite("offsetY", offsetY);
+        requireFinite("offsetZ", offsetZ);
+        if (textureWidth <= 0 || textureHeight <= 0) {
+            throw new IllegalArgumentException(
+                    "CemPart texture size must be positive: " + textureWidth + "x" + textureHeight);
+        }
         boxes = List.copyOf(boxes);
         sprites = List.copyOf(sprites);
         submodels = List.copyOf(submodels);
+        // A submodel's parent slot is this part: the parser builds children
+        // with parentIndex = the parent's index, and the flat part table
+        // resolves the child through that slot. A child naming another slot
+        // would draw under this part while keying its parent as that one.
+        for (CemPart submodel : submodels) {
+            if (submodel.parentIndex() != index) {
+                throw new IllegalArgumentException(
+                        "CemPart submodel parentIndex must be this part's index: submodel index="
+                                + submodel.index() + " parentIndex=" + submodel.parentIndex()
+                                + " index=" + index);
+            }
+        }
         invertAxis = invertAxis == null ? "" : invertAxis;
+    }
+
+    private static void requireFinite(String field, float value) {
+        if (!Float.isFinite(value)) {
+            throw new IllegalArgumentException(
+                    "CemPart " + field + " must be finite: " + value);
+        }
     }
 }
