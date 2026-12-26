@@ -7,6 +7,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -42,5 +43,25 @@ class FacetF3OverlayLatchTest {
         assertEquals(FacetDebugFlags.probeString("facet.f3.sectionRefreshFrames") != null,
                 sectionRefresh.getBoolean(null),
                 "the latch must hold the probes token's launch-time presence");
+    }
+
+    @Test
+    void rendererLineIsCachedPerVersionAndMatchesTheOldFormat() {
+        // Perf seat 298 under #1822: the F3 header was rebuilt with
+        // String.format on every F3 frame even though its text only
+        // depends on FacetMod.VERSION. It is now cached against the
+        // version string's identity - not a static final, because this
+        // class is touched (engine-settings push) before VERSION is
+        // assigned in onConstruct, so class init would bake in "(null)".
+        // The String.format it replaced is the oracle, null included.
+        for (String version : new String[] {null, "", "1.2.3", "1.2.3"}) {
+            String expected = String.format("%s%s Renderer (%s)",
+                    com.mojang.realmsclient.gui.ChatFormatting.AQUA, "Facet", version);
+            assertEquals(expected, FacetF3Overlay.rendererLine(version),
+                    "the cached line must read exactly as the old format did");
+            assertSame(FacetF3Overlay.rendererLine(version),
+                    FacetF3Overlay.rendererLine(version),
+                    "repeat F3 frames must hand back the same string instance");
+        }
     }
 }
