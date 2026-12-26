@@ -19,11 +19,20 @@ public enum TextureType {
 	}
 
 	public static Optional<TextureType> fromString(String name) {
-		try {
-			return Optional.of(TextureType.valueOf(name));
-		} catch (IllegalArgumentException e) {
-			return Optional.empty();
-		}
+		// Exact switch instead of valueOf in a try/catch: a mistyped
+		// pack spelling is refused without throwing and catching an
+		// IllegalArgumentException. The switch is on the exact enum
+		// names, so canonical spellings resolve as before, every
+		// other spelling (lowercase, padded, Unicode lookalikes) is
+		// empty as before, and null still throws NullPointerException
+		// from the switch, as valueOf did.
+		return switch (name) {
+			case "TEXTURE_1D" -> Optional.of(TEXTURE_1D);
+			case "TEXTURE_2D" -> Optional.of(TEXTURE_2D);
+			case "TEXTURE_3D" -> Optional.of(TEXTURE_3D);
+			case "TEXTURE_RECTANGLE" -> Optional.of(TEXTURE_RECTANGLE);
+			default -> Optional.empty();
+		};
 	}
 
 	public int getGlType() {
