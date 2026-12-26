@@ -50,6 +50,21 @@ public final class NonTerrainProgramCatalog {
             Objects.requireNonNull(blendSpec, "blendSpec");
             Objects.requireNonNull(bindings, "bindings");
             Objects.requireNonNull(depthCompareOp, "depthCompareOp");
+            // The threshold is already resolved by the time a spec exists:
+            // a program default or the pack's alpha-test override, and
+            // AlphaTest already refuses a non-finite reference where the
+            // override is parsed. A NaN or infinite threshold can therefore
+            // only arrive by direct construction, and it would freeze
+            // silently into the spec: a discard comparison no fragment
+            // alpha can answer consistently (every comparison against NaN
+            // is false). TerrainStageProgram refuses the same desync, so
+            // refuse it here by name; finite values stay unclamped, as
+            // the override contract pins.
+            if (!Float.isFinite(alphaDiscardThreshold)) {
+                throw new IllegalArgumentException(
+                        "program '" + programName + "' alphaDiscardThreshold must be finite, got "
+                                + alphaDiscardThreshold);
+            }
             // BlendStateSpec carries one entry per colour attachment of the
             // program's AttachmentFormatKey, and the pipeline factory reads
             // entry i for colour attachment i. A spec covering fewer (or
