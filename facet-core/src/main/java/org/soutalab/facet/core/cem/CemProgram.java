@@ -31,6 +31,19 @@ public final class CemProgram {
     }
 
     public record ChildRef(String vanillaChildName, CemModelEntry customEntry) {
+        public ChildRef {
+            // compose() files exactly one side: a known vanilla child by name,
+            // or a custom entry. A directly built ref could freeze both or
+            // neither, making isVanilla()/isCustom() both true or both false
+            // and the child ambiguous to every reader of the composed part.
+            if ((vanillaChildName == null) == (customEntry == null)) {
+                throw new IllegalArgumentException(
+                        "ChildRef must name exactly one of vanillaChildName/customEntry: "
+                                + "vanillaChildName=" + vanillaChildName
+                                + " customEntry=" + customEntry);
+            }
+        }
+
         public boolean isVanilla() {
             return vanillaChildName != null;
         }
