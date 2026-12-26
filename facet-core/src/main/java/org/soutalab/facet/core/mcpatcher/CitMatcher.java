@@ -1230,9 +1230,22 @@ public final class CitMatcher {
      * spellings.
      */
     private static boolean isSignedZero(String bound) {
-        String t = bound.startsWith("(") ? bound.substring(1, bound.length() - 1) : bound;
-        return t.startsWith("-") && t.length() > 1
-                && t.substring(1).chars().allMatch(c -> c == '0');
+        // In-place offset scan instead of substring copies plus a
+        // chars() stream per bound: parseRange runs on the range:
+        // evaluation path, and the rulings are the same -- an
+        // optional parenthesised wrapper, a leading '-', then one
+        // or more '0' digits and nothing else.
+        int start = bound.startsWith("(") ? 1 : 0;
+        int end = start == 1 ? bound.length() - 1 : bound.length();
+        if (end - start <= 1 || bound.charAt(start) != '-') {
+            return false;
+        }
+        for (int i = start + 1; i < end; i++) {
+            if (bound.charAt(i) != '0') {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static long rangeBound(String bound) {
