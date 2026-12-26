@@ -28,6 +28,26 @@ public final class AttribLayoutKey {
     private final int hash;
 
     public AttribLayoutKey(int[] locations, int[] sizes, int[] types, boolean[] normalized) {
+        // The four tables are one row per attribute, read in lockstep by
+        // the offset walk below, by IndexedDrawBatch.bind and by
+        // equals/hashCode. Nothing checked they agree: a locations table
+        // shorter than the rest froze trailing entries that counted in
+        // equals/hashCode but never reached an offset, the stride or the
+        // bind, so one layout split into two batch groups over entries
+        // no draw reads; a longer one died mid-walk with an unnamed
+        // ArrayIndexOutOfBoundsException. Refuse the desync where the
+        // tables are frozen. The sole production producer
+        // (IndexedDrawCapture.bake) builds all four at the enabled
+        // count, so no real layout changes.
+        if (locations == null || sizes == null || types == null || normalized == null) {
+            throw new IllegalArgumentException("attrib layout tables must not be null");
+        }
+        if (sizes.length != locations.length || types.length != locations.length
+                || normalized.length != locations.length) {
+            throw new IllegalArgumentException("attrib layout tables disagree: locations="
+                    + locations.length + " sizes=" + sizes.length + " types=" + types.length
+                    + " normalized=" + normalized.length);
+        }
         this.locations = locations;
         this.sizes = sizes;
         this.types = types;
