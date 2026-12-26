@@ -24073,9 +24073,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 : this.targetRegistry.identityForFramebufferName(drawFbo);
         boolean fixtureClear = resolved != Long.MIN_VALUE && resolved != 0L
                 && resolved != this.targetRegistry.mainIdentity() && mask == 0x4100;
-        if ((fixtureClear && this.gameClearApplyLogs < 400)
-                || (!fixtureClear && drawFbo != 0 && resolved != this.targetRegistry.mainIdentity()
-                        && this.gameClearApplyLogs < 400)) {
+        if ((fixtureClear || drawFbo != 0 && resolved != this.targetRegistry.mainIdentity())
+                && this.gameClearApplyLogs < 400 && FacetLogLimiter.admitTag("FACET_GAME_CLEAR")) {
             this.gameClearApplyLogs++;
             StackTraceElement[] stack = Thread.currentThread().getStackTrace();
             ImmediateGroup lastGroup = this.immediateGroups.isEmpty() ? null
@@ -24251,7 +24250,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /** Bounded route log for {@link #facet$gameClear}: which arm each non-main clear took. */
     void facet$noteGameClearRoute(int drawFbo, int mask, String route, long identity) {
-        if (this.gameClearRouteLogs++ >= 200) {
+        if (this.gameClearRouteLogs++ >= 200 || !FacetLogLimiter.admitTag("FACET_GAME_CLEAR_ROUTE")) {
             return;
         }
         System.out.println("[Facet] FACET_GAME_CLEAR_ROUTE route=" + route
