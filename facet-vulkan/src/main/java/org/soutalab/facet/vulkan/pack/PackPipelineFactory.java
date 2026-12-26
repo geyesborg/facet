@@ -176,6 +176,22 @@ final class PackPipelineFactory implements AutoCloseable {
     static final float DESTROY_DEPTH_BIAS_CONSTANT_FACTOR = -3.0f;
     static final float DESTROY_DEPTH_BIAS_SLOPE_FACTOR = -3.0f;
 
+    /**
+     * The request's colour formats as the primitive array
+     * {@code VkPipelineRenderingCreateInfo} takes, in declaration order - the
+     * attachment order the blend state and the fragment outputs are composed
+     * against, so it must not be sorted or deduplicated. A plain loop: this
+     * runs on every graphics pipeline creation (cache miss, including the
+     * prewarm pool), where a stream pipeline only adds allocation.
+     */
+    static int[] colorFormatArray(List<Integer> colorFormats) {
+        int[] formats = new int[colorFormats.size()];
+        for (int i = 0; i < formats.length; i++) {
+            formats[i] = colorFormats.get(i);
+        }
+        return formats;
+    }
+
     /** Whether a request's bias pair turns pipeline depth bias on at all. */
     static boolean depthBiasEnabled(float constantFactor, float slopeFactor) {
         return constantFactor != 0.0f || slopeFactor != 0.0f;
@@ -816,7 +832,7 @@ final class PackPipelineFactory implements AutoCloseable {
                     .stencilAttachmentFormat(0);
             if (colorCount > 0) {
                 rendering.pColorAttachmentFormats(stack.ints(
-                        request.colorFormats().stream().mapToInt(Integer::intValue).toArray()));
+                        colorFormatArray(request.colorFormats())));
             }
 
             VkGraphicsPipelineCreateInfo.Buffer pipelineInfos =
