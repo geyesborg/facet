@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.HashSet;
@@ -58,6 +59,8 @@ public final class CtmAtlas {
     static final Set<String> CONNECT_TO_KEYS = Set.of("block", "predicate");
     /** Keys a plain (single-texture) {@code ctm_overrides} entry may carry. */
     static final Set<String> OVERRIDE_KEYS = Set.of("ctm_version", "type", "textures");
+    /** The one key an animation-only {@code .mcmeta} may carry. */
+    static final Set<String> ANIMATION_ONLY_KEYS = Set.of("animation");
 
     /** Whether every key of {@code object} is in {@code known}; an empty object qualifies. */
     static boolean onlyKnownKeys(JsonObject object, Set<String> known) {
@@ -67,6 +70,43 @@ public final class CtmAtlas {
             }
         }
         return true;
+    }
+
+    /** Whether any tile is not a sprite; no tiles qualifies as all sprites. */
+    static boolean hasNonSpriteTile(List<TileRef> tiles) {
+        for (var tile : tiles) {
+            if (tile.kind() != TileRef.Kind.SPRITE) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** How many known mod textures Facet draws and how many it leaves, in that order. */
+    static long[] knownTextureCounts(Collection<Boolean> known) {
+        long drawn = 0;
+        long left = 0;
+        for (boolean ok : known) {
+            if (ok) {
+                drawn++;
+            } else {
+                left++;
+            }
+        }
+        return new long[] {drawn, left};
+    }
+
+    /** Strip positions a composed tile spans: highest frame position plus one, at least one. */
+    static int stripLength(List<Integer> stripFrames) {
+        int highest = 0;
+        boolean any = false;
+        for (int frame : stripFrames) {
+            if (!any || frame > highest) {
+                highest = frame;
+                any = true;
+            }
+        }
+        return any ? highest + 1 : 1;
     }
 
     // Written during block-atlas reload and bound to a new face table on the client thread.
@@ -135,8 +175,11 @@ public final class CtmAtlas {
         org.soutalab.facet.forge.mcpatcher.FacetCustomSky.clear();
         org.soutalab.facet.forge.mcpatcher.FacetCem.clear();
         var repository = Minecraft.getMinecraft().getResourcePackRepository();
-        var packs = new ArrayList<>(repository.getRepositoryEntries().stream()
-                .map(net.minecraft.client.resources.ResourcePackRepository.Entry::getResourcePack).toList());
+        var entries = repository.getRepositoryEntries();
+        var packs = new ArrayList<net.minecraft.client.resources.IResourcePack>(entries.size());
+        for (var entry : entries) {
+            packs.add(entry.getResourcePack());
+        }
         if (repository.getServerResourcePack() != null) {
             packs.add(repository.getServerResourcePack());
         }
@@ -871,7 +914,7 @@ public final class CtmAtlas {
 
     private static List<TileRef> composeCompact(TextureMap atlas, IResourceManager resources,
                                                 List<TileRef> sources, int set) {
-        if (sources.stream().anyMatch(tile -> tile.kind() != TileRef.Kind.SPRITE)) {
+        if (hasNonSpriteTile(sources)) {
             return sources;
         }
         var images = new ArrayList<SourceImage>(5);
@@ -1217,10 +1260,10 @@ public final class CtmAtlas {
         modDrawn = Map.copyOf(drawn);
         modRules = Map.copyOf(rules);
         modTextures = Map.copyOf(known);
+        var counts = knownTextureCounts(known.values());
         LOGGER.info("CTM mod textures: {} drawn by Facet ({} with tiles), {} left to the CTM mod; "
                         + "{} joined textures set by models",
-                known.values().stream().filter(Boolean::booleanValue).count(), rules.size(),
-                known.values().stream().filter(ok -> !ok).count(), pairDrawn.size());
+                counts[0], rules.size(), counts[1], pairDrawn.size());
     }
 
     /**
@@ -1621,8 +1664,8 @@ public final class CtmAtlas {
         try (var resource = resources.getResource(location(png + ".mcmeta"));
              var reader = new InputStreamReader(resource.getInputStream(), StandardCharsets.UTF_8)) {
             var parsed = new JsonParser().parse(reader);
-            return parsed.isJsonObject() && parsed.getAsJsonObject().entrySet().stream()
-                    .allMatch(entry -> entry.getKey().equals("animation"));
+            return parsed.isJsonObject()
+                    && onlyKnownKeys(parsed.getAsJsonObject(), ANIMATION_ONLY_KEYS);
         } catch (IOException | RuntimeException e) {
             return false;
         }
@@ -2512,14 +2555,31 @@ public final class CtmAtlas {
             return List.of();
         }
         TextureMap atlas = Minecraft.getMinecraft().getTextureMapBlocks();
-        return java.util.stream.Stream.concat(stitchedRules.stream(), modRules.values().stream()).filter(rule -> !rule.rule().method().isOverlayVariant()
-                && rule.tiles().stream().anyMatch(tile -> {
-                    if (tile.kind() != TileRef.Kind.SPRITE) {
-                        return false;
-                    }
-                    TextureAtlasSprite sprite = atlas.getAtlasSprite(spriteName(location(tile.path())));
-                    return sprite != atlas.getMissingSprite() && (!fitsAxis(sprite) || sprites.cellOutOfGrid(sprite));
-                })).toList();
+        var general = new ArrayList<ScannedCtmRule>();
+        collectRulesRequiringGeneral(general, stitchedRules, atlas, sprites);
+        collectRulesRequiringGeneral(general, modRules.values(), atlas, sprites);
+        return List.copyOf(general);
+    }
+
+    private static void collectRulesRequiringGeneral(List<ScannedCtmRule> general,
+                                                     Collection<ScannedCtmRule> rules,
+                                                     TextureMap atlas, AtlasSpriteIndex sprites) {
+        for (var rule : rules) {
+            if (rule.rule().method().isOverlayVariant()) {
+                continue;
+            }
+            for (var tile : rule.tiles()) {
+                if (tile.kind() != TileRef.Kind.SPRITE) {
+                    continue;
+                }
+                TextureAtlasSprite sprite = atlas.getAtlasSprite(spriteName(location(tile.path())));
+                if (sprite != atlas.getMissingSprite()
+                        && (!fitsAxis(sprite) || sprites.cellOutOfGrid(sprite))) {
+                    general.add(rule);
+                    break;
+                }
+            }
+        }
     }
 
     static boolean requiresGeneral(List<ScannedCtmRule> rules, String block, String sprite, int dir) {
@@ -2957,7 +3017,7 @@ public final class CtmAtlas {
             if (timeline == null) {
                 return new SourceImage(List.of(frameImage(0)), null);
             }
-            int strip = stripFrames.stream().mapToInt(Integer::intValue).max().orElse(0) + 1;
+            int strip = stripLength(stripFrames);
             var frames = new ArrayList<BufferedImage>(strip);
             for (int frame = 0; frame < strip; frame++) {
                 frames.add(frameImage(0));
