@@ -321,8 +321,7 @@ final class PackAttachments implements AutoCloseable {
         this.context = context;
         this.shadowExtent = shadowExtent;
         this.storageTargets = storageTargets;
-        this.distinctDepthtex2 = plan.passes().stream().anyMatch(
-                p -> p instanceof PackExecutionPlan.OrderedPass.HandPass h && h.depthEchoToDepthtex1());
+        this.distinctDepthtex2 = hasHandDepthEcho(plan.passes());
         this.aliasableLifetimes = computeAliasableLifetimes(plan, storageTargets);
         int memoryType = context.memoryTypeIndex(0xFFFFFFFF,
                 org.lwjgl.vulkan.VK13.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
@@ -376,6 +375,19 @@ final class PackAttachments implements AutoCloseable {
             }
         }
         this.distinctTargets = new LinkedHashSet<>(targets.values()).toArray(new Target[0]);
+    }
+
+    // First-match loop instead of a stream pipeline: same short-circuit
+    // (stops at the first echoing hand pass), same ruling for every pass
+    // kind, no stream/lambda allocation per pack load.
+    static boolean hasHandDepthEcho(List<PackExecutionPlan.OrderedPass> passes) {
+        for (PackExecutionPlan.OrderedPass pass : passes) {
+            if (pass instanceof PackExecutionPlan.OrderedPass.HandPass hand
+                    && hand.depthEchoToDepthtex1()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     boolean hasDistinctDepthtex2() {
