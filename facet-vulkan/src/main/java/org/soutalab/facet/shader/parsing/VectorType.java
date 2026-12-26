@@ -9,11 +9,10 @@ import org.joml.Vector3i;
 import org.joml.Vector4f;
 import org.joml.Vector4i;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Supplier;
-import java.util.stream.IntStream;
-import java.util.stream.Stream;
 
 abstract public class VectorType extends Type.ObjectType {
 	public static final JOMLVector<Vector2f> VEC2 = new JOMLVector<>("vec2", Vector2f::new);
@@ -29,29 +28,40 @@ abstract public class VectorType extends Type.ObjectType {
 	 * Every array-backed vector type in derivation order (int then bool,
 	 * sizes 2-4), frozen: as a public array any holder could rewrite an
 	 * entry and silently change the table later readers see.
-	 * {@code Stream.toList()} keeps the same order and refuses writes.
+	 * {@code List.copyOf} over the presized loop keeps the same order and refuses writes.
 	 */
-	public static final List<ArrayVector> AllArrayVectorTypes = Stream.of(Type.Int, Type.Boolean)
-		.flatMap(type ->
-			IntStream
-				.rangeClosed(2, 4)
-				.mapToObj(i -> new ArrayVector(type, i))
-		).toList();
+	public static final List<ArrayVector> AllArrayVectorTypes = allArrayVectorTypes();
 	/**
 	 * Every vector type in derivation order (each primitive in
 	 * {@code Type.AllPrimitives} order, sizes 2-4), frozen:
 	 * {@code IrisFunctions} registers its vector function forms by iterating
 	 * this table, so a holder rewriting an entry of the old public array
 	 * would silently change which forms get registered.
-	 * {@code Stream.toList()} keeps the same order (float sizes stay the
+	 * {@code List.copyOf} over the presized loop keeps the same order (float sizes stay the
 	 * {@code VEC2}/{@code VEC3}/{@code VEC4} singletons) and refuses writes.
 	 */
-	public static final List<VectorType> AllVectorTypes = Type.AllPrimitives.stream()
-		.flatMap(type ->
-			IntStream
-				.rangeClosed(2, 4)
-				.mapToObj(i -> VectorType.of(type, i))
-		).toList();
+	public static final List<VectorType> AllVectorTypes = allVectorTypes();
+
+	private static List<ArrayVector> allArrayVectorTypes() {
+		List<ArrayVector> types = new ArrayList<>(6);
+		for (int size = 2; size <= 4; size++) {
+			types.add(new ArrayVector(Type.Int, size));
+		}
+		for (int size = 2; size <= 4; size++) {
+			types.add(new ArrayVector(Type.Boolean, size));
+		}
+		return List.copyOf(types);
+	}
+
+	private static List<VectorType> allVectorTypes() {
+		List<VectorType> types = new ArrayList<>(Type.AllPrimitives.size() * 3);
+		for (Type.Primitive type : Type.AllPrimitives) {
+			for (int size = 2; size <= 4; size++) {
+				types.add(VectorType.of(type, size));
+			}
+		}
+		return List.copyOf(types);
+	}
 
 	public static VectorType of(Type.Primitive primitive, int size) {
 		if (primitive.equals(Type.Float)) {
