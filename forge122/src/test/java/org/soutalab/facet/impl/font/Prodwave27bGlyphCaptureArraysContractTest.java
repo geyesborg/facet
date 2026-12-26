@@ -54,6 +54,17 @@ class Prodwave27bGlyphCaptureArraysContractTest {
         assertEquals(0, FacetFontGlyphCapture.tableCharIndex(other, 'x'));
         assertEquals(0, FacetFontGlyphCapture.tableCharIndex(table, 'a'),
                 "switching tables does not leak the other table's cache");
+        String empty = "";
+        assertEquals(-1, FacetFontGlyphCapture.tableCharIndex(empty, 'a'), "empty table has no char");
+        String high = "\uffff\u00e9\uffff";
+        assertEquals(0, FacetFontGlyphCapture.tableCharIndex(high, 0xFFFF),
+                "first occurrence wins at the top of the char range");
+        assertEquals(1, FacetFontGlyphCapture.tableCharIndex(high, 0xE9));
+        String pair = "a\ud83d\ude00b\ud83d\ude00";
+        for (int ch : new int[]{'a', 0xD83D, 0xDE00, 'b', 0x1F600, 'z'}) {
+            assertEquals(pair.indexOf(ch), FacetFontGlyphCapture.tableCharIndex(pair, ch),
+                    "index for char " + ch + " in a surrogate-pair table");
+        }
     }
 
     @Test

@@ -98,19 +98,21 @@ public final class FacetFontGlyphCapture {
         LastTable last = lastTable;
         int[] cache = last != null && last.table == table ? last.cache : CHAR_INDEX_CACHES.get(table);
         if (cache == null) {
-            char[] chars = table.toCharArray();
+            int length = table.length();
             int hi = 0;
-            for (char c : chars) {
+            for (int i = 0; i < length; i++) {
+                char c = table.charAt(i);
                 if (c >= hi) {
                     hi = c + 1;
                 }
             }
             cache = new int[Math.max(hi, 1)];
             java.util.Arrays.fill(cache, -1);
-            for (int i = 0; i < chars.length; i++) {
-                if (cache[chars[i]] == -1) {
+            for (int i = 0; i < length; i++) {
+                char c = table.charAt(i);
+                if (cache[c] == -1) {
                     // indexOf returns the first occurrence - later duplicates must not overwrite it.
-                    cache[chars[i]] = i;
+                    cache[c] = i;
                 }
             }
             CHAR_INDEX_CACHES.put(table, cache);
