@@ -550,6 +550,17 @@ public final class PropertiesTokenizer {
 	}
 
 	public record NbtValue(String value, boolean literal) {
+		public NbtValue {
+			// A bare nbt.<path> predicate stores a null map value
+			// (existence check, handled as such by the matcher); a
+			// present NbtValue is the comparison form, so a null
+			// value here froze into the entry only to die unnamed
+			// in stripQuotes at match time. Refuse it where it is
+			// built; an empty value stays legal, as the tokenizer
+			// itself produces it for nbt.<path>=.
+			Objects.requireNonNull(value,
+					"An NBT predicate value needs a value");
+		}
 	}
 
 	public record ParsedBlockIdentifier(
