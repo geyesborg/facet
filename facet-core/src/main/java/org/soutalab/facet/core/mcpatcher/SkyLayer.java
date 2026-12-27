@@ -8,7 +8,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 /**
  * Pure value type and parser for a Custom Sky layer (issue #429 §7 / D5).
@@ -35,17 +34,59 @@ public final class SkyLayer {
     public static final float DEFAULT_TRANSITION_SECONDS = 1.0f;
     public static final int MAX_LIST_ENTRIES = 256;
 
-    // The three whitespace split sites below (numeric blend pair, token
-    // lists, axis triple at limit 0) split on one constant text. Inline
-    // String.split recompiled that pattern for every value in every
-    // layer on pack load; compile it once and share it. Package-private
-    // so the contract test can pin the helper, matching the earlier
-    // split-pattern seats. The hh:mm[:ss] time spellings scan their
-    // colon bounds in place instead (parseG5TimeTicks below).
-    static final Pattern WHITESPACE_SPLIT_PATTERN = Pattern.compile("\\s+");
+    // The three whitespace field sites below (numeric blend pair,
+    // token lists, axis triple) used to ASCII-trim-copy every value
+    // and run the shared \s+ regex split over that copy, per value
+    // in every layer on pack load. Scan the field bounds in place
+    // instead, cutting each field out of the original value once.
+    // isAsciiWhitespace is exactly the regex \s set (space, tab,
+    // CR, LF, VT, FF), so the fields are the old trim-then-split
+    // fields; a blank value yields no fields, which every caller
+    // already rules out before calling. Package-private so the
+    // contract test can pin the helper, matching the earlier CIT /
+    // CTM token-list scan seats. The hh:mm[:ss] time spellings scan
+    // their colon bounds in place the same way (parseG5TimeTicks
+    // below).
+    static String[] whitespaceFields(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        return whitespaceFields(value, start, end);
+    }
 
-    static String[] splitWhitespace(String value) {
-        return WHITESPACE_SPLIT_PATTERN.split(value);
+    static String[] whitespaceFields(String value, int start, int end) {
+        int count = 0;
+        boolean inField = false;
+        for (int i = start; i < end; i++) {
+            if (isAsciiWhitespace(value.charAt(i))) {
+                inField = false;
+            } else if (!inField) {
+                count++;
+                inField = true;
+            }
+        }
+        String[] fields = new String[count];
+        int index = 0;
+        int i = start;
+        while (i < end) {
+            while (i < end && isAsciiWhitespace(value.charAt(i))) {
+                i++;
+            }
+            if (i >= end) {
+                break;
+            }
+            int fieldStart = i;
+            while (i < end && !isAsciiWhitespace(value.charAt(i))) {
+                i++;
+            }
+            fields[index++] = value.substring(fieldStart, i);
+        }
+        return fields;
     }
 
     /**
@@ -160,8 +201,7 @@ public final class SkyLayer {
             if (named != null) {
                 return of(named);
             }
-            String trimmed = raw.substring(start, end);
-            String[] parts = splitWhitespace(trimmed);
+            String[] parts = whitespaceFields(raw, start, end);
             if (parts.length == 2) {
                 try {
                     int src = parsePlainInt(parts[0]);
@@ -191,7 +231,8 @@ public final class SkyLayer {
             if (profile == Profile.MCPATCHER) {
                 return null;
             }
-            warnings.add("unknown blend '" + trimmed + "'; falling back to add");
+            warnings.add("unknown blend '" + raw.substring(start, end)
+                    + "'; falling back to add");
             return of(BlendMode.ADD);
         }
 
@@ -576,7 +617,7 @@ public final class SkyLayer {
         if (v == null || isAsciiBlank(v)) {
             return List.of();
         }
-        return List.of(splitWhitespace(asciiTrim(v)));
+        return List.of(whitespaceFields(v));
     }
 
     /** The canonical spelling of a known key in any case, or {@code null} when unknown. */
@@ -1161,7 +1202,7 @@ public final class SkyLayer {
         if (raw == null || isAsciiBlank(raw)) {
             return DEFAULT_AXIS;
         }
-        String[] parts = splitWhitespace(asciiTrim(raw));
+        String[] parts = whitespaceFields(raw);
         if (parts.length != 3) {
             warnings.add("invalid axis '" + raw + "'; using default");
             return DEFAULT_AXIS;
