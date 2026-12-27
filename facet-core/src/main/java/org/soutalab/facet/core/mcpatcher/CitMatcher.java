@@ -166,6 +166,18 @@ public final class CitMatcher {
      */
     private static volatile SortedRules lastSorted;
 
+    /**
+     * Drops the memoised rule list (its sorted order and normalized item ids).
+     * Called when the active pack is cleared or replaced: an empty rule list
+     * never reaches {@link #resolve}, so the previous pack's list would
+     * otherwise remain strongly reachable until another pack resolved. The
+     * next {@link #resolve} on an unmodifiable list rebuilds the memo; rule
+     * order and matching are unchanged.
+     */
+    public static void clearMemo() {
+        lastSorted = null;
+    }
+
     /** The winning rule for a stack, or null when no rule of the wanted type matches. */
     public static CitRule resolve(List<CitRule> rules, CitRule.Type type, CitItemView stack) {
         SortedRules memo = lastSorted;

@@ -54,6 +54,9 @@ public final class McPatcherRuntime {
 
     public static void clear() {
         citRules = List.of();
+        // Empty citRules makes citArmorTexture return before resolve, so the
+        // previous pack's sorted rule memo must be dropped explicitly.
+        CitMatcher.clearMemo();
         customColors = null;
         // Pack removal restores the captured vanilla map/dye tables
         // exactly (#2730); clear() runs at every atlas reload start,
@@ -69,6 +72,9 @@ public final class McPatcherRuntime {
     /** Installs one pack scan, decoding any declared colormap palettes through {@code source}. */
     public static void install(McPatcherPackIndex index, PackResourceSource source) {
         citRules = index.citRules() == null ? List.of() : List.copyOf(index.citRules());
+        // A replaced pack's memo would miss on list identity anyway; dropping
+        // it here releases the old rule list and its normalized ids at reload.
+        CitMatcher.clearMemo();
         CustomColors colors = index.customColors();
         customColors = colors;
         // Reload-time map.*/dye.* table swap (#2730): validated as a

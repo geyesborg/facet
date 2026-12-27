@@ -1,6 +1,7 @@
 package org.soutalab.facet.core.mcpatcher;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -9,6 +10,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadMXBean;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -180,6 +182,38 @@ class CitMatcherSortedOrderMemoContractTest {
         assertEquals(10_000, misses);
         // Copying a 200-rule list alone is ~800 bytes a call, ~8 MB over these calls.
         assertTrue(allocated < 64 * 1024, "resolve allocated " + allocated + " bytes over 10k calls");
+    }
+
+    private static Object lastSorted() throws ReflectiveOperationException {
+        Field field = CitMatcher.class.getDeclaredField("lastSorted");
+        field.setAccessible(true);
+        return field.get(null);
+    }
+
+    private static Object memoSource(Object memo) throws ReflectiveOperationException {
+        Field field = memo.getClass().getDeclaredField("source");
+        field.setAccessible(true);
+        return field.get(memo);
+    }
+
+    @Test
+    void clearMemoDropsTheRemovedPackList() throws ReflectiveOperationException {
+        CitRule removed = rule(CitRule.Type.ARMOR, "minecraft:bow", 0, "a.properties");
+        List<CitRule> rules = List.copyOf(List.of(removed));
+        CitMatcher.clearMemo();
+        try {
+            assertSame(removed, CitMatcher.resolve(rules, CitRule.Type.ARMOR, stack("minecraft:bow")));
+            Object memo = lastSorted();
+            assertNotNull(memo, "resolve must memoise an unmodifiable rule list");
+            assertSame(rules, memoSource(memo), "the memo holds the resolved list");
+            CitMatcher.clearMemo();
+            assertNull(lastSorted(), "clearMemo must release the removed pack's list");
+            assertSame(removed, CitMatcher.resolve(rules, CitRule.Type.ARMOR, stack("minecraft:bow")),
+                    "resolve must still return the same rule after clearMemo");
+            assertNotNull(lastSorted(), "resolve must rebuild the memo after clearMemo");
+        } finally {
+            CitMatcher.clearMemo();
+        }
     }
 
     @Test
