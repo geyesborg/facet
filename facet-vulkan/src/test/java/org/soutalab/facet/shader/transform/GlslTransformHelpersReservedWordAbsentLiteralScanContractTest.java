@@ -7,12 +7,11 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import org.junit.jupiter.api.Test;
 
 /**
- * {@code renameReservedWords} skips its full-source reserved-word regex
- * scan when none of the eight literals the pattern requires is present.
- * An absent literal proves the pattern cannot match, so the result is
- * unchanged: when a literal is present the original word-boundary
- * pattern still decides, and longer identifiers or capitalised
- * near-misses keep missing exactly as before.
+ * {@code renameReservedWords} scans whole word tokens in place. When no
+ * token is one of the eight reserved words the source returns as itself;
+ * a whole-token reserved word renames exactly as the old word-boundary
+ * pattern did, and longer identifiers or capitalised near-misses keep
+ * missing exactly as before.
  */
 class GlslTransformHelpersReservedWordAbsentLiteralScanContractTest {
 
@@ -40,8 +39,7 @@ class GlslTransformHelpersReservedWordAbsentLiteralScanContractTest {
 
     @Test
     void literalInsideLongerIdentifierLeftUntouched() {
-        // The guard passes these through (a literal is present) and the
-        // word-boundary pattern still finds nothing to rename.
+        // A literal inside a longer token is not a whole-token match.
         String longer = "float samples; float commonly; float myfilter; float patch2;";
         assertSame(longer, GlslTransformHelpers.renameReservedWords(longer, 330));
         assertEquals("float samples; float facet_resv_sample;",

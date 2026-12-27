@@ -7,12 +7,11 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import org.junit.jupiter.api.Test;
 
 /**
- * {@code replaceTexture} finds before it replaces: the contains guard
- * passes almost every fragment shader (texture2D and friends contain the
- * literal), so the old form copied the whole source through replaceAll
- * even when no bare {@code texture} variable matched. A no-match source
- * now returns as itself; when the pattern does match, replaceAll resets
- * the matcher and rewrites exactly as before.
+ * {@code replaceTexture} scans in place: almost every fragment shader
+ * contains the literal (texture2D and friends), so a no-match source must
+ * return as itself instead of a copied rewrite. When a bare
+ * {@code texture} variable does match, it rewrites exactly as the old
+ * pattern did.
  */
 class GlslTransformHelpersTextureVarNoMatchContractTest {
 
