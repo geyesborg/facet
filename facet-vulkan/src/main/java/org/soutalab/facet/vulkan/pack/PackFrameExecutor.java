@@ -5130,7 +5130,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                 PackPipelineFactory.bindGraphics(cmd, stack, pipeline,
                         vpX, vpY, vpW, vpH, minD, targets.width(), targets.height());
                 if (swapchain != null) {
-                    applyFinalPresentFlip(cmd, stack, key, targets, vpX, vpY, vpW, vpH);
+                    applyFinalPresentFlip(cmd, stack, key, targets,
+                            env.swapchainTargetsFlipped(), vpX, vpY, vpW, vpH);
                 } else if (halfResPlan != null && halfResPlan.fragCoordScaled()) {
                     // Compiled with facet_fragCoordScaleBias push constant, running at full-res:
                     // push identity (1.0, 0.0) so gl_FragCoord.xy is untouched.
@@ -5449,9 +5450,8 @@ public final class PackFrameExecutor implements AutoCloseable {
      * face (issued at their bind seats), and never write this push.
      */
     private void applyFinalPresentFlip(VkCommandBuffer cmd, MemoryStack stack, String key,
-                                       ActiveRenderTargets targets,
+                                       ActiveRenderTargets targets, boolean borrowed,
                                        float vpX, float vpY, float vpW, float vpH) {
-        boolean borrowed = FrameCoordinator.mainTargetFlipLatchedAny();
         int height = targets.height();
         if (borrowed) {
             org.lwjgl.vulkan.VkViewport.Buffer flipped =
@@ -8404,9 +8404,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             scFmt = rv.format();
             scLoad = rv.loadOp().ordinal();
             scStore = rv.storeOp().ordinal();
-            mainBorrowed = activeDepthSeedSnapshot != null
-                    ? activeDepthSeedSnapshot.mainTargetBorrowed()
-                    : org.soutalab.facet.vulkan.FrameCoordinator.mainTargetFlipLatchedAny();
+            // The same answer the final pass is recorded with, so a replay always has the target's direction.
+            mainBorrowed = env.swapchainTargetsFlipped();
         }
 
         CachedFullscreenChainSlot[] bySlot = fsChainCache.get(startIdx);

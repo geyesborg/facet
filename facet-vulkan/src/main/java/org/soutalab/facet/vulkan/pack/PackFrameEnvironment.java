@@ -297,6 +297,16 @@ public interface PackFrameEnvironment {
      */
     ActiveRenderTargets swapchainTargets();
 
+    /**
+     * Whether {@link #swapchainTargets()} is the borrowed present image, so the final pass must draw it in
+     * display order (see {@link org.soutalab.facet.vulkan.PresentFlip}). The direction belongs to the target:
+     * a live environment answers for the frame being recorded, and a snapshot keeps the answer it was taken
+     * with, because the pack worker can still be recording after the frame's borrow has been handed back.
+     */
+    default boolean swapchainTargetsFlipped() {
+        return org.soutalab.facet.vulkan.FrameCoordinator.mainTargetFlipLatchedAny();
+    }
+
     PackWeatherFeed.WeatherState weather();
 
     Lane2Windows lane2();

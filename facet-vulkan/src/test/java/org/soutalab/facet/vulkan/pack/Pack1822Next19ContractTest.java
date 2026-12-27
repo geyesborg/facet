@@ -96,7 +96,7 @@ class Pack1822Next19ContractTest {
         var atlas = new PackFrameEnvironment.ResolvedTexture(11L, 12L);
         var lightmap = new PackFrameEnvironment.ResolvedTexture(21L, 22L);
         var snapshot = new PackFrameEnvironmentSnapshot(
-                null, null, null, null, 0f, null, null, null,
+                null, null, null, null, 0f, null, false, null, null,
                 atlas, lightmap, null, null);
         assertSame(atlas, snapshot.textureOrNull("tex"));
         assertSame(lightmap, snapshot.textureOrNull("lightmap"));
