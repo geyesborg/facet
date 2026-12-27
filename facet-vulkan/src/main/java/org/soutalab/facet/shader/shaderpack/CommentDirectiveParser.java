@@ -99,7 +99,10 @@ public class CommentDirectiveParser {
 		if (innerOpener != -1 && innerOpener < indexOfSuffix) {
 			indexOfSuffix = innerOpener;
 		}
-		String value = trimAsciiWhitespace(haystack.substring(valueStart, indexOfSuffix));
+		// Trim the value bounds in place: cutting the value out first
+		// and trimming that copy copied it twice whenever it was padded
+		// (the usual "KEY:value */" spelling), per directive lookup.
+		String value = trimAsciiWhitespace(haystack, valueStart, indexOfSuffix);
 		return Optional.of(new CommentScan(value, best));
 	}
 
@@ -139,9 +142,7 @@ public class CommentDirectiveParser {
 				|| character == '\r' || character == '\u000B' || character == '\f';
 	}
 
-	private static String trimAsciiWhitespace(String value) {
-		int start = 0;
-		int end = value.length();
+	private static String trimAsciiWhitespace(String value, int start, int end) {
 		while (start < end && isAsciiWhitespace(value.charAt(start))) {
 			start++;
 		}
