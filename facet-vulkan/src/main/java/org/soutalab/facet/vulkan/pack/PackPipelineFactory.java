@@ -958,7 +958,8 @@ final class PackPipelineFactory implements AutoCloseable {
 
     /** Binds a pipeline and the dynamic viewport/scissor for an extent. */
     static void bindGraphics(VkCommandBuffer cmd, MemoryStack stack, long pipeline,
-                             float vpX, float vpY, float vpW, float vpH, float minDepth,
+                             float vpX, float vpY, float vpW, float vpH,
+                             float minDepth, float maxDepth,
                              int scissorWidth, int scissorHeight) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         // Every pipeline this factory creates declares VK_DYNAMIC_STATE_FRONT_FACE, so the
@@ -969,7 +970,7 @@ final class PackPipelineFactory implements AutoCloseable {
         vkCmdSetFrontFace(cmd, FRONT_FACE);
         org.lwjgl.vulkan.VkViewport.Buffer viewport = org.lwjgl.vulkan.VkViewport.calloc(1, stack);
         org.lwjgl.vulkan.VkViewport viewport0 = viewport.get(0);
-        viewport0.x(vpX).y(vpY).width(vpW).height(vpH).minDepth(minDepth).maxDepth(1f);
+        viewport0.x(vpX).y(vpY).width(vpW).height(vpH).minDepth(minDepth).maxDepth(maxDepth);
         vkCmdSetViewport(cmd, 0, viewport);
         org.lwjgl.vulkan.VkRect2D.Buffer scissor = org.lwjgl.vulkan.VkRect2D.calloc(1, stack);
         org.lwjgl.vulkan.VkRect2D scissor0 = scissor.get(0);
@@ -980,7 +981,7 @@ final class PackPipelineFactory implements AutoCloseable {
 
     static void bindGraphics(VkCommandBuffer cmd, long pipeline, int width, int height) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            bindGraphics(cmd, stack, pipeline, 0f, 0f, width, height, 0f, width, height);
+            bindGraphics(cmd, stack, pipeline, 0f, 0f, width, height, 0f, 1f, width, height);
         }
     }
 

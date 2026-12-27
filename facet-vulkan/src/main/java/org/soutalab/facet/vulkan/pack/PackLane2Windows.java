@@ -10,6 +10,7 @@ import org.soutalab.facet.core.shader.PackDrawData;
 import org.soutalab.facet.core.shader.PackSkyWeatherDirectives;
 import org.soutalab.facet.core.shader.PackStageSlice;
 import org.soutalab.facet.core.shader.PackVertexRepack;
+import org.soutalab.facet.shader.compiler.FacetPackCompiler;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -1253,6 +1254,22 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         return session.inputPlayer(input.id());
     }
 
+    /**
+     * The near end of an input's viewport depth range. The hand shares the scene's depth
+     * buffer under a pack, where vanilla clears depth before it, so it takes the narrow
+     * range around the middle that Iris's scaled hand projection produces: it then passes
+     * in front of the world, and packs recognise it by its depth. No window mixes the
+     * hand with other inputs, so the range is constant across one window's draws.
+     */
+    static float minDepth(Lane2CaptureLedger.Input input) {
+        return isHandInput(input) ? (1.0f - FacetPackCompiler.HAND_DEPTH_SCALE) * 0.5f : 0.0f;
+    }
+
+    /** The far end of the range {@link #minDepth} opens. */
+    static float maxDepth(Lane2CaptureLedger.Input input) {
+        return isHandInput(input) ? (1.0f + FacetPackCompiler.HAND_DEPTH_SCALE) * 0.5f : 1.0f;
+    }
+
     /** Whether an input is a hand draw, consumed by the hand window after the snapshot. */
     static boolean isHandInput(Lane2CaptureLedger.Input input) {
         return !input.shadowOnly()
@@ -1561,7 +1578,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         if (width != diffWidth || height != diffHeight) {
             try (org.lwjgl.system.MemoryStack stack = org.lwjgl.system.MemoryStack.stackPush()) {
                 PackPipelineFactory.bindGraphics(cmd, stack, pipeline,
-                        0f, 0f, width, height, 0f, width, height);
+                        0f, 0f, width, height, minDepth(input), maxDepth(input), width, height);
             }
             diffPipeline = pipeline;
             diffWidth = width;

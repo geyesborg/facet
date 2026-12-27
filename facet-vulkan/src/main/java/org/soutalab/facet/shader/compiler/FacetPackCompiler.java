@@ -81,6 +81,13 @@ import java.util.Set;
 
 public final class FacetPackCompiler {
 
+    /**
+     * How far the first-person hand's depth is squeezed towards the middle of the
+     * depth range, published to packs as {@code MC_HAND_DEPTH}. Iris scales the hand
+     * projection's clip z by the same factor; here the hand window's viewport does it.
+     */
+    public static final float HAND_DEPTH_SCALE = 0.125f;
+
     private static final int DEPTH_VK_FORMAT = VK10.VK_FORMAT_D32_SFLOAT;
 
     // Vulkan 1.3 synchronization2 barrier masks for stage edges
@@ -1041,7 +1048,7 @@ public final class FacetPackCompiler {
         }
         defines.add(new StringPair("MC_RENDER_QUALITY", "1.0"));
         defines.add(new StringPair("MC_SHADOW_QUALITY", "1.0"));
-        defines.add(new StringPair("MC_HAND_DEPTH", "0.125"));
+        defines.add(new StringPair("MC_HAND_DEPTH", Float.toString(HAND_DEPTH_SCALE)));
         defines.add(new StringPair("IS_IRIS", ""));
         // The colour-buffer count packs branch on (#if MAX_COLOR_BUFFERS >= 8):
         // publish the same limit the render-target table is built from, so the
