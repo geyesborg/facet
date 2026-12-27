@@ -2,10 +2,15 @@ package org.soutalab.facet.vulkan.pack;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.soutalab.facet.shader.shaderpack.discovery.ShaderpackDirectoryManager;
 
 import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -25,6 +30,16 @@ class PackNameValidationContractTest {
         Path shaders = root.resolve(name).resolve("shaders");
         Files.createDirectories(shaders);
         Files.writeString(shaders.resolve("composite.fsh"), "void main() {}\n");
+    }
+
+    private static void makeZipPack(Path zipPath) throws IOException {
+        Files.createDirectories(zipPath.getParent());
+        try (OutputStream out = Files.newOutputStream(zipPath);
+             ZipOutputStream zip = new ZipOutputStream(out)) {
+            zip.putNextEntry(new ZipEntry("shaders/composite.fsh"));
+            zip.write("void main() {}\n".getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
     }
 
     @Test
@@ -74,10 +89,40 @@ class PackNameValidationContractTest {
         } catch (UnsupportedOperationException | IOException e) {
             org.junit.jupiter.api.Assumptions.abort("symbolic links unavailable: " + e);
         }
+        ShaderpackDirectoryManager manager = new ShaderpackDirectoryManager(root);
+        assertFalse(manager.isValidShaderpack(root.resolve("Escape")),
+                "a symlinked folder leaving the root must not be valid");
+        assertFalse(manager.enumerate().contains("Escape"),
+                "a symlinked folder leaving the root must not be listed");
         ShaderPackRuntime runtime = new ShaderPackRuntime(root);
 
         assertFalse(runtime.isPackValid("Escape"));
         assertFalse(runtime.activate("Escape"));
+        assertEquals(PackActivationMachine.State.COMPILE_FAILED,
+                runtime.activationMachine().state());
+        assertFalse(runtime.packActive());
+    }
+
+    @Test
+    void symlinkedZipEscapingTheRootIsRefused(@TempDir Path tempDir) throws IOException {
+        Path root = Files.createDirectories(tempDir.resolve("shaderpacks"));
+        Path outsideZip = tempDir.resolve("Outside.zip");
+        makeZipPack(outsideZip);
+        Path escape = root.resolve("Escape.zip");
+        try {
+            Files.createSymbolicLink(escape, outsideZip);
+        } catch (UnsupportedOperationException | IOException e) {
+            org.junit.jupiter.api.Assumptions.abort("symbolic links unavailable: " + e);
+        }
+
+        ShaderpackDirectoryManager manager = new ShaderpackDirectoryManager(root);
+        assertFalse(manager.isValidShaderpack(escape),
+                "a symlinked zip leaving the root must not be valid");
+        assertFalse(manager.enumerate().contains("Escape.zip"),
+                "a symlinked zip leaving the root must not be listed");
+        ShaderPackRuntime runtime = new ShaderPackRuntime(root);
+        assertFalse(runtime.isPackValid("Escape.zip"));
+        assertFalse(runtime.activate("Escape.zip"));
         assertEquals(PackActivationMachine.State.COMPILE_FAILED,
                 runtime.activationMachine().state());
         assertFalse(runtime.packActive());

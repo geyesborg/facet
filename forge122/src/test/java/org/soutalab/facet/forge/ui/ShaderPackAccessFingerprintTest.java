@@ -4,9 +4,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -150,6 +154,28 @@ class ShaderPackAccessFingerprintTest {
     }
 
     @Test
+    void deeplyNestedShadersRootIsFingerprintedAndRetriesOnEdit(@TempDir Path root)
+            throws IOException {
+        Path shaders = Files.createDirectories(
+                root.resolve("DeepPack").resolve("backup").resolve("nested").resolve("shaders"));
+        Path program = shaders.resolve("composite.fsh");
+        Files.writeString(program, "void main() {}\n");
+
+        String snapshot = ShaderPackAccess.packFingerprint(root, "DeepPack");
+        assertNotNull(snapshot, "a deep nested pack must be fingerprinted like activation resolves it");
+        assertTrue(snapshot.contains("composite.fsh"),
+                "the fingerprint includes the shader file under the deep nested shaders/");
+        assertEquals(snapshot, ShaderPackAccess.packFingerprint(root, "DeepPack"),
+                "an unchanged deep nested pack keeps its fingerprint");
+
+        Files.writeString(program, "void main() { /* fixed */ }\n");
+        Files.setLastModifiedTime(program, FileTime.fromMillis(
+                Files.getLastModifiedTime(program).toMillis() + 60_000L));
+        assertNotEquals(snapshot, ShaderPackAccess.packFingerprint(root, "DeepPack"),
+                "rewriting a deep nested shader must move the fingerprint");
+    }
+
+    @Test
     void symlinkedPackEscapingTheRootYieldsNoFingerprint(@TempDir Path tempDir)
             throws IOException {
         Path root = Files.createDirectories(tempDir.resolve("shaderpacks"));
@@ -167,29 +193,49 @@ class ShaderPackAccessFingerprintTest {
     }
 
     @Test
-    void missingShadersRootFingerprintsOnlyTheEntryWithoutDeepScan(@TempDir Path root)
+    void symlinkedZipEscapingTheRootYieldsNoFingerprint(@TempDir Path tempDir)
+            throws IOException {
+        Path root = Files.createDirectories(tempDir.resolve("shaderpacks"));
+        Path outsideZip = tempDir.resolve("Outside.zip");
+        try (OutputStream out = Files.newOutputStream(outsideZip);
+             ZipOutputStream zip = new ZipOutputStream(out)) {
+            zip.putNextEntry(new ZipEntry("shaders/composite.fsh"));
+            zip.write("void main() {}\n".getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+        try {
+            Files.createSymbolicLink(root.resolve("Escape.zip"), outsideZip);
+        } catch (UnsupportedOperationException | IOException e) {
+            org.junit.jupiter.api.Assumptions.abort("symbolic links unavailable: " + e);
+        }
+
+        assertNull(ShaderPackAccess.packFingerprint(root, "Escape.zip"),
+                "a zip symlink leaving the shaderpacks root must not be fingerprinted");
+    }
+
+    @Test
+    void missingShadersRootFingerprintsOnlyTheEntry(@TempDir Path root)
             throws IOException {
         Path pack = Files.createDirectories(root.resolve("NoShaders"));
-        Path deepShaders = Files.createDirectories(
-                pack.resolve("backup").resolve("nested").resolve("shaders"));
-        Path deepProgram = deepShaders.resolve("composite.fsh");
-        Files.writeString(deepProgram, "void main() {}\n");
+        Path nested = Files.createDirectories(pack.resolve("backup").resolve("nested"));
+        Path note = nested.resolve("notes.txt");
+        Files.writeString(note, "old\n");
 
         String snapshot = ShaderPackAccess.packFingerprint(root, "NoShaders");
         assertNotNull(snapshot,
-                "a readable pack entry without a supported shaders root still fingerprints");
+                "a readable pack entry without a shaders root still fingerprints");
         assertTrue(snapshot.startsWith("NoShaders:"),
                 "the pack entry itself contributes to the fingerprint");
-        assertFalse(snapshot.contains("composite.fsh"),
-                "a shaders/ beyond supported nesting must not be discovered by the retry scan");
+        assertFalse(snapshot.contains("notes.txt"),
+                "a pack with no shaders root contributes only its entry");
         assertEquals(snapshot, ShaderPackAccess.packFingerprint(root, "NoShaders"),
                 "the missing-root fingerprint stays stable while nothing changes");
 
-        Files.writeString(deepProgram, "void main() { /* ignored */ }\n");
-        Files.setLastModifiedTime(deepProgram, FileTime.fromMillis(
-                Files.getLastModifiedTime(deepProgram).toMillis() + 60_000L));
+        Files.writeString(note, "new\n");
+        Files.setLastModifiedTime(note, FileTime.fromMillis(
+                Files.getLastModifiedTime(note).toMillis() + 60_000L));
         assertEquals(snapshot, ShaderPackAccess.packFingerprint(root, "NoShaders"),
-                "editing a shaders/ beyond supported nesting does not trigger an unbounded scan");
+                "editing outside any shaders root does not trigger a retry");
     }
 
     @Test
