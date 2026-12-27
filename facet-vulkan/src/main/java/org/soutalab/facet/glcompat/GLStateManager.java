@@ -2464,21 +2464,26 @@ public class GLStateManager {
     }
 
     public static void glTextureParameteriv(int texture, int pname, int[] params) {
+        // Refuse an undefined enum before the clamp remap touches the caller's array.
+        if (params.length > 0 && !validTexParameterEnum(pname, params[0])) return;
         final IntBuffer buf = IntBuffer.wrap(params);
         remapTexClampBuffer(pname, buf);
         EXECUTOR.textureParameteriv(texture, dsaTargetOf(texture), pname, buf);
     }
 
     public static void glTextureParameterfv(int texture, int pname, float[] params) {
+        if (params.length > 0 && !validTexParameterEnum(pname, Math.round(params[0]))) return;
         if (params.length > 0) params[0] = remapTexClamp(pname, params[0]);
         EXECUTOR.textureParameterfv(texture, dsaTargetOf(texture), pname, FloatBuffer.wrap(params));
     }
 
     public static void glTextureParameterIiv(int texture, int pname, int[] params) {
+        if (params.length > 0 && !validTexParameterEnum(pname, params[0])) return;
         EXECUTOR.textureParameterIiv(texture, dsaTargetOf(texture), pname, IntBuffer.wrap(params));
     }
 
     public static void glTextureParameterIuiv(int texture, int pname, int[] params) {
+        if (params.length > 0 && !validTexParameterEnum(pname, params[0])) return;
         EXECUTOR.textureParameterIuiv(texture, dsaTargetOf(texture), pname, IntBuffer.wrap(params));
     }
 
@@ -4161,6 +4166,7 @@ public class GLStateManager {
     public static int remapTexClamp(int pname, int param) { return GLSMTextures.remapTexClamp(pname, param); }
     public static float remapTexClamp(int pname, float param) { return GLSMTextures.remapTexClamp(pname, param); }
     public static void remapTexClampBuffer(int pname, IntBuffer params) { GLSMTextures.remapTexClampBuffer(pname, params); }
+    public static boolean validTexParameterEnum(int pname, int param) { return GLSMTextures.validTexParameterEnum(pname, param); }
     public static GLESTexImageRemap remapTexImageForGLES(int internalformat, int format, int type) { return GLSMTextures.remapTexImageForGLES(internalformat, format, type); }
     public static void restorePixelUnpackState(PixelStoreState applied) { GLSMTextures.restorePixelUnpackState(applied); }
     public static void setActiveTexture(int textureUnit) { GLSMTextures.setActiveTexture(textureUnit); }

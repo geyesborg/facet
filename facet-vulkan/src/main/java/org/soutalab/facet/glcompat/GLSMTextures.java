@@ -948,6 +948,9 @@ public final class GLSMTextures {
 
     public static boolean updateTexParameteriCache(int target, int texture, int pname, int param) {
         rejectExitCapture();
+            // An undefined enum is refused for every target, not only the cached 2D one:
+            // the DSA routes rely on this return to keep the executor record clean.
+            if (!validTexParameterEnum(pname, param)) return false;
             // Only 2D textures carry a cached parameter set; every other target passes through.
             if (target == GL11.GL_TEXTURE_2D) return updateTexParameteriCache(TextureInfoCache.INSTANCE.getInfo(texture), pname, param);
             return true;
@@ -987,11 +990,15 @@ public final class GLSMTextures {
 
     public static boolean updateTexParameterfCache(int target, int texture, int pname, float param) {
         rejectExitCapture();
+            // Enum pnames round like glTexParameterf; an undefined value is refused
+            // for every target so the DSA float route cannot record it either.
+            if (!validTexParameterEnum(pname, Math.round(param))) return false;
             if (target == GL11.GL_TEXTURE_2D) return updateTexParameterfCache(TextureInfoCache.INSTANCE.getInfo(texture), pname, param);
             return true;
         }
 
     static boolean updateTexParameterfCache(TextureInfo info, int pname, float param) {
+            if (!validTexParameterEnum(pname, Math.round(param))) return false;
             if (info == null) return true;
             switch (pname) {
                 case EXTTextureFilterAnisotropic.GL_TEXTURE_MAX_ANISOTROPY_EXT -> {
