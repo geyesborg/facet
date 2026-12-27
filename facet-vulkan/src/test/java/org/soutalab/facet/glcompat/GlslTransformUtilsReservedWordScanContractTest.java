@@ -9,13 +9,12 @@ import org.junit.jupiter.api.Test;
  * {@code renameReservedWords} used to regex-scan the whole shader once per
  * reserved word as soon as any one of them appeared, and
  * {@code restoreReservedWords} ran two to four full {@code String.replace}
- * scans even when no renamed identifier was present. The per-rename guard is
- * exact because each pattern only matches its needle between ASCII word
- * boundaries, which is what {@code containsWholeWord} checks; the restore
- * guard is exact because every restore target starts with the renamed
- * prefix. Longer names merely containing a needle, the version gate on
- * {@code sampler}, and the sampler-before-sample restore order must all keep
- * their existing outcomes.
+ * scans even when no renamed identifier was present. The in-place whole-word
+ * scan is exact because each rename only matches its needle between ASCII
+ * word boundaries; the restore guard is exact because every restore target
+ * starts with the renamed prefix. Longer names merely containing a needle,
+ * the version gate on {@code sampler}, and the sampler-before-sample restore
+ * order must all keep their existing outcomes.
  */
 class GlslTransformUtilsReservedWordScanContractTest {
 

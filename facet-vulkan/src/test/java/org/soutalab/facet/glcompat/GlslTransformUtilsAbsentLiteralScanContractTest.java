@@ -9,11 +9,11 @@ import org.junit.jupiter.api.Test;
  * The pre-parse renames in {@link GlslTransformUtils} scanned the whole shader
  * with a regex per legacy texture name even when the name never appeared, and
  * {@code replaceTexture} copied the whole source through a builder even with
- * no {@code texture} literal in it. The guards that skip those scans must be
- * exact: each rename pattern is its needle between ASCII word boundaries,
- * which is what {@code containsWholeWord} checks, so a longer name that merely
- * contains a needle stays untouched while a needle beside a non-ASCII letter
- * (a boundary for the ASCII pattern) still renames.
+ * no {@code texture} literal in it. The in-place whole-word scan that replaced
+ * those regexes must be exact: each rename is its needle between ASCII word
+ * boundaries, so a longer name that merely contains a needle stays untouched
+ * while a needle beside a non-ASCII letter (a boundary for the ASCII ruling)
+ * still renames.
  */
 class GlslTransformUtilsAbsentLiteralScanContractTest {
 

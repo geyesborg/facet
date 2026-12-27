@@ -63,17 +63,17 @@ public class GlslTransformUtils {
      * Proj/Lod variants parse fine and are handled by {@link #TEXTURE_RENAMES} instead.
      */
     private static final List<ReservedWordRename> PRE_PARSE_TEXTURE_RENAMES = List.of(
-        new ReservedWordRename("texture1D", Pattern.compile("\\btexture1D\\b"), "texture"),
-        new ReservedWordRename("textureCube", Pattern.compile("\\btextureCube\\b"), "texture"),
-        new ReservedWordRename("texture2DRect", Pattern.compile("\\btexture2DRect\\b"), "texture"),
-        new ReservedWordRename("texture1DArray", Pattern.compile("\\btexture1DArray\\b"), "texture"),
-        new ReservedWordRename("texture2DArray", Pattern.compile("\\btexture2DArray\\b"), "texture"),
-        new ReservedWordRename("textureCubeArray", Pattern.compile("\\btextureCubeArray\\b"), "texture")
+        new ReservedWordRename("texture1D", "texture"),
+        new ReservedWordRename("textureCube", "texture"),
+        new ReservedWordRename("texture2DRect", "texture"),
+        new ReservedWordRename("texture1DArray", "texture"),
+        new ReservedWordRename("texture2DArray", "texture"),
+        new ReservedWordRename("textureCubeArray", "texture")
     );
 
     private static final Pattern TEXTURE_PATTERN = Pattern.compile("\\btexture\\s*\\(|(\\btexture\\b)");
 
-    private record ReservedWordRename(String needle, Pattern pattern, String replacement) {}
+    private record ReservedWordRename(String needle, String replacement) {}
 
     /**
      * GLSL 4.00 added {@code sample} to the keyword list; {@code sampler} follows from the same
@@ -83,11 +83,11 @@ public class GlslTransformUtils {
 
     private static final Map<Integer, List<ReservedWordRename>> VERSIONED_RESERVED_WORDS = Map.of(
         0, List.of(
-            new ReservedWordRename("sample", Pattern.compile("sample(?<=\\bsample)\\b"), RENAMED_PREFIX + "sample"),
-            new ReservedWordRename("new", Pattern.compile("new(?<=\\bnew)\\b"), RENAMED_PREFIX + "new")
+            new ReservedWordRename("sample", RENAMED_PREFIX + "sample"),
+            new ReservedWordRename("new", RENAMED_PREFIX + "new")
         ),
         400, List.of(
-            new ReservedWordRename("sampler", Pattern.compile("sampler(?<=\\bsampler)\\b(?!\\d)"), RENAMED_PREFIX + "sampler")
+            new ReservedWordRename("sampler", RENAMED_PREFIX + "sampler")
         )
     );
 
@@ -127,12 +127,11 @@ public class GlslTransformUtils {
      */
     public static String renameParseBreakingTextureFunctions(String source) {
         for (var rename : PRE_PARSE_TEXTURE_RENAMES) {
-            // Each pattern is the needle between ASCII word boundaries, which
-            // is exactly what containsWholeWord checks, so an absent needle
-            // rules the regex scan out without changing any outcome.
-            if (containsWholeWord(source, rename.needle())) {
-                source = rename.pattern().matcher(source).replaceAll(rename.replacement());
-            }
+            // Each rename is its needle between ASCII word boundaries, so
+            // one in-place scan per name replaces the guard scan plus the
+            // regex scan that followed it when the name was present; an
+            // absent name returns the source untouched.
+            source = replaceWholeWord(source, rename.needle(), rename.replacement());
         }
         return source;
     }
@@ -142,32 +141,54 @@ public class GlslTransformUtils {
             // Rename identifiers that become reserved words at or above this GLSL version
             if (targetVersion >= entry.getKey()) {
                 for (var rename : entry.getValue()) {
-                    // Each pattern only matches its needle between ASCII word
-                    // boundaries, which is exactly what containsWholeWord
-                    // checks, so an absent needle rules that regex scan out
-                    // without changing any outcome. Guarding per rename also
-                    // skips the scans for the words a shader does not use,
-                    // where a single all-absent early-out could not.
-                    if (containsWholeWord(source, rename.needle())) {
-                        source = rename.pattern().matcher(source).replaceAll(rename.replacement());
-                    }
+                    // Each rename only matches its needle between ASCII word
+                    // boundaries (the sampler pattern's trailing digit
+                    // lookahead added nothing: a digit is a word character,
+                    // so the boundary already refused it), so one in-place
+                    // scan per word replaces the guard scan plus the regex
+                    // scan that followed it when the word was present. A
+                    // word a shader does not use returns the source
+                    // untouched, where a single all-absent early-out could
+                    // not skip the other words' scans.
+                    source = replaceWholeWord(source, rename.needle(), rename.replacement());
                 }
             }
         }
         return source;
     }
 
-    static boolean containsWholeWord(String source, String word) {
+    // Replace every whole-word occurrence of word, where a boundary is
+    // exactly Java's ASCII \b: a non-ASCII letter beside the word is a
+    // boundary, a letter, digit or underscore is not. Occurrences are
+    // consumed left to right without rescanning the replacement, as
+    // Matcher.replaceAll did, and a source with no whole-word occurrence
+    // is returned untouched.
+    private static String replaceWholeWord(String source, String word, String replacement) {
+        StringBuilder out = null;
+        int copied = 0;
         int from = 0;
         while (true) {
             final int match = source.indexOf(word, from);
-            if (match < 0) return false;
-            final int end = match + word.length();
-            if ((match == 0 || !isAsciiWordChar(source.charAt(match - 1))) && (end == source.length() || !isAsciiWordChar(source.charAt(end)))) {
-                return true;
+            if (match < 0) {
+                break;
             }
-            from = match + 1;
+            final int end = match + word.length();
+            if ((match == 0 || !isAsciiWordChar(source.charAt(match - 1)))
+                    && (end == source.length() || !isAsciiWordChar(source.charAt(end)))) {
+                if (out == null) {
+                    out = new StringBuilder(source.length());
+                }
+                out.append(source, copied, match).append(replacement);
+                copied = end;
+                from = end;
+            } else {
+                from = match + 1;
+            }
         }
+        if (out == null) {
+            return source;
+        }
+        return out.append(source, copied, source.length()).toString();
     }
 
     private static boolean isAsciiWordChar(char c) {
