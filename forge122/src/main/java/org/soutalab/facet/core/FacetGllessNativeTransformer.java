@@ -1045,8 +1045,13 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             method.visitInsn(Opcodes.RETURN);
             return true;
         }
-        java.util.regex.Matcher scalar = MOD_UNIFORM_SCALAR.matcher(name);
-        if (scalar.matches()) {
+        // Each uniform pattern is anchored on its literal prefix, so a name
+        // without that prefix cannot match; guarding on the prefix keeps the
+        // six matcher allocations (and regex scans) off every non-uniform
+        // native name that reaches this route during class transformation.
+        java.util.regex.Matcher scalar = name.startsWith("glUniform")
+                ? MOD_UNIFORM_SCALAR.matcher(name) : null;
+        if (scalar != null && scalar.matches()) {
             int n = Integer.parseInt(scalar.group(1));
             boolean isFloat = "f".equals(scalar.group(2));
             String expected = "(I" + (isFloat ? "F" : "I").repeat(n) + ")V";
@@ -1062,8 +1067,9 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             method.visitInsn(Opcodes.RETURN);
             return true;
         }
-        java.util.regex.Matcher vector = MOD_UNIFORM_VECTOR.matcher(name);
-        if (vector.matches() && "(IIJ)V".equals(descriptor)) {
+        java.util.regex.Matcher vector = name.startsWith("nglUniform")
+                ? MOD_UNIFORM_VECTOR.matcher(name) : null;
+        if (vector != null && vector.matches() && "(IIJ)V".equals(descriptor)) {
             int n = Integer.parseInt(vector.group(1));
             boolean isFloat = "f".equals(vector.group(2));
             method.visitVarInsn(Opcodes.ILOAD, 0);
@@ -1083,8 +1089,9 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
         // DSA program-addressed uniforms (e231): the first argument names the
         // program whose block is written, bound or not; unrouted, the whole
         // family fell into the counted fallback.
-        java.util.regex.Matcher programScalar = MOD_PROGRAM_UNIFORM_SCALAR.matcher(name);
-        if (programScalar.matches()) {
+        java.util.regex.Matcher programScalar = name.startsWith("glProgramUniform")
+                ? MOD_PROGRAM_UNIFORM_SCALAR.matcher(name) : null;
+        if (programScalar != null && programScalar.matches()) {
             int n = Integer.parseInt(programScalar.group(1));
             boolean isFloat = "f".equals(programScalar.group(2));
             String expected = "(II" + (isFloat ? "F" : "I").repeat(n) + ")V";
@@ -1101,8 +1108,9 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             method.visitInsn(Opcodes.RETURN);
             return true;
         }
-        java.util.regex.Matcher programVector = MOD_PROGRAM_UNIFORM_VECTOR.matcher(name);
-        if (programVector.matches() && "(IIIJ)V".equals(descriptor)) {
+        java.util.regex.Matcher programVector = name.startsWith("nglProgramUniform")
+                ? MOD_PROGRAM_UNIFORM_VECTOR.matcher(name) : null;
+        if (programVector != null && programVector.matches() && "(IIIJ)V".equals(descriptor)) {
             int n = Integer.parseInt(programVector.group(1));
             boolean isFloat = "f".equals(programVector.group(2));
             method.visitVarInsn(Opcodes.ILOAD, 0);
@@ -1123,8 +1131,9 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             method.visitInsn(Opcodes.RETURN);
             return true;
         }
-        java.util.regex.Matcher programMatrix = MOD_PROGRAM_UNIFORM_MATRIX.matcher(name);
-        if (programMatrix.matches() && "(IIIZJ)V".equals(descriptor)) {
+        java.util.regex.Matcher programMatrix = name.startsWith("nglProgramUniformMatrix")
+                ? MOD_PROGRAM_UNIFORM_MATRIX.matcher(name) : null;
+        if (programMatrix != null && programMatrix.matches() && "(IIIZJ)V".equals(descriptor)) {
             int columns = Integer.parseInt(programMatrix.group(1));
             int rows = programMatrix.group(2) == null ? columns
                     : Integer.parseInt(programMatrix.group(2));
@@ -1141,8 +1150,9 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             method.visitInsn(Opcodes.RETURN);
             return true;
         }
-        java.util.regex.Matcher matrix = MOD_UNIFORM_MATRIX.matcher(name);
-        if (matrix.matches() && "(IIZJ)V".equals(descriptor)) {
+        java.util.regex.Matcher matrix = name.startsWith("nglUniformMatrix")
+                ? MOD_UNIFORM_MATRIX.matcher(name) : null;
+        if (matrix != null && matrix.matches() && "(IIZJ)V".equals(descriptor)) {
             int side = Integer.parseInt(matrix.group(1));
             method.visitVarInsn(Opcodes.ILOAD, 0);
             method.visitVarInsn(Opcodes.ILOAD, 1);
