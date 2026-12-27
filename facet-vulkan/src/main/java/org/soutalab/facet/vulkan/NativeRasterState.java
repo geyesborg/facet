@@ -2,6 +2,9 @@ package org.soutalab.facet.vulkan;
 
 import org.soutalab.facet.vulkan.lane2.Lane2ImmediateState;
 
+import static org.soutalab.facet.glcompat.backend.DirectGlStateTracker.isBlendEquation;
+import static org.soutalab.facet.glcompat.backend.DirectGlStateTracker.isBlendFactor;
+
 /**
  * Render-thread raster state owned by the Vulkan frontend. Minecraft's API and the raw-GL adapter both mutate this
  * owner; drawing never imports a second set of GL records. It exists before device creation and survives swapchain
@@ -163,6 +166,9 @@ public final class NativeRasterState {
     // DirectGlStateTracker instead of only updating Lane 2's NativeRasterState.
     public static void glBlendFunc(int source, int destination) {
         org.soutalab.facet.glcompat.GLSMBlend.glBlendFunc(source, destination);
+        if (!isBlendFactor(source) || !isBlendFactor(destination)) {
+            return;
+        }
         current().blendFunc(source, destination, source, destination);
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setBlendFunc(source, destination);
@@ -170,6 +176,10 @@ public final class NativeRasterState {
     }
     public static void glBlendFuncSeparate(int sourceRgb, int destinationRgb, int sourceAlpha, int destinationAlpha) {
         org.soutalab.facet.glcompat.GLSMBlend.glBlendFuncSeparate(sourceRgb, destinationRgb, sourceAlpha, destinationAlpha);
+        if (!isBlendFactor(sourceRgb) || !isBlendFactor(destinationRgb)
+                || !isBlendFactor(sourceAlpha) || !isBlendFactor(destinationAlpha)) {
+            return;
+        }
         current().blendFunc(sourceRgb, destinationRgb, sourceAlpha, destinationAlpha);
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             org.soutalab.facet.vulkan.lane2.RenderStateTable.current()
@@ -178,6 +188,9 @@ public final class NativeRasterState {
     }
     public static void glBlendEquation(int equation) {
         org.soutalab.facet.glcompat.GLSMBlend.glBlendEquation(equation);
+        if (!isBlendEquation(equation)) {
+            return;
+        }
         current().blendEquation(equation, equation);
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setBlendEquation(equation, equation);
@@ -185,6 +198,9 @@ public final class NativeRasterState {
     }
     public static void glBlendEquationSeparate(int rgb, int alpha) {
         org.soutalab.facet.glcompat.GLSMBlend.glBlendEquationSeparate(rgb, alpha);
+        if (!isBlendEquation(rgb) || !isBlendEquation(alpha)) {
+            return;
+        }
         current().blendEquation(rgb, alpha);
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setBlendEquation(rgb, alpha);

@@ -14,6 +14,7 @@ import org.soutalab.facet.glcompat.DisplayListManager;
 import org.soutalab.facet.glcompat.DirectGlDispatcher;
 import org.soutalab.facet.glcompat.backend.CaptureSpanDump;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
+import org.soutalab.facet.glcompat.backend.DirectGlStateTracker;
 import org.soutalab.facet.glcompat.GLSMAttribStack;
 import org.soutalab.facet.glcompat.GLSMBlend;
 import org.soutalab.facet.glcompat.GLSMBuffers;
@@ -1020,22 +1021,44 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 // indexed setter reached neither seat and masked clears (PR #978) never saw it.
                 colorMaskIndexed((int) c[0], c[1] != 0L, c[2] != 0L, c[3] != 0L, c[4] != 0L);
                 return 0L;
-            case SEM_BLEND_FUNC:
-                GLSMBlend.glBlendFunc((int) c[0], (int) c[1]);
-                NativeRasterState.current().blendFunc((int) c[0], (int) c[1], (int) c[0], (int) c[1]);
+            case SEM_BLEND_FUNC: {
+                final int src = (int) c[0];
+                final int dst = (int) c[1];
+                GLSMBlend.glBlendFunc(src, dst);
+                if (DirectGlStateTracker.isBlendFactor(src) && DirectGlStateTracker.isBlendFactor(dst)) {
+                    NativeRasterState.current().blendFunc(src, dst, src, dst);
+                }
                 return 0L;
-            case SEM_BLEND_FUNC_SEPARATE:
-                GLSMBlend.glBlendFuncSeparate((int) c[0], (int) c[1], (int) c[2], (int) c[3]);
-                NativeRasterState.current().blendFunc((int) c[0], (int) c[1], (int) c[2], (int) c[3]);
+            }
+            case SEM_BLEND_FUNC_SEPARATE: {
+                final int srcRgb = (int) c[0];
+                final int dstRgb = (int) c[1];
+                final int srcAlpha = (int) c[2];
+                final int dstAlpha = (int) c[3];
+                GLSMBlend.glBlendFuncSeparate(srcRgb, dstRgb, srcAlpha, dstAlpha);
+                if (DirectGlStateTracker.isBlendFactor(srcRgb) && DirectGlStateTracker.isBlendFactor(dstRgb)
+                        && DirectGlStateTracker.isBlendFactor(srcAlpha) && DirectGlStateTracker.isBlendFactor(dstAlpha)) {
+                    NativeRasterState.current().blendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha);
+                }
                 return 0L;
-            case SEM_BLEND_EQUATION:
-                GLSMBlend.glBlendEquation((int) c[0]);
-                NativeRasterState.current().blendEquation((int) c[0], (int) c[0]);
+            }
+            case SEM_BLEND_EQUATION: {
+                final int mode = (int) c[0];
+                GLSMBlend.glBlendEquation(mode);
+                if (DirectGlStateTracker.isBlendEquation(mode)) {
+                    NativeRasterState.current().blendEquation(mode, mode);
+                }
                 return 0L;
-            case SEM_BLEND_EQUATION_SEPARATE:
-                GLSMBlend.glBlendEquationSeparate((int) c[0], (int) c[1]);
-                NativeRasterState.current().blendEquation((int) c[0], (int) c[1]);
+            }
+            case SEM_BLEND_EQUATION_SEPARATE: {
+                final int modeRgb = (int) c[0];
+                final int modeAlpha = (int) c[1];
+                GLSMBlend.glBlendEquationSeparate(modeRgb, modeAlpha);
+                if (DirectGlStateTracker.isBlendEquation(modeRgb) && DirectGlStateTracker.isBlendEquation(modeAlpha)) {
+                    NativeRasterState.current().blendEquation(modeRgb, modeAlpha);
+                }
                 return 0L;
+            }
             // Indexed blend state (q-1163): these sat in the no-op table, so even buf=0 -
             // the one attachment this renderer has - silently kept the previous factors,
             // while the transformer route applied index 0 to the native raster seat.
@@ -1295,7 +1318,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             return;
         }
         GLSMBlend.glBlendFuncSeparatei(buf, srcRgb, dstRgb, srcAlpha, dstAlpha);
-        if (buf != 0 || DisplayListManager.getRecordMode() == DisplayListManager.RecordMode.COMPILE) {
+        if (buf != 0 || DisplayListManager.getRecordMode() == DisplayListManager.RecordMode.COMPILE
+                || !DirectGlStateTracker.isBlendFactor(srcRgb) || !DirectGlStateTracker.isBlendFactor(dstRgb)
+                || !DirectGlStateTracker.isBlendFactor(srcAlpha) || !DirectGlStateTracker.isBlendFactor(dstAlpha)) {
             return;
         }
         NativeRasterState.current().blendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha);
@@ -1314,7 +1339,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             return;
         }
         GLSMBlend.glBlendEquationSeparatei(buf, modeRgb, modeAlpha);
-        if (buf != 0 || DisplayListManager.getRecordMode() == DisplayListManager.RecordMode.COMPILE) {
+        if (buf != 0 || DisplayListManager.getRecordMode() == DisplayListManager.RecordMode.COMPILE
+                || !DirectGlStateTracker.isBlendEquation(modeRgb)
+                || !DirectGlStateTracker.isBlendEquation(modeAlpha)) {
             return;
         }
         NativeRasterState.current().blendEquation(modeRgb, modeAlpha);
