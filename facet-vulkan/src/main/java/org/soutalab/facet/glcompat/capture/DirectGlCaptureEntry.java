@@ -29,6 +29,7 @@ import org.soutalab.facet.glcompat.GLSMPrograms;
 import org.soutalab.facet.glcompat.GLSMQueries;
 import org.soutalab.facet.glcompat.GLSMRasterizer;
 import org.soutalab.facet.glcompat.GLSMTexEnvGen;
+import org.soutalab.facet.glcompat.GLSMTextureLifetime;
 import org.soutalab.facet.glcompat.GLSMTextures;
 import org.soutalab.facet.glcompat.GLSMVertexInput;
 import org.soutalab.facet.glcompat.GLStateManager;
@@ -1993,9 +1994,32 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 new long[] {object});
     }
 
+    /**
+     * {@code glDeleteTextures(count, namesPointer)} from the transformer's route: retires each
+     * name's texture claim and settles its capture records and GLSM/executor lifetime. Runs
+     * without an installed entry, as the route predates the stub.
+     */
+    public static void deleteTexturesRoute(int count, long names) {
+        if (names == 0L || count <= 0) {
+            return;
+        }
+        int bounded = Math.min(count, 1 << 16);
+        DirectGlDispatcher.enterLane3();
+        try {
+            for (int i = 0; i < bounded; i++) {
+                int name = MemoryUtil.memGetInt(names + (long) i * 4L);
+                GlsmNameLedger.current().removeName(name,
+                        GlsmNameLedger.kindForDeleteName("glDeleteTextures"));
+                forgetTexture(name);
+            }
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
     private static String coreDeleteName(String name) {
         String core = name.startsWith("ngl") ? name.substring(1) : name;
-        if (core.endsWith("EXT") || core.endsWith("ARB")) {
+        if (core.endsWith("EXT") || core.endsWith("ARB") || core.endsWith("OES")) {
             core = core.substring(0, core.length() - 3);
         }
         return core;
@@ -2867,6 +2891,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * because their names come out of the converter's own id space.
      */
     private long generate(GlFn fn, long[] c) {
+        if (GlsmNameLedger.kindForGenerateName(fn.name) == GlsmNameLedger.NameKind.TEXTURE) {
+            // Raw texture generation is the lifetime's retirement point, as it is in
+            // GLSMTextures.glGenTextures: the deferred map must not grow unbounded or
+            // keep the executor record past the next generated name.
+            GLSMTextureLifetime.flushDeferredTextureDeletes();
+        }
         if ("glGenLists".equals(fn.name) && fn.args.length == 1) {
             // Display-list names are the one exception to the shared window below (C3, decoders
             // ruling item 25): they live in the GLSM allocator's space - the same space
@@ -2964,24 +2994,26 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
 
     /**
      * Deletion, ported from the monolith's dispatch: the ledger entry goes, and each kind's
-     * records settle with it - texture captures through the capture context, buffer storage
+     * records settle with it - textures through {@link #forgetTexture}, buffer storage
      * through {@link #forgetBuffer}, framebuffers through {@link #forgetFramebuffer}, VAO and
-     * renderbuffer records through the client-array state, list ranges through
+     * renderbuffer state through {@link #forgetVertexArray} / {@link #forgetRenderbuffer}
+     * (client-array records plus the owning GLSM/executor seats), list ranges through
      * {@link #deleteListsRange}. Program and shader names also retire in the converter
      * (family 5's seat), whose records carry the lowered forms.
      */
     private void delete(GlFn fn, long[] c) {
-        boolean textures = "glDeleteTextures".equals(fn.name);
+        String family = coreDeleteName(fn.name);
         if (fn.args.length == 2 && fn.args[0] == GlFunctionTable.A_INT && fn.args[1] == GlFunctionTable.A_PTR) {
             int count = (int) c[0];
             long names = c[1];
             if (names == 0L) {
                 return;
             }
-            boolean buffers = "glDeleteBuffers".equals(fn.name);
-            boolean framebuffers = "glDeleteFramebuffers".equals(fn.name);
-            boolean vertexArrays = "glDeleteVertexArrays".equals(fn.name);
-            boolean renderbuffers = "glDeleteRenderbuffers".equals(fn.name);
+            boolean buffers = "glDeleteBuffers".equals(family);
+            boolean framebuffers = "glDeleteFramebuffers".equals(family);
+            boolean vertexArrays = "glDeleteVertexArrays".equals(family);
+            boolean renderbuffers = "glDeleteRenderbuffers".equals(family);
+            boolean textures = "glDeleteTextures".equals(family);
             for (int i = 0; i < count; i++) {
                 int name = MemoryUtil.memGetInt(names + (long) i * 4L);
                 // Kind-aware: this delete retires only its own family's claim, so a
@@ -2990,19 +3022,13 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 GlsmNameLedger.current().removeName(name,
                         GlsmNameLedger.kindForDeleteName(fn.name));
                 if (vertexArrays) {
-                    GlsmClientArrayState.current().removeAttribs(name);
-                    if (GlsmClientArrayState.current().boundVertexArray() == name) {
-                        GlsmClientArrayState.current().bindVertexArray(0);
-                    }
+                    forgetVertexArray(name);
                 }
                 if (renderbuffers) {
-                    GlsmClientArrayState.current().removeRenderbufferSize(name);
-                    if (GlsmClientArrayState.current().boundRenderbuffer() == name) {
-                        GlsmClientArrayState.current().bindRenderbuffer(0);
-                    }
+                    forgetRenderbuffer(name);
                 }
                 if (textures) {
-                    CaptureUploadContext.current().deleteTextureRecords(name);
+                    forgetTexture(name);
                 }
                 if (buffers) {
                     forgetBuffer(name);
@@ -3028,14 +3054,26 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 int name = (int) c[0];
                 GlsmNameLedger.current().removeName(name,
                         GlsmNameLedger.kindForDeleteName(fn.name));
-                if ("glDeleteBuffers".equals(fn.name)) {
+                if ("glDeleteBuffers".equals(family)) {
                     forgetBuffer(name);
                 }
-                if ("glDeleteProgram".equals(fn.name)) {
+                if ("glDeleteProgram".equals(family)) {
                     GLSMPrograms.glDeleteProgram(name);
                 }
-                if ("glDeleteShader".equals(fn.name)) {
+                if ("glDeleteShader".equals(family)) {
                     GLSMPrograms.glDeleteShader(name);
+                }
+                if ("glDeleteVertexArrays".equals(family)) {
+                    forgetVertexArray(name);
+                }
+                if ("glDeleteRenderbuffers".equals(family)) {
+                    forgetRenderbuffer(name);
+                }
+                if ("glDeleteTextures".equals(family)) {
+                    forgetTexture(name);
+                }
+                if ("glDeleteFramebuffers".equals(family)) {
+                    forgetFramebuffer(name);
                 }
             }
         }
@@ -3063,6 +3101,79 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         }
         GlsmBufferState.current().unbindName(name);
         GLSMBuffers.glDeleteBuffers(name);
+    }
+
+    /** Retires a VAO's client-array, GLSM and executor state. */
+    private static void forgetVertexArray(int name) {
+        if (name == 0) {
+            return;
+        }
+        GlsmClientArrayState.current().removeAttribs(name);
+        if (GlsmClientArrayState.current().boundVertexArray() == name) {
+            GlsmClientArrayState.current().bindVertexArray(0);
+        }
+        GLSMVertexInput.glDeleteVertexArrays(name);
+    }
+
+    /** Retires a renderbuffer's client-array, GLSM and executor record and its framebuffer attachments. */
+    private static void forgetRenderbuffer(int name) {
+        if (name == 0) {
+            return;
+        }
+        GlsmClientArrayState.current().removeRenderbufferSize(name);
+        if (GlsmClientArrayState.current().boundRenderbuffer() == name) {
+            GlsmClientArrayState.current().bindRenderbuffer(0);
+        }
+        GLSMFramebuffer.glDeleteRenderbuffers(name);
+    }
+
+    /**
+     * Settles one texture name through the capture store and GLSM: the capture context drops
+     * its records and notifies the renderer; GLSM clears the parameter cache, unbinds and
+     * detaches, and defers the executor deletion (flushed by the texture lifetime). The caller
+     * has already retired the name ledger claim.
+     */
+    private static void forgetTexture(int name) {
+        if (name == 0) {
+            return;
+        }
+        // The GLSM/executor deletion must run inside a dispatcher excursion so its
+        // outcome publishes back to the register and the table at the exit; a route
+        // that reaches this seat from outside one (the generic array/scalar delete
+        // routes' extension spellings) opens its own here. Nested entries pair with
+        // exits at depth and add no second register sync.
+        DirectGlDispatcher.enterLane3();
+        try {
+            CaptureUploadContext.current().deleteTextureRecords(name);
+            FramebufferAttachmentTable.current().textureDeleted(name);
+            GLSMTextures.glDeleteTextures(name);
+            forgetTextureBindings(name);
+        } finally {
+            DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /**
+     * Clears the published bindings of a deleted texture name from the single-table
+     * household, the register and the executor's binding map. A GL texture delete
+     * unbinds the name on every unit, and a stale slot here would be republished by
+     * the next {@code syncToHousehold()} (the entry adoption seeds both the register
+     * and the native texture ledger from the table), resurrecting the deleted name.
+     */
+    private static void forgetTextureBindings(int name) {
+        org.soutalab.facet.vulkan.lane2.RenderStateTable table =
+                org.soutalab.facet.vulkan.lane2.RenderStateTable.current();
+        for (int unit = 0; unit < org.soutalab.facet.vulkan.lane2.RenderStateTable.TEXTURE_UNITS; unit++) {
+            if (table.boundTextureId(unit) != name) {
+                continue;
+            }
+            table.bindTexture(unit, 0);
+            DirectGlExecutor.EXECUTOR.bindTextureUnit(unit, 0);
+        }
+        org.soutalab.facet.core.state.LightStateRegister register = DirectGlDispatcher.register();
+        if (register != null && register.boundTextureId() == name) {
+            register.setBoundTextureId(0);
+        }
     }
 
     /** Retires a framebuffer's attachment record and binding, and notifies the backend. */

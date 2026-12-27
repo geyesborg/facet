@@ -205,6 +205,11 @@ public final class FacetGllessHint {
             return;
         }
         org.soutalab.facet.vulkan.GlsmNameLedger.NameKind ledgerKind = kindOfOrdinal(kind);
+        if (ledgerKind == org.soutalab.facet.vulkan.GlsmNameLedger.NameKind.TEXTURE) {
+            // Raw texture generation retires the deferred texture deletes, the same
+            // lifetime point GLSMTextures.glGenTextures serves on the GLSM path.
+            org.soutalab.facet.glcompat.GLSMTextureLifetime.flushDeferredTextureDeletes();
+        }
         for (int i = 0; i < count; i++) {
             int name = glGenName();
             org.soutalab.facet.vulkan.GlsmNameLedger.current().addName(name, ledgerKind);
@@ -2415,16 +2420,12 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.activeTextureRoute(unit);
     }
 
-    /** Deletes texture names, as {@code glDeleteTextures(count, namesPointer)} does. */
+    /**
+     * Deletes texture names, as {@code glDeleteTextures(count, namesPointer)} does, settling each
+     * name's capture records and GLSM/executor state through the capture entry's shared route.
+     */
     public static void glDeleteTextures(int count, long names) {
-        if (names == 0L) {
-            return;
-        }
-        for (int i = 0; i < count; i++) {
-            int name = org.lwjgl.system.MemoryUtil.memGetInt(names + (long) i * 4L);
-            org.soutalab.facet.vulkan.GlsmNameLedger.current().removeName(name);
-            org.soutalab.facet.vulkan.CaptureUploadContext.current().deleteTextureRecords(name);
-        }
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.deleteTexturesRoute(count, names);
     }
 
     /** A deleted bound draw FBO becomes the default framebuffer before the stub forgets it. */
