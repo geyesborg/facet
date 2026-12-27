@@ -18,7 +18,9 @@ import org.lwjgl.opengl.GL15;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 
 import static org.soutalab.facet.glcompat.gtnh.bytebuf.MemoryUtilities.memAddress0;
 import static org.soutalab.facet.glcompat.gtnh.bytebuf.MemoryUtilities.memCopy;
@@ -35,12 +37,32 @@ import org.soutalab.facet.glcompat.GLSMBuffers;
 public final class IndexedDrawBatchBuilder {
 
     private final List<IndexedDrawCapture> captures = new ArrayList<>();
+    private final Set<IndexedDrawCapture> recorded = Collections.newSetFromMap(new IdentityHashMap<>());
 
     public boolean isEmpty() {
         return captures.isEmpty();
     }
 
     public void add(IndexedDrawCapture capture) {
+        // One capture is one recorded draw: build() packs its vertices and
+        // indices once per entry and fills its single placeholder once per
+        // entry. A second add of the same capture therefore packed a copy
+        // no placeholder reads and filled the placeholder a second time -
+        // silently repointing it at the copy, or, once a second fill
+        // refuses, failing the commit after the first fill already pointed
+        // the placeholder at a batch the failure path then deletes. A null
+        // entry made isEmpty() answer false for a builder holding no draw
+        // and died unnamed in build()/free(). The sole production producer
+        // (CommandRecorder.recordIndexedDrawCapture, fed by
+        // IndexedDrawCapture.create/createFromClientIndices) records each
+        // freshly baked capture once and only when non-null, so no real
+        // recording changes.
+        if (capture == null) {
+            throw new IllegalArgumentException("indexed draw capture must not be null");
+        }
+        if (!recorded.add(capture)) {
+            throw new IllegalArgumentException("indexed draw capture is already recorded in this builder");
+        }
         captures.add(capture);
     }
 
