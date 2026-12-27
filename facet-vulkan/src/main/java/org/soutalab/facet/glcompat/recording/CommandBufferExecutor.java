@@ -759,7 +759,7 @@ public final class CommandBufferExecutor {
                     ptr += 4;
                 }
                 case GLCommand.DRAW_BUFFERS -> {
-                    final int count = memGetInt(ptr);
+                    final int count = Math.max(0, Math.min(memGetInt(ptr), MAX_DRAW_BUFFERS));
                     ptr += 4;
                     DRAW_BUFFERS_BUFFER.clear();
                     for (int i = 0; i < count; i++) {

@@ -845,7 +845,7 @@ public final class CommandBuffer {
     public void writeDrawBuffers(int count, int buffer) {
         ensureCapacity(DRAW_BUFFERS_SIZE);
         writeInt(GLCommand.DRAW_BUFFERS);
-        writeInt(count);
+        writeInt(Math.max(0, Math.min(count, MAX_DRAW_BUFFERS)));
         writeInt(buffer);
         for (int i = 1; i < MAX_DRAW_BUFFERS; i++) {
             writeInt(0);
@@ -855,12 +855,14 @@ public final class CommandBuffer {
     public void writeDrawBuffers(int count, IntBuffer bufs) {
         ensureCapacity(DRAW_BUFFERS_SIZE);
         writeInt(GLCommand.DRAW_BUFFERS);
-        writeInt(count);
+        final int clamped = Math.max(0, Math.min(count, MAX_DRAW_BUFFERS));
+        final int written = Math.min(clamped, bufs.remaining());
+        writeInt(clamped);
         final int pos = bufs.position();
-        for (int i = 0; i < count && i < MAX_DRAW_BUFFERS; i++) {
+        for (int i = 0; i < written; i++) {
             writeInt(bufs.get(pos + i));
         }
-        for (int i = count; i < MAX_DRAW_BUFFERS; i++) {
+        for (int i = written; i < MAX_DRAW_BUFFERS; i++) {
             writeInt(0);
         }
     }
