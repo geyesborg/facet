@@ -126,16 +126,23 @@ public final class GlslTransformHelpers {
     );
 
     private static final String RESERVED_PREFIX = "facet_resv_";
-    private static final Set<String> RESERVED_WORDS = Set.of(
-            "sample", "subroutine", "common", "partition", "active", "filter", "resource", "patch"
+    // The first GLSL version that reserves each word. common/partition/active/filter
+    // are reserved across the transform's emitted range (from 130); GLSL 4.00
+    // promoted sample/subroutine/patch from identifiers to keywords; resource stayed
+    // a legal identifier at 330/400/410 and became a keyword at 420. A word is
+    // restored only below its own minimum version, so the emitted shader never
+    // carries a keyword where its own #version forbids it.
+    private static final Map<String, Integer> RESERVED_WORD_MIN_VERSION = Map.ofEntries(
+            Map.entry("sample", 400),
+            Map.entry("subroutine", 400),
+            Map.entry("patch", 400),
+            Map.entry("resource", 420),
+            Map.entry("common", 130),
+            Map.entry("partition", 130),
+            Map.entry("active", 130),
+            Map.entry("filter", 130)
     );
-    // GLSL 4.00 promoted sample, subroutine and patch from identifiers to
-    // keywords; below 400 they are legal names under the emitted #version.
-    // The other five are reserved throughout the transform's emitted range.
-    private static final int RESERVED_KEYWORDS_FROM_400 = 400;
-    private static final Set<String> RESERVED_FROM_400 = Set.of(
-            "sample", "subroutine", "patch"
-    );
+    private static final Set<String> RESERVED_WORDS = RESERVED_WORD_MIN_VERSION.keySet();
 
     private GlslTransformHelpers() {
     }
@@ -276,10 +283,8 @@ public final class GlslTransformHelpers {
     }
 
     private static boolean isReservedWordAtVersion(String word, int glslVersion) {
-        if (glslVersion < 130 || !RESERVED_WORDS.contains(word)) {
-            return false;
-        }
-        return glslVersion >= RESERVED_KEYWORDS_FROM_400 || !RESERVED_FROM_400.contains(word);
+        Integer minVersion = RESERVED_WORD_MIN_VERSION.get(word);
+        return minVersion != null && glslVersion >= minVersion;
     }
 
     public static String getFormattedShader(ParseTree tree, String header) {

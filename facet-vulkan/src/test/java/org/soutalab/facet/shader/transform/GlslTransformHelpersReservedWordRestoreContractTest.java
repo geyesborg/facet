@@ -7,6 +7,7 @@ import org.soutalab.facet.shader.features.PackCompilerCapabilities;
 import org.taumc.glsl.ShaderParser;
 
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -16,11 +17,14 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Restoring reserved words must follow the emitted GLSL version: {@code sample},
- * {@code subroutine} and {@code patch} are legal identifiers below 400 and keywords
- * from 400 on, while {@code common} and its sibling reserved words stay reserved.
- * Restoring unconditionally put a bare keyword under a version-hoisted shader
- * (e.g. 330 with imageLoad emitted as 420) and broke its compile.
+ * Restoring reserved words must follow each word's own minimum GLSL version:
+ * {@code sample}, {@code subroutine} and {@code patch} are legal identifiers below 400
+ * and keywords from 400 on, {@code resource} is legal through 410 and reserved from 420,
+ * and {@code common}/{@code partition}/{@code active}/{@code filter} stay reserved across
+ * the emitted range. Linked stages restore against one program-wide version so a shared
+ * varying/uniform keeps the same spelling in every stage. Restoring unconditionally put
+ * a bare keyword under a version-hoisted shader (e.g. 330 with imageLoad emitted as 420)
+ * and broke its compile.
  */
 class GlslTransformHelpersReservedWordRestoreContractTest {
 
@@ -116,25 +120,38 @@ class GlslTransformHelpersReservedWordRestoreContractTest {
     }
 
     @Test
-    void onlyTheFrom400WordsAreRestoredBelow400() {
-        String source = """
-                #version 330 core
+    void restoresEachWordOnlyBelowItsOwnMinimumVersion() {
+        String template = """
+                #version %d core
                 float sample, subroutine, patch, common, partition, active, filter, resource;
                 """;
-        String at330 = renameParseRestore(source, 330);
-        for (String word : List.of("sample", "subroutine", "patch")) {
-            assertEquals(1, count(at330, word), at330);
-            assertEquals(0, count(at330, "facet_resv_" + word), at330);
+        // sample/subroutine/patch are legal at 330, resource is legal at 330/400/410.
+        String at330 = renameParseRestore(template.formatted(330), 330);
+        for (String word : List.of("sample", "subroutine", "patch", "resource")) {
+            assertEquals(1, count(at330, word), word + " in:\n" + at330);
+            assertEquals(0, count(at330, "facet_resv_" + word), word + " in:\n" + at330);
         }
-        for (String word : List.of("common", "partition", "active", "filter", "resource")) {
-            assertEquals(0, count(at330, word), at330);
-            assertEquals(1, count(at330, "facet_resv_" + word), at330);
+        for (String word : List.of("common", "partition", "active", "filter")) {
+            assertEquals(0, count(at330, word), word + " in:\n" + at330);
+            assertEquals(1, count(at330, "facet_resv_" + word), word + " in:\n" + at330);
         }
 
-        String at400 = renameParseRestore(source.replace("#version 330", "#version 400"), 400);
+        // At 400/410 the 400 keywords stay prefixed while resource is still restored.
+        for (int version : List.of(400, 410)) {
+            String restored = renameParseRestore(template.formatted(version), version);
+            assertEquals(1, count(restored, "resource"), restored);
+            assertEquals(0, count(restored, "facet_resv_resource"), restored);
+            for (String word : List.of("sample", "subroutine", "patch", "common", "partition", "active", "filter")) {
+                assertEquals(0, count(restored, word), word + " in:\n" + restored);
+                assertEquals(1, count(restored, "facet_resv_" + word), word + " in:\n" + restored);
+            }
+        }
+
+        // Resource becomes a keyword at 420; every word stays prefixed from there on.
+        String at420 = renameParseRestore(template.formatted(420), 420);
         for (String word : ALL_RESERVED) {
-            assertEquals(0, count(at400, word), at400);
-            assertEquals(1, count(at400, "facet_resv_" + word), at400);
+            assertEquals(0, count(at420, word), word + " in:\n" + at420);
+            assertEquals(1, count(at420, "facet_resv_" + word), word + " in:\n" + at420);
         }
     }
 
@@ -171,6 +188,75 @@ class GlslTransformHelpersReservedWordRestoreContractTest {
         assertTrue(output.contains("#version 420"), output);
         assertEquals(0, count(output, "sample"), output);
         assertEquals(2, count(output, "facet_resv_sample"), output);
+    }
+
+    @Test
+    void linkedStagesBelow400RestoreSharedInterfaceNameInBothStages() {
+        String vertex = """
+                #version 330 core
+                out float sample;
+                void main() {
+                    sample = 1.0;
+                    gl_Position = vec4(0.0);
+                }
+                """;
+        String fragment = """
+                #version 330 core
+                in float sample;
+                out vec4 fragColor;
+                void main() {
+                    fragColor = vec4(sample);
+                }
+                """;
+        Map<PatchShaderType, String> result = TransformPatcher.patchComposite(vertex, null, fragment);
+        assertNotNull(result);
+        String vsh = result.get(PatchShaderType.VERTEX);
+        String fsh = result.get(PatchShaderType.FRAGMENT);
+        assertNotNull(vsh);
+        assertNotNull(fsh);
+        assertTrue(vsh.contains("#version 330"), vsh);
+        assertTrue(fsh.contains("#version 330"), fsh);
+        // Both stages restore the shared name, so the varying links (and
+        // ModGlslTranslator's renameReserved/glName treat both identically).
+        for (String stage : List.of(vsh, fsh)) {
+            assertEquals(0, count(stage, "facet_resv_sample"), stage);
+            assertTrue(count(stage, "sample") >= 2, stage);
+        }
+    }
+
+    @Test
+    void linkedStagesKeepSharedInterfaceNamePrefixedWhenOneStageHoistsTo420() {
+        String vertex = """
+                #version 330 core
+                out float sample;
+                void main() {
+                    sample = 1.0;
+                    gl_Position = vec4(0.0);
+                }
+                """;
+        String fragment = """
+                #version 330 core
+                layout(rgba8) uniform image2D img;
+                in float sample;
+                out vec4 fragColor;
+                void main() {
+                    fragColor = vec4(sample) + imageLoad(img, ivec2(0, 0));
+                }
+                """;
+        Map<PatchShaderType, String> result = TransformPatcher.patchComposite(vertex, null, fragment);
+        assertNotNull(result);
+        String vsh = result.get(PatchShaderType.VERTEX);
+        String fsh = result.get(PatchShaderType.FRAGMENT);
+        assertNotNull(vsh);
+        assertNotNull(fsh);
+        assertTrue(vsh.contains("#version 330"), vsh);
+        assertTrue(fsh.contains("#version 420"), fsh);
+        // The 420 fragment stage must keep the prefix, and the 330 vertex stage
+        // must match it rather than restoring a bare keyword the fragment cannot see.
+        for (String stage : List.of(vsh, fsh)) {
+            assertEquals(0, count(stage, "sample"), stage);
+            assertTrue(count(stage, "facet_resv_sample") >= 2, stage);
+        }
     }
 
     @Test

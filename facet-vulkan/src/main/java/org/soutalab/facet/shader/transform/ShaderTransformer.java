@@ -348,6 +348,16 @@ public class ShaderTransformer {
             prepatched.put(type, profileString + (extensions.isEmpty() ? "" : "\n" + extensions));
         }
 
+        // Linked stages share one identifier namespace, so reserved words are
+        // restored against one program-wide version: the highest version any
+        // stage emits. Restoring each stage at its own version would let a
+        // higher stage keep facet_resv_sample while a lower stage restores
+        // sample, breaking varying/uniform linkage across the program.
+        int restoreVersion = versions.values().stream()
+                .mapToInt(Integer::intValue)
+                .max()
+                .orElse(130);
+
         CompatibilityTransformer.transformGrouped(types, parameters);
         // Fold sampler alias spellings into their canonical names across the whole
         // program group (diagnosis T0-5b/5d): until this call existed the
@@ -362,7 +372,6 @@ public class ShaderTransformer {
 
             boolean isFacetTerrainVertex = patchType == Patch.FACET_TERRAIN && shaderType == PatchShaderType.VERTEX;
             StringBuilder formattedShaderBuilder = new StringBuilder();
-            int restoreVersion = versions.get(shaderType);
 
             if (isFacetTerrainVertex) {
                 String baseHeader = header;
