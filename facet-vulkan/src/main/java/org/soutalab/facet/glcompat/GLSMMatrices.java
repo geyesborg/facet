@@ -231,8 +231,12 @@ public final class GLSMMatrices {
     }
 
     public static void glRotatef(float angle, float x, float y, float z) {
+        // A non-finite angle/axis (or a finite axis whose squared length overflows,
+        // which normalizes to a zero axis) would write NaN/garbage into the tracked
+        // stack top and the recorded relative transform; refuse it like the zero axis.
+        if (!Float.isFinite(angle) || !Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) return;
         final float lenSq = x * x + y * y + z * z;
-        if (lenSq == 0.0f) return;
+        if (lenSq == 0.0f || !Float.isFinite(lenSq)) return;
         final GLContextState glCtx = ctx();
         beforeMatrixChange(glCtx, false);
         final RecordMode mode = DisplayListManager.getRecordMode();
@@ -249,8 +253,15 @@ public final class GLSMMatrices {
     }
 
     public static void glRotated(double angle, double x, double y, double z) {
-        final double lenSq = x * x + y * y + z * z;
-        if (lenSq == 0.0) return;
+        // Same refusal as glRotatef, judged on the float values the stack actually
+        // receives: a finite double can still cast to infinity, and a tiny axis can
+        // cast to the zero axis whose normalize is NaN.
+        if (!Double.isFinite(angle) || !Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) return;
+        if (!Float.isFinite((float) angle) || !Float.isFinite((float) x)
+                || !Float.isFinite((float) y) || !Float.isFinite((float) z)) return;
+        final float fx = (float) x, fy = (float) y, fz = (float) z;
+        final float lenSq = fx * fx + fy * fy + fz * fz;
+        if (lenSq == 0.0f || !Float.isFinite(lenSq)) return;
         final GLContextState glCtx = ctx();
         beforeMatrixChange(glCtx, false);
         final RecordMode mode = DisplayListManager.getRecordMode();
@@ -358,6 +369,8 @@ public final class GLSMMatrices {
     }
 
     public static void glRotatef(Quaternionf quaternion) {
+        if (!Float.isFinite(quaternion.x) || !Float.isFinite(quaternion.y)
+                || !Float.isFinite(quaternion.z) || !Float.isFinite(quaternion.w)) return;
         FloatBuffer buffer = BufferUtils.createFloatBuffer(16);
         float x = quaternion.x;
         float y = quaternion.y;
