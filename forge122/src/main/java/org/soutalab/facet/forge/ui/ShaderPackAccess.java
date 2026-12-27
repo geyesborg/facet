@@ -435,14 +435,18 @@ public final class ShaderPackAccess {
     /**
      * A cheap on-disk fingerprint of a pack over an explicit shaderpacks root:
      * the pack entry itself (a folder or a zip file) plus EVERY entry of its
-     * {@code shaders/} tree, walked recursively, each as name:size:mtime. The
-     * recursion is BH13-2: dimension programs live one level deeper
-     * ({@code shaders/world0/} and friends) and shared includes under lib/
-     * subdirectories, so the previous direct-children-only walk was blind to
-     * an in-place edit of exactly the files a user fixes after a compile
-     * failure - the fingerprint never moved and the T1-5g retry never fired.
-     * The walk runs at most once a second and only while a selection sits in
-     * COMPILE_FAILED, so the full listing stays cheap. Null when the
+     * resolved shaders tree, walked recursively, each as name:size:mtime. The
+     * tree is resolved through the same shallow-root search activation compiles
+     * ({@link ShaderPackRuntime#findShadersRoot(Path)}): top-level
+     * {@code shaders/}, a case-variant {@code SHADERS/}, or a nested
+     * {@code MyPack/MyPack/shaders/}. A zip pack still contributes only the
+     * archive file itself. The recursion is BH13-2: dimension programs live one
+     * level deeper ({@code shaders/world0/} and friends) and shared includes
+     * under lib/ subdirectories, so the previous direct-children-only walk was
+     * blind to an in-place edit of exactly the files a user fixes after a
+     * compile failure - the fingerprint never moved and the T1-5g retry never
+     * fired. The walk runs at most once a second and only while a selection
+     * sits in COMPILE_FAILED, so the full listing stays cheap. Null when the
      * fingerprint cannot be read - an unreadable pack never triggers a retry.
      */
     static String packFingerprint(Path root, String packName) {
@@ -450,8 +454,9 @@ public final class ShaderPackAccess {
             Path pack = root.resolve(packName);
             StringBuilder out = new StringBuilder();
             appendFingerprint(out, pack);
-            Path shaders = pack.resolve("shaders");
-            if (Files.isDirectory(shaders)) {
+            Path shaders = Files.isDirectory(pack)
+                    ? ShaderPackRuntime.findShadersRoot(pack) : null;
+            if (shaders != null) {
                 List<Path> entries = new ArrayList<>();
                 try (java.util.stream.Stream<Path> stream = Files.walk(shaders)) {
                     stream.forEach(entries::add);

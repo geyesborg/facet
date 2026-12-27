@@ -684,8 +684,11 @@ public final class ShaderPackRuntime {
      * Symlinked directories are not descended into, matching the old walk
      * without {@code FOLLOW_LINKS}; a symlink named {@code shaders} pointing
      * at a directory still counts, as it did.
+     *
+     * <p>Public so the forge retry fingerprint resolves the same root the
+     * activation compiles ({@code ShaderPackAccess.packFingerprint}).
      */
-    static Path findShadersRoot(Path packEntry) throws IOException {
+    public static Path findShadersRoot(Path packEntry) throws IOException {
         Path direct = packEntry.resolve("shaders");
         if (Files.isDirectory(direct)) {
             return direct;

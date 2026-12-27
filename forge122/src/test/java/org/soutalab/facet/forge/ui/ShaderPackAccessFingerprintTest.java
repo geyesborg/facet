@@ -12,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The compile-failure retry fingerprint's coverage (T1-5g seat, BH13-2): the
@@ -76,6 +77,50 @@ class ShaderPackAccessFingerprintTest {
                 "void main() { int changed; }\n");
         assertNotEquals(before, ShaderPackAccess.packFingerprint(root, "TestPack"),
                 "the pre-BH13-2 coverage (direct children) must not regress");
+    }
+
+    @Test
+    void uppercaseShadersRootIsFingerprintedAndRetriesOnEdit(@TempDir Path root)
+            throws IOException {
+        Path shaders = Files.createDirectories(
+                root.resolve("UpperPack").resolve("SHADERS").resolve("world0"));
+        Path program = shaders.resolve("composite.fsh");
+        Files.writeString(program, "void main() {}\n");
+
+        String snapshot = ShaderPackAccess.packFingerprint(root, "UpperPack");
+        assertNotNull(snapshot, "a pack whose root is SHADERS/ must be fingerprinted");
+        assertTrue(snapshot.contains("composite.fsh"),
+                "the fingerprint includes the shader file under uppercase SHADERS/");
+        assertEquals(snapshot, ShaderPackAccess.packFingerprint(root, "UpperPack"),
+                "an unchanged SHADERS/ pack keeps its fingerprint");
+
+        Files.writeString(program, "void main() { /* fixed */ }\n");
+        Files.setLastModifiedTime(program, FileTime.fromMillis(
+                Files.getLastModifiedTime(program).toMillis() + 60_000L));
+        assertNotEquals(snapshot, ShaderPackAccess.packFingerprint(root, "UpperPack"),
+                "rewriting a shader under uppercase SHADERS/ must move the fingerprint");
+    }
+
+    @Test
+    void nestedShadersRootIsFingerprintedAndRetriesOnEdit(@TempDir Path root)
+            throws IOException {
+        Path shaders = Files.createDirectories(
+                root.resolve("NestedPack").resolve("NestedPack").resolve("shaders"));
+        Path program = shaders.resolve("gbuffers_terrain.vsh");
+        Files.writeString(program, "void main() { int a; }\n");
+
+        String snapshot = ShaderPackAccess.packFingerprint(root, "NestedPack");
+        assertNotNull(snapshot, "a double-nested pack must be fingerprinted");
+        assertTrue(snapshot.contains("gbuffers_terrain.vsh"),
+                "the fingerprint includes the shader file under the nested shaders/");
+        assertEquals(snapshot, ShaderPackAccess.packFingerprint(root, "NestedPack"),
+                "an unchanged nested pack keeps its fingerprint");
+
+        Files.writeString(program, "void main() { int b; }\n");
+        Files.setLastModifiedTime(program, FileTime.fromMillis(
+                Files.getLastModifiedTime(program).toMillis() + 60_000L));
+        assertNotEquals(snapshot, ShaderPackAccess.packFingerprint(root, "NestedPack"),
+                "rewriting a nested shader file must move the fingerprint");
     }
 
     @Test
