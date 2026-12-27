@@ -290,25 +290,31 @@ public final class DisplayListManager {
         currentRecorder.recordDisable(cap);
     }
 
-    // Clear commands don't affect subsequent draws, just clear buffers.
+    // Clear commands sit between draws in list order: they clear the buffer (or set the value a
+    // later clear uses), so a merged draw range must not move across them and replay either before
+    // or after the clear in the wrong order.
 
     public static void recordClear(int mask) {
         if (currentRecorder == null) return;
+        drawBarrier();
         currentRecorder.recordClear(mask);
     }
 
     public static void recordClearColor(float r, float g, float b, float a) {
         if (currentRecorder == null) return;
+        drawBarrier();
         currentRecorder.recordClearColor(r, g, b, a);
     }
 
     public static void recordClearDepth(double depth) {
         if (currentRecorder == null) return;
+        drawBarrier();
         currentRecorder.recordClearDepth(depth);
     }
 
     public static void recordClearStencil(int s) {
         if (currentRecorder == null) return;
+        drawBarrier();
         currentRecorder.recordClearStencil(s);
     }
 
@@ -766,6 +772,7 @@ public final class DisplayListManager {
     public static void recordCallList(int listId) {
         if (currentRecorder == null) return;
         matrixBarrier();  // Matrix barrier: nested list has own transforms
+        drawBarrier();    // Nested list draws/state execute between surrounding draws
         currentRecorder.recordCallList(listId);
     }
 
@@ -793,19 +800,21 @@ public final class DisplayListManager {
         currentRecorder.recordDrawBuffers(count, bufs);
     }
 
-    // Complex commands are texture uploads - not draw barriers
+    // Complex commands (texture uploads and other resource-affecting operations) change state or
+    // resource contents between draws, so they close the pending draw merge. The state-preserving
+    // push/pop commands in this class record directly through CommandRecorder to stay non-barriers.
     public static void recordComplexCommand(DisplayListCommand cmd) {
         if (currentRecorder == null) return;
+        drawBarrier();
         currentRecorder.recordComplexCommand(cmd);
     }
 
     /**
-     * Records a Java-side state command. Unlike {@link #recordComplexCommand} the command changes render state for
-     * the draws that follow it, so it closes the pending draw merge.
+     * Records a Java-side state command. Like any complex command it changes state for the draws
+     * that follow it, so it closes the pending draw merge.
      */
     public static void recordStateCommand(DisplayListCommand cmd) {
-        drawBarrier();
-        currentRecorder.recordComplexCommand(cmd);
+        recordComplexCommand(cmd);
     }
 
     /** Records a state command only when the same command is not already the tail of the stream. */
@@ -816,15 +825,21 @@ public final class DisplayListManager {
     }
 
     public static void recordLoadMatrix(Matrix4f matrix) {
-        if (currentRecorder != null) currentRecorder.recordLoadMatrix(matrix);
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordLoadMatrix(matrix);
     }
 
     public static void recordLoadIdentity() {
-        if (currentRecorder != null) currentRecorder.recordLoadIdentity();
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordLoadIdentity();
     }
 
     public static void recordDrawArrays(int mode, int start, int count) {
-        if (currentRecorder != null) currentRecorder.recordDrawArrays(mode, start, count);
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordDrawArrays(mode, start, count);
     }
 
     /**
@@ -840,8 +855,17 @@ public final class DisplayListManager {
         currentRecorder.recordIndexedDrawCapture(capture);
     }
 
-    public static void recordBindVBO(int vbo) { if (currentRecorder != null) currentRecorder.recordBindVBO(vbo); }
-    public static void recordBindVAO(int vao) { if (currentRecorder != null) currentRecorder.recordBindVAO(vao); }
+    public static void recordBindVBO(int vbo) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordBindVBO(vbo);
+    }
+
+    public static void recordBindVAO(int vao) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordBindVAO(vao);
+    }
 
     /**
      * Add an immediate mode draw to the current display list compilation.
@@ -1365,8 +1389,10 @@ public final class DisplayListManager {
     }
 
     private static void addAccumulatedDraw(DirectTessellator tessellator, boolean copyLast) {
-        final int cmdIndex = getCommandCount();
+        // Flush any pending transform first: the emitted MultMatrix is part of this draw's state
+        // and must sit ahead of the draw, so the draw's command index starts after that flush.
         matrixBarrier();
+        final int cmdIndex = getCommandCount();
 
         if (accumulatedDraws.isEmpty()) {
             accumulatedDraws.add(
