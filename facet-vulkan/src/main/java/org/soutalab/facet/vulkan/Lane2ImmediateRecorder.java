@@ -31544,11 +31544,14 @@ this.frame.frameBufferOpen = false;
         if (!this.frame.frameBufferOpen || this.immediateWindowBusy) {
             return false;
         }
-        if (this.frame.commandState.inRenderPass()) {
-            VulkanDynamicRendering.endRendering(this.frame.commandBuffer);
-            this.frame.commandState.endPass();
-            facet$resetOpenPassFormats();
+        facet$endOpenRendering();
+        // A shader pack still holds the world until its pass ends: let it finish into this buffer first.
+        // The recording refuses to start inside a render pass, hence behind the close above.
+        org.soutalab.facet.vulkan.pack.ShaderPackRuntime.finishPassBeforeEarlySubmit();
+        if (!this.frame.frameBufferOpen) {
+            return false;
         }
+        facet$endOpenRendering();
         // The recording ends here, as at the adapter's frame finish: whatever records next is a
         // new recording, so Tier-A streams armed into this one stop being issuable.
         this.recordingEpoch++;
@@ -31567,6 +31570,14 @@ this.frame.frameBufferOpen = false;
             DirectGlFrameBridge.unbindFrame();
         }
         return true;
+    }
+
+    private void facet$endOpenRendering() {
+        if (this.frame.commandState.inRenderPass()) {
+            VulkanDynamicRendering.endRendering(this.frame.commandBuffer);
+            this.frame.commandState.endPass();
+            facet$resetOpenPassFormats();
+        }
     }
 
     /** The game's main framebuffer's own size, reported on its bind; 0 until it has been reported. */
