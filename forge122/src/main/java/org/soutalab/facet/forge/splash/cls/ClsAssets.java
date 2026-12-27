@@ -26,7 +26,6 @@ final class ClsAssets {
     private static final long MAX_PIXELS = 16L * 1024 * 1024;
     static final String NAMESPACE = "customloadingscreen";
     static final String DEFAULT_FONT = "minecraft:textures/font/ascii.png";
-    private static final Pattern ID_SEPARATOR = Pattern.compile(":");
     private static final Pattern NAMESPACE_NAME = Pattern.compile("[a-z0-9_.-]+");
 
     interface Defaults {
@@ -104,11 +103,34 @@ final class ClsAssets {
         return data == null ? null : new String(data, StandardCharsets.UTF_8);
     }
 
+    /**
+     * The namespace of an image id: the text before its first
+     * {@code :}, or {@code minecraft} when it has none. Read from
+     * bounds instead of running a pattern split that allocated the
+     * segment array on every uncached image lookup, only to keep the
+     * two pieces either side of that first colon. An id starting
+     * with the colon keeps its empty namespace, exactly as the
+     * limit-2 split ruled.
+     */
+    static String imageNamespace(String id) {
+        int colon = id.indexOf(':');
+        return colon < 0 ? "minecraft" : id.substring(0, colon);
+    }
+
+    /**
+     * The path of an image id: the text after its first {@code :}
+     * (later colons stay in the path, as the limit-2 split kept
+     * them), or the whole id when it has none.
+     */
+    static String imagePath(String id) {
+        int colon = id.indexOf(':');
+        return colon < 0 ? id : id.substring(colon + 1);
+    }
+
     BufferedImage image(String id) throws IOException {
         if (images.containsKey(id)) return images.get(id);
-        String[] key = ID_SEPARATOR.split(id, 2);
-        String namespace = key.length == 2 ? key[0] : "minecraft";
-        String path = key[key.length - 1];
+        String namespace = imageNamespace(id);
+        String path = imagePath(id);
         byte[] bytes = find(namespace, path, MAX_IMAGE_BYTES);
         BufferedImage image = null;
         if (bytes != null) {
