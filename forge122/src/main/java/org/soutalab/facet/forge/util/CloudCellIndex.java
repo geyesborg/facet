@@ -69,6 +69,37 @@ public final class CloudCellIndex {
      * arrays also cover the {@code i - 1} / {@code i + 1} neighbour positions the build reads.
      */
     public static boolean occupied(boolean[] mask, int[] columns, int[] rowBases, int extent, int i, int j) {
-        return mask[rowBases[j + extent + 1] + columns[i + extent + 1]];
+        // The three tables and the extent are one agreement: the axis
+        // tables hold exactly 2 * extent + 2 entries and the covered
+        // grid positions are -extent - 1 .. extent on each axis (the
+        // neighbour overhang included). Nothing checked they agree, so
+        // an extent from a different build than the tables either died
+        // with an unnamed ArrayIndexOutOfBoundsException or, when the
+        // tables were the longer pair, silently sampled the wrong mask
+        // cell; a null table died unnamed too. Refuse the desync where
+        // the tables are read, naming the half that disagrees. The sole
+        // production caller (ForgeCloudCellsMixin) builds both tables
+        // at 2 * extent + 2 for the extent it stores beside them and
+        // reads only covered positions, so no real build changes.
+        if (mask == null || columns == null || rowBases == null) {
+            throw new IllegalArgumentException("cloud-cell mask and axis tables must not be null: mask="
+                    + (mask == null) + " columns=" + (columns == null)
+                    + " rowBases=" + (rowBases == null));
+        }
+        long covered = 2L * extent + 2L;
+        if (extent < 0 || columns.length != covered || rowBases.length != covered) {
+            throw new IllegalArgumentException("cloud-cell axis tables disagree with extent: extent="
+                    + extent + " columns=" + columns.length + " rowBases=" + rowBases.length);
+        }
+        if (i < -extent - 1 || i > extent || j < -extent - 1 || j > extent) {
+            throw new IllegalArgumentException("cloud-cell grid position outside the covered overhang: extent="
+                    + extent + " i=" + i + " j=" + j);
+        }
+        int index = rowBases[j + extent + 1] + columns[i + extent + 1];
+        if (index < 0 || index >= mask.length) {
+            throw new IllegalArgumentException("cloud-cell axis tables point outside the mask: index="
+                    + index + " mask=" + mask.length);
+        }
+        return mask[index];
     }
 }
