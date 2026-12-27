@@ -9,10 +9,10 @@ import org.junit.jupiter.api.Test;
  * Perf seat 204 (under #1822): {@code IdMap.collapseBlankContinuations}
  * ran both blank-continuation regex scans over the whole properties text
  * on every load, including the common text with no blank continuation at
- * all. Both patterns require a backslash directly before a line feed
+ * all. Both passes require a backslash directly before a line feed
  * followed by a blank line, so the collapse now returns the text
  * untouched when that exact necessary condition is absent, and present
- * cases are still decided by the original patterns unchanged.
+ * cases are decided by the in-place scans (seat 415) unchanged.
  */
 class IdMapAbsentBlankContinuationScanContractTest {
 
@@ -32,7 +32,7 @@ class IdMapAbsentBlankContinuationScanContractTest {
                 "a backslash not directly before the line feed never matched");
         String nbsp = "a = x \\\n\u00A0\nb = y\n";
         assertSame(nbsp, IdMap.collapseBlankContinuations(nbsp),
-                "a non-breaking space is not blank-line whitespace for the patterns");
+                "a non-breaking space is not blank-line whitespace");
         String atEnd = "a = x \\";
         assertSame(atEnd, IdMap.collapseBlankContinuations(atEnd));
     }

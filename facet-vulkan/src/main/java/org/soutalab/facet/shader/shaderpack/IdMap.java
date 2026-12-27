@@ -69,13 +69,6 @@ public class IdMap {
     private static final Pattern LEGACY_DIRECTIVE_PATTERN = Pattern.compile(
             "(?m)^\\s*#\\s*(?:if|elif|ifdef|ifndef)\\b[^\\n]*\\bMC_VERSION\\b[^\\n]*\\b1(?:0[89]|1[0-2])\\d{2}\\b");
 
-    // The two blank-continuation collapses in loadProperties, compiled once
-    // instead of on every properties load (block/item/entity per pack load).
-    private static final Pattern BLANK_CONTINUATION_BEFORE_KEY = Pattern.compile(
-            "\\\\\n(?:[^\\S\n]*\n)+(?=[^\\S\n]*[\\w.-]+[^\\S\n]*=)");
-    private static final Pattern BLANK_CONTINUATION = Pattern.compile(
-            "\\\\\n(?:[^\\S\n]*\n)+");
-
     record ParsedIdMap(Object2IntMap<NamespacedId> simpleMap, Int2ObjectMap<List<BlockEntry>> nbtEntries) {}
 
     /** A map with no entries at all: nothing resolves, nothing is overridden. */
@@ -169,25 +162,113 @@ public class IdMap {
      * newline when the run reaches the next {@code key=} line (the
      * continuation ends there), otherwise to one space so the branch text
      * after the blank run stays in the same value. Package-private for the
-     * contract test; the patterns are the exact texts the inline
-     * {@code replaceAll} calls compiled per load before.
+     * contract test. The two passes run in the same order the two regex
+     * {@code replaceAll} calls ran before (before-key first, then the
+     * rest), so a blank continuation formed by the first pass is still
+     * collapsed by the second exactly as before.
      */
     static String collapseBlankContinuations(String processed) {
         if (!hasBlankContinuation(processed)) {
             return processed;
         }
-        return BLANK_CONTINUATION.matcher(
-                BLANK_CONTINUATION_BEFORE_KEY.matcher(processed).replaceAll("\n"))
-                .replaceAll(" ");
+        return collapseBlankContinuationRuns(
+                collapseBlankContinuationRuns(processed, true, '\n'), false, ' ');
     }
 
     /**
-     * Whether either blank-continuation pattern can match at all: both
+     * One collapse pass scanned in place: a backslash directly before a
+     * line feed, followed by one or more blank lines (only non-line-feed
+     * whitespace, then a line feed), is replaced by {@code replacement}.
+     * When {@code beforeKeyOnly} is set, only a run reaching a
+     * {@code key=} line (indent, then word/dot/dash characters, then
+     * optional whitespace and {@code =}) collapses; the key line itself
+     * is not consumed. A candidate that does not collapse is left in
+     * place and scanning resumes after its backslash line feed, matching
+     * the regex engine advancing to the next candidate.
+     */
+    private static String collapseBlankContinuationRuns(
+            String text, boolean beforeKeyOnly, char replacement) {
+        StringBuilder out = null;
+        int copied = 0;
+        int from = 0;
+        while (true) {
+            int at = text.indexOf("\\\n", from);
+            if (at < 0) {
+                break;
+            }
+            int end = blankRunEnd(text, at + 2);
+            if (end < 0 || (beforeKeyOnly && !isKeyLineAt(text, end))) {
+                from = at + 2;
+                continue;
+            }
+            if (out == null) {
+                out = new StringBuilder(text.length());
+            }
+            out.append(text, copied, at).append(replacement);
+            copied = end;
+            from = end;
+        }
+        if (out == null) {
+            return text;
+        }
+        return out.append(text, copied, text.length()).toString();
+    }
+
+    /** End of the blank-line run starting at {@code start}, or -1 if there is none. */
+    private static int blankRunEnd(String text, int start) {
+        int i = start;
+        boolean any = false;
+        while (i < text.length()) {
+            int j = i;
+            while (j < text.length() && isBlankWhitespace(text.charAt(j))) {
+                j++;
+            }
+            if (j >= text.length() || text.charAt(j) != '\n') {
+                break;
+            }
+            any = true;
+            i = j + 1;
+        }
+        return any ? i : -1;
+    }
+
+    /** Whether a {@code key=} line starts at {@code start}, indent included. */
+    private static boolean isKeyLineAt(String text, int start) {
+        int i = start;
+        while (i < text.length() && isBlankWhitespace(text.charAt(i))) {
+            i++;
+        }
+        int keyStart = i;
+        while (i < text.length() && isKeyChar(text.charAt(i))) {
+            i++;
+        }
+        if (i == keyStart) {
+            return false;
+        }
+        while (i < text.length() && isBlankWhitespace(text.charAt(i))) {
+            i++;
+        }
+        return i < text.length() && text.charAt(i) == '=';
+    }
+
+    /** The old patterns' {@code [^\S\n]}: whitespace other than a line feed. */
+    private static boolean isBlankWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\u000B' || c == '\f' || c == '\r';
+    }
+
+    /** The old pattern's {@code [\w.-]}: ASCII word characters, dot and dash. */
+    private static boolean isKeyChar(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-';
+    }
+
+    /**
+     * Whether either blank-continuation pass can match at all: both
      * start with a backslash directly before a line feed, followed by a
      * blank line (only non-line-feed whitespace, then a line feed). That
      * is an exact necessary condition, so a properties text with no blank
      * continuation — including one whose continuations run straight into
-     * text — skips both whole-text regex scans unchanged.
+     * text — skips both whole-text scans unchanged.
      */
     private static boolean hasBlankContinuation(String processed) {
         int from = 0;
@@ -202,7 +283,7 @@ public class IdMap {
                 if (c == '\n') {
                     return true;
                 }
-                if (c != ' ' && c != '\t' && c != '\u000B' && c != '\f' && c != '\r') {
+                if (!isBlankWhitespace(c)) {
                     break;
                 }
                 i++;
