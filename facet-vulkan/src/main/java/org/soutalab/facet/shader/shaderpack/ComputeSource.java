@@ -12,8 +12,8 @@ public class ComputeSource {
 	private final String source;
 	@Getter private final ProgramSet parent;
 	@Getter private final IndirectPointer indirectPointer;
-	@Getter private Vector3i workGroups;
-	@Getter private Vector2f workGroupRelative;
+	private Vector3i workGroups;
+	private Vector2f workGroupRelative;
 
 	public ComputeSource(String name, String source, ProgramSet parent) {
 		this(name, source, parent, null);
@@ -71,6 +71,24 @@ public class ComputeSource {
 					+ workGroupRelative.x + ", " + workGroupRelative.y);
 		}
 		this.workGroupRelative = new Vector2f(workGroupRelative);
+	}
+
+	/**
+	 * The stored dispatch shape, copied out: the setters refuse a
+	 * non-positive axis and a non-finite or non-positive scale and copy
+	 * the caller's vector in, but a Lombok getter handed the live
+	 * internal vector back out, so any holder could rewrite an axis to
+	 * zero or a scale to NaN after the fact and the compiler's
+	 * dispatch-shape read would silently drop the stored shape to the
+	 * relative or cover form. Unset (null) stays the no-directive
+	 * spelling.
+	 */
+	public Vector3i getWorkGroups() {
+		return workGroups != null ? new Vector3i(workGroups) : null;
+	}
+
+	public Vector2f getWorkGroupRelative() {
+		return workGroupRelative != null ? new Vector2f(workGroupRelative) : null;
 	}
 
     public Optional<String> getSource() {
