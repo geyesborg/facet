@@ -34,7 +34,6 @@ final class ClsScreen {
     private static final int MAX_HISTORY = 64;
     private static final Pattern SIGNATURE = Pattern.compile("([a-zA-Z_]\\w*)\\(([^()]*)\\)");
     private static final Pattern IS_RELOADING = Pattern.compile("\\bis_reloading\\b");
-    private static final Pattern PARAMETER_SEPARATOR = Pattern.compile("\\s+");
     private static final Pattern PARAMETER_NAME = Pattern.compile("[a-zA-Z_]\\w*");
     private static final Pattern EXPLICIT_ALPHA_COLOUR = Pattern.compile("0[xX][0-9a-fA-F]{8}");
     private static final ClsExpression ALWAYS = ClsExpression.literal(true);
@@ -324,15 +323,58 @@ final class ClsScreen {
      */
     static List<String> parseFunctionParams(String declaration) {
         List<String> params = new ArrayList<>();
-        if (!asciiStrip(declaration).isEmpty()) {
-            for (String param : declaration.split(",")) {
-                String[] parts = PARAMETER_SEPARATOR.split(asciiStrip(param));
-                String name = parts[parts.length - 1];
-                if (!PARAMETER_NAME.matcher(name).matches() || params.contains(name) || params.size() == 32) {
-                    throw invalid("invalid function parameter");
-                }
-                params.add(name);
+        // Scan the declaration in place instead of splitting it into a
+        // parameter array, stripping a copy of each parameter, and
+        // splitting that copy again just to keep its last word: only the
+        // name itself is cut out. The rulings are the split form's
+        // exactly. An ASCII-blank declaration is zero parameters, while a
+        // declaration of commas alone is also zero (the limit-0 split
+        // dropped every trailing empty segment), but an empty or blank
+        // segment anywhere else refuses, as does a duplicate, a 33rd
+        // parameter, or a last word that is not an ASCII identifier.
+        // The separator set is the same ASCII whitespace the strip uses,
+        // which is also exactly what the old \s+ pattern matched.
+        int end = declaration.length();
+        boolean blank = true;
+        for (int i = 0; i < end; i++) {
+            if (!isAsciiWhitespace(declaration.charAt(i))) {
+                blank = false;
+                break;
             }
+        }
+        if (blank) {
+            return params;
+        }
+        while (end > 0 && declaration.charAt(end - 1) == ',') {
+            end--;
+        }
+        int segmentStart = 0;
+        while (segmentStart < end) {
+            int segmentEnd = declaration.indexOf(',', segmentStart);
+            if (segmentEnd < 0 || segmentEnd > end) {
+                segmentEnd = end;
+            }
+            int start = segmentStart;
+            int stop = segmentEnd;
+            while (start < stop && isAsciiWhitespace(declaration.charAt(start))) {
+                start++;
+            }
+            while (stop > start && isAsciiWhitespace(declaration.charAt(stop - 1))) {
+                stop--;
+            }
+            int nameStart = start;
+            for (int i = stop - 1; i > start; i--) {
+                if (isAsciiWhitespace(declaration.charAt(i))) {
+                    nameStart = i + 1;
+                    break;
+                }
+            }
+            String name = declaration.substring(nameStart, stop);
+            if (!PARAMETER_NAME.matcher(name).matches() || params.contains(name) || params.size() == 32) {
+                throw invalid("invalid function parameter");
+            }
+            params.add(name);
+            segmentStart = segmentEnd + 1;
         }
         return params;
     }
