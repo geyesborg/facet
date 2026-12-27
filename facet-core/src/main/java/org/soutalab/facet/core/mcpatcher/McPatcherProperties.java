@@ -69,19 +69,43 @@ public final class McPatcherProperties {
                     line = line.substring(1);
                 }
             }
-            String piece = continuing ? stripLeading(line) : line;
             if (!continuing) {
-                String trimmed = trimUnescapedPadding(piece);
-                if (trimmed.isEmpty() || trimmed.charAt(0) == '#' || trimmed.charAt(0) == '!') {
+                // Blank/comment test on the first non-padding character
+                // in place, instead of materialising the trimmed copy of
+                // every physical line just to look at its first char:
+                // the trimmed line is empty exactly when the line is all
+                // ASCII padding, and its first character is the first
+                // non-padding one (an escaped trailing space only stops
+                // the trailing trim, never moves that first character).
+                int first = 0;
+                while (first < line.length() && isAsciiWhitespace(line.charAt(first))) {
+                    first++;
+                }
+                if (first == line.length() || line.charAt(first) == '#' || line.charAt(first) == '!') {
                     continue;
                 }
-            }
-            if (endsWithOddBackslashes(piece)) {
-                logical.append(piece, 0, piece.length() - 1);
+                if (!endsWithOddBackslashes(line)) {
+                    // The common single-line entry: emit it straight from
+                    // the physical line instead of round-tripping it
+                    // through the continuation builder and its toString()
+                    // copy. The builder is empty whenever no continuation
+                    // is open, so nothing is skipped.
+                    emit(map, line);
+                    continue;
+                }
+                logical.append(line, 0, line.length() - 1);
                 continuing = true;
                 continue;
             }
-            logical.append(piece);
+            int pieceStart = 0;
+            while (pieceStart < line.length() && isAsciiWhitespace(line.charAt(pieceStart))) {
+                pieceStart++;
+            }
+            if (endsWithOddBackslashes(line)) {
+                logical.append(line, pieceStart, line.length() - 1);
+                continue;
+            }
+            logical.append(line, pieceStart, line.length());
             continuing = false;
             emit(map, logical.toString());
             logical.setLength(0);
@@ -93,56 +117,95 @@ public final class McPatcherProperties {
     }
 
     private static void emit(Map<String, List<String>> map, String logicalLine) {
-        String s = trimUnescapedPadding(logicalLine);
-        if (s.isEmpty()) {
+        // Scan the logical line by bounds instead of copying it three
+        // more times (the trimmed line, then each side of the separator,
+        // then each side trimmed again): only the final key and value
+        // are cut out, once each. The escaped-trailing-space backslash
+        // count stays inside the side being trimmed, exactly as it did
+        // inside that side's substring - a backslash before the
+        // separator never makes a value-side space escaped.
+        int start = 0;
+        while (start < logicalLine.length() && isAsciiWhitespace(logicalLine.charAt(start))) {
+            start++;
+        }
+        int end = trimmedEnd(logicalLine, start, logicalLine.length());
+        if (start >= end) {
             return;
         }
         int sep = -1;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
+        for (int i = start; i < end; i++) {
+            char c = logicalLine.charAt(i);
             if (c == '\\') {
                 // A backslash escapes the next character, so \= \: and "\ " stay in the key.
                 i++;
                 continue;
             }
-            if (c == '=' || c == ':') {
-                sep = i;
-                break;
-            }
-            if (isAsciiWhitespace(c)) {
-                // "key value" spelling: whitespace is the separator.
+            if (c == '=' || c == ':' || isAsciiWhitespace(c)) {
+                // '=' / ':' separate, and so does whitespace ("key value").
                 sep = i;
                 break;
             }
         }
-        final String key;
-        final String value;
+        final int keyStart;
+        final int keyEnd;
+        final int valueStart;
+        final int valueEnd;
         if (sep < 0) {
-            key = s;
-            value = "";
-        } else if (s.charAt(sep) == '=' || s.charAt(sep) == ':') {
-            key = trimUnescapedPadding(s.substring(0, sep));
-            value = trimUnescapedPadding(s.substring(sep + 1));
+            keyStart = start;
+            keyEnd = end;
+            valueStart = end;
+            valueEnd = end;
+        } else if (logicalLine.charAt(sep) == '=' || logicalLine.charAt(sep) == ':') {
+            keyStart = start;
+            keyEnd = trimmedEnd(logicalLine, start, sep);
+            valueStart = trimmedStart(logicalLine, sep + 1, end);
+            valueEnd = trimmedEnd(logicalLine, sep + 1, end);
         } else {
             // whitespace separator: skip whitespace, plus an optional '=' or ':' separator
             // (standard .properties "key = value" / "key : value" form).
-            key = trimUnescapedPadding(s.substring(0, sep));
+            keyStart = start;
+            keyEnd = trimmedEnd(logicalLine, start, sep);
             int j = sep;
-            while (j < s.length() && isAsciiWhitespace(s.charAt(j))) {
+            while (j < end && isAsciiWhitespace(logicalLine.charAt(j))) {
                 j++;
             }
-            if (j < s.length() && (s.charAt(j) == '=' || s.charAt(j) == ':')) {
+            if (j < end && (logicalLine.charAt(j) == '=' || logicalLine.charAt(j) == ':')) {
                 j++;
-                while (j < s.length() && isAsciiWhitespace(s.charAt(j))) {
+                while (j < end && isAsciiWhitespace(logicalLine.charAt(j))) {
                     j++;
                 }
             }
-            value = trimUnescapedPadding(s.substring(j));
+            valueStart = j;
+            valueEnd = trimmedEnd(logicalLine, j, end);
         }
-        if (key.isEmpty()) {
+        if (keyStart >= keyEnd) {
             return;
         }
+        String key = logicalLine.substring(keyStart, keyEnd);
+        String value = valueStart >= valueEnd ? "" : logicalLine.substring(valueStart, valueEnd);
         map.computeIfAbsent(unescape(key), k -> new ArrayList<>()).add(unescape(value));
+    }
+
+    /** First index at or after {@code from} that is not ASCII padding, capped at {@code to}. */
+    private static int trimmedStart(String s, int from, int to) {
+        int start = from;
+        while (start < to && isAsciiWhitespace(s.charAt(start))) {
+            start++;
+        }
+        return start;
+    }
+
+    /**
+     * End of {@code s[from, to)} with unescaped trailing ASCII padding
+     * removed: trimming stops at a whitespace character preceded by an
+     * odd number of backslashes counted only back to {@code from}.
+     */
+    private static int trimmedEnd(String s, int from, int to) {
+        int end = to;
+        while (end > from && isAsciiWhitespace(s.charAt(end - 1)) && !isEscaped(s, from, end - 1)) {
+            end--;
+        }
+        return end;
     }
 
     /**
@@ -157,31 +220,21 @@ public final class McPatcherProperties {
         // properties padding, so it stays in the key/value and the
         // entry does not land as the canonical spelling, like an
         // em-space pad already does.
-        int start = 0;
-        while (start < s.length() && isAsciiWhitespace(s.charAt(start))) {
-            start++;
-        }
-        int end = s.length();
-        while (end > start && isAsciiWhitespace(s.charAt(end - 1)) && !isEscaped(s, end - 1)) {
-            end--;
-        }
-        return s.substring(start, end);
+        int start = trimmedStart(s, 0, s.length());
+        int end = trimmedEnd(s, 0, s.length());
+        return start >= end ? "" : s.substring(start, end);
     }
 
     private static boolean isEscaped(String s, int index) {
+        return isEscaped(s, 0, index);
+    }
+
+    private static boolean isEscaped(String s, int from, int index) {
         int backslashes = 0;
-        for (int i = index - 1; i >= 0 && s.charAt(i) == '\\'; i--) {
+        for (int i = index - 1; i >= from && s.charAt(i) == '\\'; i--) {
             backslashes++;
         }
         return (backslashes & 1) == 1;
-    }
-
-    private static String stripLeading(String s) {
-        int i = 0;
-        while (i < s.length() && isAsciiWhitespace(s.charAt(i))) {
-            i++;
-        }
-        return s.substring(i);
     }
 
     // ASCII whitespace only (the \s set tokens() splits on):
