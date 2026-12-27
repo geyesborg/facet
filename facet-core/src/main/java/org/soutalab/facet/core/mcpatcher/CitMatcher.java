@@ -6,6 +6,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
@@ -69,6 +70,59 @@ public final class CitMatcher {
             new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Pattern> COMPILED_PATTERNS_DOTALL_CASE_INSENSITIVE =
             new ConcurrentHashMap<>();
+
+    /**
+     * The last regex body compiled per flag combination, keyed by the
+     * whole condition string's identity plus the offset its body starts
+     * at. Every {@code regex:}/{@code iregex:} evaluation copied that
+     * body out with {@code substring} just to build the compile-cache
+     * key — twice per evaluation, once in the refusal check and once in
+     * the matcher, once per armor layer per entity per frame for a
+     * matching rule — even though the rule hands over the same
+     * condition string instance every time. Identity plus offset pins
+     * the exact body text, so a hit returns the pattern that text
+     * compiled to; a different instance, offset, or flag form misses to
+     * the substring-and-cache path below and replaces the entry. Only a
+     * successful compile is stored, so an invalid regex still refuses
+     * from the same compile attempt as before. Four entries bound what
+     * is retained to four rule condition strings.
+     */
+    private record LastPattern(String source, int start, Pattern pattern) {
+    }
+
+    private static final AtomicReferenceArray<LastPattern> LAST_PATTERNS =
+            new AtomicReferenceArray<>(4);
+
+    /** The memo slot for one of the four flag combinations, or -1. */
+    private static int patternSlot(int flags) {
+        return switch (flags) {
+            case 0 -> 0;
+            case Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE -> 1;
+            case Pattern.DOTALL -> 2;
+            case Pattern.DOTALL | Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE -> 3;
+            default -> -1;
+        };
+    }
+
+    /**
+     * The compiled pattern for the regex body {@code whole[start..]},
+     * without copying the body out when this same condition string was
+     * the last one compiled under these flags.
+     */
+    private static Pattern compileCachedFrom(String whole, int start, int flags) {
+        int slot = patternSlot(flags);
+        if (slot >= 0) {
+            LastPattern last = LAST_PATTERNS.get(slot);
+            if (last != null && last.source() == whole && last.start() == start) {
+                return last.pattern();
+            }
+        }
+        Pattern compiled = compileCached(whole.substring(start), flags);
+        if (slot >= 0) {
+            LAST_PATTERNS.set(slot, new LastPattern(whole, start, compiled));
+        }
+        return compiled;
+    }
 
     private static Pattern compileCached(String regex, int flags) {
         // Only four flag combinations reach here (plain, case-insensitive,
@@ -513,14 +567,14 @@ public final class CitMatcher {
         // checks land exactly where the loop's did.
         if (hasPrefix(expected, start, "regex:")) {
             try {
-                compileCached(expected.substring(start + "regex:".length()), 0);
+                compileCachedFrom(expected, start + "regex:".length(), 0);
             } catch (PatternSyntaxException e) {
                 return "invalid regex (" + e.getDescription() + ")";
             }
         }
         if (hasPrefix(expected, start, "iregex:")) {
             try {
-                compileCached(expected.substring(start + "iregex:".length()), 0);
+                compileCachedFrom(expected, start + "iregex:".length(), 0);
             } catch (PatternSyntaxException e) {
                 return "invalid regex (" + e.getDescription() + ")";
             }
@@ -620,11 +674,11 @@ public final class CitMatcher {
         }
         String actual = stringForm(value);
         if (hasPrefix(want, start, "regex:")) {
-            return compileCached(want.substring(start + "regex:".length()), 0)
+            return compileCachedFrom(want, start + "regex:".length(), 0)
                     .matcher(actual).matches();
         }
         if (hasPrefix(want, start, "iregex:")) {
-            return compileCached(want.substring(start + "iregex:".length()),
+            return compileCachedFrom(want, start + "iregex:".length(),
                     Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(actual).matches();
         }
         if (hasPrefix(want, start, "pattern:")) {
@@ -666,7 +720,7 @@ public final class CitMatcher {
         if (regexForm != null) {
             int innerStart = start + regexForm.length();
             try {
-                compileCached(body.substring(innerStart), 0);
+                compileCachedFrom(body, innerStart, 0);
             } catch (PatternSyntaxException e) {
                 return "invalid regex (" + e.getDescription() + ")";
             }
@@ -706,11 +760,11 @@ public final class CitMatcher {
             return globMatches(body, start + "ipattern:".length(), raw, true);
         }
         if (hasPrefix(body, start, "regex:")) {
-            return compileCached(body.substring(start + "regex:".length()), 0)
+            return compileCachedFrom(body, start + "regex:".length(), 0)
                     .matcher(raw).matches();
         }
         if (hasPrefix(body, start, "iregex:")) {
-            return compileCached(body.substring(start + "iregex:".length()),
+            return compileCachedFrom(body, start + "iregex:".length(),
                     Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(raw).matches();
         }
         // The refusal check's parse of this same plain body, when the
