@@ -31,8 +31,7 @@ record BufferBlendDirective(String key, String value, String program, BufferBlen
 			ShaderLogger.LOGGER.warn("Dropping blend directive '{}': empty program name", key);
 			return null;
 		}
-		String target = key.substring(separator + 1);
-		int targetIndex = resolveTarget(key, target);
+		int targetIndex = resolveTarget(key, separator + 1);
 		if (targetIndex < 0) {
 			return null;
 		}
@@ -65,8 +64,15 @@ record BufferBlendDirective(String key, String value, String program, BufferBlen
 				? key.indexOf('.', PREFIX.length()) : -1;
 	}
 
-	/** The buffer index for a target name, or -1 (after logging) when it does not resolve. */
-	private static int resolveTarget(String key, String target) {
+	/**
+	 * The buffer index for the target name at {@code targetStart} in
+	 * {@code key}, or -1 (after logging) when it does not resolve. The
+	 * name is matched where it sits in the key instead of being cut
+	 * out first: the legacy compare and the colortex index parse both
+	 * read bounds, the canonical-spelling check scans the suffix, and
+	 * the name is substringed only for the unknown-target warning.
+	 */
+	private static int resolveTarget(String key, int targetStart) {
 		// Target names are fixed known tokens too: COLORTEX0 and
 		// GCOLOR name the same buffers as their canonical spellings,
 		// like the off value and factor names already fold case.
@@ -74,34 +80,53 @@ record BufferBlendDirective(String key, String value, String program, BufferBlen
 		// so a long-s or dotless-i spelling of composite landed as
 		// that buffer instead of warn-and-drop as an unknown target.
 		for (int i = 0; i < PackRenderTargetDirectives.LEGACY_RENDER_TARGETS.size(); i++) {
-			if (asciiEqualsIgnoreCase(PackRenderTargetDirectives.LEGACY_RENDER_TARGETS.get(i), target)) {
+			if (asciiEqualsIgnoreCase(PackRenderTargetDirectives.LEGACY_RENDER_TARGETS.get(i), key, targetStart)) {
 				return i;
 			}
 		}
 		int index = -1;
-		if (target.regionMatches(true, 0, COLOR_TARGET, 0, COLOR_TARGET.length())) {
+		if (key.regionMatches(true, targetStart, COLOR_TARGET, 0, COLOR_TARGET.length())) {
+			int suffixStart = targetStart + COLOR_TARGET.length();
 			try {
-				index = Integer.parseInt(target, COLOR_TARGET.length(), target.length(), 10);
+				index = Integer.parseInt(key, suffixStart, key.length(), 10);
 			} catch (NumberFormatException e) {
 				index = -1;
 			}
 			// Only colortex0..colortex15, spelled canonically: colortex99 has no buffer, and
-			// colortex01 or colortex+1 would alias colortex1.
+			// colortex01 or colortex+1 would alias colortex1. The suffix
+			// is the canonical spelling exactly when it is ASCII digits
+			// with no leading zero: a sign, a Unicode digit (which
+			// parseInt accepts) or a leading zero all refuse, as the
+			// Integer.toString(index) comparison refused them.
 			if (index >= 0 && index < IrisLimits.MAX_COLOR_BUFFERS
-					&& target.substring(COLOR_TARGET.length()).equals(Integer.toString(index))) {
+					&& isCanonicalIndexSpelling(key, suffixStart)) {
 				return index;
 			}
 		}
-		ShaderLogger.LOGGER.warn("Dropping blend directive '{}': unknown buffer target '{}'", key, target);
+		ShaderLogger.LOGGER.warn("Dropping blend directive '{}': unknown buffer target '{}'",
+			key, key.substring(targetStart));
 		return -1;
 	}
 
-	private static boolean asciiEqualsIgnoreCase(String expected, String actual) {
-		if (expected.length() != actual.length()) {
+	private static boolean isCanonicalIndexSpelling(String key, int start) {
+		if (key.length() - start > 1 && key.charAt(start) == '0') {
+			return false;
+		}
+		for (int i = start; i < key.length(); i++) {
+			char c = key.charAt(i);
+			if (c < '0' || c > '9') {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static boolean asciiEqualsIgnoreCase(String expected, String key, int targetStart) {
+		if (expected.length() != key.length() - targetStart) {
 			return false;
 		}
 		for (int i = 0; i < expected.length(); i++) {
-			if (asciiLower(expected.charAt(i)) != asciiLower(actual.charAt(i))) {
+			if (asciiLower(expected.charAt(i)) != asciiLower(key.charAt(targetStart + i))) {
 				return false;
 			}
 		}
