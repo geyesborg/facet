@@ -11,6 +11,7 @@ import net.minecraft.util.BlockRenderLayer;
 import net.minecraft.util.math.AxisAlignedBB;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
+import org.soutalab.facet.forge.FacetWorldCaches;
 import org.soutalab.facet.forge.ShadowFrustumCamera;
 import org.soutalab.facet.forge.light.MinecraftDynamicLightService;
 import org.soutalab.facet.vulkan.FacetBackend;
@@ -979,6 +980,10 @@ public final class FacetTerrainDriver {
         if (this.world == world) {
             return;
         }
+        // World switch and world exit both arrive here (RenderGlobal.setWorldAndLoadRenderers):
+        // drop every process-wide cache that retains or derives from the old client world before
+        // the new world's terrain diff or any new-world lookup seeds.
+        FacetWorldCaches.resetWorldState();
         printWorldSetCensus();
         WorldJoinStateCensus.onWorldSet(world);
         FacetBackend backend = FacetBackends.current();

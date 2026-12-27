@@ -8,7 +8,10 @@ import org.soutalab.facet.forge.mixin.core.terrain.ChunkProviderClientAccessor;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.Set;
+import java.util.WeakHashMap;
 
 /**
  * The entity membership of the loaded chunks, gathered once per tick and filtered per render pass.
@@ -46,11 +49,31 @@ public class EntityGatherer {
     private long gatheredAtEpoch = -1;
     private WorldClient gatheredFromWorld;
 
+    /**
+     * Every live gatherer, weakly held so a gatherer owned by a disposed RenderGlobal
+     * is collectable. A world boundary clears them all without the owning mixin
+     * having to expose its instance.
+     */
+    private static final Set<EntityGatherer> LIVE =
+            Collections.newSetFromMap(new WeakHashMap<EntityGatherer, Boolean>());
+
     @SuppressWarnings("unchecked")
     public EntityGatherer() {
         this.entityLists = new List[NUM_PASSES];
         for (int i = 0; i < NUM_PASSES; i++) {
             this.entityLists[i] = new ArrayList<>();
+        }
+        synchronized (LIVE) {
+            LIVE.add(this);
+        }
+    }
+
+    /** Clears every live gatherer at a client world boundary (switch or unload). */
+    public static void clearAllOnWorldBoundary() {
+        synchronized (LIVE) {
+            for (EntityGatherer gatherer : LIVE) {
+                gatherer.clear();
+            }
         }
     }
 
