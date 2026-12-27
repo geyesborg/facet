@@ -60,7 +60,7 @@ public final class GlDeviceLimits {
             throw new IllegalArgumentException(
                     "pointSizeGranularity must be finite and non-negative: " + pointSizeGranularity);
         }
-        requireRange("lineWidthRange", lineWidthMin, lineWidthMax);
+        requireLineWidthRange(lineWidthMin, lineWidthMax);
         snapshot = new Snapshot(clampUint(maxImageDimension2D), clampUint(maxViewportWidth),
                 clampUint(maxViewportHeight), clampUint(maxVertexInputAttributes),
                 clampUint(maxTextureImageUnits),
@@ -178,14 +178,35 @@ public final class GlDeviceLimits {
     }
 
     /**
-     * A published size range is answered to GL queries exactly as frozen, so it must be a
-     * finite, positive, ordered pair; a refused publish leaves the previous snapshot (or
-     * the Vulkan floor) answering instead of freezing a range no query can use.
+     * The published point-size range is answered to GL queries exactly as frozen, so it
+     * must be a finite, positive, ordered pair; a refused publish leaves the previous
+     * snapshot (or the Vulkan floor) answering instead of freezing a range no query can
+     * use. The positive minimum is part of this range's contract: the published pair is
+     * the effective range derived at device creation, whose minimum is lifted to 1.0 or
+     * collapsed to [1.0, 1.0] before it reaches here.
      */
     private static void requireRange(String name, float min, float max) {
         if (!Float.isFinite(min) || !Float.isFinite(max) || min <= 0.0f || max < min) {
             throw new IllegalArgumentException(
                     name + " must be a finite positive ordered range: [" + min + ", " + max + "]");
+        }
+    }
+
+    /**
+     * The line-width pair is published as the device reported it, and a conformant
+     * driver may report a 0.0 minimum (Intel ANV reports [0.0, 8.0] on HD Graphics
+     * 620): the answer paths already raise the effective minimum to 1.0
+     * ({@link #lineWidthMin()} and the clamp's lower bound), so a zero minimum is
+     * usable exactly as frozen and must not refuse the device. What stays refused is
+     * a range no query can use: a non-finite bound, a negative minimum, a
+     * non-positive maximum, or an inverted pair.
+     */
+    private static void requireLineWidthRange(float min, float max) {
+        if (!Float.isFinite(min) || !Float.isFinite(max) || min < 0.0f || max <= 0.0f
+                || max < min) {
+            throw new IllegalArgumentException(
+                    "lineWidthRange must be a finite ordered range with a non-negative"
+                            + " minimum and a positive maximum: [" + min + ", " + max + "]");
         }
     }
 

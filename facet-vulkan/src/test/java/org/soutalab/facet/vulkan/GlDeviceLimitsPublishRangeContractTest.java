@@ -9,9 +9,12 @@ import org.junit.jupiter.api.Test;
 
 /**
  * The published point-size and line-width ranges are answered to GL queries exactly as
- * frozen, so {@link GlDeviceLimits#publish} refuses a range that is not finite, positive
- * and ordered (and a granularity that is not finite and non-negative) by name, leaving
- * the previous snapshot answering.
+ * frozen, so {@link GlDeviceLimits#publish} refuses a range that is not finite and
+ * ordered (and a granularity that is not finite and non-negative) by name, leaving
+ * the previous snapshot answering. The point-size range must also be positive, as its
+ * published pair is the derived effective range; the line-width pair is the device's
+ * own report, whose minimum may legitimately be 0.0 (Intel ANV), so only a negative
+ * minimum or a non-positive maximum is refused there.
  */
 class GlDeviceLimitsPublishRangeContractTest {
 
@@ -71,12 +74,31 @@ class GlDeviceLimitsPublishRangeContractTest {
     }
 
     @Test
+    void zeroMinimumLineRangePublishesAndAnswers() {
+        // Intel ANV reports lineWidthRange [0.0, 8.0] on HD Graphics 620; the pair is
+        // published as reported and the answer paths raise the effective minimum to 1.0.
+        publish(1.0f, 255.875f, 0.125f, 0.0f, 8.0f);
+        assertEquals(1.0f, GlDeviceLimits.lineWidthMin());
+        assertEquals(8.0f, GlDeviceLimits.lineWidthMax());
+        assertEquals(1.0f, GlDeviceLimits.clampLineWidth(0.5f));
+        assertEquals(4.0f, GlDeviceLimits.clampLineWidth(4.0f));
+    }
+
+    @Test
     void badLineRangeRefusedByName() {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                 () -> publish(1.0f, 8.0f, 0.125f, 8.0f, 1.0f));
         assertTrue(e.getMessage().contains("lineWidthRange"), e.getMessage());
         assertThrows(IllegalArgumentException.class,
                 () -> publish(1.0f, 8.0f, 0.125f, Float.NaN, 8.0f));
+        assertThrows(IllegalArgumentException.class,
+                () -> publish(1.0f, 8.0f, 0.125f, 0.0f, Float.NaN));
+        assertThrows(IllegalArgumentException.class,
+                () -> publish(1.0f, 8.0f, 0.125f, 0.0f, Float.POSITIVE_INFINITY));
+        assertThrows(IllegalArgumentException.class,
+                () -> publish(1.0f, 8.0f, 0.125f, -1.0f, 8.0f));
+        assertThrows(IllegalArgumentException.class,
+                () -> publish(1.0f, 8.0f, 0.125f, 0.0f, 0.0f));
     }
 
     @Test
