@@ -675,7 +675,13 @@ public final class PackFrameExecutor implements AutoCloseable {
     private long u2StampMisses;
     /** Cumulative bindSet calls outside the U-2 cacheable path (read-only telemetry). */
     private long u2StampUncacheable;
-    private String activePackIdentity;
+    /**
+     * Active pack's name, installed by the runtime's shared per-frame setup before a
+     * Stage 1 worker submit and read during shadow-reuse evaluation/recording. Volatile so
+     * the pack worker observes the identity written on the main thread through the SPSC
+     * hand-off.
+     */
+    private volatile String activePackIdentity;
     private final org.joml.Matrix4f savedShadowModelView = new org.joml.Matrix4f();
     private final org.joml.Matrix4f savedShadowModelViewInverse = new org.joml.Matrix4f();
     private final org.joml.Matrix4f savedShadowProjection = new org.joml.Matrix4f();
