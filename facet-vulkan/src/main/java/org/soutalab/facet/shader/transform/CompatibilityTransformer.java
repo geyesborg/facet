@@ -95,21 +95,23 @@ public class CompatibilityTransformer {
 
         String position = referenceMatcher.group(1);
         String replacement;
-        if (DEPTHTEX0_DECLARATION.matcher(fragment).find()) {
-            // Fold in every auxiliary depth sampler the fragment both declares and fetches.
+        // The declaration pattern requires the literal "depthtex0", so its
+        // absence proves the scan cannot match.
+        if (fragment.contains("depthtex0")
+                && DEPTHTEX0_DECLARATION.matcher(fragment).find()) {
+            // Fold in every auxiliary depth sampler the fragment both
+            // declares and fetches. Each declaration pattern requires the
+            // sampler's own name as a literal, so a fragment that never
+            // mentions that name skips both of its regex scans; when the
+            // name is present the original patterns still decide, in the
+            // original order.
             final StringBuilder depthSamples = new StringBuilder();
-            Object[][] auxiliaryDepth = {
-                {DEPTHTEX1_DECLARATION, DEPTHTEX1_USAGE, "depthtex1"},
-                {DH_DEPTHTEX_DECLARATION, DH_DEPTHTEX_USAGE, "dhDepthTex"},
-                {DH_DEPTHTEX1_DECLARATION, DH_DEPTHTEX1_USAGE, "dhDepthTex1"},
-            };
-            for (Object[] sampler : auxiliaryDepth) {
-                if (((Pattern) sampler[0]).matcher(fragment).find()
-                        && ((Pattern) sampler[1]).matcher(fragment).find()) {
-                    depthSamples.append("_irisCloudDepth = min(_irisCloudDepth, texelFetch(")
-                        .append(sampler[2]).append(", _irisCloudTexel, 0).x);\n");
-                }
-            }
+            appendAuxiliaryDepthSample(depthSamples, fragment,
+                DEPTHTEX1_DECLARATION, DEPTHTEX1_USAGE, "depthtex1");
+            appendAuxiliaryDepthSample(depthSamples, fragment,
+                DH_DEPTHTEX_DECLARATION, DH_DEPTHTEX_USAGE, "dhDepthTex");
+            appendAuxiliaryDepthSample(depthSamples, fragment,
+                DH_DEPTHTEX1_DECLARATION, DH_DEPTHTEX1_USAGE, "dhDepthTex1");
             String depthReplacement = """
                 float lViewPosM = length(%s) < maxdist ? length(%s) - 1.0 : 100000000.0;
                 ivec2 _irisCloudTexel = ivec2(floor(gl_FragCoord.xy) * 2.0 + 0.5);
@@ -129,6 +131,16 @@ public class CompatibilityTransformer {
                 """.formatted(position, position, position);
         }
         return referenceMatcher.replaceAll(matchResult -> replacement);
+    }
+
+    private static void appendAuxiliaryDepthSample(StringBuilder depthSamples, String fragment,
+            Pattern declaration, Pattern usage, String name) {
+        if (fragment.contains(name)
+                && declaration.matcher(fragment).find()
+                && usage.matcher(fragment).find()) {
+            depthSamples.append("_irisCloudDepth = min(_irisCloudDepth, texelFetch(")
+                .append(name).append(", _irisCloudTexel, 0).x);\n");
+        }
     }
 
     static String patchCloudMovementTime(String fragment) {
