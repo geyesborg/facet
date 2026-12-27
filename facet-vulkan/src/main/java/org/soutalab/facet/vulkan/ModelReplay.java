@@ -1250,12 +1250,22 @@ final class ModelReplay {
             if (kept > 0) {
                 out.append(" <- ");
             }
-            String simple = owner.substring(owner.lastIndexOf('.') + 1);
-            out.append(simple).append('.').append(frame.getMethodName());
+            appendSimpleClassName(out, owner);
+            out.append('.').append(frame.getMethodName());
             if (++kept == 10) {
                 break;
             }
         }
         return kept == 0 ? "[none]" : out.toString();
+    }
+
+    /**
+     * Appends {@code className}'s simple name (everything after its last dot, the whole
+     * name when it has none) to {@code out} from bounds, instead of copying it with
+     * {@code substring} first: {@link #facet$gameCaller()} does this for up to ten frames
+     * of each bounded missing-list line, and the line's builder is already there.
+     */
+    static void appendSimpleClassName(StringBuilder out, String className) {
+        out.append(className, className.lastIndexOf('.') + 1, className.length());
     }
 }
