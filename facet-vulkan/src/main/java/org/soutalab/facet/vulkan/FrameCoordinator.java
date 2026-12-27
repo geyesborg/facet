@@ -1069,7 +1069,10 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         if (this.frameBufferOpen) {
             return this.mainTargetFlipLatch.recordingValue();
         }
-        return this.mainTargetFlipLatch.resolve(this.frameId, this.mainTargetBorrowedProbe);
+        java.util.function.BooleanSupplier probe = this.mainTargetBorrowedProbe;
+        // Instances allocated without the constructor (TestInstances.allocate) skip field initializers.
+        return this.mainTargetFlipLatch.resolve(this.frameId,
+                probe != null ? probe : this::mainTargetBorrowed);
     }
 
     /** The authority coordinator's latched flip value, for the far seats (#2087). */
@@ -4112,8 +4115,10 @@ public void setLastFrameReachedQueue(boolean reached) {
             }
         }
         this.deferredProducerSlot = slot;
+        java.util.function.Consumer<FullFrameRenderThread.DeferredFramePacket> executor =
+                this.deferredPacketExecutor;
         this.activeDeferredPacket = new FullFrameRenderThread.DeferredFramePacket(
-                this.frameId, slot, this.deferredPacketExecutor);
+                this.frameId, slot, executor != null ? executor : this::executeDeferredPacket);
         this.deferredFrameActive = true;
     }
 
@@ -4121,8 +4126,10 @@ public void setLastFrameReachedQueue(boolean reached) {
         if (texture == null || batch == null || batch.count <= 0) {
             return;
         }
-        FullFrameRenderThread.DeferredFramePacket packet =
-                new FullFrameRenderThread.DeferredFramePacket(-1L, -1, this.deferredPacketExecutor);
+        java.util.function.Consumer<FullFrameRenderThread.DeferredFramePacket> executor =
+                this.deferredPacketExecutor;
+        FullFrameRenderThread.DeferredFramePacket packet = new FullFrameRenderThread.DeferredFramePacket(
+                -1L, -1, executor != null ? executor : this::executeDeferredPacket);
         FullFrameRenderThread.Op op = new FullFrameRenderThread.Op(FullFrameRenderThread.OP_TEXTURE_PATCH_BATCH_END);
         op.patchTexture = texture;
         op.patchBatch = batch;
