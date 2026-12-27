@@ -41,7 +41,7 @@ record BufferBlendDirective(String key, String value, String program, BufferBlen
 		// The off spelling is ASCII-stripped and recognised in any case,
 		// like the neighbouring single-token directives: OFF is the same
 		// disabled blend, not a one-factor list to warn about and drop.
-		if (!asciiStrip(value).equalsIgnoreCase("off")) {
+		if (!isOff(value)) {
 			blend = parseFactors(key, value);
 			if (blend == null) {
 				return null;
@@ -180,11 +180,15 @@ record BufferBlendDirective(String key, String value, String program, BufferBlen
 	// em/ideographic/line-separator and other Unicode spaces and
 	// FS-GS-RS-US, so a value padded with one landed as the
 	// canonical off/factor list even though no properties file can
-	// mean that padding. Strip space/tab/CR/LF/VT/FF only (the set
-	// strip already removed among ASCII); Unicode/control padding
-	// stays in the token and the directive warn-and-drops like
-	// garbage, like the neighbouring ShaderProperties directives.
-	private static String asciiStrip(String value) {
+	// mean that padding. Only space/tab/CR/LF/VT/FF (the set strip
+	// already removed among ASCII) is padding; Unicode/control
+	// padding stays in the token and the directive warn-and-drops
+	// like garbage, like the neighbouring ShaderProperties
+	// directives. The bounds are scanned in place instead of
+	// stripping a copy of every value (factor lists included) just
+	// to test it, and regionMatches folds case exactly as the
+	// equalsIgnoreCase on the stripped copy did.
+	private static boolean isOff(String value) {
 		int start = 0;
 		int end = value.length();
 		while (start < end && isAsciiWhitespace(value.charAt(start))) {
@@ -193,7 +197,7 @@ record BufferBlendDirective(String key, String value, String program, BufferBlen
 		while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
 			end--;
 		}
-		return value.substring(start, end);
+		return end - start == 3 && value.regionMatches(true, start, "off", 0, 3);
 	}
 
 	private static boolean isAsciiWhitespace(char c) {
