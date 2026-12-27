@@ -427,10 +427,11 @@ class SectionMesherTest {
         // The shared centre vertex of the south face (plane z = 6, centre
         // (5.5, 5.5, 6)) carries the expected warped UV, hand-computed from
         // the eldritch seed for the block's world position (5, 5, 5).
-        float[] expected = ModCtmTexture.eldritchCentreOffset(
+        float[] expected = new float[2];
+        ModCtmTexture.eldritchCentreOffset(
                 net.minecraft.util.math.MathHelper.getPositionRandom(
                         new net.minecraft.util.math.BlockPos(5 & 7, 5 & 7, 5 & 7)),
-                TerrainDirs.SOUTH);
+                TerrainDirs.SOUTH, expected);
         boolean centreSeen = false;
         for (int q = 0; q < out.generalCount(solid); q++) {
             GeneralQuad quad = out.generalQuad(solid, q);

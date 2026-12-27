@@ -117,6 +117,7 @@ public final class SectionMesher {
     private final int[] eldritchCellsTaken = new int[ELDRITCH_FACE_CAPACITY];
     private final int[] eldritchDirsTaken = new int[ELDRITCH_FACE_CAPACITY];
     private final float[] eldritchWarpsTaken = new float[ELDRITCH_FACE_CAPACITY * 2];
+    private final float[] eldritchWarpScratch = new float[2];
     private int eldritchTaken;
     /** Scratch subdivided-face vertices (4 corners, 4 edge midpoints, centre) and their UVs. */
     private final float[] eldritchVerts = new float[9 * 3];
@@ -618,13 +619,13 @@ public final class SectionMesher {
                 BlockFaceData.FaceLook look = faceLook(snapshot, data, state, dir,
                         x - 1, y - 1, z - 1);
                 int original = look == null ? data.faceTexture(state, dir) : look.texture();
-                float[] warp = ctm.eldritchWarp(snapshot, data, i, dir, original);
-                if (warp != null && eldritchTaken < eldritchCellsTaken.length) {
+                if (ctm.eldritchWarp(snapshot, data, i, dir, original, eldritchWarpScratch)
+                        && eldritchTaken < eldritchCellsTaken.length) {
                     mask[w] &= ~(1L << bit);
                     eldritchCellsTaken[eldritchTaken] = i;
                     eldritchDirsTaken[eldritchTaken] = dir;
-                    eldritchWarpsTaken[eldritchTaken * 2] = warp[0];
-                    eldritchWarpsTaken[eldritchTaken * 2 + 1] = warp[1];
+                    eldritchWarpsTaken[eldritchTaken * 2] = eldritchWarpScratch[0];
+                    eldritchWarpsTaken[eldritchTaken * 2 + 1] = eldritchWarpScratch[1];
                     eldritchTaken++;
                 }
             }
