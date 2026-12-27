@@ -59,4 +59,13 @@ class FeatureFlagsFoldedMatchContractTest {
         assertEquals(FeatureFlags.UNKNOWN, FeatureFlags.getValue("custom_\u0131mages"));
         assertEquals(FeatureFlags.UNKNOWN, FeatureFlags.getValue("SSB0"));
     }
+
+    @Test
+    void sameLengthNearMissesStayUnknown() {
+        assertEquals(FeatureFlags.UNKNOWN, FeatureFlags.getValue("ssbx"));
+        assertEquals(FeatureFlags.UNKNOWN, FeatureFlags.getValue("custom_imagex"));
+        assertEquals(FeatureFlags.UNKNOWN, FeatureFlags.getValue("can_disable_weathex"));
+        assertEquals(FeatureFlags.UNKNOWN, FeatureFlags.getValue("entity_translucenx"));
+    }
+
 }
