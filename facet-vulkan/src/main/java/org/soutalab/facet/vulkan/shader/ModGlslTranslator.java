@@ -2701,15 +2701,95 @@ public final class ModGlslTranslator {
      * instead of seating the declaration at 8/9.
      */
     static int layoutQualifierValue(String token) {
-        String digits = token.endsWith("u") || token.endsWith("U")
-                ? token.substring(0, token.length() - 1) : token;
-        if (digits.startsWith("0x") || digits.startsWith("0X")) {
-            return Integer.parseInt(digits.substring(2), 16);
+        // Perf seat 485 under #1822: the token is read from bounds in place
+        // instead of copying the digits out (and, for hex, copying them
+        // again past the prefix) just to parse them. Decimal spellings use
+        // the bounds parseInt; hex/octal scan their digits in place, which
+        // measured faster than the bounds parseInt at those radices. Every
+        // spelling and refusal is unchanged, including the signed hex form
+        // (0x+10), invalid octal (08), overflow, and the non-ASCII digits
+        // Integer.parseInt accepts, which fall back to it below.
+        int end = token.length();
+        if (end > 0 && (token.charAt(end - 1) == 'u' || token.charAt(end - 1) == 'U')) {
+            end--;
         }
-        if (digits.length() > 1 && digits.startsWith("0")) {
-            return Integer.parseInt(digits, 8);
+        if (end >= 2 && token.charAt(0) == '0'
+                && (token.charAt(1) == 'x' || token.charAt(1) == 'X')) {
+            return scanRadixDigits(token, 2, end, 16);
         }
-        return Integer.parseInt(digits);
+        if (end > 1 && token.charAt(0) == '0') {
+            return scanRadixDigits(token, 0, end, 8);
+        }
+        return parseIntBounds(token, 0, end, 10);
+    }
+
+    /**
+     * {@code Integer.parseInt} over {@code text[start, end)} at {@code radix},
+     * with the refusal message naming only that span, exactly as parsing the
+     * copied substring named it (the bounds form names the whole string).
+     * The copy is made only on the refusal path.
+     */
+    private static int parseIntBounds(String text, int start, int end, int radix) {
+        try {
+            return Integer.parseInt(text, start, end, radix);
+        } catch (NumberFormatException refusal) {
+            String message = "For input string: \"" + text.substring(start, end) + "\""
+                    + (radix == 10 ? "" : " under radix " + radix);
+            if (message.equals(refusal.getMessage())) {
+                throw refusal;
+            }
+            throw new NumberFormatException(message);
+        }
+    }
+
+    /**
+     * The value of the ASCII digits in {@code text[start, end)} at
+     * {@code radix}, ruling exactly as {@code Integer.parseInt} on that span:
+     * an optional sign, at least one digit, no digit at or past the radix,
+     * and the same overflow refusal. A non-ASCII character hands the whole
+     * span back to {@link #parseIntBounds}, so the Unicode digits parseInt
+     * accepts keep their value and every other spelling its refusal.
+     */
+    private static int scanRadixDigits(String text, int start, int end, int radix) {
+        int i = start;
+        boolean negative = false;
+        if (i < end && (text.charAt(i) == '+' || text.charAt(i) == '-')) {
+            negative = text.charAt(i) == '-';
+            i++;
+        }
+        if (i >= end) {
+            throw radixRefusal(text, start, end, radix);
+        }
+        int limit = negative ? Integer.MIN_VALUE : -Integer.MAX_VALUE;
+        int multiplyLimit = limit / radix;
+        int result = 0;
+        while (i < end) {
+            char c = text.charAt(i++);
+            if (c > 0x7F) {
+                return parseIntBounds(text, start, end, radix);
+            }
+            int digit = c - '0';
+            if (digit > 9) {
+                digit = (c | 32) - 'a' + 10;
+                if (digit < 10 || digit > 35) {
+                    digit = -1;
+                }
+            }
+            if (digit < 0 || digit >= radix || result < multiplyLimit) {
+                throw radixRefusal(text, start, end, radix);
+            }
+            result *= radix;
+            if (result < limit + digit) {
+                throw radixRefusal(text, start, end, radix);
+            }
+            result -= digit;
+        }
+        return negative ? result : -result;
+    }
+
+    private static NumberFormatException radixRefusal(String text, int start, int end, int radix) {
+        return new NumberFormatException("For input string: \"" + text.substring(start, end)
+                + "\" under radix " + radix);
     }
 
     /**
@@ -6003,16 +6083,24 @@ public final class ModGlslTranslator {
 
     /** {@return the column count of a matrix type} ({@code matCxR} has C columns; {@code matN} is N). */
     private static int matrixColumns(String type) {
-        String body = type.startsWith("dmat") ? type.substring(4) : type.substring(3);
-        int x = body.indexOf('x');
-        return Integer.parseInt(x < 0 ? body : body.substring(0, x));
+        // Perf seat 485 under #1822: read the dimension from bounds in the
+        // type name instead of copying the body (and the column run) out.
+        int start = type.startsWith("dmat") ? 4 : 3;
+        if (start > type.length()) {
+            return type.substring(start).length();
+        }
+        int x = type.indexOf('x', start);
+        return parseIntBounds(type, start, x < 0 ? type.length() : x, 10);
     }
 
     /** {@return the row count of a matrix type} ({@code matCxR} has R rows; {@code matN} is N). */
     private static int matrixRows(String type) {
-        String body = type.startsWith("dmat") ? type.substring(4) : type.substring(3);
-        int x = body.indexOf('x');
-        return Integer.parseInt(x < 0 ? body : body.substring(x + 1));
+        int start = type.startsWith("dmat") ? 4 : 3;
+        if (start > type.length()) {
+            return type.substring(start).length();
+        }
+        int x = type.indexOf('x', start);
+        return parseIntBounds(type, x < 0 ? start : x + 1, type.length(), 10);
     }
 
     /**
