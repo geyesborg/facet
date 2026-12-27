@@ -300,9 +300,51 @@ public final class FragmentRegisterPressurePass {
         }
 
         for (int idx : markedIndices) {
-            lines[idx] = LOOP_START.matcher(lines[idx]).replaceFirst("$1[[dont_unroll]] $2 (");
+            lines[idx] = annotateLoopStart(lines[idx]);
         }
         return ensureCfaExtension(lines);
+    }
+
+    /**
+     * Splices {@code [[dont_unroll]]} into a marked loop line in place,
+     * exactly as {@code LOOP_START.matcher(line).replaceFirst(
+     * "$1[[dont_unroll]] $2 (")} did, without allocating a matcher and
+     * its replacement buffer per marked loop. The pattern is anchored
+     * and its parts are disjoint (space/tab indent, {@code for} or
+     * {@code while}, ASCII-whitespace gap, {@code (}), so the scan
+     * lands on the same match the regex would, including no match: a
+     * line marked from its comment-stripped form whose original text
+     * starts with a comment (or anything else before the keyword)
+     * still returns unchanged, and a keyword with no following
+     * {@code (} after ASCII whitespace is left alone. The gap the
+     * pattern's {@code \s} consumed is replaced by the single space
+     * before {@code (}, as the replacement string did.
+     */
+    static String annotateLoopStart(String line) {
+        int length = line.length();
+        int indentEnd = 0;
+        while (indentEnd < length
+                && (line.charAt(indentEnd) == ' ' || line.charAt(indentEnd) == '\t')) {
+            indentEnd++;
+        }
+        int keywordEnd;
+        if (line.startsWith("for", indentEnd)) {
+            keywordEnd = indentEnd + 3;
+        } else if (line.startsWith("while", indentEnd)) {
+            keywordEnd = indentEnd + 5;
+        } else {
+            return line;
+        }
+        int paren = keywordEnd;
+        while (paren < length && isAsciiWhitespace(line.charAt(paren))) {
+            paren++;
+        }
+        if (paren >= length || line.charAt(paren) != '(') {
+            return line;
+        }
+        return line.substring(0, indentEnd) + "[[dont_unroll]] "
+                + line.substring(indentEnd, keywordEnd) + " ("
+                + line.substring(paren + 1);
     }
 
     private static String ensureCfaExtension(String[] lines) {
