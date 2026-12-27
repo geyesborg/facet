@@ -33,6 +33,13 @@ public final class BindlessTextureTable {
 
     public static final int INVALID_HANDLE = -1;
 
+    /**
+     * The largest generation whose packed handle stays positive. One more reuse of a slot at
+     * this generation would set the handle's sign bit, and every reader here refuses a negative
+     * handle as invalid - so such a slot is retired for good instead of being handed out again.
+     */
+    private static final int MAX_GENERATION = Integer.MAX_VALUE >>> SLOT_BITS;
+
     private final int capacity;
     private final Int2IntOpenHashMap slotByGlId = new Int2IntOpenHashMap();
     private final int[] glIdBySlot;
@@ -79,7 +86,10 @@ public final class BindlessTextureTable {
      * the existing handle. Returns {@link #INVALID_HANDLE} when the table is full, and for a
      * negative name: GL names are unsigned and -1 is this table's free-slot sentinel, so a
      * negative registration could never resolve through {@link #slotOf(int)} and must not
-     * consume a slot.
+     * consume a slot. A free slot whose generation has reached {@link #MAX_GENERATION} is
+     * retired instead of reused - its next handle would be negative yet not
+     * {@link #INVALID_HANDLE}, so a caller checking only for that value would take it as live
+     * and resolve it to slot -1 - and registration falls through to the next free slot.
      */
     public int register(int glId) {
         if (glId < 0) {
@@ -89,15 +99,18 @@ public final class BindlessTextureTable {
         if (existing >= 0) {
             return handle(existing);
         }
-        if (this.freeTop == 0) {
-            return INVALID_HANDLE;
+        while (this.freeTop > 0) {
+            int slot = this.freeSlots[--this.freeTop];
+            if (this.generationBySlot[slot] >= MAX_GENERATION) {
+                continue;
+            }
+            this.glIdBySlot[slot] = glId;
+            this.generationBySlot[slot]++;
+            this.slotByGlId.put(glId, slot);
+            this.size++;
+            return handle(slot);
         }
-        int slot = this.freeSlots[--this.freeTop];
-        this.glIdBySlot[slot] = glId;
-        this.generationBySlot[slot]++;
-        this.slotByGlId.put(glId, slot);
-        this.size++;
-        return handle(slot);
+        return INVALID_HANDLE;
     }
 
     /** Releases the registration for a GL texture name; unknown names are ignored. */
