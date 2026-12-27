@@ -527,10 +527,36 @@ public final class GLSMTextures {
         EXECUTOR.genTextures(textures);
     }
 
+    /**
+     * Whether {@code param} is a value GL defines for an enum-valued texture
+     * parameter: the six minification filters, the two magnification filters
+     * (a mipmap filter is GL_INVALID_ENUM there), and the wrap modes
+     * (including the legacy GL_CLAMP the remap above rewrites and the
+     * mirror-clamp spellings). Every other pname carries a number, not an
+     * enum, and is left to its own seat. An undefined value is
+     * GL_INVALID_ENUM with the parameter unchanged; recording it overwrote
+     * the cached filter/wrap so glGetTexParameteri answered a refused value
+     * back, and the executor record carried it too.
+     */
+    static boolean validTexParameterEnum(int pname, int param) {
+        return switch (pname) {
+            case GL11.GL_TEXTURE_MIN_FILTER -> param == GL11.GL_NEAREST || param == GL11.GL_LINEAR
+                    || param == GL11.GL_NEAREST_MIPMAP_NEAREST || param == GL11.GL_LINEAR_MIPMAP_NEAREST
+                    || param == GL11.GL_NEAREST_MIPMAP_LINEAR || param == GL11.GL_LINEAR_MIPMAP_LINEAR;
+            case GL11.GL_TEXTURE_MAG_FILTER -> param == GL11.GL_NEAREST || param == GL11.GL_LINEAR;
+            case GL11.GL_TEXTURE_WRAP_S, GL11.GL_TEXTURE_WRAP_T, GL12.GL_TEXTURE_WRAP_R ->
+                    param == GL11.GL_REPEAT || param == GL11.GL_CLAMP
+                    || param == GL12.GL_CLAMP_TO_EDGE || param == 0x812D || param == 0x8370
+                    || param == 0x8742 || param == 0x8743 || param == 0x8912;
+            default -> true;
+        };
+    }
+
     public static void glTexParameter(int target, int pname, IntBuffer params) {
         rejectExitCapture();
         final int first = params.remaining() >= 1 ? params.get(params.position()) : 0;
         if (handleRemovedTexParam(target, pname, first)) return;
+        if (params.remaining() >= 1 && !validTexParameterEnum(pname, first)) return;
         if (params.remaining() >= 1) applyClampedFirstValue(target, pname, params, first);
         EXECUTOR.texParameteriv(target, pname, params);
     }
@@ -546,6 +572,7 @@ public final class GLSMTextures {
         rejectExitCapture();
         final float first = params.remaining() >= 1 ? params.get(params.position()) : 0f;
         if (handleRemovedTexParam(target, pname, (int) first)) return;
+        if (params.remaining() >= 1 && !validTexParameterEnum(pname, Math.round(first))) return;
         if (params.remaining() >= 1) applyClampedFirstValue(target, pname, params, first);
         EXECUTOR.texParameterfv(target, pname, params);
     }
@@ -563,6 +590,7 @@ public final class GLSMTextures {
         final var clampedParam = remapTexClamp(pname, param);
         final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordTexParameteri(target, pname, clampedParam));
         if (mode == RecordMode.COMPILE) return;
+        if (!validTexParameterEnum(pname, clampedParam)) return;
         if (getActiveTextureUnit() != 0) beforeUncapturedStateChange();
         if (target != GL11.GL_TEXTURE_2D) {
             EXECUTOR.texParameteri(target, pname, clampedParam);
@@ -579,6 +607,7 @@ public final class GLSMTextures {
         final var clampedParam = remapTexClamp(pname, param);
         final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordTexParameterf(target, pname, clampedParam));
         if (mode == RecordMode.COMPILE) return;
+        if (!validTexParameterEnum(pname, Math.round(clampedParam))) return;
         if (getActiveTextureUnit() != 0) beforeUncapturedStateChange();
         if (target != GL11.GL_TEXTURE_2D) {
             EXECUTOR.texParameterf(target, pname, clampedParam);
@@ -925,6 +954,7 @@ public final class GLSMTextures {
         }
 
     static boolean updateTexParameteriCache(TextureInfo info, int pname, int param) {
+            if (!validTexParameterEnum(pname, param)) return false;
             if (info == null) return true;
             switch (pname) {
                 case GL11.GL_TEXTURE_MIN_FILTER -> {
