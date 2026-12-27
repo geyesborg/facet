@@ -1,6 +1,9 @@
 package org.soutalab.facet.glcompat.recording.commands;
 
 import org.junit.jupiter.api.Test;
+import org.lwjgl.opengl.GL11;
+
+import java.nio.ByteBuffer;
 
 import java.util.List;
 
@@ -22,7 +25,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class IndexedDrawBatchBuilderFrozenCapturesContractTest {
 
     private static IndexedDrawCapture capture(int drawMode) {
-        return new IndexedDrawCapture(null, drawMode, 0, 0, null, null, null);
+        // A real one-vertex capture (vec3 float, stride 12): the capture
+        // constructor refuses null halves and counts that disagree with
+        // their buffers, so the fixture can no longer freeze nulls.
+        return new IndexedDrawCapture(
+                new AttribLayoutKey(new int[] {0}, new int[] {3},
+                        new int[] {GL11.GL_FLOAT}, new boolean[] {false}),
+                drawMode, 1, 1, ByteBuffer.allocate(12), ByteBuffer.allocate(4),
+                new BatchedIndexedDrawCmd());
     }
 
     @Test

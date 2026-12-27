@@ -19,6 +19,7 @@ import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL15;
 
 import java.nio.ByteBuffer;
+import java.util.Objects;
 
 import static org.soutalab.facet.glcompat.gtnh.bytebuf.MemoryUtilities.memGetInt;
 import static org.soutalab.facet.glcompat.gtnh.bytebuf.MemoryUtilities.memGetLong;
@@ -46,6 +47,41 @@ public final class IndexedDrawCapture {
     public IndexedDrawCapture(AttribLayoutKey layoutKey, int drawMode, int vertexCount, int indexCount,
                               ByteBuffer vertexData, ByteBuffer indexData,
                               BatchedIndexedDrawCmd placeholder) {
+        // The frozen counts and buffers are one agreement, read in
+        // lockstep by IndexedDrawBatchBuilder: it sizes the shared
+        // VBO/EBO from vertexCount * layoutKey.stride() and
+        // indexCount * 4, uploads vertexData whole, then copies
+        // indexCount * 4 bytes out of indexData's native address
+        // without a capacity check, and fills placeholder only after
+        // every group's GL work. Nothing checked the halves agree:
+        // a short indexData froze a native copy past its end, a
+        // vertexData disagreeing with the count desynced every later
+        // capture's VBO offset from what was uploaded, and a null
+        // layoutKey/placeholder died unnamed mid-build. Refuse the
+        // desync where the capture is frozen. The sole production
+        // producer (bake) allocates both buffers at exactly these
+        // extents with positive counts, so no real capture changes.
+        Objects.requireNonNull(layoutKey, "layoutKey");
+        Objects.requireNonNull(vertexData, "vertexData");
+        Objects.requireNonNull(indexData, "indexData");
+        Objects.requireNonNull(placeholder, "placeholder");
+        if (vertexCount <= 0) {
+            throw new IllegalArgumentException("vertexCount must be positive: " + vertexCount);
+        }
+        if (indexCount <= 0) {
+            throw new IllegalArgumentException("indexCount must be positive: " + indexCount);
+        }
+        final long vertexBytes = (long) vertexCount * layoutKey.stride();
+        if (vertexData.capacity() != vertexBytes) {
+            throw new IllegalArgumentException("vertexData capacity " + vertexData.capacity()
+                    + " disagrees with vertexCount " + vertexCount
+                    + " * stride " + layoutKey.stride() + " = " + vertexBytes);
+        }
+        final long indexBytes = (long) indexCount * 4L;
+        if (indexData.capacity() != indexBytes) {
+            throw new IllegalArgumentException("indexData capacity " + indexData.capacity()
+                    + " disagrees with indexCount " + indexCount + " * 4 = " + indexBytes);
+        }
         this.layoutKey = layoutKey;
         this.drawMode = drawMode;
         this.vertexCount = vertexCount;
