@@ -45,6 +45,7 @@ import static org.soutalab.facet.glcompat.GLStateManager.gluBuffer;
 import static org.soutalab.facet.glcompat.GLStateManager.gluMatrix2;
 import static org.soutalab.facet.glcompat.GLStateManager.gluMatrix;
 import static org.soutalab.facet.glcompat.GLStateManager.gluVec4;
+import static org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR;
 
 public final class GLSMMatrices {
 
@@ -71,7 +72,22 @@ public final class GLSMMatrices {
         return mode == GL11.GL_PROJECTION || (mode == GL11.GL_TEXTURE && c.activeTextureUnit.getValue() != 0);
     }
 
+    /** Whether {@code mode} names a matrix stack GL defines for glMatrixMode. */
+    private static boolean validMatrixMode(int mode) {
+        return mode == GL11.GL_MODELVIEW || mode == GL11.GL_PROJECTION
+                || mode == GL11.GL_TEXTURE || mode == GL11.GL_COLOR;
+    }
+
     public static void glMatrixMode(int mode) {
+        // GL defines only the four matrix modes above; any other mode is
+        // GL_INVALID_ENUM with the current mode unchanged. MatrixMode.setMode
+        // already dropped it from the cache, but silently, so glGetError
+        // reported GL_NO_ERROR. The display-list command is recorded first
+        // and GL_COMPILE returns without an error, so replay re-enters this
+        // guard and records GL_INVALID_ENUM there; compile-and-execute
+        // records the call and errors at once. The guard sits before the
+        // cache, so no mode state moves in either cache mode and replay
+        // cannot install the refused mode.
         final GLContextState glCtx = ctx();
         glCtx.exitCapture.write(ExitStateCapture.MATRIX_MODE);
         final RecordMode recordMode = DisplayListManager.getRecordMode();
@@ -81,6 +97,10 @@ public final class GLSMMatrices {
             if (recordMode == RecordMode.COMPILE) {
                 return;
             }
+        }
+        if (!validMatrixMode(mode)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
         }
         mod(glCtx.matrixMode).setMode(mode);
     }
@@ -319,6 +339,13 @@ public final class GLSMMatrices {
             try {
                 GLStateManager.getMatrixStack(glCtx).pushMatrix();
             } catch (IllegalStateException ignored) {
+                // A push on a full stack is GL_STACK_OVERFLOW with the stack
+                // unchanged; swallowing it silently made glGetError report
+                // GL_NO_ERROR. This catch is only reached when the call
+                // executes (a compiling list returns above, and replay
+                // re-executes the recorded push), so the error is recorded
+                // unconditionally here.
+                EXECUTOR.recordError(GL11.GL_STACK_OVERFLOW);
                 glCtx.exitCapture.reject();
                 if (initConfig != null && initConfig.isLwjglDebug()) LOGGER.warn("Matrix stack overflow ", new Throwable());
             }
@@ -341,6 +368,13 @@ public final class GLSMMatrices {
                 GLStateManager.getMatrixStack(glCtx).popMatrix();
                 bumpMatrixGeneration(glCtx);
             } catch (IllegalStateException ignored) {
+                // A pop on a stack holding only its base matrix is
+                // GL_STACK_UNDERFLOW with the stack (and the generation,
+                // bumped only on success above) unchanged; swallowing it
+                // silently made glGetError report GL_NO_ERROR. As with the
+                // push catch, this is only reached on execution, never
+                // while merely compiling.
+                EXECUTOR.recordError(GL11.GL_STACK_UNDERFLOW);
                 glCtx.exitCapture.reject();
                 if (initConfig != null && initConfig.isLwjglDebug()) LOGGER.warn("Matrix stack underflow ", new Throwable());
             }
