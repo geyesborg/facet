@@ -777,8 +777,13 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     @Override
     public boolean hasShadowTranslucentSections() {
         TerrainSectionStore store = world.store();
-        TerrainSectionStore.SlotView view = store.slotView();
-        if (view.translucentCount == 0) {
+        // The frame worker calls this while the game thread uploads and removes sections, so read
+        // the frame's fixed residency when present - otherwise an immutable snapshot - never the
+        // live shared slot view. Torn snapshot entries are skipped in the scan below.
+        TerrainSectionStore.SlotView frameView = world.frameView();
+        TerrainSectionStore.SlotView view = frameView != null ? frameView : store.snapshotSlotView();
+        int candidateCount = view.translucentCount;
+        if (candidateCount == 0) {
             return false;
         }
         FrustumPlanes frustum = world.shadowFrustum();
@@ -791,7 +796,8 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         FrustumPlanes mainFrustum = world.mainFrustum();
         CameraPose mainPose = world.mainPose();
         float shadowDistance = world.shadowDistance();
-        long generation = cachedTranslucentOnly ? store.translucentGeneration() : store.generation();
+        long viewTranslucentGeneration = view.translucentGeneration;
+        long generation = cachedTranslucentOnly ? viewTranslucentGeneration : view.generation;
         if (cachedShadow
                 && java.util.Objects.equals(cachedFrustum, frustum)
                 && java.util.Objects.equals(cachedPose, pose)
@@ -813,7 +819,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             }
             VisibleCacheSlot s = visibleCacheSlots[sIdx];
             long slotGeneration = s.cachedTranslucentOnly
-                    ? store.translucentGeneration() : store.generation();
+                    ? viewTranslucentGeneration : view.generation;
             if (s.cachedShadow
                     && java.util.Objects.equals(s.cachedFrustum, frustum)
                     && java.util.Objects.equals(s.cachedPose, pose)
@@ -837,20 +843,33 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 shadowPlaneSweepScratch);
         int[] visBits = visibilityGraph.computeShadowVisibility(view, mainPose, mainFrustum, pose);
         int[] candidateSlots = view.translucentSlots;
-        int candidateCount = view.translucentCount;
         SectionDesc[] descriptors = view.descs;
         TerrainSectionStore.LayerRange[][] snapLayers = view.layers;
-        for (int idx = 0; idx < candidateCount; idx++) {
+        if (candidateSlots == null || descriptors == null || snapLayers == null) {
+            return false;
+        }
+        int candidates = Math.min(candidateCount, candidateSlots.length);
+        for (int idx = 0; idx < candidates; idx++) {
             int slot = candidateSlots[idx];
-            if ((visBits[slot >>> 5] & (1 << (slot & 31))) == 0) {
+            if (slot < 0 || slot >= descriptors.length || slot >= snapLayers.length) {
                 continue;
             }
-            TerrainSectionStore.LayerRange translucentRange =
-                    snapLayers[slot][TerrainSectionStore.LAYER_TRANSLUCENT];
-            if (translucentRange.axisQuadCount() + translucentRange.generalQuadCount() <= 0) {
+            int word = slot >>> 5;
+            if (word >= visBits.length || (visBits[word] & (1 << (slot & 31))) == 0) {
                 continue;
             }
             SectionDesc desc = descriptors[slot];
+            TerrainSectionStore.LayerRange[] slotLayers = snapLayers[slot];
+            if (desc == null || slotLayers == null
+                    || slotLayers.length <= TerrainSectionStore.LAYER_TRANSLUCENT) {
+                continue;
+            }
+            TerrainSectionStore.LayerRange translucentRange =
+                    slotLayers[TerrainSectionStore.LAYER_TRANSLUCENT];
+            if (translucentRange == null
+                    || translucentRange.axisQuadCount() + translucentRange.generalQuadCount() <= 0) {
+                continue;
+            }
             if (gate >= 0.0f && !TerrainCullStage.sectionWithinDistance(mainPose != null ? mainPose : pose, desc, gate)) {
                 continue;
             }
