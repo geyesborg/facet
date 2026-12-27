@@ -36,6 +36,7 @@ import org.soutalab.facet.core.state.RenderStateKey;
 import org.soutalab.facet.glcompat.GLSMMatrices;
 import org.soutalab.facet.glcompat.gtnh.bytebuf.MemoryUtilities;
 import org.soutalab.facet.glcompat.texture.TextureStaging;
+import org.soutalab.facet.vulkan.FramebufferAttachmentTable;
 import org.soutalab.facet.vulkan.FramebufferBindings;
 import org.soutalab.facet.vulkan.NativeGeometryBuffer;
 import static org.soutalab.facet.glcompat.backend.DirectGlRefusalCensus.Reason.*;
@@ -147,6 +148,10 @@ final class DirectGlResourceStore {
         // draw, clear or blit through it (BH4-2). Renderbuffer deletion already
         // detaches this way; textures now do the same.
         this.shell.framebufferController.detachTextureFromFramebuffers(texture);
+        // The detach above covers the executor's realized framebuffers; the capture route's
+        // attachment records (MRT and depth slots, both directions) settle here too (#6554).
+        // The table's delete notify is idempotent across the raw and executor routes.
+        FramebufferAttachmentTable.current().textureDeleted(texture);
     }
 
     public boolean isTexture(int texture) {
