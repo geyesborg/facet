@@ -241,6 +241,19 @@ public final class TextureStagingPool {
     }
 
     /**
+     * {@return whether the slice at {@code offset} is frame-riding}. A missing offset reads
+     * false, so a ledger can ask before resolving slices that are already stamped or gone.
+     */
+    public boolean isFrameRiding(long offset) {
+        for (Segment segment : this.segments) {
+            if (segment.offset == offset) {
+                return segment.state == FRAME_RIDING;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Retires every in-flight slice whose stamp is at or below {@code completedValue} and merges
      * the free runs that produces. The owner calls this with the frame timeline's completed
      * value; passing a value the device has not actually reached would hand the CPU bytes the

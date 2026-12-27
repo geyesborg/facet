@@ -12,6 +12,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -418,19 +419,14 @@ class TextureUploadServiceTest {
         assertTrue(ledger.noteDeferred(100L));
         deferredNoted.add(second);
 
+        int[] recordedUploads = { 0 };
         TextureUploadService.BatchSubmitter partialFrame = batch ->
-                context.facet$recordTextureBatchIntoFrameWith(batch, (uploads, sliceSink) -> {
-                    long bytes = 0L;
-                    for (int i = 0; i < uploads.size(); i++) {
-                        TextureUploadService.ResolvedUpload resolved = uploads.get(i);
-                        sliceSink.accept(resolved.stagingOffset);
-                        if (i == 1) {
-                            throw new IllegalStateException("record failed partway through the frame batch");
-                        }
-                        bytes += resolved.request.byteCount;
-                    }
-                    return bytes;
-                });
+                context.facet$recordTextureBatchIntoFrameWith(null, batch,
+                        (commandBuffer, stack, resolved) -> {
+                            if (recordedUploads[0]++ == 1) {
+                                throw new IllegalStateException("record failed partway through the frame batch");
+                            }
+                        });
 
         IllegalStateException thrown = assertThrows(IllegalStateException.class,
                 () -> service.flush(0L, partialFrame));
@@ -455,14 +451,8 @@ class TextureUploadServiceTest {
         assertTrue(service.stagingPool().hasFrameRiding());
 
         TextureUploadService.BatchSubmitter retriedFrame = batch ->
-                context.facet$recordTextureBatchIntoFrameWith(batch, (uploads, sliceSink) -> {
-                    long bytes = 0L;
-                    for (TextureUploadService.ResolvedUpload resolved : uploads) {
-                        sliceSink.accept(resolved.stagingOffset);
-                        bytes += resolved.request.byteCount;
-                    }
-                    return bytes;
-                });
+                context.facet$recordTextureBatchIntoFrameWith(null, batch,
+                        (commandBuffer, stack, resolved) -> { });
         TextureUploadService.FlushResult result = service.flush(0L, retriedFrame);
         assertEquals(1, result.batchesSubmitted());
         assertEquals(3, result.requestsSubmitted());
@@ -490,6 +480,95 @@ class TextureUploadServiceTest {
         assertEquals(0L, service.stagingPool().usedBytes(),
                 "the frame reclaim resolves and retires every carried slice exactly once");
         assertEquals(0, service.pendingRequests());
+    }
+
+    @Test
+    void aHeldDrainBatchResolvesThroughItsDeferredEntryAndRetries() throws Exception {
+        VulkanContext context = TestInstances.allocate(VulkanContext.class);
+        TextureUploadService service = new TextureUploadService(1024L, 1L);
+        setField(context, "textureUploadService", service);
+
+        service.enqueue(request(11L, 1024L, TextureUploadService.Urgency.DEFERRABLE));
+        long[] held = new long[1];
+        TextureUploadService.FlushResult first = service.flush(0L, batch -> {
+            held[0] = batch.get(0).stagingOffset;
+            return TextureUploadService.BatchSubmitter.FRAME_RIDING;
+        });
+        assertEquals(1, first.batchesSubmitted());
+        assertTrue(service.stagingPool().hasFrameRiding(), "the failed drain's slice is held");
+
+        Object entry = deferredTextureEntry(service, 42L, held);
+        resolveDeferredTextureSlices(context, entry);
+        assertFalse(service.stagingPool().hasFrameRiding(),
+                "the deferred entry's reclaim resolves the held slice");
+        assertEquals(42L, service.stagingPool().oldestInFlightValue());
+        assertNull(readField(entry, "textureStagingSlices"),
+                "the entry clears the slices it resolved");
+        assertNull(readField(entry, "textureStagingService"),
+                "and the service it owned, so a pooled entry pins nothing");
+
+        service.enqueue(request(12L, 512L, TextureUploadService.Urgency.DEFERRABLE));
+        assertEquals(0, service.flush(41L, new FakeSubmitter()).batchesSubmitted(),
+                "the retry cannot reuse the slice before its resolved stamp completes");
+        TextureUploadService.FlushResult retried = service.flush(42L, new FakeSubmitter());
+        assertEquals(1, retried.batchesSubmitted(), "the retry runs once the resolved stamp completes");
+        assertEquals(0, service.pendingRequests());
+        assertEquals(512L, service.stagingPool().usedBytes());
+    }
+
+    @Test
+    void aSuccessfulDrainEntryLeavesTheServiceStampedSlicesUntouched() throws Exception {
+        VulkanContext context = TestInstances.allocate(VulkanContext.class);
+        TextureUploadService service = new TextureUploadService(1024L, 1L);
+        setField(context, "textureUploadService", service);
+
+        service.enqueue(request(11L, 100L, TextureUploadService.Urgency.DEFERRABLE));
+        long[] stamped = new long[1];
+        service.flush(0L, batch -> {
+            stamped[0] = batch.get(0).stagingOffset;
+            return 7L;
+        });
+        assertEquals(7L, service.stagingPool().oldestInFlightValue(),
+                "a successful drain marks its slice in flight with the returned stamp");
+
+        Object entry = deferredTextureEntry(service, 3L, stamped);
+        resolveDeferredTextureSlices(context, entry);
+        assertEquals(7L, service.stagingPool().oldestInFlightValue(),
+                "the entry does not re-stamp a slice the service already stamped");
+        service.stagingPool().releaseCompleted(6L);
+        assertEquals(100L, service.stagingPool().usedBytes(),
+                "the service's stamp still governs retirement");
+        service.stagingPool().releaseCompleted(7L);
+        assertEquals(0L, service.stagingPool().usedBytes());
+    }
+
+    private static Object deferredTextureEntry(TextureUploadService service, long serial,
+            long[] slices) throws ReflectiveOperationException {
+        VulkanContext.SharedBatch batch = new VulkanContext.SharedBatch();
+        setField(batch, "serial", Long.valueOf(serial));
+        setField(batch, "pending", Integer.valueOf(1));
+        Class<?> entryClass = Class.forName("org.soutalab.facet.vulkan.VulkanContext$DeferredSubmit");
+        java.lang.reflect.Constructor<?> constructor = entryClass.getDeclaredConstructor();
+        constructor.setAccessible(true);
+        Object entry = constructor.newInstance();
+        setField(entry, "batch", batch);
+        setField(entry, "textureStagingSlices", slices);
+        setField(entry, "textureStagingService", service);
+        return entry;
+    }
+
+    private static void resolveDeferredTextureSlices(VulkanContext context, Object entry) throws Exception {
+        Class<?> entryClass = Class.forName("org.soutalab.facet.vulkan.VulkanContext$DeferredSubmit");
+        java.lang.reflect.Method resolve = VulkanContext.class.getDeclaredMethod(
+                "facet$resolveFrameRidingTextureSlices", entryClass);
+        resolve.setAccessible(true);
+        resolve.invoke(context, entry);
+    }
+
+    private static Object readField(Object target, String name) throws ReflectiveOperationException {
+        Field field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(target);
     }
 
     private static void setField(Object target, String name, Object value) throws ReflectiveOperationException {

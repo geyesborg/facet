@@ -81,6 +81,8 @@ class TextureStagingPoolTest {
         long offset = pool.allocate(512L);
         pool.markSubmittedFrameRiding(offset);
         assertTrue(pool.hasFrameRiding());
+        assertTrue(pool.isFrameRiding(offset));
+        assertFalse(pool.isFrameRiding(offset + 1L), "a missing offset is not frame-riding");
         assertTrue(pool.hasOutstanding());
         assertEquals(-1L, pool.allocate(1L), "a frame-riding slice is not reusable");
         assertEquals(0L, pool.oldestInFlightValue(),
@@ -90,6 +92,7 @@ class TextureStagingPoolTest {
                 "no completed value retires a slice whose stamp does not exist yet");
         pool.resolveFrameRiding(offset, 9L);
         assertFalse(pool.hasFrameRiding());
+        assertFalse(pool.isFrameRiding(offset), "a resolved slice is no longer frame-riding");
         pool.releaseCompleted(8L);
         assertEquals(-1L, pool.allocate(1L), "the resolved stamp governs from the resolve on");
         pool.releaseCompleted(9L);

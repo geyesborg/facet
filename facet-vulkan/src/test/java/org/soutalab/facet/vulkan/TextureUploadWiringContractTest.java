@@ -56,8 +56,9 @@ class TextureUploadWiringContractTest {
     @Test
     void batchesRideTheNormalDeferredEntryNeverTheExternalOne() throws IOException {
         String body = window(read(CONTEXT), "private long facet$submitTextureBatch(", 4200);
-        assertTrue(body.contains("facet$submitDeferred(commandBuffer, 0L)"),
-                "the batch buffer is the context's own and submits through the normal entry");
+        assertTrue(body.contains("long token = facet$submitDeferredTexture(commandBuffer, slices);"),
+                "the drain form rides the normal deferred entry too, carrying its slices so a"
+                        + " failed flush or accounting throw leaves them owned by a reclaimable entry");
         assertFalse(body.contains("facet$submitDeferredExternal("),
                 "the D1 external entry is for other-owned buffers and must not carry texture batches");
         assertTrue(body.contains("facet$submitDeferredTexture(commandBuffer, slices)"),
@@ -82,7 +83,8 @@ class TextureUploadWiringContractTest {
                 "a previously deferred request settles its note when it submits");
         int coalescedSubmit = submitter.indexOf("facet$submitDeferredTexture(commandBuffer, slices);");
         int coalescedSettle = submitter.indexOf("facet$settleTextureBatchAccounting(batch, batchBytes);");
-        int drainSubmit = submitter.indexOf("facet$submitDeferred(commandBuffer, 0L);");
+        int drainSubmit = submitter.indexOf(
+                "long token = facet$submitDeferredTexture(commandBuffer, slices);");
         int drainFlush = submitter.indexOf("facet$flushBatchedSubmits(FlushSubmitCaller.TEXTURE_STANDALONE);");
         int drainSettle = submitter.indexOf(
                 "facet$settleTextureBatchAccounting(batch, batchBytes);", coalescedSettle + 1);
@@ -90,6 +92,9 @@ class TextureUploadWiringContractTest {
                 "the coalesced form settles the ledger only after its deferred entry accepted the batch");
         assertTrue(drainSubmit >= 0 && drainFlush > drainSubmit && drainSettle > drainFlush,
                 "the drain form settles the ledger only after its submission was flushed");
+        int drainHold = submitter.indexOf("facet$holdTextureBatchSlices(batch);", drainSettle);
+        assertTrue(drainHold > drainSettle,
+                "a failed flush or accounting throw holds the still-RESERVED slices of that entry");
     }
 
     @Test

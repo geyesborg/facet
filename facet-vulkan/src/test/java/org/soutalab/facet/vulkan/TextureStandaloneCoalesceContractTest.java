@@ -57,7 +57,8 @@ class TextureStandaloneCoalesceContractTest {
         assertTrue(guard >= 0 && ride > guard && report > ride,
                 "outside a drain, the batch's entry carries its slices and the submitter"
                         + " reports the ride, so the service marks the slices unstamped");
-        assertTrue(submit.substring(guard, ride).contains("slices[i] = batch.get(i).stagingOffset;"),
+        int build = submit.indexOf("slices[i] = batch.get(i).stagingOffset;");
+        assertTrue(build >= 0 && build < ride,
                 "every resolved upload's staging slice rides the entry");
     }
 
@@ -66,14 +67,14 @@ class TextureStandaloneCoalesceContractTest {
         String submit = methodBody(read(CONTEXT), "private long facet$submitTextureBatch(",
                 "private long facet$recordTextureBatchIntoFrame");
         int coalesced = submit.indexOf("facet$submitDeferredTexture(commandBuffer, slices);");
-        int plain = submit.indexOf("facet$submitDeferred(commandBuffer, 0L);");
+        int drain = submit.indexOf("long token = facet$submitDeferredTexture(commandBuffer, slices);");
         int flush = submit.indexOf(
                 "facet$flushBatchedSubmits(FlushSubmitCaller.TEXTURE_STANDALONE);");
         int stamp = submit.indexOf("facet$deferredBatchTimelineValue(token)");
-        assertTrue(plain > coalesced && flush > plain && stamp > flush,
-                "past the coalesced form's return, the drain form still submits, flushes"
-                        + " under the TEXTURE_STANDALONE caller tag, and only then reads"
-                        + " the batch's timeline value");
+        assertTrue(drain > coalesced && flush > drain && stamp > flush,
+                "past the coalesced form's return, the drain form still submits through an entry"
+                        + " carrying its slices, flushes under the TEXTURE_STANDALONE caller tag,"
+                        + " and only then reads the batch's timeline value");
     }
 
     @Test
@@ -93,6 +94,9 @@ class TextureStandaloneCoalesceContractTest {
                         + " only a frame entry's");
         assertTrue(reclaim.contains("resolveFrameRiding(textureSlices[i], stamp)"),
                 "the resolution stamps each slice with the carrying batch's identity");
+        assertTrue(reclaim.contains("if (pool.isFrameRiding(textureSlices[i]))"),
+                "it resolves only slices still frame-riding, so a successful drain entry's"
+                        + " service-stamped IN_FLIGHT slices are left alone");
     }
 
     private static TextureUploadService.UploadRequest request(long image, long bytes) {
