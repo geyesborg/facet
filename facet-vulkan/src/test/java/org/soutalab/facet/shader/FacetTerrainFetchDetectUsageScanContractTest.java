@@ -65,6 +65,25 @@ class FacetTerrainFetchDetectUsageScanContractTest {
     }
 
     @Test
+    void largeNameFreeBodySetsNoFlagsAndLargeUsedBodyStillCounts() {
+        String filler = "vec4 p = vec4(position, 1.0); float d = dot(normal, lightDir);\n";
+        StringBuilder large = new StringBuilder();
+        while (large.length() <= 8192) {
+            large.append(filler);
+        }
+        assertEquals(new FetchUsage(false, false, false, false, false),
+                FacetTerrainFetch.detectUsage(large.toString(), false));
+        // Near-miss names in a large body still set nothing.
+        assertEquals(new FetchUsage(false, false, false, false, false),
+                FacetTerrainFetch.detectUsage(large + "facet_Color2 xfacet_Normal", false));
+        // A real use at the end of a large body still counts, AO included.
+        FetchUsage used = FacetTerrainFetch.detectUsage(large + "facet_Color;", false);
+        assertTrue(used.color());
+        assertTrue(used.ao());
+        assertFalse(used.texCoord());
+    }
+
+    @Test
     void allFourFlagsTogether() {
         String body = "facet_Color facet_TexCoord iris_LightTexCoord facet_fetchTangent";
         assertEquals(new FetchUsage(true, true, true, true, true),
