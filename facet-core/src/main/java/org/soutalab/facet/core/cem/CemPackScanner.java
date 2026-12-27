@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -72,17 +73,18 @@ public final class CemPackScanner {
             String modelName = path.substring(CEM_PREFIX.length(), path.length() - JEM_SUFFIX.length());
             Candidate kept = best.get(modelName);
             if (kept == null || rank < kept.rank()) {
-                best.put(modelName, new Candidate(path, rank));
+                best.put(modelName, new Candidate(path, rank, modelName));
             }
         }
-        List<String> winners = new ArrayList<>();
-        for (Candidate candidate : best.values()) {
-            winners.add(candidate.path());
-        }
-        Collections.sort(winners);
+        // Carry each winner's model name from the candidate pass
+        // instead of substringing it out of the path a second time;
+        // winners still run in sorted-path order.
+        List<Candidate> winners = new ArrayList<>(best.values());
+        winners.sort(Comparator.comparing(Candidate::path));
 
-        for (String path : winners) {
-            String modelName = path.substring(CEM_PREFIX.length(), path.length() - JEM_SUFFIX.length());
+        for (Candidate winner : winners) {
+            String path = winner.path();
+            String modelName = winner.modelName();
             String variantBase = numberedVariantBase(modelName);
             if (variantBase != null) {
                 // Era numbered variants (wolf2.jem, wolf3.jem, ...; the
@@ -121,7 +123,7 @@ public final class CemPackScanner {
         return new Result(programs, skipped);
     }
 
-    private record Candidate(String path, int rank) {}
+    private record Candidate(String path, int rank, String modelName) {}
 
     /**
      * Spelling rank of a path under the CEM folders, or {@code -1} when it
