@@ -100,10 +100,10 @@ class TerrainBuildSchedulerTest {
         try (TerrainBuildScheduler scheduler = new TerrainBuildScheduler(2)) {
             WorldSectionSnapshot snapshot = scheduler.acquireSnapshot();
             snapshot.fill(0, 0, 0);
-            // The driver's pattern: the future's completion returns the snapshot.
+            // The driver's pattern: the worker-release hook returns the snapshot.
             java.util.concurrent.CompletableFuture<MeshBuffers> future =
-                    scheduler.build(snapshot, new SectionMesherTest.Stub(), MesherOptions.PACK_OFF);
-            future.whenComplete((buffers, error) -> scheduler.releaseSnapshot(snapshot));
+                    scheduler.build(snapshot, new SectionMesherTest.Stub(), MesherOptions.PACK_OFF,
+                            null, () -> scheduler.releaseSnapshot(snapshot));
             future.get(30, TimeUnit.SECONDS);
             assertTrue(acquireEventually(scheduler, snapshot),
                     "the completed build's snapshot comes back out of the pool");
@@ -116,10 +116,10 @@ class TerrainBuildSchedulerTest {
             WorldSectionSnapshot snapshot = scheduler.acquireSnapshot();
             snapshot.fill(0, 0, 0);
             java.util.concurrent.CompletableFuture<MeshBuffers> future =
-                    scheduler.build(snapshot, new SectionMesherTest.Stub(), MesherOptions.PACK_OFF);
-            future.whenComplete((buffers, error) -> scheduler.releaseSnapshot(snapshot));
-            // Occupy the pool so the cancel lands while queued or done - either way the
-            // completion callback is what returns the snapshot (an unload cancels like this).
+                    scheduler.build(snapshot, new SectionMesherTest.Stub(), MesherOptions.PACK_OFF,
+                            null, () -> scheduler.releaseSnapshot(snapshot));
+            // The cancel may land while queued, running or already done - either way the
+            // worker-release hook is what returns the snapshot (an unload cancels like this).
             future.cancel(false);
             assertTrue(acquireEventually(scheduler, snapshot),
                     "a cancelled build still returns its snapshot");

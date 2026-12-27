@@ -2877,9 +2877,9 @@ public final class FacetTerrainDriver {
             // on, warm split included, so the span stays honest. A fill that throws
             // leaves the snapshot half-written: it is dropped, not returned to the
             // pool (the pre-pool code dropped it the same way). Once the build is
-            // handed off, the future's completion - success, failure, or the
-            // cancellation an unload triggers - returns both snapshot and raw to
-            // the pool.
+            // handed off, the scheduler's worker-release hook - success, failure, or
+            // the cancellation an unload triggers - returns both snapshot and raw to
+            // the pool only after the worker has finished using them.
             org.soutalab.facet.vulkan.FramePassTimings.begin("stAsync");
             try {
                 boolean warm;
@@ -3002,30 +3002,33 @@ public final class FacetTerrainDriver {
             }
             final WorldSectionSnapshot capturedSnapshot = snapshot;
             final ForgeBlockFaceData capturedFaceData = faceData;
-            CompletableFuture<MeshBuffers> future;
-            org.soutalab.facet.vulkan.FramePassTimings.begin("stBuildIssue");
-            try {
-                if (capturedRaw != null) {
-                    future = scheduler.build(capturedSnapshot, capturedFaceData, buildOptions(),
-                            () -> {
-                                rawFpBox[0] = ForgeSectionScanner.computeRawFingerprint(capturedRaw);
-                                ForgeSectionScanner.unpackRaw(capturedRaw, capturedSnapshot, capturedFaceData);
-                            });
-                } else {
-                    future = scheduler.build(capturedSnapshot, capturedFaceData, buildOptions());
-                }
-            } finally {
-                org.soutalab.facet.vulkan.FramePassTimings.end("stBuildIssue");
-            }
-            future.whenComplete((buffers, error) -> {
-                scheduler.releaseSnapshot(capturedSnapshot);
+            final TerrainBuildScheduler buildScheduler = scheduler;
+            final Runnable releaseBuildResources = () -> {
+                buildScheduler.releaseSnapshot(capturedSnapshot);
                 if (capturedRaw != null) {
                     if (capturedRaw.heldSlices != null) {
                         sharedRawCache.releaseAll(capturedRaw);
                     }
-                    scheduler.releaseRawNeighborhood(capturedRaw);
+                    buildScheduler.releaseRawNeighborhood(capturedRaw);
                 }
-            });
+            };
+            CompletableFuture<MeshBuffers> future;
+            org.soutalab.facet.vulkan.FramePassTimings.begin("stBuildIssue");
+            try {
+                if (capturedRaw != null) {
+                    future = buildScheduler.build(capturedSnapshot, capturedFaceData, buildOptions(),
+                            () -> {
+                                rawFpBox[0] = ForgeSectionScanner.computeRawFingerprint(capturedRaw);
+                                ForgeSectionScanner.unpackRaw(capturedRaw, capturedSnapshot, capturedFaceData);
+                            },
+                            releaseBuildResources);
+                } else {
+                    future = buildScheduler.build(capturedSnapshot, capturedFaceData, buildOptions(),
+                            null, releaseBuildResources);
+                }
+            } finally {
+                org.soutalab.facet.vulkan.FramePassTimings.end("stBuildIssue");
+            }
             pending.put(k, future);
             pendingSinceMillis.put(k, System.currentTimeMillis());
             pendingBuildGenerations.put(k, faceDataGeneration);
@@ -3291,7 +3294,10 @@ public final class FacetTerrainDriver {
      * switch): cancels it, and returns its buffers when it had already finished (F-7).
      * A build still in flight keeps its buffers until it completes; the scheduler's
      * completion guarantee returns them when the late completion is refused, so no
-     * discard path strands a checked-out {@link MeshBuffers} outside the pool.
+     * discard path strands a checked-out {@link MeshBuffers} outside the pool. The
+     * build's snapshot and raw neighbourhood are not released here either: cancellation
+     * completes the future immediately, and the scheduler's worker-release hook returns
+     * them only after the worker has finished reading them.
      */
     void discardPendingBuild(CompletableFuture<MeshBuffers> future) {
         if (future.cancel(false)) {
