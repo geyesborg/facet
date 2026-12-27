@@ -31,10 +31,12 @@ public abstract class GlStateManagerFogMixin {
         state.noteFeedEnable();
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             table().setFogEnabled(true);
-            VanillaStateRecord.fog(true);
         } else {
             state.enabled(true);
                     }
+        // The vanilla body is cancelled in every mode, so its field write is too: record
+        // outside the branch, like every other fog setter below.
+        VanillaStateRecord.fog(true);
         info.cancel();
     }
 
@@ -44,10 +46,12 @@ public abstract class GlStateManagerFogMixin {
         state.noteFeedDisable();
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             table().setFogEnabled(false);
-            VanillaStateRecord.fog(false);
         } else {
             state.enabled(false);
                     }
+        // The vanilla body is cancelled in every mode, so its field write is too: record
+        // outside the branch, like every other fog setter below.
+        VanillaStateRecord.fog(false);
         info.cancel();
     }
 

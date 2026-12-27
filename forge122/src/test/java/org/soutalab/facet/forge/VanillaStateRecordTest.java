@@ -50,9 +50,132 @@ class VanillaStateRecordTest {
         call(HOOKS, hook, args);
     }
 
+    // Process-wide state the hooks write, captured before each test and put back after it, so
+    // no other test in the same fork can observe this class's values (fog mode/density/start/end,
+    // the table's fog record, a texture name on unit 1, alpha ref, texture-2D enable, ...).
+    private boolean alphaTest, blend, depthTest, depthMask, cull, lighting, fog;
+    private int alphaFunc, srcFactor, dstFactor, srcFactorAlpha, dstFactorAlpha;
+    private int depthFunc, cullMode, shadeModel, activeTextureUnit, fogMode;
+    private float alphaRef, fogDensity, fogStart, fogEnd;
+    private float red, green, blue, alpha;
+    private boolean maskRed, maskGreen, maskBlue, maskAlpha;
+    private boolean[] light;
+    private int[] textureName;
+    private boolean[] texture2d;
+    private boolean tableFogEnabled, tableFogRadial;
+    private int tableFogMode;
+    private float tableFogDensity, tableFogStart, tableFogEnd;
+    private float tableFogRed, tableFogGreen, tableFogBlue, tableFogAlpha;
+
     @BeforeEach
+    void setUp() {
+        alphaTest = GlStateManager.alphaState.alphaTest.currentState;
+        alphaFunc = GlStateManager.alphaState.func;
+        alphaRef = GlStateManager.alphaState.ref;
+        blend = GlStateManager.blendState.blend.currentState;
+        srcFactor = GlStateManager.blendState.srcFactor;
+        dstFactor = GlStateManager.blendState.dstFactor;
+        srcFactorAlpha = GlStateManager.blendState.srcFactorAlpha;
+        dstFactorAlpha = GlStateManager.blendState.dstFactorAlpha;
+        depthTest = GlStateManager.depthState.depthTest.currentState;
+        depthMask = GlStateManager.depthState.maskEnabled;
+        depthFunc = GlStateManager.depthState.depthFunc;
+        cull = GlStateManager.cullState.cullFace.currentState;
+        cullMode = GlStateManager.cullState.mode;
+        lighting = GlStateManager.lightingState.currentState;
+        shadeModel = GlStateManager.activeShadeModel;
+        red = GlStateManager.colorState.red;
+        green = GlStateManager.colorState.green;
+        blue = GlStateManager.colorState.blue;
+        alpha = GlStateManager.colorState.alpha;
+        maskRed = GlStateManager.colorMaskState.red;
+        maskGreen = GlStateManager.colorMaskState.green;
+        maskBlue = GlStateManager.colorMaskState.blue;
+        maskAlpha = GlStateManager.colorMaskState.alpha;
+        activeTextureUnit = GlStateManager.activeTextureUnit;
+        light = new boolean[GlStateManager.lightState.length];
+        for (int i = 0; i < light.length; i++) light[i] = GlStateManager.lightState[i].currentState;
+        textureName = new int[GlStateManager.textureState.length];
+        texture2d = new boolean[GlStateManager.textureState.length];
+        for (int i = 0; i < textureName.length; i++) {
+            textureName[i] = GlStateManager.textureState[i].textureName;
+            texture2d[i] = GlStateManager.textureState[i].texture2DState.currentState;
+        }
+        fog = GlStateManager.fogState.fog.currentState;
+        fogMode = GlStateManager.fogState.mode;
+        fogDensity = GlStateManager.fogState.density;
+        fogStart = GlStateManager.fogState.start;
+        fogEnd = GlStateManager.fogState.end;
+        RenderStateTable table = RenderStateTable.current();
+        tableFogEnabled = table.fogEnabled();
+        tableFogMode = table.fogGlMode();
+        tableFogDensity = table.fogDensity();
+        tableFogStart = table.fogStart();
+        tableFogEnd = table.fogEnd();
+        tableFogRed = table.fogRed();
+        tableFogGreen = table.fogGreen();
+        tableFogBlue = table.fogBlue();
+        tableFogAlpha = table.fogAlpha();
+        tableFogRadial = table.fogRadialRequested();
+        startValues();
+    }
+
     @AfterEach
-    void startValues() {
+    void tearDown() {
+        // Reset Facet's table through the hooks first, then put the captured vanilla fields
+        // and table fog record back exactly as they were found.
+        startValues();
+        GlStateManager.alphaState.alphaTest.currentState = alphaTest;
+        GlStateManager.alphaState.func = alphaFunc;
+        GlStateManager.alphaState.ref = alphaRef;
+        GlStateManager.blendState.blend.currentState = blend;
+        GlStateManager.blendState.srcFactor = srcFactor;
+        GlStateManager.blendState.dstFactor = dstFactor;
+        GlStateManager.blendState.srcFactorAlpha = srcFactorAlpha;
+        GlStateManager.blendState.dstFactorAlpha = dstFactorAlpha;
+        GlStateManager.depthState.depthTest.currentState = depthTest;
+        GlStateManager.depthState.maskEnabled = depthMask;
+        GlStateManager.depthState.depthFunc = depthFunc;
+        GlStateManager.cullState.cullFace.currentState = cull;
+        GlStateManager.cullState.mode = cullMode;
+        GlStateManager.lightingState.currentState = lighting;
+        GlStateManager.activeShadeModel = shadeModel;
+        GlStateManager.colorState.red = red;
+        GlStateManager.colorState.green = green;
+        GlStateManager.colorState.blue = blue;
+        GlStateManager.colorState.alpha = alpha;
+        GlStateManager.colorMaskState.red = maskRed;
+        GlStateManager.colorMaskState.green = maskGreen;
+        GlStateManager.colorMaskState.blue = maskBlue;
+        GlStateManager.colorMaskState.alpha = maskAlpha;
+        GlStateManager.activeTextureUnit = activeTextureUnit;
+        for (int i = 0; i < light.length; i++) GlStateManager.lightState[i].currentState = light[i];
+        for (int i = 0; i < textureName.length; i++) {
+            GlStateManager.textureState[i].textureName = textureName[i];
+            GlStateManager.textureState[i].texture2DState.currentState = texture2d[i];
+        }
+        GlStateManager.fogState.fog.currentState = fog;
+        GlStateManager.fogState.mode = fogMode;
+        GlStateManager.fogState.density = fogDensity;
+        GlStateManager.fogState.start = fogStart;
+        GlStateManager.fogState.end = fogEnd;
+        RenderStateTable table = RenderStateTable.current();
+        // Mirror-sync depth keeps the restore from counting as a genuine fog feed.
+        table.beginFogMirrorSync();
+        try {
+            table.setFogEnabled(tableFogEnabled);
+            table.setFogParameter(0x0B65, tableFogMode);
+            table.setFogParameter(0x0B62, tableFogDensity);
+            table.setFogParameter(0x0B63, tableFogStart);
+            table.setFogParameter(0x0B64, tableFogEnd);
+            table.setFogParameter(0x855A, tableFogRadial ? 0x855B : 0x855C);
+            table.setFogColor(tableFogRed, tableFogGreen, tableFogBlue, tableFogAlpha);
+        } finally {
+            table.endFogMirrorSync();
+        }
+    }
+
+    private void startValues() {
         state("facet$setActiveTexture", GL_TEXTURE0);
         state("facet$disableAlpha");
         state("facet$alphaFunc", GL_ALWAYS, 0.0f);
