@@ -161,7 +161,9 @@ final class ClsScreen {
     private final List<Element> elements = new ArrayList<>();
     private final List<Factory> factories = new ArrayList<>();
     private final ArrayDeque<History> history = new ArrayDeque<>();
-    private final Map<String, ClsExpression> variables;
+    private final Map<String, ClsExpression> variables = new LinkedHashMap<>();
+    private final Map<String, ClsExpression> constants = new LinkedHashMap<>();
+    private Map<String, Object> constantValues;
     private final Map<String, Map<Integer, ClsExpression.Function>> functions = new HashMap<>();
     private final Map<String, ClsFont> fonts = new HashMap<>();
     private final List<String> tips;
@@ -206,7 +208,8 @@ final class ClsScreen {
             data.getAsJsonArray("renders").get(0).getAsJsonObject().addProperty("colour", "0xff222222");
         }
         checkIsReloading(data);
-        this.variables = expressions(data.get("variables"));
+        readDefinitions(data.get("constants"), true);
+        readDefinitions(data.get("variables"), false);
         readFunctions(data.get("functions"));
         String tipFile;
         try {
@@ -411,6 +414,42 @@ final class ClsScreen {
         return result;
     }
 
+    /**
+     * Reads a config {@code constants} or {@code variables} block. A
+     * {@code constant }, {@code const } or {@code variable } name prefix
+     * swaps the kind the block would otherwise give the entry, so the
+     * declared name is the part after the prefix. A prefixed entry whose
+     * remaining name is not a plain identifier is named in a warning and
+     * skipped instead of being stored under a name no expression can read.
+     */
+    private void readDefinitions(JsonElement data, boolean constantBlock) {
+        if (data == null || !data.isJsonObject()) return;
+        for (var entry : data.getAsJsonObject().entrySet()) {
+            String key = entry.getKey();
+            boolean constant = constantBlock;
+            String name = key;
+            if (key.startsWith("constant ")) {
+                constant = true;
+                name = key.substring("constant ".length());
+            } else if (key.startsWith("const ")) {
+                constant = true;
+                name = key.substring("const ".length());
+            } else if (key.startsWith("variable ")) {
+                constant = false;
+                name = key.substring("variable ".length());
+            }
+            if (!name.equals(key) && !PARAMETER_NAME.matcher(name).matches()) {
+                warn("invalid definition name: " + key);
+                continue;
+            }
+            try {
+                (constant ? constants : variables).put(name, expression(entry.getValue()));
+            } catch (IllegalArgumentException error) {
+                warn(error);
+            }
+        }
+    }
+
     private void readElements(JsonElement data, List<Element> target) {
         if (data == null || !data.isJsonArray()) return;
         int count = 0;
@@ -467,7 +506,21 @@ final class ClsScreen {
         env.put("time", progress.seconds());
         env.put("is_reloading", false);
         bars = progress.bars();
+        if (constantValues == null) {
+            // Constants evaluate once, on the first frame so builtins and
+            // functions resolve the same way they do for variables; a
+            // constant that fails there is warned once and not retried.
+            evaluate(constants, env);
+            constantValues = new HashMap<>();
+            for (String name : constants.keySet()) {
+                if (env.containsKey(name)) constantValues.put(name, env.get(name));
+            }
+        } else {
+            env.putAll(constantValues);
+        }
         evaluate(variables, env);
+        // A same-named variable must not move a constant between frames.
+        env.putAll(constantValues);
         Graphics2D g = frame.createGraphics();
         try {
             g.setColor(background);
