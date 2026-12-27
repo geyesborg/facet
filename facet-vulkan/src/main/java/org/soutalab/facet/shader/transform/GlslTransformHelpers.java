@@ -17,8 +17,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 public final class GlslTransformHelpers {
 
@@ -131,10 +129,6 @@ public final class GlslTransformHelpers {
     private static final Set<String> RESERVED_WORDS = Set.of(
             "sample", "subroutine", "common", "partition", "active", "filter", "resource", "patch"
     );
-    private static final Pattern RESERVED_WORD_PATTERN = Pattern.compile(
-            "\\b(" + String.join("|", RESERVED_WORDS) + ")\\b");
-    private static final Pattern TEXTURE_VAR_PATTERN = Pattern.compile(
-            "(?<![.\\w])\\btexture\\b(?!\\s*\\()");
 
     private GlslTransformHelpers() {
     }
@@ -144,46 +138,106 @@ public final class GlslTransformHelpers {
      * so GLSL 330+ parsers do not collide with the built-in {@code texture()} function.
      */
     public static String replaceTexture(String source) {
-        if (source == null || !source.contains("texture")) {
+        if (source == null) {
+            return null;
+        }
+        // One in-place scan instead of a contains guard, a regex find and a
+        // replaceAll rescan. The ruling is exactly the old pattern: the
+        // literal between ASCII word boundaries, not preceded by a dot, and
+        // not followed by optional regex whitespace and an opening paren.
+        // No match returns the source itself, as the find guard did.
+        StringBuilder out = null;
+        int copied = 0;
+        int from = 0;
+        while (true) {
+            int at = source.indexOf("texture", from);
+            if (at < 0) {
+                break;
+            }
+            int end = at + "texture".length();
+            boolean matches = (at == 0
+                    || (!isAsciiWordChar(source.charAt(at - 1)) && source.charAt(at - 1) != '.'))
+                    && (end == source.length() || !isAsciiWordChar(source.charAt(end)))
+                    && !isCallParenAfter(source, end);
+            if (matches) {
+                if (out == null) {
+                    out = new StringBuilder(source.length() + 16);
+                }
+                out.append(source, copied, at).append("iris_texture_var");
+                copied = end;
+                from = end;
+            } else {
+                from = at + 1;
+            }
+        }
+        if (out == null) {
             return source;
         }
-        // The contains guard passes almost every fragment shader (texture2D
-        // and friends contain the literal), and replaceAll then copied the
-        // whole source even when no bare texture variable matched. Find
-        // first and return the source itself when the pattern finds
-        // nothing, the same shape renameReservedWords below uses;
-        // replaceAll resets the matcher, so a matched source rewrites
-        // exactly as before.
-        Matcher m = TEXTURE_VAR_PATTERN.matcher(source);
-        if (!m.find()) {
-            return source;
+        return out.append(source, copied, source.length()).toString();
+    }
+
+    private static boolean isCallParenAfter(String source, int from) {
+        int at = from;
+        while (at < source.length() && isRegexWhitespace(source.charAt(at))) {
+            at++;
         }
-        return m.replaceAll("iris_texture_var");
+        return at < source.length() && source.charAt(at) == '(';
+    }
+
+    private static boolean isRegexWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == 0x0B || c == '\f' || c == '\r';
+    }
+
+    private static boolean isAsciiWordChar(char c) {
+        return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_';
     }
 
     public static String renameReservedWords(String source, int glslVersion) {
         if (source == null || glslVersion < 130) {
             return source;
         }
-        // Every alternative in RESERVED_WORD_PATTERN is one of these literals,
-        // so when none of them appears the pattern cannot match and the
-        // full-source regex scan can be skipped. When one does appear the
-        // original word-boundary pattern still decides.
-        boolean anyReservedLiteral = false;
-        for (String reserved : RESERVED_WORDS) {
-            if (source.contains(reserved)) {
-                anyReservedLiteral = true;
-                break;
+        // One in-place scan of whole ASCII word tokens instead of up to
+        // eight contains guards, a regex find and a replaceAll rescan.
+        // The ruling is exactly the old word-boundary pattern: a token
+        // renames only when the whole token is a reserved word, so longer
+        // identifiers and capitalised near-misses keep missing, and no
+        // match returns the source itself.
+        StringBuilder out = null;
+        int copied = 0;
+        int at = 0;
+        while (at < source.length()) {
+            if (!isAsciiWordChar(source.charAt(at))) {
+                at++;
+                continue;
+            }
+            int start = at;
+            while (at < source.length() && isAsciiWordChar(source.charAt(at))) {
+                at++;
+            }
+            if (isReservedWord(source, start, at)) {
+                if (out == null) {
+                    out = new StringBuilder(source.length() + 16);
+                }
+                out.append(source, copied, start).append(RESERVED_PREFIX)
+                        .append(source, start, at);
+                copied = at;
             }
         }
-        if (!anyReservedLiteral) {
+        if (out == null) {
             return source;
         }
-        Matcher m = RESERVED_WORD_PATTERN.matcher(source);
-        if (!m.find()) {
-            return source;
+        return out.append(source, copied, source.length()).toString();
+    }
+
+    private static boolean isReservedWord(String source, int start, int end) {
+        int length = end - start;
+        for (String reserved : RESERVED_WORDS) {
+            if (reserved.length() == length
+                    && source.regionMatches(start, reserved, 0, length)) {
+                return true;
+            }
         }
-        return m.replaceAll(RESERVED_PREFIX + "$1");
+        return false;
     }
 
     public static void restoreReservedWordsInTree(ParseTree node) {
