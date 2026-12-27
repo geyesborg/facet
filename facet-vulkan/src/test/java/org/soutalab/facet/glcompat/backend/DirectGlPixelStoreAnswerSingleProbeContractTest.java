@@ -71,6 +71,13 @@ class DirectGlPixelStoreAnswerSingleProbeContractTest {
         assertEquals(64, tracker.getInteger(GL_UNPACK_ROW_LENGTH));
         tracker.pixelStorei(GL_UNPACK_ROW_LENGTH, -7);
         assertEquals(-7, tracker.getInteger(GL_UNPACK_ROW_LENGTH));
+
+        // The ledger's sentinel default is itself recordable: a recorded
+        // Integer.MIN_VALUE answers as recorded, not as the initial.
+        tracker.pixelStorei(GL_UNPACK_ROW_LENGTH, Integer.MIN_VALUE);
+        assertEquals(Integer.MIN_VALUE, tracker.getInteger(GL_UNPACK_ROW_LENGTH));
+        tracker.pixelStorei(GL_PACK_ALIGNMENT, Integer.MIN_VALUE);
+        assertEquals(Integer.MIN_VALUE, tracker.getInteger(GL_PACK_ALIGNMENT));
     }
 
     @Test
