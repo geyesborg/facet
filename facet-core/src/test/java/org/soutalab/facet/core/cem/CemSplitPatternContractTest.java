@@ -7,14 +7,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import org.junit.jupiter.api.Test;
 
 /**
- * Perf seat 168 (under #1822): {@code CemModelParser} recompiled its two
- * constant split patterns on every call through inline
- * {@code String.split} sites — twice in {@code resolveJpmPath} per
- * external {@code .jpm} reference (the same string split for the
- * {@code ..} scan and again for the segment walk, now one split reused
- * for both) and twice in {@code resolvePartPath} per hierarchical
- * part-path lookup. They are now shared {@code static final} patterns
- * compiled from exactly the same text, applied by
+ * Perf seat 414 (under #1822): {@code CemModelParser}'s slash/colon
+ * helpers ran the compiled patterns' Matcher/list/regex split on every
+ * external {@code .jpm} reference and every hierarchical part-path
+ * lookup while parsing CEM models. The segments are now scanned in
+ * place in two passes (count, then fill an exact-sized array) by
  * {@code splitSlashKeepTrailing} / {@code splitColonKeepTrailing}.
  * Every case pins the exact old limit -1 rulings: leading, doubled and
  * trailing separators keep their empty segments, and a string with no

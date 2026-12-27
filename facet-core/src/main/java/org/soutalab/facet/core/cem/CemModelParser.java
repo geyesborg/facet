@@ -9,7 +9,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 /**
  * Parses G5 CEM {@code .jem} files (and referenced {@code .jpm} part models) into a validated
@@ -27,24 +26,45 @@ public final class CemModelParser {
 
     private static final ResourceLoader NO_RESOURCES = path -> null;
 
-    // Perf seat 168 (under #1822): the four constant split sites below
-    // (two in resolveJpmPath per external .jpm reference, two in
-    // resolvePartPath per hierarchical part-path lookup) recompiled
-    // their pattern on every call through String.split. They now share
-    // these patterns, compiled from exactly the same text; the helpers
-    // keep the limit -1 ruling, so leading, doubled and trailing
-    // separators keep their empty segments exactly as before.
-    private static final Pattern SLASH_SPLIT_PATTERN = Pattern.compile("/");
-    private static final Pattern COLON_SPLIT_PATTERN = Pattern.compile(":");
+    // Perf seat 414 (under #1822): these helpers ran the compiled
+    // patterns' Matcher/list/regex split on every external .jpm
+    // reference (resolveJpmPath) and every hierarchical part-path
+    // lookup (resolvePartPath) while parsing CEM models. The segments
+    // are now scanned in place in two passes (count, then fill an
+    // exact-sized array), so the only allocations left are the result
+    // array and its segment strings. The limit -1 ruling is kept
+    // exactly: leading, doubled and trailing separators keep their
+    // empty segments, and a string with no separator (or an empty
+    // one) stays a single segment.
 
     /** Keep-trailing slash split, exactly as {@code String.split("/", -1)} ruled. */
     static String[] splitSlashKeepTrailing(String path) {
-        return SLASH_SPLIT_PATTERN.split(path, -1);
+        return splitKeepTrailing(path, '/');
     }
 
     /** Keep-trailing colon split, exactly as {@code String.split(":", -1)} ruled. */
     static String[] splitColonKeepTrailing(String partPath) {
-        return COLON_SPLIT_PATTERN.split(partPath, -1);
+        return splitKeepTrailing(partPath, ':');
+    }
+
+    private static String[] splitKeepTrailing(String value, char separator) {
+        int count = 1;
+        for (int i = 0; i < value.length(); i++) {
+            if (value.charAt(i) == separator) {
+                count++;
+            }
+        }
+        String[] segments = new String[count];
+        int segment = 0;
+        int start = 0;
+        for (int i = 0; i < value.length(); i++) {
+            if (value.charAt(i) == separator) {
+                segments[segment++] = value.substring(start, i);
+                start = i + 1;
+            }
+        }
+        segments[segment] = value.substring(start);
+        return segments;
     }
 
     private CemModelParser() {}
