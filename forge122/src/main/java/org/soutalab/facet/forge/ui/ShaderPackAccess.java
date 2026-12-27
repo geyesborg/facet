@@ -92,7 +92,6 @@ public final class ShaderPackAccess {
         failedFingerprintLastCheckNanos = 0L;
         lastSaveFailure = null;
         FacetTerrainDriver.setPackBlockSettings(null);
-        FacetTerrainDriver.setPackVertexRequirements(null);
     }
 
     public static synchronized FacetConfig config() {
