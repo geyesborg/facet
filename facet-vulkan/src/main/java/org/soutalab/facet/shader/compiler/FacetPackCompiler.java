@@ -80,6 +80,12 @@ import java.util.Optional;
 import java.util.Set;
 
 public final class FacetPackCompiler {
+    private volatile String loadStage = "Reading shaders";
+
+    public String loadStage() {
+        return loadStage;
+    }
+
 
     /**
      * How far the first-person hand's depth is squeezed towards the middle of the
@@ -353,6 +359,7 @@ public final class FacetPackCompiler {
                 : capabilities;
         PackCompilerCapabilities.setActive(caps);
 
+        loadStage = "Reading shaders";
         ShaderPack pack = new ShaderPack(
                 shadersRoot,
                 optionOverrides == null ? Collections.emptyMap() : optionOverrides,
@@ -376,6 +383,7 @@ public final class FacetPackCompiler {
         this.activeStateVariants = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.stateSpec", true)
                 ? new PackStateVariants() : null;
 
+        loadStage = "Preparing shaders";
         ProgramSet programSet = pack.getProgramSet(dimensionName == null ? "overworld" : dimensionName);
         PackDirectives directives = programSet.getPackDirectives();
         ProgramFallbackResolver resolver = new ProgramFallbackResolver(programSet);
@@ -568,6 +576,7 @@ public final class FacetPackCompiler {
         // PROGRAM_COMPILE_POOL and merge here in patch order (q-0501).
         boolean programParallel = org.soutalab.facet.core.FacetDebugFlags
                 .probeBool("facet.pack.programParallel", true);
+        loadStage = "Compiling terrain shaders";
         List<java.util.concurrent.Future<TerrainCompiled>> terrainFutures = new ArrayList<>();
         for (TerrainPatch patch : terrainPatches) {
             TerrainPassKind kind = patch.kind();
@@ -666,6 +675,7 @@ public final class FacetPackCompiler {
                 terrainPrograms, combinedReqs, uniformPacker, frameState);
 
         Map<String, NonTerrainProgramCatalog.ProgramSpec> nonTerrainSpecs = new LinkedHashMap<>();
+        loadStage = "Compiling object shaders";
         List<java.util.concurrent.Future<CatalogCompiled>> catalogFutures = new ArrayList<>();
         for (CatalogPatch patch : catalogPatches) {
             ProgramId id = patch.id();
@@ -735,6 +745,7 @@ public final class FacetPackCompiler {
         }
         NonTerrainProgramCatalog nonTerrainCatalog = new NonTerrainProgramCatalog(nonTerrainSpecs);
 
+        loadStage = "Building shader passes";
         // 4. Ordered pass graph (PackExecutionPlan)
         Set<String> renderTargetNames = new LinkedHashSet<>();
         Set<String> singleMipTargets = new LinkedHashSet<>();
