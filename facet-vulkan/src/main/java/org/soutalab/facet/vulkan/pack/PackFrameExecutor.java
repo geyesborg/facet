@@ -6243,6 +6243,18 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     /**
+     * Puts the view a saved chain draws into under the retirement check, next to the views it samples.
+     * The chain's key names the view by handle, and a driver may reuse a destroyed view's handle for a
+     * new image: without this, a chain saved before a swapchain rebuild could match the new image and
+     * replay its draws into the destroyed one.
+     */
+    private void noteChainOutputView(long view) {
+        if (view != 0L) {
+            graphLiveHandles.add(view);
+        }
+    }
+
+    /**
      * Drops one seat's variants; their pool sets are orphaned and
      * reclaimed at the next pool retire. Returns whether any live variant
      * was dropped. The seat's handles stay in {@link #graphLiveHandles}
@@ -8581,6 +8593,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         entry.graphEpoch = graphPoolRetires;
         entry.stateBucketOrdinal = bucketOrd;
         entry.swapchainColorView = scView;
+        noteChainOutputView(scView);
         entry.swapchainWidth = scW;
         entry.swapchainHeight = scH;
         entry.swapchainColorFormat = scFmt;
