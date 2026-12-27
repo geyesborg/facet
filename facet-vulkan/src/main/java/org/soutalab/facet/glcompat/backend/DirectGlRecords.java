@@ -70,10 +70,17 @@ final class DirectGlRecords {
          * The recorded texture parameters, keyed by pname. Primitive maps: pnames
          * are GL enums far outside the Integer cache and values are plain int/float,
          * so boxed entries allocated per parameter set and per sampler-state read.
-         * Absent pnames answer 0 / 0f, the maps' default return values; the seats
-         * that must tell absent from a recorded 0 ask {@code containsKey} on a
-         * zero answer (the sampler cross-ledger fallback) or first (the
-         * max-level forward).
+         * Absent int pnames answer 0, the int map's default return value; the
+         * seats that must tell absent from a recorded 0 ask
+         * {@code containsKey} on a zero answer (the max-level forward). The
+         * float map's default return value is NaN instead (constructor
+         * below): {@code floatParamOr} tells absence by it, with a
+         * {@code containsKey} check on that one answer so a recorded NaN
+         * still answers as recorded. The other readers of the float ledger
+         * ask {@code getOrDefault(pname, 0f)}, whose boxed containsKey + get
+         * never reads the default return value, so their answers do not
+         * move; the sampler record's float ledger keeps the 0f default its
+         * cross-ledger readers rely on.
          */
         final it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap intParams =
                 new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();
@@ -82,6 +89,10 @@ final class DirectGlRecords {
         // GL_TEXTURE_BORDER_COLOR is the one four-component texture pname (#2760); the
         // float spelling is carried to sampler creation, as the sampler record's is.
         float[] borderColor;
+
+        Texture() {
+            this.floatParams.defaultReturnValue(Float.NaN);
+        }
     }
 
     static final class Buffer {
