@@ -130,9 +130,12 @@ public interface PackSpirvCompiler {
             return null;
         }
         java.util.regex.Matcher m = FRAG_LAYOUT_OUT_LOC_PATTERN.matcher(loweredFragment);
-        StringBuilder out = new StringBuilder(loweredFragment.length());
+        // The builder (and its source-length backing array) is only built
+        // at the first output actually stripped: a source whose dead
+        // locations match nothing returns null below and never pays for
+        // a copy buffer it would only throw away.
+        StringBuilder out = null;
         int lastEnd = 0;
-        boolean strippedAny = false;
         while (m.find()) {
             int loc = Integer.parseInt(m.group(1));
             if (!deadOutputLocations.contains(loc)) {
@@ -151,11 +154,13 @@ public interface PackSpirvCompiler {
             if (bracket >= 0 && (semi < 0 || bracket < semi)) {
                 continue; // Array fragment output spans multiple locations: keep conservatively.
             }
+            if (out == null) {
+                out = new StringBuilder(loweredFragment.length());
+            }
             out.append(loweredFragment, lastEnd, m.start());
             lastEnd = m.end();
-            strippedAny = true;
         }
-        if (!strippedAny) {
+        if (out == null) {
             return null;
         }
         out.append(loweredFragment, lastEnd, loweredFragment.length());
@@ -197,9 +202,11 @@ public interface PackSpirvCompiler {
         java.util.Set<Integer> required = requiredOutputLocations == null
                 ? java.util.Set.of() : requiredOutputLocations;
         java.util.regex.Matcher m = VERT_LAYOUT_OUT_PATTERN.matcher(loweredVertex);
-        StringBuilder out = new StringBuilder(loweredVertex.length());
+        // Lazy for the same reason as stripDeadFragOutputs: a source with
+        // nothing to strip returns null and must not first allocate a
+        // source-length copy buffer.
+        StringBuilder out = null;
         int lastEnd = 0;
-        boolean strippedAny = false;
         while (m.find()) {
             int loc = Integer.parseInt(m.group(1));
             String typeToken = m.group(2);
@@ -222,13 +229,15 @@ public interface PackSpirvCompiler {
                 }
             }
             if (!keep) {
+                if (out == null) {
+                    out = new StringBuilder(loweredVertex.length());
+                }
                 out.append(loweredVertex, lastEnd, m.start());
                 out.append(typeToken);
                 lastEnd = m.end();
-                strippedAny = true;
             }
         }
-        if (!strippedAny) {
+        if (out == null) {
             return null;
         }
         out.append(loweredVertex, lastEnd, loweredVertex.length());
