@@ -396,6 +396,7 @@ class HudCacheRuntimeContractTest {
     @Test
     void depthLiveNoneGroupsAreSplitByCallerKey() {
         HudCacheRuntime.configure(true, 20);
+        HudCacheRuntime.setCallerCensusForTest(true);
         int site = HudCacheRuntime.currentSiteTag(false, false);
         // (a) a mod HUD hook: an event-bus dispatch frame is on the stack.
         HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, false,
@@ -422,6 +423,55 @@ class HudCacheRuntimeContractTest {
         assertTrue(line.contains(
                 "depthLiveNoneByCaller=XaeroMinimap@EVENTBUS:2,GuiIngameForge@FORGE_DIRECT:1"
                         + ",UNKNOWN@DIRECT:1"), line);
+    }
+
+    @Test
+    void callerCensusIsOptInAndDefaultPathBuildsNoKey() {
+        HudCacheRuntime.configure(true, 20);
+        HudCacheRuntime.setCallerCensusForTest(false);
+        int site = HudCacheRuntime.currentSiteTag(false, false);
+        // Cache on, gui section open, no element window: the caller census' eligible seat.
+        String key = HudCacheRuntime.currentCallerKey(true, HudCacheRuntime.NO_ELEMENT);
+        assertEquals("UNKNOWN@DIRECT", key);
+        ThreadMXBean mx = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+        long tid = Thread.currentThread().threadId();
+        int rounds = 100_000;
+        int drifted = 0;
+        long before = mx.getThreadAllocatedBytes(tid);
+        for (int i = 0; i < rounds; i++) {
+            if (HudCacheRuntime.currentCallerKey(true, HudCacheRuntime.NO_ELEMENT) != key) {
+                drifted++;
+            }
+        }
+        long allocated = mx.getThreadAllocatedBytes(tid) - before;
+        assertEquals(0, drifted, "the default caller key must stay the stable constant");
+        assertTrue(allocated < rounds,
+                "the default caller key must not walk the stack or allocate, allocated " + allocated);
+        // Recording the stable key is gated too: the site split advances, the caller split does not.
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, false,
+                HudCacheRuntime.NO_ELEMENT, site, key);
+        assertEquals(1L, HudCacheRuntime.groupsDepthLiveNoneForSite(site));
+        assertEquals(0L, HudCacheRuntime.groupsDepthLiveNoneForCaller(key));
+        assertTrue(HudCacheRuntime.hudCacheLine().contains("depthLiveNoneByCaller= groupsMask="));
+    }
+
+    @Test
+    void armedCallerCensusSnapshotsStackAndRecordsCallerBreakdown() {
+        HudCacheRuntime.configure(true, 20);
+        HudCacheRuntime.setCallerCensusForTest(true);
+        String key = HudCacheRuntime.currentCallerKey(true, HudCacheRuntime.NO_ELEMENT);
+        assertEquals("HudCacheRuntimeContractTest@DIRECT", key);
+        int site = HudCacheRuntime.currentSiteTag(false, false);
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, false,
+                HudCacheRuntime.NO_ELEMENT, site, key);
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH, false,
+                HudCacheRuntime.NO_ELEMENT, site, key);
+        assertEquals(2L, HudCacheRuntime.groupsDepthLiveNoneForCaller(key));
+        String line = HudCacheRuntime.hudCacheLine();
+        assertTrue(line.contains("depthLiveNoneByCaller=" + key + ":2"), line);
+        // The disabled-cache seat still returns null without walking while the census is armed.
+        HudCacheRuntime.configure(false, 20);
+        assertNull(HudCacheRuntime.currentCallerKey(true, HudCacheRuntime.NO_ELEMENT));
     }
 
     @Test
@@ -504,8 +554,10 @@ class HudCacheRuntimeContractTest {
     void callerKeyIsOnlySnapshottedForGroupsTheCensusFiles() {
         // The recorder asks at every group open, world groups included, and the cache is on by
         // default: a stack walk there allocated about a third of the client thread's garbage in a
-        // scene with burning mobs. Only a gui group that no element window names reads the key.
+        // scene with burning mobs. Groups outside the gui section or already named by an element
+        // window are skipped without a walk even when the caller census is armed.
         HudCacheRuntime.configure(true, 20);
+        HudCacheRuntime.setCallerCensusForTest(false);
         assertNotNull(HudCacheRuntime.currentCallerKey(true, HudCacheRuntime.NO_ELEMENT));
         int named = 0;
         for (int i = 0; i < 20_000; i++) {
