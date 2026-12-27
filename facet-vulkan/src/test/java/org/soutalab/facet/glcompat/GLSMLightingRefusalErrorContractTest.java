@@ -176,7 +176,12 @@ final class GLSMLightingRefusalErrorContractTest {
         // GL_LIGHT7, GL_BACK, a 1-component and a 3-component pname.
         FloatBuffer one = FloatBuffer.allocate(1);
         GLSMLighting.glGetLight(GL11.GL_LIGHT7, GL11.GL_SPOT_CUTOFF, one);
+        // Heap buffers included: the vector writes must answer them, not
+        // write through a native address a heap buffer does not have.
         GLSMLighting.glGetMaterial(GL11.GL_BACK, GL11.GL_COLOR_INDEXES, FloatBuffer.allocate(3));
+        GLSMLighting.glGetLight(GL11.GL_LIGHT0, GL11.GL_AMBIENT, FloatBuffer.allocate(4));
+        GLSMLighting.glGetLight(GL11.GL_LIGHT0, GL11.GL_SPOT_DIRECTION, FloatBuffer.allocate(3));
+        GLSMLighting.glGetMaterial(GL11.GL_FRONT, GL11.GL_DIFFUSE, FloatBuffer.allocate(4));
         GLSMLighting.glGetMaterial(GL11.GL_FRONT, GL11.GL_SHININESS, IntBuffer.allocate(1));
         assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
                 "valid getter boundaries record no error");

@@ -181,6 +181,20 @@ public final class GLSMLighting {
         return validColorControl(Math.round(value));
     }
 
+    // Component puts, not Vector.get(position, buffer): JOML's buffer
+    // write goes through Unsafe at the buffer's native address, which is
+    // 0 for a heap buffer, so a valid heap-buffer query segfaulted the
+    // JVM instead of answering. Puts answer heap and direct alike.
+    private static void putVector(FloatBuffer params, org.joml.Vector4f value) {
+        int at = params.position();
+        params.put(at, value.x).put(at + 1, value.y).put(at + 2, value.z).put(at + 3, value.w);
+    }
+
+    private static void putVector(FloatBuffer params, org.joml.Vector3f value) {
+        int at = params.position();
+        params.put(at, value.x).put(at + 1, value.y).put(at + 2, value.z);
+    }
+
     public static void glGetMaterial(int face, int pname, FloatBuffer params) {
         rejectExitCapture();
         // An invalid face (GL_FRONT_AND_BACK included: it is a setter face,
@@ -197,12 +211,12 @@ public final class GLSMLighting {
         final MaterialStateStack state = face == GL11.GL_FRONT ? ctx().frontMaterial : ctx().backMaterial;
 
         switch (pname) {
-            case GL11.GL_AMBIENT -> state.ambient.get(params.position(), params);
-            case GL11.GL_DIFFUSE -> state.diffuse.get(params.position(), params);
-            case GL11.GL_SPECULAR -> state.specular.get(params.position(), params);
-            case GL11.GL_EMISSION -> state.emission.get(params.position(), params);
+            case GL11.GL_AMBIENT -> putVector(params, state.ambient);
+            case GL11.GL_DIFFUSE -> putVector(params, state.diffuse);
+            case GL11.GL_SPECULAR -> putVector(params, state.specular);
+            case GL11.GL_EMISSION -> putVector(params, state.emission);
             case GL11.GL_SHININESS -> params.put(params.position(), state.shininess);
-            case GL11.GL_COLOR_INDEXES -> state.colorIndexes.get(params.position(), params);
+            case GL11.GL_COLOR_INDEXES -> putVector(params, state.colorIndexes);
             default -> recordRefusal();
         }
     }
@@ -233,11 +247,11 @@ public final class GLSMLighting {
         }
         final LightStateStack state = ctx().lightDataStates[light - GL11.GL_LIGHT0];
         switch (pname) {
-            case GL11.GL_AMBIENT -> state.ambient.get(params.position(), params);
-            case GL11.GL_DIFFUSE -> state.diffuse.get(params.position(), params);
-            case GL11.GL_SPECULAR -> state.specular.get(params.position(), params);
-            case GL11.GL_POSITION -> state.position.get(params.position(), params);
-            case GL11.GL_SPOT_DIRECTION -> state.spotDirection.get(params.position(), params);
+            case GL11.GL_AMBIENT -> putVector(params, state.ambient);
+            case GL11.GL_DIFFUSE -> putVector(params, state.diffuse);
+            case GL11.GL_SPECULAR -> putVector(params, state.specular);
+            case GL11.GL_POSITION -> putVector(params, state.position);
+            case GL11.GL_SPOT_DIRECTION -> putVector(params, state.spotDirection);
             case GL11.GL_SPOT_EXPONENT -> params.put(params.position(), state.spotExponent);
             case GL11.GL_SPOT_CUTOFF -> params.put(params.position(), state.spotCutoff);
             case GL11.GL_CONSTANT_ATTENUATION -> params.put(params.position(), state.constantAttenuation);
