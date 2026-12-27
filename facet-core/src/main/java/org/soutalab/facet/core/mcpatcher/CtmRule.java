@@ -143,6 +143,26 @@ public record CtmRule(
         return true;
     }
 
+    /**
+     * Whether a {@code faces=} token is one of the ten honoured face
+     * names, ASCII case-insensitively. Dispatch on the token length
+     * so only the names of that length are compared, instead of
+     * trying all ten on every token. No name contains k, so the
+     * Kelvin fold cannot reach one and lookalikes still miss.
+     */
+    private static boolean knownFace(String face) {
+        return switch (face.length()) {
+            case 2 -> asciiEqualsIgnoreCase("up", face);
+            case 3 -> asciiEqualsIgnoreCase("all", face) || asciiEqualsIgnoreCase("top", face);
+            case 4 -> asciiEqualsIgnoreCase("down", face) || asciiEqualsIgnoreCase("east", face)
+                    || asciiEqualsIgnoreCase("west", face);
+            case 5 -> asciiEqualsIgnoreCase("sides", face) || asciiEqualsIgnoreCase("north", face)
+                    || asciiEqualsIgnoreCase("south", face);
+            case 6 -> asciiEqualsIgnoreCase("bottom", face);
+            default -> false;
+        };
+    }
+
     // Package-private so the contract test can pin the split rulings.
     // tokens() splits on ASCII whitespace runs for every token-list
     // key (tiles/weights/connect/matchTiles/matchBlocks/faces/biomes/
@@ -642,16 +662,7 @@ public record CtmRule(
                 // the plain i in sides, and fullwidth/long-s
                 // spellings likewise stay unrecognised, exactly as
                 // the lower-cased switch ruled them.
-                if (!asciiEqualsIgnoreCase("all", face)
-                        && !asciiEqualsIgnoreCase("sides", face)
-                        && !asciiEqualsIgnoreCase("top", face)
-                        && !asciiEqualsIgnoreCase("bottom", face)
-                        && !asciiEqualsIgnoreCase("up", face)
-                        && !asciiEqualsIgnoreCase("down", face)
-                        && !asciiEqualsIgnoreCase("north", face)
-                        && !asciiEqualsIgnoreCase("south", face)
-                        && !asciiEqualsIgnoreCase("east", face)
-                        && !asciiEqualsIgnoreCase("west", face)) {
+                if (!knownFace(face)) {
                     return "faces= has an unrecognised face '" + face + "'";
                 }
             }

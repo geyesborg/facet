@@ -88,4 +88,15 @@ class CtmFaceNameScanContractTest {
         assertTrue(CtmResolver.faceMatches(ruleWithFaces("\u0130"), "i\u0307"));
         assertFalse(CtmResolver.faceMatches(ruleWithFaces("\u0130"), "i"));
     }
+
+    @Test
+    void sameLengthNearMissesStillMiss() {
+        for (String bad : new String[] {"nortx", "sidex", "botton", "dowm", "wesx"}) {
+            assertNotNull(refusal(bad), bad);
+        }
+        assertFalse(CtmResolver.faceMatches(ruleWithFaces("west"), "east"));
+        assertFalse(CtmResolver.faceMatches(ruleWithFaces("sides"), "down"));
+        assertTrue(CtmResolver.faceMatches(ruleWithFaces("west"), "west"));
+    }
+
 }
