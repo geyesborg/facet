@@ -75,7 +75,12 @@ public record ScannedCtmRule(
         if (!rule.matchBlocks().isEmpty()) {
             return rule.matchBlocks();
         }
-        return inferredMatchBlocks;
+        // A null inferred table stays null through its accessor, as
+        // pinned, but it names no blocks: returning it raw here made
+        // every match check below (matchesTile's isEmpty, the
+        // matchesBlock/blockPropertiesMatch iterations) die unnamed
+        // on an entry the constructor accepts. Read it as empty.
+        return inferredMatchBlocks == null ? List.of() : inferredMatchBlocks;
     }
 
     public boolean matchesTile(String tileName) {
