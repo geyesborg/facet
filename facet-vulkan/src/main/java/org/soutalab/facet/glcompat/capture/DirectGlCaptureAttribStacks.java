@@ -4,7 +4,9 @@ import static org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.GL_DEPTH_
 import static org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.setCapability;
 import static org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.sharedEnabled;
 import static org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.vulkanBackend;
+import static org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR;
 
+import org.lwjgl.opengl.GL11;
 import org.soutalab.facet.glcompat.GLSMDraws;
 import org.soutalab.facet.glcompat.GLStateManager;
 import org.soutalab.facet.vulkan.FramebufferViewportState;
@@ -152,6 +154,10 @@ final class DirectGlCaptureAttribStacks {
         stub.attribPushes++;
         stub.noteAttribMask(mask);
         if (!GlsmAttribStacks.current().pushServer(snapshot)) {
+            // A push past the stack bound is GL_STACK_OVERFLOW with the
+            // stack unchanged; counting it in the census alone left
+            // glGetError reporting GL_NO_ERROR.
+            EXECUTOR.recordError(GL11.GL_STACK_OVERFLOW);
             stub.attribOverflow++;
             return;
         }
@@ -164,6 +170,9 @@ final class DirectGlCaptureAttribStacks {
         }
         LegacyAttribSnapshot snapshot = GlsmAttribStacks.current().popServer();
         if (snapshot == null) {
+            // A pop with nothing pushed is GL_STACK_UNDERFLOW with nothing
+            // restored, not just a census count.
+            EXECUTOR.recordError(GL11.GL_STACK_UNDERFLOW);
             stub.attribUnmatchedPops++;
             return;
         }
@@ -334,9 +343,14 @@ final class DirectGlCaptureAttribStacks {
         if (stub == null) {
             return;
         }
-        GlsmAttribStacks.current().pushClient(new long[] {vertexPointerRecord().size, vertexPointerRecord().type,
+        if (!GlsmAttribStacks.current().pushClient(new long[] {vertexPointerRecord().size, vertexPointerRecord().type,
                 vertexPointerRecord().stride, vertexPointerRecord().offset, GlsmEnableState.current().enabled(0x8074) ? 1 : 0,
-                vertexPointerRecord().normalized ? 1L : 0L, vertexPointerRecord().integer ? 1L : 0L});
+                vertexPointerRecord().normalized ? 1L : 0L, vertexPointerRecord().integer ? 1L : 0L})) {
+            // A push past the client stack bound is GL_STACK_OVERFLOW with
+            // the stack unchanged; dropping it silently left glGetError at
+            // GL_NO_ERROR.
+            EXECUTOR.recordError(GL11.GL_STACK_OVERFLOW);
+        }
     }
 
     static void popClientAttrib() {
@@ -346,6 +360,9 @@ final class DirectGlCaptureAttribStacks {
         }
         long[] saved = GlsmAttribStacks.current().popClient();
         if (saved == null) {
+            // A pop with nothing pushed is GL_STACK_UNDERFLOW with the
+            // client pointer record unchanged.
+            EXECUTOR.recordError(GL11.GL_STACK_UNDERFLOW);
             return;
         }
         vertexPointerRecord().size = (int) saved[0];
