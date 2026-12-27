@@ -48,7 +48,11 @@ public class TextureBinding implements ISettableState<TextureBinding> {
     public boolean sameAs(Object state) {
         if (this == state) return true;
         if (!(state instanceof TextureBinding textureBinding)) return false;
-        return binding == textureBinding.binding;
+        // The target is part of the frozen state set()/copy() carry: a unit
+        // unbound on one target (0, GL_TEXTURE_2D) is not the same state as
+        // one cleared with no target (0, 0), and slotChanged() must see the
+        // difference or a stack restore is skipped with the wrong target.
+        return binding == textureBinding.binding && target == textureBinding.target;
     }
     @Override
     public TextureBinding copy() {
