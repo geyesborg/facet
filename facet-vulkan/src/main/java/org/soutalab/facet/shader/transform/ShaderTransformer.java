@@ -519,7 +519,23 @@ public class ShaderTransformer {
         if (negotiation.isError()) {
             throw new IllegalStateException(negotiation.error());
         }
-        return version.replaceFirst("#version " + required + " core");
+        return replaceVersionDirective(source, version.start(), version.end(), required);
+    }
+
+    // Package-private for the contract test. The caller already found the
+    // first #version match, so splice the hoisted directive in at its
+    // bounds instead of Matcher.replaceFirst rescanning the source from
+    // the start and re-running the regex engine per hoisted stage. The
+    // replacement is the same literal text replaceFirst inserted (it
+    // holds no group references or escapes for appendReplacement to
+    // interpret), the profile word the pattern consumed is replaced
+    // with it, and everything outside the match is copied once.
+    static String replaceVersionDirective(String source, int matchStart, int matchEnd, int required) {
+        return new StringBuilder(source.length() + 16)
+                .append(source, 0, matchStart)
+                .append("#version ").append(required).append(" core")
+                .append(source, matchEnd, source.length())
+                .toString();
     }
 
     private static void doTransform(Transformer transformer, Patch patchType, Parameters parameters, int versionInt) {
