@@ -212,9 +212,13 @@ final class CustomColorTableSwap {
                 failures.add("map index " + i + " restore (" + e + ")");
             }
         }
+        boolean dyeChanged = false;
         EnumDyeColor[] dyes = EnumDyeColor.values();
         for (int i = 0; i < capturedDye.length && i < dyes.length; i++) {
             try {
+                if (dyeColorValue.getInt(dyes[i]) != capturedDye[i]) {
+                    dyeChanged = true;
+                }
                 dyeColorValue.setInt(dyes[i], capturedDye[i]);
                 float[] captured = capturedDyeComponents[i];
                 float[] live = (float[]) dyeComponents.get(dyes[i]);
@@ -223,10 +227,15 @@ final class CustomColorTableSwap {
                             Math.min(captured.length, live.length));
                 }
             } catch (ReflectiveOperationException | RuntimeException e) {
+                dyeChanged = true;
                 failures.add("dye metadata " + i + " restore (" + e + ")");
             }
         }
-        invalidateBannerCaches();
+        // Only a table that actually moved can make a cached banner texture stale: a reload with no
+        // dye swap must not evict and re-decode every cached banner/shield texture.
+        if (dyeChanged) {
+            invalidateBannerCaches();
+        }
         return failures;
     }
 
