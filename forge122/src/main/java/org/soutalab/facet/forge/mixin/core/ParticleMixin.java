@@ -120,7 +120,8 @@ public abstract class ParticleMixin {
         float f5 = (float) (this.prevPosX + (this.posX - this.prevPosX) * partialTicks - interpPosX);
         float f6 = (float) (this.prevPosY + (this.posY - this.prevPosY) * partialTicks - interpPosY);
         float f7 = (float) (this.prevPosZ + (this.posZ - this.prevPosZ) * partialTicks - interpPosZ);
-        int i = facet$brightness((Particle) (Object) this, partialTicks, this.posX, this.posY, this.posZ);
+        int i = facet$brightness((Particle) (Object) this, this.world, partialTicks,
+                this.posX, this.posY, this.posZ);
         int j = i >> 16 & 65535;
         int k = i & 65535;
         float[] b = facet$basis;
@@ -207,23 +208,25 @@ public abstract class ParticleMixin {
      * when a subclass overrides brightness.
      */
     @org.spongepowered.asm.mixin.Unique
-    private static int facet$brightness(Particle self, float partialTicks, double posX, double posY, double posZ) {
+    private static int facet$brightness(Particle self, World world, float partialTicks,
+            double posX, double posY, double posZ) {
         if (!FACET_DEFAULT_BRIGHTNESS.get(self.getClass())) {
             return self.getBrightnessForRender(partialTicks);
         }
         // Lookup/store split, not getOrCompute with a capturing supplier: the supplier would
-        // allocate per particle per render pass, on cache hits too.
+        // allocate per particle per render pass, on cache hits too. The world and dimension
+        // ride along so a mid-tick world/dimension switch cannot serve the old world's light.
         org.soutalab.facet.impl.render.particle.FacetParticleLightCache cache =
                 FacetRenderSettings.particleLightCache();
         int bx = MathHelper.floor(posX);
         int by = MathHelper.floor(posY);
         int bz = MathHelper.floor(posZ);
-        int cached = cache.lookup(bx, by, bz);
+        int cached = cache.lookup(world, bx, by, bz);
         if (cached != org.soutalab.facet.impl.render.particle.FacetParticleLightCache.MISS) {
             return cached;
         }
         int brightness = self.getBrightnessForRender(partialTicks);
-        cache.store(bx, by, bz, brightness);
+        cache.store(world, bx, by, bz, brightness);
         return brightness;
     }
 }

@@ -5,6 +5,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntSupplier;
 
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import net.minecraft.world.World;
 
 /**
  * Per-tick thread-safe spatial light cache for particles (issue #429 section 12).
@@ -13,6 +14,12 @@ import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
  * (explosions, farms, rain, portals) place dozens of particles in the same block cell, paying redundant chunk
  * and lightmap lookups. This cache memoises packed lightmap values keyed by integer block coordinates for the
  * duration of one client tick and clears cleanly at {@link #advanceTick()}.
+ * <p>
+ * World/dimension safety: each stripe also remembers the world identity and dimension its entries belong to.
+ * A lookup or store for a different world or dimension clears that stripe in the same locked section before
+ * probing it, so an old world's value is never served in a new world or another dimension even when the tick
+ * boundary (or a world-boundary clear) has not been reached yet. Entries never outlive their world's stripe
+ * binding, and {@link #clear()} releases the retained world references as well as the maps.
  * <p>
  * Thread-safety: the store is striped over {@link #STRIPES} primitive {@link Long2IntOpenHashMap}s, each
  * guarded by its own lock, so both the client main thread and any allowlisted async particle worker can
@@ -38,9 +45,16 @@ public final class FacetParticleLightCache {
     /** Number of independently locked primitive stripes. A power of two so the stripe index is a mask. */
     private static final int STRIPES = 32;
 
+    /** Namespace for the callers that do not pass a world (unit tests and unscoped light reads). */
+    private static final Object UNSCOPED_WORLD = new Object();
+
     private final int maxEntries;
     private final Long2IntOpenHashMap[] stripes = new Long2IntOpenHashMap[STRIPES];
     private final Object[] stripeLocks = new Object[STRIPES];
+    /** The world identity each stripe's entries belong to; guarded by the stripe lock. */
+    private final Object[] stripeWorlds = new Object[STRIPES];
+    /** The dimension each stripe's entries belong to; guarded by the stripe lock. */
+    private final int[] stripeDimensions = new int[STRIPES];
     private final AtomicInteger sizeApprox = new AtomicInteger();
     private final AtomicLong hits = new AtomicLong();
     private final AtomicLong misses = new AtomicLong();
@@ -58,6 +72,8 @@ public final class FacetParticleLightCache {
             stripes[i] = new Long2IntOpenHashMap(64);
             stripes[i].defaultReturnValue(MISS);
             stripeLocks[i] = new Object();
+            stripeWorlds[i] = UNSCOPED_WORLD;
+            stripeDimensions[i] = Integer.MIN_VALUE;
         }
     }
 
@@ -71,6 +87,33 @@ public final class FacetParticleLightCache {
     private static int stripeIndex(long key) {
         long spread = key ^ (key >>> 32);
         return (int) spread & (STRIPES - 1);
+    }
+
+    private static Object worldKeyOf(World world) {
+        return world == null ? UNSCOPED_WORLD : world;
+    }
+
+    private static int dimensionOf(World world) {
+        return world == null || world.provider == null ? Integer.MIN_VALUE : world.provider.getDimension();
+    }
+
+    /**
+     * Rebinds one stripe to {@code (worldKey, dimension)} if it still holds another world or
+     * dimension's entries. Called under the stripe lock, so the clear and the subsequent probe
+     * or insert are one atomic operation for this stripe.
+     */
+    private void bindStripeLocked(int stripe, Object worldKey, int dimension) {
+        if (stripeWorlds[stripe] == worldKey && stripeDimensions[stripe] == dimension) {
+            return;
+        }
+        Long2IntOpenHashMap map = stripes[stripe];
+        int dropped = map.size();
+        if (dropped != 0) {
+            map.clear();
+            sizeApprox.addAndGet(-dropped);
+        }
+        stripeWorlds[stripe] = worldKey;
+        stripeDimensions[stripe] = dimension;
     }
 
     public void setEnabled(boolean enabled) {
@@ -91,12 +134,25 @@ public final class FacetParticleLightCache {
      * every query, hit or miss. A disabled cache records neither a hit nor a miss.
      */
     public int lookup(int bx, int by, int bz) {
+        return lookupForWorld(UNSCOPED_WORLD, Integer.MIN_VALUE, bx, by, bz);
+    }
+
+    /**
+     * World-aware form of {@link #lookup(int, int, int)}: entries are scoped to the world and
+     * dimension they were stored for, so another world's or dimension's cached light is never returned.
+     */
+    public int lookup(World world, int bx, int by, int bz) {
+        return lookupForWorld(worldKeyOf(world), dimensionOf(world), bx, by, bz);
+    }
+
+    int lookupForWorld(Object worldKey, int dimension, int bx, int by, int bz) {
         if (!enabled) {
             return MISS;
         }
         long key = packBlockPos(bx, by, bz);
         int stripe = stripeIndex(key);
         synchronized (stripeLocks[stripe]) {
+            bindStripeLocked(stripe, worldKey, dimension);
             // Single probe: stripes default to MISS and negative values are never
             // stored, so get() returning MISS is exactly "absent" (stored 0 is a hit).
             int value = stripes[stripe].get(key);
@@ -116,15 +172,20 @@ public final class FacetParticleLightCache {
      * first value, as {@code putIfAbsent} did before.
      */
     public void store(int bx, int by, int bz, int packedLight) {
+        storeForWorld(UNSCOPED_WORLD, Integer.MIN_VALUE, bx, by, bz, packedLight);
+    }
+
+    /** World-aware form of {@link #store(int, int, int, int)}. */
+    public void store(World world, int bx, int by, int bz, int packedLight) {
+        storeForWorld(worldKeyOf(world), dimensionOf(world), bx, by, bz, packedLight);
+    }
+
+    void storeForWorld(Object worldKey, int dimension, int bx, int by, int bz, int packedLight) {
         if (!enabled || packedLight < 0) {
             return;
         }
-        if (sizeApprox.get() < maxEntries) {
-            if (putIfAbsent(packBlockPos(bx, by, bz), packedLight)) {
-                sizeApprox.incrementAndGet();
-            }
-        } else {
-            capped.incrementAndGet();
+        if (putIfAbsent(packBlockPos(bx, by, bz), packedLight, worldKey, dimension)) {
+            sizeApprox.incrementAndGet();
         }
     }
 
@@ -133,12 +194,22 @@ public final class FacetParticleLightCache {
      * {@code lightLookup} on a miss. When disabled, invokes {@code lightLookup} directly.
      */
     public int getOrCompute(int bx, int by, int bz, IntSupplier lightLookup) {
-        int existing = lookup(bx, by, bz);
+        return getOrComputeForWorld(UNSCOPED_WORLD, Integer.MIN_VALUE, bx, by, bz, lightLookup);
+    }
+
+    /** World-aware form of {@link #getOrCompute(int, int, int, IntSupplier)}. */
+    public int getOrCompute(World world, int bx, int by, int bz, IntSupplier lightLookup) {
+        return getOrComputeForWorld(worldKeyOf(world), dimensionOf(world), bx, by, bz, lightLookup);
+    }
+
+    int getOrComputeForWorld(Object worldKey, int dimension, int bx, int by, int bz,
+            IntSupplier lightLookup) {
+        int existing = lookupForWorld(worldKey, dimension, bx, by, bz);
         if (existing != MISS) {
             return existing;
         }
         int value = lightLookup.getAsInt();
-        store(bx, by, bz, value);
+        storeForWorld(worldKey, dimension, bx, by, bz, value);
         return value;
     }
 
@@ -146,21 +217,31 @@ public final class FacetParticleLightCache {
      * Stores a precomputed packed light value for {@code (bx, by, bz)} (for example, from an async prefetch pass).
      */
     public void prefetch(int bx, int by, int bz, int packedLight) {
+        prefetchForWorld(UNSCOPED_WORLD, Integer.MIN_VALUE, bx, by, bz, packedLight);
+    }
+
+    /** World-aware form of {@link #prefetch(int, int, int, int)}. */
+    public void prefetch(World world, int bx, int by, int bz, int packedLight) {
+        prefetchForWorld(worldKeyOf(world), dimensionOf(world), bx, by, bz, packedLight);
+    }
+
+    void prefetchForWorld(Object worldKey, int dimension, int bx, int by, int bz, int packedLight) {
         if (!enabled || packedLight < 0) {
             return;
         }
-        if (sizeApprox.get() >= maxEntries) {
-            capped.incrementAndGet();
-            return;
-        }
-        if (putIfAbsent(packBlockPos(bx, by, bz), packedLight)) {
+        if (putIfAbsent(packBlockPos(bx, by, bz), packedLight, worldKey, dimension)) {
             sizeApprox.incrementAndGet();
         }
     }
 
-    private boolean putIfAbsent(long key, int value) {
+    private boolean putIfAbsent(long key, int value, Object worldKey, int dimension) {
         int stripe = stripeIndex(key);
         synchronized (stripeLocks[stripe]) {
+            bindStripeLocked(stripe, worldKey, dimension);
+            if (sizeApprox.get() >= maxEntries) {
+                capped.incrementAndGet();
+                return false;
+            }
             Long2IntOpenHashMap map = stripes[stripe];
             // One probe on the insert path (the per-cell-per-tick store after a
             // lookup miss): put answers the previous value, and the stripes
@@ -191,6 +272,8 @@ public final class FacetParticleLightCache {
         for (int i = 0; i < STRIPES; i++) {
             synchronized (stripeLocks[i]) {
                 stripes[i].clear();
+                stripeWorlds[i] = UNSCOPED_WORLD;
+                stripeDimensions[i] = Integer.MIN_VALUE;
             }
         }
         sizeApprox.set(0);

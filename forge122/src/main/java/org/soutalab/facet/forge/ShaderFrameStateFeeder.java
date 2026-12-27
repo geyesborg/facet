@@ -188,6 +188,24 @@ public final class ShaderFrameStateFeeder {
                 providerName, world.provider.getDimension());
     }
 
+    /**
+     * Resets the per-world / per-frame state at a client world boundary (switch or
+     * unload). The previous-frame matrix pair is dropped by clearing
+     * {@code havePrevious}, so the first frame of the new world - even a reload of
+     * the same dimension - snaps its previous pair onto the current one instead of
+     * carrying a motion field from the old world. The player-mood tracker's world
+     * reference and timestamp are released together with its value, and the frame
+     * clock starts a fresh 1/60 s step for the first frame in the new world.
+     */
+    public static void resetWorldState() {
+        havePrevious = false;
+        lastFrameNanos = 0L;
+        lastDimension = Integer.MIN_VALUE;
+        moodWorld = null;
+        moodWorldTime = Long.MIN_VALUE;
+        moodValue = 0.0f;
+    }
+
     public static void fill(Minecraft mc, ShaderFrameState state, float partialTicks,
                             float wetnessHalfLife, float drynessHalfLife, float eyeBrightnessHalfLife) {
         World world = mc.world;

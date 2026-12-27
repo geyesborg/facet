@@ -79,6 +79,16 @@ public final class FacetCustomSky {
         lastWorld = null;
     }
 
+    /**
+     * Drops the installed layers' world-local smoothing state and releases the last
+     * rendered world at a client world boundary (switch or unload). The installed
+     * pack result is kept: it is world-independent and only changes on reload.
+     */
+    public static void resetWorldState() {
+        smoothStates.clear();
+        lastWorld = null;
+    }
+
     /** Scans the active pack resource tree and installs all valid Custom Sky layers. */
     public static void install(PackResourceSource source) {
         if (source == null) {

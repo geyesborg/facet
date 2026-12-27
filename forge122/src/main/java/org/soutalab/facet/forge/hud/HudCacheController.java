@@ -1037,6 +1037,17 @@ public final class HudCacheController {
         }
     }
 
+    /**
+     * Releases the client world reference held for structural-change detection.
+     * Called at every client world boundary and when a frame observes no world, so
+     * leaving a world (disconnect, dimension switch, shutdown) cannot pin the old
+     * {@code WorldClient} (or keep its dimension bit) until the next join.
+     */
+    public void resetWorldState() {
+        this.lastWorld = null;
+        this.lastDimension = Integer.MIN_VALUE;
+    }
+
     /** Frame head, called from GuiIngameMixin at the head of func_175180_a. */
     public void frameHead() {
         this.active = false;
@@ -1064,6 +1075,11 @@ public final class HudCacheController {
             return;
         }
         Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null || mc.world == null) {
+            // No client world on this frame: record the unload so the retired
+            // WorldClient cannot stay pinned behind a bypass return.
+            resetWorldState();
+        }
         if (mc == null || mc.player == null || mc.world == null || mc.ingameGUI == null) {
             return;
         }
