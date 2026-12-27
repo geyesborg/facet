@@ -108,16 +108,26 @@ public class GlslTransformUtils {
             return input;
         }
         Matcher matcher = TEXTURE_PATTERN.matcher(input);
-        StringBuilder builder = new StringBuilder();
+        // Only a bare texture word renames; a texture( call is kept as
+        // written. Build the output lazily at the first rename, so a
+        // source whose matches are all calls (the common case) is
+        // returned untouched instead of copied through a builder.
+        StringBuilder builder = null;
+        int copied = 0;
         while (matcher.find()) {
             if (matcher.group(1) != null) {
-                matcher.appendReplacement(builder, RENAMED_PREFIX + "texture");
-            } else {
-                matcher.appendReplacement(builder, Matcher.quoteReplacement(matcher.group(0)));
+                if (builder == null) {
+                    builder = new StringBuilder(input.length());
+                }
+                builder.append(input, copied, matcher.start(1))
+                        .append(RENAMED_PREFIX).append("texture");
+                copied = matcher.end(1);
             }
         }
-        matcher.appendTail(builder);
-        return builder.toString();
+        if (builder == null) {
+            return input;
+        }
+        return builder.append(input, copied, input.length()).toString();
     }
 
     /**
