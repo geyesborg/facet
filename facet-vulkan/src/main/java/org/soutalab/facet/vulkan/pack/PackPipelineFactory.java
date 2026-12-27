@@ -269,7 +269,46 @@ final class PackPipelineFactory implements AutoCloseable {
         return fragmentWords.length >= RADV_WAVE32_MIN_FRAGMENT_WORDS;
     }
 
+    /**
+     * Package-private seams for device-free tests of the prewarm/close lifecycle:
+     * production binds them to the native compile and destroy methods below, so
+     * the cache, lock, closed-flag and destruction-ordering paths stay identical.
+     */
+    @FunctionalInterface
+    interface GraphicsPipelineCompiler {
+        long compile(GraphicsRequest request);
+    }
+
+    @FunctionalInterface
+    interface ShaderModuleCompiler {
+        long compile(int[] words);
+    }
+
+    @FunctionalInterface
+    interface HandleDestroyer {
+        void destroy(long handle);
+    }
+
+    /** Thrown when a creation is attempted (or finishes) after {@link #close()} began. */
+    private static final class FactoryClosedException extends IllegalStateException {
+        FactoryClosedException(String message) {
+            super(message);
+        }
+    }
+
+    /** How long {@link #close()} waits for running creations before deferring destruction. */
+    private static final long DEFAULT_CLOSE_WAIT_MILLIS = 5_000L;
+
+    private static final class CreationLock {
+        int references;
+    }
+
     private final VulkanContext context;
+    private final GraphicsPipelineCompiler graphicsCompiler;
+    private final ShaderModuleCompiler shaderModuleCompiler;
+    private final HandleDestroyer pipelineDestroyer;
+    private final HandleDestroyer shaderModuleDestroyer;
+    private final long closeWaitMillis;
     private final Map<ShaderModuleKey, Long> shaderModules =
             new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, Long> pipelines = new java.util.concurrent.ConcurrentHashMap<>();
@@ -279,11 +318,32 @@ final class PackPipelineFactory implements AutoCloseable {
      * below creates on background threads, so a creation for one cache key is
      * serialised on the key's own lock - the synchronous path and a prewarm of
      * the same key can never create (and leak) the same pipeline twice, while
-     * distinct keys still compile in parallel.
+     * distinct keys still compile in parallel. The lock is reference-counted
+     * and removed when its last user releases it (and on close), so the map
+     * does not grow with every distinct pack program.
      */
-    private final Map<String, Object> creationLocks = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, CreationLock> creationLocks =
+            new java.util.concurrent.ConcurrentHashMap<>();
     /** Serialises shader-module creation, which the prewarm threads share with the frame path. */
     private final Object shaderModuleLock = new Object();
+    /**
+     * Lifecycle guard. {@link #close()} sets {@code closed} and snapshots the
+     * caches under this lock; every creation counts itself as active while it
+     * may still touch a cached handle, pipeline layout or shader module. Cached
+     * and late-created handles are destroyed only once {@code activeCreations}
+     * reaches zero, so a worker blocked inside a non-interruptible driver
+     * compile never has its layout or module destroyed underneath it. When
+     * close's bounded wait expires, the last active creation performs the
+     * deferred destruction instead of blocking the render thread indefinitely.
+     */
+    private final Object lifecycleLock = new Object();
+    private volatile boolean closed;
+    private int activeCreations;
+    private boolean destroying;
+    private long closeDeviceAddress;
+    private final List<Long> pendingDestroyPipelines = new ArrayList<>();
+    private final List<Long> pendingDestroyModules = new ArrayList<>();
+    private final List<Runnable> drainedCallbacks = new ArrayList<>();
     /**
      * Background pack pipeline prewarm (q-facet-v040-1697, seat: issue #1654).
      * The G4 tail leg measured lazy {@code graphics:pack} creations spread over
@@ -310,7 +370,25 @@ final class PackPipelineFactory implements AutoCloseable {
     private volatile String packId = "";
 
     PackPipelineFactory(VulkanContext context) {
+        this(context, null, null, null, null, DEFAULT_CLOSE_WAIT_MILLIS);
+    }
+
+    PackPipelineFactory(VulkanContext context,
+            GraphicsPipelineCompiler graphicsCompiler,
+            ShaderModuleCompiler shaderModuleCompiler,
+            HandleDestroyer pipelineDestroyer,
+            HandleDestroyer shaderModuleDestroyer,
+            long closeWaitMillis) {
         this.context = context;
+        this.graphicsCompiler = graphicsCompiler != null ? graphicsCompiler : this::createGraphicsPipeline;
+        this.shaderModuleCompiler = shaderModuleCompiler != null
+                ? shaderModuleCompiler
+                : this::createShaderModule;
+        this.pipelineDestroyer = pipelineDestroyer != null ? pipelineDestroyer : this::destroyPipeline;
+        this.shaderModuleDestroyer = shaderModuleDestroyer != null
+                ? shaderModuleDestroyer
+                : this::destroyShaderModule;
+        this.closeWaitMillis = Math.max(0L, closeWaitMillis);
     }
 
     /** {@return whether {@code format} is one of the Vulkan depth/stencil formats} */
@@ -542,21 +620,52 @@ final class PackPipelineFactory implements AutoCloseable {
     }
 
     long shaderModule(int[] words) {
-        synchronized (shaderModuleLock) {
-            return shaderModuleLocked(words);
+        beginCreation();
+        try {
+            synchronized (shaderModuleLock) {
+                return shaderModuleLocked(words);
+            }
+        } finally {
+            endCreation();
         }
     }
 
     private long shaderModuleLocked(int[] words) {
-        return cachedShaderModule(this.shaderModules, words, () -> createShaderModule(words));
+        ShaderModuleKey key = new ShaderModuleKey(words);
+        synchronized (lifecycleLock) {
+            if (closed) {
+                throw factoryClosed();
+            }
+            Long existing = shaderModules.get(key);
+            if (existing != null) {
+                return existing;
+            }
+        }
+        // Compile outside the lifecycle lock so a blocked driver call cannot
+        // block close; the cache insertion below is re-validated under the lock.
+        if (closed) {
+            throw factoryClosed();
+        }
+        long module = shaderModuleCompiler.compile(words);
+        synchronized (lifecycleLock) {
+            if (closed) {
+                pendingDestroyModules.add(module);
+                throw factoryClosed();
+            }
+            // shaderModuleLock serialises creators, so no other thread can have
+            // inserted this key; close only clears the map while setting closed.
+            shaderModules.put(key, module);
+            return module;
+        }
     }
 
     /**
-     * Cache hit/miss core of {@link #shaderModule(int[])}: looks the words up by
-     * their full-content key, creates only on a miss, and stores the created
-     * handle only after creation succeeds. Package-private so the cache contract
-     * is testable without a Vulkan device; callers serialise on
-     * {@link #shaderModuleLock}.
+     * Pure cache hit/miss core for the shader-module cache: looks the words up
+     * by their full-content key, creates only on a miss, and stores the created
+     * handle only after creation succeeds. Package-private so the key and cache
+     * contract is testable without a Vulkan device; production's
+     * {@link #shaderModuleLocked} performs the same lookup/insertion under
+     * {@link #lifecycleLock} so close cannot interleave with a cache write.
      */
     static long cachedShaderModule(Map<ShaderModuleKey, Long> cache, int[] words,
             LongSupplier creator) {
@@ -594,14 +703,181 @@ final class PackPipelineFactory implements AutoCloseable {
     }
 
     long graphicsPipeline(GraphicsRequest request) {
-        Long existing = pipelines.get(request.cacheKey());
+        String cacheKey = request.cacheKey();
+        Long existing = pipelines.get(cacheKey);
         if (existing != null) {
+            if (closed) {
+                throw factoryClosed();
+            }
             return existing;
         }
-        Object lock = creationLocks.computeIfAbsent(request.cacheKey(), k -> new Object());
-        synchronized (lock) {
-            return createGraphicsPipeline(request);
+        return cachedPipeline(cacheKey, () -> graphicsCompiler.compile(request));
+    }
+
+    private long cachedPipeline(String cacheKey, LongSupplier creator) {
+        beginCreation();
+        try {
+            if (closed) {
+                throw factoryClosed();
+            }
+            Long existing = pipelines.get(cacheKey);
+            if (existing != null) {
+                if (closed) {
+                    throw factoryClosed();
+                }
+                return existing;
+            }
+            CreationLock lock;
+            synchronized (lifecycleLock) {
+                if (closed) {
+                    throw factoryClosed();
+                }
+                lock = retainCreationLock(cacheKey);
+            }
+            try {
+                synchronized (lock) {
+                    if (closed) {
+                        throw factoryClosed();
+                    }
+                    existing = pipelines.get(cacheKey);
+                    if (existing != null) {
+                        return existing;
+                    }
+                    long created = creator.getAsLong();
+                    synchronized (lifecycleLock) {
+                        if (closed) {
+                            pendingDestroyPipelines.add(created);
+                            throw factoryClosed();
+                        }
+                        pipelines.put(cacheKey, created);
+                        return created;
+                    }
+                }
+            } finally {
+                releaseCreationLock(cacheKey, lock);
+            }
+        } finally {
+            endCreation();
         }
+    }
+
+    private CreationLock retainCreationLock(String cacheKey) {
+        return creationLocks.compute(cacheKey, (key, existing) -> {
+            CreationLock lock = existing != null ? existing : new CreationLock();
+            lock.references++;
+            return lock;
+        });
+    }
+
+    private void releaseCreationLock(String cacheKey, CreationLock lock) {
+        creationLocks.computeIfPresent(cacheKey, (key, existing) -> {
+            if (existing != lock) {
+                return existing;
+            }
+            lock.references--;
+            return lock.references <= 0 ? null : lock;
+        });
+    }
+
+    private void beginCreation() {
+        synchronized (lifecycleLock) {
+            if (closed) {
+                throw factoryClosed();
+            }
+            activeCreations++;
+        }
+    }
+
+    private void endCreation() {
+        synchronized (lifecycleLock) {
+            activeCreations--;
+            lifecycleLock.notifyAll();
+        }
+        if (closed) {
+            drainPendingDestruction();
+        }
+    }
+
+    private static FactoryClosedException factoryClosed() {
+        return new FactoryClosedException("PackPipelineFactory is closed");
+    }
+
+    /**
+     * Destroys every retired handle once no active creation can still reference
+     * it. Pipelines go before modules, the same order close used, because a
+     * late pipeline references the late module created for it. A second caller
+     * (close and the last worker, or two workers) never runs the same batch:
+     * the destroying flag plus cleared pending lists hand each handle to
+     * exactly one drain.
+     */
+    private void drainPendingDestruction() {
+        while (true) {
+            List<Long> pipelineBatch = null;
+            List<Long> moduleBatch = null;
+            List<Runnable> callbacks = null;
+            boolean destroyNext = false;
+            synchronized (lifecycleLock) {
+                if (!closed || activeCreations > 0 || destroying) {
+                    return;
+                }
+                if (!pendingDestroyPipelines.isEmpty() || !pendingDestroyModules.isEmpty()) {
+                    destroying = true;
+                    pipelineBatch = new ArrayList<>(pendingDestroyPipelines);
+                    pendingDestroyPipelines.clear();
+                    moduleBatch = new ArrayList<>(pendingDestroyModules);
+                    pendingDestroyModules.clear();
+                    destroyNext = true;
+                } else if (!drainedCallbacks.isEmpty()) {
+                    callbacks = new ArrayList<>(drainedCallbacks);
+                    drainedCallbacks.clear();
+                } else {
+                    lifecycleLock.notifyAll();
+                    return;
+                }
+            }
+            if (destroyNext) {
+                try {
+                    for (long pipeline : pipelineBatch) {
+                        pipelineDestroyer.destroy(pipeline);
+                    }
+                    for (long module : moduleBatch) {
+                        shaderModuleDestroyer.destroy(module);
+                    }
+                } finally {
+                    synchronized (lifecycleLock) {
+                        destroying = false;
+                        lifecycleLock.notifyAll();
+                    }
+                }
+            } else {
+                for (Runnable callback : callbacks) {
+                    try {
+                        callback.run();
+                    } catch (RuntimeException | Error failure) {
+                        System.err.println("[Facet] deferred pack teardown failed: " + failure);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Runs {@code action} once all active creations have drained and every
+     * retired handle has been destroyed. Used by the executor to keep its
+     * descriptor pipeline layouts alive while a prewarm compile that outlived
+     * close's bounded wait is still inside the driver with them.
+     */
+    void whenCreationsDrained(Runnable action) {
+        if (action == null) {
+            throw new NullPointerException("action");
+        }
+        synchronized (lifecycleLock) {
+            if (!closed) {
+                throw new IllegalStateException("factory is not closed");
+            }
+            drainedCallbacks.add(action);
+        }
+        drainPendingDestruction();
     }
 
     /**
@@ -614,27 +890,39 @@ final class PackPipelineFactory implements AutoCloseable {
      */
     boolean prewarmGraphicsPipeline(GraphicsRequest request) {
         String cacheKey = request.cacheKey();
-        if (pipelines.containsKey(cacheKey) || !prewarmInFlight.add(cacheKey)) {
+        if (closed || pipelines.containsKey(cacheKey) || !prewarmInFlight.add(cacheKey)) {
             return false;
         }
-        try {
-            prewarmPool().execute(() -> {
-                try {
-                    graphicsPipeline(request);
-                    prewarmCompleted.incrementAndGet();
-                } catch (RuntimeException | Error failure) {
-                    prewarmFailed.incrementAndGet();
-                    System.out.println("[Facet] FACET_PACK_PREWARM_FAILED key=" + cacheKey
-                            + " cause=" + failure);
-                } finally {
-                    prewarmInFlight.remove(cacheKey);
-                }
-            });
-            prewarmSubmitted.incrementAndGet();
-            return true;
-        } catch (java.util.concurrent.RejectedExecutionException rejected) {
-            prewarmInFlight.remove(cacheKey);
-            return false;
+        synchronized (lifecycleLock) {
+            if (closed) {
+                prewarmInFlight.remove(cacheKey);
+                return false;
+            }
+            try {
+                prewarmPoolLocked().execute(() -> {
+                    try {
+                        if (closed) {
+                            return;
+                        }
+                        graphicsPipeline(request);
+                        prewarmCompleted.incrementAndGet();
+                    } catch (FactoryClosedException closedDuringPrewarm) {
+                        // Close won the race; any handle the worker created was
+                        // retired by the creation path, never cached.
+                    } catch (RuntimeException | Error failure) {
+                        prewarmFailed.incrementAndGet();
+                        System.out.println("[Facet] FACET_PACK_PREWARM_FAILED key=" + cacheKey
+                                + " cause=" + failure);
+                    } finally {
+                        prewarmInFlight.remove(cacheKey);
+                    }
+                });
+                prewarmSubmitted.incrementAndGet();
+                return true;
+            } catch (java.util.concurrent.RejectedExecutionException rejected) {
+                prewarmInFlight.remove(cacheKey);
+                return false;
+            }
         }
     }
 
@@ -651,20 +939,16 @@ final class PackPipelineFactory implements AutoCloseable {
                 + " packPrewarmInFlight=" + prewarmInFlight.size();
     }
 
-    private java.util.concurrent.ExecutorService prewarmPool() {
+    /** {@return the prewarm pool, creating it on first use; caller holds {@link #lifecycleLock}}. */
+    private java.util.concurrent.ExecutorService prewarmPoolLocked() {
         java.util.concurrent.ExecutorService pool = prewarmPool;
         if (pool == null) {
-            synchronized (this) {
-                pool = prewarmPool;
-                if (pool == null) {
-                    pool = java.util.concurrent.Executors.newFixedThreadPool(2, runnable -> {
-                        Thread thread = new Thread(runnable, "facet-pack-pipeline-prewarm");
-                        thread.setDaemon(true);
-                        return thread;
-                    });
-                    prewarmPool = pool;
-                }
-            }
+            pool = java.util.concurrent.Executors.newFixedThreadPool(2, runnable -> {
+                Thread thread = new Thread(runnable, "facet-pack-pipeline-prewarm");
+                thread.setDaemon(true);
+                return thread;
+            });
+            prewarmPool = pool;
         }
         return pool;
     }
@@ -677,10 +961,6 @@ final class PackPipelineFactory implements AutoCloseable {
                 context.maxCombinedClipAndCullDistances());
         validateVertexStorageWrites(request,
                 context.vertexPipelineStoresAndAtomicsEnabled());
-        Long existing = pipelines.get(request.cacheKey());
-        if (existing != null) {
-            return existing;
-        }
         VkDevice device = context.device();
         long vertexModule = shaderModule(request.vertexWords());
         boolean hasFragment = request.fragmentWords() != null;
@@ -920,7 +1200,6 @@ final class PackPipelineFactory implements AutoCloseable {
                 throw new IllegalStateException("vkCreateGraphicsPipelines failed for "
                         + request.cacheKey() + ": " + result);
             }
-            pipelines.put(request.cacheKey(), handle.get(0));
             return handle.get(0);
         }
     }
@@ -965,8 +1244,15 @@ final class PackPipelineFactory implements AutoCloseable {
     long computePipeline(String cacheKey, int[] words, long pipelineLayout) {
         Long existing = pipelines.get(cacheKey);
         if (existing != null) {
+            if (closed) {
+                throw factoryClosed();
+            }
             return existing;
         }
+        return cachedPipeline(cacheKey, () -> compileComputePipeline(cacheKey, words, pipelineLayout));
+    }
+
+    private long compileComputePipeline(String cacheKey, int[] words, long pipelineLayout) {
         VkDevice device = context.device();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             // The create call takes the Buffer form: passing the single struct trips a
@@ -1003,7 +1289,6 @@ final class PackPipelineFactory implements AutoCloseable {
                 throw new IllegalStateException("vkCreateComputePipelines failed for "
                         + cacheKey + ": " + result);
             }
-            pipelines.put(cacheKey, handle.get(0));
             return handle.get(0);
         }
     }
@@ -1123,29 +1408,91 @@ final class PackPipelineFactory implements AutoCloseable {
 
     @Override
     public void close() {
-        java.util.concurrent.ExecutorService pool = prewarmPool;
-        if (pool != null) {
-            // The pool creates into the caches below; it must be fully stopped
-            // before any pipeline or module is destroyed.
-            pool.shutdown();
-            try {
-                if (!pool.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)) {
-                    pool.shutdownNow();
-                }
-            } catch (InterruptedException interrupted) {
-                pool.shutdownNow();
-                Thread.currentThread().interrupt();
+        closeAndReportDrained();
+    }
+
+    /**
+     * Closes the factory and waits (bounded by the configured close wait) for
+     * in-flight creations to finish and their retired handles to be destroyed.
+     * {@return true when all creations drained and every handle was destroyed
+     * before the wait expired}, false when destruction was handed to the last
+     * active creation (a non-interruptible driver compile can outlive the
+     * wait; blocking the render thread indefinitely on it is not acceptable).
+     * Callers that own resources the still-running compile may reference -
+     * the executor's descriptor pipeline layouts - must wait for
+     * {@link #whenCreationsDrained(Runnable)} when this returns false.
+     */
+    boolean closeAndReportDrained() {
+        java.util.concurrent.ExecutorService pool;
+        synchronized (lifecycleLock) {
+            if (!closed) {
+                closed = true;
+                VkDevice device = context == null ? null : context.device();
+                closeDeviceAddress = device == null ? 0L : device.address();
+                pendingDestroyPipelines.addAll(pipelines.values());
+                pipelines.clear();
+                pendingDestroyModules.addAll(shaderModules.values());
+                shaderModules.clear();
+                creationLocks.clear();
+                prewarmInFlight.clear();
             }
+            pool = prewarmPool;
             prewarmPool = null;
         }
+        if (pool != null) {
+            pool.shutdownNow();
+        }
+        drainPendingDestruction();
+        long deadline = System.nanoTime()
+                + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(closeWaitMillis);
+        boolean interrupted = false;
+        synchronized (lifecycleLock) {
+            while (true) {
+                boolean idle = activeCreations == 0 && !destroying
+                        && pendingDestroyPipelines.isEmpty() && pendingDestroyModules.isEmpty();
+                if (idle) {
+                    return true;
+                }
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0L) {
+                    break;
+                }
+                try {
+                    java.util.concurrent.TimeUnit.NANOSECONDS.timedWait(lifecycleLock, remaining);
+                } catch (InterruptedException interruptedDuringWait) {
+                    interrupted = true;
+                    break;
+                }
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        return false;
+    }
+
+    private VkDevice liveDeviceAtClose() {
+        if (context == null || closeDeviceAddress == 0L) {
+            return null;
+        }
         VkDevice device = context.device();
-        for (long pipeline : pipelines.values()) {
+        if (device == null || device.address() != closeDeviceAddress) {
+            return null;
+        }
+        return device;
+    }
+
+    private void destroyPipeline(long pipeline) {
+        VkDevice device = liveDeviceAtClose();
+        if (device != null) {
             vkDestroyPipeline(device, pipeline, null);
         }
-        pipelines.clear();
-        for (long module : shaderModules.values()) {
+    }
+
+    private void destroyShaderModule(long module) {
+        VkDevice device = liveDeviceAtClose();
+        if (device != null) {
             vkDestroyShaderModule(device, module, null);
         }
-        shaderModules.clear();
     }
 }
