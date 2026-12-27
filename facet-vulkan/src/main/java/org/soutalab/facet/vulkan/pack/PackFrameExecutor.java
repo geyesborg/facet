@@ -4137,7 +4137,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                     ? covering.forAttachment(colorIdx)
                     : opaqueFallback;
             boolean writtenByShader = fragmentOutputMask < 0
-                    || (colorIdx < 31 && (fragmentOutputMask & (1 << colorIdx)) != 0);
+                    || fragmentOutputWritesColorLocation(fragmentOutputMask, colorIdx);
             boolean flipped = !namesAligned
                     || (flipTargets != null && outputName != null && flipTargets.contains(outputName));
             boolean dead = deadOutputs != null && outputName != null && deadOutputs.contains(outputName);
@@ -4338,6 +4338,55 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     /**
+     * Whether location {@code colorIndex} is statically declared by a fragment
+     * module's {@code fragmentOutputMask}. A negative mask (unknown/all - the
+     * {@link #fragmentOutputLocationMask} fallback) and an out-of-range slot
+     * answer false: an overwrite/discard proof needs certainty, unlike the
+     * load-op optimizer which treats an unknown mask as possibly written.
+     */
+    static boolean fragmentOutputWritesColorLocation(int fragmentOutputMask, int colorIndex) {
+        return fragmentOutputMask >= 0
+                && colorIndex >= 0
+                && colorIndex < 31
+                && (fragmentOutputMask & (1 << colorIndex)) != 0;
+    }
+
+    /**
+     * Whether the attachment transition of one fullscreen colour output may
+     * declare {@code oldLayout = VK_IMAGE_LAYOUT_UNDEFINED} and discard the
+     * image's previous contents. Requires the output's location to be
+     * statically written by the fragment module and either a flipped output
+     * (the write side is published by the flip) or a target the program does
+     * not sample. A slot the fragment module does not write keeps its tracked
+     * layout and previous contents (the pass may have nulled its view or kept
+     * a LOAD/CLEAR for it).
+     */
+    static boolean shouldDiscardPreviousAttachment(int fragmentOutputMask, int colorIndex,
+                                                   boolean flip, boolean programReadsOutput) {
+        return fragmentOutputWritesColorLocation(fragmentOutputMask, colorIndex)
+                && (flip || !programReadsOutput);
+    }
+
+    /**
+     * Whether every colour location {@code 0..colorCount-1} is statically
+     * written by the fragment module. The half-res upsample path overwrites
+     * every full-res output from scratch, so a partially written pass must
+     * fall back to the full-res path where unwritten slots are preserved. An
+     * unknown mask answers false.
+     */
+    static boolean allColorOutputsWritten(int fragmentOutputMask, int colorCount) {
+        if (colorCount <= 0 || fragmentOutputMask < 0) {
+            return false;
+        }
+        for (int colorIndex = 0; colorIndex < colorCount; colorIndex++) {
+            if (!fragmentOutputWritesColorLocation(fragmentOutputMask, colorIndex)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * Single-entry cache of the read-only Early-Z depth wrap built in
      * {@code runFullscreenPass} (#1822). The wrapped targets are a pure
      * function of the base pass' colour list (compared by value - the views
@@ -4399,12 +4448,14 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     /**
-     * Whether this fullscreen pass overwrites every colour output opaquely:
-     * blending disabled and a full RGBA write mask on every colour attachment,
-     * and a fragment program with no discard. Only then may an output's prior
-     * contents be dropped at its attachment transition (UNDEFINED discard,
-     * PR #571 seat 4a) - the C-3a load-op twin of this predicate lives in
-     * {@link #discardClearLoadsWhenOpaque}.
+     * Whether this fullscreen pass' blend state overwrites every colour output
+     * opaquely: blending disabled and a full RGBA write mask on every colour
+     * attachment, and a fragment program with no discard. Only then may an
+     * output whose location the fragment module statically writes drop its
+     * prior contents at its attachment transition (UNDEFINED discard, PR #571
+     * seat 4a; the per-output written-location proof is
+     * {@link #shouldDiscardPreviousAttachment}) - the C-3a load-op twin of this
+     * predicate lives in {@link #discardClearLoadsWhenOpaque}.
      */
     private boolean isOpaqueFullOverwrite(String programKey, List<String> outputs,
                                           BlendStateSpec blendSpec) {
@@ -4433,6 +4484,27 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         ProgramInfo info = programs.get(programKey);
         return info != null && !info.fragmentHasDiscard;
+    }
+
+    /**
+     * Whether every colour output of this fullscreen pass is statically written
+     * by the fragment module: the half-res upsample path's precondition. An
+     * unknown mask or an unwritten slot sends the pass down the full-res path,
+     * which preserves that slot's previous contents instead of discarding it.
+     */
+    private boolean halfResOutputsFullyWritten(String programKey, List<String> outputs) {
+        ProgramInfo info = programs.get(programKey);
+        if (info == null) {
+            return false;
+        }
+        int colorCount = 0;
+        for (int outputIdx = 0; outputIdx < outputs.size(); outputIdx++) {
+            var spec = attachments.specOrNull(outputs.get(outputIdx));
+            if (spec != null && !PackAttachments.isDepth(spec)) {
+                colorCount++;
+            }
+        }
+        return allColorOutputsWritten(info.fragmentOutputMask, colorCount);
     }
 
     private boolean programReadsTarget(String programKey, String targetName) {
@@ -4946,7 +5018,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (program == null) {
             return false;
         }
-        if (swapchain == null && shouldRunHalfRes(halfResPlan, outputs)) {
+        if (swapchain == null && shouldRunHalfRes(halfResPlan, outputs)
+                && halfResOutputsFullyWritten(key, outputs)) {
             return runHalfResFullscreenPass(cmd, key, program, outputs, barrier, slot, env,
                     flipTargets, blendSpec, halfResPlan);
         }
@@ -5028,16 +5101,27 @@ public final class PackFrameExecutor implements AutoCloseable {
             // is decided once, at plan construction (flip parity); this seat only applies it.
             boolean fullOpaqueNoDiscard = (viewport == null || viewport.isFull())
                     && isOpaqueFullOverwrite(key, outputs, blendSpec);
+            ProgramInfo outputProgram = programs.get(key);
+            int outputMask = outputProgram == null ? -1 : outputProgram.fragmentOutputMask;
             // Dead outputs are dropped to VK_NULL_HANDLE and never touched by
             // the rendering scope, so skip their attachment layout transitions.
+            // The colour index follows activeTargets: only targets present in
+            // the attachment map advance it, in output order, skipping depth.
+            int colorIdx = 0;
             for (int outputIdx = 0; outputIdx < outputs.size(); outputIdx++) {
                 var output = outputs.get(outputIdx);
+                var outputSpec = attachments.specOrNull(output);
+                int outputColorIdx = -1;
+                if (outputSpec != null && !PackAttachments.isDepth(outputSpec)) {
+                    outputColorIdx = colorIdx++;
+                }
                 if (deadOutputs != null && deadOutputs.contains(output)) {
                     continue;
                 }
                 boolean flip = flipTargets.contains(output);
                 boolean discardPrev = fullOpaqueNoDiscard
-                        && (flip || !programReadsTarget(key, output));
+                        && shouldDiscardPreviousAttachment(outputMask, outputColorIdx,
+                                flip, flip || programReadsTarget(key, output));
                 attachments.transitionToAttachment(cmd, output, flip, discardPrev);
             }
             // C-1 (q-facet-v040-0510): reuse the targets built above instead of
