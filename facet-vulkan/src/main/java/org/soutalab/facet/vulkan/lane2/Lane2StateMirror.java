@@ -489,6 +489,12 @@ public final class Lane2StateMirror {
     }
 
     private static void rotateArrayInPlace(float[] m, float angleDegrees, float x, float y, float z) {
+        // Non-finite angle/axis: no-op, as in LightStateRegister.rotateCurrentMatrix -
+        // writing NaN through would poison the projection top for every later draw.
+        if (!Float.isFinite(angleDegrees) || !Float.isFinite(x) || !Float.isFinite(y)
+                || !Float.isFinite(z)) {
+            return;
+        }
         int axis = x == 1.0f && y == 0.0f && z == 0.0f ? 0
                 : x == 0.0f && y == 1.0f && z == 0.0f ? 1
                 : x == 0.0f && y == 0.0f && z == 1.0f ? 2 : -1;
