@@ -5,29 +5,23 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertSame;
 
 /**
  * {@code CtmRule.tokens} splits every token-list key
  * ({@code tiles=}/{@code weights=}/{@code connect=}/
  * {@code matchTiles=}/{@code matchBlocks=}/{@code faces=}/
  * {@code biomes=}/{@code heights=}, plus the scanner's
- * {@code tiles=}/{@code metadata=} reads) on the one constant text
- * {@code \s+}, but each call went through {@code String.split}, which
- * recompiles that pattern every time a CTM rule is parsed, and
- * ASCII-trimmed the value twice. It now shares one
- * {@code static final Pattern} through {@code splitWhitespace} over a
- * single trim; the split rulings are unchanged, including the
- * ASCII-only {@code \s} set (a non-breaking or em space stays inside
- * a token) and the limit-0 trailing-empty drop.
+ * {@code tiles=}/{@code metadata=} reads) on ASCII whitespace runs,
+ * but each call still ran the compiled pattern's split - a Matcher
+ * and its segment list - every time a CTM rule is parsed.
+ * {@code splitWhitespace} now scans the runs in place in two passes
+ * (count, then fill an exact array) over a single trim; the split
+ * rulings are unchanged, including the ASCII-only whitespace set (a
+ * non-breaking or em space stays inside a token) and the limit-0
+ * trailing-empty drop. Empty text yields one empty token and
+ * all-whitespace text yields none, as the pattern split ruled.
  */
 class CtmRuleWhitespaceSplitPatternContractTest {
-
-    @Test
-    void sharedPatternIsTheConstantWhitespaceText() {
-        assertEquals("\\s+", CtmRule.WHITESPACE_SPLIT_PATTERN.pattern());
-        assertSame(CtmRule.WHITESPACE_SPLIT_PATTERN, CtmRule.WHITESPACE_SPLIT_PATTERN);
-    }
 
     @Test
     void splitWhitespaceRulingsUnchanged() {
@@ -42,6 +36,7 @@ class CtmRuleWhitespaceSplitPatternContractTest {
         // ASCII-trims first, so neither reaches a rule.
         assertEquals(List.of("", "a", "b"), CtmRule.splitWhitespace(" a b "));
         assertEquals(List.of(""), CtmRule.splitWhitespace(""));
+        assertEquals(List.of(), CtmRule.splitWhitespace(" \t\n"));
         // \s is ASCII-only here: NBSP and em space do not separate.
         assertEquals(List.of("a\u00A0b"), CtmRule.splitWhitespace("a\u00A0b"));
         assertEquals(List.of("a\u2003b"), CtmRule.splitWhitespace("a\u2003b"));
