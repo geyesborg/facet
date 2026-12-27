@@ -654,6 +654,35 @@ public final class CustomColors {
     }
 
     /**
+     * Whether a channel carries grid content a null-world/position
+     * caller actually loses (#2742): an installed palette or a fixed
+     * colour. A grid pack governing only other channels (a sky-only
+     * pack, say) has nothing to fall back from on this channel, so
+     * the caller must not warn about it.
+     */
+    public boolean hasGridContent(Channel channel) {
+        int slot = channel.ordinal();
+        return palettes[slot] != null || fixed[slot] >= 0;
+    }
+
+    /**
+     * Whether a grid resolve with no era biome id truly reaches the
+     * caller's vanilla fallback for this biome (#2742): a palette is
+     * installed but cannot be indexed, and neither a per-biome fixed
+     * colour nor the channel fixed colour answers instead. When this
+     * is false the caller must not claim a vanilla fallback.
+     */
+    public boolean gridFallbackReachesVanilla(Channel channel, String biomeName) {
+        int slot = channel.ordinal();
+        if (palettes[slot] == null || fixed[slot] >= 0) {
+            return false;
+        }
+        Map<String, Integer> perBiome = biomeFixed[slot];
+        return perBiome == null || biomeName == null
+                || !perBiome.containsKey(biomeLookupName(biomeName));
+    }
+
+    /**
      * Keys present in the file that Facet does not honour, in file
      * order, de-duplicated: real OptiFine spec keys, {@code sky}/
      * {@code fog} (parsed but no consumer yet), and honoured keys
