@@ -485,6 +485,46 @@ class RawAlphaTestGlsmStateContractTest {
         return FragmentKey.fromPacked(packed, len);
     }
 
+    @Test
+    void directRouterRefusesInvalidAlphaFuncAndNanWithoutMovingMirrors() throws Exception {
+        var ctor = DirectGlCaptureEntry.class.getDeclaredConstructor();
+        ctor.setAccessible(true);
+        Field installed = DirectGlCaptureEntry.class.getDeclaredField("installed");
+        installed.setAccessible(true);
+        DirectGlCaptureEntry previousInstalled = (DirectGlCaptureEntry) installed.get(null);
+        DirectGlCaptureEntry stub = ctor.newInstance();
+        installed.set(null, stub);
+        LightStateRegister attachedRegister = DirectGlDispatcher.register();
+        DirectGlDispatcher.attachRegister(null);
+        try {
+            call(stub, "glAlphaFunc", GL_GREATER, Float.floatToRawIntBits(0.5f) & 0xFFFF_FFFFL);
+            int fallbackFunc = DirectGlCaptureEntry.getInteger(GL_ALPHA_TEST_FUNC);
+            assertEquals(GL_GREATER, fallbackFunc);
+
+            call(stub, "glAlphaFunc", 0x0208, Float.floatToRawIntBits(0.25f) & 0xFFFF_FFFFL);
+            assertEquals(GL_GREATER, RenderStateTable.current().alphaFunc(),
+                    "an undefined function must not move the Lane 2 table");
+            assertEquals(0.5f, RenderStateTable.current().alphaRef(), 0.0f);
+            assertEquals(GL_GREATER, GLStateManager.getAlphaState().getFunction(),
+                    "an undefined function must not move the GLSM comparison");
+            assertEquals(0.5f, GLStateManager.getAlphaState().getReference(), 0.0f);
+            assertEquals(fallbackFunc, DirectGlCaptureEntry.getInteger(GL_ALPHA_TEST_FUNC),
+                    "an undefined function must not move the query fallback");
+
+            call(stub, "glAlphaFunc", GL_LESS, Float.floatToRawIntBits(Float.NaN) & 0xFFFF_FFFFL);
+            assertEquals(GL_GREATER, RenderStateTable.current().alphaFunc(),
+                    "a NaN reference must not move the Lane 2 table");
+            assertEquals(GL_GREATER, GLStateManager.getAlphaState().getFunction(),
+                    "a NaN reference must not move the GLSM comparison");
+            assertEquals(fallbackFunc, DirectGlCaptureEntry.getInteger(GL_ALPHA_TEST_FUNC),
+                    "a NaN reference must not move the query fallback");
+        } finally {
+            DirectGlExecutor.EXECUTOR.getError();
+            DirectGlDispatcher.attachRegister(attachedRegister);
+            installed.set(null, previousInstalled);
+        }
+    }
+
     private static void call(DirectGlCaptureEntry entry, String name, long... callArgs) throws Exception {
         Method dispatch = DirectGlCaptureEntry.class.getDeclaredMethod(
                 "dispatchArgs", GlFn.class, long[].class);

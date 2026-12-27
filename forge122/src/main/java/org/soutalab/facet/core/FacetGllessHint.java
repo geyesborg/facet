@@ -3882,16 +3882,20 @@ public final class FacetGllessHint {
     }
 
     public static void glAlphaFunc(int func, float reference) {
-        var backend = org.soutalab.facet.vulkan.FacetBackends.current();
-        if (backend != null) backend.setAlphaFunc(func, reference);
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
-            org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setAlphaFunc(func, reference);
+        if (org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.isComparisonFunc(func)
+                && !Float.isNaN(reference)) {
+            var backend = org.soutalab.facet.vulkan.FacetBackends.current();
+            if (backend != null) backend.setAlphaFunc(func, reference);
+            if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+                org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setAlphaFunc(func, reference);
+            }
+            // Same reason as glDepthFunc: glPushAttrib(GL_COLOR_BUFFER_BIT) saves the comparison, and the stack that puts
+            // it back is the stub's.
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.noteAlphaFunc(func, reference);
         }
-        // Same reason as glDepthFunc: glPushAttrib(GL_COLOR_BUFFER_BIT) saves the comparison, and the stack that puts
-        // it back is the stub's.
-        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.noteAlphaFunc(func, reference);
         // GLSM owns the alpha comparison and enable the FFP fragment keys and CompatUniformManager read; the
-        // backend mirror above is the Lane 2 draw seat and does not move it.
+        // backend mirror above is the Lane 2 draw seat and does not move it. A refused enum or NaN reference
+        // still goes here so the refusal (and its error/display-list convention) lives in the GLSM owner.
         org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glAlphaFunc(func, reference);
     }
 
@@ -3906,12 +3910,22 @@ public final class FacetGllessHint {
      * with a zero and the mirror kept whichever comparison the last mirrored call left.
      */
     public static void glDepthFunc(int func) {
+        if (!org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.isComparisonFunc(func)) {
+            // Refuse before touching the backend/attrib mirrors; GLSM records
+            // the invalid enum and leaves the recorded comparison unchanged.
+            org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glDepthFunc(func);
+            return;
+        }
         var backend = org.soutalab.facet.vulkan.FacetBackends.current();
         if (backend != null) backend.depthFunc(func);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setDepthFunc(func);
+        }
         // The stub keeps the same value for its attribute stack: a glPushAttrib(GL_DEPTH_BUFFER_BIT) has to be able
         // to put the comparison back, and the stub is what owns that stack (the backend's mirror is what it reads
         // while one is installed, but a push may outlive the backend whose mirror it took the value from).
         org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.noteDepthFunc(func);
+        org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glDepthFunc(func);
     }
 
         /** A raw {@code GL11.glDepthMask}, for the same reason as {@link #glColor4f}: canopies and overlays set it raw. */
@@ -3938,6 +3952,7 @@ public final class FacetGllessHint {
         var backend = org.soutalab.facet.vulkan.FacetBackends.current();
         if (backend != null) backend.setDepthMask(mask);
         org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.noteDepthMask(mask);
+        org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glDepthMask(mask);
     }
 
     // Raw sampler/texture-unit setters (e94 census): each GLSM seat and its capture route

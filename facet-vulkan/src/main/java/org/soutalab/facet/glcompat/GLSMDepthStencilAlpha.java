@@ -38,7 +38,7 @@ public final class GLSMDepthStencilAlpha {
     // GL defines eight comparison functions, GL_NEVER..GL_ALWAYS, for the depth,
     // alpha and stencil tests; anything else is GL_INVALID_ENUM and leaves the
     // recorded function (and, for stencil/alpha, its ref/mask/reference) unchanged.
-    private static boolean isComparisonFunc(int func) {
+    public static boolean isComparisonFunc(int func) {
         return func >= GL11.GL_NEVER && func <= GL11.GL_ALWAYS;
     }
 

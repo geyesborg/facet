@@ -61,6 +61,9 @@ final class DirectGlCaptureNoopRouter {
 
     private static void routeAlphaFunc(int func, float reference) {
         GLSMDepthStencilAlpha.glAlphaFunc(func, reference);
+        if (!GLSMDepthStencilAlpha.isComparisonFunc(func) || Float.isNaN(reference)) {
+            return;
+        }
         FacetBackend backend = FacetBackends.current();
         if (backend != null) backend.setAlphaFunc(func, reference);
         if (RenderStateTable.SINGLE_TABLE) {
