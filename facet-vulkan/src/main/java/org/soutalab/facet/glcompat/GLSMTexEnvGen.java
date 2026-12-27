@@ -225,23 +225,30 @@ public final class GLSMTexEnvGen {
             }
             beforeUncapturedStateChange();
             if (!isCachingEnabled()) return;
-            texGenTempPlane[0] = (float) params.get(pos);
-            texGenTempPlane[1] = (float) params.get(pos + 1);
-            texGenTempPlane[2] = (float) params.get(pos + 2);
-            texGenTempPlane[3] = (float) params.get(pos + 3);
             final int unit = ctx().activeTextureUnit.getValue();
             final var texGenState = ctx().textures.getTexGenState(unit);
             switch (pname) {
                 case GL11.GL_TEXTURE_GEN_MODE -> {
+                    // Mode needs only the one component the guard checked;
+                    // reading plane components here threw on a valid
+                    // one-to-three-element mode buffer.
                     if (texGenState.setMode(coord, (int) params.get(pos))) {
                         ctx().texGenGeneration++;
                     }
                 }
                 case GL11.GL_OBJECT_PLANE -> {
+                    texGenTempPlane[0] = (float) params.get(pos);
+                    texGenTempPlane[1] = (float) params.get(pos + 1);
+                    texGenTempPlane[2] = (float) params.get(pos + 2);
+                    texGenTempPlane[3] = (float) params.get(pos + 3);
                     texGenState.setObjectPlane(coord, texGenTempPlane);
                     ctx().texGenGeneration++;
                 }
                 case GL11.GL_EYE_PLANE -> {
+                    texGenTempPlane[0] = (float) params.get(pos);
+                    texGenTempPlane[1] = (float) params.get(pos + 1);
+                    texGenTempPlane[2] = (float) params.get(pos + 2);
+                    texGenTempPlane[3] = (float) params.get(pos + 3);
                     texGenState.setEyePlane(coord, texGenTempPlane, ctx().modelViewMatrix);
                     ctx().texGenGeneration++;
                 }

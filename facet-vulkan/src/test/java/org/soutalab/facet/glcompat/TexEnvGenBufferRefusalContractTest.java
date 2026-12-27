@@ -131,4 +131,26 @@ class TexEnvGenBufferRefusalContractTest {
         assertEquals(generation, GLStateManager.getTexGenGeneration(),
                 "a refused texgen call must not bump the texgen generation");
     }
+
+    @Test
+    void shortDoubleBufferModeIsAcceptedNotThrown() {
+        // GL_TEXTURE_GEN_MODE reads one component, so a valid one-, two- or
+        // three-element DoubleBuffer must set the mode, not throw reading
+        // plane components the mode form never needed.
+        int restoreMode = GLSMTexEnvGen.glGetTexGeni(GL11.GL_S, GL11.GL_TEXTURE_GEN_MODE);
+        int[] modes = {GL11.GL_OBJECT_LINEAR, GL11.GL_EYE_LINEAR, GL11.GL_SPHERE_MAP};
+        for (int count = 1; count <= 3; count++) {
+            double[] values = new double[count];
+            values[0] = modes[count - 1];
+            int wanted = modes[count - 1];
+            assertDoesNotThrow(() -> GLSMTexEnvGen.glTexGen(GL11.GL_S,
+                    GL11.GL_TEXTURE_GEN_MODE, DoubleBuffer.wrap(values)),
+                    count + "-element mode buffer");
+            assertEquals(wanted, GLSMTexEnvGen.glGetTexGeni(GL11.GL_S, GL11.GL_TEXTURE_GEN_MODE),
+                    count + "-element mode buffer must record the mode");
+        }
+        if (restoreMode != 0) {
+            GLSMTexEnvGen.glTexGeni(GL11.GL_S, GL11.GL_TEXTURE_GEN_MODE, restoreMode);
+        }
+    }
 }
