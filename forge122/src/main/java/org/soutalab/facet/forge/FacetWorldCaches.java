@@ -2,6 +2,7 @@ package org.soutalab.facet.forge;
 
 import org.soutalab.facet.forge.hud.HudCacheController;
 import org.soutalab.facet.forge.mcpatcher.FacetCustomSky;
+import org.soutalab.facet.forge.terrain.ForgeSectionScanner;
 import org.soutalab.facet.impl.FacetLightCache;
 import org.soutalab.facet.impl.render.FacetRenderSettings;
 import org.soutalab.facet.impl.render.entity.EntityGatherer;
@@ -31,6 +32,7 @@ public final class FacetWorldCaches {
         FacetCustomSky.resetWorldState();
         ShaderFrameStateFeeder.resetWorldState();
         FacetLightCache.resetWorldState();
+        ForgeSectionScanner.resetWorldState();
         FacetRenderSettings.particleLightCache().clear();
         EntityGatherer.clearAllOnWorldBoundary();
         EntityMembershipEpoch.resetWorldState();

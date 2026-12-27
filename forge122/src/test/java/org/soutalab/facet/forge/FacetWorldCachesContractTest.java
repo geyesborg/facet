@@ -1,15 +1,27 @@
 package org.soutalab.facet.forge;
 
+import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.entity.Entity;
+import net.minecraft.init.Blocks;
+import net.minecraft.init.Bootstrap;
+import net.minecraft.world.chunk.BlockStateContainer;
+import net.minecraft.world.chunk.BlockStatePaletteLinear;
+import net.minecraft.world.chunk.Chunk;
+import net.minecraft.world.chunk.IBlockStatePalette;
+import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.forge.hud.HudCacheController;
 import org.soutalab.facet.forge.mcpatcher.FacetCustomSky;
 import org.soutalab.facet.forge.terrain.FacetTerrainDriver;
+import org.soutalab.facet.forge.terrain.ForgeBlockFaceData;
+import org.soutalab.facet.forge.terrain.ForgeSectionScanner;
 import org.soutalab.facet.impl.FacetLightCache;
 import org.soutalab.facet.impl.render.FacetRenderSettings;
 import org.soutalab.facet.impl.render.entity.EntityGatherer;
 import org.soutalab.facet.impl.render.entity.EntityMembershipEpoch;
+import org.soutalab.facet.impl.render.particle.FacetParticleLightCache;
 import org.soutalab.facet.vulkan.TestInstances;
 
 import java.lang.reflect.Field;
@@ -38,6 +50,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class FacetWorldCachesContractTest {
 
+    @BeforeAll
+    static void bootstrap() {
+        Bootstrap.register();
+    }
+
     @Test
     void worldSwitchClearsEveryRetainedWorldCache() throws Exception {
         WorldClient oldWorld = TestInstances.allocate(WorldClient.class);
@@ -45,12 +62,19 @@ class FacetWorldCachesContractTest {
         FacetTerrainDriver driver = new FacetTerrainDriver();
         driver.setWorld(oldWorld);
         EntityGatherer gatherer = new EntityGatherer();
-        seedCaches(oldWorld, gatherer);
+        FacetParticleLightCache particleCache = FacetRenderSettings.particleLightCache();
+        boolean particleCacheWasEnabled = particleCache.enabled();
+        particleCache.setEnabled(true);
+        try {
+            seedCaches(oldWorld, gatherer, particleCache);
 
-        driver.setWorld(newWorld);
+            driver.setWorld(newWorld);
 
-        assertCachesCleared(gatherer);
-        driver.setWorld(null);
+            assertCachesCleared(gatherer, particleCache);
+        } finally {
+            driver.setWorld(null);
+            particleCache.setEnabled(particleCacheWasEnabled);
+        }
     }
 
     @Test
@@ -59,11 +83,19 @@ class FacetWorldCachesContractTest {
         FacetTerrainDriver driver = new FacetTerrainDriver();
         driver.setWorld(oldWorld);
         EntityGatherer gatherer = new EntityGatherer();
-        seedCaches(oldWorld, gatherer);
+        FacetParticleLightCache particleCache = FacetRenderSettings.particleLightCache();
+        boolean particleCacheWasEnabled = particleCache.enabled();
+        particleCache.setEnabled(true);
+        try {
+            seedCaches(oldWorld, gatherer, particleCache);
 
-        driver.setWorld(null);
+            driver.setWorld(null);
 
-        assertCachesCleared(gatherer);
+            assertCachesCleared(gatherer, particleCache);
+        } finally {
+            driver.setWorld(null);
+            particleCache.setEnabled(particleCacheWasEnabled);
+        }
     }
 
     @Test
@@ -113,7 +145,8 @@ class FacetWorldCachesContractTest {
                 "the null-world exit summary print must stay in the same hook");
     }
 
-    private static void seedCaches(WorldClient world, EntityGatherer gatherer) throws Exception {
+    private static void seedCaches(WorldClient world, EntityGatherer gatherer,
+            FacetParticleLightCache particleCache) throws Exception {
         setInstance(HudCacheController.INSTANCE, "lastWorld", world);
         setInstanceInt(HudCacheController.INSTANCE, "lastDimension", 0);
 
@@ -132,16 +165,21 @@ class FacetWorldCachesContractTest {
         combinedMap("COMBINED").put(1L, 2L);
         combinedMap("BRIGHTNESS").put(3L, 4L);
 
-        FacetRenderSettings.particleLightCache().store(world, 1, 64, 2, 0x00F000A0);
+        particleCache.store(world, 1, 64, 2, 0x00F000A0);
+        assertEquals(1, particleCache.size(),
+                "the particle-light seed must land, so the world-boundary clear is exercised");
 
         EntityMembershipEpoch.current(world);
         setInstance(gatherer, "gatheredFromWorld", world);
         Entity[] gathered = (Entity[]) getInstance(gatherer, "gathered");
         gathered[0] = TestInstances.allocate(StubEntity.class);
         setInstanceInt(gatherer, "gatheredCount", 1);
+
+        seedScannerCaches(world);
     }
 
-    private static void assertCachesCleared(EntityGatherer gatherer) throws Exception {
+    private static void assertCachesCleared(EntityGatherer gatherer,
+            FacetParticleLightCache particleCache) throws Exception {
         assertNull(getInstance(HudCacheController.INSTANCE, "lastWorld"),
                 "the HUD controller must drop the retired world");
         assertEquals(Integer.MIN_VALUE,
@@ -169,7 +207,7 @@ class FacetWorldCachesContractTest {
         assertTrue(combinedMap("BRIGHTNESS").isEmpty(),
                 "old-world brightness entries must not survive the boundary");
 
-        assertEquals(0, FacetRenderSettings.particleLightCache().size(),
+        assertEquals(0, particleCache.size(),
                 "particle light entries from the old world must not survive the boundary");
 
         assertEquals(0, getInstanceInt(gatherer, "gatheredCount"),
@@ -181,6 +219,133 @@ class FacetWorldCachesContractTest {
 
         assertNull(getStatic(EntityMembershipEpoch.class, "lastWorld"),
                 "the membership epoch fast path must release the retired world");
+
+        assertScannerCachesCleared();
+    }
+
+    private static void seedScannerCaches(WorldClient world) throws Exception {
+        setStatic(ForgeSectionScanner.class, "lastTintCacheWorld", world);
+        setStatic(ForgeSectionScanner.class, "lastTintCacheTable",
+                TestInstances.allocate(ForgeBlockFaceData.class));
+        setStaticLong(ForgeSectionScanner.class, "lastTintCacheTick", 123L);
+        long[] tintKeys = (long[]) getStatic(ForgeSectionScanner.class, "TINT_CACHE_KEYS");
+        tintKeys[0] = 0x5EEDL;
+        tintKeys[tintKeys.length - 1] = 0xBEEFL;
+
+        setStatic(ForgeSectionScanner.class, "lastState", Blocks.STONE.getDefaultState());
+        setStaticInt(ForgeSectionScanner.class, "lastStateId", 7);
+        setStatic(ForgeSectionScanner.class, "lastStateDynamic", true);
+        setStaticInt(ForgeSectionScanner.class, "lastFillFingerprint", 77);
+
+        Chunk chunk = TestInstances.allocate(Chunk.class);
+        ExtendedBlockStorage storage = TestInstances.allocate(ExtendedBlockStorage.class);
+        byte[] light = new byte[2048];
+        Chunk[][] chunks = (Chunk[][]) getStatic(ForgeSectionScanner.class, "CHUNKS");
+        ExtendedBlockStorage[][][] storages =
+                (ExtendedBlockStorage[][][]) getStatic(ForgeSectionScanner.class, "STORAGES");
+        boolean[][][] storageEmpty =
+                (boolean[][][]) getStatic(ForgeSectionScanner.class, "STORAGE_EMPTY");
+        boolean[][][] storagePresent =
+                (boolean[][][]) getStatic(ForgeSectionScanner.class, "STORAGE_PRESENT");
+        boolean[][] chunkPresent =
+                (boolean[][]) getStatic(ForgeSectionScanner.class, "CHUNK_PRESENT");
+        byte[][][][] skyLight =
+                (byte[][][][]) getStatic(ForgeSectionScanner.class, "SKY_LIGHT_DATA");
+        byte[][][][] blockLight =
+                (byte[][][][]) getStatic(ForgeSectionScanner.class, "BLOCK_LIGHT_DATA");
+        for (int cx = 0; cx < 3; cx++) {
+            for (int cz = 0; cz < 3; cz++) {
+                chunks[cx][cz] = chunk;
+                chunkPresent[cx][cz] = true;
+                for (int sy = 0; sy < 3; sy++) {
+                    storages[cx][cz][sy] = storage;
+                    storageEmpty[cx][cz][sy] = false;
+                    storagePresent[cx][cz][sy] = true;
+                    skyLight[cx][cz][sy] = light;
+                    blockLight[cx][cz][sy] = light;
+                }
+            }
+        }
+
+        ExtendedBlockStorage[] warmStorages =
+                (ExtendedBlockStorage[]) getStatic(ForgeSectionScanner.class, "WARM_SCRATCH_STORAGES");
+        BlockStateContainer[] warmData =
+                (BlockStateContainer[]) getStatic(ForgeSectionScanner.class, "WARM_SCRATCH_DATA");
+        IBlockStatePalette[] warmPalettes =
+                (IBlockStatePalette[]) getStatic(ForgeSectionScanner.class, "WARM_SCRATCH_PALETTES");
+        IBlockState[][] warmStates =
+                (IBlockState[][]) getStatic(ForgeSectionScanner.class, "WARM_SCRATCH_STATES");
+        warmStorages[0] = storage;
+        warmData[0] = TestInstances.allocate(BlockStateContainer.class);
+        warmPalettes[0] = TestInstances.allocate(BlockStatePaletteLinear.class);
+        warmStates[0] = new IBlockState[] {Blocks.STONE.getDefaultState()};
+        setStaticInt(ForgeSectionScanner.class, "warmScratchCount", 1);
+    }
+
+    private static void assertScannerCachesCleared() throws Exception {
+        assertNull(getStatic(ForgeSectionScanner.class, "lastTintCacheWorld"),
+                "the terrain scanner must release its tint-cache world");
+        assertNull(getStatic(ForgeSectionScanner.class, "lastTintCacheTable"),
+                "the terrain scanner must drop its tint-cache table binding");
+        assertEquals(Long.MIN_VALUE,
+                getStaticLong(ForgeSectionScanner.class, "lastTintCacheTick"));
+        assertNull(getStatic(ForgeSectionScanner.class, "lastState"),
+                "the terrain scanner must drop its last-cell state cache");
+        assertEquals(0, getStaticInt(ForgeSectionScanner.class, "lastStateId"));
+        assertFalse(getStaticBool(ForgeSectionScanner.class, "lastStateDynamic"));
+        assertEquals(0, getStaticInt(ForgeSectionScanner.class, "lastFillFingerprint"));
+
+        long[] tintKeys = (long[]) getStatic(ForgeSectionScanner.class, "TINT_CACHE_KEYS");
+        for (int i = 0; i < tintKeys.length; i++) {
+            assertEquals(Long.MIN_VALUE, tintKeys[i],
+                    "every tint-cache slot must be cleared at a world boundary: " + i);
+        }
+
+        Chunk[][] chunks = (Chunk[][]) getStatic(ForgeSectionScanner.class, "CHUNKS");
+        ExtendedBlockStorage[][][] storages =
+                (ExtendedBlockStorage[][][]) getStatic(ForgeSectionScanner.class, "STORAGES");
+        boolean[][][] storageEmpty =
+                (boolean[][][]) getStatic(ForgeSectionScanner.class, "STORAGE_EMPTY");
+        boolean[][][] storagePresent =
+                (boolean[][][]) getStatic(ForgeSectionScanner.class, "STORAGE_PRESENT");
+        boolean[][] chunkPresent =
+                (boolean[][]) getStatic(ForgeSectionScanner.class, "CHUNK_PRESENT");
+        byte[][][][] skyLight =
+                (byte[][][][]) getStatic(ForgeSectionScanner.class, "SKY_LIGHT_DATA");
+        byte[][][][] blockLight =
+                (byte[][][][]) getStatic(ForgeSectionScanner.class, "BLOCK_LIGHT_DATA");
+        for (int cx = 0; cx < 3; cx++) {
+            for (int cz = 0; cz < 3; cz++) {
+                assertNull(chunks[cx][cz], "the scanner must release its gathered chunks");
+                assertFalse(chunkPresent[cx][cz], "no chunk may remain marked present");
+                for (int sy = 0; sy < 3; sy++) {
+                    assertNull(storages[cx][cz][sy],
+                            "the scanner must release its gathered block storages");
+                    assertTrue(storageEmpty[cx][cz][sy],
+                            "cleared storage flags must reset to empty");
+                    assertFalse(storagePresent[cx][cz][sy],
+                            "no storage may remain marked present");
+                    assertNull(skyLight[cx][cz][sy],
+                            "the scanner must release its gathered sky-light arrays");
+                    assertNull(blockLight[cx][cz][sy],
+                            "the scanner must release its gathered block-light arrays");
+                }
+            }
+        }
+
+        ExtendedBlockStorage[] warmStorages =
+                (ExtendedBlockStorage[]) getStatic(ForgeSectionScanner.class, "WARM_SCRATCH_STORAGES");
+        BlockStateContainer[] warmData =
+                (BlockStateContainer[]) getStatic(ForgeSectionScanner.class, "WARM_SCRATCH_DATA");
+        IBlockStatePalette[] warmPalettes =
+                (IBlockStatePalette[]) getStatic(ForgeSectionScanner.class, "WARM_SCRATCH_PALETTES");
+        IBlockState[][] warmStates =
+                (IBlockState[][]) getStatic(ForgeSectionScanner.class, "WARM_SCRATCH_STATES");
+        assertNull(warmStorages[0], "the scanner must release its warm-capture scratch storage");
+        assertNull(warmData[0], "the scanner must release its warm-capture scratch container");
+        assertNull(warmPalettes[0], "the scanner must release its warm-capture scratch palette");
+        assertNull(warmStates[0], "the scanner must release its warm-capture scratch states");
+        assertEquals(0, getStaticInt(ForgeSectionScanner.class, "warmScratchCount"));
     }
 
     @SuppressWarnings("unchecked")
