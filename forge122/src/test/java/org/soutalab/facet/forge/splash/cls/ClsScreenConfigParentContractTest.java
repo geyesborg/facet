@@ -174,6 +174,89 @@ class ClsScreenConfigParentContractTest {
         assertTrue(output.contains("config parent cycle") && output.contains("config/example"), output);
     }
 
+
+    @Test
+    void configStripFallbackAliasesWarnAndDoNotDuplicate() throws IOException {
+        pixel();
+        // The file lives under config/customloadingscreen/config/, so
+        // "foo" reads it at the first lookup while
+        // "customloadingscreen:config/foo" reaches it only through
+        // ClsAssets' config-dir strip fallback. Both spellings, in
+        // both root/parent orders, name the one file.
+        String[][] aliases = {
+                {"foo", "customloadingscreen:config/foo"},
+                {"customloadingscreen:config/foo", "foo"},
+                {"config/foo", "customloadingscreen:config/foo"},
+        };
+        for (String[] alias : aliases) {
+            String output = capture(() -> {
+                write("config/customloadingscreen.cfg", "S:screen_config=" + alias[0]);
+                write("config/customloadingscreen/config/foo.json", """
+                        {"parent":"%s","renders":[
+                          {"parent":"builtin/image","image":"customloadingscreen:pixel.png",
+                           "colour":"0x80ff0000",
+                           "position":{"width":"screen_width","height":"screen_height"}}
+                        ]}
+                        """.formatted(alias[1]));
+                assertEquals(0xff800000, frame(load(), 1).getRGB(50, 50),
+                        "root renders once for parent spelling " + alias[1]);
+            });
+            assertTrue(output.contains("config parent cycle") && output.contains(alias[1]),
+                    alias[1] + ": " + output);
+        }
+    }
+
+    @Test
+    void sampleStripFallbackAliasWarnsAndDoesNotDuplicate() throws IOException {
+        pixel();
+        // "sample/foo" reads sample/config/foo.json; the parent
+        // spelling "config/sample/config/foo" reaches the same file
+        // through the strip fallback.
+        write("config/customloadingscreen/sample/config/foo.json", """
+                {"parent":"config/sample/config/foo","renders":[
+                  {"parent":"builtin/image","image":"customloadingscreen:pixel.png",
+                   "colour":"0x80ff0000",
+                   "position":{"width":"screen_width","height":"screen_height"}}
+                ]}
+                """);
+        String output = capture(() -> {
+            root("""
+                    {"parent":"sample/foo","renders":[]}
+                    """);
+            assertEquals(0xff800000, frame(load(), 1).getRGB(50, 50),
+                    "the sample config is not merged again through its alias");
+        });
+        assertTrue(output.contains("config parent cycle")
+                && output.contains("config/sample/config/foo"), output);
+    }
+
+    @Test
+    void distinctFileBehindTheStripSpellingStillMerges() throws IOException {
+        pixel();
+        // A real config/config/foo.json is a different file from
+        // config/foo.json: the parent spelling that reads it must
+        // merge, not be refused as an alias of the root.
+        write("config/customloadingscreen/config/config/foo.json", """
+                {"renders":[
+                  {"parent":"builtin/image","image":"customloadingscreen:pixel.png",
+                   "colour":"0xff00ff00",
+                   "position":{"width":"screen_width","height":"screen_height"}}
+                ]}
+                """);
+        write("config/customloadingscreen.cfg", "S:screen_config=foo");
+        write("config/customloadingscreen/config/foo.json", """
+                {"parent":"customloadingscreen:config/foo","renders":[
+                  {"parent":"builtin/image","image":"customloadingscreen:pixel.png",
+                   "colour":"0xffff0000",
+                   "position":{"width":"screen_width / 2","height":"screen_height"}}
+                ]}
+                """);
+        BufferedImage frame = frame(load(), 1);
+        assertEquals(0xffff0000, frame.getRGB(10, 50), "child render draws after the parent's");
+        assertEquals(0xff00ff00, frame.getRGB(90, 50),
+                "a distinct file behind the strip spelling still merges");
+    }
+
     @Test
     void sameStemInAnotherNamespaceIsNotACycle() throws IOException {
         write("resources/other/config/example.json", """

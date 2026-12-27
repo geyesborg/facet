@@ -509,11 +509,13 @@ final class ClsScreen {
      * A missing, invalid, cyclic or over-deep parent is named in a
      * warning and skipped, leaving the child config to load on its own
      * instead of the parent being silently ignored. Cycles are keyed
-     * by the resolved reference identity (namespace and path), seeded
-     * with the root config, so alias spellings of a config already in
-     * the chain ({@code example}, {@code config/example},
-     * {@code customloadingscreen:example}) are refused before merging
-     * instead of duplicating its renders and factories.
+     * by the source file actually read, seeded with the root config,
+     * so alias spellings of a config already in the chain
+     * ({@code example}, {@code config/example},
+     * {@code customloadingscreen:example},
+     * {@code customloadingscreen:config/example} through the
+     * config-dir strip fallback) are refused before merging instead
+     * of duplicating its renders and factories.
      */
     private JsonObject mergeConfigParent(JsonObject data, Set<String> seen, int depth) {
         JsonElement parent = data.get("parent");
@@ -594,23 +596,16 @@ final class ClsScreen {
         return resolveReference(assets, "config", ref);
     }
 
-    /** A resolved reference: its canonical identity beside the text it read. */
+    /** A resolved reference: the source file read, beside its text. */
     private record Resolved(String identity, String text) {}
 
     private static Resolved resolved(ClsAssets assets, String namespace, String path) throws IOException {
-        String text = assets.text(namespace, path);
-        // ClsAssets lowercases the namespace ASCII-only before lookup, so
-        // the identity folds it the same way; the path stays case-sensitive.
-        return text == null ? null : new Resolved(asciiLower(namespace) + ":" + path, text);
-    }
-
-    private static String asciiLower(String text) {
-        StringBuilder out = new StringBuilder(text.length());
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            out.append(c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c);
-        }
-        return out.toString();
+        // Identity is the source ClsAssets actually read, not the
+        // lookup spelling: the config-dir strip fallback lets
+        // customloadingscreen:config/example and example reach one
+        // file under different lookup paths.
+        ClsAssets.LocatedText found = assets.textLocated(namespace, path);
+        return found == null ? null : new Resolved(found.source(), found.text());
     }
 
     private static String reference(ClsAssets assets, String folder, String name) throws IOException {
