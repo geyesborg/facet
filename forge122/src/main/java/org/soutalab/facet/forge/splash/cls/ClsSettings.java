@@ -2,44 +2,115 @@ package org.soutalab.facet.forge.splash.cls;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.regex.Pattern;
 
 record ClsSettings(boolean enabled, String root, List<String> random, int fps) {
-    private static final Pattern LINE_SEPARATOR = Pattern.compile("\\R");
-    private static final Pattern RANDOM_CONFIGS_OPEN =
-            Pattern.compile("S:random_configs\\s*<");
 
+    // Perf seat 409 (under #1822): parse split the whole config into a
+    // line array with a copy per line, stripped a second copy of every
+    // line, then cut key and value substrings and stripped copies of
+    // those, and ran a regex matcher on every non-list line. Lines are
+    // now scanned by bounds in the config itself: the strip, the
+    // random_configs opener, the key match and the boolean/fps value
+    // grammars all read in place, and only a minted root or random
+    // entry is copied out. Rulings are the old ones exactly, including
+    // every \R line-break spelling, ASCII-only stripping (a Unicode
+    // pad keeps its pad and misses), comments and blank lines skipped
+    // inside the random list too, and the 128-entry cap.
     static ClsSettings parse(String config) {
         boolean enabled = true;
         String root = "sample/default";
         int fps = 75;
         List<String> random = new ArrayList<>();
         boolean list = false;
-        for (String raw : LINE_SEPARATOR.split(config)) {
-            String line = asciiStrip(raw);
-            if (line.isEmpty() || line.startsWith("#")) continue;
-            if (list) {
-                if (line.equals(">")) list = false;
-                else if (random.size() < 128) random.add(line);
-                continue;
+        int length = config.length();
+        int pos = 0;
+        while (pos <= length) {
+            int lineEnd = pos;
+            while (lineEnd < length && !isLineBreak(config.charAt(lineEnd))) {
+                lineEnd++;
             }
-            if (RANDOM_CONFIGS_OPEN.matcher(line).matches()) {
-                list = true;
-                continue;
+            int start = stripStart(config, pos, lineEnd);
+            int end = stripEnd(config, start, lineEnd);
+            if (start < end && config.charAt(start) != '#') {
+                if (list) {
+                    if (end - start == 1 && config.charAt(start) == '>') {
+                        list = false;
+                    } else if (random.size() < 128) {
+                        random.add(config.substring(start, end));
+                    }
+                } else if (isRandomConfigsOpen(config, start, end)) {
+                    list = true;
+                } else {
+                    int separator = -1;
+                    for (int i = start; i < end; i++) {
+                        if (config.charAt(i) == '=') {
+                            separator = i;
+                            break;
+                        }
+                    }
+                    if (separator >= 0) {
+                        int keyStart = stripStart(config, start, separator);
+                        int keyEnd = stripEnd(config, keyStart, separator);
+                        int valueStart = stripStart(config, separator + 1, end);
+                        int valueEnd = stripEnd(config, valueStart, end);
+                        if (regionEquals(config, keyStart, keyEnd, "B:use_custom")) {
+                            enabled = useCustomValue(config, valueStart, valueEnd, enabled);
+                        } else if (regionEquals(config, keyStart, keyEnd, "S:screen_config")) {
+                            root = config.substring(valueStart, valueEnd);
+                        } else if (regionEquals(config, keyStart, keyEnd, "I:fps_limit")) {
+                            fps = fpsValue(config, valueStart, valueEnd, fps);
+                        }
+                    }
+                }
             }
-            int separator = line.indexOf('=');
-            if (separator < 0) continue;
-            String key = asciiStrip(line.substring(0, separator));
-            String value = asciiStrip(line.substring(separator + 1));
-            switch (key) {
-                case "B:use_custom" -> enabled = useCustomValue(value, enabled);
-                case "S:screen_config" -> root = value;
-                case "I:fps_limit" -> fps = fpsValue(value, fps);
-                default -> { }
+            if (lineEnd >= length) {
+                break;
+            }
+            // \R reads \r\n as one break; the other spellings are one char.
+            // A trailing break leaves one empty tail line, which the old
+            // split dropped and the blank-line skip above ignores anyway.
+            pos = lineEnd + 1;
+            if (config.charAt(lineEnd) == '\r' && pos < length && config.charAt(pos) == '\n') {
+                pos++;
             }
         }
         if (list) throw ClsExpression.invalid("unterminated random_configs");
         return new ClsSettings(enabled, root, List.copyOf(random), fps);
+    }
+
+    /** The {@code \R} line-break spellings: CR, LF, VT, FF, NEL, LS, PS. */
+    private static boolean isLineBreak(char c) {
+        return c == '\r' || c == '\n' || c == '\u000b' || c == '\f'
+                || c == '\u0085' || c == '\u2028' || c == '\u2029';
+    }
+
+    /**
+     * The old {@code S:random_configs\s*<} full-line match, in place:
+     * the literal, ASCII whitespace only, then {@code <} at the end.
+     */
+    private static boolean isRandomConfigsOpen(String text, int start, int end) {
+        String literal = "S:random_configs";
+        if (end - start < literal.length() + 1
+                || !regionEquals(text, start, start + literal.length(), literal)) {
+            return false;
+        }
+        int i = start + literal.length();
+        while (i < end && isAsciiWhitespace(text.charAt(i))) {
+            i++;
+        }
+        return i == end - 1 && text.charAt(i) == '<';
+    }
+
+    private static boolean regionEquals(String text, int start, int end, String literal) {
+        if (end - start != literal.length()) {
+            return false;
+        }
+        for (int i = 0; i < literal.length(); i++) {
+            if (text.charAt(start + i) != literal.charAt(i)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -55,17 +126,29 @@ record ClsSettings(boolean enabled, String root, List<String> random, int fps) {
      * previous value like other malformed spellings.
      */
     static int fpsValue(String value, int fallback) {
-        int start = value.startsWith("+") || value.startsWith("-") ? 1 : 0;
-        if (start == value.length()) return fallback;
-        for (int i = start; i < value.length(); i++) {
-            char c = value.charAt(i);
+        return fpsValue(value, 0, value.length(), fallback);
+    }
+
+    private static int fpsValue(String text, int start, int end, int fallback) {
+        int i = start;
+        boolean negative = false;
+        if (i < end && (text.charAt(i) == '+' || text.charAt(i) == '-')) {
+            negative = text.charAt(i) == '-';
+            i++;
+        }
+        if (i == end) return fallback;
+        // The clamp makes any magnitude past 300 equivalent, so the
+        // accumulation caps there instead of overflowing on a long
+        // literal; every digit is still checked.
+        int magnitude = 0;
+        for (; i < end; i++) {
+            char c = text.charAt(i);
             if (c < '0' || c > '9') return fallback;
+            if (magnitude <= 300) {
+                magnitude = magnitude * 10 + (c - '0');
+            }
         }
-        try {
-            return Math.clamp(Integer.parseInt(value), 2, 300);
-        } catch (NumberFormatException overflow) {
-            return value.startsWith("-") ? 2 : 300;
-        }
+        return Math.clamp(negative ? -magnitude : magnitude, 2, 300);
     }
 
     /**
@@ -79,15 +162,21 @@ record ClsSettings(boolean enabled, String root, List<String> random, int fps) {
      * {@code I:fps_limit} already does.
      */
     static boolean useCustomValue(String value, boolean fallback) {
-        if (value.equals("1") || asciiEqualsIgnoreCase(value, "true")) return true;
-        if (value.equals("0") || asciiEqualsIgnoreCase(value, "false")) return false;
+        return useCustomValue(value, 0, value.length(), fallback);
+    }
+
+    private static boolean useCustomValue(String text, int start, int end, boolean fallback) {
+        if (end - start == 1 && text.charAt(start) == '1'
+                || asciiEqualsIgnoreCase(text, start, end, "true")) return true;
+        if (end - start == 1 && text.charAt(start) == '0'
+                || asciiEqualsIgnoreCase(text, start, end, "false")) return false;
         return fallback;
     }
 
-    private static boolean asciiEqualsIgnoreCase(String value, String canonical) {
-        if (value.length() != canonical.length()) return false;
-        for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i);
+    private static boolean asciiEqualsIgnoreCase(String text, int start, int end, String canonical) {
+        if (end - start != canonical.length()) return false;
+        for (int i = 0; i < canonical.length(); i++) {
+            char c = text.charAt(start + i);
             if (c >= 'A' && c <= 'Z') c = (char) (c + ('a' - 'A'));
             if (c != canonical.charAt(i)) return false;
         }
@@ -96,21 +185,29 @@ record ClsSettings(boolean enabled, String root, List<String> random, int fps) {
 
     /**
      * Strips ASCII whitespace only (space/tab/CR/LF/VT/FF), matching the
-     * {@code \s} in the {@code random_configs} pattern above. {@code String.strip}
+     * {@code \s} in the {@code random_configs} opener above. {@code String.strip}
      * also removes Unicode whitespace and the U+001C-U+001F separators, so an
      * em-space or separator-padded key or value was recognised as canonical
-     * even though the same pad already misses in the pattern seat.
+     * even though the same pad already misses in the opener seat.
      */
     static String asciiStrip(String text) {
-        int start = 0;
-        int end = text.length();
+        int start = stripStart(text, 0, text.length());
+        int end = stripEnd(text, start, text.length());
+        return start == 0 && end == text.length() ? text : text.substring(start, end);
+    }
+
+    private static int stripStart(String text, int start, int end) {
         while (start < end && isAsciiWhitespace(text.charAt(start))) {
             start++;
         }
+        return start;
+    }
+
+    private static int stripEnd(String text, int start, int end) {
         while (end > start && isAsciiWhitespace(text.charAt(end - 1))) {
             end--;
         }
-        return text.substring(start, end);
+        return end;
     }
 
     private static boolean isAsciiWhitespace(char c) {
