@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import org.junit.jupiter.api.Test;
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL14;
+import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 
 /**
  * The depth, alpha and stencil tests accept only the eight comparison
@@ -68,6 +70,119 @@ final class GLSMComparisonFuncContractTest {
             GLSMDepthStencilAlpha.glDepthFunc(GL11.GL_LESS);
             GLSMDepthStencilAlpha.glAlphaFunc(GL11.GL_ALWAYS, 0.0f);
             GLSMDepthStencilAlpha.glStencilFunc(GL11.GL_ALWAYS, 0, 0xFFFFFFFF);
+            // The refused calls above record GL_INVALID_ENUM on the shared
+            // executor; drain it so it cannot leak into another test.
+            DirectGlExecutor.EXECUTOR.getError();
+        }
+    }
+
+    @Test
+    void undefinedDepthAlphaStencilEnumsRecordInvalidEnumInBothCacheModes() {
+        boolean bypass = GLStateManager.BYPASS_CACHE;
+        try {
+            GLSMDepthStencilAlpha.glDepthFunc(GL11.GL_EQUAL);
+            GLSMDepthStencilAlpha.glAlphaFunc(GL11.GL_GREATER, 0.25f);
+            GLSMDepthStencilAlpha.glStencilFunc(GL11.GL_LESS, 3, 0x7F);
+            GLSMDepthStencilAlpha.glStencilOp(GL11.GL_REPLACE, GL11.GL_INCR, GL11.GL_DECR);
+            GLSMDepthStencilAlpha.glStencilMaskSeparate(GL11.GL_FRONT, 0x0F);
+            // Drain any error an earlier test left on the shared executor;
+            // the assertions below are about this test's refused calls.
+            DirectGlExecutor.EXECUTOR.getError();
+
+            for (boolean bypassCache : new boolean[] {false, true}) {
+                GLStateManager.BYPASS_CACHE = bypassCache;
+                // 0x0208 is one past GL_ALWAYS; 0x0406 sits between the face
+                // tokens but is no GL face; 0x1E04 is no stencil action.
+                GLSMDepthStencilAlpha.glDepthFunc(0x0208);
+                assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                        "an undefined depth func records GL_INVALID_ENUM, not GL_NO_ERROR");
+                GLSMDepthStencilAlpha.glAlphaFunc(0x0208, Float.NaN);
+                assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                        "an undefined alpha func records GL_INVALID_ENUM, not GL_NO_ERROR");
+                GLSMDepthStencilAlpha.glStencilFunc(0x0208, 9, 0x0F);
+                assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                        "an undefined stencil func records GL_INVALID_ENUM, not GL_NO_ERROR");
+                GLSMDepthStencilAlpha.glStencilFuncSeparate(GL11.GL_BACK, 0x0208, 9, 0x0F);
+                assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                        "an undefined separate stencil func records GL_INVALID_ENUM");
+                GLSMDepthStencilAlpha.glStencilFuncSeparate(0x0406, GL11.GL_NEVER, 9, 0x0F);
+                assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                        "an undefined stencil face records GL_INVALID_ENUM, not GL_NO_ERROR");
+                GLSMDepthStencilAlpha.glStencilMaskSeparate(0x0406, 0x00);
+                assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                        "an undefined stencil mask face records GL_INVALID_ENUM");
+                GLSMDepthStencilAlpha.glStencilOp(0x1E04, GL11.GL_KEEP, GL11.GL_KEEP);
+                assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                        "an undefined stencil op records GL_INVALID_ENUM, not GL_NO_ERROR");
+                GLSMDepthStencilAlpha.glStencilOpSeparate(
+                        GL11.GL_BACK, GL11.GL_KEEP, 0x1E04, GL11.GL_KEEP);
+                assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                        "an undefined separate stencil op records GL_INVALID_ENUM");
+                GLSMDepthStencilAlpha.glStencilOpSeparate(
+                        0x0406, GL11.GL_KEEP, GL11.GL_KEEP, GL11.GL_KEEP);
+                assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                        "an undefined stencil op face records GL_INVALID_ENUM");
+                assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                        "the recorded error is read-and-clear");
+
+                assertEquals(GL11.GL_EQUAL, GLSMQueries.glGetInteger(GL11.GL_DEPTH_FUNC),
+                        "recording the error must not move the recorded depth func");
+                assertEquals(GL11.GL_GREATER, GLSMQueries.glGetInteger(GL11.GL_ALPHA_TEST_FUNC),
+                        "recording the error must not move the recorded alpha func");
+                assertEquals(0.25f, GLSMQueries.glGetFloat(GL11.GL_ALPHA_TEST_REF),
+                        "recording the error must not move the recorded alpha reference");
+                assertEquals(GL11.GL_LESS, GLSMQueries.glGetInteger(GL11.GL_STENCIL_FUNC),
+                        "recording the error must not move the recorded stencil func");
+                assertEquals(3, GLSMQueries.glGetInteger(GL11.GL_STENCIL_REF));
+                assertEquals(GL11.GL_REPLACE, GLSMQueries.glGetInteger(GL11.GL_STENCIL_FAIL),
+                        "recording the error must not move the recorded stencil actions");
+                assertEquals(0x0F, GLSMQueries.glGetInteger(GL11.GL_STENCIL_WRITEMASK),
+                        "recording the error must not move the recorded stencil write mask");
+            }
+
+            // The defined boundary values still land and record no error.
+            GLStateManager.BYPASS_CACHE = bypass;
+            GLSMDepthStencilAlpha.glDepthFunc(GL11.GL_NEVER);
+            GLSMDepthStencilAlpha.glDepthFunc(GL11.GL_ALWAYS);
+            GLSMDepthStencilAlpha.glAlphaFunc(GL11.GL_ALWAYS, 0.5f);
+            GLSMDepthStencilAlpha.glStencilOpSeparate(
+                    GL11.GL_FRONT_AND_BACK, GL14.GL_INCR_WRAP, GL14.GL_DECR_WRAP, GL11.GL_INVERT);
+            assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                    "defined funcs, faces and actions record no error");
+        } finally {
+            GLStateManager.BYPASS_CACHE = bypass;
+            GLSMDepthStencilAlpha.glDepthFunc(GL11.GL_LESS);
+            GLSMDepthStencilAlpha.glAlphaFunc(GL11.GL_ALWAYS, 0.0f);
+            GLSMDepthStencilAlpha.glStencilFunc(GL11.GL_ALWAYS, 0, 0xFFFFFFFF);
+            GLSMDepthStencilAlpha.glStencilOp(GL11.GL_KEEP, GL11.GL_KEEP, GL11.GL_KEEP);
+            GLSMDepthStencilAlpha.glStencilMask(0xFFFFFFFF);
+            DirectGlExecutor.EXECUTOR.getError();
+        }
+    }
+
+    @Test
+    void undefinedDepthFuncInADisplayListErrorsOnReplayNotOnCompile() {
+        // Id no other test in this module compiles, so the shared static
+        // cache cannot collide.
+        int listId = 780222;
+        try {
+            GLSMDepthStencilAlpha.glDepthFunc(GL11.GL_EQUAL);
+            DirectGlExecutor.EXECUTOR.getError();
+            DisplayListManager.glNewList(listId, GL11.GL_COMPILE);
+            GLSMDepthStencilAlpha.glDepthFunc(0x0208);
+            DisplayListManager.glEndList();
+            assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                    "compiling a refused call records no error; it has not executed");
+            DisplayListManager.glCallList(listId);
+            assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                    "replaying a refused call records GL_INVALID_ENUM, not GL_NO_ERROR");
+            assertEquals(GL11.GL_EQUAL, GLSMQueries.glGetInteger(GL11.GL_DEPTH_FUNC),
+                    "the replayed refusal must not move the recorded depth func");
+        } finally {
+            DisplayListManager.glDeleteLists(listId, 1);
+            DisplayListManager.abortIfLeaked();
+            GLSMDepthStencilAlpha.glDepthFunc(GL11.GL_LESS);
+            DirectGlExecutor.EXECUTOR.getError();
         }
     }
 }
