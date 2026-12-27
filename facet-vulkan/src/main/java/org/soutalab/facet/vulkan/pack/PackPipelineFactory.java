@@ -1223,13 +1223,14 @@ final class PackPipelineFactory implements AutoCloseable {
                 AttachmentBlendSpec spec = blendSpec != null
                         ? blendSpec.forAttachment(i)
                         : AttachmentBlendSpec.opaque();
+                boolean dualSrc = this.context != null && this.context.dualSrcBlendEnabled();
                 blendAttachments.get(i)
                         .blendEnable(spec.blendEnabled())
-                        .srcColorBlendFactor(blendFactor(spec.srcColorFactor()))
-                        .dstColorBlendFactor(blendFactor(spec.dstColorFactor()))
+                        .srcColorBlendFactor(blendFactor(spec.srcColorFactor(), dualSrc))
+                        .dstColorBlendFactor(blendFactor(spec.dstColorFactor(), dualSrc))
                         .colorBlendOp(blendOp(spec.colorOp()))
-                        .srcAlphaBlendFactor(blendFactor(spec.srcAlphaFactor()))
-                        .dstAlphaBlendFactor(blendFactor(spec.dstAlphaFactor()))
+                        .srcAlphaBlendFactor(blendFactor(spec.srcAlphaFactor(), dualSrc))
+                        .dstAlphaBlendFactor(blendFactor(spec.dstAlphaFactor(), dualSrc))
                         .alphaBlendOp(blendOp(spec.alphaOp()))
                         .colorWriteMask(spec.colorWriteMask());
             }
@@ -1451,7 +1452,7 @@ final class PackPipelineFactory implements AutoCloseable {
         };
     }
 
-    static int blendFactor(BlendFactor factor) {
+    static int blendFactor(BlendFactor factor, boolean dualSrcBlendEnabled) {
         return switch (factor) {
             case ZERO -> VK_BLEND_FACTOR_ZERO;
             case ONE -> VK_BLEND_FACTOR_ONE;
@@ -1468,10 +1469,12 @@ final class PackPipelineFactory implements AutoCloseable {
             case CONSTANT_ALPHA -> VK_BLEND_FACTOR_CONSTANT_ALPHA;
             case ONE_MINUS_CONSTANT_ALPHA -> VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
             case SRC_ALPHA_SATURATE -> VK_BLEND_FACTOR_SRC_ALPHA_SATURATE;
-            case SRC1_COLOR -> VK_BLEND_FACTOR_SRC1_COLOR;
-            case ONE_MINUS_SRC1_COLOR -> VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR;
-            case SRC1_ALPHA -> VK_BLEND_FACTOR_SRC1_ALPHA;
-            case ONE_MINUS_SRC1_ALPHA -> VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA;
+            case SRC1_COLOR -> dualSrcBlendEnabled ? VK_BLEND_FACTOR_SRC1_COLOR : VK_BLEND_FACTOR_ONE;
+            case ONE_MINUS_SRC1_COLOR -> dualSrcBlendEnabled
+                    ? VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR : VK_BLEND_FACTOR_ONE;
+            case SRC1_ALPHA -> dualSrcBlendEnabled ? VK_BLEND_FACTOR_SRC1_ALPHA : VK_BLEND_FACTOR_ONE;
+            case ONE_MINUS_SRC1_ALPHA -> dualSrcBlendEnabled
+                    ? VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA : VK_BLEND_FACTOR_ONE;
         };
     }
 
