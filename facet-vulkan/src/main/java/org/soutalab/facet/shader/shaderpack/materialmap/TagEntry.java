@@ -92,19 +92,24 @@ public record TagEntry(NamespacedId id, Map<String, String> propertyPredicates) 
 			// silently overwrote the first narrowing with the second;
 			// both are malformed narrowings and refuse below like the
 			// neighbouring empty-value and empty-component forms.
-			String key = singleEquals ? asciiLower(tag.substring(fieldStart, equals)) : "";
-			String value = singleEquals ? tag.substring(equals + 1, fieldEnd) : "";
+			// Lower-case from the field bounds in place: cutting the key
+			// and value substrings out first copied each field, and a
+			// capital then copied it again through the lowering builder.
+			// The comma rules read the same bounds, so no value copy is
+			// taken just to test it either.
+			String key = singleEquals ? asciiLower(tag, fieldStart, equals) : "";
+			int valueStart = equals + 1;
 			if (singleEquals && !key.isEmpty() && !predicates.containsKey(key)
-					&& !value.isEmpty()
-					&& !value.startsWith(",") && !value.endsWith(",")
-					&& !value.contains(",,")) {
+					&& valueStart < fieldEnd
+					&& tag.charAt(valueStart) != ',' && tag.charAt(fieldEnd - 1) != ','
+					&& !containsDoubleComma(tag, valueStart, fieldEnd)) {
 				// A comma lists alternate values for the property
 				// (axis=y,z), resolved as a union by FlatteningMap; an
 				// empty component is a malformed narrowing, refused below.
 				// Lowercase like the tag id: registry state names and
 				// values are lowercase, and a verbatim Persistent=False
 				// misses the flattening table and widens the tag.
-				predicates.put(key, asciiLower(value));
+				predicates.put(key, asciiLower(tag, valueStart, fieldEnd));
 			} else {
 				// Skipping it would widen the tag to every member the author meant to
 				// narrow, so the whole entry is refused (IdMap logs and drops it).
@@ -123,17 +128,31 @@ public record TagEntry(NamespacedId id, Map<String, String> propertyPredicates) 
 	// ASCII-only: String.toLowerCase also folds the Kelvin sign (U+212A)
 	// to k, which would let a kelvin-spelled predicate match the plain
 	// registry name instead of staying a differing predicate.
-	private static String asciiLower(String value) {
-		StringBuilder lowered = null;
-		for (int i = 0; i < value.length(); i++) {
-			char c = value.charAt(i);
-			if (c >= 'A' && c <= 'Z') {
-				if (lowered == null) {
-					lowered = new StringBuilder(value);
-				}
-				lowered.setCharAt(i, (char) (c + ('a' - 'A')));
+	private static boolean containsDoubleComma(String tag, int start, int end) {
+		for (int i = start; i + 1 < end; i++) {
+			if (tag.charAt(i) == ',' && tag.charAt(i + 1) == ',') {
+				return true;
 			}
 		}
-		return lowered == null ? value : lowered.toString();
+		return false;
+	}
+
+	/** The bounds lower-cased: one substring, or one lowered copy when a capital is present. */
+	private static String asciiLower(String value, int start, int end) {
+		for (int i = start; i < end; i++) {
+			char c = value.charAt(i);
+			if (c >= 'A' && c <= 'Z') {
+				char[] lowered = new char[end - start];
+				value.getChars(start, end, lowered, 0);
+				for (int j = i - start; j < lowered.length; j++) {
+					char d = lowered[j];
+					if (d >= 'A' && d <= 'Z') {
+						lowered[j] = (char) (d + ('a' - 'A'));
+					}
+				}
+				return new String(lowered);
+			}
+		}
+		return value.substring(start, end);
 	}
 }
