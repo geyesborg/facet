@@ -113,12 +113,19 @@ public final class PackImageNames {
         if (!name.startsWith(prefix)) {
             return null;
         }
-        String digits = name.substring(prefix.length());
-        if (digits.isEmpty() || digits.length() > 2) {
+        // Read the index from its bounds in place instead of copying
+        // the suffix out with substring (and re-parsing the copy) for
+        // every prefixed name, mapped or not: canonical() runs over
+        // every binding name a pack declares, and the suffix is one
+        // or two characters.
+        int start = prefix.length();
+        int digitCount = name.length() - start;
+        if (digitCount < 1 || digitCount > 2) {
             return null;
         }
-        for (int i = 0; i < digits.length(); i++) {
-            char c = digits.charAt(i);
+        int index = 0;
+        for (int i = start; i < name.length(); i++) {
+            char c = name.charAt(i);
             // ASCII digits only: Character.isDigit and Integer.parseInt
             // also accept Unicode decimal and fullwidth digits, so a
             // garbled index would land as a genuine target spelling
@@ -126,15 +133,15 @@ public final class PackImageNames {
             if (c < '0' || c > '9') {
                 return null;
             }
+            index = index * 10 + (c - '0');
         }
         // Canonical index only: colorimg01 is not a defined spelling, and
         // mapping it onto colortex1 steals a distinct pack name for the
         // target (the canonical-name rules elsewhere refuse colortex01
         // the same way). It passes through like any other non-spelling.
-        if (digits.length() > 1 && digits.charAt(0) == '0') {
+        if (digitCount > 1 && name.charAt(start) == '0') {
             return null;
         }
-        int index = Integer.parseInt(digits);
         return index <= maxIndex ? targetPrefix + index : null;
     }
 }
