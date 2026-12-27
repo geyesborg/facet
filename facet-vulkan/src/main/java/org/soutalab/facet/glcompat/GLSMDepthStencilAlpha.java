@@ -57,6 +57,18 @@ public final class GLSMDepthStencilAlpha {
         };
     }
 
+    // GL defines three faces for the Separate stencil setters, GL_FRONT,
+    // GL_BACK and GL_FRONT_AND_BACK; anything else is GL_INVALID_ENUM and
+    // leaves both faces unchanged. The DirectGl tracker already refuses
+    // these, but the Separate setters below dual-write the Lane 2 ledger
+    // unconditionally and the ledger reads an undefined face as
+    // front-and-back, so a refused call moved both ledger faces (and its
+    // version) while the cache and executor kept the old state.
+    private static boolean isStencilFace(int face) {
+        return face == GL11.GL_FRONT || face == GL11.GL_BACK
+                || face == GL11.GL_FRONT_AND_BACK;
+    }
+
     private static boolean areStencilOps(int fail, int zfail, int zpass) {
         return isStencilOp(fail) && isStencilOp(zfail) && isStencilOp(zpass);
     }
@@ -256,7 +268,7 @@ public final class GLSMDepthStencilAlpha {
                 return;
             }
         }
-        if (!isComparisonFunc(func)) {
+        if (!isStencilFace(face) || !isComparisonFunc(func)) {
             return;
         }
         // Lane 2 ledger, unconditional (#1822), the glStencilFunc shape above.
@@ -297,6 +309,9 @@ public final class GLSMDepthStencilAlpha {
                 return;
             }
         }
+        if (!isStencilFace(face)) {
+            return;
+        }
         // Lane 2 ledger, unconditional (#1822): the front mask governs clears (q-1167)
         // and the back mask is the stencil test's; both land, face as given.
         org.soutalab.facet.vulkan.NativeRasterState.current().stencilWriteMask(face, mask);
@@ -332,7 +347,7 @@ public final class GLSMDepthStencilAlpha {
                 return;
             }
         }
-        if (!areStencilOps(sfail, dpfail, dppass)) {
+        if (!isStencilFace(face) || !areStencilOps(sfail, dpfail, dppass)) {
             return;
         }
         // Lane 2 ledger, unconditional (#1822), the glStencilFunc shape above.
