@@ -30,15 +30,23 @@ public final class GlsmIndexedRasterState {
         this.sampleMasks.defaultReturnValue(~0);
     }
 
-    public void viewportIndexed(int index, float x, float y, float width, float height) {
+    /**
+     * Records one indexed viewport, or refuses it whole.
+     *
+     * @return whether the write was accepted; callers mirroring index 0 into a
+     *         scalar seat must mirror only an accepted write, so a refused
+     *         call moves no state anywhere
+     */
+    public boolean viewportIndexed(int index, float x, float y, float width, float height) {
         // GL refuses a negative width/height (GL_INVALID_VALUE) and leaves the
         // record untouched; a non-finite component is not a viewport either.
         // Recording one would poison every later per-index query answer.
         if (index < 0 || !Float.isFinite(x) || !Float.isFinite(y)
                 || !Float.isFinite(width) || !Float.isFinite(height)
-                || width < 0.0F || height < 0.0F) return;
+                || width < 0.0F || height < 0.0F) return false;
         this.viewports.put(index, new float[]{x, y, width, height});
         this.version++;
+        return true;
     }
 
     /** Recorded viewport for {@code index}, or null if never set. */
@@ -47,11 +55,13 @@ public final class GlsmIndexedRasterState {
         return v == null ? null : v.clone();
     }
 
-    public void scissorIndexed(int index, int x, int y, int width, int height) {
+    /** @return whether the write was accepted (see {@link #viewportIndexed}) */
+    public boolean scissorIndexed(int index, int x, int y, int width, int height) {
         // GL refuses a negative width/height (GL_INVALID_VALUE), record untouched.
-        if (index < 0 || width < 0 || height < 0) return;
+        if (index < 0 || width < 0 || height < 0) return false;
         this.scissors.put(index, new int[]{x, y, width, height});
         this.version++;
+        return true;
     }
 
     /** Recorded scissor box for {@code index}, or null if never set. */
@@ -60,13 +70,15 @@ public final class GlsmIndexedRasterState {
         return s == null ? null : s.clone();
     }
 
-    public void depthRangeIndexed(int index, double near, double far) {
+    /** @return whether the write was accepted (see {@link #viewportIndexed}) */
+    public boolean depthRangeIndexed(int index, double near, double far) {
         // The [0,1] clamp below passes NaN straight through (Math.min/max with
         // NaN answer NaN), so a non-finite end would be recorded as-is.
-        if (index < 0 || !Double.isFinite(near) || !Double.isFinite(far)) return;
+        if (index < 0 || !Double.isFinite(near) || !Double.isFinite(far)) return false;
         this.depthRanges.put(index, new double[]{
                 Math.max(0.0D, Math.min(1.0D, near)), Math.max(0.0D, Math.min(1.0D, far))});
         this.version++;
+        return true;
     }
 
     /** Recorded depth range for {@code index}; GL default [0,1] if never set. */
@@ -86,11 +98,13 @@ public final class GlsmIndexedRasterState {
         return this.sampleMasks.get(index);
     }
 
-    public void minSampleShading(float value) {
+    /** @return whether the write was accepted (see {@link #viewportIndexed}) */
+    public boolean minSampleShading(float value) {
         // Same NaN-through-the-clamp shape as the depth range above.
-        if (!Float.isFinite(value)) return;
+        if (!Float.isFinite(value)) return false;
         this.minSampleShading = Math.max(0.0F, Math.min(1.0F, value));
         this.version++;
+        return true;
     }
 
     public float minSampleShading() { return this.minSampleShading; }

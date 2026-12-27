@@ -5390,8 +5390,11 @@ public final class FacetGllessHint {
 
     /** Minimum sample shading fraction (glMinSampleShading, q-1182). */
     public static void glMinSampleShading(float value) {
-        org.soutalab.facet.vulkan.GlsmIndexedRasterState.current().minSampleShading(value);
-        org.soutalab.facet.glcompat.GLSMRasterizer.glMinSampleShading(value);
+        // Only an accepted (finite) write reaches the GLSM scalar seat; a
+        // refused NaN/Infinity moves no state on either record.
+        if (org.soutalab.facet.vulkan.GlsmIndexedRasterState.current().minSampleShading(value)) {
+            org.soutalab.facet.glcompat.GLSMRasterizer.glMinSampleShading(value);
+        }
     }
 
     // Indexed array/vector spellings (q-1209): the scalar indexed seats above existed

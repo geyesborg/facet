@@ -1450,8 +1450,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * only in the indexed record and must not move the scalar seat.
      */
     public static void viewportIndexed(int index, float x, float y, float width, float height) {
-        GlsmIndexedRasterState.current().viewportIndexed(index, x, y, width, height);
-        if (index == 0) {
+        // The scalar mirror is conditional on the owner accepting the write:
+        // a refused call (non-finite component, negative size) moves no state.
+        boolean accepted = GlsmIndexedRasterState.current().viewportIndexed(index, x, y, width, height);
+        if (accepted && index == 0) {
             FramebufferViewportState.current().set(Math.round(x), Math.round(y),
                     Math.round(width), Math.round(height));
         }
@@ -1459,8 +1461,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
 
     /** Records one indexed scissor box (glScissorIndexed, q-1182); index 0 also takes the scalar seat. */
     public static void scissorIndexed(int index, int x, int y, int width, int height) {
-        GlsmIndexedRasterState.current().scissorIndexed(index, x, y, width, height);
-        if (index == 0) {
+        boolean accepted = GlsmIndexedRasterState.current().scissorIndexed(index, x, y, width, height);
+        if (accepted && index == 0) {
             NativeRasterState.current().noteScissorCall();
             NativeRasterState.current().scissor(x, y, width, height);
         }
@@ -1468,8 +1470,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
 
     /** Records one indexed depth range (glDepthRangeIndexed, q-1182); index 0 also takes the scalar seat. */
     public static void depthRangeIndexed(int index, double near, double far) {
-        GlsmIndexedRasterState.current().depthRangeIndexed(index, near, far);
-        if (index == 0) {
+        boolean accepted = GlsmIndexedRasterState.current().depthRangeIndexed(index, near, far);
+        if (accepted && index == 0) {
             GLSMDepthStencilAlpha.glDepthRange(near, far);
         }
     }

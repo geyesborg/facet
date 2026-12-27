@@ -448,6 +448,12 @@ public final class GLSMRasterizer {
         }
 
     public static void glMinSampleShading(float value) {
+            // A non-finite rate is refused whole, before display-list recording:
+            // the [0,1] clamp below passes NaN straight through, and a recorded
+            // NaN would poison the seat again on replay.
+            if (!Float.isFinite(value)) {
+                return;
+            }
             final RecordMode mode = DisplayListManager.getRecordMode();
             if (mode != RecordMode.NONE) {
                 DisplayListManager.recordMinSampleShading(value);
