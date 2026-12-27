@@ -1015,6 +1015,10 @@ public final class DirectGlStateTracker {
             case 0x8002 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
             case 0x8003 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_CONSTANT_ALPHA;
             case 0x8004 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
+            case 0x88F9 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_SRC1_COLOR;
+            case 0x88FA -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR;
+            case 0x8589 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_SRC1_ALPHA;
+            case 0x88FB -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA;
             default -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE;
         };
     }

@@ -7262,6 +7262,8 @@ public final class VulkanContext {
     private int requiredSubgroupSizeStages;
     /** Whether depthBounds (core VkPhysicalDeviceFeatures) was reported and enabled on the device. */
     private boolean depthBoundsSupported;
+    /** Whether dualSrcBlend (core VkPhysicalDeviceFeatures) was reported and enabled on the device. */
+    private boolean dualSrcBlendSupported;
     /** Whether this Intel GPU supports fragment-stage {@code requiredSubgroupSize = 16}. */
     private boolean intelFragmentSimd16Preferred;
     /** The memory profile the frame's upload path is built against (UMA zero-copy / ReBAR / staged). */
@@ -7377,6 +7379,11 @@ public final class VulkanContext {
     /** {@return whether VkPhysicalDeviceFeatures.depthBounds is enabled on this device}. */
     public boolean depthBoundsEnabled() {
         return depthBoundsSupported;
+    }
+
+    /** {@return whether VkPhysicalDeviceFeatures.dualSrcBlend is enabled on this device}. */
+    public boolean dualSrcBlendEnabled() {
+        return dualSrcBlendSupported;
     }
 
     /**
@@ -8276,6 +8283,10 @@ public final class VulkanContext {
             this.vertexPipelineStoresAndAtomicsSupported = supportedFeatures.vertexPipelineStoresAndAtomics();
             this.fragmentStoresAndAtomicsSupported = supportedFeatures.fragmentStoresAndAtomics();
             this.depthBoundsSupported = supportedFeatures.depthBounds();
+            // Dual-source blend factors (GL_SRC1_* and their one-minus siblings) are
+            // accepted by the direct-GL tracker and mapped to Vulkan blend factors;
+            // using them in a pipeline is only legal when this feature is enabled.
+            this.dualSrcBlendSupported = supportedFeatures.dualSrcBlend();
             enabledFeatures.multiDrawIndirect(this.multiDrawIndirectSupported);
             enabledFeatures.shaderInt64(this.shaderInt64Supported);
             enabledFeatures.shaderClipDistance(this.shaderClipDistanceSupported);
@@ -8295,6 +8306,7 @@ public final class VulkanContext {
             enabledFeatures.vertexPipelineStoresAndAtomics(this.vertexPipelineStoresAndAtomicsSupported);
             enabledFeatures.fragmentStoresAndAtomics(this.fragmentStoresAndAtomicsSupported);
             enabledFeatures.depthBounds(this.depthBoundsSupported);
+            enabledFeatures.dualSrcBlend(this.dualSrcBlendSupported);
             org.lwjgl.vulkan.VkPhysicalDeviceProperties deviceProperties =
                     org.lwjgl.vulkan.VkPhysicalDeviceProperties.calloc(stack);
             vkGetPhysicalDeviceProperties(this.physicalDevice, deviceProperties);
