@@ -166,12 +166,6 @@ public final class FacetTerrainFetch {
             Pattern.compile("void\\s+facet_terrain_init\\s*\\(\\s*\\)\\s*\\{[^}]*\\}");
     private static final Pattern LIGHT_DECL_PATTERN =
             Pattern.compile("vec4\\s+iris_LightTexCoord\\s*;");
-    private static final Pattern COLOR_USE_PATTERN = Pattern.compile("\\bfacet_Color\\b");
-    private static final Pattern TEXCOORD_USE_PATTERN = Pattern.compile("\\bfacet_TexCoord\\b");
-    private static final Pattern LIGHT_USE_PATTERN =
-            Pattern.compile("\\b(?:iris_LightTexCoord|facet_LightCoord)\\b");
-    private static final Pattern NORMAL_USE_PATTERN =
-            Pattern.compile("\\b(?:facet_Normal|facet_fetchTangent)\\b");
 
     /**
      * Scans a post-transform terrain vertex shader body (before the fetch header is prepended)
@@ -181,10 +175,14 @@ public final class FacetTerrainFetch {
         if (transformedVertexBody == null || transformedVertexBody.isEmpty()) {
             return FetchUsage.ALL;
         }
-        // Every pattern below requires its literal, so an absent literal proves
-        // the scan cannot match: skip the full-source replaceAll copies and the
-        // regex finds in that case. When the literal is present the original
-        // pattern still decides (longer names like facet_Color2 stay unmatched).
+        // Each strip pattern requires its literal, so an absent literal proves
+        // the strip cannot match: skip the full-source replaceAll copy in that
+        // case. The use flags then come from one in-place whole-word token scan
+        // of the stripped body instead of a contains guard plus a regex find per
+        // attribute (up to six more full scans and four finds). A token is a
+        // maximal run of the regex word characters [A-Za-z0-9_], so a token
+        // equal to a name is exactly the old \bname\b ruling: longer names
+        // like facet_Color2 stay unmatched and a non-ASCII letter delimits.
         String stripped = transformedVertexBody;
         if (stripped.contains("facet_terrain_init")) {
             stripped = INIT_FN_PATTERN.matcher(stripped).replaceAll("");
@@ -192,18 +190,40 @@ public final class FacetTerrainFetch {
         if (stripped.contains("iris_LightTexCoord")) {
             stripped = LIGHT_DECL_PATTERN.matcher(stripped).replaceAll("");
         }
-        boolean color = stripped.contains("facet_Color")
-                && COLOR_USE_PATTERN.matcher(stripped).find();
-        boolean texCoord = stripped.contains("facet_TexCoord")
-                && TEXCOORD_USE_PATTERN.matcher(stripped).find();
-        boolean lightCoord = (stripped.contains("iris_LightTexCoord")
-                || stripped.contains("facet_LightCoord"))
-                && LIGHT_USE_PATTERN.matcher(stripped).find();
-        boolean normal = (stripped.contains("facet_Normal")
-                || stripped.contains("facet_fetchTangent"))
-                && NORMAL_USE_PATTERN.matcher(stripped).find();
+        boolean color = false;
+        boolean texCoord = false;
+        boolean lightCoord = false;
+        boolean normal = false;
+        int length = stripped.length();
+        int i = 0;
+        while (i < length && !(color && texCoord && lightCoord && normal)) {
+            if (!isWordChar(stripped.charAt(i))) {
+                i++;
+                continue;
+            }
+            int start = i;
+            while (i < length && isWordChar(stripped.charAt(i))) {
+                i++;
+            }
+            switch (i - start) {
+                case 11 -> color |= stripped.regionMatches(start, "facet_Color", 0, 11);
+                case 12 -> normal |= stripped.regionMatches(start, "facet_Normal", 0, 12);
+                case 14 -> texCoord |= stripped.regionMatches(start, "facet_TexCoord", 0, 14);
+                case 16 -> lightCoord |= stripped.regionMatches(start, "facet_LightCoord", 0, 16);
+                case 18 -> {
+                    lightCoord |= stripped.regionMatches(start, "iris_LightTexCoord", 0, 18);
+                    normal |= stripped.regionMatches(start, "facet_fetchTangent", 0, 18);
+                }
+                default -> {
+                }
+            }
+        }
         boolean ao = !shadowPass && (color || lightCoord);
         return new FetchUsage(color, texCoord, lightCoord, normal, ao);
+    }
+
+    private static boolean isWordChar(char c) {
+        return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_';
     }
 
     /**
