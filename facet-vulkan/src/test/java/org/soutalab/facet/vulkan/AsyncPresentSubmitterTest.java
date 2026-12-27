@@ -439,9 +439,9 @@ class AsyncPresentSubmitterTest {
             ArrayList<String> entries = submitter.borrowEntriesList();
             entries.add("e1");
             submitter.enqueueComposed("frame1", entries, 100L, 200L, 2, 300L, 400L, 500L,
-                    () -> events.add("post-hook"));
+                    false, () -> events.add("post-hook"));
             // Second composed present with no pending deferred batch skips submitFn cleanly.
-            submitter.enqueueComposed(null, null, 100L, 201L, 3, 301L, 401L, 501L, null);
+            submitter.enqueueComposed(null, null, 100L, 201L, 3, 301L, 401L, 501L, false, null);
             submitter.awaitIdle();
             assertEquals(List.of(
                     "batch:frame1",
@@ -478,7 +478,7 @@ class AsyncPresentSubmitterTest {
                     }
                 });
         try {
-            submitter.enqueueComposed(null, null, 77L, 88L, 1, 99L, 111L, 222L, null);
+            submitter.enqueueComposed(null, null, 77L, 88L, 1, 99L, 111L, 222L, true, null);
             submitter.awaitIdle();
             assertEquals(0, presents.get());
             List<AsyncPresentSubmitter.Verdict> verdicts = submitter.drainVerdicts();
@@ -486,6 +486,8 @@ class AsyncPresentSubmitterTest {
             assertEquals(77L, verdicts.get(0).swapchainHandle);
             assertEquals(111L, verdicts.get(0).renderFinishedSemaphore);
             assertEquals(boom, verdicts.get(0).submitFailure);
+            assertEquals(-1, verdicts.get(0).initializedImageIndex,
+                    "a failed composed submit must not confirm initialization");
         } finally {
             submitter.close();
         }
@@ -510,13 +512,48 @@ class AsyncPresentSubmitterTest {
                     }
                 });
         try {
-            submitter.enqueueComposed(null, null, 55L, 66L, 0, 77L, 88L, 99L, null);
+            submitter.enqueueComposed(null, null, 55L, 66L, 0, 77L, 88L, 99L, false, null);
             submitter.awaitIdle();
             List<AsyncPresentSubmitter.Verdict> verdicts = submitter.drainVerdicts();
             assertEquals(1, verdicts.size());
             assertEquals(55L, verdicts.get(0).swapchainHandle);
             assertEquals(88L, verdicts.get(0).renderFinishedSemaphore);
             assertEquals(VK_ERROR_OUT_OF_DATE_KHR, verdicts.get(0).presentResult);
+            assertEquals(null, verdicts.get(0).submitFailure);
+            assertEquals(-1, verdicts.get(0).initializedImageIndex);
+        } finally {
+            submitter.close();
+        }
+    }
+
+    @Test
+    void composedPresentSubmitSuccessReportsInitializationConfirmation() {
+        AsyncPresentSubmitter<String, String> submitter = new AsyncPresentSubmitter<>(
+                (batch, entries) -> null,
+                (borrowed, renderFinished) -> VK_SUCCESS,
+                (batch, entries) -> {},
+                borrowed -> null,
+                new AsyncPresentSubmitter.ComposedPresentOps() {
+                    @Override
+                    public Throwable submit(long cmd, long acquire, long rf, long fence) {
+                        return null;
+                    }
+
+                    @Override
+                    public int present(long swapchain, int imageIndex, long rf) {
+                        return VK_SUCCESS;
+                    }
+                });
+        try {
+            submitter.enqueueComposed(null, null, 0x6862L, 0x200L, 2, 0x300L, 0x400L, 0x500L,
+                    true, null);
+            submitter.awaitIdle();
+            List<AsyncPresentSubmitter.Verdict> verdicts = submitter.drainVerdicts();
+            assertEquals(1, verdicts.size(),
+                    "a successful initialization-variant composed submission reports its confirmation");
+            assertEquals(0x6862L, verdicts.get(0).swapchainHandle);
+            assertEquals(2, verdicts.get(0).initializedImageIndex);
+            assertEquals(VK_SUCCESS, verdicts.get(0).presentResult);
             assertEquals(null, verdicts.get(0).submitFailure);
         } finally {
             submitter.close();

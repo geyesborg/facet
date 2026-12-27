@@ -2665,19 +2665,33 @@ public final class VulkanSwapchain {
                     && this.context.facet$canAsyncComposedPresent()) {
                 long fence = prepareAcquireWaitFence(stack, acquire);
                 if (fence == -1L) {
+                    if (initVariant) {
+                        recordImageInitializationFailure(index.get(0),
+                                "the acquire wait fence could not be prepared before the async composed present");
+                    }
                     if ("retire".equals(presentStageDisposition(true, false, false))) {
                         abandonAcquiredImage("acquire wait fence preparation failed before async composed present");
                     }
                     return "present image: could not prepare the acquire wait fence";
                 }
-                if (initVariant) {
-                    markImageInitialized(index.get(0));
+                // The image is marked initialized only when the worker confirms the initialization-variant
+                // submission succeeded (its verdict is consumed at the next present). Enqueue failure leaves
+                // the flag unset and records the failure, so the variant is retried after the rebuild.
+                try {
+                    this.context.facet$enqueueAsyncComposedPresent(this.swapchain, recorded,
+                            index.get(0), acquire, renderFinished, fence, initVariant);
+                } catch (RuntimeException | LinkageError enqueueFailure) {
+                    presentSubmitNanos += System.nanoTime() - submitStartedNanos;
+                    return facet$handleAsyncComposedEnqueueFailure(index.get(0), initVariant, enqueueFailure,
+                            () -> drainForCleanup("abandoned acquired image"));
                 }
-                this.lastPresentedImageIndex = index.get(0);
-                this.context.facet$enqueueAsyncComposedPresent(this.swapchain, recorded,
-                        index.get(0), acquire, renderFinished, fence);
+                // The present job is already queued on the worker: a detached batch's Hi-Z reduction failure
+                // propagates as a Hi-Z failure instead of being caught as an enqueue failure that would
+                // wrongly retire the swapchain and abandon an image that is already being presented.
+                this.context.facet$drainSubmittedHiZReductions();
                 presentSubmitNanos += System.nanoTime() - submitStartedNanos;
                 presentStageCalls++;
+                this.lastPresentedImageIndex = index.get(0);
                 this.lastPresentSubmitDone = true;
                 this.lastPresentSucceeded = true;
                 return formatBlitPresentResult(width, height, index.get(0), VK_SUCCESS);
@@ -4437,6 +4451,16 @@ public final class VulkanSwapchain {
 
     /** Retires the swapchain after an acquired image could not be presented, so the leak does not accumulate. */
     private void abandonAcquiredImage(String why) {
+        retireAcquiredImage(why);
+        drainForCleanup("abandoned acquired image");
+    }
+
+    /**
+     * The bookkeeping half of {@link #abandonAcquiredImage}: counts and logs the retired acquisition and requests
+     * the rebuild that reclaims every image of the generation. Split out so the async composed-enqueue failure
+     * seam can execute the retirement without a live queue.
+     */
+    private void retireAcquiredImage(String why) {
         this.abandonedAcquisitions++;
         if (this.abandonedAcquisitions <= 4) {
             System.out.println("[Facet] FACET_SWAPCHAIN_ACQUIRE_ABANDONED " + why
@@ -4448,7 +4472,29 @@ public final class VulkanSwapchain {
         // the "next frame rebuilds it" line above used to describe a mechanism that did not exist (bughunt LANE-05 #1).
         this.outOfDate = true;
         facet$noteRebuildNeeded("an acquired image was retired unpresented");
-        drainForCleanup("abandoned acquired image");
+    }
+
+    /**
+     * Applies the failure contract for an async composed present whose enqueue threw: records the initialization
+     * failure for an unsubmitted initialization variant, retires the acquired image when the stage disposition says
+     * the acquisition cannot be presented, clears the per-present verdict flags, and returns the error text.
+     * <p>
+     * Package-private so the suite can execute the contract with a throwing enqueue; production passes
+     * {@code () -> drainForCleanup("abandoned acquired image")} as the drain.
+     */
+    String facet$handleAsyncComposedEnqueueFailure(int imageIndex, boolean initVariant,
+            Throwable failure, Runnable drain) {
+        this.lastPresentSubmitDone = false;
+        this.lastPresentSucceeded = false;
+        if (initVariant) {
+            recordImageInitializationFailure(imageIndex,
+                    "the initialization-variant composed present could not be enqueued: " + failure);
+        }
+        if ("retire".equals(presentStageDisposition(true, true, false))) {
+            retireAcquiredImage("the async composed present could not be enqueued after a successful acquire");
+            drain.run();
+        }
+        return "present image: the async composed present could not be enqueued: " + failure;
     }
 
     static String cleanupDecision(int waitResult) {
@@ -4465,9 +4511,11 @@ public final class VulkanSwapchain {
     private long foldedPresentTransitions;
 
     /**
-     * Applies any non-success verdicts produced asynchronously by the submit/present worker that
-     * match this swapchain generation. Verdicts from an earlier, already-retired generation are
-     * discarded cleanly so a stale out-of-date never triggers a spurious rebuild.
+     * Applies the verdicts produced asynchronously by the submit/present worker that match this
+     * swapchain generation: an initialization confirmation from a composed submission that reached
+     * the queue marks its image initialized, and non-success verdicts classify the loss or request a
+     * rebuild. Verdicts from an earlier, already-retired generation are discarded cleanly so a stale
+     * out-of-date never triggers a spurious rebuild.
      */
     private void facet$consumeAsyncPresentVerdicts() {
         java.util.List<AsyncPresentSubmitter.Verdict> verdicts = this.context.facet$drainAsyncPresentVerdicts();
@@ -4476,6 +4524,11 @@ public final class VulkanSwapchain {
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             for (AsyncPresentSubmitter.Verdict v : verdicts) {
+                if (v.initializedImageIndex >= 0 && v.swapchainHandle == this.swapchain) {
+                    // The composed initialization variant reached the queue: its clear defined the
+                    // image's content, so the flag is confirmed here rather than at enqueue time.
+                    markImageInitialized(v.initializedImageIndex);
+                }
                 if (v.submitFailure != null) {
                     facet$notePresentDeviceLost("async direct present submit");
                     continue;
@@ -5250,10 +5303,11 @@ public final class VulkanSwapchain {
      * the same rule at their first acquire ({@code GllessFrameTarget}'s {@code neverCleared}); the swapchain's
      * images were the ones without it.
      * <p>
-     * The flag is set only at the confirmation point design section 3.6 fixes - {@code submitPreRecorded}'s
-     * success - never at recording
-     * time, so a recorded-but-unsubmitted variant cannot leave the flag claiming content the image does not
-     * hold (the BH-26 lesson). The {@code FACET_SWAPCHAIN_IMAGE_INIT} line is printed here, at confirmation,
+     * The flag is set only at a submission's confirmation point - {@code submitPreRecorded}'s success on the
+     * synchronous path, or the worker's successful-submission verdict on the async composed path - never at
+     * recording or enqueue time, so a recorded-but-unsubmitted variant cannot leave the flag claiming content
+     * the image does not hold (the BH-26 lesson). The {@code FACET_SWAPCHAIN_IMAGE_INIT} line is printed here,
+     * at confirmation,
      * so the V3 gate reconciliation counts exactly the images whose initialization is confirmed.
      */
     private void markImageInitialized(int imageIndex) {
@@ -5267,6 +5321,12 @@ public final class VulkanSwapchain {
                         + " flags=" + (flags == null ? "null" : Integer.toString(flags.length))
                         + " images=" + this.images.length);
             }
+            return;
+        }
+        // An async composed present's confirmation is consumed at the next present: a present neck that
+        // ran before the confirmation landed can have taken the initialization variant for the same
+        // image again, so a second confirmation is a no-op rather than a double count.
+        if (flags[imageIndex]) {
             return;
         }
         flags[imageIndex] = true;
