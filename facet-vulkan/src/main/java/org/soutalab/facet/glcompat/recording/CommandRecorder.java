@@ -14,6 +14,7 @@ import org.soutalab.facet.glcompat.recording.commands.IndexedDrawBatchBuilder;
 import org.soutalab.facet.glcompat.recording.commands.IndexedDrawCapture;
 import org.joml.Matrix4f;
 
+import java.nio.DoubleBuffer;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 
@@ -367,6 +368,38 @@ public final class CommandRecorder {
 
     public void recordMaterial(int face, int pname, FloatBuffer params) {
         track(() -> buffer.writeMaterial(face, pname, params));
+    }
+
+    public void recordTexEnvi(int target, int pname, int param) {
+        track(() -> buffer.writeTexEnvi(target, pname, param));
+    }
+
+    public void recordTexEnvf(int target, int pname, float param) {
+        track(() -> buffer.writeTexEnvf(target, pname, param));
+    }
+
+    public void recordTexEnv(int target, int pname, FloatBuffer params) {
+        track(() -> buffer.writeTexEnv(target, pname, params));
+    }
+
+    public void recordTexEnv(int target, int pname, IntBuffer params) {
+        track(() -> buffer.writeTexEnv(target, pname, params));
+    }
+
+    public void recordTexGeni(int coord, int pname, int param) {
+        track(() -> buffer.writeTexGeni(coord, pname, param));
+    }
+
+    public void recordTexGen(int coord, int pname, FloatBuffer params) {
+        track(() -> buffer.writeTexGen(coord, pname, params));
+    }
+
+    public void recordTexGen(int coord, int pname, DoubleBuffer params) {
+        track(() -> buffer.writeTexGen(coord, pname, params));
+    }
+
+    public void recordTexGen(int coord, int pname, IntBuffer params) {
+        track(() -> buffer.writeTexGen(coord, pname, params));
     }
 
     public void recordClipPlane(int plane, double a, double b, double c, double d) {

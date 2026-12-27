@@ -24,6 +24,7 @@ import static org.soutalab.facet.glcompat.GLStateManager.glTexParameterf;
 import static org.soutalab.facet.glcompat.GLStateManager.isCachingEnabled;
 import static org.soutalab.facet.glcompat.GLStateManager.texGenTempPlane;
 import static org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR;
+import org.soutalab.facet.glcompat.DisplayListManager.RecordMode;
 
 public final class GLSMTexEnvGen {
 
@@ -43,16 +44,32 @@ public final class GLSMTexEnvGen {
         return coord == GL11.GL_S || coord == GL11.GL_T || coord == GL11.GL_R || coord == GL11.GL_Q;
     }
 
+    // GL_POINT_SPRITE / GL_COORD_REPLACE (GL 2.0): defined texenv forms
+    // this seat does not track (GLSMEnable tracks the enable), so they are
+    // accepted without error rather than refused as undefined.
+    private static final int GL_POINT_SPRITE = 0x8861;
+    private static final int GL_COORD_REPLACE = 0x8862;
+
     /**
      * Records a refused texenv/texgen call's GL error before returning.
-     * These routes execute immediately (they are not display-list
-     * recorded), so the error belongs at call time in either cache mode;
-     * the guards sit before any state, mirror or generation moves.
-     * Returning silently made glGetError report GL_NO_ERROR for calls GL
-     * errors on. Defined forms this seat does not track (combine params
-     * via a float buffer, an int-buffer env colour or texgen plane, LOD
-     * bias via the buffer form) record no error rather than claiming
-     * they are undefined.
+     * Setter guards sit after display-list recording (see the setters):
+     * a COMPILE-only call records silently and errors on replay, a
+     * COMPILE_AND_EXECUTE call errors at once and again on replay.
+     * Getters are immediate queries, so their refusals record
+     * unconditionally, including during GL_COMPILE. The guards sit
+     * before any state, mirror or generation moves, in either cache
+     * mode; returning silently made glGetError report GL_NO_ERROR for
+     * calls GL errors on. Defined forms this seat does not track
+     * (combine params via a float buffer, an int-buffer env colour or
+     * texgen plane, LOD bias via the buffer form, POINT_SPRITE /
+     * COORD_REPLACE) record no error rather than claiming they are
+     * undefined.
+     *
+     * <p>Setters return whether the call was accepted and executed
+     * (defined-but-untracked included), so raw/capture routes can mirror
+     * into their native seat only for a call this seat accepted; a
+     * COMPILE-only recording returns false because nothing executed yet
+     * and replay mirrors through this seat.
      */
     private static void recordRefusal(int error) {
         EXECUTOR.recordError(error);
@@ -85,44 +102,100 @@ public final class GLSMTexEnvGen {
                 || pname == GL11.GL_OBJECT_PLANE || pname == GL11.GL_EYE_PLANE;
     }
 
-    public static void glTexEnvi(int target, int pname, int param) {
+    public static boolean glTexEnvi(int target, int pname, int param) {
+        // Recorded before validation, as in GLSMDepthStencilAlpha: a
+        // COMPILE-only refusal replays into the guard and errors there.
+        final RecordMode mode = DisplayListManager.getRecordMode();
+        if (mode != RecordMode.NONE) {
+            DisplayListManager.recordTexEnvi(target, pname, param);
+            if (mode == RecordMode.COMPILE) {
+                return false;
+            }
+        }
         if (!validTexEnvScalar(target, pname)) {
             recordRefusal(GL11.GL_INVALID_ENUM);
-            return;
+            return false;
         }
-        handleTexEnvScalar(target, pname, param);
+        if (target != GL_POINT_SPRITE) {
+            handleTexEnvScalar(target, pname, param);
+        }
+        return true;
     }
 
-    public static void glTexEnvf(int target, int pname, float param) {
+    public static boolean glTexEnvf(int target, int pname, float param) {
+            final RecordMode mode = DisplayListManager.getRecordMode();
+            if (mode != RecordMode.NONE) {
+                DisplayListManager.recordTexEnvf(target, pname, param);
+                if (mode == RecordMode.COMPILE) {
+                    return false;
+                }
+            }
             if (!validTexEnvScalar(target, pname)) {
                 recordRefusal(GL11.GL_INVALID_ENUM);
-                return;
+                return false;
             }
             if (!Float.isFinite(param)) {
                 recordRefusal(GL11.GL_INVALID_VALUE);
-                return;
+                return false;
             }
-            handleTexEnvScalar(target, pname, param);
+            if (target != GL_POINT_SPRITE) {
+                handleTexEnvScalar(target, pname, param);
+            }
+            return true;
         }
 
     private static boolean validTexEnvScalar(int target, int pname) {
         if (target == GL14.GL_TEXTURE_FILTER_CONTROL) {
             return pname == GL14.GL_TEXTURE_LOD_BIAS;
         }
+        if (target == GL_POINT_SPRITE) {
+            return pname == GL_COORD_REPLACE;
+        }
         return target == GL11.GL_TEXTURE_ENV && validTexEnvScalarPname(pname);
     }
 
-    public static void glTexEnv(int target, int pname, FloatBuffer params) {
+    /** Components a buffer texenv call carries, or 0 for an undefined target/pname pair. */
+    private static int texEnvBufferComponents(int target, int pname) {
+        if (target == GL11.GL_TEXTURE_ENV && pname == GL11.GL_TEXTURE_ENV_COLOR) {
+            return 4;
+        }
+        return validTexEnvScalar(target, pname) ? 1 : 0;
+    }
+
+    /** Components a buffer texgen call carries, or 0 for an undefined coord/pname pair. */
+    private static int texGenBufferComponents(int coord, int pname) {
+        if (!validCoord(coord) || !validTexGenPname(pname)) {
+            return 0;
+        }
+        return pname == GL11.GL_TEXTURE_GEN_MODE ? 1 : 4;
+    }
+
+    public static boolean glTexEnv(int target, int pname, FloatBuffer params) {
         rejectExitCapture();
-            if (target == GL11.GL_TEXTURE_ENV && pname == GL11.GL_TEXTURE_ENV_COLOR) {
-                if (params.remaining() < 4) {
-                    recordRefusal(GL11.GL_INVALID_VALUE);
-                    return;
+            // Recorded before validation (only the components present, so
+            // a short buffer replays short); COMPILE returns without
+            // error, replay re-enters the guards below.
+            final RecordMode mode = DisplayListManager.getRecordMode();
+            if (mode != RecordMode.NONE) {
+                DisplayListManager.recordTexEnv(target, pname, params);
+                if (mode == RecordMode.COMPILE) {
+                    return false;
                 }
+            }
+            final int components = texEnvBufferComponents(target, pname);
+            if (components == 0) {
+                recordRefusal(GL11.GL_INVALID_ENUM);
+                return false;
+            }
+            if (params.remaining() < components) {
+                recordRefusal(GL11.GL_INVALID_VALUE);
+                return false;
+            }
+            if (target == GL11.GL_TEXTURE_ENV && pname == GL11.GL_TEXTURE_ENV_COLOR) {
                 final int pos = params.position();
                 if (!finite4(params.get(pos), params.get(pos + 1), params.get(pos + 2), params.get(pos + 3))) {
                     recordRefusal(GL11.GL_INVALID_VALUE);
-                    return;
+                    return false;
                 }
                 beforeUncapturedStateChange();
                 final int unit = ctx().activeTextureUnit.getValue();
@@ -136,45 +209,43 @@ public final class GLSMTexEnvGen {
                 // Mirror into the store model replay reads (#3655), on the stub's active unit.
                 org.soutalab.facet.vulkan.NativeTextureEnvironment.current().color(unit, target, pname,
                         envState.envColorR, envState.envColorG, envState.envColorB, envState.envColorA);
-                return;
+                return true;
             }
             if (target == GL14.GL_TEXTURE_FILTER_CONTROL) {
-                if (pname != GL14.GL_TEXTURE_LOD_BIAS) {
-                    recordRefusal(GL11.GL_INVALID_ENUM);
-                    return;
-                }
                 guardUnsupportedFFP(
                         "glTexEnv",
                         "LOD bias via buffer glTexEnv is not supported; use glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_LOD_BIAS, value) instead.");
-                return;
+                return true;
             }
-            if (target != GL11.GL_TEXTURE_ENV || !validTexEnvScalarPname(pname)) {
-                recordRefusal(GL11.GL_INVALID_ENUM);
-                return;
-            }
-            // Silently ignore other buffer glTexEnv calls (some mods pass combine params via buffers)
+            // Silently ignore other buffer glTexEnv calls (some mods pass combine params via buffers);
+            // POINT_SPRITE / COORD_REPLACE is likewise defined but untracked here.
+            return true;
         }
 
-    public static void glTexEnv(int target, int pname, IntBuffer params) {
+    public static boolean glTexEnv(int target, int pname, IntBuffer params) {
         rejectExitCapture();
-            if (target == GL14.GL_TEXTURE_FILTER_CONTROL) {
-                if (pname != GL14.GL_TEXTURE_LOD_BIAS) {
-                    recordRefusal(GL11.GL_INVALID_ENUM);
+            final RecordMode mode = DisplayListManager.getRecordMode();
+            if (mode != RecordMode.NONE) {
+                DisplayListManager.recordTexEnv(target, pname, params);
+                if (mode == RecordMode.COMPILE) {
+                    return false;
                 }
-                return;
             }
-            if (target != GL11.GL_TEXTURE_ENV
-                    || (!validTexEnvScalarPname(pname) && pname != GL11.GL_TEXTURE_ENV_COLOR)) {
+            final int components = texEnvBufferComponents(target, pname);
+            if (components == 0) {
                 recordRefusal(GL11.GL_INVALID_ENUM);
-                return;
+                return false;
             }
-            if (params.remaining() < 1) {
+            if (params.remaining() < components) {
                 recordRefusal(GL11.GL_INVALID_VALUE);
-                return;
+                return false;
             }
-            if (pname != GL11.GL_TEXTURE_ENV_COLOR) {
+            if (target == GL11.GL_TEXTURE_ENV && pname != GL11.GL_TEXTURE_ENV_COLOR) {
                 handleTexEnvScalar(target, pname, (float) params.get(params.position()));
             }
+            // Int-buffer env colour, LOD bias and COORD_REPLACE are
+            // defined forms this seat does not track: no error.
+            return true;
         }
 
     public static float glGetTexEnvf(int target, int pname) {
@@ -184,6 +255,7 @@ public final class GLSMTexEnvGen {
     public static int glGetTexEnvi(int target, int pname) {
         rejectExitCapture();
             if (target == GL14.GL_TEXTURE_FILTER_CONTROL && pname == GL14.GL_TEXTURE_LOD_BIAS) return 0;
+            if (target == GL_POINT_SPRITE && pname == GL_COORD_REPLACE) return 0;
             if (target != GL11.GL_TEXTURE_ENV || !validTexEnvScalarPname(pname)) {
                 recordRefusal(GL11.GL_INVALID_ENUM);
                 return 0;
@@ -212,17 +284,21 @@ public final class GLSMTexEnvGen {
             };
         }
 
-    public static void glGetTexEnv(int target, int pname, IntBuffer params) {
+    public static boolean glGetTexEnv(int target, int pname, IntBuffer params) {
         rejectExitCapture();
-            if (target == GL14.GL_TEXTURE_FILTER_CONTROL && pname == GL14.GL_TEXTURE_LOD_BIAS) return;
-            if (target != GL11.GL_TEXTURE_ENV
-                    || (!validTexEnvScalarPname(pname) && pname != GL11.GL_TEXTURE_ENV_COLOR)) {
+            if (target == GL14.GL_TEXTURE_FILTER_CONTROL && pname == GL14.GL_TEXTURE_LOD_BIAS) return true;
+            final int components = texEnvBufferComponents(target, pname);
+            if (components == 0) {
                 recordRefusal(GL11.GL_INVALID_ENUM);
-                return;
+                return false;
             }
-            if (params.remaining() < (pname == GL11.GL_TEXTURE_ENV_COLOR ? 4 : 1)) {
+            if (params.remaining() < components) {
                 recordRefusal(GL11.GL_INVALID_VALUE);
-                return;
+                return false;
+            }
+            if (target == GL_POINT_SPRITE) {
+                params.put(params.position(), 0);
+                return true;
             }
             if (pname == GL11.GL_TEXTURE_ENV_COLOR) {
                 final var envState = ctx().textures.getTexEnvState(ctx().activeTextureUnit.getValue());
@@ -233,19 +309,24 @@ public final class GLSMTexEnvGen {
             } else {
                 params.put(params.position(), glGetTexEnvi(target, pname));
             }
+            return true;
         }
 
-    public static void glGetTexEnv(int target, int pname, FloatBuffer params) {
+    public static boolean glGetTexEnv(int target, int pname, FloatBuffer params) {
         rejectExitCapture();
-            if (target == GL14.GL_TEXTURE_FILTER_CONTROL && pname == GL14.GL_TEXTURE_LOD_BIAS) return;
-            if (target != GL11.GL_TEXTURE_ENV
-                    || (!validTexEnvScalarPname(pname) && pname != GL11.GL_TEXTURE_ENV_COLOR)) {
+            if (target == GL14.GL_TEXTURE_FILTER_CONTROL && pname == GL14.GL_TEXTURE_LOD_BIAS) return true;
+            final int components = texEnvBufferComponents(target, pname);
+            if (components == 0) {
                 recordRefusal(GL11.GL_INVALID_ENUM);
-                return;
+                return false;
             }
-            if (params.remaining() < (pname == GL11.GL_TEXTURE_ENV_COLOR ? 4 : 1)) {
+            if (params.remaining() < components) {
                 recordRefusal(GL11.GL_INVALID_VALUE);
-                return;
+                return false;
+            }
+            if (target == GL_POINT_SPRITE) {
+                params.put(params.position(), 0.0f);
+                return true;
             }
             if (pname == GL11.GL_TEXTURE_ENV_COLOR) {
                 final var envState = ctx().textures.getTexEnvState(ctx().activeTextureUnit.getValue());
@@ -256,56 +337,73 @@ public final class GLSMTexEnvGen {
             } else {
                 params.put(params.position(), (float) glGetTexEnvi(target, pname));
             }
+            return true;
         }
 
-    public static void glTexGeni(int coord, int pname, int param) {
-            if (!validCoord(coord) || pname != GL11.GL_TEXTURE_GEN_MODE || !validTexGenMode(param)) {
-                recordRefusal(GL11.GL_INVALID_ENUM);
-                return;
-            }
-            beforeUncapturedStateChange();
-            if (!isCachingEnabled()) return;
-            if (pname == GL11.GL_TEXTURE_GEN_MODE) {
-                final int unit = ctx().activeTextureUnit.getValue();
-                if (ctx().textures.getTexGenState(unit).setMode(coord, param)) {
-                    ctx().texGenGeneration++;
+    public static boolean glTexGeni(int coord, int pname, int param) {
+            // Recorded before validation, as in the texenv setters; the
+            // float/double scalar forms record through this int form,
+            // which is the value this seat executes for them.
+            final RecordMode mode = DisplayListManager.getRecordMode();
+            if (mode != RecordMode.NONE) {
+                DisplayListManager.recordTexGeni(coord, pname, param);
+                if (mode == RecordMode.COMPILE) {
+                    return false;
                 }
             }
+            if (!validCoord(coord) || pname != GL11.GL_TEXTURE_GEN_MODE || !validTexGenMode(param)) {
+                recordRefusal(GL11.GL_INVALID_ENUM);
+                return false;
+            }
+            beforeUncapturedStateChange();
+            if (!isCachingEnabled()) return true;
+            final int unit = ctx().activeTextureUnit.getValue();
+            if (ctx().textures.getTexGenState(unit).setMode(coord, param)) {
+                ctx().texGenGeneration++;
+            }
+            return true;
         }
 
-    public static void glTexGenf(int coord, int pname, float param) {
+    public static boolean glTexGenf(int coord, int pname, float param) {
             // Single-float form only valid for GL_TEXTURE_GEN_MODE
-            glTexGeni(coord, pname, (int) param);
+            return glTexGeni(coord, pname, (int) param);
         }
 
-    public static void glTexGend(int coord, int pname, double param) {
-            glTexGeni(coord, pname, (int) param);
+    public static boolean glTexGend(int coord, int pname, double param) {
+            return glTexGeni(coord, pname, (int) param);
         }
 
-    public static void glTexGen(int coord, int pname, FloatBuffer params) {
+    public static boolean glTexGen(int coord, int pname, FloatBuffer params) {
+            final RecordMode mode = DisplayListManager.getRecordMode();
+            if (mode != RecordMode.NONE) {
+                DisplayListManager.recordTexGen(coord, pname, params);
+                if (mode == RecordMode.COMPILE) {
+                    return false;
+                }
+            }
             if (!validCoord(coord) || !validTexGenPname(pname)) {
                 recordRefusal(GL11.GL_INVALID_ENUM);
-                return;
+                return false;
             }
             if (pname == GL11.GL_TEXTURE_GEN_MODE) {
                 if (params.remaining() < 1) {
                     recordRefusal(GL11.GL_INVALID_VALUE);
-                    return;
+                    return false;
                 }
                 if (!validTexGenMode((int) params.get(params.position()))) {
                     recordRefusal(GL11.GL_INVALID_ENUM);
-                    return;
+                    return false;
                 }
             } else {
                 final int p0 = params.position();
                 if (params.remaining() < 4
                         || !finite4(params.get(p0), params.get(p0 + 1), params.get(p0 + 2), params.get(p0 + 3))) {
                     recordRefusal(GL11.GL_INVALID_VALUE);
-                    return;
+                    return false;
                 }
             }
             beforeUncapturedStateChange();
-            if (!isCachingEnabled()) return;
+            if (!isCachingEnabled()) return true;
             final int unit = ctx().activeTextureUnit.getValue();
             final var texGenState = ctx().textures.getTexGenState(unit);
             final int pos = params.position();
@@ -332,33 +430,41 @@ public final class GLSMTexEnvGen {
                     ctx().texGenGeneration++;
                 }
             }
+            return true;
         }
 
-    public static void glTexGen(int coord, int pname, DoubleBuffer params) {
+    public static boolean glTexGen(int coord, int pname, DoubleBuffer params) {
             final int pos = params.position();
+            final RecordMode mode = DisplayListManager.getRecordMode();
+            if (mode != RecordMode.NONE) {
+                DisplayListManager.recordTexGen(coord, pname, params);
+                if (mode == RecordMode.COMPILE) {
+                    return false;
+                }
+            }
             if (!validCoord(coord) || !validTexGenPname(pname)) {
                 recordRefusal(GL11.GL_INVALID_ENUM);
-                return;
+                return false;
             }
             if (pname == GL11.GL_TEXTURE_GEN_MODE) {
                 if (params.remaining() < 1) {
                     recordRefusal(GL11.GL_INVALID_VALUE);
-                    return;
+                    return false;
                 }
                 if (!validTexGenMode((int) params.get(pos))) {
                     recordRefusal(GL11.GL_INVALID_ENUM);
-                    return;
+                    return false;
                 }
             } else {
                 if (params.remaining() < 4
                         || !finite4((float) params.get(pos), (float) params.get(pos + 1),
                                 (float) params.get(pos + 2), (float) params.get(pos + 3))) {
                     recordRefusal(GL11.GL_INVALID_VALUE);
-                    return;
+                    return false;
                 }
             }
             beforeUncapturedStateChange();
-            if (!isCachingEnabled()) return;
+            if (!isCachingEnabled()) return true;
             final int unit = ctx().activeTextureUnit.getValue();
             final var texGenState = ctx().textures.getTexGenState(unit);
             switch (pname) {
@@ -387,31 +493,39 @@ public final class GLSMTexEnvGen {
                     ctx().texGenGeneration++;
                 }
             }
+            return true;
         }
 
-    public static void glTexGen(int coord, int pname, IntBuffer params) {
-            if (!validCoord(coord) || !validTexGenPname(pname)) {
-                recordRefusal(GL11.GL_INVALID_ENUM);
-                return;
-            }
-            if (params.remaining() < 1) {
-                recordRefusal(GL11.GL_INVALID_VALUE);
-                return;
-            }
-            // The int-buffer plane form is defined GL this seat does not track.
-            if (pname != GL11.GL_TEXTURE_GEN_MODE) return;
-            if (!validTexGenMode(params.get(params.position()))) {
-                recordRefusal(GL11.GL_INVALID_ENUM);
-                return;
-            }
-            beforeUncapturedStateChange();
-            if (!isCachingEnabled()) return;
-            if (pname == GL11.GL_TEXTURE_GEN_MODE) {
-                final int unit = ctx().activeTextureUnit.getValue();
-                if (ctx().textures.getTexGenState(unit).setMode(coord, params.get(params.position()))) {
-                    ctx().texGenGeneration++;
+    public static boolean glTexGen(int coord, int pname, IntBuffer params) {
+            final RecordMode mode = DisplayListManager.getRecordMode();
+            if (mode != RecordMode.NONE) {
+                DisplayListManager.recordTexGen(coord, pname, params);
+                if (mode == RecordMode.COMPILE) {
+                    return false;
                 }
             }
+            final int components = texGenBufferComponents(coord, pname);
+            if (components == 0) {
+                recordRefusal(GL11.GL_INVALID_ENUM);
+                return false;
+            }
+            if (params.remaining() < components) {
+                recordRefusal(GL11.GL_INVALID_VALUE);
+                return false;
+            }
+            // The int-buffer plane form is defined GL this seat does not track.
+            if (pname != GL11.GL_TEXTURE_GEN_MODE) return true;
+            if (!validTexGenMode(params.get(params.position()))) {
+                recordRefusal(GL11.GL_INVALID_ENUM);
+                return false;
+            }
+            beforeUncapturedStateChange();
+            if (!isCachingEnabled()) return true;
+            final int unit = ctx().activeTextureUnit.getValue();
+            if (ctx().textures.getTexGenState(unit).setMode(coord, params.get(params.position()))) {
+                ctx().texGenGeneration++;
+            }
+            return true;
         }
 
     public static int glGetTexGeni(int coord, int pname) {
@@ -431,30 +545,31 @@ public final class GLSMTexEnvGen {
             return glGetTexGeni(coord, pname);
         }
 
-    public static void glGetTexGen(int coord, int pname, IntBuffer params) {
+    public static boolean glGetTexGen(int coord, int pname, IntBuffer params) {
             if (!validCoord(coord) || !validTexGenPname(pname)) {
                 recordRefusal(GL11.GL_INVALID_ENUM);
-                return;
+                return false;
             }
             if (params.remaining() < (pname == GL11.GL_TEXTURE_GEN_MODE ? 1 : 4)) {
                 recordRefusal(GL11.GL_INVALID_VALUE);
-                return;
+                return false;
             }
             // The int-buffer plane form is defined GL this seat does not track.
             if (pname == GL11.GL_TEXTURE_GEN_MODE) {
                 params.put(params.position(), glGetTexGeni(coord, pname));
             }
+            return true;
         }
 
-    public static void glGetTexGen(int coord, int pname, FloatBuffer params) {
+    public static boolean glGetTexGen(int coord, int pname, FloatBuffer params) {
         rejectExitCapture();
             if (!validCoord(coord) || !validTexGenPname(pname)) {
                 recordRefusal(GL11.GL_INVALID_ENUM);
-                return;
+                return false;
             }
             if (params.remaining() < (pname == GL11.GL_TEXTURE_GEN_MODE ? 1 : 4)) {
                 recordRefusal(GL11.GL_INVALID_VALUE);
-                return;
+                return false;
             }
             final var state = ctx().textures.getTexGenState(ctx().activeTextureUnit.getValue());
             if (pname == GL11.GL_TEXTURE_GEN_MODE) {
@@ -472,17 +587,18 @@ public final class GLSMTexEnvGen {
                 params.put(params.position() + 2, plane[2]);
                 params.put(params.position() + 3, plane[3]);
             }
+            return true;
         }
 
-    public static void glGetTexGen(int coord, int pname, DoubleBuffer params) {
+    public static boolean glGetTexGen(int coord, int pname, DoubleBuffer params) {
         rejectExitCapture();
             if (!validCoord(coord) || !validTexGenPname(pname)) {
                 recordRefusal(GL11.GL_INVALID_ENUM);
-                return;
+                return false;
             }
             if (params.remaining() < (pname == GL11.GL_TEXTURE_GEN_MODE ? 1 : 4)) {
                 recordRefusal(GL11.GL_INVALID_VALUE);
-                return;
+                return false;
             }
             final var state = ctx().textures.getTexGenState(ctx().activeTextureUnit.getValue());
             if (pname == GL11.GL_TEXTURE_GEN_MODE) {
@@ -500,5 +616,6 @@ public final class GLSMTexEnvGen {
                 params.put(params.position() + 2, plane[2]);
                 params.put(params.position() + 3, plane[3]);
             }
+            return true;
         }
 }

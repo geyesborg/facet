@@ -748,27 +748,38 @@ public abstract class GlStateManagerMixin {
         }
     }
 
+    // Seat first, unguarded, as on the raw routes: a refused call
+    // records its GL error in GLSMTexEnvGen and the native mirror
+    // runs only for a call the seat accepted (a short colour buffer
+    // no longer throws from the mirror read either).
     @Inject(method = "glTexEnvi", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$nativeTextureEnvironmentInt(int target, int pname, int value, CallbackInfo info) {
-        org.soutalab.facet.vulkan.NativeTextureEnvironment.current().parameter(target, pname, value);
+        if (org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexEnvi(target, pname, value)) {
+            org.soutalab.facet.vulkan.NativeTextureEnvironment.current().parameter(target, pname, value);
+        }
         info.cancel();
     }
 
     @Inject(method = "glTexEnvf", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$nativeTextureEnvironmentFloat(int target, int pname, float value, CallbackInfo info) {
-        org.soutalab.facet.vulkan.NativeTextureEnvironment.current().parameter(target, pname, Math.round(value));
+        if (org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexEnvf(target, pname, value)) {
+            org.soutalab.facet.vulkan.NativeTextureEnvironment.current()
+                    .parameter(target, pname, Math.round(value));
+        }
         info.cancel();
     }
 
     @Inject(method = "glTexEnv", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$nativeTextureEnvironmentColor(int target, int pname, java.nio.FloatBuffer values,
             CallbackInfo info) {
-        var env = org.soutalab.facet.vulkan.NativeTextureEnvironment.current();
-        int p = values.position();
-        if (pname == org.soutalab.facet.vulkan.NativeTextureEnvironment.COLOR) {
-            env.color(target, pname, values.get(p), values.get(p + 1), values.get(p + 2), values.get(p + 3));
-        } else {
-            env.parameter(target, pname, Math.round(values.get(p)));
+        if (org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexEnv(target, pname, values)) {
+            var env = org.soutalab.facet.vulkan.NativeTextureEnvironment.current();
+            int p = values.position();
+            if (pname == org.soutalab.facet.vulkan.NativeTextureEnvironment.COLOR) {
+                env.color(target, pname, values.get(p), values.get(p + 1), values.get(p + 2), values.get(p + 3));
+            } else if (target == org.soutalab.facet.vulkan.NativeTextureEnvironment.TARGET) {
+                env.parameter(target, pname, Math.round(values.get(p)));
+            }
         }
         info.cancel();
     }

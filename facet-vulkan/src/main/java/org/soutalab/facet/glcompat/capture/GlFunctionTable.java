@@ -205,6 +205,15 @@ public final class GlFunctionTable {
         DirectGlCaptureEntry.fn("glGetTexEnvi", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_GET_TEX_ENV_I, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetTexEnviv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_GET_TEX_ENV_I, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetTexEnvfv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_GET_TEX_ENV_FV, A_INT, A_INT, A_PTR);
+        // Texgen was a no-op row family: raw glTexGen* reached neither
+        // seat and refused calls recorded no error. Real rows converge
+        // on GLSMTexEnvGen with the NativeTexGen mirror for accepted calls.
+        DirectGlCaptureEntry.fn("glTexGeni", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_TEX_GEN_I, A_INT, A_INT, A_INT);
+        DirectGlCaptureEntry.fn("glTexGenf", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_TEX_GEN_F, A_INT, A_INT, A_FLOAT);
+        DirectGlCaptureEntry.fn("glTexGend", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_TEX_GEN_D, A_INT, A_INT, A_DOUBLE);
+        DirectGlCaptureEntry.fn("glTexGenfv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_TEX_GEN_FV, A_INT, A_INT, A_PTR);
+        DirectGlCaptureEntry.fn("glTexGeniv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_TEX_GEN_IV, A_INT, A_INT, A_PTR);
+        DirectGlCaptureEntry.fn("glTexGendv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_TEX_GEN_DV, A_INT, A_INT, A_PTR);
         // Texture parameters: the filter and wrap state GL keeps per texture object. These used to be in the no-op
         // list, so every texture answered the same hardcoded value and the real one was gone - measured as the
         // options background sampling CLAMP_TO_EDGE where vanilla tiles it with REPEAT (GuiOptions.drawBackground
@@ -421,7 +430,7 @@ public final class GlFunctionTable {
                 "glReadBuffer", "glDrawBuffer", "glDrawBuffers", "glClampColor",
                 "glColorMaterial", "glMaterialf", "glMaterialfv", "glMateriali", "glLightf", "glLightfv",
                 "glLighti", "glLightiv", "glLightModelf", "glLightModelfv", "glLightModeli", "glLightModeliv",
-                "glShadeModel", "glTexGeni", "glTexGenf", "glTexGeniv", "glTexGenfv", "glAlphaFunc", "glNormal3f",
+                "glShadeModel", "glAlphaFunc", "glNormal3f",
                 "glNormal3b", "glNormal3fv", "glColor4f", "glColor3f", "glColor4ub", "glColor3ub", "glSecondaryColor3f",
                 "glTexCoord2f", "glMultiTexCoord2f", "glVertex3f",
                 "glLoadIdentity", "glPushMatrix",

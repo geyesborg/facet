@@ -1,6 +1,8 @@
 package org.soutalab.facet.glcompat;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.DoubleBuffer;
 import java.nio.FloatBuffer;
@@ -26,9 +28,17 @@ import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 final class GLSMTexEnvGenRefusalErrorContractTest {
 
     private static final int BAD = 0x1234;
+    private static final int GL_POINT_SPRITE = 0x8861;
+    private static final int GL_COORD_REPLACE = 0x8862;
+    private static final int GL_COMPILE = 0x1300;
+    private static final int GL_COMPILE_AND_EXECUTE = 0x1301;
+    // Id no other test in this module compiles, so the shared static cache cannot collide.
+    private static final int LIST_ID = 780237;
 
     @AfterEach
     void cleanup() {
+        DisplayListManager.glDeleteLists(LIST_ID, 1);
+        DisplayListManager.abortIfLeaked();
         DirectGlExecutor.EXECUTOR.getError();
     }
 
@@ -187,5 +197,104 @@ final class GLSMTexEnvGenRefusalErrorContractTest {
         GLSMTexEnvGen.glGetTexGen(GL11.GL_S, BAD, mode);
         assertError(GL11.GL_INVALID_ENUM, "undefined texgen pname, int getter", false);
         assertEquals(7, mode.get(0), "a refused getter must not write");
+    }
+
+    @Test
+    void pointSpriteCoordReplaceIsDefinedAndAccepted() {
+        DirectGlExecutor.EXECUTOR.getError();
+        assertTrue(GLSMTexEnvGen.glTexEnvi(GL_POINT_SPRITE, GL_COORD_REPLACE, 1));
+        assertTrue(GLSMTexEnvGen.glTexEnvf(GL_POINT_SPRITE, GL_COORD_REPLACE, 1.0f));
+        assertTrue(GLSMTexEnvGen.glTexEnv(GL_POINT_SPRITE, GL_COORD_REPLACE,
+                FloatBuffer.wrap(new float[] {1})));
+        assertTrue(GLSMTexEnvGen.glTexEnv(GL_POINT_SPRITE, GL_COORD_REPLACE,
+                IntBuffer.wrap(new int[] {1})));
+        assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                "POINT_SPRITE/COORD_REPLACE is defined GL, not an undefined enum");
+        assertEquals(0, GLSMTexEnvGen.glGetTexEnvi(GL_POINT_SPRITE, GL_COORD_REPLACE));
+        FloatBuffer floats = FloatBuffer.wrap(new float[] {9});
+        assertTrue(GLSMTexEnvGen.glGetTexEnv(GL_POINT_SPRITE, GL_COORD_REPLACE, floats));
+        assertEquals(0.0f, floats.get(0));
+        assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError());
+        // A neighbouring undefined pname on the same target still refuses.
+        assertFalse(GLSMTexEnvGen.glTexEnvi(GL_POINT_SPRITE, BAD, 1));
+        assertError(GL11.GL_INVALID_ENUM, "undefined pname on POINT_SPRITE", false);
+        assertFalse(GLSMTexEnvGen.glTexEnv(GL_POINT_SPRITE, GL_COORD_REPLACE, FloatBuffer.allocate(0)));
+        assertError(GL11.GL_INVALID_VALUE, "empty COORD_REPLACE buffer", false);
+    }
+
+    @Test
+    void shortBuffersRefusePerPnameComponentCount() {
+        DirectGlExecutor.EXECUTOR.getError();
+        for (int count = 0; count < 4; count++) {
+            assertFalse(GLSMTexEnvGen.glTexEnv(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_COLOR,
+                    IntBuffer.allocate(count)), "int env colour count " + count);
+            assertError(GL11.GL_INVALID_VALUE, "short int env colour " + count, false);
+            assertFalse(GLSMTexEnvGen.glTexGen(GL11.GL_S, GL11.GL_OBJECT_PLANE,
+                    IntBuffer.allocate(count)), "int texgen plane count " + count);
+            assertError(GL11.GL_INVALID_VALUE, "short int texgen plane " + count, false);
+        }
+        assertTrue(GLSMTexEnvGen.glTexEnv(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_COLOR,
+                IntBuffer.allocate(4)), "four-component int env colour is defined");
+        assertTrue(GLSMTexEnvGen.glTexGen(GL11.GL_S, GL11.GL_OBJECT_PLANE,
+                IntBuffer.allocate(4)), "four-component int texgen plane is defined");
+        assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError());
+        // Valid scalar pnames through a float buffer still need their one component.
+        assertFalse(GLSMTexEnvGen.glTexEnv(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE,
+                FloatBuffer.allocate(0)));
+        assertError(GL11.GL_INVALID_VALUE, "empty scalar texenv float buffer", false);
+        assertFalse(GLSMTexEnvGen.glTexEnv(GL14.GL_TEXTURE_FILTER_CONTROL, GL14.GL_TEXTURE_LOD_BIAS,
+                FloatBuffer.allocate(0)));
+        assertError(GL11.GL_INVALID_VALUE, "empty LOD bias float buffer", false);
+        assertFalse(GLSMTexEnvGen.glTexEnv(GL14.GL_TEXTURE_FILTER_CONTROL, GL14.GL_TEXTURE_LOD_BIAS,
+                IntBuffer.allocate(0)));
+        assertError(GL11.GL_INVALID_VALUE, "empty LOD bias int buffer", false);
+    }
+
+    @Test
+    void compileTimeRefusalsErrorOnReplayNotAtCompileTime() {
+        int savedMode = GLSMTexEnvGen.glGetTexEnvi(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE);
+        try {
+            GLSMTexEnvGen.glTexEnvi(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE, GL11.GL_MODULATE);
+            DirectGlExecutor.EXECUTOR.getError();
+            DisplayListManager.glNewList(LIST_ID, GL_COMPILE);
+            GLSMTexEnvGen.glTexEnvi(BAD, GL11.GL_TEXTURE_ENV_MODE, GL11.GL_MODULATE);
+            GLSMTexEnvGen.glTexEnv(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_COLOR,
+                    FloatBuffer.wrap(new float[] {1, 0}));
+            GLSMTexEnvGen.glTexGeni(GL11.GL_S, GL11.GL_TEXTURE_GEN_MODE, BAD);
+            GLSMTexEnvGen.glTexEnvi(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE, GL13.GL_COMBINE);
+            DisplayListManager.glEndList();
+            assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                    "COMPILE-only refusals record no error at compile time");
+            assertEquals(GL11.GL_MODULATE,
+                    GLSMTexEnvGen.glGetTexEnvi(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE),
+                    "a COMPILE-only valid call does not execute yet");
+            DisplayListManager.glCallList(LIST_ID);
+            assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                    "replaying the compiled refusals records their error");
+            assertEquals(GL13.GL_COMBINE,
+                    GLSMTexEnvGen.glGetTexEnvi(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE),
+                    "the compiled valid call applies on replay");
+
+            DisplayListManager.glNewList(LIST_ID, GL_COMPILE_AND_EXECUTE);
+            GLSMTexEnvGen.glTexEnvf(GL11.GL_TEXTURE_ENV, BAD, 1.0f);
+            assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                    "COMPILE_AND_EXECUTE records the refusal error at once");
+            DisplayListManager.glEndList();
+            DisplayListManager.glCallList(LIST_ID);
+            assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                    "replaying the COMPILE_AND_EXECUTE refusal records its error again");
+
+            // Getters are immediate queries: they error even during GL_COMPILE.
+            FloatBuffer floats = FloatBuffer.wrap(new float[] {9, 9, 9, 9});
+            DisplayListManager.glNewList(LIST_ID, GL_COMPILE);
+            assertFalse(GLSMTexEnvGen.glGetTexEnv(BAD, GL11.GL_TEXTURE_ENV_COLOR, floats));
+            assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                    "a refused getter errors during GL_COMPILE");
+            assertEquals(9.0f, floats.get(0), "a refused getter writes nothing");
+            DisplayListManager.glEndList();
+        } finally {
+            GLSMTexEnvGen.glTexEnvi(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE, savedMode);
+            DirectGlExecutor.EXECUTOR.getError();
+        }
     }
 }

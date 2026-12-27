@@ -1670,17 +1670,34 @@ public final class FacetGllessHint {
      * untinted and the stub recorded zero COMBINE writes.
      */
     public static void glTexEnvi(int target, int pname, int param) {
-        org.soutalab.facet.vulkan.NativeTextureEnvironment.current().parameter(target, pname, param);
+        // Seat first, unguarded: a refused call records its GL error
+        // there exactly as the GLSM spelling does, and the native
+        // mirror below runs only for a call the seat accepted.
+        if (org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexEnvi(target, pname, param)) {
+            org.soutalab.facet.vulkan.NativeTextureEnvironment.current().parameter(target, pname, param);
+        }
     }
 
     /** {@code nglTexEnvf}: the float form of the same write. */
     public static void glTexEnvf(int target, int pname, float param) {
-        org.soutalab.facet.vulkan.NativeTextureEnvironment.current().parameter(target, pname, Math.round(param));
+        if (org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexEnvf(target, pname, param)) {
+            org.soutalab.facet.vulkan.NativeTextureEnvironment.current()
+                    .parameter(target, pname, Math.round(param));
+        }
     }
 
     /** {@code nglTexEnviv}/{@code nglTexEnvfv}: the pointer forms of the same write. */
     public static void glTexEnvPtr(int target, int pname, long values) {
-        if (values == 0L || target != 0x2300) { // GL_TEXTURE_ENV
+        // A null pointer or a non-TEXTURE_ENV target goes to the seat
+        // (empty buffer when there is nothing safe to read) so the
+        // refusal records GL_INVALID_VALUE / GL_INVALID_ENUM instead of
+        // vanishing here; the mirror runs only when accepted.
+        int components = pname == 0x2201 ? 4 : 1; // GL_TEXTURE_ENV_COLOR carries four
+        boolean accepted = org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexEnv(target, pname,
+                values != 0L
+                        ? org.lwjgl.system.MemoryUtil.memFloatBuffer(values, components)
+                        : java.nio.FloatBuffer.allocate(0));
+        if (!accepted || values == 0L || target != 0x2300) { // GL_TEXTURE_ENV
             return;
         }
         org.soutalab.facet.vulkan.NativeTextureEnvironment env =
@@ -1697,20 +1714,46 @@ public final class FacetGllessHint {
 
     /** {@code nglGetTexEnvi(II)I}: the int-returning form of the same read. */
     public static int glGetTexEnvI(int target, int pname) {
-        return org.soutalab.facet.vulkan.NativeTextureEnvironment.current().activeParameter(target, pname);
+        // Validate through the seat (a refused getter records its error
+        // unconditionally); the value still answers from the native seat.
+        int seatValue = org.soutalab.facet.glcompat.GLSMTexEnvGen.glGetTexEnvi(target, pname);
+        return target == 0x2300 // GL_TEXTURE_ENV
+                ? org.soutalab.facet.vulkan.NativeTextureEnvironment.current().activeParameter(target, pname)
+                : seatValue;
     }
 
     /** {@code nglGetTexEnvi}/{@code nglGetTexEnviv}: the int read-back, through the out pointer. */
     public static void glGetTexEnvInt(int target, int pname, long out) {
-        if (out != 0L) {
+        if (out == 0L) {
+            return;
+        }
+        java.nio.IntBuffer scratch = java.nio.IntBuffer.allocate(4);
+        if (!org.soutalab.facet.glcompat.GLSMTexEnvGen.glGetTexEnv(target, pname, scratch)) {
+            return;
+        }
+        if (target == 0x2300 && pname != 0x2201) { // GL_TEXTURE_ENV, scalar pname
             org.lwjgl.system.MemoryUtil.memPutInt(out,
-                    org.soutalab.facet.vulkan.NativeTextureEnvironment.current().activeParameter(target, pname));
+                    org.soutalab.facet.vulkan.NativeTextureEnvironment.current()
+                            .activeParameter(target, pname));
+        } else {
+            int components = pname == 0x2201 ? 4 : 1;
+            for (int i = 0; i < components; i++) {
+                org.lwjgl.system.MemoryUtil.memPutInt(out + (long) i * 4L, scratch.get(i));
+            }
         }
     }
 
     /** {@code nglGetTexEnvfv}: the float read-back, four floats through the out pointer. */
     public static void glGetTexEnvFloats(int target, int pname, long out) {
-        if (out == 0L || target != 0x2300) { // GL_TEXTURE_ENV
+        // Seat validation first (scratch buffer): a refused getter
+        // records its error and writes nothing through the pointer.
+        java.nio.FloatBuffer scratch = java.nio.FloatBuffer.allocate(4);
+        boolean accepted = org.soutalab.facet.glcompat.GLSMTexEnvGen.glGetTexEnv(target, pname, scratch);
+        if (!accepted || out == 0L) {
+            return;
+        }
+        if (target != 0x2300) { // GL_TEXTURE_ENV; POINT_SPRITE answers from the seat scratch
+            org.lwjgl.system.MemoryUtil.memPutFloat(out, scratch.get(0));
             return;
         }
         org.soutalab.facet.vulkan.NativeTextureEnvironment env =
@@ -6173,25 +6216,32 @@ public final class FacetGllessHint {
      * and the GLSM ledger seat, so a raw write is visible to both lanes (e132).
      */
     public static void glTexGeni(int coord, int pname, int param) {
-        texGenMode(coord, pname, param);
-        org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGeni(coord, pname, param);
+        if (org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGeni(coord, pname, param)) {
+            texGenMode(coord, pname, param);
+        }
     }
 
     /** A raw {@code GL11.glTexGenf}: the float form of the same write. */
     public static void glTexGenf(int coord, int pname, float param) {
-        texGenMode(coord, pname, Math.round(param));
-        org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGenf(coord, pname, param);
+        if (org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGenf(coord, pname, param)) {
+            texGenMode(coord, pname, Math.round(param));
+        }
     }
 
     /** A raw {@code GL11.glTexGend}: the double form of the same write. */
     public static void glTexGend(int coord, int pname, double param) {
-        texGenMode(coord, pname, (int) Math.round(param));
-        org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGend(coord, pname, param);
+        if (org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGend(coord, pname, param)) {
+            texGenMode(coord, pname, (int) Math.round(param));
+        }
     }
 
     /** A raw {@code GL11.glTexGenfv}: mode or plane through a float buffer, position unmoved. */
     public static void glTexGenfv(int coord, int pname, java.nio.FloatBuffer params) {
-        if (params != null && params.remaining() >= 1) {
+        // Seat first: a non-finite plane or undefined coord/pname is
+        // refused there before the rendering seat can be mutated.
+        boolean accepted = org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGen(coord, pname,
+                params != null ? params : java.nio.FloatBuffer.allocate(0));
+        if (accepted && params != null && params.remaining() >= 1) {
             int at = params.position();
             if (pname == 0x2500) { // GL_TEXTURE_GEN_MODE
                 texGenMode(coord, pname, Math.round(params.get(at)));
@@ -6200,24 +6250,22 @@ public final class FacetGllessHint {
                         params.get(at + 2), params.get(at + 3));
             }
         }
-        if (params != null) {
-            org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGen(coord, pname, params);
-        }
     }
 
     /** A raw {@code GL11.glTexGeniv}: the int-buffer form of the same write. */
     public static void glTexGeniv(int coord, int pname, java.nio.IntBuffer params) {
-        if (params != null && params.remaining() >= 1 && pname == 0x2500) { // GL_TEXTURE_GEN_MODE
+        boolean accepted = org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGen(coord, pname,
+                params != null ? params : java.nio.IntBuffer.allocate(0));
+        if (accepted && params != null && params.remaining() >= 1 && pname == 0x2500) { // GL_TEXTURE_GEN_MODE
             texGenMode(coord, pname, params.get(params.position()));
-        }
-        if (params != null) {
-            org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGen(coord, pname, params);
         }
     }
 
     /** A raw {@code GL11.glTexGendv}: the double-buffer form of the same write. */
     public static void glTexGendv(int coord, int pname, java.nio.DoubleBuffer params) {
-        if (params != null && params.remaining() >= 1) {
+        boolean accepted = org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGen(coord, pname,
+                params != null ? params : java.nio.DoubleBuffer.allocate(0));
+        if (accepted && params != null && params.remaining() >= 1) {
             int at = params.position();
             if (pname == 0x2500) { // GL_TEXTURE_GEN_MODE
                 texGenMode(coord, pname, (int) Math.round(params.get(at)));
@@ -6226,14 +6274,13 @@ public final class FacetGllessHint {
                         (float) params.get(at + 2), (float) params.get(at + 3));
             }
         }
-        if (params != null) {
-            org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGen(coord, pname, params);
-        }
     }
 
     /** {@code nglTexGenfv}: the pointer form of the float-buffer write. */
     public static void glTexGenPtrF(int coord, int pname, long values) {
         if (values == 0L) {
+            org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGen(coord, pname,
+                    java.nio.FloatBuffer.allocate(0));
             return;
         }
         if (pname == 0x2500) { // GL_TEXTURE_GEN_MODE
@@ -6246,14 +6293,22 @@ public final class FacetGllessHint {
 
     /** {@code nglTexGeniv}: the pointer form of the int-buffer write. */
     public static void glTexGenPtrI(int coord, int pname, long values) {
-        if (values != 0L && pname == 0x2500) { // GL_TEXTURE_GEN_MODE
+        if (values == 0L) {
+            org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGen(coord, pname,
+                    java.nio.IntBuffer.allocate(0));
+        } else if (pname == 0x2500) { // GL_TEXTURE_GEN_MODE
             glTexGeni(coord, pname, org.lwjgl.system.MemoryUtil.memGetInt(values));
+        } else {
+            // Plane pnames carry four ints; undefined pnames refuse in the seat.
+            glTexGeniv(coord, pname, org.lwjgl.system.MemoryUtil.memIntBuffer(values, 4));
         }
     }
 
     /** {@code nglTexGendv}: the pointer form of the double-buffer write. */
     public static void glTexGenPtrD(int coord, int pname, long values) {
         if (values == 0L) {
+            org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGen(coord, pname,
+                    java.nio.DoubleBuffer.allocate(0));
             return;
         }
         if (pname == 0x2500) { // GL_TEXTURE_GEN_MODE
@@ -6565,7 +6620,11 @@ public final class FacetGllessHint {
     private static final int GL_TEXTURE_GEN_MODE = 0x2500;
 
     public static void glTexGenivPtr(int coord, int pname, long params) {
-        if (params == 0L) return;
+        if (params == 0L) {
+            org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGen(coord, pname,
+                    java.nio.IntBuffer.allocate(0));
+            return;
+        }
         int count = pname == GL_TEXTURE_GEN_MODE ? 1 : 4;
         int[] values = new int[count];
         for (int i = 0; i < count; i++) {
@@ -6576,7 +6635,11 @@ public final class FacetGllessHint {
 
     /** Raw {@code nglTexGenfv} (pointer form). */
     public static void glTexGenfvPtr(int coord, int pname, long params) {
-        if (params == 0L) return;
+        if (params == 0L) {
+            org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGen(coord, pname,
+                    java.nio.FloatBuffer.allocate(0));
+            return;
+        }
         int count = pname == GL_TEXTURE_GEN_MODE ? 1 : 4;
         float[] values = new float[count];
         for (int i = 0; i < count; i++) {
@@ -6587,7 +6650,11 @@ public final class FacetGllessHint {
 
     /** Raw {@code nglTexGendv} (pointer form). */
     public static void glTexGendvPtr(int coord, int pname, long params) {
-        if (params == 0L) return;
+        if (params == 0L) {
+            org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGen(coord, pname,
+                    java.nio.DoubleBuffer.allocate(0));
+            return;
+        }
         int count = pname == GL_TEXTURE_GEN_MODE ? 1 : 4;
         double[] values = new double[count];
         for (int i = 0; i < count; i++) {
