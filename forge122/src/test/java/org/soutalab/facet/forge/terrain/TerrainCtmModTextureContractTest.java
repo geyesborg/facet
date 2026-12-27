@@ -310,6 +310,15 @@ class TerrainCtmModTextureContractTest {
         assertTrue(ctm.bindStatePair(otherState, sprite, "statepair:2"));
         assertEquals(new TerrainCtm.Tile(602, 2), ctm.replacement(snap, data, middle, SOUTH, sprite));
 
+        int negativeState = -0x123456;
+        snap.states()[middle] = negativeState;
+        assertNull(ctm.replacement(snap, data, middle, SOUTH, sprite),
+                "negative state unbound");
+        assertTrue(ctm.bindStatePair(negativeState, sprite, "statepair:0"));
+        assertEquals(new TerrainCtm.Tile(600, 0), ctm.replacement(snap, data, middle, SOUTH, sprite));
+        assertNull(ctm.replacement(snap, data, middle, SOUTH, otherSprite),
+                "negative state keys another sprite apart too");
+
         // Rebind an existing (state, sprite) pair: the latest binding wins.
         assertTrue(ctm.bindStatePair(state, sprite, "statepair:1"));
         snap.states()[middle] = state;
@@ -337,21 +346,67 @@ class TerrainCtmModTextureContractTest {
                 "chisel:blocks/stateconcurrent", 1, 1, List.of(ref));
         var pairs = Map.of("stateconcurrent", new TerrainCtm.ModTexture(texture, List.of(ref), null, null));
         TerrainCtm ctm = stateModCtm(pairs, tiles);
-        int threads = 4;
+        TerrainCtm.Tile bound = new TerrainCtm.Tile(700, 0);
+        int writers = 4;
+        int readers = 4;
         int states = 128;
         int sprite = 60_001;
-        ExecutorService pool = Executors.newFixedThreadPool(threads);
-        CountDownLatch ready = new CountDownLatch(threads);
+        int stateBase = 0x2000_0000;
+        int unboundState = 0x3000_0000;
+        int middle = WorldSectionSnapshot.index(6, 6, 6);
+        ExecutorService pool = Executors.newFixedThreadPool(writers + readers);
+        CountDownLatch ready = new CountDownLatch(writers + readers);
         CountDownLatch start = new CountDownLatch(1);
+        CountDownLatch readersRunning = new CountDownLatch(readers);
+        CountDownLatch writersDone = new CountDownLatch(writers);
         List<Future<?>> futures = new ArrayList<>();
         try {
-            for (int t = 0; t < threads; t++) {
+            for (int t = 0; t < writers; t++) {
                 int offset = t;
                 futures.add(pool.submit(() -> {
                     ready.countDown();
                     start.await();
-                    for (int i = offset; i < states; i += threads) {
-                        assertTrue(ctm.bindStatePair(0x2000_0000 + i, sprite, "stateconcurrent"));
+                    try {
+                        assertTrue(readersRunning.await(10, TimeUnit.SECONDS), "readers started");
+                        for (int i = offset; i < states; i += writers) {
+                            assertTrue(ctm.bindStatePair(stateBase + i, sprite, "stateconcurrent"));
+                        }
+                    } finally {
+                        writersDone.countDown();
+                    }
+                    return null;
+                }));
+            }
+            for (int t = 0; t < readers; t++) {
+                int offset = t;
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    WorldSectionSnapshot snap = new WorldSectionSnapshot();
+                    snap.fill(0, 0, 0);
+                    FakeData data = new FakeData();
+                    boolean signalled = false;
+                    while (writersDone.getCount() != 0 && !Thread.currentThread().isInterrupted()) {
+                        for (int i = offset; i < states; i += readers) {
+                            snap.states()[middle] = stateBase + i;
+                            TerrainCtm.Tile tile = ctm.replacement(snap, data, middle, SOUTH, sprite);
+                            assertTrue(tile == null || tile.equals(bound),
+                                    "state " + i + " published " + tile);
+                        }
+                        snap.states()[middle] = unboundState;
+                        assertNull(ctm.replacement(snap, data, middle, SOUTH, sprite),
+                                "unbound state stayed plain");
+                        if (!signalled) {
+                            signalled = true;
+                            readersRunning.countDown();
+                        }
+                    }
+                    assertTrue(writersDone.await(10, TimeUnit.SECONDS), "writers finished");
+                    assertFalse(Thread.currentThread().isInterrupted(), "reader interrupted");
+                    for (int i = 0; i < states; i++) {
+                        snap.states()[middle] = stateBase + i;
+                        assertEquals(bound, ctm.replacement(snap, data, middle, SOUTH, sprite),
+                                "state " + i);
                     }
                     return null;
                 }));
@@ -363,14 +418,13 @@ class TerrainCtmModTextureContractTest {
             }
         } finally {
             pool.shutdownNow();
+            pool.awaitTermination(10, TimeUnit.SECONDS);
         }
         WorldSectionSnapshot snap = new WorldSectionSnapshot();
         snap.fill(0, 0, 0);
-        int middle = WorldSectionSnapshot.index(6, 6, 6);
         for (int i = 0; i < states; i++) {
-            snap.states()[middle] = 0x2000_0000 + i;
-            assertEquals(new TerrainCtm.Tile(700, 0),
-                    ctm.replacement(snap, new FakeData(), middle, SOUTH, sprite),
+            snap.states()[middle] = stateBase + i;
+            assertEquals(bound, ctm.replacement(snap, new FakeData(), middle, SOUTH, sprite),
                     "state " + i);
         }
     }
