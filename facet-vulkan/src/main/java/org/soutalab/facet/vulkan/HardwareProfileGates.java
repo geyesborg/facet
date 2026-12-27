@@ -41,7 +41,7 @@ public final class HardwareProfileGates {
     /** One recorded profile: the OS substring (and device substring, when the profile names one) it matches. */
     private record Entry(GatedFeature feature, String osSubstring, String deviceSubstring, String citation) {
         private boolean matches(String osName, String deviceName) {
-            if (osName == null || !osName.toLowerCase(Locale.ROOT).contains(this.osSubstring)) {
+            if (osName == null || !containsFolded(osName, this.osSubstring)) {
                 return false;
             }
             if (this.deviceSubstring == null) {
@@ -49,8 +49,46 @@ public final class HardwareProfileGates {
             }
             // A device-keyed profile fires only when the device is actually named: an unnamed device cannot
             // be claimed to be the measured one.
-            return deviceName != null
-                    && deviceName.toLowerCase(Locale.ROOT).contains(this.deviceSubstring);
+            return deviceName != null && containsFolded(deviceName, this.deviceSubstring);
+        }
+
+        /**
+         * Whether {@code name} contains the recorded lower-case substring, case-insensitively, without
+         * materialising a lowered copy of the name for every entry checked. An all-ASCII name is searched
+         * in place with an ASCII fold, which is all {@code toLowerCase} does to it; a name (or a recorded
+         * substring) carrying a non-ASCII or upper-case character keeps the original
+         * {@code toLowerCase(Locale.ROOT)} ruling whole, so any Unicode fold resolves exactly as before.
+         */
+        private static boolean containsFolded(String name, String substring) {
+            for (int i = 0; i < substring.length(); i++) {
+                char c = substring.charAt(i);
+                if (c > 0x7F || (c >= 'A' && c <= 'Z')) {
+                    return name.toLowerCase(Locale.ROOT).contains(substring);
+                }
+            }
+            for (int i = 0; i < name.length(); i++) {
+                if (name.charAt(i) > 0x7F) {
+                    return name.toLowerCase(Locale.ROOT).contains(substring);
+                }
+            }
+            int last = name.length() - substring.length();
+            for (int start = 0; start <= last; start++) {
+                boolean matches = true;
+                for (int i = 0; i < substring.length(); i++) {
+                    char c = name.charAt(start + i);
+                    if (c >= 'A' && c <= 'Z') {
+                        c = (char) (c + ('a' - 'A'));
+                    }
+                    if (c != substring.charAt(i)) {
+                        matches = false;
+                        break;
+                    }
+                }
+                if (matches) {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 
