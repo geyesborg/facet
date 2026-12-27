@@ -7,10 +7,9 @@ import org.junit.jupiter.api.Test;
 
 /**
  * The line split every transformed shader goes through (precision-guard
- * strip plus preprocessor separation) uses one shared compiled
- * {@code \R} pattern instead of {@code String.split} recompiling it per
- * call. The ruling is unchanged: every Unicode line break splits, CRLF is
- * one break, and a trailing break keeps its final empty line.
+ * strip plus preprocessor separation) keeps the {@code \R} ruling: every
+ * Unicode line break splits, CRLF is one break, and a trailing break
+ * keeps its final empty line.
  */
 class CompatShaderTransformerLineBreakPatternContractTest {
 
@@ -40,7 +39,7 @@ class CompatShaderTransformerLineBreakPatternContractTest {
     }
 
     @Test
-    void sharedPatternIsStableAcrossCallsAndStillStripsPrecisionGuards() {
+    void splitIsStableAcrossCallsAndStillStripsPrecisionGuards() {
         final String source = "#ifdef GL_ES\r\nprecision mediump float;\r\n#endif\r\nvoid main() {}\r\n";
         for (int i = 0; i < 3; i++) {
             assertArrayEquals(

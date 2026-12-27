@@ -74,9 +74,6 @@ public class CompatShaderTransformer {
         "\\bmain[ \\t\\r\\n]*\\([ \\t\\r\\n]*void[ \\t\\r\\n]*\\)"
     );
     private static final Pattern DIRECTIVE_NAME_PATTERN = Pattern.compile("[ \\t]*([A-Za-z]+)");
-    // Compiled once: String.split recompiles its regex on every call, and
-    // every transformed shader is line-split two or three times below.
-    private static final Pattern LINE_BREAK_PATTERN = Pattern.compile("\\R");
     private static final Pattern MACRO_NAME_PATTERN = Pattern.compile("[ \\t]*(?:define|undef)[ \\t]+([A-Za-z_][A-Za-z0-9_]*)");
 
     /** Compat builtins that trigger AST transformation. */
@@ -387,10 +384,42 @@ public class CompatShaderTransformer {
 
     // Package-private pure seat so the contract test judges the split ruling
     // (every Unicode line break, CRLF as one break, trailing empty line kept)
-    // without a shader. Pattern is immutable and split takes its own Matcher
-    // per call, so sharing it cannot drift between transforms.
+    // without a shader. Every transformed shader is line-split two or three
+    // times, so the breaks are scanned in place (count, then fill an exact
+    // array) instead of running the compiled \R pattern's Matcher and
+    // segment list per call. The ruling is the pattern's exactly: \R is
+    // CRLF as one break or any of LF, VT, FF, CR, NEL, LS, PS.
     static String[] splitLines(String source) {
-        return LINE_BREAK_PATTERN.split(source, -1);
+        int breaks = 0;
+        for (int i = 0; i < source.length(); i++) {
+            final char c = source.charAt(i);
+            if (isLineBreak(c)) {
+                breaks++;
+                if (c == '\r' && i + 1 < source.length() && source.charAt(i + 1) == '\n') {
+                    i++;
+                }
+            }
+        }
+        final String[] lines = new String[breaks + 1];
+        int line = 0;
+        int start = 0;
+        for (int i = 0; i < source.length(); i++) {
+            final char c = source.charAt(i);
+            if (isLineBreak(c)) {
+                lines[line++] = source.substring(start, i);
+                if (c == '\r' && i + 1 < source.length() && source.charAt(i + 1) == '\n') {
+                    i++;
+                }
+                start = i + 1;
+            }
+        }
+        lines[line] = source.substring(start);
+        return lines;
+    }
+
+    private static boolean isLineBreak(char c) {
+        return c == '\n' || c == '\r' || c == '\u000b' || c == '\u000c'
+            || c == '\u0085' || c == '\u2028' || c == '\u2029';
     }
 
     /**
