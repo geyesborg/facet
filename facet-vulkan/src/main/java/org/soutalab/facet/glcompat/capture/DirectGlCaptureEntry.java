@@ -1605,9 +1605,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
 
     /** Records the GL error for an indexed viewport/scissor write the owner refused. */
     private static void recordIndexedRasterRefusal() {
-        if (DisplayListManager.getRecordMode() != DisplayListManager.RecordMode.COMPILE) {
-            DirectGlExecutor.EXECUTOR.recordError(0x0501); // GL_INVALID_VALUE
-        }
+        // Indexed viewport/scissor writes are not display-list recorded, so there is
+        // no replay pass to re-enter this guard: record the refusal immediately even
+        // while a list is being compiled.
+        DirectGlExecutor.EXECUTOR.recordError(0x0501); // GL_INVALID_VALUE
     }
 
     /** Records one indexed depth range (glDepthRangeIndexed, q-1182); index 0 also takes the scalar seat. */

@@ -94,6 +94,18 @@ final class RasterizerRefusalContractTest {
         return new int[] {out.get(0), out.get(1), out.get(2), out.get(3)};
     }
 
+    private static int[] trackerScissor() throws Exception {
+        Field runtimeField = DirectGlExecutor.class.getDeclaredField("runtime");
+        runtimeField.setAccessible(true);
+        Object runtime = runtimeField.get(DirectGlExecutor.EXECUTOR);
+        Field trackerField = runtime.getClass().getDeclaredField("stateTracker");
+        trackerField.setAccessible(true);
+        Object tracker = trackerField.get(runtime);
+        Field scissorField = tracker.getClass().getDeclaredField("scissor");
+        scissorField.setAccessible(true);
+        return ((int[]) scissorField.get(tracker)).clone();
+    }
+
     private static void restoreViewportSeats(int[] glsm, int[] capture, boolean captureSeen, int[] tracker) {
         GLContextState ctx = GLStateManager.ctx();
         ctx.viewportState.setViewPort(glsm[0], glsm[1], glsm[2], glsm[3]);
@@ -117,6 +129,8 @@ final class RasterizerRefusalContractTest {
         int savedFrontFace = raster.frontFace();
         int savedGlsmCull = ctx.polygonState.getCullFaceMode();
         int savedGlsmFront = ctx.polygonState.getFrontFace();
+        int savedTrackerCull = DirectGlExecutor.EXECUTOR.getInteger(GL_CULL_FACE_MODE);
+        int savedTrackerFront = DirectGlExecutor.EXECUTOR.getInteger(GL_FRONT_FACE);
         boolean savedBypass = GLStateManager.BYPASS_CACHE;
         Thread savedHolder = GLStateManager.getDrawableGLHolder();
         try {
@@ -201,6 +215,8 @@ final class RasterizerRefusalContractTest {
             raster.frontFace(savedFrontFace);
             ctx.polygonState.setCullFaceMode(savedGlsmCull);
             ctx.polygonState.setFrontFace(savedGlsmFront);
+            DirectGlExecutor.EXECUTOR.cullFace(savedTrackerCull);
+            DirectGlExecutor.EXECUTOR.frontFace(savedTrackerFront);
             GLStateManager.BYPASS_CACHE = savedBypass;
             GLStateManager.setDrawableGLHolder(savedHolder);
             DirectGlExecutor.EXECUTOR.getError();
@@ -218,6 +234,7 @@ final class RasterizerRefusalContractTest {
         int savedGlsmHeight = ctx.scissorState.height;
         boolean savedBypass = GLStateManager.BYPASS_CACHE;
         Thread savedHolder = GLStateManager.getDrawableGLHolder();
+        int[] savedTrackerBox = trackerScissor();
         try {
             GLStateManager.setDrawableGLHolder(Thread.currentThread());
             GLStateManager.BYPASS_CACHE = false;
@@ -276,6 +293,8 @@ final class RasterizerRefusalContractTest {
             int[] box = savedBox != null ? savedBox : new int[] {0, 0, 1280, 720};
             raster.scissor(box[0], box[1], box[2], box[3]);
             ctx.scissorState.setScissor(savedGlsmX, savedGlsmY, savedGlsmWidth, savedGlsmHeight);
+            DirectGlExecutor.EXECUTOR.scissor(
+                    savedTrackerBox[0], savedTrackerBox[1], savedTrackerBox[2], savedTrackerBox[3]);
             GLStateManager.BYPASS_CACHE = savedBypass;
             GLStateManager.setDrawableGLHolder(savedHolder);
             DirectGlExecutor.EXECUTOR.getError();

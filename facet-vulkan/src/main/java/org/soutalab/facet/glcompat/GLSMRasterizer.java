@@ -359,6 +359,12 @@ public final class GLSMRasterizer {
         if (isCachingEnabled()) {
             mod(ctx().scissorState).setScissor(x, y, width, height);
         }
+        // Keep the raw-query/Lane 2 scissor ledger in step on replay and on the
+        // manage paths that reach this front without the raw Native helper. The
+        // call counter is owned by the raw route (noteScissorCall) and is not
+        // advanced here.
+        org.soutalab.facet.vulkan.NativeRasterState.current()
+                .scissor(x, y, width, height);
     }
 
     /** {@return whether the width and height are legal scissor dimensions}. */
