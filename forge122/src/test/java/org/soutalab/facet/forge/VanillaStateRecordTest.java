@@ -4,6 +4,8 @@ import net.minecraft.client.renderer.GlStateManager;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.soutalab.facet.vulkan.ImmediateFogState;
+import org.soutalab.facet.vulkan.NativeRasterState;
 import org.soutalab.facet.vulkan.lane2.RenderStateTable;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
@@ -65,56 +67,66 @@ class VanillaStateRecordTest {
     private boolean[] light;
     private int[] textureName;
     private boolean[] texture2d;
-    // The whole RenderStateTable singleton, field for field: the hooks write far more of it
-    // than the fog record (texture enables and bound ids per unit, fogParametersFed, the
-    // dirty mask and version counters, alpha/blend/depth/...), and startValues() only resets
-    // some of it to defaults rather than to what was found. Snapshotting every instance
-    // field (arrays cloned) and restoring it exactly is what keeps this class from leaking
-    // into later tests in the same JVM, including fields added to the table later.
-    private Field[] tableFields;
-    private Object[] tableValues;
+    // The whole Facet singletons the hooks write, field for field. RenderStateTable alone is
+    // not enough: its fog write-through lands in ImmediateFogState (restoring the table by
+    // direct field writes bypasses writeFogToOwner, so the fog owner would keep this class's
+    // mode/density/start/end), and its cull/colour-mask setters delegate to NativeRasterState
+    // (fields and version outside the table). startValues() only resets some of this to
+    // defaults rather than to what was found. Snapshotting every instance field of all three
+    // singletons (arrays cloned) and restoring them exactly is what keeps this class from
+    // leaking into later tests in the same JVM, including fields added later. Direct field
+    // writes move no dirty/version state and count as no fog feed.
+    private Snapshot tableSnapshot;
+    private Snapshot fogSnapshot;
+    private Snapshot rasterSnapshot;
 
-    private void captureTable() {
-        RenderStateTable table = RenderStateTable.current();
-        java.util.List<Field> fields = new java.util.ArrayList<>();
-        for (Field field : RenderStateTable.class.getDeclaredFields()) {
-            if (!Modifier.isStatic(field.getModifiers())) {
-                field.setAccessible(true);
-                fields.add(field);
-            }
-        }
-        tableFields = fields.toArray(new Field[0]);
-        tableValues = new Object[tableFields.length];
-        try {
-            for (int i = 0; i < tableFields.length; i++) {
-                Object value = tableFields[i].get(table);
-                if (value != null && value.getClass().isArray()) {
-                    int length = Array.getLength(value);
-                    Object copy = Array.newInstance(value.getClass().getComponentType(), length);
-                    System.arraycopy(value, 0, copy, 0, length);
-                    value = copy;
-                }
-                tableValues[i] = value;
-            }
-        } catch (IllegalAccessException e) {
-            throw new AssertionError("capturing RenderStateTable", e);
-        }
-    }
+    /** Every instance field of one process-wide singleton, captured and put back exactly. */
+    private static final class Snapshot {
+        private final Object owner;
+        private final Field[] fields;
+        private final Object[] values;
 
-    private void restoreTable() {
-        RenderStateTable table = RenderStateTable.current();
-        try {
-            for (int i = 0; i < tableFields.length; i++) {
-                Object value = tableValues[i];
-                if (value != null && value.getClass().isArray()) {
-                    // Final arrays are restored in place, never swapped.
-                    System.arraycopy(value, 0, tableFields[i].get(table), 0, Array.getLength(value));
-                } else {
-                    tableFields[i].set(table, value);
+        private Snapshot(Object owner) {
+            this.owner = owner;
+            java.util.List<Field> found = new java.util.ArrayList<>();
+            for (Field field : owner.getClass().getDeclaredFields()) {
+                if (!Modifier.isStatic(field.getModifiers())) {
+                    field.setAccessible(true);
+                    found.add(field);
                 }
             }
-        } catch (IllegalAccessException e) {
-            throw new AssertionError("restoring RenderStateTable", e);
+            fields = found.toArray(new Field[0]);
+            values = new Object[fields.length];
+            try {
+                for (int i = 0; i < fields.length; i++) {
+                    Object value = fields[i].get(owner);
+                    if (value != null && value.getClass().isArray()) {
+                        int length = Array.getLength(value);
+                        Object copy = Array.newInstance(value.getClass().getComponentType(), length);
+                        System.arraycopy(value, 0, copy, 0, length);
+                        value = copy;
+                    }
+                    values[i] = value;
+                }
+            } catch (IllegalAccessException e) {
+                throw new AssertionError("capturing " + owner.getClass().getSimpleName(), e);
+            }
+        }
+
+        private void restore() {
+            try {
+                for (int i = 0; i < fields.length; i++) {
+                    Object value = values[i];
+                    if (value != null && value.getClass().isArray()) {
+                        // Final arrays are restored in place, never swapped.
+                        System.arraycopy(value, 0, fields[i].get(owner), 0, Array.getLength(value));
+                    } else {
+                        fields[i].set(owner, value);
+                    }
+                }
+            } catch (IllegalAccessException e) {
+                throw new AssertionError("restoring " + owner.getClass().getSimpleName(), e);
+            }
         }
     }
 
@@ -157,51 +169,60 @@ class VanillaStateRecordTest {
         fogDensity = GlStateManager.fogState.density;
         fogStart = GlStateManager.fogState.start;
         fogEnd = GlStateManager.fogState.end;
-        captureTable();
+        tableSnapshot = new Snapshot(RenderStateTable.current());
+        fogSnapshot = new Snapshot(ImmediateFogState.current());
+        rasterSnapshot = new Snapshot(NativeRasterState.current());
         startValues();
     }
 
     @AfterEach
     void tearDown() {
         // Reset Facet's table through the hooks first, then put the captured vanilla fields
-        // and the whole table singleton back exactly as they were found. The table restore
-        // writes fields directly, so it moves no dirty/version state and counts as no fog feed.
-        startValues();
-        GlStateManager.alphaState.alphaTest.currentState = alphaTest;
-        GlStateManager.alphaState.func = alphaFunc;
-        GlStateManager.alphaState.ref = alphaRef;
-        GlStateManager.blendState.blend.currentState = blend;
-        GlStateManager.blendState.srcFactor = srcFactor;
-        GlStateManager.blendState.dstFactor = dstFactor;
-        GlStateManager.blendState.srcFactorAlpha = srcFactorAlpha;
-        GlStateManager.blendState.dstFactorAlpha = dstFactorAlpha;
-        GlStateManager.depthState.depthTest.currentState = depthTest;
-        GlStateManager.depthState.maskEnabled = depthMask;
-        GlStateManager.depthState.depthFunc = depthFunc;
-        GlStateManager.cullState.cullFace.currentState = cull;
-        GlStateManager.cullState.mode = cullMode;
-        GlStateManager.lightingState.currentState = lighting;
-        GlStateManager.activeShadeModel = shadeModel;
-        GlStateManager.colorState.red = red;
-        GlStateManager.colorState.green = green;
-        GlStateManager.colorState.blue = blue;
-        GlStateManager.colorState.alpha = alpha;
-        GlStateManager.colorMaskState.red = maskRed;
-        GlStateManager.colorMaskState.green = maskGreen;
-        GlStateManager.colorMaskState.blue = maskBlue;
-        GlStateManager.colorMaskState.alpha = maskAlpha;
-        GlStateManager.activeTextureUnit = activeTextureUnit;
-        for (int i = 0; i < light.length; i++) GlStateManager.lightState[i].currentState = light[i];
-        for (int i = 0; i < textureName.length; i++) {
-            GlStateManager.textureState[i].textureName = textureName[i];
-            GlStateManager.textureState[i].texture2DState.currentState = texture2d[i];
+        // and the whole Facet singletons back exactly as they were found. The singleton
+        // restores write fields directly, so they move no dirty/version state and count as
+        // no fog feed. The restore runs in finally: a hook assertion failing inside
+        // startValues() must not leave this class's values in process-wide state.
+        try {
+            startValues();
+        } finally {
+            GlStateManager.alphaState.alphaTest.currentState = alphaTest;
+            GlStateManager.alphaState.func = alphaFunc;
+            GlStateManager.alphaState.ref = alphaRef;
+            GlStateManager.blendState.blend.currentState = blend;
+            GlStateManager.blendState.srcFactor = srcFactor;
+            GlStateManager.blendState.dstFactor = dstFactor;
+            GlStateManager.blendState.srcFactorAlpha = srcFactorAlpha;
+            GlStateManager.blendState.dstFactorAlpha = dstFactorAlpha;
+            GlStateManager.depthState.depthTest.currentState = depthTest;
+            GlStateManager.depthState.maskEnabled = depthMask;
+            GlStateManager.depthState.depthFunc = depthFunc;
+            GlStateManager.cullState.cullFace.currentState = cull;
+            GlStateManager.cullState.mode = cullMode;
+            GlStateManager.lightingState.currentState = lighting;
+            GlStateManager.activeShadeModel = shadeModel;
+            GlStateManager.colorState.red = red;
+            GlStateManager.colorState.green = green;
+            GlStateManager.colorState.blue = blue;
+            GlStateManager.colorState.alpha = alpha;
+            GlStateManager.colorMaskState.red = maskRed;
+            GlStateManager.colorMaskState.green = maskGreen;
+            GlStateManager.colorMaskState.blue = maskBlue;
+            GlStateManager.colorMaskState.alpha = maskAlpha;
+            GlStateManager.activeTextureUnit = activeTextureUnit;
+            for (int i = 0; i < light.length; i++) GlStateManager.lightState[i].currentState = light[i];
+            for (int i = 0; i < textureName.length; i++) {
+                GlStateManager.textureState[i].textureName = textureName[i];
+                GlStateManager.textureState[i].texture2DState.currentState = texture2d[i];
+            }
+            GlStateManager.fogState.fog.currentState = fog;
+            GlStateManager.fogState.mode = fogMode;
+            GlStateManager.fogState.density = fogDensity;
+            GlStateManager.fogState.start = fogStart;
+            GlStateManager.fogState.end = fogEnd;
+            tableSnapshot.restore();
+            fogSnapshot.restore();
+            rasterSnapshot.restore();
         }
-        GlStateManager.fogState.fog.currentState = fog;
-        GlStateManager.fogState.mode = fogMode;
-        GlStateManager.fogState.density = fogDensity;
-        GlStateManager.fogState.start = fogStart;
-        GlStateManager.fogState.end = fogEnd;
-        restoreTable();
     }
 
     private void startValues() {
