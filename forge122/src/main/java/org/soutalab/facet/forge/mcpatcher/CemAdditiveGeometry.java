@@ -52,8 +52,9 @@ import org.soutalab.facet.core.cem.CemVariableType;
  * UV layout is the game's own. Per-face-UV boxes and sprites rebuild the cube's
  * quads with the authored face rectangles, identifying each vanilla quad's
  * face by its plane and keeping the vanilla vertex order and UV corner
- * assignment; float dimensions are preserved by remapping the corner
- * coordinates and the cube's public corner metadata. A face with no authored UV
+ * assignment; float dimensions are preserved — signed (negative) dimensions
+ * spanning from the authored origin in the negative direction — by remapping
+ * the corner coordinates and the cube's public corner metadata. A face with no authored UV
  * is collapsed to zero area (not drawn). A sprite is the depth-1 extruded image
  * of {@code cem_part.txt}: the front face carries the whole authored rectangle,
  * the back face the same rectangle flipped so the image reads correctly from
@@ -306,34 +307,47 @@ public final class CemAdditiveGeometry {
     private static ModelBox rebuiltCube(ModelRenderer renderer, CemPart part,
             float x, float y, float z, float width, float height, float depth,
             float sizeAdd, boolean mirrorU, boolean mirrorV, float[][] rects) {
-        // ModelBox takes integer dimensions; a positive sub-pixel axis still
-        // needs a non-degenerate base cube to remap from, or every corner
-        // collapses onto the minimum. Non-positive spans keep the truncating
-        // cast so zero/negative boxes stay as collapsed as before.
-        int baseWidth = baseSpan(width);
-        int baseHeight = baseSpan(height);
-        int baseDepth = baseSpan(depth);
-        ModelBox cube = new ModelBox(renderer, 0, 0, x, y, z,
-                baseWidth, baseHeight, baseDepth, sizeAdd, false);
+        // ModelBox takes integer dimensions, so normalize each signed axis to
+        // its spatial low/high sides first: a negative dimension spans from
+        // x + width up to x, and sizeAdd moves each signed side outward
+        // (x - sizeAdd and x + width + sizeAdd) exactly as the vanilla
+        // constructor's corners do. Building the base cube with positive
+        // spans from the spatial low keeps vanilla winding and the spatial
+        // face sides stable for negative dimensions, and a ceil span gives
+        // every non-degenerate axis at least one unit to remap from.
+        float sideX0 = x - sizeAdd;
+        float sideX1 = x + width + sizeAdd;
+        float sideY0 = y - sizeAdd;
+        float sideY1 = y + height + sizeAdd;
+        float sideZ0 = z - sizeAdd;
+        float sideZ1 = z + depth + sizeAdd;
+        float minX = Math.min(sideX0, sideX1);
+        float maxX = Math.max(sideX0, sideX1);
+        float minY = Math.min(sideY0, sideY1);
+        float maxY = Math.max(sideY0, sideY1);
+        float minZ = Math.min(sideZ0, sideZ1);
+        float maxZ = Math.max(sideZ0, sideZ1);
+        int baseWidth = baseSpan(maxX - minX);
+        int baseHeight = baseSpan(maxY - minY);
+        int baseDepth = baseSpan(maxZ - minZ);
+        ModelBox cube = new ModelBox(renderer, 0, 0, minX, minY, minZ,
+                baseWidth, baseHeight, baseDepth, 0.0f, false);
         TexturedQuad[] quads = quadsOf(cube);
-        float minX = x - sizeAdd;
-        float maxX = x + width + sizeAdd;
-        float minY = y - sizeAdd;
-        float maxY = y + height + sizeAdd;
-        float minZ = z - sizeAdd;
-        float maxZ = z + depth + sizeAdd;
+        float baseMaxX = minX + baseWidth;
+        float baseMaxY = minY + baseHeight;
+        float baseMaxZ = minZ + baseDepth;
         for (int i = 0; i < quads.length; i++) {
             PositionTextureVertex[] vertices = quads[i].vertexPositions;
-            int face = faceOf(vertices, minX, maxX, minY, maxY, minZ, maxZ);
+            int face = faceOf(vertices, minX, baseMaxX, minY, baseMaxY, minZ, baseMaxZ);
             PositionTextureVertex[] rebuilt = new PositionTextureVertex[vertices.length];
             for (int j = 0; j < vertices.length; j++) {
                 double vx = vertices[j].vector3D.x;
                 double vy = vertices[j].vector3D.y;
                 double vz = vertices[j].vector3D.z;
                 rebuilt[j] = new PositionTextureVertex(new Vec3d(
-                        remap(vx, x - sizeAdd, x + baseWidth + sizeAdd, minX, maxX),
-                        remap(vy, y - sizeAdd, y + baseHeight + sizeAdd, minY, maxY),
-                        remap(vz, z - sizeAdd, z + baseDepth + sizeAdd, minZ, maxZ)),
+                        remap(vx, minX, baseMaxX, minX, maxX),
+                        remap(vy, minY, baseMaxY, minY, maxY),
+                        remap(vz, minZ, baseMaxZ, minZ, maxZ)),
                         0.0f, 0.0f);
             }
             float[] rect = face < 0 ? null : rects[face];
@@ -375,16 +389,25 @@ public final class CemAdditiveGeometry {
         return cube;
     }
 
+    /**
+     * Integer base span for a non-negative spatial extent: zero stays zero,
+     * and any positive extent rounds up so the base cube has a non-degenerate
+     * side to remap from.
+     */
     private static int baseSpan(float dimension) {
-        return dimension > 0.0f ? (int) Math.ceil(dimension) : (int) dimension;
+        return dimension > 0.0f ? (int) Math.ceil(dimension) : 0;
     }
 
-    /** Which model-space face a quad lies on, by its constant plane, or -1. */
+    /**
+     * Which model-space face a quad lies on, by its constant plane, or -1.
+     * The bounds are the base cube's spatial low/high sides, so the low plane
+     * is EAST/UP/NORTH and the high plane WEST/DOWN/SOUTH. A zero base span
+     * makes both sides equal and picks the low face; the per-axis constancy
+     * checks keep an axis that collapsed into more than one plane from being
+     * mistaken for a face.
+     */
     private static int faceOf(PositionTextureVertex[] vertices,
             float minX, float maxX, float minY, float maxY, float minZ, float maxZ) {
-        // The vanilla cube's integer dimensions can make a plane differ from
-        // the float bound by the fractional part, so compare against the
-        // quad's own extent: a face quad is constant on exactly one axis.
         double x0 = vertices[0].vector3D.x;
         double y0 = vertices[0].vector3D.y;
         double z0 = vertices[0].vector3D.z;
@@ -408,6 +431,13 @@ public final class CemAdditiveGeometry {
         return -1;
     }
 
+    /**
+     * Snaps a base-cube coordinate from the base spatial interval onto the
+     * authored spatial interval: base low maps to {@code toMin} and base high
+     * to {@code toMax}. A degenerate base interval maps every corner to
+     * {@code toMin}, which for a degenerate authored axis is also its only
+     * plane.
+     */
     private static double remap(double value, double fromMin, double fromMax,
             double toMin, double toMax) {
         if (fromMax == fromMin) {
@@ -456,10 +486,11 @@ public final class CemAdditiveGeometry {
 
     /**
      * Moves a rebuilt cube's public corner metadata from the integer base
-     * spans the vanilla constructor recorded onto the authored float extents.
-     * The fields are final, so they are written through the accessible fields
-     * the same way {@code quadList} is reached above; production SRG names are
-     * tried after the dev names.
+     * cube the vanilla constructor recorded onto the authored float extents
+     * (pos1 at the authored origin, pos2 at origin + dimension, so a negative
+     * dimension keeps its signed order). The fields are final, so they are
+     * written through the accessible fields the same way {@code quadList} is
+     * reached above; production SRG names are tried after the dev names.
      */
     private static void setAuthoredPos(ModelBox cube, float x, float width,
             float y, float height, float z, float depth) {

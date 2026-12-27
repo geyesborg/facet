@@ -316,6 +316,141 @@ class CemAdditiveGeometryContractTest {
     }
 
     @Test
+    void negativeFractionalPerFaceBoxesKeepAuthoredExtents() throws Exception {
+        String jem = """
+                { "textureSize": [64, 64],
+                  "models": [ { "part": "head", "id": "hat", "attach": true,
+                      "boxes": [
+                        { "coordinates": [0.25, 1, -1, -0.5, 1, 1],
+                          "uvNorth": [0, 0, 2, 2], "uvSouth": [4, 0, 6, 2],
+                          "uvEast": [8, 0, 10, 2], "uvWest": [12, 0, 14, 2],
+                          "uvUp": [16, 0, 18, 2], "uvDown": [20, 0, 22, 2] },
+                        { "coordinates": [0, 0, 0, 1, -0.5, -0.25],
+                          "uvNorth": [0, 0, 2, 2], "uvSouth": [4, 0, 6, 2],
+                          "uvEast": [8, 0, 10, 2], "uvWest": [12, 0, 14, 2],
+                          "uvUp": [16, 0, 18, 2], "uvDown": [20, 0, 22, 2] }
+                      ] } ] }
+                """;
+        CemProgram program = CemModelParser.parse("zombie", jem);
+        ModelZombie model = new ModelZombie();
+        int before = childCount(model.bipedHead);
+        CemAdditiveGeometry.ensureAttached(model, program, parts(model));
+        ModelRenderer hat = model.bipedHead.childModels.get(before);
+
+        // Negative fractional width keeps its signed metadata and spans the
+        // same spatial interval in the quads instead of collapsing to x=0.
+        ModelBox negativeWidth = hat.cubeList.get(0);
+        assertBoxBounds(negativeWidth, 0.25, -0.25, 1.0, 2.0, -1.0, 0.0);
+        TexturedQuad[] widthQuads = quadsOf(negativeWidth);
+        assertFaceBounds(widthQuads, 2, -1.0, -0.25, 0.25, 1.0, 2.0, -1.0, -1.0);
+        assertFaceBounds(widthQuads, 2, 0.0, -0.25, 0.25, 1.0, 2.0, 0.0, 0.0);
+        assertFaceBounds(widthQuads, 0, -0.25, -0.25, -0.25, 1.0, 2.0, -1.0, 0.0);
+        assertFaceBounds(widthQuads, 0, 0.25, 0.25, 0.25, 1.0, 2.0, -1.0, 0.0);
+        assertFaceBounds(widthQuads, 1, 1.0, -0.25, 0.25, 1.0, 1.0, -1.0, 0.0);
+        assertFaceBounds(widthQuads, 1, 2.0, -0.25, 0.25, 2.0, 2.0, -1.0, 0.0);
+        assertEquals(8.0f / 64.0f, minU(faceQuad(widthQuads, 0, -0.25)), 1e-6f,
+                "uvEast stays on the spatial -x face");
+        assertEquals(12.0f / 64.0f, minU(faceQuad(widthQuads, 0, 0.25)), 1e-6f,
+                "uvWest stays on the spatial +x face");
+        assertEquals(0.0f, minU(faceQuad(widthQuads, 2, -1.0)), 1e-6f,
+                "uvNorth stays on the spatial -z face");
+        assertEquals(4.0f / 64.0f, minU(faceQuad(widthQuads, 2, 0.0)), 1e-6f,
+                "uvSouth stays on the spatial +z face");
+        assertEquals(16.0f / 64.0f, minU(faceQuad(widthQuads, 1, 1.0)), 1e-6f,
+                "uvUp stays on the spatial -y face");
+        assertEquals(20.0f / 64.0f, minU(faceQuad(widthQuads, 1, 2.0)), 1e-6f,
+                "uvDown stays on the spatial +y face");
+        assertLayerArrowSamplesStayInside(negativeWidth);
+
+        // Negative fractional height and depth behave the same way on Y and Z.
+        ModelBox negativeHeightDepth = hat.cubeList.get(1);
+        assertBoxBounds(negativeHeightDepth, 0.0, 1.0, 0.0, -0.5, 0.0, -0.25);
+        TexturedQuad[] hdQuads = quadsOf(negativeHeightDepth);
+        assertFaceBounds(hdQuads, 0, 0.0, 0.0, 0.0, -0.5, 0.0, -0.25, 0.0);
+        assertFaceBounds(hdQuads, 0, 1.0, 1.0, 1.0, -0.5, 0.0, -0.25, 0.0);
+        assertFaceBounds(hdQuads, 1, -0.5, 0.0, 1.0, -0.5, -0.5, -0.25, 0.0);
+        assertFaceBounds(hdQuads, 1, 0.0, 0.0, 1.0, 0.0, 0.0, -0.25, 0.0);
+        assertFaceBounds(hdQuads, 2, -0.25, 0.0, 1.0, -0.5, 0.0, -0.25, -0.25);
+        assertFaceBounds(hdQuads, 2, 0.0, 0.0, 1.0, -0.5, 0.0, 0.0, 0.0);
+        assertLayerArrowSamplesStayInside(negativeHeightDepth);
+    }
+
+    @Test
+    void negativeFractionalSpriteKeepsAuthoredExtents() throws Exception {
+        String jem = """
+                { "textureSize": [64, 64],
+                  "models": [ { "part": "head", "id": "hat", "attach": true,
+                      "sprites": [ { "coordinates": [-2, 3, 0, -0.5, -0.5, 1],
+                                     "textureOffset": [32, 16] } ] } ] }
+                """;
+        CemProgram program = CemModelParser.parse("zombie", jem);
+        ModelZombie model = new ModelZombie();
+        int before = childCount(model.bipedHead);
+        CemAdditiveGeometry.ensureAttached(model, program, parts(model));
+        ModelRenderer hat = model.bipedHead.childModels.get(before);
+        ModelBox sprite = hat.cubeList.get(0);
+        assertBoxBounds(sprite, -2.0, -2.5, 3.0, 2.5, 0.0, 1.0);
+        TexturedQuad[] quads = quadsOf(sprite);
+        assertFaceBounds(quads, 2, 0.0, -2.5, -2.0, 2.5, 3.0, 0.0, 0.0);
+        assertFaceBounds(quads, 2, 1.0, -2.5, -2.0, 2.5, 3.0, 1.0, 1.0);
+        assertFaceBounds(quads, 0, -2.5, -2.5, -2.5, 2.5, 3.0, 0.0, 1.0);
+        assertFaceBounds(quads, 0, -2.0, -2.0, -2.0, 2.5, 3.0, 0.0, 1.0);
+        assertFaceBounds(quads, 1, 2.5, -2.5, -2.0, 2.5, 2.5, 0.0, 1.0);
+        assertFaceBounds(quads, 1, 3.0, -2.5, -2.0, 3.0, 3.0, 0.0, 1.0);
+        assertLayerArrowSamplesStayInside(sprite);
+    }
+
+    @Test
+    void negativeFractionalBoxesWithSizeAddKeepSpatialSides() throws Exception {
+        String jem = """
+                { "textureSize": [64, 64],
+                  "models": [ { "part": "head", "id": "hat", "attach": true,
+                      "boxes": [
+                        { "coordinates": [0, 0, 0, -0.5, 1, 1], "sizeAdd": 0.375,
+                          "uvNorth": [0, 0, 2, 2], "uvSouth": [4, 0, 6, 2],
+                          "uvEast": [8, 0, 10, 2], "uvWest": [12, 0, 14, 2],
+                          "uvUp": [16, 0, 18, 2], "uvDown": [20, 0, 22, 2] },
+                        { "coordinates": [0, 0, 0, -0.5, 1, 1], "sizeAdd": 0.5,
+                          "uvNorth": [0, 0, 2, 2], "uvSouth": [4, 0, 6, 2],
+                          "uvEast": [8, 0, 10, 2], "uvWest": [12, 0, 14, 2],
+                          "uvUp": [16, 0, 18, 2], "uvDown": [20, 0, 22, 2] }
+                      ] } ] }
+                """;
+        CemProgram program = CemModelParser.parse("zombie", jem);
+        ModelZombie model = new ModelZombie();
+        int before = childCount(model.bipedHead);
+        CemAdditiveGeometry.ensureAttached(model, program, parts(model));
+        ModelRenderer hat = model.bipedHead.childModels.get(before);
+
+        // sizeAdd matches vanilla ModelBox: each side moves by sizeAdd
+        // (x - sizeAdd and x + width + sizeAdd), so a negative span crosses
+        // to the positive side once 2*sizeAdd exceeds |width|, and the
+        // spatial face sides stay put (east is always -x).
+        ModelBox crossed = hat.cubeList.get(0);
+        assertBoxBounds(crossed, 0.0, -0.5, 0.0, 1.0, 0.0, 1.0);
+        TexturedQuad[] crossedQuads = quadsOf(crossed);
+        assertFaceBounds(crossedQuads, 0, -0.375, -0.375, -0.375,
+                -0.375, 1.375, -0.375, 1.375);
+        assertFaceBounds(crossedQuads, 0, -0.125, -0.125, -0.125,
+                -0.375, 1.375, -0.375, 1.375);
+        assertEquals(8.0f / 64.0f, minU(faceQuad(crossedQuads, 0, -0.375)), 1e-6f,
+                "uvEast stays on the spatial -x face through a sizeAdd sign cross");
+
+        // sizeAdd exactly canceling the base integer span must not degenerate
+        // the remap: the drawn box still spans [x + width, x].
+        ModelBox mirrored = hat.cubeList.get(1);
+        assertBoxBounds(mirrored, 0.0, -0.5, 0.0, 1.0, 0.0, 1.0);
+        TexturedQuad[] mirroredQuads = quadsOf(mirrored);
+        assertFaceBounds(mirroredQuads, 0, -0.5, -0.5, -0.5, -0.5, 1.5, -0.5, 1.5);
+        assertFaceBounds(mirroredQuads, 0, 0.0, 0.0, 0.0, -0.5, 1.5, -0.5, 1.5);
+        assertEquals(8.0f / 64.0f, minU(faceQuad(mirroredQuads, 0, -0.5)), 1e-6f,
+                "uvEast stays on the spatial -x face");
+        assertEquals(12.0f / 64.0f, minU(faceQuad(mirroredQuads, 0, 0.0)), 1e-6f,
+                "uvWest stays on the spatial +x face");
+        assertLayerArrowSamplesStayInside(mirrored);
+    }
+
+    @Test
     void integerBoxQuadsMatchAuthoredExtents() throws Exception {
         String jem = """
                 { "textureSize": [64, 64],
@@ -339,6 +474,42 @@ class CemAdditiveGeometryContractTest {
         assertFaceBounds(quads, 0, 4.0, 4.0, 4.0, 2.0, 4.0, 3.0, 4.0);
         assertFaceBounds(quads, 1, 2.0, 1.0, 4.0, 2.0, 2.0, 3.0, 4.0);
         assertFaceBounds(quads, 1, 4.0, 1.0, 4.0, 4.0, 4.0, 3.0, 4.0);
+    }
+
+    /**
+     * Mirrors LayerArrow's ModelBox sampling: it interpolates the authored
+     * corner pairs ({@code posX1..posX2}, ...) by random fractions and places
+     * the arrow there, so every such sample must land within the drawn quads.
+     */
+    private static void assertLayerArrowSamplesStayInside(ModelBox box) throws Exception {
+        double minX = Double.POSITIVE_INFINITY;
+        double maxX = Double.NEGATIVE_INFINITY;
+        double minY = Double.POSITIVE_INFINITY;
+        double maxY = Double.NEGATIVE_INFINITY;
+        double minZ = Double.POSITIVE_INFINITY;
+        double maxZ = Double.NEGATIVE_INFINITY;
+        for (TexturedQuad quad : quadsOf(box)) {
+            for (PositionTextureVertex vertex : quad.vertexPositions) {
+                minX = Math.min(minX, vertex.vector3D.x);
+                maxX = Math.max(maxX, vertex.vector3D.x);
+                minY = Math.min(minY, vertex.vector3D.y);
+                maxY = Math.max(maxY, vertex.vector3D.y);
+                minZ = Math.min(minZ, vertex.vector3D.z);
+                maxZ = Math.max(maxZ, vertex.vector3D.z);
+            }
+        }
+        for (int i = 0; i <= 4; i++) {
+            double f = i / 4.0;
+            double x = box.posX1 + (box.posX2 - box.posX1) * f;
+            double y = box.posY1 + (box.posY2 - box.posY1) * f;
+            double z = box.posZ1 + (box.posZ2 - box.posZ1) * f;
+            assertTrue(x >= minX - 1e-6 && x <= maxX + 1e-6,
+                    "LayerArrow x sample " + x + " stays inside " + minX + ".." + maxX);
+            assertTrue(y >= minY - 1e-6 && y <= maxY + 1e-6,
+                    "LayerArrow y sample " + y + " stays inside " + minY + ".." + maxY);
+            assertTrue(z >= minZ - 1e-6 && z <= maxZ + 1e-6,
+                    "LayerArrow z sample " + z + " stays inside " + minZ + ".." + maxZ);
+        }
     }
 
     private static void assertBoxBounds(ModelBox box,
