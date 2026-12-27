@@ -1578,7 +1578,8 @@ public final class DisplayListManager {
         return "Unknown";
     }
 
-    private static String guessModFromClassName(String className) {
+    // Package-private for the contract test.
+    static String guessModFromClassName(String className) {
         final String lc = className.toLowerCase();
 
         // Common mod package patterns (use lowercase for matching)
@@ -1609,10 +1610,22 @@ public final class DisplayListManager {
         if (lc.contains("draconicevolution")) return "Draconic Evolution";
         if (lc.contains("net.minecraft")) return "Minecraft";
 
-        // Extract first 2 package segments as fallback
-        final String[] parts = className.split("\\.");
-        if (parts.length >= 2) {
-            return parts[0] + "." + parts[1];
+        // Extract first 2 package segments as fallback, from bounds
+        // instead of splitting the whole name. split("\\.") drops
+        // trailing empty segments, so a second segment exists only
+        // when a non-dot character follows the first dot; the result
+        // is then the text up to the second dot, or the whole name
+        // when there is none.
+        final int firstDot = className.indexOf('.');
+        if (firstDot >= 0) {
+            int end = className.length();
+            while (end > firstDot + 1 && className.charAt(end - 1) == '.') {
+                end--;
+            }
+            if (end > firstDot + 1) {
+                final int secondDot = className.indexOf('.', firstDot + 1);
+                return secondDot >= 0 ? className.substring(0, secondDot) : className;
+            }
         }
         return className;
     }
