@@ -161,14 +161,23 @@ class SlotConfirmationRingResetContractTest {
     }
 
     @Test
-    @DisplayName("the deferred submits' reclaim callback is the tail")
+    @DisplayName("the deferred submits' reclaim callback is the tail, guarded by its submission identity")
     void theDeferredReclaimConfirmsThroughTheTail() throws IOException {
         // Anchored at the class-level declaration: an inner class's @Override delegate of the
         // same name sits earlier in the file and must not be mistaken for the declaration.
         String body = methodBody(read(BACKEND), "\n    public void facet$submitSlotDeferred(");
-        assertTrue(body.contains("lost -> facet$noteSlotConfirmed(slot, lost.booleanValue())"),
-                "a batched slot's confirmation runs inside its batch's reclaim callback, which is"
-                        + " the tail - so a reclaimed slot's ring is reset by the same seat");
+        assertTrue(body.contains("final long expectedSubmitSequence = this.scheduler.submitSequence() + 1L;"),
+                "the deferred submit captures the sequence its submission is about to receive");
+        assertTrue(body.contains("lost -> facet$noteDeferredSlotConfirmed(slot, expectedSubmitSequence, lost.booleanValue())"),
+                "a batched slot's confirm runs inside its batch's reclaim callback through the identity guard,"
+                        + " so a stale callback cannot confirm a newer submission");
+        String guarded = methodBody(read(BACKEND),
+                "void facet$noteDeferredSlotConfirmed(int slot, long expectedSubmitSequence, boolean lostDevice)");
+        assertTrue(guarded.contains("facet$deferredSlotConfirmationMatches(slot, expectedSubmitSequence)"),
+                "the callback confirms only while the slot still belongs to the captured submission");
+        assertTrue(guarded.contains("facet$noteSlotConfirmed(slot, lostDevice)"),
+                "the matching callback forwards its lost-device verdict to the one confirmation tail,"
+                        + " so a reclaimed slot's ring is reset by the same seat");
     }
 
     @Test
