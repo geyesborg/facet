@@ -100,7 +100,7 @@ class R176Slice3SeatContractTest {
                 "the main-frustum visibility walk is replaced by shouldRender"
                         + " against the shadow camera (ruling (f) difference 1)");
         assertTrue(sweep.contains("isRidingOrBeingRiddenBy(player)")
-                        && sweep.contains("isBlockLoaded(entityBlockPos.setPos(entity))"),
+                        && sweep.contains("isBlockLoaded(facet$shadowSupplyBlockPos.setPos(entity))"),
                 "the main drive's riding bypass and world-bounds sanity are kept");
         assertTrue(sweep.contains("renderEntityStatic(entity, partialTicks, false)"),
                 "the drive form is the main pass' own");
