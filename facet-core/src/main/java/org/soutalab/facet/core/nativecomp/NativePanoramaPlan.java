@@ -110,6 +110,15 @@ public final class NativePanoramaPlan {
      * stays for callers that retain the pair.
      */
     public static float[] screenCropInto(int width, int height, float[] out) {
+        if (width < 0 || height < 0) {
+            throw new IllegalArgumentException(
+                    "screenCropInto: negative screen size " + width + "x" + height);
+        }
+        if (out == null || out.length < 2) {
+            throw new IllegalArgumentException(
+                    "screenCropInto: destination must hold both crop components, got "
+                            + (out == null ? "null" : "length " + out.length));
+        }
         float scale = SHOWN_TEXELS / 2.0f / Math.max(1, Math.max(width, height)) / FACE_SIZE;
         out[0] = height * scale;
         out[1] = width * scale;
