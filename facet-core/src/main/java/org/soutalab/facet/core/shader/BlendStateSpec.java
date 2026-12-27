@@ -150,8 +150,14 @@ public record BlendStateSpec(List<AttachmentBlendSpec> attachments) {
      * order. Scope padding ({@link AttachmentBlendSpec#noWrite()}) is not a state
      * the program declared - it only marks attachments the program does not draw
      * into - so a shared-state fallback built from it would silence the program
-     * on exactly the scopes the padding exists for. A spec whose every entry is
-     * padding is already uniform and is returned unchanged.
+     * on exactly the scopes the padding exists for. A spec with no declared
+     * entry at all - every attachment's write mask is empty, but the entries
+     * still differ in blend function, as {@link #underGameState} leaves them
+     * when the game's colour mask is empty - flattens to attachment 0's
+     * entry: nothing is written either way, and the result is the one shared
+     * state a device without {@code independentBlend} requires, where
+     * returning this spec unchanged would keep the differing entries the
+     * flattening exists to remove.
      */
     public BlendStateSpec flattenedToFirstDeclared() {
         if (uniformAcrossAttachments()) {
@@ -162,7 +168,7 @@ public record BlendStateSpec(List<AttachmentBlendSpec> attachments) {
                 return uniform(spec, attachments.size());
             }
         }
-        return this;
+        return uniform(attachments.get(0), attachments.size());
     }
 
     // Single-entry widening memo (#1822 next25): the per-frame target
