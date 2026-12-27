@@ -224,6 +224,15 @@ public final class GLSMBlend {
 
     public static void glLogicOp(int opcode) {
         rejectExitCapture();
+        // GL defines only the sixteen logic ops GL_CLEAR..GL_SET; any other
+        // opcode is GL_INVALID_ENUM with state unchanged. Recording it left
+        // the GL_LOGIC_OP_MODE query answering a refused opcode back and
+        // handed it to the executor, whose Vulkan mapping silently fell
+        // back to COPY. Dropping it before recording also keeps a compiling
+        // display list from replaying it.
+        if (opcode < GL11.GL_CLEAR || opcode > GL11.GL_SET) {
+            return;
+        }
         if (compileOnly(() -> DisplayListManager.recordLogicOp(opcode))) {
             return;
         }
