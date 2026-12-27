@@ -251,6 +251,68 @@ class ShaderPackAccessDimensionRecoveryTest {
     }
 
     @Test
+    void failedExplicitApplyIsRecoveredByTheFileChangeRetry(@TempDir Path tempDir)
+            throws IOException {
+        Path packsRoot = tempDir.resolve("shaderpacks");
+        Path configPath = tempDir.resolve("facet-options.json");
+        Path shaders = writeFolderPack(packsRoot, "apply-recovery", Map.of());
+        FacetConfig config = FacetConfig.load(configPath);
+        config.shaders.shaderPack = "apply-recovery";
+        ShaderPackRuntime runtime = new ShaderPackRuntime(packsRoot);
+        ShaderPackAccess.installForTest(runtime, config);
+        try {
+            assertTrue(ShaderPackAccess.syncSelection(),
+                    "the valid pack compiles and activates");
+            assertTrue(runtime.packActive());
+            runtime.pendingOptionValues().put("PACK_OPTION", "true");
+
+            // The pack's shader source is broken on disk and the user clicks
+            // Apply: the explicit recompile fails and deactivates the pack with
+            // no failed dimension, so the world-pass dimension bookkeeping
+            // cannot be what records the failure's fingerprint.
+            Files.writeString(shaders.resolve("gbuffers_terrain.fsh"),
+                    "this is not glsl at all {{{", StandardCharsets.UTF_8);
+            assertFalse(ShaderPackAccess.applyPendingOptions(),
+                    "Apply fails while the pack's shader source is broken");
+            assertFalse(runtime.packActive());
+            assertNull(runtime.compiledPack());
+            assertEquals(PackActivationMachine.State.COMPILE_FAILED,
+                    runtime.activationMachine().state());
+            assertNull(runtime.failedDimensionName(),
+                    "an option apply is not a dimension recompile");
+            assertTrue(runtime.appliedOptionOverrides().isEmpty(),
+                    "a failed Apply leaves the previous applied overrides in place");
+            assertEquals("true", runtime.pendingOptionValues().get("PACK_OPTION"),
+                    "a failed Apply leaves the pending edit for retry");
+            assertFalse(config.shaders.shaderPackOptionOverrides.containsKey("apply-recovery"),
+                    "a failed Apply does not persist the pending overrides");
+
+            // Fixing the file on disk releases COMPILE_FAILED through the next
+            // world pass' syncSelection (the file-change fingerprint retry).
+            Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH,
+                    StandardCharsets.UTF_8);
+            assertTrue(ShaderPackAccess.syncSelection(),
+                    "fixing the pack's file releases the apply-failed selection");
+            assertTrue(runtime.packActive());
+            assertEquals(PackActivationMachine.State.ACTIVE,
+                    runtime.activationMachine().state());
+            assertFalse(runtime.appliedOptionValues().getBooleanValueOrDefault("PACK_OPTION"),
+                    "the file-change retry compiles the applied/persisted set, not the pending edit");
+            assertEquals("true", runtime.pendingOptionValues().get("PACK_OPTION"),
+                    "the pending menu edit survives the file-change retry");
+
+            // The rest of the world-pass head is a no-op on the recovered pack.
+            assertFalse(ShaderPackAccess.recoverFailedDimension(runtime, "overworld"));
+            assertFalse(runtime.noteDimension("overworld"));
+            assertTrue(runtime.packActive());
+        } finally {
+            runtime.deactivate();
+            ShaderPackAccess.clearTestSeats();
+            FacetTerrainDriver.setPackVertexRequirements(null);
+        }
+    }
+
+    @Test
     void packSwitchAndFreshActivationClearTheFailedDimension(@TempDir Path tempDir)
             throws IOException {
         Path packsRoot = tempDir.resolve("shaderpacks");

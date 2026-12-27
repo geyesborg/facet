@@ -296,6 +296,20 @@ public final class ShaderPackAccess {
             // in force indefinitely.
             clearTerrainPackSeats();
         }
+        if (applied || rt.activationMachine().state() != PackActivationMachine.State.COMPILE_FAILED) {
+            failedSelectionFingerprint = null;
+        } else {
+            // A failed explicit Apply deactivated the pack and left it
+            // COMPILE_FAILED without a failed dimension, so the world-pass head
+            // has no dimension failure to record the fingerprint on. Record the
+            // failed selection here so the T1-5g file-change retry can release
+            // the state once the pack's files are fixed on disk; the name comes
+            // from the machine's retained selection because the failed compile
+            // already cleared activePackName.
+            String failedPack = rt.activationMachine().selectedName();
+            failedSelectionFingerprint = failedPack == null || failedPack.isEmpty()
+                    ? null : packFingerprint(failedPack);
+        }
         if (applied) {
             // Persist the pending values under the pack they were made for, and
             // only that pack's entry: writing them into a pack-independent map
