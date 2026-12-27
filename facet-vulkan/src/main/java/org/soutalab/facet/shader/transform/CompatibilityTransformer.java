@@ -61,6 +61,28 @@ public class CompatibilityTransformer {
     private static final String CLOUD_MOVEMENT_TIME_REPLACEMENT =
         "float cloud_movement = (iris_worldTimeSmooth + mod(worldDay,100)*24000.0) / 24.0 * Cloud_Speed;";
 
+    // The caller already found the first match (and read its groups), so
+    // splice the replacement in from that match onward instead of
+    // Matcher.replaceAll resetting the matcher and rescanning the whole
+    // fragment from the start to land on the same first match again.
+    // Every later match gets the same replacement, exactly as the old
+    // replaceAll applied it, and the replacement is inserted literally:
+    // neither caller's replacement holds a group reference or escape for
+    // appendReplacement to interpret (the reference-distance form already
+    // used the literal function overload). Both patterns require literal
+    // text, so no match is empty and the scan always advances. Text
+    // outside the matches is copied once into one presized builder.
+    private static String replaceFromFoundMatch(Matcher matcher, String source,
+            String replacement) {
+        StringBuilder patched = new StringBuilder(source.length() + replacement.length());
+        int copied = 0;
+        do {
+            patched.append(source, copied, matcher.start()).append(replacement);
+            copied = matcher.end();
+        } while (matcher.find());
+        return patched.append(source, copied, source.length()).toString();
+    }
+
     static String patchCaveSkyholeClouds(String fragment) {
         // Every neutralization pattern requires the literal "skyhole", so its
         // absence proves none of the three scans can match; skip them (and the
@@ -130,7 +152,7 @@ public class CompatibilityTransformer {
                     : length(%s) < maxdist ? length(%s) - 1.0 : 100000000.0;
                 """.formatted(position, position, position);
         }
-        return referenceMatcher.replaceAll(matchResult -> replacement);
+        return replaceFromFoundMatch(referenceMatcher, fragment, replacement);
     }
 
     private static void appendAuxiliaryDepthSample(StringBuilder depthSamples, String fragment,
@@ -155,7 +177,8 @@ public class CompatibilityTransformer {
             return fragment;
         }
 
-        String patched = cloudMatcher.replaceAll(CLOUD_MOVEMENT_TIME_REPLACEMENT);
+        String patched = replaceFromFoundMatch(cloudMatcher, fragment,
+            CLOUD_MOVEMENT_TIME_REPLACEMENT);
         if (patched.contains("uniform float iris_worldTimeSmooth;")) {
             return patched;
         }
