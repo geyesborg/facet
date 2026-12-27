@@ -29,25 +29,31 @@ public final class FontAtlasRemap {
         // registry keys runs by it and FontBatch rewrites every glyph UV
         // through it, so a NaN offset or a collapsed/flipped scale
         // silently poisoned or mirrored every glyph of the page instead of
+        // failing where the bad rectangle was built. The same producer
+        // bounds each field on its own: a page is no wider than the atlas
+        // holding it, so a scale above 1 names a page bigger than its
+        // atlas, and an origin lies inside the atlas, so an offset below
+        // 0 or at/above 1 starts the rectangle outside it - both froze
+        // unchecked too, rewriting glyph UVs out of the atlas instead of
         // failing where the bad rectangle was built. The atlas name stays
         // unguarded here: register() already refuses a non-positive or
         // self-naming atlas by storing nothing, and its tests construct
         // those shapes to pin that refusal.
-        if (!Float.isFinite(uScale) || uScale <= 0.0F) {
+        if (!Float.isFinite(uScale) || uScale <= 0.0F || uScale > 1.0F) {
             throw new IllegalArgumentException(
-                    "FontAtlasRemap uScale must be positive and finite: " + uScale);
+                    "FontAtlasRemap uScale must be positive, finite and at most 1: " + uScale);
         }
-        if (!Float.isFinite(vScale) || vScale <= 0.0F) {
+        if (!Float.isFinite(vScale) || vScale <= 0.0F || vScale > 1.0F) {
             throw new IllegalArgumentException(
-                    "FontAtlasRemap vScale must be positive and finite: " + vScale);
+                    "FontAtlasRemap vScale must be positive, finite and at most 1: " + vScale);
         }
-        if (!Float.isFinite(uOffset)) {
+        if (!Float.isFinite(uOffset) || uOffset < 0.0F || uOffset >= 1.0F) {
             throw new IllegalArgumentException(
-                    "FontAtlasRemap uOffset must be finite: " + uOffset);
+                    "FontAtlasRemap uOffset must be finite and in [0, 1): " + uOffset);
         }
-        if (!Float.isFinite(vOffset)) {
+        if (!Float.isFinite(vOffset) || vOffset < 0.0F || vOffset >= 1.0F) {
             throw new IllegalArgumentException(
-                    "FontAtlasRemap vOffset must be finite: " + vOffset);
+                    "FontAtlasRemap vOffset must be finite and in [0, 1): " + vOffset);
         }
         this.atlasTexture = atlasTexture;
         this.uScale = uScale;
