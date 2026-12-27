@@ -5128,7 +5128,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 }
                 float minD = useReadOnlyDepthTestEarlyZ ? 1.0f : 0.0f;
                 PackPipelineFactory.bindGraphics(cmd, stack, pipeline,
-                        vpX, vpY, vpW, vpH, minD, targets.width(), targets.height());
+                        vpX, vpY, vpW, vpH, minD, 1.0f, targets.width(), targets.height());
                 if (swapchain != null) {
                     applyFinalPresentFlip(cmd, stack, key, targets,
                             env.swapchainTargetsFlipped(), vpX, vpY, vpW, vpH);
