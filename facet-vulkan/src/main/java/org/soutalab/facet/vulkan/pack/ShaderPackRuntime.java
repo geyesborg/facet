@@ -1183,6 +1183,21 @@ public final class ShaderPackRuntime {
     }
 
     /**
+     * The open frame buffer is about to be submitted early, in the middle of the frame, because
+     * something reads the picture back. A pack attempt still waiting for its world pass to end is held
+     * rather than charged as a failure; call before {@link #endNativeFrame}.
+     */
+    public static void holdAttemptForEarlySubmit() {
+        PackSeatState s = DEFAULT_SEAT;
+        synchronized (s) {
+            PackActivationMachine m = s.reportedMachine;
+            if (m != null) {
+                m.holdAttempt();
+            }
+        }
+    }
+
+    /**
      * Closes the native frame seat opened by {@link #beginNativeFrame}, filing the
      * close under its {@code reason} in the lifetime census when a seat was actually
      * open.
@@ -1220,6 +1235,9 @@ public final class ShaderPackRuntime {
         PackSeatState s = DEFAULT_SEAT;
         synchronized (s) {
             settleOutstandingAttempt(s);
+            if (s.reportedMachine != null) {
+                s.reportedMachine.dropHeldAttempt();
+            }
             s.seatCapture = null;
             s.seatAttemptDue = null;
             if (s.seatSink != null) {
@@ -1296,6 +1314,7 @@ public final class ShaderPackRuntime {
         if (sink == null || compiledPack == null) {
             return null;
         }
+        machine.settleHeldAttempt(frameId);
         boolean attemptDue = machine.frameAttemptDue(frameId);
         synchronized (seatState) {
             seatState.seatAttemptDue = attemptDue;
@@ -1338,6 +1357,12 @@ public final class ShaderPackRuntime {
             attemptDue = seatState.seatAttemptDue;
             seatState.seatCapture = null;
             seatState.seatAttemptDue = null;
+        }
+        if (machine.attemptHeld()) {
+            // An early submit took this pass' buffer and its capture. The seat may be open again on a
+            // new buffer, but only for the rest of the pass, so no pack frame is due on it. Read before
+            // the drain, which can settle the previous frame and clear the hold.
+            attemptDue = Boolean.FALSE;
         }
         drainPendingPackFrame();
         if (context == null || cmd == null || factory == null || env == null) {

@@ -78,6 +78,11 @@ public final class PackActivationMachine {
     private long backoffFramesRemaining;
     /** A frame attempt was granted by {@link #frameAttemptDue} and has not settled yet. */
     private boolean attemptOutstanding;
+    /**
+     * The world pass' attempt lost its frame buffer to an early submit (a mid-frame readback) while
+     * the pass was still running. The pass' own end drops it without a verdict; see {@link #holdAttempt()}.
+     */
+    private boolean attemptHeld;
     private boolean firstFailurePending = true;
 
     // Lifetime counters (the VERIFY readings).
@@ -151,6 +156,7 @@ public final class PackActivationMachine {
         successStreak = 0L;
         backoffFramesRemaining = 0L;
         attemptOutstanding = false;
+        attemptHeld = false;
         firstFailurePending = true;
         state = State.ACTIVE;
         fire(packName, from, State.ACTIVE, "activated", frame);
@@ -166,6 +172,7 @@ public final class PackActivationMachine {
         successStreak = 0L;
         backoffFramesRemaining = 0L;
         attemptOutstanding = false;
+        attemptHeld = false;
         firstFailurePending = true;
         state = State.COMPILE_FAILED;
         fire(packName, from, State.COMPILE_FAILED, "compile_failed", frame);
@@ -182,6 +189,7 @@ public final class PackActivationMachine {
         successStreak = 0L;
         backoffFramesRemaining = 0L;
         attemptOutstanding = false;
+        attemptHeld = false;
         firstFailurePending = true;
         state = State.OFF;
         if (from != State.OFF) {
@@ -203,6 +211,9 @@ public final class PackActivationMachine {
      * @return true when this seat frame must attempt a pack frame
      */
     public boolean frameAttemptDue(long frame) {
+        if (attemptHeld) {
+            return false;
+        }
         switch (state) {
             case ACTIVE:
                 attemptOutstanding = true;
@@ -228,6 +239,7 @@ public final class PackActivationMachine {
     /** A pack frame was recorded successfully. */
     public void frameSucceeded(long frame) {
         attemptOutstanding = false;
+        attemptHeld = false;
         if (state == State.BACKOFF) {
             State from = state;
             state = State.ACTIVE;
@@ -254,6 +266,7 @@ public final class PackActivationMachine {
      */
     public boolean frameFailed(long frame) {
         attemptOutstanding = false;
+        attemptHeld = false;
         frameFailures++;
         consecutiveFailures++;
         cumulativeFailures++;
@@ -296,6 +309,44 @@ public final class PackActivationMachine {
      */
     public boolean attemptAbandoned(long frame) {
         if (!attemptOutstanding) {
+            return false;
+        }
+        frameFailed(frame);
+        return true;
+    }
+
+    /**
+     * Holds the outstanding attempt: the frame buffer it was granted on is being submitted early, for a
+     * readback in the middle of the world pass. The pack did nothing wrong, so this is no failure; it
+     * also cannot finish on that buffer, so no attempt is due for the rest of the pass. The pass' end
+     * drops the hold ({@link #dropHeldAttempt()}); a pass that never ends is charged when the next one
+     * starts ({@link #settleHeldAttempt}). A BACKOFF retry that was held is granted again next pass.
+     */
+    public void holdAttempt() {
+        if (attemptOutstanding) {
+            attemptOutstanding = false;
+            attemptHeld = true;
+        }
+    }
+
+    /** Whether the running world pass lost its attempt to an early submit. */
+    public boolean attemptHeld() {
+        return attemptHeld;
+    }
+
+    /** The world pass reached its end: a held attempt settles as neither success nor failure. */
+    public void dropHeldAttempt() {
+        attemptHeld = false;
+    }
+
+    /**
+     * A new world pass starts. An attempt still held belongs to a pass that died before its end, and
+     * counts as the frame failure it is.
+     *
+     * @return true when a held attempt was settled
+     */
+    public boolean settleHeldAttempt(long frame) {
+        if (!attemptHeld) {
             return false;
         }
         frameFailed(frame);
