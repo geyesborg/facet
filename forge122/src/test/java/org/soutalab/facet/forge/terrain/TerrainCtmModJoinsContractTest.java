@@ -3,6 +3,7 @@ package org.soutalab.facet.forge.terrain;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
@@ -191,7 +192,10 @@ class TerrainCtmModJoinsContractTest {
         // SWAP|FLIP_V, north rotation 3 is SWAP|FLIP_U, the east cap rotation 2 is
         // FLIP_U|FLIP_V, and the west cap is unrotated.
         WorldSectionSnapshot ew = pillarCell(east | west);
-        assertEquals(new TerrainCtm.Tile(403, 3, 6), ctm.replacement(ew, data, MIDDLE, SOUTH, SPRITE));
+        TerrainCtm.Tile rotated = ctm.replacement(ew, data, MIDDLE, SOUTH, SPRITE);
+        assertEquals(new TerrainCtm.Tile(403, 3, 6), rotated);
+        assertSame(rotated, ctm.replacement(ew, data, MIDDLE, SOUTH, SPRITE),
+                "an oriented pillar tile is cached, not allocated per face");
         assertEquals(new TerrainCtm.Tile(403, 3, 5),
                 ctm.replacement(ew, data, MIDDLE, TerrainDirs.NORTH, SPRITE));
         assertEquals(new TerrainCtm.Tile(400, 0, 3),

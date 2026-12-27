@@ -7,11 +7,12 @@ import java.util.Objects;
 
 import it.unimi.dsi.fastutil.ints.Int2ByteOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.function.IntUnaryOperator;
-import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.MathHelper;
 
 import org.soutalab.facet.core.geometry.FaceVariants;
@@ -114,8 +115,14 @@ final class TerrainCtm {
      */
     private final Map<String, ModTexture> pairs;
     /** {@link #pairs} bound to (state, original sprite), filled on the client thread at population. */
-    private final java.util.concurrent.ConcurrentHashMap<Long, ModTexture> stateMods =
-            new java.util.concurrent.ConcurrentHashMap<>();
+    private final StateMods stateMods = new StateMods();
+    /**
+     * Pillar tiles turned by each orientation, cached per base tile so a pillar
+     * face returns an immutable value-equal {@link Tile} without allocating one
+     * per face. Populated lazily from mesh workers like the other caches here.
+     */
+    private final ConcurrentHashMap<Tile, AtomicReferenceArray<Tile>> pillarOrientations =
+            new ConcurrentHashMap<>();
     /**
      * Tiles of the CTM mod textures, numbered in the sprite index the first time a face draws
      * them: numbering every composed tile up front (about 47 per joined texture) made the index
@@ -125,9 +132,8 @@ final class TerrainCtm {
     private final ModSettings modSettings;
     private final StateProperties properties;
     /** Which neighbour states a {@code connect_to} list matches, per list, filled as faces ask. */
-    private final java.util.concurrent.ConcurrentHashMap<ModCtmTexture.Joins,
-            java.util.concurrent.ConcurrentHashMap<Integer, Boolean>> connectTo =
-            new java.util.concurrent.ConcurrentHashMap<>();
+    private final ConcurrentHashMap<ModCtmTexture.Joins, ConcurrentIntByteMap> connectTo =
+            new ConcurrentHashMap<>();
     private final boolean packRules;
     final boolean usesBiomes;
     /** Whether any texture Facet draws is a pillar, so the scanner records its masks. */
@@ -291,38 +297,42 @@ final class TerrainCtm {
 
     /**
      * The centre-vertex UV warp of one face of an {@code eldritch} mod texture
-     * (#2114 ruling, part 1): the {@code {offsetU, offsetV}} pair the general
-     * path's subdivision seat adds to the face centre's sprite-local UV
-     * (0.5, 0.5), or null when the face's sprite carries no eldritch texture
-     * (or the state is one the CTM mod draws itself, whose faces
-     * {@link #replacement} likewise leaves alone). The seed is the one
-     * {@code TextureTypeEldritch.Context} builds - the block's world position
-     * wrapped per axis with {@code & 7}, then
+     * (#2114 ruling, part 1): writes the {@code {offsetU, offsetV}} pair the
+     * general path's subdivision seat adds to the face centre's sprite-local UV
+     * (0.5, 0.5) into {@code out} and returns true, or returns false when the
+     * face's sprite carries no eldritch texture (or the state is one the CTM mod
+     * draws itself, whose faces {@link #replacement} likewise leaves alone).
+     * The seed is the one {@code TextureTypeEldritch.Context} builds - the
+     * block's world position wrapped per axis with {@code & 7}, then
      * {@code MathHelper.getPositionRandom} - never the unwrapped
      * {@code getCoordinateRandom} seed {@link #gridTile} uses, which belongs
      * to the grid types. The offset rides this parallel query, not
      * {@link Tile}: a tile carries a sprite and a cell, no floats.
      */
-    float[] eldritchWarp(WorldSectionSnapshot snapshot, BlockFaceData data, int i, int dir, int original) {
+    boolean eldritchWarp(WorldSectionSnapshot snapshot, BlockFaceData data, int i, int dir, int original,
+                         float[] out) {
         if (dir < 0 || dir >= TerrainDirs.COUNT) {
-            return null;
+            return false;
         }
         if (data.isDynamicModel(snapshot.stateAt(i))) {
-            return null;
+            return false;
         }
         ModTexture mod = stateMods.isEmpty() ? null : stateMods.get(stateKey(snapshot.stateAt(i), original));
         if (mod == null) {
             mod = mods.get(original);
         }
         if (mod == null || mod.texture().type() != ModCtmTexture.Type.ELDRITCH) {
-            return null;
+            return false;
         }
         int size = WorldSectionSnapshot.SIZE;
         int x = snapshot.sectionX() * 16 + i % size - 1;
         int y = snapshot.sectionY() * 16 + i / (size * size) - 1;
         int z = snapshot.sectionZ() * 16 + i / size % size - 1;
-        long seed = MathHelper.getPositionRandom(new BlockPos(x & 7, y & 7, z & 7));
-        return ModCtmTexture.eldritchCentreOffset(seed, dir);
+        // MathHelper.getPositionRandom(pos) is getCoordinateRandom(pos.x, pos.y, pos.z):
+        // keeping the coordinates avoids allocating a BlockPos on every eldritch face.
+        long seed = MathHelper.getCoordinateRandom(x & 7, y & 7, z & 7);
+        ModCtmTexture.eldritchCentreOffset(seed, dir, out);
+        return true;
     }
 
     /** The cell a CTM mod {@code pattern} or {@code random} texture draws on one face (ModCtmTexture). */
@@ -400,7 +410,33 @@ final class TerrainCtm {
             case 3 -> FaceVariants.SWAP | FaceVariants.FLIP_U;
             default -> 0;
         };
-        return orientation == 0 ? tile : new Tile(tile.texture(), tile.cell(), orientation);
+        return orientedPillarTile(tile, orientation);
+    }
+
+    /** One immutable oriented tile per base tile and rotation, cached instead of allocated per face. */
+    private Tile orientedPillarTile(Tile tile, int orientation) {
+        if (orientation == 0) {
+            return tile;
+        }
+        int slot = switch (orientation) {
+            case FaceVariants.SWAP | FaceVariants.FLIP_V -> 1;
+            case FaceVariants.FLIP_U | FaceVariants.FLIP_V -> 2;
+            case FaceVariants.SWAP | FaceVariants.FLIP_U -> 3;
+            default -> throw new IllegalArgumentException("unknown pillar orientation: " + orientation);
+        };
+        AtomicReferenceArray<Tile> variants = pillarOrientations.get(tile);
+        if (variants == null) {
+            variants = pillarOrientations.computeIfAbsent(tile,
+                    unused -> new AtomicReferenceArray<>(4));
+        }
+        Tile oriented = variants.get(slot);
+        if (oriented != null) {
+            return oriented;
+        }
+        int texture = tile.texture();
+        int cell = tile.cell();
+        Tile created = new Tile(texture, cell, orientation);
+        return variants.compareAndSet(slot, null, created) ? created : variants.get(slot);
     }
 
     /**
@@ -833,15 +869,75 @@ final class TerrainCtm {
     // so the state id alone cannot select its answer. The table is a primitive
     // int->byte map, split into independently locked immutable snapshots so readers
     // are allocation-free and box no Integer key.
-    private final CrossedSquaresByState crossedSquaresByState = new CrossedSquaresByState();
+    private final ConcurrentIntByteMap crossedSquaresByState = new ConcurrentIntByteMap();
 
-    private static final class CrossedSquaresByState {
+    /**
+     * Concurrent primitive long->object snapshot map, striped into immutable
+     * {@link Long2ObjectOpenHashMap}s: mesh workers probe lock-free without boxing
+     * the packed (state, original) key, while the client thread's population writes
+     * copy one stripe under its lock before publishing it. Entries are never
+     * removed, so the empty flag is monotonic.
+     */
+    private static final class StateMods {
+        private static final int STRIPES = 16;
+        private final AtomicReferenceArray<Long2ObjectOpenHashMap<ModTexture>> tables =
+                new AtomicReferenceArray<>(STRIPES);
+        private final Object[] locks = new Object[STRIPES];
+        private volatile boolean empty = true;
+
+        StateMods() {
+            for (int i = 0; i < STRIPES; i++) {
+                tables.set(i, new Long2ObjectOpenHashMap<>());
+                locks[i] = new Object();
+            }
+        }
+
+        private static int stripe(long key) {
+            long hash = key ^ (key >>> 32);
+            hash *= 0x9E37_79B9_7F4A_7C15L;
+            return (int) (hash >>> 60);
+        }
+
+        boolean isEmpty() {
+            return empty;
+        }
+
+        ModTexture get(long key) {
+            return tables.get(stripe(key)).get(key);
+        }
+
+        void put(long key, ModTexture value) {
+            Objects.requireNonNull(value, "state mod");
+            int stripe = stripe(key);
+            synchronized (locks[stripe]) {
+                Long2ObjectOpenHashMap<ModTexture> current = tables.get(stripe);
+                if (current.get(key) == value) {
+                    return;
+                }
+                Long2ObjectOpenHashMap<ModTexture> copy = new Long2ObjectOpenHashMap<>(current.size() + 1);
+                for (var entry : current.long2ObjectEntrySet()) {
+                    copy.put(entry.getLongKey(), entry.getValue());
+                }
+                copy.put(key, value);
+                tables.set(stripe, copy);
+                empty = false;
+            }
+        }
+    }
+
+    /**
+     * Concurrent primitive int-to-{0,1,2} cache, striped into immutable
+     * {@link Int2ByteOpenHashMap} snapshots: readers are lock-free and box no
+     * Integer key, while a miss stores one answer by copying its stripe under the
+     * stripe lock. Value 0 means unknown, 1 false and 2 true.
+     */
+    private static final class ConcurrentIntByteMap {
         private static final int STRIPES = 16;
         private final AtomicReferenceArray<Int2ByteOpenHashMap> tables =
                 new AtomicReferenceArray<>(STRIPES);
         private final Object[] locks = new Object[STRIPES];
 
-        CrossedSquaresByState() {
+        ConcurrentIntByteMap() {
             for (int i = 0; i < STRIPES; i++) {
                 tables.set(i, new Int2ByteOpenHashMap());
                 locks[i] = new Object();
@@ -852,7 +948,6 @@ final class TerrainCtm {
             return (state * 0x9E3779B9) >>> 28;
         }
 
-        /** 0 unknown, 1 false, 2 true. */
         byte get(int state) {
             return tables.get(stripe(state)).get(state);
         }
@@ -870,6 +965,30 @@ final class TerrainCtm {
                 if (existing != 0) {
                     return existing == 2;
                 }
+                Int2ByteOpenHashMap copy = new Int2ByteOpenHashMap(current.size() + 1);
+                for (var entry : current.int2ByteEntrySet()) {
+                    copy.put(entry.getIntKey(), entry.getByteValue());
+                }
+                copy.put(state, value ? (byte) 2 : (byte) 1);
+                tables.set(stripe, copy);
+                return value;
+            }
+        }
+
+        /** Computes and stores the answer only when absent, atomically per stripe. */
+        boolean computeIfAbsent(int state, java.util.function.IntPredicate computation) {
+            int stripe = stripe(state);
+            byte existing = tables.get(stripe).get(state);
+            if (existing != 0) {
+                return existing == 2;
+            }
+            synchronized (locks[stripe]) {
+                Int2ByteOpenHashMap current = tables.get(stripe);
+                existing = current.get(state);
+                if (existing != 0) {
+                    return existing == 2;
+                }
+                boolean value = computation.test(state);
                 Int2ByteOpenHashMap copy = new Int2ByteOpenHashMap(current.size() + 1);
                 for (var entry : current.int2ByteEntrySet()) {
                     copy.put(entry.getIntKey(), entry.getByteValue());
@@ -1015,21 +1134,18 @@ final class TerrainCtm {
             // Get-first on both levels: neighbours() asks this for every
             // neighbour cell of every joined face a mesher thread builds,
             // and once a (list, neighbour state) pair is recorded the two
-            // computeIfAbsent calls - the inner one building a capturing
-            // lambda per ask - were the whole cost of the answer. Neither
-            // level ever stores null (the inner map is created whole and
-            // matchesConnectTo answers a Boolean), so a null get is exactly
-            // "not recorded yet" and only that path pays computeIfAbsent,
-            // which keeps the concurrent fill atomic exactly as before.
-            var byState = connectTo.get(joins);
-            if (byState != null) {
-                Boolean recorded = byState.get(other);
-                if (recorded != null) {
-                    return recorded;
-                }
+            // lookups answer without boxing the neighbour state or building
+            // a capturing lambda. Only an unrecorded pair computes, under
+            // the stripe lock, keeping the concurrent fill atomic as before.
+            ConcurrentIntByteMap byState = connectTo.get(joins);
+            if (byState == null) {
+                byState = connectTo.computeIfAbsent(joins, unused -> new ConcurrentIntByteMap());
             }
-            return connectTo.computeIfAbsent(joins, unused -> new java.util.concurrent.ConcurrentHashMap<>())
-                    .computeIfAbsent(other, unused -> matchesConnectTo(joins, other));
+            byte recorded = byState.get(other);
+            if (recorded != 0) {
+                return recorded == 2;
+            }
+            return byState.computeIfAbsent(other, key -> matchesConnectTo(joins, key));
         }
         if (state == other) {
             return true;

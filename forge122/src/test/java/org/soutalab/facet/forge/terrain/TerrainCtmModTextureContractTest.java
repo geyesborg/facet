@@ -1,13 +1,21 @@
 package org.soutalab.facet.forge.terrain;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import net.minecraft.util.math.MathHelper;
 import org.junit.jupiter.api.Test;
@@ -188,6 +196,34 @@ class TerrainCtmModTextureContractTest {
     }
 
     @Test
+    void randomTextureLayoutsStayFreshAcrossFacesAndRepeatedInterleavedAsks() {
+        WorldSectionSnapshot snap = row();
+        FakeData data = new FakeData();
+        TerrainCtm ctm = ctm();
+        int middle = WorldSectionSnapshot.index(6, 6, 6);
+        int[] dirs = {5, 0, 3, 1, 2, 4};
+        for (int round = 0; round < 3; round++) {
+            for (int dir : dirs) {
+                Random random = new Random(MathHelper.getCoordinateRandom(5, 5, 5) + dir);
+                random.nextBoolean();
+                int column = random.nextInt(2);
+                int row = random.nextInt(2);
+                int cell = row * 2 + column;
+                assertEquals(new TerrainCtm.Tile(200 + cell, 60 + cell),
+                        ctm.replacement(snap, data, middle, dir, RANDOM_SPRITE),
+                        "round " + round + " dir " + dir);
+                int alternate = ModCtmTexture.alternateTile(
+                        MathHelper.getCoordinateRandom(5, 5, 5), 5, 5, 5);
+                assertEquals(new TerrainCtm.Tile(200 + alternate, 60 + alternate),
+                        ctm.replacement(snap, data, middle, dir, ALTERNATE_SPRITE));
+                int pattern = ModCtmTexture.patternTile(dir, 5, 5, 5, 2, 2);
+                assertEquals(new TerrainCtm.Tile(200 + pattern, 60 + pattern),
+                        ctm.replacement(snap, data, middle, dir, PATTERN_SPRITE));
+            }
+        }
+    }
+
+    @Test
     void disableCtmDrawsAJoinedTexturePlainButKeepsGrids() {
         WorldSectionSnapshot snap = row();
         int middle = WorldSectionSnapshot.index(6, 6, 6);
@@ -235,6 +271,115 @@ class TerrainCtmModTextureContractTest {
                 ctm.replacement(snap, new FakeData(), middle, SOUTH, OVERRIDE_SPRITE));
         snap.states()[middle] = STONE;
         assertNull(ctm.replacement(snap, new FakeData(), middle, SOUTH, OVERRIDE_SPRITE), "another state: plain");
+    }
+
+    @Test
+    void stateBoundPairsKeyLargeStatesAndSpritesIndependentlyAndRebindingWins() {
+        var tiles = new HashMap<TileRef, TerrainCtm.Tile>();
+        var pairs = new HashMap<String, TerrainCtm.ModTexture>();
+        for (int i = 0; i < 3; i++) {
+            var ref = TileRef.sprite("assets/facet/ctm_mod/statepair/" + i + ".png");
+            tiles.put(ref, new TerrainCtm.Tile(600 + i, i));
+            var texture = new ModCtmTexture(ModCtmTexture.Type.PATTERN,
+                    "chisel:blocks/statepair" + i, 1, 1, List.of(ref));
+            pairs.put("statepair:" + i, new TerrainCtm.ModTexture(texture, List.of(ref), null, null));
+        }
+        TerrainCtm ctm = stateModCtm(pairs, tiles);
+        var data = new FakeData();
+        WorldSectionSnapshot snap = new WorldSectionSnapshot();
+        snap.fill(0, 0, 0);
+        int middle = WorldSectionSnapshot.index(6, 6, 6);
+        int sprite = 50_001;
+        int otherSprite = 50_002;
+        int state = 0x123456;
+        int otherState = 0x7FFF_FEDC;
+
+        snap.states()[middle] = state;
+        assertNull(ctm.replacement(snap, data, middle, SOUTH, sprite));
+        assertTrue(ctm.bindStatePair(state, sprite, "statepair:0"));
+        assertEquals(new TerrainCtm.Tile(600, 0), ctm.replacement(snap, data, middle, SOUTH, sprite));
+        assertNull(ctm.replacement(snap, data, middle, SOUTH, otherSprite),
+                "the sprite is part of the key");
+
+        assertTrue(ctm.bindStatePair(state, otherSprite, "statepair:1"));
+        assertEquals(new TerrainCtm.Tile(601, 1), ctm.replacement(snap, data, middle, SOUTH, otherSprite));
+
+        snap.states()[middle] = otherState;
+        assertNull(ctm.replacement(snap, data, middle, SOUTH, sprite),
+                "another state does not see the binding");
+        assertTrue(ctm.bindStatePair(otherState, sprite, "statepair:2"));
+        assertEquals(new TerrainCtm.Tile(602, 2), ctm.replacement(snap, data, middle, SOUTH, sprite));
+
+        // Rebind an existing (state, sprite) pair: the latest binding wins.
+        assertTrue(ctm.bindStatePair(state, sprite, "statepair:1"));
+        snap.states()[middle] = state;
+        assertEquals(new TerrainCtm.Tile(601, 1), ctm.replacement(snap, data, middle, SOUTH, sprite));
+
+        int[] states = new int[64];
+        for (int i = 0; i < states.length; i++) {
+            states[i] = 0x1000_0000 + i * 7919;
+            assertTrue(ctm.bindStatePair(states[i], sprite, "statepair:" + (i % 2)));
+        }
+        for (int i = 0; i < states.length; i++) {
+            snap.states()[middle] = states[i];
+            int pair = i % 2;
+            assertEquals(new TerrainCtm.Tile(600 + pair, pair),
+                    ctm.replacement(snap, data, middle, SOUTH, sprite), "state " + states[i]);
+        }
+    }
+
+    @Test
+    void stateModBindingsPublishSafelyToConcurrentMeshReaders() throws Exception {
+        var ref = TileRef.sprite("assets/facet/ctm_mod/stateconcurrent/0.png");
+        var tiles = new HashMap<TileRef, TerrainCtm.Tile>();
+        tiles.put(ref, new TerrainCtm.Tile(700, 0));
+        var texture = new ModCtmTexture(ModCtmTexture.Type.PATTERN,
+                "chisel:blocks/stateconcurrent", 1, 1, List.of(ref));
+        var pairs = Map.of("stateconcurrent", new TerrainCtm.ModTexture(texture, List.of(ref), null, null));
+        TerrainCtm ctm = stateModCtm(pairs, tiles);
+        int threads = 4;
+        int states = 128;
+        int sprite = 60_001;
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<?>> futures = new ArrayList<>();
+        try {
+            for (int t = 0; t < threads; t++) {
+                int offset = t;
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    for (int i = offset; i < states; i += threads) {
+                        assertTrue(ctm.bindStatePair(0x2000_0000 + i, sprite, "stateconcurrent"));
+                    }
+                    return null;
+                }));
+            }
+            assertTrue(ready.await(10, TimeUnit.SECONDS));
+            start.countDown();
+            for (Future<?> future : futures) {
+                future.get(10, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        WorldSectionSnapshot snap = new WorldSectionSnapshot();
+        snap.fill(0, 0, 0);
+        int middle = WorldSectionSnapshot.index(6, 6, 6);
+        for (int i = 0; i < states; i++) {
+            snap.states()[middle] = 0x2000_0000 + i;
+            assertEquals(new TerrainCtm.Tile(700, 0),
+                    ctm.replacement(snap, new FakeData(), middle, SOUTH, sprite),
+                    "state " + i);
+        }
+    }
+
+    private static TerrainCtm stateModCtm(Map<String, TerrainCtm.ModTexture> pairs,
+                                          Map<TileRef, TerrainCtm.Tile> tiles) {
+        return new TerrainCtm(new McPatcherPackIndex(List.of(), List.of(), List.of()),
+                i -> null, i -> "minecraft:stone", i -> 0, i -> null, tiles, Map.of(), pairs,
+                tiles::get, TerrainCtm.ModSettings.DEFAULT);
     }
 
     @Test
@@ -300,54 +445,61 @@ class TerrainCtmModTextureContractTest {
         // World (5, 5, 5) wraps to itself; the seed is the wrapped position
         // random, never gridTile's unwrapped coordinate random.
         long seed = MathHelper.getPositionRandom(new net.minecraft.util.math.BlockPos(5, 5, 5));
+        float[] expected = new float[2];
+        float[] warp = new float[2];
         for (int dir = 0; dir < 6; dir++) {
-            float[] expected = ModCtmTexture.eldritchCentreOffset(seed, dir);
-            float[] warp = ctm().eldritchWarp(snap, new FakeData(), middle, dir, ELDRITCH_SPRITE);
-            org.junit.jupiter.api.Assertions.assertArrayEquals(expected, warp, 0.0f, "dir " + dir);
+            ModCtmTexture.eldritchCentreOffset(seed, dir, expected);
+            assertTrue(ctm().eldritchWarp(snap, new FakeData(), middle, dir, ELDRITCH_SPRITE, warp),
+                    "dir " + dir);
+            assertArrayEquals(expected, warp, 0.0f, "dir " + dir);
         }
     }
 
     @Test
     void theEldritchWarpRepeatsEveryEightBlocks() {
         int middle = WorldSectionSnapshot.index(6, 6, 6);
-        float[] base = ctm().eldritchWarp(row(), new FakeData(), middle, SOUTH, ELDRITCH_SPRITE);
+        float[] base = new float[2];
+        float[] actual = new float[2];
+        assertTrue(ctm().eldritchWarp(row(), new FakeData(), middle, SOUTH, ELDRITCH_SPRITE, base));
         // The same local cell one section over on x, and one section up:
         // world positions differing by 8 (here 16) on an axis wrap to the
         // same seed, so the warp is identical.
         WorldSectionSnapshot east = new WorldSectionSnapshot();
         east.fill(1, 0, 0);
         east.states()[middle] = CHISEL;
-        org.junit.jupiter.api.Assertions.assertArrayEquals(base,
-                ctm().eldritchWarp(east, new FakeData(), middle, SOUTH, ELDRITCH_SPRITE), 0.0f);
+        assertTrue(ctm().eldritchWarp(east, new FakeData(), middle, SOUTH, ELDRITCH_SPRITE, actual));
+        assertArrayEquals(base, actual, 0.0f);
         WorldSectionSnapshot up = new WorldSectionSnapshot();
         up.fill(0, 1, 0);
         up.states()[middle] = CHISEL;
-        org.junit.jupiter.api.Assertions.assertArrayEquals(base,
-                ctm().eldritchWarp(up, new FakeData(), middle, SOUTH, ELDRITCH_SPRITE), 0.0f);
+        assertTrue(ctm().eldritchWarp(up, new FakeData(), middle, SOUTH, ELDRITCH_SPRITE, actual));
+        assertArrayEquals(base, actual, 0.0f);
         // A different in-cube position is a different seed: (6, 5, 5) wraps
         // differently from (5, 5, 5), and the accessor follows the seed of
         // the cell it is asked about.
         WorldSectionSnapshot shifted = row();
         int other = WorldSectionSnapshot.index(7, 6, 6);
         long otherSeed = MathHelper.getPositionRandom(new net.minecraft.util.math.BlockPos(6, 5, 5));
-        org.junit.jupiter.api.Assertions.assertArrayEquals(
-                ModCtmTexture.eldritchCentreOffset(otherSeed, SOUTH),
-                ctm().eldritchWarp(shifted, new FakeData(), other, SOUTH, ELDRITCH_SPRITE), 0.0f);
+        float[] expected = new float[2];
+        ModCtmTexture.eldritchCentreOffset(otherSeed, SOUTH, expected);
+        assertTrue(ctm().eldritchWarp(shifted, new FakeData(), other, SOUTH, ELDRITCH_SPRITE, actual));
+        assertArrayEquals(expected, actual, 0.0f);
     }
 
     @Test
     void onlyEldritchFacesReportAWarp() {
         WorldSectionSnapshot snap = row();
         int middle = WorldSectionSnapshot.index(6, 6, 6);
-        assertNull(ctm().eldritchWarp(snap, new FakeData(), middle, SOUTH, JOINED_SPRITE));
-        assertNull(ctm().eldritchWarp(snap, new FakeData(), middle, SOUTH, PATTERN_SPRITE));
-        assertNull(ctm().eldritchWarp(snap, new FakeData(), middle, SOUTH, 3), "no mod texture");
-        assertNull(ctm().eldritchWarp(snap, new FakeData(), middle, -1, ELDRITCH_SPRITE));
-        assertNull(ctm().eldritchWarp(snap, new FakeData(), middle, 6, ELDRITCH_SPRITE));
+        float[] out = new float[2];
+        assertFalse(ctm().eldritchWarp(snap, new FakeData(), middle, SOUTH, JOINED_SPRITE, out));
+        assertFalse(ctm().eldritchWarp(snap, new FakeData(), middle, SOUTH, PATTERN_SPRITE, out));
+        assertFalse(ctm().eldritchWarp(snap, new FakeData(), middle, SOUTH, 3, out), "no mod texture");
+        assertFalse(ctm().eldritchWarp(snap, new FakeData(), middle, -1, ELDRITCH_SPRITE, out));
+        assertFalse(ctm().eldritchWarp(snap, new FakeData(), middle, 6, ELDRITCH_SPRITE, out));
         BlockFaceData dynamic = new FakeData() {
             @Override public boolean isDynamicModel(int state) { return state == CHISEL; }
         };
-        assertNull(ctm().eldritchWarp(snap, dynamic, middle, SOUTH, ELDRITCH_SPRITE),
+        assertFalse(ctm().eldritchWarp(snap, dynamic, middle, SOUTH, ELDRITCH_SPRITE, out),
                 "a state the CTM mod draws itself keeps the mod's own warp");
     }
 

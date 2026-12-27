@@ -3,6 +3,7 @@ package org.soutalab.facet.core.mcpatcher;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
@@ -10,6 +11,11 @@ import java.util.List;
 import java.util.Random;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
 
@@ -82,12 +88,13 @@ class ModCtmTextureContractTest {
     void eldritchCentreOffsetFollowsTextureEldritch() {
         // TextureEldritch: seed = position random of the wrapped position +
         // facing ordinal; two gaussian draws, each scaled by 0.08, u then v.
+        float[] offset = new float[2];
         for (long positionRandom : new long[]{0L, 0x1234_5678L, -987_654_321L}) {
             for (int face = 0; face < 6; face++) {
                 Random random = new Random(positionRandom + face);
                 float expectedU = (float) random.nextGaussian() * 0.08f;
                 float expectedV = (float) random.nextGaussian() * 0.08f;
-                float[] offset = ModCtmTexture.eldritchCentreOffset(positionRandom, face);
+                ModCtmTexture.eldritchCentreOffset(positionRandom, face, offset);
                 assertEquals(expectedU, offset[0], 0.0f, "u face " + face);
                 assertEquals(expectedV, offset[1], 0.0f, "v face " + face);
                 // The warp is a perturbation, never a shift by a full texel row:
@@ -96,9 +103,81 @@ class ModCtmTextureContractTest {
             }
         }
         // Different faces of the same block draw different offsets.
-        float[] north = ModCtmTexture.eldritchCentreOffset(42L, NORTH);
-        float[] south = ModCtmTexture.eldritchCentreOffset(42L, SOUTH);
+        float[] north = new float[2];
+        float[] south = new float[2];
+        ModCtmTexture.eldritchCentreOffset(42L, NORTH, north);
+        ModCtmTexture.eldritchCentreOffset(42L, SOUTH, south);
         assertTrue(north[0] != south[0] || north[1] != south[1]);
+    }
+
+    @Test
+    void reusedRandomScratchMatchesFreshRandomWhenCallsInterleave() {
+        float[] offset = new float[2];
+        long[] seeds = {0L, 0x1234_5678_9ABCL, -0x1234_5678_9ABCL, 42L};
+        for (int round = 0; round < 3; round++) {
+            for (long seed : seeds) {
+                Random expected = new Random(seed);
+                expected.nextBoolean();
+                int column = expected.nextInt(5);
+                int row = expected.nextInt(3);
+                assertEquals(row * 5 + column, ModCtmTexture.randomTile(seed, 0, 5, 3),
+                        "random tile seed " + seed);
+                ModCtmTexture.eldritchCentreOffset(seed, SOUTH, offset);
+                Random expectedGaussian = new Random(seed + SOUTH);
+                assertEquals((float) expectedGaussian.nextGaussian() * 0.08f, offset[0], 0.0f);
+                assertEquals((float) expectedGaussian.nextGaussian() * 0.08f, offset[1], 0.0f);
+
+                Random expectedAlternate = new Random(seed);
+                expectedAlternate.nextBoolean();
+                int alternateRow = expectedAlternate.nextInt(2);
+                assertEquals(alternateRow * 2 + 1, ModCtmTexture.alternateTile(seed, 0, 0, 0),
+                        "alternate tile seed " + seed);
+            }
+        }
+    }
+
+    @Test
+    void randomScratchIsThreadConfinedAcrossMeshWorkers() throws Exception {
+        int threads = 4;
+        int iterations = 100;
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<?>> futures = new ArrayList<>();
+        try {
+            for (int t = 0; t < threads; t++) {
+                int worker = t;
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    float[] offset = new float[2];
+                    for (int i = 0; i < iterations; i++) {
+                        long seed = 0x5EED_0000L * (worker + 1) + i * 7919L;
+                        Random expected = new Random(seed);
+                        expected.nextBoolean();
+                        int column = expected.nextInt(4);
+                        int row = expected.nextInt(4);
+                        assertEquals(row * 4 + column, ModCtmTexture.randomTile(seed, 0, 4, 4));
+                        ModCtmTexture.eldritchCentreOffset(seed, SOUTH, offset);
+                        Random expectedGaussian = new Random(seed + SOUTH);
+                        assertEquals((float) expectedGaussian.nextGaussian() * 0.08f, offset[0], 0.0f);
+                        assertEquals((float) expectedGaussian.nextGaussian() * 0.08f, offset[1], 0.0f);
+                        Random expectedAlternate = new Random(seed);
+                        expectedAlternate.nextBoolean();
+                        assertEquals(expectedAlternate.nextInt(2) * 2 + 1,
+                                ModCtmTexture.alternateTile(seed, 0, 0, 0));
+                    }
+                    return null;
+                }));
+            }
+            assertTrue(ready.await(10, TimeUnit.SECONDS));
+            start.countDown();
+            for (Future<?> future : futures) {
+                future.get(10, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     @Test
@@ -314,6 +393,18 @@ class ModCtmTextureContractTest {
         assertEquals(new ModCtmTexture.PillarFace(tile, rotation),
                 ModCtmTexture.pillarFace(face, mask, neighbourMasks),
                 "face " + face + " mask " + mask + " neighbours " + neighbourMasks);
+    }
+
+    @Test
+    void pillarFacesAreSharedValueRecords() {
+        for (int face = 0; face < 6; face++) {
+            for (int mask = 0; mask < 64; mask++) {
+                ModCtmTexture.PillarFace first = ModCtmTexture.pillarFace(face, mask, 0L);
+                ModCtmTexture.PillarFace second = ModCtmTexture.pillarFace(face, mask, 0L);
+                assertSame(first, second, "face " + face + " mask " + mask);
+                assertEquals(first, new ModCtmTexture.PillarFace(first.tile(), first.rotation()));
+            }
+        }
     }
 
     @Test
