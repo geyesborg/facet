@@ -39,17 +39,27 @@ public final class GLSMFog {
 
     public static void glFog(int pname, FloatBuffer param) {
         rejectExitCapture();
-        // Refused before recording, so a compiling display list never
-        // replays the call: a non-finite fog colour (the shared
-        // ImmediateFogState.validColor rule the other two fog stores
-        // apply, #3491), a colour buffer short of the four components
-        // the executing read takes, an empty scalar buffer, and an
-        // undefined pname or invalid scalar value (the validScalar rule
-        // glFogf applies, but only after this form had already recorded
-        // the call). The short/empty forms also threw
-        // IndexOutOfBoundsException from the executing read instead of
-        // being the GL_INVALID_ENUM / GL_INVALID_VALUE no-op GL makes
-        // them.
+        // Recorded before validation, the GLSMDepthStencilAlpha /
+        // GLSMRasterizer convention: a COMPILE-only call records the
+        // command and returns without error, replay re-enters here and
+        // records the refusal's error there, and COMPILE_AND_EXECUTE
+        // records the error at once. Refused forms: a non-finite fog
+        // colour (the shared ImmediateFogState.validColor rule the
+        // other two fog stores apply, #3491), a colour buffer short of
+        // the four components the executing read takes, an empty scalar
+        // buffer, and an undefined pname or invalid scalar value (the
+        // validScalar rule glFogf applies). The short/empty forms also
+        // threw IndexOutOfBoundsException from the executing read
+        // instead of being the GL_INVALID_ENUM / GL_INVALID_VALUE no-op
+        // GL makes them; the recorder stores only the components
+        // present, so a short buffer replays short and refuses again.
+        final RecordMode mode = DisplayListManager.getRecordMode();
+        if (mode != RecordMode.NONE) {
+            DisplayListManager.recordFog(pname, param);
+            if (mode == RecordMode.COMPILE) {
+                return;
+            }
+        }
         if (pname == GL11.GL_FOG_COLOR) {
             if (param.remaining() < 4) {
                 recordRefusal(GL11.GL_INVALID_VALUE);
@@ -65,15 +75,8 @@ public final class GLSMFog {
             recordRefusal(GL11.GL_INVALID_VALUE);
             return;
         } else if (!validScalar(pname, param.get(param.position()))) {
-            recordRefusal(scalarRefusalError(pname));
+            recordRefusal(scalarRefusalError(pname, param.get(param.position())));
             return;
-        }
-        final RecordMode mode = DisplayListManager.getRecordMode();
-        if (mode != RecordMode.NONE) {
-            DisplayListManager.recordFog(pname, param);
-            if (mode == RecordMode.COMPILE) {
-                return;
-            }
         }
         if (HAS_MULTIPLE_SET.contains(pname)) {
             if (pname == GL11.GL_FOG_COLOR && isCachingEnabled()) {
@@ -101,7 +104,17 @@ public final class GLSMFog {
     public static void glFog(int pname, IntBuffer param) {
         // An empty buffer has no scalar to hand glFogi; the colour form
         // is refused by the float form when short of four components.
+        // Recorded as the empty float form first, so a compiled empty
+        // call replays empty and records its error there instead of
+        // vanishing at compile time.
         if (param.remaining() < 1) {
+            final RecordMode mode = DisplayListManager.getRecordMode();
+            if (mode != RecordMode.NONE) {
+                DisplayListManager.recordFog(pname, FloatBuffer.allocate(0));
+                if (mode == RecordMode.COMPILE) {
+                    return;
+                }
+            }
             recordRefusal(GL11.GL_INVALID_VALUE);
             return;
         }
@@ -124,8 +137,8 @@ public final class GLSMFog {
      * GL accepts: the shared {@link ImmediateFogState#validParameter} rule
      * (mode one of GL_LINEAR/GL_EXP/GL_EXP2, density finite and
      * non-negative, start/end as given), restricted to the four scalar
-     * pnames this seat owns. An invalid call is dropped before recording,
-     * so a compiling display list never replays it either.
+     * pnames this seat owns. Callers record the call before this guard,
+     * so a compiled refusal replays into the same guard and errors there.
      */
     private static boolean validScalar(int pname, float param) {
         return switch (pname) {
@@ -138,46 +151,81 @@ public final class GLSMFog {
     /**
      * The GL error a refused scalar fog call records: an undefined pname
      * or an unknown fog mode is GL_INVALID_ENUM, a negative or non-finite
-     * density is GL_INVALID_VALUE. GL_FOG_INDEX and the NV fog-distance
-     * pname are defined fog pnames this seat does not store, so refusing
-     * them records no error rather than claiming they are undefined.
+     * density is GL_INVALID_VALUE. GL_FOG_INDEX is a defined fog pname
+     * this seat does not store, so refusing it records no error rather
+     * than claiming it is undefined; the NV fog-distance pname is the
+     * same only for its two defined values (GL_EYE_RADIAL_NV /
+     * GL_EYE_PLANE_ABSOLUTE_NV, which the raw owner stores), while any
+     * other value is an undefined enum and records GL_INVALID_ENUM.
      */
-    private static int scalarRefusalError(int pname) {
+    private static int scalarRefusalError(int pname, float param) {
         return switch (pname) {
             case GL11.GL_FOG_DENSITY -> GL11.GL_INVALID_VALUE;
-            case GL11.GL_FOG_INDEX, 0x855A -> GL11.GL_NO_ERROR;
+            case GL11.GL_FOG_INDEX -> GL11.GL_NO_ERROR;
+            case 0x855A -> (int) param == 0x855B || (int) param == 0x855C
+                    ? GL11.GL_NO_ERROR : GL11.GL_INVALID_ENUM;
             default -> GL11.GL_INVALID_ENUM;
         };
     }
 
     /**
-     * Records a refusal's GL error before returning, except while merely
-     * compiling a display list: a refused call is dropped unrecorded
-     * there and never executes, so it must not error at compile time
-     * either. The guards sit before display-list recording, the cache
-     * and the executor, so no state moves in either cache mode and
-     * replay cannot install the refused value. Returning silently made
-     * glGetError report GL_NO_ERROR for calls GL errors on.
+     * Records a refusal's GL error before returning. Every GLSM guard
+     * sits after display-list recording, so a COMPILE-only call has
+     * already returned without reaching here, replay re-enters the guard
+     * and records the error there, and COMPILE_AND_EXECUTE records it at
+     * once; the guard still sits before the cache and the executor, so
+     * no state moves in either cache mode and replay cannot install the
+     * refused value. Returning silently made glGetError report
+     * GL_NO_ERROR for calls GL errors on.
      */
     private static void recordRefusal(int error) {
-        if (error != GL11.GL_NO_ERROR
-                && DisplayListManager.getRecordMode() != RecordMode.COMPILE) {
+        if (error != GL11.GL_NO_ERROR) {
             EXECUTOR.recordError(error);
         }
     }
 
+    /**
+     * The raw/capture scalar route's refusal gate: the capture entry and
+     * the hint doors write {@link ImmediateFogState} directly, which
+     * silently refuses an invalid parameter, so a raw
+     * {@code glFogf(GL_FOG_DENSITY, -1)} reported GL_NO_ERROR while the
+     * GLSM seat recorded GL_INVALID_VALUE. Returns {@code true} when the
+     * call is refused (the caller must not write), recording the same
+     * error the GLSM guard records; a parameter the owner stores --
+     * including the NV fog-distance mode this seat does not -- returns
+     * {@code false} and the caller's write proceeds unchanged. The raw
+     * routes have no display-list recording of their own, so the error
+     * records at once rather than on a replay that never happens.
+     */
+    public static boolean refuseRawScalar(int pname, float param) {
+        if (ImmediateFogState.validParameter(pname, param)) {
+            return false;
+        }
+        recordRefusal(scalarRefusalError(pname, param));
+        return true;
+    }
+
+    /** The raw/capture colour form of {@link #refuseRawScalar}. */
+    public static boolean refuseRawColor(float red, float green, float blue, float alpha) {
+        if (ImmediateFogState.validColor(red, green, blue, alpha)) {
+            return false;
+        }
+        recordRefusal(GL11.GL_INVALID_VALUE);
+        return true;
+    }
+
     public static void glFogf(int pname, float param) {
         rejectExitCapture();
-        if (!validScalar(pname, param)) {
-            recordRefusal(scalarRefusalError(pname));
-            return;
-        }
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.recordFogf(pname, param);
             if (mode == RecordMode.COMPILE) {
                 return;
             }
+        }
+        if (!validScalar(pname, param)) {
+            recordRefusal(scalarRefusalError(pname, param));
+            return;
         }
         if (isCachingEnabled()) {
             boolean changed = true;
@@ -220,16 +268,16 @@ public final class GLSMFog {
         // The integer form accepts the same scalar pnames as glFogf, with
         // the integer converted to float; only the mode used to land, so
         // glFogi(GL_FOG_DENSITY, 2) was silently dropped.
-        if (!validScalar(pname, param)) {
-            recordRefusal(scalarRefusalError(pname));
-            return;
-        }
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.recordFogi(pname, param);
             if (mode == RecordMode.COMPILE) {
                 return;
             }
+        }
+        if (!validScalar(pname, param)) {
+            recordRefusal(scalarRefusalError(pname, param));
+            return;
         }
         if (isCachingEnabled()) {
             boolean changed = true;
