@@ -108,16 +108,35 @@ public final class FrustumPlanes {
                 minX + 16.0 + pad, minY + 16.0 + pad, minZ + 16.0 + pad);
     }
 
+    /**
+     * Whether every coefficient of {@code other} lies within the given
+     * tolerances of this frustum's. Fails closed: a non-finite coefficient
+     * on either side (reachable through {@link #adopting}, which skips the
+     * finiteness scan {@link #of} performs), or a non-finite or negative
+     * tolerance, is never within tolerance, so a cache-reuse gate keyed on
+     * this check recomputes instead of reusing visibility for a frustum it
+     * cannot compare. Finite coefficients and tolerances compare exactly as
+     * a plain {@code abs(diff) > eps} test would, including a frustum
+     * compared to itself: there is no identity shortcut, because a
+     * non-finite frustum is not within tolerance even of itself.
+     */
     public boolean planesWithinTolerance(FrustumPlanes other, float normalEps, float distEps) {
-        if (other == this) return true;
-        if (other == null) return false;
+        // Tolerances must be finite and non-negative first. With a finite
+        // tolerance, a non-finite coefficient on either side makes the
+        // difference NaN or infinite, which is never <= the tolerance; an
+        // infinite tolerance would let an infinite difference through.
+        if (other == null
+                || !Float.isFinite(normalEps) || normalEps < 0.0f
+                || !Float.isFinite(distEps) || distEps < 0.0f) {
+            return false;
+        }
         float[] a = this.coefficients;
         float[] b = other.coefficients;
         for (int base = 0; base < FLOAT_COUNT; base += 4) {
-            if (Math.abs(a[base] - b[base]) > normalEps
-                    || Math.abs(a[base + 1] - b[base + 1]) > normalEps
-                    || Math.abs(a[base + 2] - b[base + 2]) > normalEps
-                    || Math.abs(a[base + 3] - b[base + 3]) > distEps) {
+            if (!(Math.abs(a[base] - b[base]) <= normalEps)
+                    || !(Math.abs(a[base + 1] - b[base + 1]) <= normalEps)
+                    || !(Math.abs(a[base + 2] - b[base + 2]) <= normalEps)
+                    || !(Math.abs(a[base + 3] - b[base + 3]) <= distEps)) {
                 return false;
             }
         }
