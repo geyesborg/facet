@@ -366,6 +366,27 @@ final class ClsExpression {
                 cursor += 2;
                 while (cursor < source.length()
                         && (isAsciiHexDigit(source.charAt(cursor)) || source.charAt(cursor) == '_')) cursor++;
+                // Parse the hex digits from their bounds: the substring
+                // plus underscore strip this replaces allocated a copy
+                // (and rescanned it) for every hex literal compiled,
+                // although only an underscore needs stripping at all.
+                int underscoreAt = source.indexOf('_', start + 2);
+                if (underscoreAt < 0 || underscoreAt >= cursor) {
+                    try {
+                        return Long.parseUnsignedLong(source, start + 2, cursor, 16);
+                    } catch (NumberFormatException overflow) {
+                        // Only overflow reaches here (the scan above
+                        // admits hex digits alone; the empty form's
+                        // message already matches). The bounds parse
+                        // names the whole source in its message, so
+                        // restore the literal-only wording the
+                        // substring parse produced.
+                        if (cursor == start + 2) throw overflow;
+                        throw new NumberFormatException("String value "
+                                + source.substring(start + 2, cursor)
+                                + " exceeds range of unsigned long.");
+                    }
+                }
                 return Long.parseUnsignedLong(source.substring(start + 2, cursor).replace("_", ""), 16);
             }
             digits();
@@ -379,8 +400,32 @@ final class ClsExpression {
                 if (cursor < source.length() && (source.charAt(cursor) == '-' || source.charAt(cursor) == '+')) cursor++;
                 digits();
             }
-            String value = source.substring(start, cursor).replace("_", "");
-            if (value.indexOf('.') >= 0 || value.indexOf('e') >= 0 || value.indexOf('E') >= 0) {
+            // One bounds scan decides the shape the substring copy used
+            // to: floating (dot or exponent marker) and whether any
+            // underscore needs stripping. A plain integer then parses
+            // from its bounds with no copy at all; a floating literal
+            // still needs its string for Double, but only pays the
+            // strip when an underscore is actually present.
+            boolean floating = false;
+            boolean underscore = false;
+            for (int i = start; i < cursor; i++) {
+                char c = source.charAt(i);
+                if (c == '.' || c == 'e' || c == 'E') floating = true;
+                else if (c == '_') underscore = true;
+            }
+            if (!floating && !underscore) {
+                try {
+                    return Long.parseLong(source, start, cursor, 10);
+                } catch (NumberFormatException overflow) {
+                    // Digits alone reach here, so only overflow: restore
+                    // the substring parse's message wording.
+                    throw new NumberFormatException(
+                            "For input string: \"" + source.substring(start, cursor) + "\"");
+                }
+            }
+            String value = source.substring(start, cursor);
+            if (underscore) value = value.replace("_", "");
+            if (floating) {
                 return number(Double.valueOf(value));
             }
             return Long.valueOf(value);
