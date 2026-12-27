@@ -185,25 +185,25 @@ final class ClsScreen {
             else root = settings.random().get(ThreadLocalRandom.current().nextInt(settings.random().size()));
         }
         JsonObject data;
+        String rootIdentity = null;
         if (List.of("sample/default", "sample/white", "sample/scrolling", "sample/slideshow").contains(root)) {
             data = readJson(PRESET).getAsJsonObject();
             if (root.equals("sample/scrolling")) {
                 data.add("factories", readJson(SCROLLING));
             }
         } else {
-            String definition;
-            if (root.startsWith("config/")) {
-                definition = assets.text(ClsAssets.NAMESPACE, "config/" + root.substring(7) + ".json");
-            } else {
-                definition = reference(assets, "config", root);
-            }
-            if (definition == null) throw new IOException("missing screen " + root);
-            data = readJson(definition).getAsJsonObject();
+            Resolved resolved = root.startsWith("config/")
+                    ? resolved(assets, ClsAssets.NAMESPACE, "config/" + root.substring(7) + ".json")
+                    : resolveReference(assets, "config", root);
+            if (resolved == null) throw new IOException("missing screen " + root);
+            rootIdentity = resolved.identity();
+            data = readJson(resolved.text()).getAsJsonObject();
         }
-        return new ClsScreen(assets, data, root, language);
+        return new ClsScreen(assets, data, root, rootIdentity, language);
     }
 
-    private ClsScreen(ClsAssets assets, JsonObject data, String root, String language) throws IOException {
+    private ClsScreen(ClsAssets assets, JsonObject data, String root, String rootIdentity,
+            String language) throws IOException {
         this.assets = assets;
         boolean white = root.equals("sample/white");
         this.background = white ? Color.WHITE : Color.BLACK;
@@ -211,7 +211,9 @@ final class ClsScreen {
             data.getAsJsonArray("renders").get(0).getAsJsonObject().addProperty("colour", "0xff222222");
         }
         checkIsReloading(data);
-        data = mergeConfigParent(data, new HashSet<>(), 0);
+        Set<String> seen = new HashSet<>();
+        if (rootIdentity != null) seen.add(rootIdentity);
+        data = mergeConfigParent(data, seen, 0);
         readDefinitions(data.get("constants"), true);
         readDefinitions(data.get("variables"), false);
         readFunctions(data.get("functions"));
@@ -506,7 +508,12 @@ final class ClsScreen {
      * same-named parent entry. Parents may themselves declare a parent.
      * A missing, invalid, cyclic or over-deep parent is named in a
      * warning and skipped, leaving the child config to load on its own
-     * instead of the parent being silently ignored.
+     * instead of the parent being silently ignored. Cycles are keyed
+     * by the resolved reference identity (namespace and path), seeded
+     * with the root config, so alias spellings of a config already in
+     * the chain ({@code example}, {@code config/example},
+     * {@code customloadingscreen:example}) are refused before merging
+     * instead of duplicating its renders and factories.
      */
     private JsonObject mergeConfigParent(JsonObject data, Set<String> seen, int depth) {
         JsonElement parent = data.get("parent");
@@ -516,18 +523,22 @@ final class ClsScreen {
             return withoutParent(data);
         }
         String ref = parent.getAsString();
-        if (depth >= MAX_CONFIG_PARENTS || !seen.add(ref)) {
+        if (depth >= MAX_CONFIG_PARENTS) {
             warn("config parent cycle or chain too deep: " + ref);
             return withoutParent(data);
         }
         JsonObject parentData;
         try {
-            String definition = configReference(ref);
-            if (definition == null) {
+            Resolved resolved = configReference(ref);
+            if (resolved == null) {
                 warn("missing config parent: " + ref);
                 return withoutParent(data);
             }
-            parentData = readJson(definition).getAsJsonObject();
+            if (!seen.add(resolved.identity())) {
+                warn("config parent cycle or chain too deep: " + ref);
+                return withoutParent(data);
+            }
+            parentData = readJson(resolved.text()).getAsJsonObject();
         } catch (IOException | RuntimeException error) {
             warn("config parent " + ref + " ignored: " + error.getMessage());
             return withoutParent(data);
@@ -571,28 +582,54 @@ final class ClsScreen {
     }
 
     /** A Config reference: {@code config/} and {@code sample/} prefixes, else the config folder. */
-    private String configReference(String ref) throws IOException {
+    private Resolved configReference(String ref) throws IOException {
         if (ref.startsWith("config/")) {
-            return assets.text(ClsAssets.NAMESPACE, "config/" + ref.substring("config/".length()) + ".json");
+            return resolved(assets, ClsAssets.NAMESPACE,
+                    "config/" + ref.substring("config/".length()) + ".json");
         }
         if (ref.startsWith("sample/")) {
-            return assets.text(ClsAssets.NAMESPACE,
+            return resolved(assets, ClsAssets.NAMESPACE,
                     "sample/config/" + ref.substring("sample/".length()) + ".json");
         }
-        return reference(assets, "config", ref);
+        return resolveReference(assets, "config", ref);
+    }
+
+    /** A resolved reference: its canonical identity beside the text it read. */
+    private record Resolved(String identity, String text) {}
+
+    private static Resolved resolved(ClsAssets assets, String namespace, String path) throws IOException {
+        String text = assets.text(namespace, path);
+        // ClsAssets lowercases the namespace ASCII-only before lookup, so
+        // the identity folds it the same way; the path stays case-sensitive.
+        return text == null ? null : new Resolved(asciiLower(namespace) + ":" + path, text);
+    }
+
+    private static String asciiLower(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            out.append(c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c);
+        }
+        return out.toString();
     }
 
     private static String reference(ClsAssets assets, String folder, String name) throws IOException {
+        Resolved resolved = resolveReference(assets, folder, name);
+        return resolved == null ? null : resolved.text();
+    }
+
+    private static Resolved resolveReference(ClsAssets assets, String folder, String name) throws IOException {
         String namespace = ClsAssets.NAMESPACE;
         int colon = name.indexOf(':');
         if (colon >= 0) {
             namespace = name.substring(0, colon);
             name = name.substring(colon + 1);
         }
-        String result = assets.text(namespace, folder + "/" + name + ".json");
+        Resolved result = resolved(assets, namespace, folder + "/" + name + ".json");
         if (result == null && colon < 0 && name.indexOf('/') >= 0) {
             int slash = name.indexOf('/');
-            result = assets.text(name.substring(0, slash), folder + "/" + name.substring(slash + 1) + ".json");
+            result = resolved(assets, name.substring(0, slash),
+                    folder + "/" + name.substring(slash + 1) + ".json");
         }
         return result;
     }
