@@ -152,8 +152,12 @@ class CallbackDescriptorsTest {
         assertSame(GlTrampolines.GlTrampolineI.class, GlTrampolines.trampolineType(new byte[0]));
         assertSame(GlTrampolines.GlTrampolineI.class, GlTrampolines.trampolineType(
                 new byte[] {GlFunctionTable.A_INT, GlFunctionTable.A_LONG, GlFunctionTable.A_PTR}));
+        assertSame(GlTrampolines.GlTrampolineIntFloatI.class, GlTrampolines.trampolineType(
+                new byte[] {GlFunctionTable.A_INT, GlFunctionTable.A_FLOAT}),
+                "an int-then-float row needs the mixed SAM so the FFM upcall keeps the GP/SSE order");
         assertSame(GlTrampolines.GlTrampolineFloatI.class, GlTrampolines.trampolineType(
-                new byte[] {GlFunctionTable.A_INT, GlFunctionTable.A_FLOAT}));
+                new byte[] {GlFunctionTable.A_FLOAT, GlFunctionTable.A_INT}),
+                "the mixed SAM is specific to the int-first shape");
         assertSame(GlTrampolines.GlTrampolineDoubleI.class, GlTrampolines.trampolineType(
                 new byte[] {GlFunctionTable.A_FLOAT, GlFunctionTable.A_DOUBLE}),
                 "a double anywhere outranks floats - the upcall must declare it");
@@ -161,7 +165,8 @@ class CallbackDescriptorsTest {
 
     @Test
     void descriptorHoldersAreVolatileLazyFields() throws Exception {
-        for (String holder : new String[] {"uniformDescriptor", "float4Descriptor", "double1Descriptor"}) {
+        for (String holder : new String[] {"uniformDescriptor", "float4Descriptor", "intFloatDescriptor",
+                "double1Descriptor"}) {
             java.lang.reflect.Field field = GlTrampolines.class.getDeclaredField(holder);
             assertEquals(Callback.Descriptor.class, field.getType(), holder);
             assertTrue(java.lang.reflect.Modifier.isPrivate(field.getModifiers()), holder);
@@ -173,6 +178,8 @@ class CallbackDescriptorsTest {
         }
         assertSame(GlTrampolines.uniformDescriptor(), GlTrampolines.uniformDescriptor(),
                 "the uniform descriptor is built once and then reused");
+        assertSame(GlTrampolines.intFloatDescriptor(), GlTrampolines.intFloatDescriptor(),
+                "the mixed int/float descriptor is built once and then reused");
     }
 
     @Test
@@ -229,7 +236,8 @@ class CallbackDescriptorsTest {
         assertTrue(!code.contains("static {"),
                 "GlTrampolines must not gain a static initializer: descriptor work at class-init time "
                         + "poisons the class for the whole launch when it fails");
-        for (String holder : new String[] {"uniformDescriptor", "float4Descriptor", "double1Descriptor"}) {
+        for (String holder : new String[] {"uniformDescriptor", "float4Descriptor", "intFloatDescriptor",
+                "double1Descriptor"}) {
             assertTrue(code.contains("Callback.Descriptor " + holder + ";"),
                     "holder " + holder + " must be declared without an initializer (built lazily)");
             assertTrue(!code.contains("Callback.Descriptor " + holder + " ="),
