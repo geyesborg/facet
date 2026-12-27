@@ -180,6 +180,74 @@ class LoadingFramePresenterPostAcquireFailureTest {
                 "stopBackground drains the queue before deleting the poisoned presenter");
     }
 
+    @Test
+    void terminalPoisonedFailureStillRequestsSwapchainRetirement() throws IOException {
+        String surface = surfaceSource();
+        int retire = surface.indexOf("private long retirePoisonedBackground(");
+        int retireEnd = surface.indexOf("\n    /**", retire);
+        assertTrue(retire >= 0 && retireEnd > retire, "the retirement helper is present");
+        String helper = surface.substring(retire, retireEnd);
+        int stale = helper.indexOf("this.backgroundStale = true;");
+        int bound = helper.indexOf("if (++this.backgroundPoisonFailures >= MAX_BACKGROUND_FAILURES)");
+        int failure = helper.indexOf("this.backgroundFailure = error;");
+        assertTrue(stale >= 0 && bound > stale,
+                "every poisoned retirement - including the terminal fallback - marks the swapchain stale");
+        assertTrue(failure > bound,
+                "the terminal branch still records the worker failure at the bound");
+        int requestStart = surface.indexOf("private void requestBackgroundRetirement(");
+        int requestEnd = surface.indexOf("\n    /**", requestStart);
+        assertTrue(requestStart > retire && requestEnd > requestStart,
+                "the client-thread retirement helper is present");
+        String request = surface.substring(requestStart, requestEnd);
+        assertTrue(request.contains("if (live != null) live.noteLoadingRebuildNeeded();"),
+                "the live swapchain is asked to rebuild when the next tick observes the verdict");
+        assertTrue(request.contains("this.backgroundSwapchain.noteLoadingRebuildNeeded();"),
+                "the swapchain that fed the poisoned presenter is asked to rebuild even without a live argument");
+        assertTrue(request.contains("this.backgroundStale = false;"),
+                "the retirement request consumes the stale verdict once");
+        int stop = surface.indexOf("void stopBackground() {");
+        int stopEnd = surface.indexOf("\n    private void refuseBackground(", stop);
+        assertTrue(stop > requestStart && stopEnd > stop, "stopBackground is present");
+        String stopBody = surface.substring(stop, stopEnd);
+        int waitIdle = stopBody.indexOf("queueAccess().waitIdle(");
+        int delete = stopBody.indexOf("presenter.delete();");
+        int retirement = stopBody.lastIndexOf("requestBackgroundRetirement(null)");
+        assertTrue(waitIdle >= 0 && delete > waitIdle && retirement > delete,
+                "the stale verdict is consumed after the worker stopped and the presenter is deleted");
+        int show = surface.indexOf("boolean showInBackground(");
+        int showEnd = surface.indexOf("\n    private VulkanContext backgroundContext;", show);
+        assertTrue(show >= 0 && showEnd > show, "showInBackground is present");
+        String showBody = surface.substring(show, showEnd);
+        assertTrue(showBody.contains("this.backgroundSwapchain = swapchain;"),
+                "the presenter's swapchain is remembered for finish/delete retirement");
+        assertTrue(showBody.contains("requestBackgroundRetirement(live);"),
+                "the next tick consumes the stale verdict through the retirement helper");
+        int failureBranch = showBody.indexOf("Throwable failure = this.backgroundFailure;");
+        int refuse = showBody.indexOf("refuseBackground(\"the present worker failed: \" + failure);",
+                failureBranch);
+        assertTrue(refuse > failureBranch,
+                "a terminal failure refuses the worker through the path that consumes the stale verdict");
+    }
+
+    @Test
+    void finishAndDeleteConsumeAPendingPoisonedRetirementBeforeTheNextTick() throws IOException {
+        String surface = surfaceSource();
+        int finish = surface.indexOf("public void finish(BooleanSupplier settleGpu) {");
+        int finishEnd = surface.indexOf("\n    /**", finish);
+        assertTrue(finish >= 0 && finishEnd > finish, "finish is present");
+        assertTrue(surface.substring(finish, finishEnd).contains("stopBackground();"),
+                "finish stops the worker through the path that retires the poisoned swapchain");
+        int delete = surface.indexOf("public void delete() {");
+        assertTrue(delete > finish, "delete is present");
+        assertTrue(surface.substring(delete).contains("stopBackground();"),
+                "delete stops the worker through the path that retires the poisoned swapchain");
+        int stop = surface.indexOf("void stopBackground() {");
+        int stopEnd = surface.indexOf("\n    private void refuseBackground(", stop);
+        String stopBody = surface.substring(stop, stopEnd);
+        assertTrue(stopBody.contains("requestBackgroundRetirement(null);"),
+                "stopBackground consumes a pending stale verdict before finish/delete drops the presenter");
+    }
+
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
     private static Path findRepoFile(String repoRelative) {
         Path direct = Paths.get(repoRelative);
