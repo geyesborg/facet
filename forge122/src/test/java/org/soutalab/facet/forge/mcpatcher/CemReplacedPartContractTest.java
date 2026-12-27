@@ -1,9 +1,10 @@
 package org.soutalab.facet.forge.mcpatcher;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.ref.WeakReference;
@@ -73,7 +74,12 @@ class CemReplacedPartContractTest {
     }
 
     private static boolean drawsNothing(ModelRenderer part) {
-        return part.cubeList.stream().allMatch(CemAdditiveGeometry.HiddenBox.class::isInstance);
+        return drawn(part).isEmpty();
+    }
+
+    private static List<ModelBox> drawn(ModelRenderer part) {
+        return part.cubeList.stream()
+                .filter(cube -> !(cube instanceof CemAdditiveGeometry.HiddenBox)).toList();
     }
 
     @Test
@@ -85,21 +91,23 @@ class CemReplacedPartContractTest {
         ModelRenderer arms = part(parts, "arms");
         ModelRenderer body = part(parts, "body");
         List<ModelBox> armCubes = new ArrayList<>(arms.cubeList);
+        List<ModelBox> headCubes = new ArrayList<>(head.cubeList);
 
         attach(model, "villager", VILLAGER);
 
-        assertTrue(drawsNothing(head));
-        assertTrue(drawsNothing(arms));
+        assertEquals(2, drawn(head).size(), "the custom head and its brim");
+        assertEquals(1, drawn(arms).size(), "the custom arms");
+        assertTrue(drawn(head).stream().noneMatch(headCubes::contains));
+        assertTrue(drawn(arms).stream().noneMatch(armCubes::contains));
         assertFalse(drawsNothing(body), "the pack names no body, so it stays");
         assertFalse(nose.isHidden, "the nose is a part of its own under the head");
         assertFalse(drawsNothing(nose));
-        assertSame(nose, head.childModels.get(0));
-        assertEquals("new_head", head.childModels.get(1).boxName);
-        assertEquals("new_arms", arms.childModels.get(0).boxName,
-                "the custom arms hang on the vanilla arms, so the game still poses them");
+        assertEquals(List.of(nose), head.childModels,
+                "still pieces are part of the head itself, not extra parts to replay");
+        assertNull(arms.childModels);
 
         // LayerArrow reads a random cube's extents: a hidden cube keeps them.
-        assertEquals(armCubes.size(), arms.cubeList.size());
+        assertEquals(armCubes.size() + 1, arms.cubeList.size());
         for (int i = 0; i < armCubes.size(); i++) {
             assertEquals(armCubes.get(i).posX1, arms.cubeList.get(i).posX1);
             assertEquals(armCubes.get(i).posY2, arms.cubeList.get(i).posY2);
@@ -177,9 +185,54 @@ class CemReplacedPartContractTest {
                     { "part": "right_leg", "id": "third", "attach": true, %1$s } ] }
                 """.formatted("\"boxes\": [ { \"coordinates\": [0, 0, 0, 2, 2, 2],"
                         + " \"textureOffset\": [0, 0] } ]"));
-        assertTrue(drawsNothing(leg));
-        assertEquals(List.of("second", "third"),
+        assertEquals(1, drawn(leg).size(), "only the replacement, not the first entry's tree");
+        assertEquals(List.of("third"),
                 leg.childModels.stream().map(child -> child.boxName).toList());
+    }
+
+    @Test
+    void anAnimatedPieceStaysAPartOfItsOwnAndCarriesItsStillChildren() {
+        ModelVillager model = new ModelVillager(0.0f);
+        ModelRenderer head = part(parts(model, "villager"), "head");
+        attach(model, "villager", VILLAGER.replace("\"id\": \"new_head\",",
+                "\"id\": \"new_head\", \"animations\": [ { \"this.ry\": \"age\" } ],"));
+        assertTrue(drawsNothing(head));
+        ModelRenderer custom = head.childModels.get(1);
+        assertEquals("new_head", custom.boxName);
+        assertEquals(2, custom.cubeList.size(), "the brim is still, so it joins the head piece");
+        assertNull(custom.childModels);
+    }
+
+    /** x turn, y turn, z turn, then shift: a corner lands where nested renderers would put it. */
+    @Test
+    void stillPiecesLandWhereTheirPartsWouldHavePutThem() throws Exception {
+        ModelVillager model = new ModelVillager(0.0f);
+        ModelRenderer head = part(parts(model, "villager"), "head");
+        attach(model, "villager", """
+                { "models": [ { "part": "head", "id": "a", "translate": [1, 2, 3],
+                    "rotate": [0, 0, 90],
+                    "submodels": [ { "id": "b", "translate": [10, 0, 0], "rotate": [90, 90, 0],
+                        "boxes": [ { "coordinates": [0, 0, 0, 1, 2, 3],
+                                     "textureOffset": [0, 0] } ] } ] } ] }
+                """);
+        ModelBox cube = drawn(head).get(0);
+        // Corner (1, 2, 3): x turn (1, -3, 2), y turn (2, -3, -1), shift (12, -3, -1),
+        // z turn (3, 12, -1), shift (4, 14, 2). Corner (0, 0, 0): (10, 0, 0), (0, 10, 0), (1, 12, 3).
+        double[] low = {Double.MAX_VALUE, Double.MAX_VALUE, Double.MAX_VALUE};
+        double[] high = {-Double.MAX_VALUE, -Double.MAX_VALUE, -Double.MAX_VALUE};
+        for (TexturedQuad quad : quads(cube)) {
+            for (PositionTextureVertex vertex : quad.vertexPositions) {
+                double[] at = {vertex.vector3D.x, vertex.vector3D.y, vertex.vector3D.z};
+                for (int axis = 0; axis < 3; axis++) {
+                    low[axis] = Math.min(low[axis], at[axis]);
+                    high[axis] = Math.max(high[axis], at[axis]);
+                }
+            }
+        }
+        assertArrayEquals(new double[] {1, 12, 2}, low, 1e-6);
+        assertArrayEquals(new double[] {4, 14, 3}, high, 1e-6);
+        assertEquals(1.0f, cube.posX1, 1e-6f);
+        assertEquals(14.0f, cube.posY2, 1e-6f);
     }
 
     /**
@@ -191,7 +244,7 @@ class CemReplacedPartContractTest {
         ModelVillager model = new ModelVillager(0.0f);
         ModelRenderer head = part(parts(model, "villager"), "head");
         attach(model, "villager", VILLAGER);
-        ModelBox custom = head.childModels.get(1).cubeList.get(0);
+        ModelBox custom = drawn(head).get(0);
         ModelRenderer plain = new ModelRenderer(new ModelVillager(0.0f), 0, 0)
                 .setTextureSize(64, 64);
         ModelBox vanilla = new ModelBox(plain, 0, 0, -4.0f, -8.0f, -4.0f, 8, 8, 8, 0.0f);

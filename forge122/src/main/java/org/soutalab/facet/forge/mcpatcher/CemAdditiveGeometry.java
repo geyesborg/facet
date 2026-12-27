@@ -3,6 +3,7 @@ package org.soutalab.facet.forge.mcpatcher;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
@@ -40,6 +41,11 @@ import org.soutalab.facet.core.cem.CemVariableType;
  * taken cube is swapped for a {@link HiddenBox} of the same extents: it draws nothing,
  * while consumers that pick a cube to read its position, such as LayerArrow, still
  * find one.</p>
+ *
+ * <p>Under a replacing entry, a custom subtree no animation moves is baked: its boxes
+ * go straight into the cube list of the part above it, turned and shifted into place.
+ * A part is one display list replay per entity per frame, so a still replacement draws
+ * with as many replays as the vanilla part it stands in for.</p>
  *
  * <p>Geometry rides the vanilla model tree: each drawn entry's custom part tree
  * becomes {@link ModelRenderer} children of the vanilla part renderer, built
@@ -164,12 +170,17 @@ public final class CemAdditiveGeometry {
             if (vanilla == null) {
                 continue;
             }
-            if (program.replacesVanillaPart(entry)) {
+            boolean replaces = program.replacesVanillaPart(entry);
+            if (replaces) {
                 takeAway(vanilla, vanillaParts, replaced);
             }
             // A later replacement of the same part drops what this entry would add.
             if (!program.drawsAnyGeometry(entry, entry.customPart())
                     || replacedLater(program, entries, i, vanilla, vanillaParts)) {
+                continue;
+            }
+            if (replaces && still(program, entry.customPart())) {
+                bake(model, program, entry, entry.customPart(), vanilla.cubeList);
                 continue;
             }
             ModelRenderer root = buildPart(model, program, entry, entry.customPart(),
@@ -309,9 +320,8 @@ public final class CemAdditiveGeometry {
         }
         ModelRenderer part = replaced.part().get();
         if (part != null) {
-            // A cube something else added while the part was replaced stays.
-            part.cubeList.removeIf(HiddenBox.class::isInstance);
-            part.cubeList.addAll(0, replaced.cubes());
+            part.cubeList.clear();
+            part.cubeList.addAll(replaced.cubes());
             recompile(part);
         }
     }
@@ -353,12 +363,13 @@ public final class CemAdditiveGeometry {
         renderer.textureHeight = part.textureHeight();
         slots.add(part.index());
         renderers.add(new WeakReference<>(renderer));
-        if (program.drawsCustomGeometry(entry, part)) {
-            for (CemBox box : part.boxes()) {
-                renderer.cubeList.add(boxCube(renderer, part, box));
-            }
-            for (CemSprite sprite : part.sprites()) {
-                renderer.cubeList.add(spriteCube(renderer, part, sprite));
+        addCubes(renderer, program, entry, part, renderer.cubeList);
+        boolean replaces = program.replacesVanillaPart(entry);
+        for (CemPart child : part.submodels()) {
+            if (replaces && still(program, child)) {
+                bake(model, program, entry, child, renderer.cubeList);
+            } else {
+                renderer.addChild(buildPart(model, program, entry, child, slots, renderers));
             }
         }
         if (renderer.cubeList.isEmpty()) {
@@ -366,10 +377,109 @@ public final class CemAdditiveGeometry {
             // at random and then picks a cube: a cubeless transform node must not be there.
             model.boxList.remove(renderer);
         }
-        for (CemPart child : part.submodels()) {
-            renderer.addChild(buildPart(model, program, entry, child, slots, renderers));
-        }
         return renderer;
+    }
+
+    /**
+     * Whether nothing moves {@code part} or anything below it, so its transform is the
+     * authored one for good. An offset is in blocks, not model units, and is left to the
+     * renderer.
+     */
+    private static boolean still(CemProgram program, CemPart part) {
+        if (program.animates(part.index())
+                || part.offsetX() != 0.0f || part.offsetY() != 0.0f || part.offsetZ() != 0.0f) {
+            return false;
+        }
+        for (CemPart child : part.submodels()) {
+            if (!still(program, child)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Adds the cubes of {@code part} and all below it to {@code out}, placed by its transform. */
+    private static void bake(ModelBase model, CemProgram program, CemModelEntry entry,
+            CemPart part, List<ModelBox> out) {
+        // The cubes take their sheet size from a renderer of the part's own.
+        ModelRenderer sheet = new ModelRenderer(model, part.id());
+        model.boxList.remove(sheet);
+        sheet.textureWidth = part.textureWidth();
+        sheet.textureHeight = part.textureHeight();
+        List<ModelBox> cubes = new ArrayList<>();
+        addCubes(sheet, program, entry, part, cubes);
+        for (CemPart child : part.submodels()) {
+            bake(model, program, entry, child, cubes);
+        }
+        if (part.translateX() != 0.0f || part.translateY() != 0.0f || part.translateZ() != 0.0f
+                || part.rotateX() != 0.0f || part.rotateY() != 0.0f || part.rotateZ() != 0.0f) {
+            for (ModelBox cube : cubes) {
+                place(cube, part);
+            }
+        }
+        out.addAll(cubes);
+    }
+
+    /** Moves a cube by a part's transform in {@link ModelRenderer}'s order: x, y, z turn, shift. */
+    private static void place(ModelBox cube, CemPart part) {
+        double[] low = new double[3];
+        double[] high = new double[3];
+        Arrays.fill(low, Double.POSITIVE_INFINITY);
+        Arrays.fill(high, Double.NEGATIVE_INFINITY);
+        for (TexturedQuad quad : quadsOf(cube)) {
+            PositionTextureVertex[] vertices = quad.vertexPositions;
+            for (int i = 0; i < vertices.length; i++) {
+                Vec3d at = placed(vertices[i].vector3D, part);
+                vertices[i] = new PositionTextureVertex(at,
+                        vertices[i].texturePositionX, vertices[i].texturePositionY);
+                double[] axes = {at.x, at.y, at.z};
+                for (int axis = 0; axis < 3; axis++) {
+                    low[axis] = Math.min(low[axis], axes[axis]);
+                    high[axis] = Math.max(high[axis], axes[axis]);
+                }
+            }
+        }
+        // The public corners follow, for consumers that read a cube's extents.
+        Field[] fields = posFields();
+        try {
+            for (int axis = 0; axis < 3; axis++) {
+                fields[axis].setFloat(cube, clampToFloat(low[axis]));
+                fields[axis + 3].setFloat(cube, clampToFloat(high[axis]));
+            }
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException("ModelBox position metadata write failed", e);
+        }
+    }
+
+    private static Vec3d placed(Vec3d at, CemPart part) {
+        double sin = Math.sin(part.rotateX());
+        double cos = Math.cos(part.rotateX());
+        double x = at.x;
+        double y = at.y * cos - at.z * sin;
+        double z = at.y * sin + at.z * cos;
+        sin = Math.sin(part.rotateY());
+        cos = Math.cos(part.rotateY());
+        double turned = x * cos + z * sin;
+        z = z * cos - x * sin;
+        x = turned;
+        sin = Math.sin(part.rotateZ());
+        cos = Math.cos(part.rotateZ());
+        turned = x * cos - y * sin;
+        y = x * sin + y * cos;
+        return new Vec3d(turned + part.translateX(), y + part.translateY(), z + part.translateZ());
+    }
+
+    private static void addCubes(ModelRenderer renderer, CemProgram program,
+            CemModelEntry entry, CemPart part, List<ModelBox> out) {
+        if (!program.drawsCustomGeometry(entry, part)) {
+            return;
+        }
+        for (CemBox box : part.boxes()) {
+            out.add(boxCube(renderer, part, box));
+        }
+        for (CemSprite sprite : part.sprites()) {
+            out.add(spriteCube(renderer, part, sprite));
+        }
     }
 
     private static ModelBox boxCube(ModelRenderer renderer, CemPart part, CemBox box) {
@@ -644,11 +754,7 @@ public final class CemAdditiveGeometry {
             float x, float width, double minX, double maxX,
             float y, float height, double minY, double maxY,
             float z, float depth, double minZ, double maxZ) {
-        Field[] fields = posFields;
-        if (fields == null) {
-            fields = resolvePosFields();
-            posFields = fields;
-        }
+        Field[] fields = posFields();
         try {
             // Order matches resolvePosFields: posX1, posY1, posZ1, posX2, posY2, posZ2.
             setAxisPos(cube, fields[0], fields[3], x, width, minX, maxX);
@@ -684,6 +790,15 @@ public final class CemAdditiveGeometry {
             return -Float.MAX_VALUE;
         }
         return (float) value;
+    }
+
+    private static Field[] posFields() {
+        Field[] fields = posFields;
+        if (fields == null) {
+            fields = resolvePosFields();
+            posFields = fields;
+        }
+        return fields;
     }
 
     private static Field[] resolvePosFields() {
