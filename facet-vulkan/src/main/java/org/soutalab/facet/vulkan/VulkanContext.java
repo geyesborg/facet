@@ -246,6 +246,11 @@ public final class VulkanContext {
     // Once the driver reports device loss, even fence reset/destroy can crash natively.
     // Deliberately leak device-owned handles until the failed process exits.
     private volatile boolean deviceLost;
+    // Set when delete() could not confirm the queue idle and therefore left the device and its
+    // children to process teardown. A repeated delete() must not retry: the deferred submissions
+    // were already released as held, so a second teardown could destroy the pools and the device
+    // while the queue still owns that work.
+    private volatile boolean teardownDeferred;
     private VkQueue queue;
     private final org.soutalab.facet.vulkan.hal.QueueAccess queueAccess =
             new org.soutalab.facet.vulkan.hal.QueueAccess(FacetWindow::sdlPumpEvents);
@@ -5944,12 +5949,17 @@ public final class VulkanContext {
     }
 
     /**
-     * Destroys the command pool, the staging buffer, the device and the instance. Safe to call more than once, and
-     * safe to call on a context whose creation failed halfway through.
+     * Destroys the command pool, the staging buffer, the device and the instance. A teardown drain that cannot
+     * confirm the queue is idle leaves the device and its children to the process teardown instead of freeing them
+     * while the queue may still use them. Safe to call more than once, and safe to call on a context whose creation
+     * failed halfway through.
      * <p>
      * Render thread only.
      */
     public void delete() {
+        if (this.teardownDeferred) {
+            return;
+        }
         closeAsyncPresentSubmitter();
         if (this.deviceLost) {
             // Let the OS reclaim native resources when the process exits. A
@@ -6049,9 +6059,9 @@ public final class VulkanContext {
                 this.readbackQuarantine.releaseAll(this.device);
                 // The retire queue's share of this device, drained at the same point and for the same reason: the
                 // wait above confirmed this device is idle, and this is the last moment its queued destructions
-                // can legally run - after vkDestroyDevice below, an entry left queued would be executed by a
-                // successor backend's drain against a dead handle (L06-01/BH10-09). Only this device's entries
-                // are drained; another live device's entries are not this wait's to release.
+                // can legally run - after vkDestroyDevice on the confirmed path, an entry left queued would be
+                // executed by a successor backend's drain against a dead handle (L06-01/BH10-09). Only this
+                // device's entries are drained; another live device's entries are not this wait's to release.
                 int drainedRetirements = VulkanRetireQueue.flushFor(deviceHandle);
                 if (drainedRetirements > 0) {
                     System.out.println("[Facet] FACET_TEARDOWN destroyed " + drainedRetirements
@@ -6132,10 +6142,11 @@ public final class VulkanContext {
             } else {
                 this.deferredHeldAtTeardown = this.deferredSubmits.size();
                 this.deferredSubmits.clear();
-                // The wait did not confirm idle, so this device's queued destructions may not run - and the
-                // device is destroyed below regardless, so they never legally can. They are dropped and counted,
-                // the same disposition as the held deferred submissions above, rather than left in the static
-                // queue for a successor backend's drain to execute against the dead handle (L06-01/BH10-09).
+                // The wait did not confirm idle, so this device's queued destructions may not run. The device
+                // and its children are left to the process teardown by the gate below, so these entries can
+                // never legally run either; they are dropped and counted, the same disposition as the held
+                // deferred submissions above, rather than left in the static queue for a successor backend's
+                // drain to execute against the abandoned handle (L06-01/BH10-09).
                 int droppedRetirements = VulkanRetireQueue.dropFor(deviceHandle);
                 if (droppedRetirements > 0) {
                     System.out.println("[Facet] FACET_TEARDOWN " + droppedRetirements
@@ -6160,20 +6171,56 @@ public final class VulkanContext {
                 this.vanillaPostTeardown.run();
                 this.vanillaPostTeardown = null;
             }
-            for (int i = 0; i < this.idleDeferredFenceCount; i++) {
-                vkDestroyFence(this.device, this.idleDeferredFences[i], null);
+            if (!ringDrained) {
+                // The post-flush drain did not confirm the queue is idle: the idle deferred fences,
+                // bindless binding, shared quad index buffer, staging backings, upload ring, command
+                // pools, slab allocators, frame-linear ring, frame timeline and the logical device
+                // are all resources the queue may still be executing against, so destroying any of
+                // them is the VUID use-after-free the gates above prevent. Leave them to the process
+                // teardown, the same disposition as the held deferred submissions; the instance is
+                // left alive too because the device is still its child.
+                //
+                // savePipelineCache() did not run, so the pipeline cache handle is still in the
+                // static per-device registry: drop the entry rather than let a successor device
+                // reusing this address be served this abandoned cache (BH10-06). Retirements queued
+                // since the earlier flush cannot legally run against the abandoned device either;
+                // drop them so no static queue entry survives the teardown (L06-01/BH10-09).
+                dropPipelineCache(deviceHandle);
+                int droppedRetirements = VulkanRetireQueue.dropFor(deviceHandle);
+                if (droppedRetirements > 0) {
+                    System.out.println("[Facet] FACET_TEARDOWN " + droppedRetirements
+                            + " retired destruction(s) of this device were NOT executed (the teardown"
+                            + " drain did not confirm idle) and were dropped; the resources are left to"
+                            + " the process teardown");
+                }
+                // These handles belong to the abandoned device: release the list without freeing
+                // them so a later context teardown on another device can never free them against
+                // its own handle.
+                EXPERIMENT_BALLAST.clear();
+                System.out.println("[Facet] FACET_TEARDOWN the idle deferred fences, bindless binding,"
+                        + " shared quad index buffer, staging backings, upload ring, command pools,"
+                        + " slab allocators, frame linear ring, frame timeline and device are NOT"
+                        + " destroyed (the teardown drain did not confirm idle); they are left to the"
+                        + " process teardown");
+                this.teardownDeferred = true;
+                return;
             }
-            this.idleDeferredFenceCount = 0;
             // The bindless binding dies before the shared quad index buffer and the frame-linear ring
-            // (plan section 2.1's fixed order). The whole group - bindless, quad index, both staging
-            // backings and the upload ring - is gated on ringDrained, the one confirmation that
-            // postdates the teardown flush: queued submissions read the staging bytes and the ring,
-            // so destroying any of them on an unconfirmed drain is the use-after-free the ring's own
-            // gate exists to prevent (DS audit L-4: the staging destroys used to run ungated, beside
-            // a comment claiming an idle confirmation that only ringDrained establishes). When the
-            // drain did not confirm, the group is left to the process teardown, the same disposition
-            // as the held deferred submissions above; the device is destroyed below regardless.
+            // (plan section 2.1's fixed order). The whole group - idle deferred fences, bindless,
+            // quad index, both staging backings and the upload ring - is gated on ringDrained, the
+            // one confirmation that postdates the teardown flush: queued submissions read the staging
+            // bytes and the ring, so destroying any of them on an unconfirmed drain is the
+            // use-after-free the ring's own gate exists to prevent (DS audit L-4: the staging
+            // destroys used to run ungated, beside a comment claiming an idle confirmation that only
+            // ringDrained establishes). The rest of the device's children - pipeline cache, command
+            // pools, slab allocators, frame ring, timeline and the device itself - live behind the
+            // same confirmed drain; the guard above leaves them to the process teardown when it
+            // does not confirm.
             if (ringDrained) {
+                for (int i = 0; i < this.idleDeferredFenceCount; i++) {
+                    vkDestroyFence(this.device, this.idleDeferredFences[i], null);
+                }
+                this.idleDeferredFenceCount = 0;
                 if (this.bindlessBinding != null) {
                     this.bindlessBinding.delete();
                     this.bindlessBinding = null;
@@ -6185,63 +6232,59 @@ public final class VulkanContext {
                 destroyStaging();
                 destroyTextureStagingBacking();
                 destroyUploadRing();
-            } else {
-                System.out.println("[Facet] FACET_TEARDOWN the bindless binding, shared quad index"
-                        + " buffer, staging backings and upload ring are NOT destroyed (the teardown"
-                        + " drain did not confirm idle); they are left to the process teardown");
-            }
-            savePipelineCache();
-            for (Long ballast : EXPERIMENT_BALLAST) {
-                freeMemory(this.device, ballast.longValue());
-            }
-            EXPERIMENT_BALLAST.clear();
-            for (CommandLane lane : this.commandLanes) {
-                if (lane.pool != this.commandPool) {
-                    vkDestroyCommandPool(this.device, lane.pool, null);
+                savePipelineCache();
+                for (Long ballast : EXPERIMENT_BALLAST) {
+                    freeMemory(this.device, ballast.longValue());
                 }
+                EXPERIMENT_BALLAST.clear();
+                for (CommandLane lane : this.commandLanes) {
+                    if (lane.pool != this.commandPool) {
+                        vkDestroyCommandPool(this.device, lane.pool, null);
+                    }
+                }
+                this.commandLanes.clear();
+                if (this.commandPool != VK_NULL_HANDLE) {
+                    vkDestroyCommandPool(this.device, this.commandPool, null);
+                    this.commandPool = VK_NULL_HANDLE;
+                }
+                // The slab pools' device memory goes with the device: every slab is freed here (one
+                // vkFreeMemory per slab through the census-counted path), before the device itself is destroyed.
+                for (SlabAllocator allocator : this.deviceLocalSlabsByType.values()) {
+                    allocator.delete();
+                }
+                this.deviceLocalSlabsByType.clear();
+                for (SlabAllocator allocator : this.hostVisibleSlabsByType.values()) {
+                    allocator.delete();
+                }
+                this.hostVisibleSlabsByType.clear();
+                for (SlabAllocator allocator : this.deviceLocalImageSlabsByType.values()) {
+                    allocator.delete();
+                }
+                this.deviceLocalImageSlabsByType.clear();
+                for (SlabAllocator allocator : this.frameTargetImageSlabsByType.values()) {
+                    allocator.delete();
+                }
+                this.frameTargetImageSlabsByType.clear();
+                // Stage 2's device children die with the drains above complete and before the device
+                // itself: the ring's buffers first (they are ordinary allocations), then the timeline
+                // semaphore. The timeline dies last of the three groups because slab collection reads
+                // the completed timeline value (the merged completion currency).
+                if (this.frameLinearRing != null) {
+                    this.frameLinearRing.delete();
+                    this.frameLinearRing = null;
+                }
+                if (this.asyncComputeQueue != null) {
+                    this.asyncComputeQueue.delete(ringDrained);
+                    this.asyncComputeQueue = null;
+                }
+                if (this.frameTimeline != null) {
+                    this.frameTimeline.delete();
+                    this.frameTimeline = null;
+                }
+                facet$destroyDevice(ignored -> {
+                    vkDestroyDevice(this.device, null);
+                });
             }
-            this.commandLanes.clear();
-            if (this.commandPool != VK_NULL_HANDLE) {
-                vkDestroyCommandPool(this.device, this.commandPool, null);
-                this.commandPool = VK_NULL_HANDLE;
-            }
-            // The slab pools' device memory goes with the device: every slab is freed here (one
-            // vkFreeMemory per slab through the census-counted path), before the device itself is destroyed.
-            for (SlabAllocator allocator : this.deviceLocalSlabsByType.values()) {
-                allocator.delete();
-            }
-            this.deviceLocalSlabsByType.clear();
-            for (SlabAllocator allocator : this.hostVisibleSlabsByType.values()) {
-                allocator.delete();
-            }
-            this.hostVisibleSlabsByType.clear();
-            for (SlabAllocator allocator : this.deviceLocalImageSlabsByType.values()) {
-                allocator.delete();
-            }
-            this.deviceLocalImageSlabsByType.clear();
-            for (SlabAllocator allocator : this.frameTargetImageSlabsByType.values()) {
-                allocator.delete();
-            }
-            this.frameTargetImageSlabsByType.clear();
-            // Stage 2's device children die with the drains above complete and before the device itself:
-            // the ring's buffers first (they are ordinary allocations), then the timeline semaphore.
-            // The timeline dies last of the three groups because slab collection reads the completed
-            // timeline value (the merged completion currency).
-            if (this.frameLinearRing != null) {
-                this.frameLinearRing.delete();
-                this.frameLinearRing = null;
-            }
-            if (this.asyncComputeQueue != null) {
-                this.asyncComputeQueue.delete(ringDrained);
-                this.asyncComputeQueue = null;
-            }
-            if (this.frameTimeline != null) {
-                this.frameTimeline.delete();
-                this.frameTimeline = null;
-            }
-            facet$destroyDevice(ignored -> {
-                vkDestroyDevice(this.device, null);
-            });
         }
         this.queue = null;
         this.physicalDevice = null;
