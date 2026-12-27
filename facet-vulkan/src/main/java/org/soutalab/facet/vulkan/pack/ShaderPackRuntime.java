@@ -80,28 +80,59 @@ public final class ShaderPackRuntime {
     private PackFrameBracket.PreparedSeat pendingPreparedSeat;
     private PackFrameSink pendingPackSink;
     private long pendingPackMainStartNanos;
-    private final java.util.concurrent.atomic.AtomicReference<Long> asyncPackFailureFrame =
-            new java.util.concurrent.atomic.AtomicReference<>();
 
     private final Path shaderpacksRoot;
     /**
      * Per-slot frozen frame states for the pipelined packet path (#1822 alloc8): the live
      * pack state is copied into the slot's own instance via {@code copyInto} instead of a
      * fresh {@code deepCopy()} (28 objects) every frame. A slot's instance is only reused
-     * when that slot seats a new frame, which happens after the previous frame on the slot
-     * was drained in {@link #finishSeatedCapture} / {@link #drainPendingPackFrame}, so the
-     * worker never sees its packet's state overwritten mid-flight.
+     * when no worker ticket still owns it: {@link #frozenFrameState} joins the slot's
+     * recorded owner ticket before handing the state back for the next copy, so an
+     * unresolved deferred or pending worker never sees its packet's state overwritten
+     * mid-flight.
      */
     private final ShaderFrameState[] frozenFrameStates = new ShaderFrameState[FRAMES_IN_FLIGHT];
+    /** Worker ticket that last owned each slot's frozen state, null once joined. */
+    private final PackRenderWorker.Ticket[] frozenStateOwnerTickets =
+            new PackRenderWorker.Ticket[FRAMES_IN_FLIGHT];
 
     private ShaderFrameState frozenFrameState(int frameSlot) {
         int idx = Math.floorMod(frameSlot, frozenFrameStates.length);
+        joinFrozenStateOwner(idx);
         ShaderFrameState frozen = frozenFrameStates[idx];
         if (frozen == null) {
             frozen = new ShaderFrameState();
             frozenFrameStates[idx] = frozen;
         }
         return frozen;
+    }
+
+    /**
+     * Waits for the worker ticket still owning {@code idx}'s frozen frame state, if any.
+     * The slot's state may not be copied over while the worker is reading its packet.
+     */
+    private void joinFrozenStateOwner(int idx) {
+        PackRenderWorker.Ticket owner = frozenStateOwnerTickets[idx];
+        if (owner == null) {
+            return;
+        }
+        while (!owner.isDone()) {
+            owner.await();
+        }
+        frozenStateOwnerTickets[idx] = null;
+    }
+
+    /** Records which worker ticket owns {@code frameSlot}'s frozen frame state. */
+    private void ownFrozenState(int frameSlot, PackRenderWorker.Ticket ticket) {
+        frozenStateOwnerTickets[Math.floorMod(frameSlot, frozenStateOwnerTickets.length)] = ticket;
+    }
+
+    /** Releases the slot ownership of {@code ticket} once its outcome has been joined. */
+    private void releaseFrozenState(int frameSlot, PackRenderWorker.Ticket ticket) {
+        int idx = Math.floorMod(frameSlot, frozenStateOwnerTickets.length);
+        if (frozenStateOwnerTickets[idx] == ticket) {
+            frozenStateOwnerTickets[idx] = null;
+        }
     }
     private java.util.function.Supplier<PackLoadProgress> progress = () -> null;
 
@@ -744,10 +775,14 @@ public final class ShaderPackRuntime {
 
     public void deactivate() {
         invalidateAvailablePacks();
+        // Drain the pending worker frame before clearing the machine: the drain settles
+        // the old activation's frame through its own outcome, so a late failure can never
+        // be charged to the OFF machine (which would move it to BACKOFF/FAILED with no
+        // selection) and no pending ticket survives into the next activation.
+        retireExecutor();
         machine.cleared(seatState.seatFrameId);
         seatState.suppressWeatherParticles = false;
         seatState.suppressVanillaEntityShadows = false;
-        retireExecutor();
         if (compiledPack != null) {
             compiledPack.close();
             compiledPack = null;
@@ -776,6 +811,7 @@ public final class ShaderPackRuntime {
             doomed.setWorkerOwnerThread(null);
             org.soutalab.facet.vulkan.VulkanRetireQueue.retire(executorDevice, doomed::close);
         }
+        java.util.Arrays.fill(frozenStateOwnerTickets, null);
     }
 
     /**
@@ -841,7 +877,19 @@ public final class ShaderPackRuntime {
         pendingPackSink = null;
         PackFrameBracket.RecordingOutcome outcome =
                 PackRenderWorker.awaitAndRecordOverlap(ticket, mainStart, System.nanoTime());
-        PackFrameBracket.commitOutcome(prepared, outcome, sink, machine, activePackName);
+        if (prepared != null) {
+            releaseFrozenState(prepared.frameSlot(), ticket);
+        }
+        if (executor != null) {
+            executor.setWorkerOwnerThread(null);
+        }
+        if (machine.selectedName() == null) {
+            // The activation this frame belonged to was cleared before the drain: settle the
+            // sink work without driving the OFF machine into BACKOFF/FAILED.
+            PackFrameBracket.commitOutcome(prepared, outcome, sink, null, activePackName);
+        } else {
+            PackFrameBracket.commitOutcome(prepared, outcome, sink, machine, activePackName);
+        }
         return true;
     }
 
@@ -849,7 +897,11 @@ public final class ShaderPackRuntime {
      * Stage 1 pipelined finish (flag {@code facet.vulkan.packWorkerStage1}, default OFF):
      * freezes this frame's inputs into a {@link PackWorkerPacket} (environment snapshot,
      * terrain snapshot, depth-seed snapshot and a deep copy of {@code ShaderFrameState}),
-     * prepares the seat on the main thread and submits recording to {@link PackRenderWorker};
+     * prepares the seat on the main thread and submits recording to {@link PackRenderWorker}.
+     * When the sink supports deferred batches, the ticket is joined on this thread first and
+     * {@link #completeDeferredPackFrame} decides promotion/settlement from the actual outcome
+     * (the sink's same-frame window and capture are only safe to touch on the recording
+     * thread/frame, so the resolver receives the already-resolved batch); otherwise
      * settlement happens one frame later in {@link #drainPendingPackFrame}. Returns null when
      * the frame is not pipeline-eligible (held Lane 3 synchronous drain, or a terrain driver
      * that cannot snapshot) so the caller falls back to the synchronous path unchanged.
@@ -886,24 +938,12 @@ public final class ShaderPackRuntime {
                             + " recording: beginPackRecording refused ({})",
                     activePackName, frameId,
                     refusal != null ? refusal : "the sink gave no reason");
-            machine.frameFailed(frameId);
+            if (machine.selectedName() != null) {
+                machine.frameFailed(frameId);
+            }
             if (session != null && sink != null) {
                 sink.settleCapture(frameId, false);
             }
-            return false;
-        }
-        Long priorAsyncFailure = asyncPackFailureFrame.getAndSet(null);
-        if (priorAsyncFailure != null) {
-            ShaderLogger.LOGGER.warn("Shader pack '{}' async worker frame {} failed; backing off",
-                    activePackName, priorAsyncFailure);
-            if (sink != null) {
-                sink.endPackRecording();
-                if (session != null) {
-                    sink.settleCapture(frameId, false);
-                }
-            }
-            machine.frameFailed(priorAsyncFailure);
-            retireExecutor();
             return false;
         }
         // Advance evaluation of shadow reuse for THIS frame, before the packet is frozen:
@@ -926,42 +966,107 @@ public final class ShaderPackRuntime {
                 terrainSnapshot, depthSeed, frozenState);
         long mainStart = System.nanoTime();
         PackRenderWorker.Ticket ticket = ensurePackWorker(context).submit(packet);
+        ownFrozenState(frameSlot, ticket);
         if (sink != null && sink.supportsDeferredPackBatch()) {
-            java.util.function.Supplier<java.util.List<VkCommandBuffer>> resolver = () -> {
-                PackFrameBracket.RecordingOutcome outcome =
-                        PackRenderWorker.awaitAndRecordOverlap(ticket, mainStart, System.nanoTime());
-                if (outcome == null || outcome.fatalError() != null || !outcome.succeeded()) {
-                    if (outcome != null && outcome.fatalError() != null) {
-                        ShaderLogger.LOGGER.warn("Shader pack '{}' async worker frame {} threw",
-                                activePackName, frameId, outcome.fatalError());
-                    }
-                    asyncPackFailureFrame.compareAndSet(null, frameId);
-                    return java.util.Collections.emptyList();
-                }
-                PackCommandBatch batch = outcome.commandBatch();
-                return batch != null ? batch.primaryBuffers() : java.util.Collections.emptyList();
-            };
-            if (sink.submitDeferredPackBatch(resolver)) {
-                sink.endPackRecording();
-                sink.promote(frameId);
-                if (session != null) {
-                    sink.settleCapture(frameId, true);
-                }
-                machine.frameSucceeded(frameId);
-                return true;
-            }
-            // Aux CB pool exhausted on this frame: finish synchronously on this frame.
+            // Same-frame promotion, capture settlement and activation accounting mutate the
+            // sink's live frame state and its recording command buffer; none of them may be
+            // decided before the worker's actual outcome exists. Join the ticket on this
+            // thread first, then let the outcome (not the mere submission) choose the path.
             PackFrameBracket.RecordingOutcome outcome =
                     PackRenderWorker.awaitAndRecordOverlap(ticket, mainStart, System.nanoTime());
-            PackFrameBracket.CommitResult result =
-                    PackFrameBracket.commitOutcome(prepared, outcome, sink, machine, activePackName);
-            return result.packSucceeded();
+            releaseFrozenState(frameSlot, ticket);
+            if (executor != null) {
+                executor.setWorkerOwnerThread(null);
+            }
+            return completeDeferredPackFrame(prepared, outcome, sink);
         }
         pendingPackTicket = ticket;
         pendingPreparedSeat = prepared;
         pendingPackSink = sink;
         pendingPackMainStartNanos = mainStart;
         return true;
+    }
+
+    /**
+     * Terminal accounting for a deferred pack frame, run only once the worker's outcome
+     * exists. Success submits the worker batch through the sink's deferred resolver and
+     * settles/promotes once; a failed, mismatched or empty outcome settles the capture and
+     * the machine as a frame failure and never promotes. Returns true when the frame
+     * succeeded.
+     */
+    boolean completeDeferredPackFrame(PackFrameBracket.PreparedSeat prepared,
+                                      PackFrameBracket.RecordingOutcome outcome,
+                                      PackFrameSink sink) {
+        long frameId = prepared.frameId();
+        PackCommandBatch batch = outcome != null && outcome.fatalError() == null
+                ? outcome.commandBatch() : null;
+        boolean outcomeMismatch = outcome != null
+                && (outcome.frameId() != frameId
+                        || outcome.frameSlot() != prepared.frameSlot()
+                        || (batch != null && batch.frameId() != frameId));
+        boolean accepted = outcome != null
+                && !outcomeMismatch
+                && outcome.fatalError() == null
+                && outcome.succeeded()
+                && batch != null
+                && !batch.isEmpty()
+                && sink != null;
+        if (!accepted) {
+            failDeferredPackFrame(prepared, outcome, outcomeMismatch, sink);
+            return false;
+        }
+        if (sink.supportsDeferredPackBatch()) {
+            java.util.function.Supplier<java.util.List<VkCommandBuffer>> resolver =
+                    batch::primaryBuffers;
+            if (sink.submitDeferredPackBatch(resolver)) {
+                sink.endPackRecording();
+                if (prepared.captureSession() != null) {
+                    sink.settleCapture(frameId, true);
+                }
+                sink.promote(frameId);
+                if (machine.selectedName() != null) {
+                    machine.frameSucceeded(frameId);
+                }
+                return true;
+            }
+        }
+        // Aux CB pool exhausted on this frame: commit the resolved outcome synchronously.
+        PackActivationMachine accounting = machine.selectedName() != null ? machine : null;
+        PackFrameBracket.CommitResult result =
+                PackFrameBracket.commitOutcome(prepared, outcome, sink, accounting, activePackName);
+        return result.packSucceeded();
+    }
+
+    private void failDeferredPackFrame(PackFrameBracket.PreparedSeat prepared,
+                                       PackFrameBracket.RecordingOutcome outcome,
+                                       boolean outcomeMismatch, PackFrameSink sink) {
+        long frameId = prepared.frameId();
+        if (outcomeMismatch) {
+            ShaderLogger.LOGGER.warn("Shader pack '{}' seated frame {} slot {} "
+                            + "refusing deferred outcome for frame {} slot {}: frame mismatch",
+                    activePackName, frameId, prepared.frameSlot(),
+                    outcome.frameId(), outcome.frameSlot());
+        } else if (outcome != null && outcome.fatalError() != null) {
+            ShaderLogger.LOGGER.warn("Shader pack '{}' async worker frame {} threw",
+                    activePackName, frameId, outcome.fatalError());
+        } else if (outcome != null) {
+            ShaderLogger.LOGGER.warn("Shader pack '{}' async worker frame {} failed without"
+                    + " a completed command batch", activePackName, frameId);
+        }
+        if (prepared.recordingBegun() && sink != null) {
+            sink.endPackRecording();
+            if (prepared.captureSession() != null) {
+                sink.settleCapture(frameId, false);
+            }
+        } else if (prepared.captureSession() != null && sink != null) {
+            sink.settleCapture(frameId, false);
+        }
+        if (machine.selectedName() != null) {
+            machine.frameFailed(frameId);
+        }
+        if (outcome != null && outcome.fatalError() != null) {
+            retireExecutor();
+        }
     }
 
     private boolean recordFrame(VulkanContext context, VkCommandBuffer cmd, FrameContext ctx,
