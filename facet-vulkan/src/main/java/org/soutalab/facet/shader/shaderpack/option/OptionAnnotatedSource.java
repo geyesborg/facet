@@ -17,7 +17,6 @@ import org.soutalab.facet.shader.shaderpack.transform.line.LineTransform;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 /**
  * This class encapsulates the source code of a single shader source file along with the
@@ -53,10 +52,6 @@ import java.util.regex.Pattern;
  * the shader source code fall out of sync with the annotations.
  */
 public final class OptionAnnotatedSource {
-	// Compiled once: String.split recompiles its regex on every call, and
-	// every shader source file is line-split on construction below.
-	private static final Pattern LINE_BREAK_PATTERN = Pattern.compile("\\R");
-
 	/**
 	 * The content of each line within this shader source file.
 	 */
@@ -203,10 +198,69 @@ public final class OptionAnnotatedSource {
 	// Package-private pure seat so the contract test judges the split
 	// (every Unicode line break, CRLF as one break, trailing empty lines
 	// dropped exactly as String.split dropped them) without a pack.
-	// Pattern is immutable and split takes its own Matcher per call, so
-	// sharing it cannot drift between constructions.
+	// Every shader source file is line-split on construction, and the
+	// compiled pattern's split still built a Matcher and a growable
+	// list and ran the regex engine over the whole file per
+	// construction. The \\R set is exactly the eight spellings
+	// lineBreakWidth judges, so the lines are the segments between
+	// breaks, scanned in place in two passes (count, then fill an
+	// exact array): CRLF is one break, inner empty lines stay,
+	// trailing empty lines drop without being copied out, an
+	// all-break source is the empty array and the empty source is
+	// one empty line, exactly as the pattern split ruled.
 	static String[] splitLines(String source) {
-		return LINE_BREAK_PATTERN.split(source);
+		int length = source.length();
+		int segment = 0;
+		int lastNonEmpty = -1;
+		int start = 0;
+		boolean anyBreak = false;
+		for (int i = 0; i < length; i++) {
+			int width = lineBreakWidth(source, i);
+			if (width > 0) {
+				anyBreak = true;
+				if (i > start) {
+					lastNonEmpty = segment;
+				}
+				segment++;
+				i += width - 1;
+				start = i + 1;
+			}
+		}
+		if (!anyBreak) {
+			return new String[] {source};
+		}
+		if (start < length) {
+			lastNonEmpty = segment;
+		}
+		// Limit 0: trailing empty lines drop, so the kept count ends
+		// at the last non-empty segment (inner empties before it stay).
+		int count = lastNonEmpty + 1;
+		String[] lines = new String[count];
+		int line = 0;
+		start = 0;
+		for (int i = 0; i < length && line < count; i++) {
+			int width = lineBreakWidth(source, i);
+			if (width > 0) {
+				lines[line++] = source.substring(start, i);
+				i += width - 1;
+				start = i + 1;
+			}
+		}
+		if (line < count) {
+			lines[line] = source.substring(start, length);
+		}
+		return lines;
+	}
+
+	// Width of the \\R break at index, or 0: LF, VT, FF, NEL, LS
+	// and PS are one char, CR is one, and CRLF is two as one break.
+	private static int lineBreakWidth(String source, int index) {
+		char c = source.charAt(index);
+		if (c == '\r') {
+			return index + 1 < source.length() && source.charAt(index + 1) == '\n' ? 2 : 1;
+		}
+		return c == '\n' || c == '\u000b' || c == '\f' || c == '\u0085'
+				|| c == '\u2028' || c == '\u2029' ? 1 : 0;
 	}
 
 	/**

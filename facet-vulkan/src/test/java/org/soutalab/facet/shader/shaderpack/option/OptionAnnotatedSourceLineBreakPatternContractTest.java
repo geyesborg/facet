@@ -7,9 +7,11 @@ import org.junit.jupiter.api.Test;
 
 /**
  * The line split every shader source file goes through on
- * {@link OptionAnnotatedSource} construction uses one shared compiled
- * {@code \R} pattern instead of {@code String.split} recompiling it per
- * call. The ruling is unchanged: every Unicode line break splits, CRLF is
+ * {@link OptionAnnotatedSource} construction. Perf seat 412 (#1822):
+ * the segments between breaks are now scanned in place instead of
+ * running the compiled {@code \R} pattern's Matcher/list/regex split
+ * over the whole file per construction, and the pattern is gone.
+ * The ruling is unchanged: every Unicode line break splits, CRLF is
  * one break, and trailing empty lines are dropped exactly as
  * {@code String.split} dropped them (unlike a {@code -1} limit split).
  */
@@ -40,10 +42,16 @@ class OptionAnnotatedSourceLineBreakPatternContractTest {
         assertArrayEquals(new String[] {"", "a"}, OptionAnnotatedSource.splitLines("\na"));
         assertArrayEquals(new String[] {"a", "", "b"}, OptionAnnotatedSource.splitLines("a\n\nb"));
         assertArrayEquals(new String[] {"a", "", "b"}, OptionAnnotatedSource.splitLines("a\r\n\rb"));
+        // All-break sources drop to the empty array, whichever break
+        // spelling; a lone CR before CRLF is its own break.
+        assertArrayEquals(new String[0], OptionAnnotatedSource.splitLines("\r\n\r\n"));
+        assertArrayEquals(new String[0], OptionAnnotatedSource.splitLines("\u0085\u2028"));
+        assertArrayEquals(new String[] {"a"}, OptionAnnotatedSource.splitLines("a\u000b\u000c"));
+        assertArrayEquals(new String[] {"a", "", "b"}, OptionAnnotatedSource.splitLines("a\r\r\nb"));
     }
 
     @Test
-    void sharedPatternIsStableAcrossConstructions() {
+    void splitIsStableAcrossConstructions() {
         final String source = "#define FEATURE // [true false]\r\nconst bool shadowHardwareFiltering = true;\r\n";
         for (int i = 0; i < 3; i++) {
             assertArrayEquals(
