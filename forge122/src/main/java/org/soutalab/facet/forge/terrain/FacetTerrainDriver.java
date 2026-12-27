@@ -980,9 +980,7 @@ public final class FacetTerrainDriver {
         if (this.world == world) {
             return;
         }
-        // World switch and world exit both arrive here (RenderGlobal.setWorldAndLoadRenderers):
-        // drop every process-wide cache that retains or derives from the old client world before
-        // the new world's terrain diff or any new-world lookup seeds.
+        // Drop caches retaining or deriving from the old world before new-world lookups seed.
         FacetWorldCaches.resetWorldState();
         printWorldSetCensus();
         WorldJoinStateCensus.onWorldSet(world);

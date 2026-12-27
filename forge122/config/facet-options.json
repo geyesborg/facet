@@ -1,0 +1,86 @@
+{
+  "quality": {
+    "weather_quality": "DEFAULT",
+    "leaves_quality": "DEFAULT",
+    "leaf_culling_mode": "SOLID",
+    "enable_vignette": true
+  },
+  "performance": {
+    "chunk_builder_threads": 0,
+    "animate_only_visible_textures": true,
+    "pace_to_refresh": true,
+    "use_hud_cache": true,
+    "hud_cache_refresh_hz": 10,
+    "hud_cache_live_exclusions": [],
+    "use_idle_frame_cap": false,
+    "unfocused_frame_limit": 30,
+    "idle_frame_limit": 30,
+    "idle_delay_seconds": 300
+  },
+  "lighting": {
+    "enable_dynamic_lights": true,
+    "dynamic_light_own_hand": true,
+    "dynamic_light_other_players": true,
+    "dynamic_light_dropped_items": true,
+    "dynamic_light_mobs": true,
+    "dynamic_light_burning": true,
+    "dynamic_light_item_overrides": [],
+    "dynamic_light_entity_overrides": [],
+    "colored_lights_mode": "ADDED"
+  },
+  "advanced": {
+    "upload_budget": "AUTO",
+    "records_ring_slot_mi_b": 4
+  },
+  "shaders": {
+    "shader_pack": "",
+    "shader_pack_option_overrides": {}
+  },
+  "presentation": {
+    "present_mode": "VSYNC",
+    "swapchain_images": 3,
+    "gpu_device": "auto"
+  },
+  "terrain": {
+    "greedy_meshing": true
+  },
+  "debug": {
+    "show_f3_panel": true,
+    "f3_full_summary": false,
+    "f3_section_refresh_frames": 20,
+    "periodic_logs": false,
+    "diagnostics": false,
+    "pass_split": false,
+    "tick_percentiles": false,
+    "log_lines_per_tag": 16,
+    "validation_layers": false
+  },
+  "zoom": {
+    "enabled": false,
+    "zoom_factor": 4.0,
+    "smooth_zoom": true,
+    "cinematic_camera": false
+  },
+  "lod": {
+    "lod_enabled": false,
+    "lod_distance_chunks": 32,
+    "lod_cache_limit_mi_b": 96
+  },
+  "elements": {
+    "draw_entities": true,
+    "draw_block_entities": true,
+    "draw_particles": true,
+    "entity_max_distance_blocks": -1.0,
+    "entity_max_y_difference_blocks": -1.0,
+    "entity_max_distance_by_type": {},
+    "particle_spawn_rate": 1.0,
+    "particle_spawn_rate_by_type": {},
+    "async_particle_tick": false,
+    "particle_light_cache": true
+  },
+  "font": {
+    "font_supersample": "AUTO",
+    "font_filter": "AUTO",
+    "font_file": ""
+  }
+}
