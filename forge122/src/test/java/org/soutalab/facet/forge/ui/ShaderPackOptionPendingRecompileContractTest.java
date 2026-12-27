@@ -15,6 +15,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -312,6 +313,107 @@ class ShaderPackOptionPendingRecompileContractTest {
                     "the successful retry persisted the edit");
             assertFalse(ShaderPackAccess.canApplyPendingOptions(),
                     "after the successful apply there is nothing left to retry");
+        } finally {
+            runtime.deactivate();
+            ShaderPackAccess.clearTestSeats();
+            FacetTerrainDriver.setPackVertexRequirements(null);
+        }
+    }
+
+    @Test
+    void redundantReselectAfterFailedSaveKeepsTheFailureReasonVisible(@TempDir Path tempDir)
+            throws IOException {
+        Path packsRoot = tempDir.resolve("shaderpacks");
+        writeFolderPack(packsRoot, "retry-pack", Map.of());
+        FacetConfig config = FacetConfig.load(tempDir.resolve("facet-options.json"));
+        config.shaders.shaderPack = "retry-pack";
+        config.setReadOnly();
+        ShaderPackRuntime runtime = new ShaderPackRuntime(packsRoot);
+        ShaderPackAccess.installForTest(runtime, config);
+        try {
+            assertTrue(ShaderPackAccess.syncSelection());
+            runtime.pendingOptionValues().put("PACK_OPTION", "true");
+            assertFalse(ShaderPackAccess.applyPendingOptions(),
+                    "the compile succeeds but the read-only config refuses the save");
+            String saveFailure = ShaderPackAccess.lastSaveFailure();
+            assertNotNull(saveFailure, "the failed save is explained on the state line");
+            assertTrue(saveFailure.contains("not saved"), saveFailure);
+
+            assertTrue(ShaderPackAccess.selectPack("retry-pack"),
+                    "re-clicking the already ACTIVE pack is a no-op");
+            assertEquals(saveFailure, ShaderPackAccess.lastSaveFailure(),
+                    "the no-op keeps the save failure so the red state line stays explained");
+            assertTrue(ShaderPackAccess.hasPendingOptionPersistFailure(),
+                    "the retryable save failure state survives the no-op");
+            assertTrue(ShaderPackAccess.canApplyPendingOptions(),
+                    "Apply stays enabled after the no-op");
+            assertEquals(PackActivationMachine.State.ACTIVE,
+                    runtime.activationMachine().state());
+            assertEquals("true", runtime.pendingOptionValues().get("PACK_OPTION"),
+                    "the pending edit is untouched by the no-op");
+        } finally {
+            runtime.deactivate();
+            ShaderPackAccess.clearTestSeats();
+            FacetTerrainDriver.setPackVertexRequirements(null);
+        }
+    }
+
+    @Test
+    void terminalFailedPackWithPendingSaveFailureIsReactivatedByApply(@TempDir Path tempDir)
+            throws IOException {
+        Path packsRoot = tempDir.resolve("shaderpacks");
+        Path configPath = tempDir.resolve("facet-options.json");
+        writeFolderPack(packsRoot, "retry-pack", Map.of());
+        FacetConfig config = FacetConfig.load(configPath);
+        config.shaders.shaderPack = "retry-pack";
+        ShaderPackRuntime runtime = new ShaderPackRuntime(packsRoot);
+        ShaderPackAccess.installForTest(runtime, config);
+        try {
+            assertTrue(ShaderPackAccess.syncSelection());
+            runtime.pendingOptionValues().put("PACK_OPTION", "true");
+            // Make the final config move fail: the compile succeeds, the save does not.
+            Files.deleteIfExists(configPath);
+            Files.createDirectories(configPath);
+            Files.writeString(configPath.resolve("keep"), "x");
+            assertFalse(ShaderPackAccess.applyPendingOptions(),
+                    "the compile succeeds but cannot save");
+            assertTrue(ShaderPackAccess.hasPendingOptionPersistFailure());
+            assertTrue(runtime.appliedOptionValues().getBooleanValueOrDefault("PACK_OPTION"),
+                    "the failed save left the compiled pack running the pending value");
+            long activationsAfterCompile = runtime.activationMachine().activations();
+
+            // The runtime later spends its frame failure budget: terminal FAILED
+            // with compiledPack, activePackName and applied values still retained.
+            for (long frame = 1L; frame <= 3L; frame++) {
+                runtime.activationMachine().frameFailed(frame);
+            }
+            assertEquals(PackActivationMachine.State.FAILED,
+                    runtime.activationMachine().state());
+            assertNotNull(runtime.compiledPack(),
+                    "a terminal frame failure keeps the compiled pack for the retry");
+            assertEquals("retry-pack", runtime.activePackName());
+            assertTrue(ShaderPackAccess.canApplyPendingOptions(),
+                    "Apply stays enabled for the failed pack while the save awaits retry");
+
+            // The config becomes writable again before the explicit Apply.
+            Files.delete(configPath.resolve("keep"));
+            Files.delete(configPath);
+            assertTrue(ShaderPackAccess.applyPendingOptions(),
+                    "explicit Apply reactivates the FAILED pack with the pending values");
+            assertEquals(PackActivationMachine.State.ACTIVE,
+                    runtime.activationMachine().state(),
+                    "Apply recompiles instead of only saving while the pack is FAILED");
+            assertEquals(activationsAfterCompile + 1,
+                    runtime.activationMachine().activations(),
+                    "one fresh activation ran for the retry");
+            assertTrue(runtime.packActive());
+            assertTrue(runtime.appliedOptionValues().getBooleanValueOrDefault("PACK_OPTION"));
+            assertFalse(ShaderPackAccess.hasPendingOptionPersistFailure(),
+                    "the successful retry clears the save failure state");
+            assertNull(ShaderPackAccess.lastSaveFailure());
+            assertEquals(Map.of("PACK_OPTION", "true"),
+                    config.shaders.shaderPackOptionOverrides.getOrDefault("retry-pack", Map.of()),
+                    "the successful retry persisted the pending edit");
         } finally {
             runtime.deactivate();
             ShaderPackAccess.clearTestSeats();

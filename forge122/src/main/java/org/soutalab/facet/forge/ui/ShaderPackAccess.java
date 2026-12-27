@@ -62,6 +62,8 @@ public final class ShaderPackAccess {
      * pending values, so a retry persists them without requiring a
      * pending-vs-applied diff (which is empty after the successful compile) and
      * Apply stays enabled even when the failed compile left no active pack.
+     * The persist-only retry shortcut requires the machine to still be ACTIVE:
+     * a terminal or backing-off pack is reactivated by a fresh compile.
      * Cleared on a successful save, a pack switch or Off.
      */
     private static boolean pendingOptionPersistFailed;
@@ -179,7 +181,6 @@ public final class ShaderPackAccess {
     public static synchronized boolean selectPack(String packName) {
         FacetConfig cfg = config();
         String wanted = packName == null ? "" : packName;
-        lastSaveFailure = null;
         if (runtime != null && wanted.equals(cfg.shaders.shaderPack)
                 && isRedundantReselection(wanted, syncedSelection,
                         runtime.activePackName(), runtime.activationMachine().state())) {
@@ -188,9 +189,12 @@ public final class ShaderPackAccess {
             // option values (discarding unapplied edits) and recompile the
             // pack for no state change. Apply is the explicit recompile. The
             // check runs before any save, so the no-op cannot crash on an
-            // unsavable config either.
+            // unsavable config either, and it preserves lastSaveFailure and
+            // pendingOptionPersistFailed so a prior failed option save keeps
+            // its reason on the state line and stays retryable.
             return true;
         }
+        lastSaveFailure = null;
         if (!persistSelection(cfg, wanted)) {
             // The selection could not be saved: the previous persisted
             // selection stays in force and the runtime is not synced to a
@@ -325,7 +329,11 @@ public final class ShaderPackAccess {
         ShaderPackRuntime rt = runtime();
         // A previous Apply compiled these pending values and only the save
         // failed: retry the save directly instead of recompiling the same set.
+        // Only an ACTIVE pack holds a live compile to reuse: in FAILED (or any
+        // other state) the explicit Apply is the user's reactivation route, so
+        // it must recompile instead of leaving the machine in its failure state.
         boolean compiledAlready = pendingOptionPersistFailed
+                && rt.activationMachine().state() == PackActivationMachine.State.ACTIVE
                 && rt.compiledPack() != null
                 && rt.appliedOptionValues() != null
                 && !new org.soutalab.facet.shader.shaderpack.option.values.PendingOptionValues(
