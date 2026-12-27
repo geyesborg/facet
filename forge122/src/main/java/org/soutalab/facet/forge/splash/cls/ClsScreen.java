@@ -514,20 +514,36 @@ final class ClsScreen {
      */
     private JsonObject factoryObject(JsonElement item) throws IOException {
         Set<String> seen = new HashSet<>();
+        String lastRef = null;
         while (item.isJsonPrimitive() && item.getAsJsonPrimitive().isString()) {
             String ref = item.getAsString();
+            lastRef = ref;
             if (seen.size() >= MAX_CONFIG_PARENTS) {
                 throw invalid("factory reference cycle or chain too deep: " + ref);
             }
-            Resolved resolved = resolveReference(assets, "factory", ref);
+            Resolved resolved;
+            try {
+                resolved = resolveReference(assets, "factory", ref);
+            } catch (IOException | RuntimeException error) {
+                throw new IOException("factory reference " + ref + " ignored: " + error.getMessage(), error);
+            }
             if (resolved == null) throw new IOException("missing factory " + ref);
             if (!seen.add(resolved.identity())) {
                 throw invalid("factory reference cycle or chain too deep: " + ref);
             }
-            item = readJson(resolved.text());
+            try {
+                item = readJson(resolved.text());
+            } catch (IOException | RuntimeException error) {
+                throw new IOException("factory reference " + ref + " ignored: " + error.getMessage(), error);
+            }
             checkIsReloading(item);
         }
-        return item.getAsJsonObject();
+        try {
+            return item.getAsJsonObject();
+        } catch (RuntimeException error) {
+            if (lastRef == null) throw error;
+            throw new IOException("factory reference " + lastRef + " ignored: " + error.getMessage(), error);
+        }
     }
 
     /**
