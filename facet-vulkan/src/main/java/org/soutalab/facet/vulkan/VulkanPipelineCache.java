@@ -45,18 +45,43 @@ final class VulkanPipelineCache {
      * (a registered {@code 0} handle is told from an absent entry by
      * {@code containsKey}, as the boxed form told it by a non-null value).
      * The lock is the table itself; no caller holds it across a call back in.
+     * <p>
+     * The monitor on every lookup was the regression in that seat (all-seats
+     * audit, seat 115: 0.290x against the old lock-free
+     * {@code ConcurrentHashMap} get, with normally exactly one live device),
+     * so the most recently registered device also sits in a volatile slot in
+     * front of the table: one immutable {device, handle} pair, replaced
+     * whole under the lock by register and cleared under the same lock by an
+     * unregister or drop that removes that device's entry. {@code cacheFor}
+     * reads the slot once - a hit needs no monitor, and the pair can never
+     * tear, so a device is never handed another device's cache. A miss
+     * (another device, or no slot) falls through to the table under the
+     * lock, exactly as before, and never writes the slot, so rotating
+     * devices pay no volatile write per lookup. A lookup racing a teardown
+     * linearizes at its slot read, the same answer the locked table gave a
+     * lookup that won the lock first; once unregister/drop returns, the
+     * slot no longer names the removed device, so a successor device that
+     * reuses the address is never served the dead cache.
      */
     private static final it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap CACHES_BY_DEVICE =
             new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap();
 
+    /** The last registered {deviceAddress, cacheHandle} pair, or null. Written only under the table lock. */
+    private static volatile long[] lastRegistered;
+
     static void register(long deviceAddress, long cacheHandle) {
         synchronized (CACHES_BY_DEVICE) {
             CACHES_BY_DEVICE.put(deviceAddress, cacheHandle);
+            lastRegistered = new long[] {deviceAddress, cacheHandle};
         }
     }
 
     /** The pipeline cache created on {@code deviceAddress}, or {@code VK_NULL_HANDLE} if it has none. */
     static long cacheFor(long deviceAddress) {
+        long[] last = lastRegistered;
+        if (last != null && last[0] == deviceAddress) {
+            return last[1];
+        }
         synchronized (CACHES_BY_DEVICE) {
             return CACHES_BY_DEVICE.get(deviceAddress);
         }
@@ -68,6 +93,10 @@ final class VulkanPipelineCache {
             if (CACHES_BY_DEVICE.containsKey(deviceAddress)
                     && CACHES_BY_DEVICE.get(deviceAddress) == cacheHandle) {
                 CACHES_BY_DEVICE.remove(deviceAddress);
+                long[] last = lastRegistered;
+                if (last != null && last[0] == deviceAddress) {
+                    lastRegistered = null;
+                }
             }
         }
     }
@@ -76,6 +105,10 @@ final class VulkanPipelineCache {
     static void drop(long deviceAddress) {
         synchronized (CACHES_BY_DEVICE) {
             CACHES_BY_DEVICE.remove(deviceAddress);
+            long[] last = lastRegistered;
+            if (last != null && last[0] == deviceAddress) {
+                lastRegistered = null;
+            }
         }
     }
 
