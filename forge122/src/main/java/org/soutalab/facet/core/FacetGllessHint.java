@@ -1327,7 +1327,12 @@ public final class FacetGllessHint {
      * same value twice (mixin and route) is harmless.
      */
     public static void glFogf(int pname, float value) {
-        org.soutalab.facet.vulkan.ImmediateFogState.current().parameter(pname, value);
+        // A refused raw fog call records the GLSM seat's error instead of
+        // vanishing in the owner's silent refusal; valid writes proceed
+        // exactly as before.
+        if (!org.soutalab.facet.glcompat.GLSMFog.refuseRawScalar(pname, value)) {
+            org.soutalab.facet.vulkan.ImmediateFogState.current().parameter(pname, value);
+        }
     }
 
     public static void glFogi(int pname, int value) {
@@ -1339,11 +1344,14 @@ public final class FacetGllessHint {
             return;
         }
         if (pname == 0x0B66) { // GL_FOG_COLOR
-            org.soutalab.facet.vulkan.ImmediateFogState.current().color(
-                    org.lwjgl.system.MemoryUtil.memGetFloat(address),
-                    org.lwjgl.system.MemoryUtil.memGetFloat(address + 4L),
-                    org.lwjgl.system.MemoryUtil.memGetFloat(address + 8L),
-                    org.lwjgl.system.MemoryUtil.memGetFloat(address + 12L));
+            float red = org.lwjgl.system.MemoryUtil.memGetFloat(address);
+            float green = org.lwjgl.system.MemoryUtil.memGetFloat(address + 4L);
+            float blue = org.lwjgl.system.MemoryUtil.memGetFloat(address + 8L);
+            float alpha = org.lwjgl.system.MemoryUtil.memGetFloat(address + 12L);
+            if (!org.soutalab.facet.glcompat.GLSMFog.refuseRawColor(red, green, blue, alpha)) {
+                org.soutalab.facet.vulkan.ImmediateFogState.current()
+                        .color(red, green, blue, alpha);
+            }
             return;
         }
         glFogf(pname, org.lwjgl.system.MemoryUtil.memGetFloat(address));
@@ -1354,11 +1362,14 @@ public final class FacetGllessHint {
             return;
         }
         if (pname == 0x0B66) {
-            org.soutalab.facet.vulkan.ImmediateFogState.current().color(
-                    (float) org.lwjgl.system.MemoryUtil.memGetInt(address),
-                    (float) org.lwjgl.system.MemoryUtil.memGetInt(address + 4L),
-                    (float) org.lwjgl.system.MemoryUtil.memGetInt(address + 8L),
-                    (float) org.lwjgl.system.MemoryUtil.memGetInt(address + 12L));
+            float red = (float) org.lwjgl.system.MemoryUtil.memGetInt(address);
+            float green = (float) org.lwjgl.system.MemoryUtil.memGetInt(address + 4L);
+            float blue = (float) org.lwjgl.system.MemoryUtil.memGetInt(address + 8L);
+            float alpha = (float) org.lwjgl.system.MemoryUtil.memGetInt(address + 12L);
+            if (!org.soutalab.facet.glcompat.GLSMFog.refuseRawColor(red, green, blue, alpha)) {
+                org.soutalab.facet.vulkan.ImmediateFogState.current()
+                        .color(red, green, blue, alpha);
+            }
             return;
         }
         glFogf(pname, org.lwjgl.system.MemoryUtil.memGetInt(address));

@@ -9,6 +9,7 @@ import java.nio.IntBuffer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.opengl.GL11;
+import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 import org.lwjgl.opengl.GL14;
 
 /**
@@ -110,6 +111,8 @@ final class FogBufferRefusalContractTest {
             GLStateManager.HAS_MULTIPLE_SET.addFeature(GL11.GL_FOG_COLOR);
             body.run();
         } finally {
+            // Refused fog calls record a GL error; drain it so it cannot leak.
+            DirectGlExecutor.EXECUTOR.getError();
             fog.getFogColor().set(r, g, b);
             fog.setFogAlpha(alpha);
             fog.setDensity(density);

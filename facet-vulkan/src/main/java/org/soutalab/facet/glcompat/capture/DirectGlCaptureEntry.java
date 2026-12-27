@@ -1103,10 +1103,19 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                         (int) c[5], c[6]);
                 return 0L;
             case SEM_FOG_I:
-                org.soutalab.facet.vulkan.ImmediateFogState.current().parameter((int) c[0], (int) c[1]);
+                // Refused raw fog records the GLSM seat's error instead of
+                // vanishing in the owner's silent refusal; valid writes
+                // proceed exactly as before.
+                if (!GLSMFog.refuseRawScalar((int) c[0], (int) c[1])) {
+                    org.soutalab.facet.vulkan.ImmediateFogState.current()
+                            .parameter((int) c[0], (int) c[1]);
+                }
                 return 0L;
             case SEM_FOG_F:
-                org.soutalab.facet.vulkan.ImmediateFogState.current().parameter((int) c[0], f(c[1]));
+                if (!GLSMFog.refuseRawScalar((int) c[0], f(c[1]))) {
+                    org.soutalab.facet.vulkan.ImmediateFogState.current()
+                            .parameter((int) c[0], f(c[1]));
+                }
                 return 0L;
             case SEM_FOG_FV:
             case SEM_FOG_IV:
@@ -1116,11 +1125,19 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                     boolean ints = fn.semantics == SEM_FOG_IV;
                     if ((int) c[0] == 0x0B66) {
                         // Integer fog colours are normalized signed integers, unlike the enum/scalar parameters.
-                        fog.color(ints ? (float) Math.max(-1.0, MemoryUtil.memGetInt(c[1]) / 2147483647.0) : MemoryUtil.memGetFloat(c[1]),
-                                ints ? (float) Math.max(-1.0, MemoryUtil.memGetInt(c[1] + 4) / 2147483647.0) : MemoryUtil.memGetFloat(c[1] + 4),
-                                ints ? (float) Math.max(-1.0, MemoryUtil.memGetInt(c[1] + 8) / 2147483647.0) : MemoryUtil.memGetFloat(c[1] + 8),
-                                ints ? (float) Math.max(-1.0, MemoryUtil.memGetInt(c[1] + 12) / 2147483647.0) : MemoryUtil.memGetFloat(c[1] + 12));
-                    } else fog.parameter((int) c[0], ints ? MemoryUtil.memGetInt(c[1]) : MemoryUtil.memGetFloat(c[1]));
+                        float red = ints ? (float) Math.max(-1.0, MemoryUtil.memGetInt(c[1]) / 2147483647.0) : MemoryUtil.memGetFloat(c[1]);
+                        float green = ints ? (float) Math.max(-1.0, MemoryUtil.memGetInt(c[1] + 4) / 2147483647.0) : MemoryUtil.memGetFloat(c[1] + 4);
+                        float blue = ints ? (float) Math.max(-1.0, MemoryUtil.memGetInt(c[1] + 8) / 2147483647.0) : MemoryUtil.memGetFloat(c[1] + 8);
+                        float alpha = ints ? (float) Math.max(-1.0, MemoryUtil.memGetInt(c[1] + 12) / 2147483647.0) : MemoryUtil.memGetFloat(c[1] + 12);
+                        if (!GLSMFog.refuseRawColor(red, green, blue, alpha)) {
+                            fog.color(red, green, blue, alpha);
+                        }
+                    } else {
+                        float value = ints ? MemoryUtil.memGetInt(c[1]) : MemoryUtil.memGetFloat(c[1]);
+                        if (!GLSMFog.refuseRawScalar((int) c[0], value)) {
+                            fog.parameter((int) c[0], value);
+                        }
+                    }
                 }
                 return 0L;
             case SEM_TEX_ENV_I:
