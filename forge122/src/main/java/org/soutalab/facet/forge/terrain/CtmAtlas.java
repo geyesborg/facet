@@ -18,6 +18,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import javax.imageio.ImageIO;
 
 import com.google.gson.JsonArray;
@@ -2681,13 +2682,18 @@ public final class CtmAtlas {
     }
 
     static List<ScannedCtmRule> rulesRequiringGeneral(AtlasSpriteIndex sprites) {
-        if (stitchedRules.isEmpty() && modRules.isEmpty()) {
+        return rulesRequiringGeneral(sprites, () -> Minecraft.getMinecraft().getTextureMapBlocks());
+    }
+
+    static List<ScannedCtmRule> rulesRequiringGeneral(AtlasSpriteIndex sprites, Supplier<TextureMap> atlasSource) {
+        if (stitchedRules.isEmpty() && modRules.isEmpty() && modPairRules.isEmpty()) {
             return List.of();
         }
-        TextureMap atlas = Minecraft.getMinecraft().getTextureMapBlocks();
+        TextureMap atlas = atlasSource.get();
         var general = new ArrayList<ScannedCtmRule>();
         collectRulesRequiringGeneral(general, stitchedRules, atlas, sprites);
         collectRulesRequiringGeneral(general, modRules.values(), atlas, sprites);
+        collectRulesRequiringGeneral(general, modPairRules.values(), atlas, sprites);
         return List.copyOf(general);
     }
 
