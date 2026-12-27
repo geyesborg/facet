@@ -16,7 +16,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.regex.Pattern;
 
 /**
  * MP-11 pack scanner: enumerates the MCPatcher rule files of one pack
@@ -49,23 +48,66 @@ public final class McPatcherPackScanner {
     }
 
     /**
-     * The one constant path-separator pattern every segment split in
-     * this scanner shares. Each site used to call
-     * {@code String.split("/")}, which recompiles the pattern on every
-     * pack path in every scan pass; the compile input never changes,
-     * so one immutable {@link Pattern} serves all of them.
-     * Package-private so the contract test can pin it.
+     * Limit-0 slash split, exactly as {@code String.split("/")} ruled:
+     * trailing empties dropped, leading and inner empties kept, the
+     * empty path is one empty segment, and an all-slash path is the
+     * empty array. The segments are scanned in place in two passes
+     * (count, then fill an exact array) instead of running a compiled
+     * pattern's Matcher, list and regex engine over every pack path
+     * in every scan pass; the trailing slashes are never copied out.
+     * Package-private so the contract test can pin the rulings.
      */
-    static final Pattern SLASH_SPLIT_PATTERN = Pattern.compile("/");
-
-    /** Limit-0 slash split, exactly as {@code String.split("/")} ruled: trailing empties dropped. */
     static String[] splitSlash(String path) {
-        return SLASH_SPLIT_PATTERN.split(path);
+        int end = path.length();
+        while (end > 0 && path.charAt(end - 1) == '/') {
+            end--;
+        }
+        if (end == 0) {
+            return path.isEmpty() ? new String[]{""} : new String[0];
+        }
+        int segments = 1;
+        for (int i = 0; i < end; i++) {
+            if (path.charAt(i) == '/') {
+                segments++;
+            }
+        }
+        String[] out = new String[segments];
+        int start = 0;
+        int index = 0;
+        for (int i = 0; i < end; i++) {
+            if (path.charAt(i) == '/') {
+                out[index++] = path.substring(start, i);
+                start = i + 1;
+            }
+        }
+        out[index] = path.substring(start, end);
+        return out;
     }
 
-    /** Keep-trailing slash split, exactly as {@code String.split("/", -1)} ruled. */
+    /**
+     * Keep-trailing slash split, exactly as
+     * {@code String.split("/", -1)} ruled: every empty segment kept,
+     * including trailing ones and both empties of a lone slash.
+     * Scanned in place in two passes like {@link #splitSlash}.
+     */
     static String[] splitSlashKeepTrailing(String path) {
-        return SLASH_SPLIT_PATTERN.split(path, -1);
+        int segments = 1;
+        for (int i = 0; i < path.length(); i++) {
+            if (path.charAt(i) == '/') {
+                segments++;
+            }
+        }
+        String[] out = new String[segments];
+        int start = 0;
+        int index = 0;
+        for (int i = 0; i < path.length(); i++) {
+            if (path.charAt(i) == '/') {
+                out[index++] = path.substring(start, i);
+                start = i + 1;
+            }
+        }
+        out[index] = path.substring(start);
+        return out;
     }
 
     /**
