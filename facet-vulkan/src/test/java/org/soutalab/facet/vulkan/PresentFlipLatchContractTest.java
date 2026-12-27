@@ -316,8 +316,12 @@ class PresentFlipLatchContractTest {
         String pack = read(PACK_EXECUTOR);
         assertFalse(pack.contains("mainTargetBorrowedAny()"),
                 "no pack seat may re-read the live borrow predicate for a flip decision");
-        assertEquals(3, countOccurrences(pack, "mainTargetFlipLatchedAny()"),
-                "the final-pass flip and both snapshot fallbacks must consume the latch");
+        // The final pass and the saved-chain key take the direction from the frame's environment: the pack
+        // worker records them after the main thread may have moved on, so the latch is not theirs to read.
+        assertEquals(1, countOccurrences(pack, "mainTargetFlipLatchedAny()"),
+                "only the depth-seed fallback, which runs on the main thread, may read the latch");
+        assertEquals(2, countOccurrences(pack, "env.swapchainTargetsFlipped()"),
+                "the final-pass flip and the saved-chain key must share the environment's direction");
     }
 
     @Test

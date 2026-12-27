@@ -501,7 +501,7 @@ class PackPipelineStage1ContractTest {
         live.centerDepthSmooth = 0.3f;
         PackFrameEnvironmentSnapshot env = new PackFrameEnvironmentSnapshot(
                 new CameraPose(0, 64, 0, 0, 0), null,
-                null, null, 128.0f, null, null,
+                null, null, 128.0f, null, false, null,
                 PackFrameEnvironment.Lane2Windows.NONE, null, null, null, null);
         PackWorkerPacket packet = new PackWorkerPacket(9L, 0, new FrameContext(9L, 0, 0.0f),
                 env, null, PackDepthSeedSnapshot.NONE, live.deepCopy());
@@ -528,7 +528,7 @@ class PackPipelineStage1ContractTest {
     private static PackWorkerPacket dummyPacket(long frameId, int slot, PackDepthSeedSnapshot depthSeed) {
         PackFrameEnvironmentSnapshot env = new PackFrameEnvironmentSnapshot(
                 new CameraPose(0, 64, 0, 0, 0), null,
-                null, null, 128.0f, null, null,
+                null, null, 128.0f, null, false, null,
                 PackFrameEnvironment.Lane2Windows.NONE, null, null, null, null);
         return new PackWorkerPacket(
                 frameId, slot, new FrameContext(frameId, 0, 0.0f), env, null, depthSeed);
