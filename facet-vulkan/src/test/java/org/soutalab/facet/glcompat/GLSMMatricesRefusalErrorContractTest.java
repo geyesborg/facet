@@ -184,7 +184,7 @@ final class GLSMMatricesRefusalErrorContractTest {
     }
 
     @Test
-    void compileTimeRefusalsRecordNothingAndDoNotReplay() {
+    void compileTimeRefusalsRecordAndErrorOnReplay() {
         boolean bypassCache = GLStateManager.BYPASS_CACHE;
         int mode0 = GLStateManager.ctx().matrixMode.getMode();
         try {
@@ -199,29 +199,29 @@ final class GLSMMatricesRefusalErrorContractTest {
             GLSMMatrices.glPopMatrix();
             DisplayListManager.glEndList();
             assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
-                    "a refused call dropped at compile time records no error");
+                    "a refused call merely compiled records no error at compile time");
             assertEquals(GL11.GL_PROJECTION, GLStateManager.ctx().matrixMode.getMode(),
                     "compiling does not execute the refused mode");
             assertEquals(depth0, projectionDepth(), "compiling does not execute push/pop");
 
             DisplayListManager.glCallList(LIST_ID);
-            assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
-                    "replaying the list records no error: the refused mode was not recorded"
-                            + " and the recorded push/pop balance");
+            assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                    "replaying the list re-enters the guard: the refused mode was recorded"
+                            + " and records GL_INVALID_ENUM on replay");
             assertEquals(GL11.GL_PROJECTION, GLStateManager.ctx().matrixMode.getMode(),
                     "replay leaves the mode unchanged");
             assertEquals(depth0, projectionDepth(), "replayed push/pop balance");
 
-            // Compile-and-execute errors at once, and still records nothing
-            // for replay.
+            // Compile-and-execute errors at once, and records the refused
+            // call so replay errors again.
             DisplayListManager.glNewList(LIST_ID, GL_COMPILE_AND_EXECUTE);
             GLSMMatrices.glMatrixMode(BAD);
             assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
                     "a refused mode under compile-and-execute records GL_INVALID_ENUM at once");
             DisplayListManager.glEndList();
             DisplayListManager.glCallList(LIST_ID);
-            assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
-                    "the refused mode was not recorded for replay");
+            assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                    "the refused mode was recorded, so replay records GL_INVALID_ENUM again");
             assertEquals(GL11.GL_PROJECTION, GLStateManager.ctx().matrixMode.getMode(),
                     "replay still leaves the mode unchanged");
         } finally {

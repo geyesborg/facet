@@ -81,20 +81,13 @@ public final class GLSMMatrices {
     public static void glMatrixMode(int mode) {
         // GL defines only the four matrix modes above; any other mode is
         // GL_INVALID_ENUM with the current mode unchanged. MatrixMode.setMode
-        // already dropped it from the cache, but silently, and only after
-        // this entry had recorded it into a compiling display list, so
-        // glGetError reported GL_NO_ERROR and replay re-ran the refused
-        // call. The guard sits before the exit capture, display-list
-        // recording and the cache, so no state moves in either cache mode
-        // and replay cannot install the refused mode. The refusal still
-        // records GL_INVALID_ENUM, except while merely compiling a display
-        // list, where the call is dropped unrecorded and never executes.
-        if (!validMatrixMode(mode)) {
-            if (DisplayListManager.getRecordMode() != RecordMode.COMPILE) {
-                EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
-            }
-            return;
-        }
+        // already dropped it from the cache, but silently, so glGetError
+        // reported GL_NO_ERROR. The display-list command is recorded first
+        // and GL_COMPILE returns without an error, so replay re-enters this
+        // guard and records GL_INVALID_ENUM there; compile-and-execute
+        // records the call and errors at once. The guard sits before the
+        // cache, so no mode state moves in either cache mode and replay
+        // cannot install the refused mode.
         final GLContextState glCtx = ctx();
         glCtx.exitCapture.write(ExitStateCapture.MATRIX_MODE);
         final RecordMode recordMode = DisplayListManager.getRecordMode();
@@ -104,6 +97,10 @@ public final class GLSMMatrices {
             if (recordMode == RecordMode.COMPILE) {
                 return;
             }
+        }
+        if (!validMatrixMode(mode)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
         }
         mod(glCtx.matrixMode).setMode(mode);
     }
