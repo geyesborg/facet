@@ -50,7 +50,6 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
-import java.util.regex.Pattern;
 
 /**
  * The parsed representation of the shaders.properties file. This class is not meant to be stored permanently, rather
@@ -1289,16 +1288,6 @@ public class ShaderProperties {
 		return parts;
 	}
 
-	// The six split sites asciiSplit does not cover (weather and
-	// texture. values, the variable./uniform. pass names and
-	// texture definitions) keep their exact
-	// String.split ruling - no Unicode-padding refusal - but split
-	// on two constant texts, so the patterns compile once here
-	// instead of on every directive value on pack load. Pattern is
-	// immutable and the compile inputs never change, so the splits
-	// cannot drift from the inline texts they replace.
-	static final Pattern WHITESPACE_SPLIT_PATTERN = Pattern.compile("\\s+");
-	static final Pattern DOT_SPLIT_PATTERN = Pattern.compile("\\.");
 	// The twelve whitespace-name refusals above judged a directive name
 	// through a chars().anyMatch/noneMatch stream pipeline on every
 	// pack load. This in-place scan judges the same UTF-16 code units
@@ -1314,8 +1303,59 @@ public class ShaderProperties {
 		return false;
 	}
 
+	// The split sites asciiSplit does not cover (weather and
+	// texture. values and texture definitions) keep their exact
+	// String.split("\\s+") ruling - no Unicode-padding refusal,
+	// limit 0 drops trailing empties - but the compiled pattern's
+	// split still built a Matcher and a growable list and ran the
+	// regex engine over every directive value on pack load. The
+	// \\s set is exactly isAsciiWhitespace's six characters, so
+	// the tokens are the segments between maximal whitespace
+	// runs, scanned in place: a leading run yields a leading
+	// empty token, trailing empties drop, the empty value is one
+	// empty token and an all-whitespace value is the empty array,
+	// exactly as the pattern split ruled.
 	static String[] splitWhitespace(String value) {
-		return WHITESPACE_SPLIT_PATTERN.split(value);
+		int length = value.length();
+		if (length == 0) {
+			return new String[] {""};
+		}
+		int count = 0;
+		int start = 0;
+		boolean anyContent = false;
+		for (int i = 0; i < length; i++) {
+			if (!isAsciiWhitespace(value.charAt(i))) {
+				anyContent = true;
+			} else {
+				count++;
+				while (i + 1 < length && isAsciiWhitespace(value.charAt(i + 1))) {
+					i++;
+				}
+				start = i + 1;
+			}
+		}
+		if (!anyContent) {
+			return new String[0];
+		}
+		if (start < length) {
+			count++;
+		}
+		String[] parts = new String[count];
+		int part = 0;
+		start = 0;
+		for (int i = 0; i < length && part < count; i++) {
+			if (isAsciiWhitespace(value.charAt(i))) {
+				parts[part++] = value.substring(start, i);
+				while (i + 1 < length && isAsciiWhitespace(value.charAt(i + 1))) {
+					i++;
+				}
+				start = i + 1;
+			}
+		}
+		if (part < count) {
+			parts[part] = value.substring(start, length);
+		}
+		return parts;
 	}
 
 	// The texture. sampler name keeps only its first dot segment,
@@ -1343,8 +1383,31 @@ public class ShaderProperties {
 		return value.substring(0, dot);
 	}
 
+	// The variable./uniform. pass names split on dots with
+	// limit -1, keeping trailing empties so float.foo. refuses
+	// by arity. The compiled pattern's split paid the same
+	// Matcher/list/regex cost per directive as splitWhitespace
+	// above; the segments between single dots are scanned in
+	// place instead, empties kept exactly as limit -1 ruled.
 	static String[] splitDotKeepTrailing(String value) {
-		return DOT_SPLIT_PATTERN.split(value, -1);
+		int length = value.length();
+		int count = 1;
+		for (int i = 0; i < length; i++) {
+			if (value.charAt(i) == '.') {
+				count++;
+			}
+		}
+		String[] parts = new String[count];
+		int part = 0;
+		int start = 0;
+		for (int i = 0; i < length; i++) {
+			if (value.charAt(i) == '.') {
+				parts[part++] = value.substring(start, i);
+				start = i + 1;
+			}
+		}
+		parts[part] = value.substring(start, length);
+		return parts;
 	}
 
 	// One boolean token under the sibling-toggle grammar, or null (with
