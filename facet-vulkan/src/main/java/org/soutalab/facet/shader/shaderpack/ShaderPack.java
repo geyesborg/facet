@@ -974,17 +974,22 @@ public class ShaderPack {
 	}
 
 	/**
-	 * The case spellings of a fixed {@code <stem>.properties} name in
-	 * precedence order: exact, uppercase extension, uppercase stem,
-	 * both uppercase. A name without the extension has only itself.
+	 * The fallback case spellings of a fixed {@code <stem>.properties}
+	 * name in precedence order after the exact name: uppercase
+	 * extension, uppercase stem, both uppercase. A name without the
+	 * extension has no fallback. Built only once the exact name has
+	 * missed, so the usual exact hit cuts no stem copy, upper-cases
+	 * nothing, and builds no spelling list it never reads.
 	 */
-	private static List<String> propertiesSpellings(String name) {
+	// Package-private pure seat so the contract test judges the
+	// fallback order without a pack.
+	static List<String> propertiesFallbackSpellings(String name) {
 		if (!name.endsWith(".properties")) {
-			return List.of(name);
+			return List.of();
 		}
 		String stem = name.substring(0, name.length() - ".properties".length());
 		String upperStem = stem.toUpperCase(Locale.ROOT);
-		return List.of(name, stem + ".PROPERTIES", upperStem + ".properties",
+		return List.of(stem + ".PROPERTIES", upperStem + ".properties",
 				upperStem + ".PROPERTIES");
 	}
 
@@ -1002,12 +1007,22 @@ public class ShaderPack {
 			// errors below.
 			byte[] bytes = null;
 			NoSuchFileException missing = null;
-			for (String candidate : propertiesSpellings(name)) {
+			String candidate = name;
+			List<String> fallbacks = null;
+			int fallbackIndex = 0;
+			while (true) {
 				try {
 					bytes = Files.readAllBytes(shaderPath.resolve(candidate));
 					break;
 				} catch (NoSuchFileException e) {
 					missing = e;
+					if (fallbacks == null) {
+						fallbacks = propertiesFallbackSpellings(name);
+					}
+					if (fallbackIndex >= fallbacks.size()) {
+						break;
+					}
+					candidate = fallbacks.get(fallbackIndex++);
 				}
 			}
 			if (bytes == null) {
