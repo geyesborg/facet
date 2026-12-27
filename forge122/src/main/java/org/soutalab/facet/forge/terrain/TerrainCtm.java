@@ -593,11 +593,22 @@ final class TerrainCtm {
         if (cached != null) {
             return cached;
         }
-        int count = data.generalQuadCount(state);
+        boolean forgeRow = data instanceof ForgeBlockFaceData;
+        ForgeBlockFaceData.StateQuads pinnedQuads = forgeRow
+                ? ((ForgeBlockFaceData) data).pinGeneralQuads(state) : null;
+        int count = forgeRow
+                ? (pinnedQuads == null ? 0 : pinnedQuads.count)
+                : data.generalQuadCount(state);
         boolean crossed = false;
         var quad = new BlockFaceData.ModelQuadView();
         for (int q = 0; q < count && !crossed; q++) {
-            data.readGeneralQuad(state, q, quad);
+            if (forgeRow) {
+                if (pinnedQuads != null) {
+                    pinnedQuads.readInto(q, quad);
+                }
+            } else {
+                data.readGeneralQuad(state, q, quad);
+            }
             crossed = quad.cullFace < 0 && isCrossedSquaresQuad(quad.positions);
         }
         crossedSquaresByState.put(state, crossed);
@@ -758,7 +769,12 @@ final class TerrainCtm {
         }
         // Dynamic apron cells have no captured quads. Do not guess their sprite.
         boolean dynamic = data.isDynamicModel(state);
-        int count = dynamic ? snapshot.dynamicQuadCount(i) : data.generalQuadCount(state);
+        boolean forgeRow = !dynamic && data instanceof ForgeBlockFaceData;
+        ForgeBlockFaceData.StateQuads pinnedQuads = forgeRow
+                ? ((ForgeBlockFaceData) data).pinGeneralQuads(state) : null;
+        int count = dynamic ? snapshot.dynamicQuadCount(i)
+                : forgeRow ? (pinnedQuads == null ? 0 : pinnedQuads.count)
+                : data.generalQuadCount(state);
         if (count == 0) {
             return false;
         }
@@ -766,6 +782,10 @@ final class TerrainCtm {
         for (int q = 0; q < count; q++) {
             if (dynamic) {
                 snapshot.readDynamicQuad(i, q, quad);
+            } else if (forgeRow) {
+                if (pinnedQuads != null) {
+                    pinnedQuads.readInto(q, quad);
+                }
             } else {
                 data.readGeneralQuad(state, q, quad);
             }
