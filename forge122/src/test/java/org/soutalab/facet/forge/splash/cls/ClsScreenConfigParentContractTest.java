@@ -121,6 +121,82 @@ class ClsScreenConfigParentContractTest {
         assertTrue(output.contains("config parent") && output.contains("loop_a"), output);
     }
 
+
+    @Test
+    void selfParentAliasesWarnAndDoNotDuplicateTheRoot() throws IOException {
+        pixel();
+        // A semi-transparent render drawn twice is visibly darker, so a
+        // root merged as its own parent cannot hide behind identical
+        // opaque entries. Every spelling below names the root config.
+        String[][] aliases = {
+                {"config/example", "example"},
+                {"config/example", "config/example"},
+                {"example", "config/example"},
+                {"config/example", "customloadingscreen:example"},
+                {"config/example", "CustomLoadingScreen:example"},
+                {"customloadingscreen/example", "example"},
+                {"config/example", "customloadingscreen/example"},
+        };
+        for (String[] alias : aliases) {
+            String output = capture(() -> {
+                rootAs(alias[0], """
+                        {"parent":"%s","renders":[
+                          {"parent":"builtin/image","image":"customloadingscreen:pixel.png",
+                           "colour":"0x80ff0000",
+                           "position":{"width":"screen_width","height":"screen_height"}}
+                        ]}
+                        """.formatted(alias[1]));
+                assertEquals(0xff800000, frame(load(), 1).getRGB(50, 50),
+                        "root renders once for parent spelling " + alias[1]);
+            });
+            assertTrue(output.contains("config parent cycle") && output.contains(alias[1]),
+                    alias[1] + ": " + output);
+        }
+    }
+
+    @Test
+    void aliasedCycleBackToTheRootWarnsBeforeMergingItAgain() throws IOException {
+        write("resources/customloadingscreen/config/loop_a.json", """
+                {"parent":"config/example","renders":[]}
+                """);
+        pixel();
+        String output = capture(() -> {
+            root("""
+                    {"parent":"loop_a","renders":[
+                      {"parent":"builtin/image","image":"customloadingscreen:pixel.png",
+                       "colour":"0x80ff0000",
+                       "position":{"width":"screen_width","height":"screen_height"}}
+                    ]}
+                    """);
+            assertEquals(0xff800000, frame(load(), 1).getRGB(50, 50),
+                    "the root is not merged again through its alias");
+        });
+        assertTrue(output.contains("config parent cycle") && output.contains("config/example"), output);
+    }
+
+    @Test
+    void sameStemInAnotherNamespaceIsNotACycle() throws IOException {
+        write("resources/other/config/example.json", """
+                {"renders":[
+                  {"parent":"builtin/image","image":"customloadingscreen:pixel.png",
+                   "colour":"0xff00ff00",
+                   "position":{"width":"screen_width","height":"screen_height"}}
+                ]}
+                """);
+        pixel();
+        root("""
+                {"parent":"other:example","renders":[
+                  {"parent":"builtin/image","image":"customloadingscreen:pixel.png",
+                   "colour":"0xffff0000",
+                   "position":{"width":"screen_width / 2","height":"screen_height"}}
+                ]}
+                """);
+        BufferedImage frame = frame(load(), 1);
+        assertEquals(0xffff0000, frame.getRGB(10, 50), "child render draws after the parent's");
+        assertEquals(0xff00ff00, frame.getRGB(90, 50),
+                "a same-stem config in another namespace still merges");
+    }
+
     private interface Body {
         void run() throws IOException;
     }
@@ -146,7 +222,11 @@ class ClsScreenConfigParentContractTest {
     }
 
     private void root(String json) throws IOException {
-        write("config/customloadingscreen.cfg", "S:screen_config=config/example");
+        rootAs("config/example", json);
+    }
+
+    private void rootAs(String ref, String json) throws IOException {
+        write("config/customloadingscreen.cfg", "S:screen_config=" + ref);
         write("config/customloadingscreen/example.json", json);
     }
 
