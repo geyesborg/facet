@@ -2943,13 +2943,18 @@ public final class FacetPackCompiler {
         };
     }
 
-    private static final java.util.regex.Pattern RENDER_STAGE_DECLARATION =
-            java.util.regex.Pattern.compile("uniform\\s+int\\s+renderStage\\s*;");
-
     /**
      * Replaces a stage's {@code renderStage} uniform declaration with the
      * compile-time constant of the same value, in whichever stage declares
      * it. A stage that does not declare it is returned unchanged.
+     *
+     * <p>The old pattern was {@code uniform\s+int\s+renderStage\s*;} run as
+     * a full-source regex {@code replaceAll} on every stage that mentions
+     * the name. The splice below checks exactly those parts at each
+     * {@code uniform} anchor instead: regex whitespace only (a non-breaking
+     * space does not qualify), a glued anchor still matches, and a longer
+     * name such as {@code renderStageExtra} never does, so the rulings are
+     * the pattern's exactly.
      */
     private static String bakeRenderStage(String source, int stageOrdinal) {
         if (source == null) {
@@ -2958,8 +2963,66 @@ public final class FacetPackCompiler {
         if (!source.contains("renderStage")) {
             return source;
         }
-        return RENDER_STAGE_DECLARATION.matcher(source)
-                .replaceAll("const int renderStage = " + stageOrdinal + ";");
+        return spliceUniformDeclaration(source, "int", "renderStage",
+                "const int renderStage = " + stageOrdinal + ";");
+    }
+
+    /**
+     * Splices {@code replacement} over every
+     * {@code uniform\s+<type>\s+<name>\s*;} match, leftmost and
+     * non-overlapping exactly as {@code Matcher.replaceAll} did. A failed
+     * candidate resumes one character later, so an anchor glued inside a
+     * failed candidate is still found; no match returns the source itself.
+     */
+    private static String spliceUniformDeclaration(
+            String source, String type, String name, String replacement) {
+        StringBuilder out = null;
+        int copied = 0;
+        int search = 0;
+        int anchor;
+        while ((anchor = source.indexOf("uniform", search)) >= 0) {
+            int end = uniformDeclarationEnd(source, anchor, type, name);
+            if (end < 0) {
+                search = anchor + 1;
+                continue;
+            }
+            if (out == null) {
+                out = new StringBuilder(source.length() + replacement.length());
+            }
+            out.append(source, copied, anchor).append(replacement);
+            copied = end;
+            search = end;
+        }
+        return out == null ? source
+                : out.append(source, copied, source.length()).toString();
+    }
+
+    /** End index of the declaration match at {@code anchor}, or -1. */
+    private static int uniformDeclarationEnd(
+            String source, int anchor, String type, String name) {
+        int i = skipRegexWhitespace(source, anchor + "uniform".length());
+        if (i == anchor + "uniform".length() || !source.startsWith(type, i)) {
+            return -1;
+        }
+        i += type.length();
+        int j = skipRegexWhitespace(source, i);
+        if (j == i || !source.startsWith(name, j)) {
+            return -1;
+        }
+        i = skipRegexWhitespace(source, j + name.length());
+        return i < source.length() && source.charAt(i) == ';' ? i + 1 : -1;
+    }
+
+    /** Skips exactly the Java regex {@code \s} set: space, tab, LF, VT, FF, CR. */
+    private static int skipRegexWhitespace(String source, int i) {
+        while (i < source.length()) {
+            char c = source.charAt(i);
+            if (c != ' ' && c != '\t' && c != '\n' && c != '\u000B' && c != '\f' && c != '\r') {
+                break;
+            }
+            i++;
+        }
+        return i;
     }
 
     /**
@@ -2974,13 +3037,6 @@ public final class FacetPackCompiler {
      * unconditional. The declaration stays as a constant in every form so a
      * stray reference to the injected name still compiles.
      */
-    private static final java.util.regex.Pattern ALPHA_TEST_DECLARATION =
-            java.util.regex.Pattern.compile("uniform\\s+float\\s+iris_currentAlphaTest\\s*;");
-
-    private static final java.util.regex.Pattern ALPHA_TEST_DISCARD =
-            java.util.regex.Pattern.compile(
-                    "if\\s*\\(\\s*iris_FragData0\\.a\\s*<=\\s*iris_currentAlphaTest\\s*\\)\\s*discard\\s*;");
-
     static String bakeAlphaTest(String fragment, AlphaTest alphaTest) {
         if (fragment == null) {
             return null;
@@ -2990,15 +3046,78 @@ public final class FacetPackCompiler {
         if (!fragment.contains("iris_currentAlphaTest")) {
             return fragment;
         }
-        String baked = ALPHA_TEST_DECLARATION.matcher(fragment).replaceAll(
+        // The old declaration pattern was
+        // uniform\s+float\s+iris_currentAlphaTest\s*; and the discard
+        // pattern if\s*\(\s*iris_FragData0\.a\s*<=\s*iris_currentAlphaTest
+        // \s*\)\s*discard\s*;, each a full-source regex replaceAll. The
+        // splices check exactly those literal parts and regex-whitespace
+        // runs at each anchor, so glued anchors still match and longer
+        // names, a bare < comparison, or a non-breaking space never do.
+        String baked = spliceUniformDeclaration(fragment, "float", "iris_currentAlphaTest",
                 "const float iris_currentAlphaTest = " + floatLiteral(alphaTest.getReference()) + ";");
         return switch (alphaTest.getFunction()) {
-            case ALWAYS -> ALPHA_TEST_DISCARD.matcher(baked).replaceAll("");
-            case NEVER -> ALPHA_TEST_DISCARD.matcher(baked).replaceAll("discard;");
-            default -> ALPHA_TEST_DISCARD.matcher(baked).replaceAll(
-                    java.util.regex.Matcher.quoteReplacement(
-                            alphaTest.toExpression("iris_FragData0.a", "iris_currentAlphaTest", "")));
+            case ALWAYS -> spliceAlphaTestDiscard(baked, "");
+            case NEVER -> spliceAlphaTestDiscard(baked, "discard;");
+            default -> spliceAlphaTestDiscard(baked,
+                    alphaTest.toExpression("iris_FragData0.a", "iris_currentAlphaTest", ""));
         };
+    }
+
+    /**
+     * Splices {@code replacement} over every injected alpha-test discard
+     * match, leftmost and non-overlapping exactly as
+     * {@code Matcher.replaceAll} did; no match returns the source itself.
+     */
+    private static String spliceAlphaTestDiscard(String source, String replacement) {
+        StringBuilder out = null;
+        int copied = 0;
+        int search = 0;
+        int anchor;
+        while ((anchor = source.indexOf("if", search)) >= 0) {
+            int end = alphaTestDiscardEnd(source, anchor);
+            if (end < 0) {
+                search = anchor + 1;
+                continue;
+            }
+            if (out == null) {
+                out = new StringBuilder(source.length() + replacement.length());
+            }
+            out.append(source, copied, anchor).append(replacement);
+            copied = end;
+            search = end;
+        }
+        return out == null ? source
+                : out.append(source, copied, source.length()).toString();
+    }
+
+    /** End index of the discard match at {@code anchor}, or -1. */
+    private static int alphaTestDiscardEnd(String source, int anchor) {
+        int i = skipRegexWhitespace(source, anchor + 2);
+        if (i >= source.length() || source.charAt(i) != '(') {
+            return -1;
+        }
+        i = skipRegexWhitespace(source, i + 1);
+        if (!source.startsWith("iris_FragData0.a", i)) {
+            return -1;
+        }
+        i = skipRegexWhitespace(source, i + "iris_FragData0.a".length());
+        if (!source.startsWith("<=", i)) {
+            return -1;
+        }
+        i = skipRegexWhitespace(source, i + 2);
+        if (!source.startsWith("iris_currentAlphaTest", i)) {
+            return -1;
+        }
+        i = skipRegexWhitespace(source, i + "iris_currentAlphaTest".length());
+        if (i >= source.length() || source.charAt(i) != ')') {
+            return -1;
+        }
+        i = skipRegexWhitespace(source, i + 1);
+        if (!source.startsWith("discard", i)) {
+            return -1;
+        }
+        i = skipRegexWhitespace(source, i + "discard".length());
+        return i < source.length() && source.charAt(i) == ';' ? i + 1 : -1;
     }
 
     /** A GLSL float literal for a compile-time constant: plain decimal, always with a point. */
