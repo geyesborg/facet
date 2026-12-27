@@ -7,6 +7,8 @@ import org.soutalab.facet.vulkan.pack.PackActivationMachine;
 import org.soutalab.facet.vulkan.pack.ShaderPackRuntime;
 
 import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -414,6 +416,91 @@ class ShaderPackOptionPendingRecompileContractTest {
             assertEquals(Map.of("PACK_OPTION", "true"),
                     config.shaders.shaderPackOptionOverrides.getOrDefault("retry-pack", Map.of()),
                     "the successful retry persisted the pending edit");
+        } finally {
+            runtime.deactivate();
+            ShaderPackAccess.clearTestSeats();
+            FacetTerrainDriver.setPackVertexRequirements(null);
+        }
+    }
+
+    @Test
+    void failedCompileWhileSavePendingKeepsReasonThroughFileChangeRecovery(
+            @TempDir Path tempDir) throws Exception {
+        Path packsRoot = tempDir.resolve("shaderpacks");
+        Path configPath = tempDir.resolve("facet-options.json");
+        Path shaders = writeFolderPack(packsRoot, "retry-pack", Map.of());
+        Path nether = shaders.resolve("world-1");
+        Files.createDirectories(nether);
+        Files.writeString(nether.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH,
+                StandardCharsets.UTF_8);
+        Files.writeString(nether.resolve("gbuffers_terrain.fsh"),
+                "this is not glsl at all {{{", StandardCharsets.UTF_8);
+        FacetConfig config = FacetConfig.load(configPath);
+        config.shaders.shaderPack = "retry-pack";
+        ShaderPackRuntime runtime = new ShaderPackRuntime(packsRoot);
+        ShaderPackAccess.installForTest(runtime, config);
+        try {
+            assertTrue(ShaderPackAccess.syncSelection(),
+                    "the overworld base compiles while the nether folder is broken");
+            runtime.pendingOptionValues().put("PACK_OPTION", "true");
+
+            Files.deleteIfExists(configPath);
+            Files.createDirectories(configPath);
+            Files.writeString(configPath.resolve("keep"), "x");
+            assertFalse(ShaderPackAccess.applyPendingOptions(),
+                    "the option compile succeeds but the save is rejected");
+            assertTrue(ShaderPackAccess.hasPendingOptionPersistFailure());
+            String saveFailure = ShaderPackAccess.lastSaveFailure();
+            assertNotNull(saveFailure, "the failed save is explained on the state line");
+            assertTrue(saveFailure.contains("not saved"), saveFailure);
+
+            // The dimension switch to the broken nether folder fails and leaves
+            // the machine COMPILE_FAILED with the failed selection's fingerprint
+            // recorded, exactly as the world-pass head does (R-203).
+            Files.writeString(shaders.resolve("gbuffers_terrain.fsh"),
+                    "this is not glsl at all {{{", StandardCharsets.UTF_8);
+            assertFalse(runtime.noteDimension("minecraft:the_nether"),
+                    "the nether folder does not compile");
+            assertEquals(PackActivationMachine.State.COMPILE_FAILED,
+                    runtime.activationMachine().state());
+            Method packFingerprint = ShaderPackAccess.class.getDeclaredMethod(
+                    "packFingerprint", Path.class, String.class);
+            packFingerprint.setAccessible(true);
+            Field fingerprint = ShaderPackAccess.class.getDeclaredField(
+                    "failedSelectionFingerprint");
+            fingerprint.setAccessible(true);
+            fingerprint.set(null, packFingerprint.invoke(null, packsRoot, "retry-pack"));
+
+            assertFalse(ShaderPackAccess.applyPendingOptions(),
+                    "Apply still fails to compile the now-broken base shaders");
+            assertTrue(ShaderPackAccess.hasPendingOptionPersistFailure(),
+                    "the failed compile leaves the unresolved save failure in place");
+            assertEquals(saveFailure, ShaderPackAccess.lastSaveFailure(),
+                    "an Apply that fails to compile must not clear the save failure reason");
+
+            Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH,
+                    StandardCharsets.UTF_8);
+            assertTrue(ShaderPackAccess.syncSelection(),
+                    "fixing the pack's file releases the compile-failed selection");
+            assertEquals(PackActivationMachine.State.ACTIVE,
+                    runtime.activationMachine().state());
+            assertTrue(ShaderPackAccess.hasPendingOptionPersistFailure(),
+                    "the file-change retry keeps the pending save retry state");
+            assertEquals(saveFailure, ShaderPackAccess.lastSaveFailure(),
+                    "the ACTIVE state still explains the unresolved save failure");
+
+            Files.delete(configPath.resolve("keep"));
+            Files.delete(configPath);
+            assertTrue(ShaderPackAccess.applyPendingOptions(),
+                    "once the config is writable Apply clears the save failure");
+            assertEquals(PackActivationMachine.State.ACTIVE,
+                    runtime.activationMachine().state());
+            assertFalse(ShaderPackAccess.hasPendingOptionPersistFailure());
+            assertNull(ShaderPackAccess.lastSaveFailure());
+            assertEquals(Map.of("PACK_OPTION", "true"),
+                    FacetConfig.load(configPath).shaders.shaderPackOptionOverrides
+                            .getOrDefault("retry-pack", Map.of()),
+                    "the retried save reached disk");
         } finally {
             runtime.deactivate();
             ShaderPackAccess.clearTestSeats();

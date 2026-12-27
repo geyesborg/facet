@@ -51,9 +51,12 @@ public final class ShaderPackAccess {
     private static String syncedSelection;
     /**
      * Why the last pack selection / option apply could not be saved, shown in the pack
-     * screens' status line until the next select/apply; null when it saved. Mirrors the
-     * settings Apply failure (#2386): a change that cannot be saved is reported and put
-     * back, never thrown out of the click handler.
+     * screens' status line until the next select/apply resolves it or a retry succeeds;
+     * null when it saved. Preserved while {@link #pendingOptionPersistFailed} is still
+     * unresolved, so an Apply that fails to compile on the way to the save retry cannot
+     * drop the reason while the state line stays red. Mirrors the settings Apply failure
+     * (#2386): a change that cannot be saved is reported and put back, never thrown out
+     * of the click handler.
      */
     private static String lastSaveFailure;
     /**
@@ -325,7 +328,13 @@ public final class ShaderPackAccess {
 
     /** Applies the runtime's pending option values: recompiles the pack and persists them. */
     public static synchronized boolean applyPendingOptions() {
-        lastSaveFailure = null;
+        if (!pendingOptionPersistFailed) {
+            // A failed option save keeps its reason on the state line until the
+            // save retries successfully (persistOptionOverrides clears it): an
+            // Apply that fails to compile on the way there must not drop it
+            // while pendingOptionPersistFailed still marks the state red.
+            lastSaveFailure = null;
+        }
         ShaderPackRuntime rt = runtime();
         // A previous Apply compiled these pending values and only the save
         // failed: retry the save directly instead of recompiling the same set.
