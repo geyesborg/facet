@@ -85,4 +85,21 @@ class AdaptiveShadowBoundsInPlaceScanContractTest {
         }
         assertTrue(checked > 100_000, "generated coverage shrank: " + checked);
     }
+
+    @Test
+    void authoredAndLongBodiesKeepTheirRulings() {
+        assertTrue(AdaptiveShadowBoundsTransformer.checksBounds(
+            "{ if (!shadowBounds(shadowPos)) return 1.0; }", "shadowPos"));
+        assertTrue(AdaptiveShadowBoundsTransformer.checksBounds(
+            "{ if (!SHADOWBOUNDS(shadowPos)) return 1.0; }", "shadowPos"));
+        assertTrue(AdaptiveShadowBoundsTransformer.checksBounds(
+            "{ if (shadowbounds) return 1.0; }", "shadowPos"));
+        String longUnguarded = "{ return texture2DShadow(shadowtex, shadowPos); } ".repeat(6);
+        assertTrue(longUnguarded.length() > 192);
+        assertFalse(AdaptiveShadowBoundsTransformer.checksBounds(
+            longUnguarded, "shadowPos"));
+        assertTrue(AdaptiveShadowBoundsTransformer.checksBounds(
+            longUnguarded + "shadowBounds(shadowPos);", "shadowPos"));
+    }
+
 }
