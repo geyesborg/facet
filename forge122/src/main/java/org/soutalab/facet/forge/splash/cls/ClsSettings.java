@@ -2,8 +2,36 @@ package org.soutalab.facet.forge.splash.cls;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 record ClsSettings(boolean enabled, String root, List<String> random, int fps) {
+
+    ClsSettings {
+        // parse() is the one producer and only ever freezes this shape:
+        // a non-null root (an empty one stays legal - the loader reads
+        // it as a missing screen), a frozen random list capped at 128
+        // non-empty entries, and an fps clamped to 2..300. Direct
+        // construction froze the rest unchecked: a null root died
+        // unnamed in the loader, a retained random list could be
+        // rewritten after the settings froze, and fps 0 divided by
+        // zero in the splash interval. Refuse each by name here.
+        Objects.requireNonNull(root, "root");
+        Objects.requireNonNull(random, "random");
+        if (random.size() > 128) {
+            throw new IllegalArgumentException(
+                    "random must hold at most 128 entries: " + random.size());
+        }
+        for (String entry : random) {
+            if (entry == null || entry.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "random entries must not be null or empty");
+            }
+        }
+        random = List.copyOf(random);
+        if (fps < 2 || fps > 300) {
+            throw new IllegalArgumentException("fps must be 2..300: " + fps);
+        }
+    }
 
     // Perf seat 409 (under #1822): parse split the whole config into a
     // line array with a copy per line, stripped a second copy of every
