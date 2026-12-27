@@ -2,6 +2,7 @@ package org.soutalab.facet.core.mcpatcher;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
@@ -96,6 +97,34 @@ class CustomColorsGridContractTest {
                 CustomColors.Channel.GRASS, "minecraft:plains", 1, 64, 0xABCDEF));
         assertEquals(0xABCDEF, colors.resolveGrid(
                 CustomColors.Channel.FOLIAGE, "minecraft:plains", 1, 64, 0xABCDEF));
+    }
+
+    @Test
+    void gridContentAndVanillaFallbackPredicates() {
+        // Palette installed: the channel has grid content, and an
+        // id-less biome with no fixed colour reaches vanilla.
+        CustomColors paletteOnly = gridColors("");
+        assertTrue(paletteOnly.hasGridContent(CustomColors.Channel.GRASS));
+        assertFalse(paletteOnly.hasGridContent(CustomColors.Channel.FOLIAGE));
+        assertTrue(paletteOnly.gridFallbackReachesVanilla(
+                CustomColors.Channel.GRASS, "example:modded"));
+        // A channel fixed colour answers instead of vanilla.
+        CustomColors withFixed = gridColors("grass=445566\n");
+        assertFalse(withFixed.gridFallbackReachesVanilla(
+                CustomColors.Channel.GRASS, "example:modded"));
+        // A per-biome fixed colour answers for its own biome only.
+        CustomColors perBiome = gridColors("grass.modded=112233\n");
+        assertFalse(perBiome.gridFallbackReachesVanilla(
+                CustomColors.Channel.GRASS, "example:modded"));
+        assertTrue(perBiome.gridFallbackReachesVanilla(
+                CustomColors.Channel.GRASS, "example:other"));
+        // No palette: nothing grid-specific is lost, fixed or not.
+        CustomColors noPalette = CustomColors.parse(McPatcherProperties.parse(
+                "palette.format=grid\nfoliage=112233\n"));
+        assertTrue(noPalette.hasGridContent(CustomColors.Channel.FOLIAGE));
+        assertFalse(noPalette.hasGridContent(CustomColors.Channel.GRASS));
+        assertFalse(noPalette.gridFallbackReachesVanilla(
+                CustomColors.Channel.FOLIAGE, "example:modded"));
     }
 
     @Test
