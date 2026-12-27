@@ -414,8 +414,8 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         return used < auxRow.length && auxRow[used] != null;
     }
 
-    @Override
-    public VkCommandBuffer spliceExternalPrimary(VkCommandBuffer cachedPrimary) {
+    /** Splices a buffer {@link PipelinedRenderThread} finishes recording under {@code renderTicket}, 0 when it is done. */
+    VkCommandBuffer spliceExternalPrimary(VkCommandBuffer cachedPrimary, long renderTicket) {
         if (cachedPrimary == null || !this.frameBufferOpen || this.gpuStalled
                 || this.commandBuffer == null || this.commandState == null
                 || !this.commandState.recording()) {
@@ -441,7 +441,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             // facet$noteSubmissionBookkeeping).
             this.funnel.targetRegistry.commitNamedTargetLayoutRecording(current.address());
             this.context.facet$submitDeferredExternal(current, waitArray, stageArray, null);
-            this.context.facet$submitDeferredExternal(cachedPrimary, (long[]) null, null, null);
+            this.context.facet$submitDeferredRecording(cachedPrimary, renderTicket);
         } catch (RuntimeException | Error failure) {
             if (waitArray != null) {
                 this.funnel.frameTarget.facet$restorePresentAcquireWait();
@@ -467,6 +467,11 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         VulkanGlTexture.beginLayoutRecording(next);
         this.funnel.targetRegistry.beginNamedTargetLayoutRecording(next.address());
         return next;
+    }
+
+    @Override
+    public VkCommandBuffer spliceExternalPrimary(VkCommandBuffer cachedPrimary) {
+        return spliceExternalPrimary(cachedPrimary, 0L);
     }
 
     @Override
