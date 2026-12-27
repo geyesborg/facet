@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import javax.imageio.ImageIO;
 
@@ -61,6 +62,46 @@ public final class CtmAtlas {
     static final Set<String> OVERRIDE_KEYS = Set.of("ctm_version", "type", "textures");
     /** The one key an animation-only {@code .mcmeta} may carry. */
     static final Set<String> ANIMATION_ONLY_KEYS = Set.of("animation");
+    /** Path prefix of the compact CTM tiles Facet composes in memory, not from a pack file. */
+    private static final String GENERATED_COMPOSED_PREFIX = "assets/facet/ctm_generated/";
+    /** Path prefix of the CTM mod tiles Facet composes in memory, not from a pack file. */
+    private static final String MOD_COMPOSED_PREFIX = "assets/facet/ctm_mod/";
+
+    /** Whether {@code path} names a composed tile Facet created in memory, not a pack file. */
+    static boolean isComposedTilePath(String path) {
+        return path.startsWith(GENERATED_COMPOSED_PREFIX) || path.startsWith(MOD_COMPOSED_PREFIX);
+    }
+
+    /**
+     * Registers one CTM rule's pack-file tiles as {@link PackSprite}s, skipping synthetic
+     * composed tiles already registered as {@link CompactSprite}s by their
+     * {@link ComposedScope}. {@code seen} keeps the rule pass's one registration per tile.
+     */
+    static void registerRulePackSprites(Consumer<TextureAtlasSprite> register,
+                                        Collection<TileRef> tiles, Set<TileRef> seen, int mipLevels) {
+        for (TileRef tile : tiles) {
+            if (tile.kind() != TileRef.Kind.SPRITE || !seen.add(tile)) {
+                continue;
+            }
+            if (!isComposedTilePath(tile.path())) {
+                register.accept(new PackSprite(location(tile.path()), mipLevels));
+            }
+        }
+    }
+
+    /**
+     * Registers the real pack-file tiles of a composed mod rule as {@link PackSprite}s;
+     * synthetic composed tiles stay with the {@link CompactSprite} their {@link ComposedScope}
+     * registered, never wrapped or replaced by a pack loader that cannot read them.
+     */
+    static void registerComposedPackSprites(Consumer<TextureAtlasSprite> register,
+                                            Collection<TileRef> tiles, int mipLevels) {
+        for (TileRef tile : tiles) {
+            if (tile.kind() == TileRef.Kind.SPRITE && !isComposedTilePath(tile.path())) {
+                register.accept(new PackSprite(location(tile.path()), mipLevels));
+            }
+        }
+    }
 
     /** Whether every key of {@code object} is in {@code known}; an empty object qualifies. */
     static boolean onlyKnownKeys(JsonObject object, Set<String> known) {
@@ -238,11 +279,7 @@ public final class CtmAtlas {
                             refs -> composeCompact(atlas, resources, refs, compact.size()));
                     rule = rule.withTiles(tiles);
                 }
-                for (TileRef tile : rule.tiles()) {
-                    if (tile.kind() == TileRef.Kind.SPRITE && names.add(tile)) {
-                        atlas.setTextureEntry(new PackSprite(location(tile.path()), mipLevels));
-                    }
-                }
+                registerRulePackSprites(atlas::setTextureEntry, rule.tiles(), names, mipLevels);
                 rules.add(rule);
             }
             stitchedRules = List.copyOf(rules);
@@ -1195,9 +1232,7 @@ public final class CtmAtlas {
             } else if (texture.type() == ModCtmTexture.Type.CTM
                     || texture.type() == ModCtmTexture.Type.EDGES
                     || texture.type() == ModCtmTexture.Type.EDGES_FULL) {
-                for (TileRef tile : read.composed()) {
-                    atlas.setTextureEntry(new PackSprite(location(tile.path()), mipLevels));
-                }
+                registerComposedPackSprites(atlas::setTextureEntry, read.composed(), mipLevels);
                 drawn.put(sprite, texture);
                 rules.put(sprite, texture.rule(read.composed()));
             }
@@ -1240,9 +1275,7 @@ public final class CtmAtlas {
                     }
                     var composed = composeModSources(atlas, resources, texture, set, scope);
                     scope.commit();
-                    for (TileRef tile : composed) {
-                        atlas.setTextureEntry(new PackSprite(location(tile.path()), mipLevels));
-                    }
+                    registerComposedPackSprites(atlas::setTextureEntry, composed, mipLevels);
                     pairDrawn.put(entry.getKey(), texture);
                     pairRules.put(entry.getKey(), texture.rule(composed));
                 } catch (IOException | RuntimeException e) {
@@ -2104,8 +2137,7 @@ public final class CtmAtlas {
             TextureAtlasSprite source = null;
             // A deduped source may alias a composed tile from either generated tree. This
             // texture's own sources are still staged, not yet in the atlas.
-            if (tile.path().startsWith("assets/facet/ctm_mod/")
-                    || tile.path().startsWith("assets/facet/ctm_generated/")) {
+            if (isComposedTilePath(tile.path())) {
                 source = scope.stagedSprite(spriteName(location(tile.path())));
                 if (source == null) {
                     source = atlas.getTextureExtry(spriteName(location(tile.path())));
@@ -2895,7 +2927,7 @@ public final class CtmAtlas {
         return (int) (level * 32.0f / 65535.0f * 32767.0f) & 0xFFFF;
     }
 
-    private static final class PackSprite extends TextureAtlasSprite {
+    static final class PackSprite extends TextureAtlasSprite {
         private final ResourceLocation png;
         private final int mipLevels;
 
