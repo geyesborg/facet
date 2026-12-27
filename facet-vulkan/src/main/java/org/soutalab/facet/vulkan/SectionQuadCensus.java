@@ -186,20 +186,65 @@ public final class SectionQuadCensus {
         if (spec == null) {
             return out;
         }
-        for (String part : spec.split(";")) {
-            String[] coords = asciiTrim(part).split(",");
-            if (coords.length != 3) {
-                continue;
+        int entryStart = 0;
+        while (entryStart <= spec.length()) {
+            int entryEnd = spec.indexOf(';', entryStart);
+            if (entryEnd < 0) {
+                entryEnd = spec.length();
             }
-            try {
-                out.add(key(parseAsciiInt(asciiTrim(coords[0])),
-                        parseAsciiInt(asciiTrim(coords[1])),
-                        parseAsciiInt(asciiTrim(coords[2]))));
-            } catch (NumberFormatException ignored) {
-                // A malformed entry watches nothing; the rest of the list still applies.
+            parseWatchedEntry(spec, entryStart, entryEnd, out);
+            if (entryEnd == spec.length()) {
+                break;
             }
+            entryStart = entryEnd + 1;
         }
         return out;
+    }
+
+    /**
+     * One {@code x,y,z} entry between its bounds in the raw spec, read in
+     * place: no regex split, no segment copies, no trim copies. Split's
+     * trailing empty coordinate segments drop exactly as before, so a
+     * trailing comma still watches its section while a fourth coordinate
+     * or a missing one still skips the entry.
+     */
+    private static void parseWatchedEntry(String spec, int start, int end, List<Long> out) {
+        while (start < end && isAsciiWhitespace(spec.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(spec.charAt(end - 1))) {
+            end--;
+        }
+        if (start == end) {
+            return;
+        }
+        int[] bounds = new int[6];
+        int count = 0;
+        int lastNonEmpty = 0;
+        int segmentStart = start;
+        for (int i = start; i <= end; i++) {
+            if (i == end || spec.charAt(i) == ',') {
+                if (count < 3) {
+                    bounds[count * 2] = segmentStart;
+                    bounds[count * 2 + 1] = i;
+                }
+                count++;
+                if (i > segmentStart) {
+                    lastNonEmpty = count;
+                }
+                segmentStart = i + 1;
+            }
+        }
+        if (lastNonEmpty != 3) {
+            return;
+        }
+        try {
+            out.add(key(parseAsciiInt(spec, bounds[0], bounds[1]),
+                    parseAsciiInt(spec, bounds[2], bounds[3]),
+                    parseAsciiInt(spec, bounds[4], bounds[5])));
+        } catch (NumberFormatException ignored) {
+            // A malformed entry watches nothing; the rest of the list still applies.
+        }
     }
 
     /**
@@ -210,38 +255,45 @@ public final class SectionQuadCensus {
      * control-padded entry; coordinate digits are ASCII, like the token
      * whitespace below. The optional ASCII sign and leading zeros parse
      * as before, and overflow still throws into the malformed catch.
+     * Padding trims ASCII whitespace only (space, tab, CR, LF, VT, FF):
+     * property whitespace is ASCII, so a control-padded entry or
+     * coordinate is malformed and skipped like an em-space pad, instead
+     * of {@code String.trim} removing every control at or below space
+     * and landing it as the canonical section.
      */
-    private static int parseAsciiInt(String value) {
-        int start = value.startsWith("+") || value.startsWith("-") ? 1 : 0;
-        if (start == value.length()) {
-            throw new NumberFormatException(value);
-        }
-        for (int i = start; i < value.length(); i++) {
-            char c = value.charAt(i);
-            if (c < '0' || c > '9') {
-                throw new NumberFormatException(value);
-            }
-        }
-        return Integer.parseInt(value);
-    }
-
-    /**
-     * Trims ASCII whitespace only (space, tab, CR, LF, VT, FF). Property
-     * whitespace is ASCII, so a control-padded entry or coordinate is
-     * malformed and skipped like an em-space pad, instead of
-     * {@code String.trim} removing every control at or below space and
-     * landing it as the canonical section.
-     */
-    private static String asciiTrim(String value) {
-        int start = 0;
-        int end = value.length();
+    private static int parseAsciiInt(String value, int start, int end) {
         while (start < end && isAsciiWhitespace(value.charAt(start))) {
             start++;
         }
         while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
             end--;
         }
-        return value.substring(start, end);
+        boolean negative = start < end && value.charAt(start) == '-';
+        if (start < end && (value.charAt(start) == '+' || negative)) {
+            start++;
+        }
+        if (start == end) {
+            throw new NumberFormatException();
+        }
+        int result = 0;
+        for (int i = start; i < end; i++) {
+            char c = value.charAt(i);
+            if (c < '0' || c > '9') {
+                throw new NumberFormatException();
+            }
+            int digit = c - '0';
+            if (result < (Integer.MIN_VALUE + digit) / 10) {
+                throw new NumberFormatException();
+            }
+            result = result * 10 - digit;
+        }
+        if (!negative) {
+            if (result == Integer.MIN_VALUE) {
+                throw new NumberFormatException();
+            }
+            result = -result;
+        }
+        return result;
     }
 
     private static boolean isAsciiWhitespace(char c) {
