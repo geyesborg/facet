@@ -32,15 +32,19 @@ public class Rect2i {
     public boolean contains(Rect2i r2)
     {
         Objects.requireNonNull(r2, "r2");
-        Rect2i r1 = this;
-        // Last covered pixel in long arithmetic: x + width - 1 overflows
-        // int for a rectangle reaching past Integer.MAX_VALUE, which made
-        // a fully covered rectangle read as outside.
-        long lastX = (long) r2.x() + r2.width() - 1;
-        long lastY = (long) r2.y() + r2.height() - 1;
-        return r1.contains(r2.x(), r2.y())
-                && lastX >= r1.x() && lastY >= r1.y()
-                && lastX - r1.x() < r1.width() && lastY - r1.y() < r1.height();
+        // Compare edges, not the last covered pixel, in long arithmetic:
+        // x + width overflows int for a rectangle reaching past
+        // Integer.MAX_VALUE, which made a fully covered rectangle read
+        // as outside. The last-pixel form also has no answer for a
+        // zero-size rectangle (legal here: the empty quad tree), whose
+        // "last pixel" is one step before its origin, so an empty
+        // rectangle read as contained in the interior but not on the
+        // left or top edge, and not even in itself. Edge comparison
+        // gives every empty rectangle the same answer wherever it sits
+        // on or inside the bounds, and is unchanged for non-empty ones.
+        return r2.x() >= this.x && r2.y() >= this.y
+                && (long) r2.x() + r2.width() <= (long) this.x + this.width
+                && (long) r2.y() + r2.height() <= (long) this.y + this.height;
     }
 
     public int x() {

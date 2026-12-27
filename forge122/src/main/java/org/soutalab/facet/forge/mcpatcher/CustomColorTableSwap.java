@@ -4,9 +4,14 @@ import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 import net.minecraft.block.material.MapColor;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.BannerTextures;
+import net.minecraft.client.renderer.texture.TextureManager;
 import net.minecraft.item.EnumDyeColor;
+import net.minecraft.util.ResourceLocation;
 import org.soutalab.facet.core.mcpatcher.CustomColors;
 
 /**
@@ -76,6 +81,8 @@ final class CustomColorTableSwap {
         }
         if (!failures.isEmpty()) {
             failures.addAll(restoreLocked());
+        } else if (!dyeColors.isEmpty()) {
+            invalidateBannerCaches();
         }
         return failures;
     }
@@ -205,9 +212,13 @@ final class CustomColorTableSwap {
                 failures.add("map index " + i + " restore (" + e + ")");
             }
         }
+        boolean dyeChanged = false;
         EnumDyeColor[] dyes = EnumDyeColor.values();
         for (int i = 0; i < capturedDye.length && i < dyes.length; i++) {
             try {
+                if (dyeColorValue.getInt(dyes[i]) != capturedDye[i]) {
+                    dyeChanged = true;
+                }
                 dyeColorValue.setInt(dyes[i], capturedDye[i]);
                 float[] captured = capturedDyeComponents[i];
                 float[] live = (float[]) dyeComponents.get(dyes[i]);
@@ -216,10 +227,75 @@ final class CustomColorTableSwap {
                             Math.min(captured.length, live.length));
                 }
             } catch (ReflectiveOperationException | RuntimeException e) {
+                dyeChanged = true;
                 failures.add("dye metadata " + i + " restore (" + e + ")");
             }
         }
+        // Only a table that actually moved can make a cached banner texture stale: a reload with no
+        // dye swap must not evict and re-decode every cached banner/shield texture.
+        if (dyeChanged) {
+            invalidateBannerCaches();
+        }
         return failures;
+    }
+
+    /**
+     * Clears cached banner and shield textures after a dye-table swap or
+     * restore so already-cached banners regenerate with the active table
+     * immediately instead of lagging by one resource reload (#6232).
+     */
+    static void invalidateBannerCaches() {
+        Minecraft mc = null;
+        try {
+            mc = Minecraft.getMinecraft();
+        } catch (Throwable ignored) {
+            // Headless contract tests run without a Minecraft instance.
+        }
+        TextureManager textures = mc == null ? null : mc.getTextureManager();
+        Consumer<ResourceLocation> delete = textures == null ? null : textures::deleteTexture;
+        invalidateBannerCache(BannerTextures.BANNER_DESIGNS, delete);
+        invalidateBannerCache(BannerTextures.SHIELD_DESIGNS, delete);
+    }
+
+    static int invalidateBannerCache(Object cache, Consumer<ResourceLocation> deleteTexture) {
+        if (cache == null) {
+            return 0;
+        }
+        Field mapField = findField(cache.getClass(), "field_187479_a", "cacheMap");
+        if (mapField == null) {
+            return 0;
+        }
+        Object raw;
+        try {
+            raw = mapField.get(cache);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return 0;
+        }
+        if (!(raw instanceof Map<?, ?> map) || map.isEmpty()) {
+            return 0;
+        }
+        int cleared = 0;
+        Field locField = null;
+        for (Object entry : map.values()) {
+            if (entry != null && deleteTexture != null) {
+                if (locField == null) {
+                    locField = findField(entry.getClass(), "field_187484_b", "textureLocation");
+                }
+                if (locField != null) {
+                    try {
+                        Object loc = locField.get(entry);
+                        if (loc instanceof ResourceLocation rl) {
+                            deleteTexture.accept(rl);
+                        }
+                    } catch (ReflectiveOperationException | RuntimeException ignored) {
+                        // Still clear the map entry so it regenerates.
+                    }
+                }
+            }
+            cleared++;
+        }
+        map.clear();
+        return cleared;
     }
 
     private static void writeDye(EnumDyeColor dye, int colour)
