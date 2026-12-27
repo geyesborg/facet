@@ -381,9 +381,11 @@ public final class VulkanModelQuadCapture {
      * frame is the first one after the last of them. Naming it makes "the book's list" a name in the log
      * ({@code TileEntityEnchantmentTableRenderer.render} / {@code ModelBook.func_78088_a}) rather than an id.
      */
-    private static String facet$owner(String callSite) {
+    static String facet$owner(String callSite) {
         // Index scan instead of split: this runs once per captured list, and split allocated a String[] and a
-        // substring per frame for an answer that is two indexOf calls.
+        // substring per frame for an answer that is two indexOf calls. The owner frame is also read from
+        // bounds: copying it out with substring only to copy its last two segments again paid a second
+        // throwaway string per captured list.
         int modelFrame = callSite.lastIndexOf(".ModelRenderer.");
         if (modelFrame < 0) {
             return "unknown";
@@ -394,10 +396,12 @@ public final class VulkanModelQuadCapture {
         }
         int start = separator + 4;
         int end = callSite.indexOf(" <- ", start);
-        String owner = end < 0 ? callSite.substring(start) : callSite.substring(start, end);
-        int dot = owner.lastIndexOf('.');
-        int previous = dot < 0 ? -1 : owner.lastIndexOf('.', dot - 1);
-        return previous < 0 ? owner : owner.substring(previous + 1);
+        int ownerEnd = end < 0 ? callSite.length() : end;
+        int dot = callSite.lastIndexOf('.', ownerEnd - 1);
+        int previous = dot < 0 ? -1 : callSite.lastIndexOf('.', dot - 1);
+        // A dot before the owner frame is not the owner's: with fewer than two dots inside the frame the
+        // whole frame is the answer, exactly as the copied-owner form ruled.
+        return callSite.substring(previous < start ? start : previous + 1, ownerEnd);
     }
 
     /** {@return how many quads were submitted for this list, captured or refused, or 0 when it never received one}. */
