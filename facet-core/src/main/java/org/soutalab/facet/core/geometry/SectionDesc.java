@@ -216,6 +216,17 @@ public record SectionDesc(
                     "baked Y bounds are inverted: minY=" + ((flags >>> Y_MIN_SHIFT) & 15)
                             + " maxY=" + ((flags >>> Y_MAX_SHIFT) & 15));
         }
+        // The corner-light column is unconditional - the built-in vertex shaders always
+        // read it through lightDataBase - so unlike the auxiliary bases below it has no
+        // absent sentinel: the store writes 0 while no light bytes are resident and
+        // lightOffset / 4 (non-negative) otherwise. A negative base would point the GPU
+        // before the auxiliary region and hand releaseDeferred a negative offset for
+        // the column, so refuse it here by name; readFrom goes through the same
+        // constructor.
+        if (lightDataBase < 0) {
+            throw new IllegalArgumentException(
+                    "lightDataBase must not be negative: " + lightDataBase);
+        }
         // Each auxiliary column base is either its -1 absent sentinel or a non-negative
         // offset. Anything below -1 desyncs the readers: the shaders treat any negative
         // base as absent, while has*Column() treats != -1 as present, so the store would
