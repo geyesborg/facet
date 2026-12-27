@@ -34,7 +34,8 @@ import java.util.TreeMap;
  * <p>Unparseable or unreadable files are skipped and stay visible in
  * {@link Result#skipped()}; nothing is silently half-parsed. Known
  * OptiFine/MCPatcher features Facet does not implement yet (natural
- * textures, Better Grass, custom GUI/animations/lightmap) are
+ * textures, Better Grass, dynamic-lights config, custom
+ * GUI/animations/lightmap) are
  * recorded in {@link Result#unsupported()} so the caller can warn once
  * per reload instead of the pack silently half-applying. Emissive
  * {@code *_e.png} sheets are implemented (#2158) and ride the index as
@@ -743,6 +744,15 @@ public final class McPatcherPackScanner {
                 // root config once per reload instead of silently
                 // ignoring it, as natural.properties already is.
                 counts.merge("better grass (" + root + "/bettergrass.properties)", 1, Integer::sum);
+            } else if (seg.length == 4 && isStemProperties(seg[3], "dynamic_lights")) {
+                // OptiFine dynamic_lights.properties (#5883) has no
+                // consumer yet; name the root config once per reload
+                // instead of silently ignoring it, as
+                // natural.properties already is. Consumption (mod-jar
+                // enumeration, precedence against Facet's config
+                // overrides) is the later slice.
+                counts.merge("dynamic lights config (" + root + "/dynamic_lights.properties)",
+                        1, Integer::sum);
             } else if (seg.length == 4 && isStemProperties(seg[3], "emissive")
                     && !honouredEmissive.contains(path)) {
                 counts.merge("emissive texture config (" + root + "/emissive.properties)",
@@ -769,6 +779,7 @@ public final class McPatcherPackScanner {
         List<String> out = new ArrayList<>();
         counts.forEach((entry, count) -> out.add(
                 entry.contains("natural.properties") || entry.contains("bettergrass.properties")
+                        || entry.contains("dynamic_lights.properties")
                         || entry.contains("emissive.properties")
                         ? entry : entry + " x" + count));
         return List.copyOf(out);
