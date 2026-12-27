@@ -493,12 +493,15 @@ public final class VulkanContext {
         /**
          * Texture staging slices a texture batch handed to this entry, with the service
          * that owns their pool: a frame-riding batch (H6) recorded into this entry's frame
-         * buffer, or a standalone batch whose own one-shot buffer this entry carries
-         * (coalesced, or a drain whose flush/accounting threw before the service stamped
-         * the slices). At reclaim only slices still {@code FRAME_RIDING} are resolved
-         * ({@link TextureStagingPool#resolveFrameRiding(long, long)}); a successful drain's
-         * slices are already {@code IN_FLIGHT} under the stamp the service was handed.
-         * Null for every entry that carries no texture batch.
+         * buffer, a coalesced standalone batch whose own one-shot buffer this entry carries,
+         * or a drain whose flush/accounting threw and whose held slices the service kept
+         * {@code FRAME_RIDING}. A successful drain detaches its slices from the entry once
+         * the flush and accounting succeed ({@link #facet$detachDeferredTextureSlices}),
+         * so its reclaim cannot resolve a slice the service stamped {@code IN_FLIGHT} - by
+         * then that offset may belong to a newer frame-riding batch. At reclaim only slices
+         * still {@code FRAME_RIDING} are resolved
+         * ({@link TextureStagingPool#resolveFrameRiding(long, long)}). Null for every entry
+         * that carries no texture batch.
          */
         private long[] textureStagingSlices;
         private TextureUploadService textureStagingService;
@@ -1121,8 +1124,11 @@ public final class VulkanContext {
      * wait-driving drain is active: the submission is flushed before the stamp is read,
      * because the timeline value is only allocated at flush time and the drain awaits the
      * stamps it is handed, which a riding batch does not have until its reclaim. Its entry
-     * carries the slices too, so a flush or accounting throw after the entry was queued
-     * leaves every held FRAME_RIDING slice owned by a reclaimable entry.
+     * carries the slices while the flush and accounting run, so a throw there leaves every
+     * held FRAME_RIDING slice owned by a reclaimable entry; on success the entry's
+     * ownership is detached before the stamp is returned, because the service stamps the
+     * slices itself and a later reclaim must not resolve a recycled offset that now
+     * belongs to another frame-riding batch.
      *
      * @return the completion stamp: the batch's timeline value, or its serial on the fence
      *         path; {@link TextureUploadService.BatchSubmitter#FRAME_RIDING} for a batch that
@@ -1165,10 +1171,12 @@ public final class VulkanContext {
         }
         // Drain form: a drain awaits the stamps it is handed, and the timeline value is
         // only allocated at flush time, so this form still flushes before reading it.
-        // The entry carries the slices too: if the flush or the accounting throws after the
-        // entry was queued, the catch holds still-RESERVED slices as frame-riding and the
-        // entry's reclaim resolves them; on success the service stamps them itself and the
-        // reclaim leaves those already-stamped slices untouched.
+        // The entry carries the slices while the flush and accounting run: if either
+        // throws after the entry was queued, the catch holds still-RESERVED slices as
+        // frame-riding and the entry's reclaim resolves them. On success the entry's
+        // ownership is detached below instead: the service stamps the slices itself, and
+        // a reclaim after an offset was freed and reallocated must not resolve the new
+        // frame-riding batch's slice with this older batch's identity.
         long token = facet$submitDeferredTexture(commandBuffer, slices);
         try {
             facet$flushBatchedSubmits(FlushSubmitCaller.TEXTURE_STANDALONE);
@@ -1180,6 +1188,10 @@ public final class VulkanContext {
             facet$holdTextureBatchSlices(batch);
             throw failure;
         }
+        // Flush and accounting succeeded: the service's own stamp now owns these slices.
+        // Detach them from the entry so a later reclaim cannot re-stamp or free an offset
+        // that has been recycled to a newer frame-riding batch.
+        facet$detachDeferredTextureSlices(token, slices);
         if (this.frameTimeline != null) {
             long value = facet$deferredBatchTimelineValue(token);
             if (value > 0L) {
@@ -2985,8 +2997,10 @@ public final class VulkanContext {
      * A standalone texture batch's deferred entry: the batch's staging slices ride the
      * entry. A coalesced batch's reclaim stamps them with the carrying batch's completion
      * identity ({@link #facet$resolveFrameRidingTextureSlices}); the same ledger resolves
-     * a failed drain's slices held FRAME_RIDING, while a successful drain's slices are
-     * already IN_FLIGHT with the stamp the service was handed and are left untouched.
+     * a failed drain's slices held FRAME_RIDING. A successful drain detaches its slices
+     * from the entry after its flush and accounting succeed
+     * ({@link #facet$detachDeferredTextureSlices}), because the service stamps them itself
+     * with the stamp it is handed.
      *
      * @return the carrying batch's serial, as {@link #facet$submitDeferred} returns
      */
@@ -3344,6 +3358,30 @@ public final class VulkanContext {
     }
 
     /**
+     * Detaches the staging slices a successful drain-form batch handed to its deferred
+     * entry: once the flush and accounting succeed, the service stamps the slices with
+     * the stamp the submitter returns, so the entry must stop owning them. Without the
+     * detach its reclaim would still walk these offsets and, if one had been freed and
+     * reallocated to a newer frame-riding batch, resolve that batch's slice with this
+     * older entry's stamp - retiring it while the new batch's commands still read it. A
+     * failed drain keeps its slices attached: its catch held them FRAME_RIDING and only
+     * this entry's reclaim can resolve them.
+     * <p>
+     * Matches the batch serial and the slice array identity: an entry already reclaimed
+     * (and possibly pooled for a newer batch) matches nothing and is left alone.
+     */
+    private synchronized void facet$detachDeferredTextureSlices(long serial, long[] slices) {
+        for (DeferredSubmit entry : this.deferredSubmits) {
+            if (entry.batch != null && entry.batch.serial == serial
+                    && entry.textureStagingSlices == slices) {
+                entry.textureStagingSlices = null;
+                entry.textureStagingService = null;
+                return;
+            }
+        }
+    }
+
+    /**
      * Final-form Step 3 / H6: a frame entry that carried texture batches riding its buffer
      * resolves their staging slices at its reclaim - the one point the batch's completion
      * identity (the timeline value on the timeline path, the batch serial on the fence path,
@@ -3366,9 +3404,11 @@ public final class VulkanContext {
             if (stamp > 0L) {
                 TextureStagingPool pool = textureService.stagingPool();
                 for (int i = 0; i < textureSlices.length; i++) {
-                    // A drain-form entry carries its slices too, but its successful submit
-                    // returns a stamp the service marks them IN_FLIGHT with; only slices
-                    // still frame-riding (a failed drain's held rollback) resolve here.
+                    // Only slices still frame-riding resolve here: a coalesced/frame
+                    // batch's riding slices and a failed drain's held rollback. A
+                    // successful drain detached its slices from this entry after its
+                    // flush and accounting succeeded, so it cannot steal a recycled
+                    // offset; a slice still RESERVED is left for the service's stamp.
                     if (pool.isFrameRiding(textureSlices[i])) {
                         pool.resolveFrameRiding(textureSlices[i], stamp);
                     }

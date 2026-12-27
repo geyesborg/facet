@@ -3,6 +3,8 @@ package org.soutalab.facet.vulkan;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -13,6 +15,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -483,41 +486,133 @@ class TextureUploadServiceTest {
     }
 
     @Test
-    void aHeldDrainBatchResolvesThroughItsDeferredEntryAndRetries() throws Exception {
+    void aFailedDrainHoldsItsReferencedSlicesUntilTheDeferredEntryReclaimsThemAndTheRetryWaits() throws Exception {
         VulkanContext context = TestInstances.allocate(VulkanContext.class);
         TextureUploadService service = new TextureUploadService(1024L, 1L);
         setField(context, "textureUploadService", service);
 
+        // A failed drain is the production catch after the batch's slice attach: it holds
+        // every still-RESERVED slice FRAME_RIDING and rethrows, and the service leaves those
+        // held slices out of its own RESERVED rollback so the queued entry's reclaim resolves
+        // them. Drive the same hold through the production helper before throwing.
+        Method hold = VulkanContext.class.getDeclaredMethod("facet$holdTextureBatchSlices", List.class);
+        hold.setAccessible(true);
         service.enqueue(request(11L, 1024L, TextureUploadService.Urgency.DEFERRABLE));
         long[] held = new long[1];
-        TextureUploadService.FlushResult first = service.flush(0L, batch -> {
-            held[0] = batch.get(0).stagingOffset;
-            return TextureUploadService.BatchSubmitter.FRAME_RIDING;
-        });
-        assertEquals(1, first.batchesSubmitted());
-        assertTrue(service.stagingPool().hasFrameRiding(), "the failed drain's slice is held");
+        IllegalStateException thrown = assertThrows(IllegalStateException.class,
+                () -> service.flush(0L, batch -> {
+                    held[0] = batch.get(0).stagingOffset;
+                    try {
+                        hold.invoke(context, batch);
+                    } catch (ReflectiveOperationException failure) {
+                        throw new AssertionError(failure);
+                    }
+                    throw new IllegalStateException("drain flush failed after holding its slices");
+                }));
+        assertEquals("drain flush failed after holding its slices", thrown.getMessage());
+        assertEquals(1, service.pendingRequests(), "the failed batch stays queued for a retry");
+        assertEquals(0L, service.submits());
+        assertEquals(1024L, service.stagingPool().usedBytes());
+        assertTrue(service.stagingPool().hasFrameRiding(),
+                "the failed drain's referenced slice is held, not returned to FREE");
 
         Object entry = deferredTextureEntry(service, 42L, held);
         resolveDeferredTextureSlices(context, entry);
         assertFalse(service.stagingPool().hasFrameRiding(),
                 "the deferred entry's reclaim resolves the held slice");
-        assertEquals(42L, service.stagingPool().oldestInFlightValue());
+        assertEquals(42L, service.stagingPool().oldestInFlightValue(),
+                "with the carrying batch's completion identity");
         assertNull(readField(entry, "textureStagingSlices"),
                 "the entry clears the slices it resolved");
         assertNull(readField(entry, "textureStagingService"),
                 "and the service it owned, so a pooled entry pins nothing");
 
-        service.enqueue(request(12L, 512L, TextureUploadService.Urgency.DEFERRABLE));
         assertEquals(0, service.flush(41L, new FakeSubmitter()).batchesSubmitted(),
                 "the retry cannot reuse the slice before its resolved stamp completes");
-        TextureUploadService.FlushResult retried = service.flush(42L, new FakeSubmitter());
+        FakeSubmitter retry = new FakeSubmitter();
+        TextureUploadService.FlushResult retried = service.flush(42L, retry);
         assertEquals(1, retried.batchesSubmitted(), "the retry runs once the resolved stamp completes");
+        assertEquals(1, retried.requestsSubmitted());
         assertEquals(0, service.pendingRequests());
-        assertEquals(512L, service.stagingPool().usedBytes());
+        assertEquals(0L, retry.batches.get(0).get(0).stagingOffset,
+                "the retry reuses the slice once its resolved stamp completes");
+        assertEquals(1024L, service.stagingPool().usedBytes());
     }
 
     @Test
-    void aSuccessfulDrainEntryLeavesTheServiceStampedSlicesUntouched() throws Exception {
+    void aSuccessfulDrainDetachesItsEntrySoAStaleReclaimCannotTouchARecycledSlice() throws Exception {
+        VulkanContext context = TestInstances.allocate(VulkanContext.class);
+        TextureUploadService service = new TextureUploadService(1024L, 1L);
+        setField(context, "textureUploadService", service);
+
+        service.enqueue(request(11L, 100L, TextureUploadService.Urgency.DEFERRABLE));
+        long[] drainSlices = new long[1];
+        service.flush(0L, batch -> {
+            drainSlices[0] = batch.get(0).stagingOffset;
+            return 7L;
+        });
+        assertEquals(7L, service.stagingPool().oldestInFlightValue(),
+                "a successful drain marks its slice in flight with the returned stamp");
+
+        Object entry = deferredTextureEntry(service, 42L, drainSlices);
+        ArrayDeque<Object> deferred = new ArrayDeque<Object>();
+        deferred.add(entry);
+        setField(context, "deferredSubmits", deferred);
+
+        detachDeferredTextureSlices(context, 42L, drainSlices);
+        assertNull(readField(entry, "textureStagingSlices"),
+                "the successful drain's entry stops owning its slices");
+        assertNull(readField(entry, "textureStagingService"),
+                "and pins no service after the detach");
+
+        service.flush(7L, new FakeSubmitter());
+        assertEquals(0L, service.stagingPool().usedBytes(),
+                "the drain's own stamp retires its slice");
+        service.enqueue(request(12L, 100L, TextureUploadService.Urgency.DEFERRABLE));
+        long[] recycled = new long[1];
+        service.flush(0L, batch -> {
+            recycled[0] = batch.get(0).stagingOffset;
+            return TextureUploadService.BatchSubmitter.FRAME_RIDING;
+        });
+        assertEquals(drainSlices[0], recycled[0],
+                "a later frame-riding batch recycles the freed offset");
+        assertTrue(service.stagingPool().hasFrameRiding());
+
+        resolveDeferredTextureSlices(context, entry);
+        assertTrue(service.stagingPool().hasFrameRiding(),
+                "the stale drain entry cannot resolve the recycled frame-riding slice");
+        assertEquals(0L, service.stagingPool().oldestInFlightValue(),
+                "and cannot stamp it with the old batch's identity");
+        service.stagingPool().releaseCompleted(Long.MAX_VALUE);
+        assertEquals(100L, service.stagingPool().usedBytes(),
+                "so the recycled slice is not freed while its new batch is still pending");
+    }
+
+    @Test
+    void detachingRequiresTheMatchingBatchSerialAndSliceArray() throws Exception {
+        VulkanContext context = TestInstances.allocate(VulkanContext.class);
+        TextureUploadService service = new TextureUploadService(1024L, 1L);
+        setField(context, "textureUploadService", service);
+        long[] slices = { 0L };
+        Object entry = deferredTextureEntry(service, 42L, slices);
+        ArrayDeque<Object> deferred = new ArrayDeque<Object>();
+        deferred.add(entry);
+        setField(context, "deferredSubmits", deferred);
+
+        detachDeferredTextureSlices(context, 43L, slices);
+        assertSame(slices, readField(entry, "textureStagingSlices"),
+                "a different batch serial leaves the entry's slices attached");
+        detachDeferredTextureSlices(context, 42L, new long[] { 0L });
+        assertSame(slices, readField(entry, "textureStagingSlices"),
+                "an equal but distinct slice array leaves the entry's slices attached");
+        detachDeferredTextureSlices(context, 42L, slices);
+        assertNull(readField(entry, "textureStagingSlices"),
+                "the matching batch serial and array identity detach the entry");
+        assertNull(readField(entry, "textureStagingService"));
+    }
+
+    @Test
+    void anAttachedEntryLeavesServiceStampedSlicesUntouched() throws Exception {
         VulkanContext context = TestInstances.allocate(VulkanContext.class);
         TextureUploadService service = new TextureUploadService(1024L, 1L);
         setField(context, "textureUploadService", service);
@@ -534,7 +629,7 @@ class TextureUploadServiceTest {
         Object entry = deferredTextureEntry(service, 3L, stamped);
         resolveDeferredTextureSlices(context, entry);
         assertEquals(7L, service.stagingPool().oldestInFlightValue(),
-                "the entry does not re-stamp a slice the service already stamped");
+                "an attached entry does not re-stamp a slice the service already stamped");
         service.stagingPool().releaseCompleted(6L);
         assertEquals(100L, service.stagingPool().usedBytes(),
                 "the service's stamp still governs retirement");
@@ -542,6 +637,11 @@ class TextureUploadServiceTest {
         assertEquals(0L, service.stagingPool().usedBytes());
     }
 
+    /**
+     * The deferred entry a standalone texture batch's submitter queues with these slices and
+     * service, built reflectively because the submitter's own recording is device-bound. The
+     * hold, detach and reclaim paths the tests drive on it are the production ones.
+     */
     private static Object deferredTextureEntry(TextureUploadService service, long serial,
             long[] slices) throws ReflectiveOperationException {
         VulkanContext.SharedBatch batch = new VulkanContext.SharedBatch();
@@ -563,6 +663,14 @@ class TextureUploadServiceTest {
                 "facet$resolveFrameRidingTextureSlices", entryClass);
         resolve.setAccessible(true);
         resolve.invoke(context, entry);
+    }
+
+    private static void detachDeferredTextureSlices(VulkanContext context, long serial, long[] slices)
+            throws Exception {
+        Method detach = VulkanContext.class.getDeclaredMethod(
+                "facet$detachDeferredTextureSlices", long.class, long[].class);
+        detach.setAccessible(true);
+        detach.invoke(context, Long.valueOf(serial), slices);
     }
 
     private static Object readField(Object target, String name) throws ReflectiveOperationException {
