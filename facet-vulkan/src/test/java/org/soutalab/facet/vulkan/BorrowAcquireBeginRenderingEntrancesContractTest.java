@@ -126,9 +126,11 @@ class BorrowAcquireBeginRenderingEntrancesContractTest {
     @Test
     void lane2SpliceRecordsTheBorrowAcquireAheadOfTheWorkerBuffer() throws IOException {
         String source = source("Lane2ImmediateRecorder.java");
-        int splice = source.indexOf("this.frame.spliceExternalPrimary(p.cmd)");
+        int splice = source.indexOf("this.frame.spliceExternalPrimary(recording, ticket)");
         assertTrue(splice > 0, "the hand-off's splice not found");
+        int commit = source.lastIndexOf("long ticket = rt.commitPacket(p);", splice);
         int passEnd = source.lastIndexOf("VulkanDynamicRendering.endRendering(this.frame.commandBuffer)", splice);
+        assertTrue(commit > passEnd, "the render thread gets the packet before its buffer can be submitted");
         int acquire = source.lastIndexOf("FrameCoordinator.recordBorrowAcquireAtBeginRenderingAny(", splice);
         assertTrue(passEnd > 0 && acquire > passEnd,
                 "the acquire has to follow the pass end and precede the splice that queues the worker's buffer");

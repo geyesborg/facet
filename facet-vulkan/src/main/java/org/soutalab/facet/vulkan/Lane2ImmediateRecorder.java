@@ -27566,7 +27566,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // just closed normally acquired it already, and then this records nothing.
         org.soutalab.facet.vulkan.FrameCoordinator.recordBorrowAcquireAtBeginRenderingAny(
                 this.frame.commandBuffer, colorView);
-        VkCommandBuffer next = this.frame.spliceExternalPrimary(p.cmd);
+        // The render thread gets the packet before the queue gets its buffer: queued first, the buffer could be
+        // submitted by the game thread's flush before anything knew there was a recording to wait for. The render
+        // thread clears the packet's buffer when it is done, so the handle is read first.
+        VkCommandBuffer recording = p.cmd;
+        long ticket = rt.commitPacket(p);
+        VkCommandBuffer next = this.frame.spliceExternalPrimary(recording, ticket);
         if (next == null) {
             // Reopen pass on current CB and fall back to inline execution.
             try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -27604,11 +27609,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             return false;
         }
 
-        // 4. Publish packet to PipelinedRenderThread and register ticket on VulkanContext.
-        long ticket = rt.commitPacket(p);
-        this.context.facet$notePendingRenderTicket(ticket);
-
-        // 5. Reopen dynamic rendering pass on the fresh auxiliary CB so subsequent draws continue seamlessly.
+        // 4. Reopen dynamic rendering pass on the fresh auxiliary CB so subsequent draws continue seamlessly.
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkRenderingInfo resume = facet$cachedWindowRenderingInfo(colorView, depthView, depthFormat,
                     renderWidth, renderHeight, false, false, colorLayout);

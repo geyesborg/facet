@@ -3675,16 +3675,19 @@ public final class VulkanContext {
      * have registered the next frame's wait.
      */
     private volatile PipelinedRenderThread pipelinedRenderThread;
-    private long pendingRenderTicket;
 
     void facet$registerPipelinedRenderThread(PipelinedRenderThread thread) {
         this.pipelinedRenderThread = thread;
     }
 
-    void facet$notePendingRenderTicket(long ticket) {
-        if (ticket > this.pendingRenderTicket) {
-            this.pendingRenderTicket = ticket;
-        }
+    /**
+     * Queues a command buffer that {@link PipelinedRenderThread} may still be recording. The batch learns in the
+     * same step which ticket to wait for, so a flush from another thread can never submit the buffer unfinished.
+     */
+    synchronized void facet$submitDeferredRecording(VkCommandBuffer commandBuffer, long renderTicket) {
+        facet$submitDeferredExternalCompacted(commandBuffer, null, null, null);
+        SharedBatch batch = facet$currentBatch();
+        batch.renderTicket = Math.max(batch.renderTicket, renderTicket);
     }
 
     private void takeGraphicsTimelineWait(SharedBatch batch) {
@@ -3694,8 +3697,6 @@ public final class VulkanContext {
         this.pendingGraphicsWaitTimelineSemaphore = VK_NULL_HANDLE;
         this.pendingGraphicsWaitTimelineValue = 0L;
         this.pendingGraphicsWaitTimelineStageMask = 0;
-        batch.renderTicket = this.pendingRenderTicket;
-        this.pendingRenderTicket = 0L;
     }
 
     /** {@return whether this context can offload the current pending batch + direct present to the async worker}. */
