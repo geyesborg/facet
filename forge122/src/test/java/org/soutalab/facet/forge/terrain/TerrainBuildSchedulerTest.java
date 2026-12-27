@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Test;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -288,6 +290,83 @@ class TerrainBuildSchedulerTest {
             scheduler.releaseBuffers(secondOut);
         } finally {
             release.countDown();
+            closer.join(30_000L);
+            scheduler.close();
+        }
+    }
+
+    @Test
+    void closedBuildReleasesResourcesExactlyOnce() {
+        TerrainBuildScheduler scheduler = new TerrainBuildScheduler(1);
+        scheduler.close();
+        AtomicInteger releases = new AtomicInteger();
+        assertThrows(IllegalStateException.class,
+                () -> scheduler.build(stoneSnapshot(), new SectionMesherTest.Stub(),
+                        MesherOptions.PACK_OFF, null, releases::incrementAndGet),
+                "a closed scheduler refuses new builds");
+        assertEquals(1, releases.get(),
+                "a closed rejection still runs the caller's resource-release hook once");
+    }
+
+    @Test
+    void closeInterruptDrainsQueuedBuildAndReleasesResources() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch hold = new CountDownLatch(1);
+        AtomicInteger runningReleases = new AtomicInteger();
+        AtomicInteger queuedReleases = new AtomicInteger();
+        AtomicBoolean closerRestoredInterrupt = new AtomicBoolean();
+        CountDownLatch closed = new CountDownLatch(1);
+        TerrainBuildScheduler scheduler = new TerrainBuildScheduler(1);
+        Thread closer = new Thread(() -> {
+            try {
+                scheduler.close();
+            } finally {
+                closerRestoredInterrupt.set(Thread.currentThread().isInterrupted());
+                closed.countDown();
+            }
+        }, "Test-Scheduler-Interrupt-Closer");
+        try {
+            CompletableFuture<MeshBuffers> running = scheduler.build(
+                    stoneSnapshot(), new SectionMesherTest.Stub(), MesherOptions.PACK_OFF,
+                    () -> {
+                        entered.countDown();
+                        try {
+                            hold.await(30, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    },
+                    () -> runningReleases.incrementAndGet());
+            assertTrue(entered.await(30, TimeUnit.SECONDS),
+                    "the first build reached the blocked single mesh worker");
+            CompletableFuture<MeshBuffers> queued = scheduler.build(
+                    stoneSnapshot(), new SectionMesherTest.Stub(), MesherOptions.PACK_OFF,
+                    null, () -> queuedReleases.incrementAndGet());
+            assertFalse(queued.isDone(), "the second build waits behind the occupied worker");
+
+            closer.start();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (!scheduler.isClosed() && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+            assertTrue(scheduler.isClosed(), "close stopped accepting builds");
+            closer.interrupt();
+            assertTrue(closed.await(30, TimeUnit.SECONDS),
+                    "close returns after interrupting the worker and draining the queue");
+
+            assertTrue(running.isDone(), "the interrupted running build completed before close returned");
+            assertTrue(queued.isDone(), "the interrupt-drained queued build's future completed");
+            assertTrue(queued.isCancelled(), "the drained queued build completed as cancelled");
+            assertEquals(1, queuedReleases.get(),
+                    "the drained queued build's resource-release hook ran exactly once");
+            assertEquals(1, runningReleases.get(),
+                    "the running build's resource-release hook ran exactly once");
+            assertTrue(closerRestoredInterrupt.get(), "close restores the caller's interrupt status");
+            MeshBuffers out = running.get(1, TimeUnit.SECONDS);
+            assertEquals(6, out.axisTotal());
+            scheduler.releaseBuffers(out);
+        } finally {
+            hold.countDown();
             closer.join(30_000L);
             scheduler.close();
         }
