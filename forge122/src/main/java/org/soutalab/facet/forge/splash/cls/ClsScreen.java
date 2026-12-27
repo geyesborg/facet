@@ -419,8 +419,10 @@ final class ClsScreen {
      * {@code constant }, {@code const } or {@code variable } name prefix
      * swaps the kind the block would otherwise give the entry, so the
      * declared name is the part after the prefix. A prefixed entry whose
-     * remaining name is not a plain identifier is named in a warning and
-     * skipped instead of being stored under a name no expression can read.
+     * remaining name is not an identifier the expression parser can read
+     * (its Java-identifier grammar, minus the {@code true}/{@code false}
+     * literals) is named in a warning and skipped instead of being stored
+     * under a name no expression can read.
      */
     private void readDefinitions(JsonElement data, boolean constantBlock) {
         if (data == null || !data.isJsonObject()) return;
@@ -438,7 +440,7 @@ final class ClsScreen {
                 constant = false;
                 name = key.substring("variable ".length());
             }
-            if (!name.equals(key) && !PARAMETER_NAME.matcher(name).matches()) {
+            if (!name.equals(key) && !isExpressionIdentifier(name)) {
                 warn("invalid definition name: " + key);
                 continue;
             }
@@ -448,6 +450,18 @@ final class ClsScreen {
                 warn(error);
             }
         }
+    }
+
+    /** The {@code ClsExpression} identifier grammar, minus its boolean literals. */
+    private static boolean isExpressionIdentifier(String name) {
+        if (name.isEmpty() || name.equals("true") || name.equals("false")
+                || !Character.isJavaIdentifierStart(name.charAt(0))) {
+            return false;
+        }
+        for (int i = 1; i < name.length(); i++) {
+            if (!Character.isJavaIdentifierPart(name.charAt(i))) return false;
+        }
+        return true;
     }
 
     private void readElements(JsonElement data, List<Element> target) {
@@ -518,9 +532,9 @@ final class ClsScreen {
         } else {
             env.putAll(constantValues);
         }
-        evaluate(variables, env);
-        // A same-named variable must not move a constant between frames.
-        env.putAll(constantValues);
+        // A same-named variable must not move a constant, for later
+        // variables in either declaration order or for the render.
+        evaluate(variables, env, constantValues);
         Graphics2D g = frame.createGraphics();
         try {
             g.setColor(background);
@@ -623,6 +637,11 @@ final class ClsScreen {
     }
 
     private void evaluate(Map<String, ClsExpression> definitions, Map<String, Object> env) {
+        evaluate(definitions, env, Map.of());
+    }
+
+    private void evaluate(Map<String, ClsExpression> definitions, Map<String, Object> env,
+                          Map<String, Object> restore) {
         for (var entry : definitions.entrySet()) {
             try {
                 env.put(entry.getKey(), value(entry.getValue(), env));
@@ -630,6 +649,7 @@ final class ClsScreen {
                 env.remove(entry.getKey());
                 warn(error);
             }
+            env.putAll(restore);
         }
     }
 
