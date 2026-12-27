@@ -449,6 +449,14 @@ public final class RenderStateTable {
     }
 
     public void setAlphaFunc(int glFunc, float reference) {
+        // GL clamps the alpha reference to [0, 1]; NaN, which no clamp orders, is refused
+        // without moving the recorded pair. Clamping at this owner (and the other alpha
+        // mirrors) keeps every route -- GLSM, raw capture, the GlStateManager funnel --
+        // reporting the same value instead of only the GLSM record being clamped.
+        if (Float.isNaN(reference)) {
+            return;
+        }
+        reference = Math.max(0.0f, Math.min(1.0f, reference));
         if (this.alphaFunc == glFunc && this.alphaRef == reference) {
             return;
         }
