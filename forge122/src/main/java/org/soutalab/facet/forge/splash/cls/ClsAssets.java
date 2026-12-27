@@ -193,12 +193,26 @@ final class ClsAssets {
     }
 
     private static String asciiLower(String text) {
-        StringBuilder out = new StringBuilder(text.length());
+        // Scan first: an already-lowercase namespace (the common
+        // minecraft/customloadingscreen spelling) is returned as-is
+        // instead of copied through a builder on every asset lookup.
+        // Only a name carrying an ASCII capital is copied, into one
+        // char array; non-ASCII characters keep their exact ruling
+        // (the Kelvin sign stays itself and is rejected downstream).
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
-            out.append(c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c);
+            if (c >= 'A' && c <= 'Z') {
+                char[] out = new char[text.length()];
+                text.getChars(0, i, out, 0);
+                out[i] = (char) (c + ('a' - 'A'));
+                for (int j = i + 1; j < text.length(); j++) {
+                    char d = text.charAt(j);
+                    out[j] = d >= 'A' && d <= 'Z' ? (char) (d + ('a' - 'A')) : d;
+                }
+                return new String(out);
+            }
         }
-        return out.toString();
+        return text;
     }
 
     static boolean safe(String path) {
