@@ -17,6 +17,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.nio.ByteBuffer;
+import java.util.Objects;
 import java.nio.DoubleBuffer;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
@@ -45,7 +46,15 @@ public record TexImage2DCmd(
 ) implements DisplayListCommand {
 
     public TexImage2DCmd {
-        if (pixels == null) {
+        // Pixels replay under the unpack snapshot taken at record time:
+        // execute() forces it before the upload and restores it after, so
+        // a command frozen with pixels but no snapshot only died unnamed
+        // inside PixelStoreState.applyDiff at replay. Refuse it here, by
+        // name; the recorder always passes the live unpack state. No
+        // pixels needs no snapshot, so that half stays normalized away.
+        if (pixels != null) {
+            Objects.requireNonNull(unpack, "unpack");
+        } else {
             unpack = null;
         }
     }
