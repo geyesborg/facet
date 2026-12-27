@@ -12,6 +12,8 @@ package org.soutalab.facet.glcompat.recording.commands;
 import org.soutalab.facet.glcompat.GLSMDraws;
 import org.soutalab.facet.glcompat.GLSMVertexInput;
 
+import java.util.Objects;
+
 /**
  * Placeholder command for one baked indexed draw. Recorded into the command stream as a
  * complex object at capture time and {@link #fill}ed once the {@link IndexedDrawBatch}
@@ -25,6 +27,27 @@ public final class BatchedIndexedDrawCmd implements DisplayListCommand {
     private long indexByteOffset;
 
     public void fill(IndexedDrawBatch batch, int drawMode, int indexCount, int indexType, long indexByteOffset) {
+        // The placeholder is filled exactly once, when its layout group's
+        // batch is built. Nothing checked that: a second fill silently
+        // replaced the recorded draw with another batch/count/offset (the
+        // first batch's slice then replayed nothing, or the wrong slice),
+        // a null batch froze a placeholder execute() silently skips, and a
+        // non-positive count or negative offset went straight to
+        // glDrawElements. Refuse the desync where the draw is frozen. The
+        // sole production producer (IndexedDrawBatchBuilder's commit)
+        // fills each placeholder once with a built batch, the capture's
+        // positive index count and its non-negative EBO byte offset, so
+        // no real draw changes.
+        if (this.batch != null) {
+            throw new IllegalStateException("batched indexed draw placeholder already filled");
+        }
+        Objects.requireNonNull(batch, "batch");
+        if (indexCount <= 0) {
+            throw new IllegalArgumentException("indexCount must be positive: " + indexCount);
+        }
+        if (indexByteOffset < 0) {
+            throw new IllegalArgumentException("indexByteOffset must not be negative: " + indexByteOffset);
+        }
         this.batch = batch;
         this.drawMode = drawMode;
         this.indexCount = indexCount;
