@@ -7,7 +7,10 @@ import org.junit.jupiter.api.Test;
 import org.soutalab.facet.vulkan.lane2.RenderStateTable;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
+import java.lang.reflect.Array;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -52,7 +55,7 @@ class VanillaStateRecordTest {
 
     // Process-wide state the hooks write, captured before each test and put back after it, so
     // no other test in the same fork can observe this class's values (fog mode/density/start/end,
-    // the table's fog record, a texture name on unit 1, alpha ref, texture-2D enable, ...).
+    // the table singleton, a texture name on unit 1, alpha ref, texture-2D enable, ...).
     private boolean alphaTest, blend, depthTest, depthMask, cull, lighting, fog;
     private int alphaFunc, srcFactor, dstFactor, srcFactorAlpha, dstFactorAlpha;
     private int depthFunc, cullMode, shadeModel, activeTextureUnit, fogMode;
@@ -62,10 +65,58 @@ class VanillaStateRecordTest {
     private boolean[] light;
     private int[] textureName;
     private boolean[] texture2d;
-    private boolean tableFogEnabled, tableFogRadial;
-    private int tableFogMode;
-    private float tableFogDensity, tableFogStart, tableFogEnd;
-    private float tableFogRed, tableFogGreen, tableFogBlue, tableFogAlpha;
+    // The whole RenderStateTable singleton, field for field: the hooks write far more of it
+    // than the fog record (texture enables and bound ids per unit, fogParametersFed, the
+    // dirty mask and version counters, alpha/blend/depth/...), and startValues() only resets
+    // some of it to defaults rather than to what was found. Snapshotting every instance
+    // field (arrays cloned) and restoring it exactly is what keeps this class from leaking
+    // into later tests in the same JVM, including fields added to the table later.
+    private Field[] tableFields;
+    private Object[] tableValues;
+
+    private void captureTable() {
+        RenderStateTable table = RenderStateTable.current();
+        java.util.List<Field> fields = new java.util.ArrayList<>();
+        for (Field field : RenderStateTable.class.getDeclaredFields()) {
+            if (!Modifier.isStatic(field.getModifiers())) {
+                field.setAccessible(true);
+                fields.add(field);
+            }
+        }
+        tableFields = fields.toArray(new Field[0]);
+        tableValues = new Object[tableFields.length];
+        try {
+            for (int i = 0; i < tableFields.length; i++) {
+                Object value = tableFields[i].get(table);
+                if (value != null && value.getClass().isArray()) {
+                    int length = Array.getLength(value);
+                    Object copy = Array.newInstance(value.getClass().getComponentType(), length);
+                    System.arraycopy(value, 0, copy, 0, length);
+                    value = copy;
+                }
+                tableValues[i] = value;
+            }
+        } catch (IllegalAccessException e) {
+            throw new AssertionError("capturing RenderStateTable", e);
+        }
+    }
+
+    private void restoreTable() {
+        RenderStateTable table = RenderStateTable.current();
+        try {
+            for (int i = 0; i < tableFields.length; i++) {
+                Object value = tableValues[i];
+                if (value != null && value.getClass().isArray()) {
+                    // Final arrays are restored in place, never swapped.
+                    System.arraycopy(value, 0, tableFields[i].get(table), 0, Array.getLength(value));
+                } else {
+                    tableFields[i].set(table, value);
+                }
+            }
+        } catch (IllegalAccessException e) {
+            throw new AssertionError("restoring RenderStateTable", e);
+        }
+    }
 
     @BeforeEach
     void setUp() {
@@ -106,24 +157,15 @@ class VanillaStateRecordTest {
         fogDensity = GlStateManager.fogState.density;
         fogStart = GlStateManager.fogState.start;
         fogEnd = GlStateManager.fogState.end;
-        RenderStateTable table = RenderStateTable.current();
-        tableFogEnabled = table.fogEnabled();
-        tableFogMode = table.fogGlMode();
-        tableFogDensity = table.fogDensity();
-        tableFogStart = table.fogStart();
-        tableFogEnd = table.fogEnd();
-        tableFogRed = table.fogRed();
-        tableFogGreen = table.fogGreen();
-        tableFogBlue = table.fogBlue();
-        tableFogAlpha = table.fogAlpha();
-        tableFogRadial = table.fogRadialRequested();
+        captureTable();
         startValues();
     }
 
     @AfterEach
     void tearDown() {
         // Reset Facet's table through the hooks first, then put the captured vanilla fields
-        // and table fog record back exactly as they were found.
+        // and the whole table singleton back exactly as they were found. The table restore
+        // writes fields directly, so it moves no dirty/version state and counts as no fog feed.
         startValues();
         GlStateManager.alphaState.alphaTest.currentState = alphaTest;
         GlStateManager.alphaState.func = alphaFunc;
@@ -159,20 +201,7 @@ class VanillaStateRecordTest {
         GlStateManager.fogState.density = fogDensity;
         GlStateManager.fogState.start = fogStart;
         GlStateManager.fogState.end = fogEnd;
-        RenderStateTable table = RenderStateTable.current();
-        // Mirror-sync depth keeps the restore from counting as a genuine fog feed.
-        table.beginFogMirrorSync();
-        try {
-            table.setFogEnabled(tableFogEnabled);
-            table.setFogParameter(0x0B65, tableFogMode);
-            table.setFogParameter(0x0B62, tableFogDensity);
-            table.setFogParameter(0x0B63, tableFogStart);
-            table.setFogParameter(0x0B64, tableFogEnd);
-            table.setFogParameter(0x855A, tableFogRadial ? 0x855B : 0x855C);
-            table.setFogColor(tableFogRed, tableFogGreen, tableFogBlue, tableFogAlpha);
-        } finally {
-            table.endFogMirrorSync();
-        }
+        restoreTable();
     }
 
     private void startValues() {
