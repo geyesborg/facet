@@ -13,19 +13,33 @@ public class StringOption extends BaseOption {
 	private StringOption(OptionType type, String name, String defaultValue) {
 		super(type, name, null);
 
-		this.defaultValue = Objects.requireNonNull(defaultValue);
+		this.defaultValue = Objects.requireNonNull(defaultValue, "defaultValue");
 		this.allowedValues = ImmutableList.of(defaultValue);
 	}
 
 	private StringOption(OptionType type, String name, String comment, String defaultValue, ImmutableList<String> allowedValues) {
 		super(type, name, comment);
 
-		this.defaultValue = Objects.requireNonNull(defaultValue);
+		this.defaultValue = Objects.requireNonNull(defaultValue, "defaultValue");
 		this.allowedValues = allowedValues;
 	}
 
 	@Nullable
 	public static StringOption create(OptionType type, String name, String comment, String defaultValue) {
+		// Refuse the frozen entry's identity and default by name before
+		// the allowed-values check: a null type, name or default used to
+		// be silently read as "missing allowed values list" (the null
+		// return below) whenever the comment had no bracket, while the
+		// same call with a bracket died in the constructor or on
+		// defaultValue.equals, unnamed for the default - whether a
+		// missing identity/default was an error depended on the comment
+		// shape. The parser only hands over a non-null name and value,
+		// so this only fires on direct construction. A null comment
+		// with genuine inputs still returns null as before.
+		Objects.requireNonNull(type, "type");
+		Objects.requireNonNull(name, "name");
+		Objects.requireNonNull(defaultValue, "defaultValue");
+
 		if (comment == null) {
 			return null;
 		}
