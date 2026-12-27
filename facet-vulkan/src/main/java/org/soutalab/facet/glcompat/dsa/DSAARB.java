@@ -66,6 +66,9 @@ public class DSAARB extends DSAUnsupported {
 
     @Override
     public void texParameteriv(int texture, int target, int pname, IntBuffer params) {
+        // Same enum refusal as the scalar DSA routes, before the remap writes back.
+        if (params.remaining() >= 1
+                && !GLStateManager.validTexParameterEnum(pname, params.get(params.position()))) return;
         GLStateManager.remapTexClampBuffer(pname, params);
         EXECUTOR.textureParameteriv(texture, target, pname, params);
     }
