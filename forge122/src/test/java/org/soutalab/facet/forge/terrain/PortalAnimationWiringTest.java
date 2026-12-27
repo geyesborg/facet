@@ -117,7 +117,7 @@ class PortalAnimationWiringTest {
         String pass = region(mixin, "private void facet$animateOnlyVisible(",
                 "private void facet$countAnimationTicks(");
         int feed = pass.indexOf("facet$feedResidentTerrainSprites();");
-        int loop = pass.indexOf("for (TextureAtlasSprite sprite : this.listAnimatedSprites)");
+        int loop = pass.indexOf("for (TextureAtlasSprite sprite : sprites)");
         assertTrue(feed >= 0 && loop > feed,
                 "the pass feeds the resident set immediately before the loop that consumes it, "
                         + "so every catch-up pass re-marks what it is about to spend");

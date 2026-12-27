@@ -124,10 +124,11 @@ public class TextureAtlasMixin implements TextureMapExtension {
 
     /**
      * One batch for the tick's animated sprites: each sprite's frame reaches the backend as its own patch upload, and
-     * submitting them one by one put ~0.3 ms on every tick frame (r69prof). The end runs at RETURN; a throw leaves the
-     * batch to the staging ring's own submit-before-wrap and the next tick's begin, which does not reopen it. A cancel
-     * reaches RETURN just as little as a throw does, so the visible-only gate below - the one handler that cancels -
-     * closes the bracket itself, at the end of the pass it ran in the body's place (R-125 audit, §7-1).
+     * submitting them one by one put ~0.3 ms on every tick frame (r69prof). The end runs at RETURN; a throw in the
+     * vanilla body leaves the batch to the staging ring's own submit-before-wrap and the next tick's begin, which does
+     * not reopen it. A cancel reaches RETURN just as little as a throw does, so the visible-only gate below - the one
+     * handler that cancels - runs its pass through an exception-safe helper that closes the bracket in a finally, even
+     * when a sprite throws (R-125 audit, §7-1; issue #6656).
      */
     @Inject(method = "updateAnimations", at = @At("HEAD"))
     private void facet$beginAnimationUploads(CallbackInfo ci) {
@@ -155,12 +156,13 @@ public class TextureAtlasMixin implements TextureMapExtension {
     /**
      * The close of the bracket the HEAD begin opened: end the backend's batch, then close the
      * {@code anim} span after its submission. Shared between the RETURN handler above and the
-     * visible-only gate, because a HEAD cancel reaches a RETURN handler no more than a throw
-     * does - measured on the R-125 legs with the gate on, where this end never ran: the batch
-     * stayed open across ticks, and a patch deferred outside the animation pass then waited
-     * for the staging ring to wrap before it could land. The recorder's end is a no-op when
-     * its bracket is not open, so a close that finds nothing open - the begin failed, or the
-     * pairing ever changes - submits nothing twice.
+     * visible-only gate's finish helper, because a HEAD cancel reaches a RETURN handler no more
+     * than a throw does - measured on the R-125 legs with the gate on, where this end never ran:
+     * the batch stayed open across ticks, and a patch deferred outside the animation pass then
+     * waited for the staging ring to wrap before it could land. The gate's finish helper calls
+     * this from a finally, so a throwing sprite still closes the batch and span exactly once.
+     * The recorder's end is a no-op when its bracket is not open, so a close that finds nothing
+     * open - the begin failed, or the pairing ever changes - submits nothing twice.
      */
     @Unique
     private void facet$closeAnimationUploads() {
@@ -238,8 +240,10 @@ public class TextureAtlasMixin implements TextureMapExtension {
      * replaces the pass outright while enabled. That also replaces VanillaFix's own
      * visible-texture pass while the option is on; the outcome that pass exists for - only visible
      * sprites tick - is this gate's own contract, kept with facet's visibility predicate.
-     * Cancelling also skips the RETURN handlers, the batch close among them, so the gate closes
-     * the bracket the HEAD begin opened itself, at the end of its pass.
+     * Cancelling also skips the RETURN handlers, the batch close among them, so the gate runs its
+     * pass through {@code facet$runVisibleAnimationPass}, which closes the bracket the HEAD begin
+     * opened and finishes the count in a finally - once on the normal path, and once when a sprite
+     * or the pass setup throws (issue #6656).
      */
     @Inject(method = "updateAnimations", at = @At("HEAD"), cancellable = true)
     private void facet$animateOnlyVisible(CallbackInfo ci) {
@@ -247,40 +251,68 @@ public class TextureAtlasMixin implements TextureMapExtension {
             return;
         }
         ci.cancel();
-        // The body's own bind is TextureUtil.bindTexture, a package-private one-liner over
-        // GlStateManager.bindTexture (decompiled original) - call the public form directly.
-        GlStateManager.bindTexture(((TextureMap) (Object) this).getGlTextureId());
-        facet$feedResidentTerrainSprites();
-        facet$beginAnimationCount(true);
+        facet$runVisibleAnimationPass(this.listAnimatedSprites, () -> {
+            // The body's own bind is TextureUtil.bindTexture, a package-private one-liner over
+            // GlStateManager.bindTexture (decompiled original) - call the public form directly.
+            GlStateManager.bindTexture(((TextureMap) (Object) this).getGlTextureId());
+            facet$feedResidentTerrainSprites();
+            facet$beginAnimationCount(true);
+        }, () -> facet$finishVisibleAnimationPass());
+    }
+
+    /**
+     * The visible-only pass itself, in a try/finally so the batch bracket, the anim span and the
+     * FACET_ANIM_TICK count close exactly once whether the setup or a sprite
+     * ({@code celeritas$shouldUpdate}, {@code getIconName}, {@code updateAnimation}) throws
+     * (issue #6656). Extracted with callbacks so the finally contract runs under a device-free
+     * unit test; the gate above is its only production caller.
+     */
+    @Unique
+    private static void facet$runVisibleAnimationPass(List<TextureAtlasSprite> sprites, Runnable setup,
+            Runnable close) {
         boolean portalSeen = false;
         boolean portalTicked = false;
-        for (TextureAtlasSprite sprite : this.listAnimatedSprites) {
-            facet$animTotal++;
-            boolean shouldUpdate = ((SpriteExtension) sprite).celeritas$shouldUpdate();
-            if (shouldUpdate) {
-                facet$animTicked++;
-                if (facet$animTickedNames.size() < 24) {
-                    facet$animTickedNames.add(sprite.getIconName());
+        try {
+            setup.run();
+            for (TextureAtlasSprite sprite : sprites) {
+                facet$animTotal++;
+                boolean shouldUpdate = ((SpriteExtension) sprite).celeritas$shouldUpdate();
+                if (shouldUpdate) {
+                    facet$animTicked++;
+                    if (facet$animTickedNames.size() < 24) {
+                        facet$animTickedNames.add(sprite.getIconName());
+                    }
+                    sprite.updateAnimation();
                 }
-                sprite.updateAnimation();
+                if (PortalRingTrace.ENABLED && "minecraft:blocks/portal".equals(sprite.getIconName())) {
+                    portalSeen = true;
+                    portalTicked = shouldUpdate;
+                }
             }
-            if (PortalRingTrace.ENABLED && "minecraft:blocks/portal".equals(sprite.getIconName())) {
-                portalSeen = true;
-                portalTicked = shouldUpdate;
+            if (PortalRingTrace.ENABLED && portalSeen) {
+                // The R-161 ring's tick-skip seat (NEON-PORTAL-B2-RULING section 3): whether the
+                // portal's flag survived to this pass, per pass - the drop count seat 3A is
+                // measured by, read on the consumption side where the drop happens.
+                PortalRingTrace.noteAnimOutcome(portalTicked);
             }
+        } finally {
+            close.run();
         }
-        if (PortalRingTrace.ENABLED && portalSeen) {
-            // The R-161 ring's tick-skip seat (NEON-PORTAL-B2-RULING section 3): whether the
-            // portal's flag survived to this pass, per pass - the drop count seat 3A is
-            // measured by, read on the consumption side where the drop happens.
-            PortalRingTrace.noteAnimOutcome(portalTicked);
+    }
+
+    /**
+     * The close the visible-only pass runs in its finally: its batch and anim span, then its
+     * FACET_ANIM_TICK count, the count even if the batch close fails. The normal path reaches it
+     * once because the cancelled body skips the RETURN close; a throw reaches it through the
+     * finally (issue #6656).
+     */
+    @Unique
+    private void facet$finishVisibleAnimationPass() {
+        try {
+            facet$closeAnimationUploads();
+        } finally {
+            facet$finishAnimationCount(true);
         }
-        // The cancel above skips the RETURN batch close along with the body, so the bracket the
-        // HEAD begin opened for this pass is closed here, at the end of the pass that replaced
-        // the body. Left open, it would hold every later patch deferred until the staging ring
-        // wrapped (R-125 audit, §7-1).
-        facet$closeAnimationUploads();
-        facet$finishAnimationCount(true);
     }
 
     // ------------------------------------------------------------------

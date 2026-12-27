@@ -1,10 +1,15 @@
 package org.soutalab.facet.forge.mixin.features.textures;
 
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import org.junit.jupiter.api.Test;
+import org.soutalab.facet.impl.extensions.SpriteExtension;
+import org.soutalab.facet.vulkan.FacetBackend;
+import org.soutalab.facet.vulkan.FacetBackends;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 
 import java.lang.annotation.Annotation;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.nio.file.Files;
@@ -13,6 +18,7 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -122,25 +128,43 @@ class TextureAtlasMixinTest {
     }
 
     @Test
-    void theGateClosesTheBatchBracketAtTheEndOfItsOwnPass() throws Exception {
-        String gate = methodBody(mixinSource(),
-                "private void facet$animateOnlyVisible(CallbackInfo ci) {");
-        int pass = gate.indexOf("sprite.updateAnimation();");
-        int close = gate.indexOf("facet$closeAnimationUploads();");
-        assertTrue(pass >= 0, "the gate runs the sprite pass itself");
-        assertTrue(close > pass,
-                "the gate closes the batch bracket after its own pass: the cancel skips the "
-                        + "RETURN close along with the body, and a bracket left open holds "
-                        + "later patches deferred until the staging ring wraps (R-125 "
-                        + "audit, §7-1)");
+    void theGateClosesTheBatchBracketInFinallyAfterItsPass() throws Exception {
+        String source = mixinSource();
+        String gate = methodBody(source, "private void facet$animateOnlyVisible(CallbackInfo ci) {");
+        assertTrue(gate.contains("facet$runVisibleAnimationPass(this.listAnimatedSprites,"),
+                "the gate delegates its pass to the exception-safe helper");
+        assertTrue(gate.contains("() -> facet$finishVisibleAnimationPass()"),
+                "the gate hands the helper the shared finish close, which the helper runs in "
+                        + "finally: the cancel skips the RETURN close along with the body, and a "
+                        + "bracket left open holds later patches deferred until the staging ring "
+                        + "wraps (R-125 audit, §7-1)");
+        String pass = methodBody(source, "private static void facet$runVisibleAnimationPass(");
+        int update = pass.indexOf("sprite.updateAnimation();");
+        int finallyStart = pass.indexOf("} finally {");
+        int close = pass.indexOf("close.run();", finallyStart);
+        assertTrue(update >= 0, "the helper runs the sprite pass itself");
+        assertTrue(finallyStart > update, "the pass body sits inside a try with a finally");
+        assertTrue(close > finallyStart, "the finally runs the close callback");
+        String finish = methodBody(source, "private void facet$finishVisibleAnimationPass() {");
+        assertTrue(finish.indexOf("facet$closeAnimationUploads();") > finish.indexOf("try {"),
+                "the finish helper closes the animation upload bracket");
+        assertTrue(finish.indexOf("facet$finishAnimationCount(true);") > finish.indexOf("finally {"),
+                "the finish helper finishes the tick count even if the batch close throws");
     }
 
     @Test
     void theCancellingGatePublishesItsOwnAnimationCount() throws Exception {
         String source = mixinSource();
         String gate = methodBody(source, "private void facet$animateOnlyVisible(CallbackInfo ci) {");
-        assertTrue(gate.indexOf("facet$beginAnimationCount(true);") < gate.indexOf("facet$animTotal++;"));
-        assertTrue(gate.indexOf("facet$finishAnimationCount(true);") > gate.indexOf("sprite.updateAnimation();"));
+        String pass = methodBody(source, "private static void facet$runVisibleAnimationPass(");
+        String finish = methodBody(source, "private void facet$finishVisibleAnimationPass() {");
+        int beginCount = source.indexOf("facet$beginAnimationCount(true);");
+        assertTrue(beginCount >= 0 && beginCount < source.indexOf("facet$animTotal++;"),
+                "the gate begins the count before its pass accumulates the sprites");
+        assertTrue(gate.contains("facet$beginAnimationCount(true);"));
+        assertTrue(pass.contains("facet$animTotal++;"));
+        assertTrue(pass.contains("sprite.updateAnimation();"));
+        assertTrue(finish.contains("facet$finishAnimationCount(true);"));
         String vanillaPass = methodBody(source, "private void facet$countAnimationTicks(CallbackInfo ci) {");
         assertTrue(vanillaPass.contains("facet$finishAnimationCount(false);"));
         String begin = methodBody(source, "private static void facet$beginAnimationCount(boolean gated) {");
@@ -246,6 +270,179 @@ class TextureAtlasMixinTest {
         // And with the anim bracket open, the same close ends it cleanly.
         org.soutalab.facet.vulkan.FramePassTimings.begin("anim");
         assertDoesNotThrow(() -> close.invoke(mixin));
+    }
+
+    private static final class RecordingBackend implements FacetBackend {
+        int beginCalls;
+        int endCalls;
+        int lastGlTextureId = -1;
+
+        @Override
+        public String getName() {
+            return "recording";
+        }
+
+        @Override
+        public void updateTimings() {
+        }
+
+        @Override
+        public String getTransferQueueDebugString() {
+            return "";
+        }
+
+        @Override
+        public void delete() {
+        }
+
+        @Override
+        public void beginAnimationUploads(int glTextureId) {
+            this.beginCalls++;
+            this.lastGlTextureId = glTextureId;
+        }
+
+        @Override
+        public void endAnimationUploads() {
+            this.endCalls++;
+        }
+    }
+
+    private static final class FakeSprite extends TextureAtlasSprite implements SpriteExtension {
+        private final boolean shouldUpdate;
+        private final IllegalStateException shouldUpdateFailure;
+        private final IllegalStateException updateFailure;
+        int updates;
+
+        FakeSprite(String name, boolean shouldUpdate) {
+            this(name, shouldUpdate, null, null);
+        }
+
+        FakeSprite(String name, boolean shouldUpdate, IllegalStateException shouldUpdateFailure,
+                IllegalStateException updateFailure) {
+            super(name);
+            this.shouldUpdate = shouldUpdate;
+            this.shouldUpdateFailure = shouldUpdateFailure;
+            this.updateFailure = updateFailure;
+        }
+
+        @Override
+        public void celeritas$markActive() {
+        }
+
+        @Override
+        public boolean celeritas$shouldUpdate() {
+            if (this.shouldUpdateFailure != null) {
+                throw this.shouldUpdateFailure;
+            }
+            return this.shouldUpdate;
+        }
+
+        @Override
+        public void updateAnimation() {
+            this.updates++;
+            if (this.updateFailure != null) {
+                throw this.updateFailure;
+            }
+        }
+    }
+
+    private static void invokeVisibleAnimationPass(List<TextureAtlasSprite> sprites,
+            Runnable setup, Runnable close) throws Exception {
+        Method run = mixinClass().getDeclaredMethod("facet$runVisibleAnimationPass",
+                List.class, Runnable.class, Runnable.class);
+        run.setAccessible(true);
+        run.invoke(null, sprites, setup, close);
+    }
+
+    private static Runnable productionClose(Object mixin, AtomicInteger closes) throws Exception {
+        Method finish = mixinClass().getDeclaredMethod("facet$finishVisibleAnimationPass");
+        finish.setAccessible(true);
+        return () -> {
+            closes.incrementAndGet();
+            try {
+                finish.invoke(mixin);
+            } catch (ReflectiveOperationException e) {
+                throw new RuntimeException(e);
+            }
+        };
+    }
+
+    @Test
+    void visibleAnimationPassClosesBatchAndFinishesCountOnceOnTheNormalPath() throws Exception {
+        Object mixin = org.soutalab.facet.vulkan.TestInstances.allocate(mixinClass());
+        RecordingBackend backend = new RecordingBackend();
+        boolean originalGated = animField("facet$animCountGated").getBoolean(null);
+        FacetBackend previous = FacetBackends.current();
+        try {
+            FacetBackends.install(backend);
+            animHelper("facet$resetAnimationCount");
+            animField("facet$animCountGated").setBoolean(null, true);
+            FakeSprite active = new FakeSprite("test:blocks/active", true);
+            FakeSprite still = new FakeSprite("test:blocks/still", false);
+            AtomicInteger closes = new AtomicInteger();
+            invokeVisibleAnimationPass(List.of(active, still), () -> { },
+                    productionClose(mixin, closes));
+            assertEquals(1, closes.get(), "the finally closes the pass exactly once");
+            assertEquals(1, backend.endCalls, "the batch closes exactly once on the normal path");
+            assertEquals(1L, animField("facet$animCalls").getLong(null),
+                    "the tick count finishes exactly once on the normal path");
+            assertEquals(2L, animField("facet$animTotal").getLong(null));
+            assertEquals(1L, animField("facet$animTicked").getLong(null));
+            assertEquals(1, active.updates, "an active sprite ticks once");
+            assertEquals(0, still.updates, "an inactive sprite does not tick");
+        } finally {
+            FacetBackends.install(previous);
+            animHelper("facet$resetAnimationCount");
+            animField("facet$animCountGated").setBoolean(null, originalGated);
+        }
+    }
+
+    @Test
+    void visibleAnimationPassClosesBatchAndFinishesCountWhenShouldUpdateThrows() throws Exception {
+        assertPassFailureClosesOnce(List.of(new FakeSprite("test:blocks/active", true,
+                        new IllegalStateException("shouldUpdate failed"), null)),
+                () -> { }, "shouldUpdate failed");
+    }
+
+    @Test
+    void visibleAnimationPassClosesBatchAndFinishesCountWhenUpdateAnimationThrows() throws Exception {
+        assertPassFailureClosesOnce(List.of(new FakeSprite("test:blocks/active", true,
+                        null, new IllegalStateException("updateAnimation failed"))),
+                () -> { }, "updateAnimation failed");
+    }
+
+    @Test
+    void visibleAnimationPassClosesBatchAndFinishesCountWhenSetupThrows() throws Exception {
+        assertPassFailureClosesOnce(List.of(), () -> {
+            throw new IllegalStateException("setup failed");
+        }, "setup failed");
+    }
+
+    private static void assertPassFailureClosesOnce(List<TextureAtlasSprite> sprites,
+            Runnable setup, String expectedFailure) throws Exception {
+        Object mixin = org.soutalab.facet.vulkan.TestInstances.allocate(mixinClass());
+        RecordingBackend backend = new RecordingBackend();
+        boolean originalGated = animField("facet$animCountGated").getBoolean(null);
+        FacetBackend previous = FacetBackends.current();
+        try {
+            FacetBackends.install(backend);
+            animHelper("facet$resetAnimationCount");
+            animField("facet$animCountGated").setBoolean(null, true);
+            AtomicInteger closes = new AtomicInteger();
+            InvocationTargetException failure = assertThrows(InvocationTargetException.class,
+                    () -> invokeVisibleAnimationPass(sprites, setup,
+                            productionClose(mixin, closes)));
+            assertEquals(expectedFailure, failure.getCause().getMessage(),
+                    "the sprite/setup failure propagates unchanged");
+            assertEquals(1, closes.get(), "the finally closes the pass exactly once on failure");
+            assertEquals(1, backend.endCalls, "the batch closes exactly once on failure");
+            assertEquals(1L, animField("facet$animCalls").getLong(null),
+                    "the tick count finishes exactly once on failure");
+        } finally {
+            FacetBackends.install(previous);
+            animHelper("facet$resetAnimationCount");
+            animField("facet$animCountGated").setBoolean(null, originalGated);
+        }
     }
 
     private static String mixinSource() throws Exception {

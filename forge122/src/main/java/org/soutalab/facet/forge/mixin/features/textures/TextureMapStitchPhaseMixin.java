@@ -1,14 +1,14 @@
 package org.soutalab.facet.forge.mixin.features.textures;
 
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.renderer.texture.TextureMap;
 import net.minecraft.client.resources.IResourceManager;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
-import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.Unique;
 import org.soutalab.facet.impl.model.ModelPhaseTrace;
 
 import java.util.Map;
@@ -18,6 +18,8 @@ import java.util.Map;
  * stitch, not {@code loadSprites}). Kept in its own file so the instrument can be removed
  * without touching the existing TextureMap mixins. The trace records whether the stitch ran
  * inside the ModelManager bracket, which settles the listener-order question empirically.
+ * The whole atlas load is wrapped so the batch and trace bracket close in a finally when the
+ * load throws instead of staying open until the next begin (issue #6656).
  */
 @Mixin(TextureMap.class)
 public class TextureMapStitchPhaseMixin {
@@ -25,8 +27,8 @@ public class TextureMapStitchPhaseMixin {
     @Final
     private Map<String, TextureAtlasSprite> mapUploadedSprites;
 
-    @Inject(method = "loadTextureAtlas", at = @At("HEAD"), require = 0)
-    private void facet$stitchBegin(IResourceManager resourceManager, CallbackInfo ci) {
+    @WrapMethod(method = "loadTextureAtlas", require = 0)
+    private void facet$stitchBracket(IResourceManager resourceManager, Operation<Void> original) {
         ModelPhaseTrace.stitchBegin();
         // Bracket the entire atlas stitch upload loop in a single Vulkan patch batch:
         // TextureMap.finishLoading uploads tens of thousands of sprites one by one through
@@ -35,18 +37,28 @@ public class TextureMapStitchPhaseMixin {
         // a 250-mod pack). Pending batching attaches automatically as soon as sprite #1 creates
         // the atlas mirror and flushes in a handful of batched multi-region transfers.
         try {
-            org.soutalab.facet.vulkan.FacetBackend backend =
-                    org.soutalab.facet.vulkan.FacetBackends.current();
-            if (backend != null) {
-                backend.beginAnimationUploads(((TextureMap) (Object) this).getGlTextureId());
-            }
+            facet$openStitchBatch(((TextureMap) (Object) this).getGlTextureId());
         } catch (Throwable ignored) {
             // A batching hint must never break atlas stitching.
         }
+        try {
+            original.call(resourceManager);
+        } finally {
+            facet$closeStitchBatch();
+        }
     }
 
-    @Inject(method = "loadTextureAtlas", at = @At("RETURN"), require = 0)
-    private void facet$stitchEnd(IResourceManager resourceManager, CallbackInfo ci) {
+    @Unique
+    private static void facet$openStitchBatch(int glTextureId) {
+        org.soutalab.facet.vulkan.FacetBackend backend =
+                org.soutalab.facet.vulkan.FacetBackends.current();
+        if (backend != null) {
+            backend.beginAnimationUploads(glTextureId);
+        }
+    }
+
+    @Unique
+    private void facet$closeStitchBatch() {
         try {
             org.soutalab.facet.vulkan.FacetBackend backend =
                     org.soutalab.facet.vulkan.FacetBackends.current();
