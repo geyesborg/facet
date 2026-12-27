@@ -187,8 +187,19 @@ class PresentFlipLatchContractTest {
     @Test
     void coordinatorPublishesTheLatch() throws IOException {
         String coordinator = read(COORDINATOR);
-        assertTrue(coordinator.contains("mainTargetFlipLatch.resolve(this.frameId, this::mainTargetBorrowed)"),
-                "the latch must resolve against the coordinator's own frame id and live predicate");
+        assertTrue(coordinator.contains("mainTargetBorrowedProbe = this::mainTargetBorrowed"),
+                "the cached probe must be the coordinator's live borrow read");
+        int latchStart = coordinator.indexOf("boolean mainTargetFlipLatched() {");
+        int latchEnd = coordinator.indexOf("\n    }", latchStart);
+        assertTrue(latchStart >= 0 && latchEnd > latchStart,
+                "mainTargetFlipLatched must be present");
+        String latch = coordinator.substring(latchStart, latchEnd);
+        assertTrue(latch.contains("this.mainTargetBorrowedProbe"),
+                "the latch must read the cached live predicate");
+        assertTrue(latch.contains("mainTargetFlipLatch.resolve(this.frameId,"),
+                "the latch must resolve against the coordinator's own frame id");
+        assertTrue(latch.contains("probe != null ? probe : this::mainTargetBorrowed"),
+                "the resolve call must pass the cached predicate (or its allocate-instantiated fallback)");
         assertTrue(coordinator.contains("public static boolean mainTargetFlipLatchedAny()"),
                 "the far seats' latched read must exist");
     }

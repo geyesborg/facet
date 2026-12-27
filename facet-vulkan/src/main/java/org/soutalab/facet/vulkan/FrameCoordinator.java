@@ -76,6 +76,15 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             ctx -> this.owner.facet$lane1().terrainDriver();
 
     /**
+     * Bound method references cached once so hot per-frame paths do not allocate a fresh lambda closure per call.
+     */
+    private final java.util.function.BooleanSupplier mainTargetBorrowedProbe = this::mainTargetBorrowed;
+    private final java.util.function.Consumer<FullFrameRenderThread.DeferredFramePacket> deferredPacketExecutor =
+            this::executeDeferredPacket;
+    private java.util.function.DoubleSupplier deferredMainDepthClearConsumer;
+    private java.util.function.IntPredicate framebufferColorTexturePublisher;
+
+    /**
      * Frame-begin completed timeline value confirmed by {@link #waitForSlot(int)} (or -1 when unset),
      * shared across bindless release draining and completed-slot polling within the same
      * {@link #beginFrame(boolean)} to avoid redundant {@code vkGetSemaphoreCounterValue} ioctls.
@@ -1060,7 +1069,10 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         if (this.frameBufferOpen) {
             return this.mainTargetFlipLatch.recordingValue();
         }
-        return this.mainTargetFlipLatch.resolve(this.frameId, this::mainTargetBorrowed);
+        java.util.function.BooleanSupplier probe = this.mainTargetBorrowedProbe;
+        // Instances allocated without the constructor (TestInstances.allocate) skip field initializers.
+        return this.mainTargetFlipLatch.resolve(this.frameId,
+                probe != null ? probe : this::mainTargetBorrowed);
     }
 
     /** The authority coordinator's latched flip value, for the far seats (#2087). */
@@ -1795,10 +1807,12 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
                         frameTarget.depthImage(), frameTarget.depthStencilView(), depthFormat,
                         frameTarget.width(), frameTarget.height());
                 DirectGlFrameBridge.bindFrame(this.commandBuffer, publication.targets(), publication.images());
-                DirectGlFrameBridge.registerDeferredMainDepthClearConsumer(
-                        this.funnel::facet$consumeDeferredMainDepthClearForDirectGl);
-                DirectGlFrameBridge.registerFramebufferColorTexturePublisher(
-                        this.funnel::facet$publishFramebufferColorTexture);
+                if (this.deferredMainDepthClearConsumer == null) {
+                    this.deferredMainDepthClearConsumer = this.funnel::facet$consumeDeferredMainDepthClearForDirectGl;
+                    this.framebufferColorTexturePublisher = this.funnel::facet$publishFramebufferColorTexture;
+                }
+                DirectGlFrameBridge.registerDeferredMainDepthClearConsumer(this.deferredMainDepthClearConsumer);
+                DirectGlFrameBridge.registerFramebufferColorTexturePublisher(this.framebufferColorTexturePublisher);
                 DirectGlFrameBridge.registerHudCaptureSource(this.funnel.directGlHudCapture);
             }
             // N05(2): bind every foreign-image transition recorded into this buffer to this recording. It becomes
@@ -4101,8 +4115,10 @@ public void setLastFrameReachedQueue(boolean reached) {
             }
         }
         this.deferredProducerSlot = slot;
+        java.util.function.Consumer<FullFrameRenderThread.DeferredFramePacket> executor =
+                this.deferredPacketExecutor;
         this.activeDeferredPacket = new FullFrameRenderThread.DeferredFramePacket(
-                this.frameId, slot, this::executeDeferredPacket);
+                this.frameId, slot, executor != null ? executor : this::executeDeferredPacket);
         this.deferredFrameActive = true;
     }
 
@@ -4110,8 +4126,10 @@ public void setLastFrameReachedQueue(boolean reached) {
         if (texture == null || batch == null || batch.count <= 0) {
             return;
         }
-        FullFrameRenderThread.DeferredFramePacket packet =
-                new FullFrameRenderThread.DeferredFramePacket(-1L, -1, this::executeDeferredPacket);
+        java.util.function.Consumer<FullFrameRenderThread.DeferredFramePacket> executor =
+                this.deferredPacketExecutor;
+        FullFrameRenderThread.DeferredFramePacket packet = new FullFrameRenderThread.DeferredFramePacket(
+                -1L, -1, executor != null ? executor : this::executeDeferredPacket);
         FullFrameRenderThread.Op op = new FullFrameRenderThread.Op(FullFrameRenderThread.OP_TEXTURE_PATCH_BATCH_END);
         op.patchTexture = texture;
         op.patchBatch = batch;
