@@ -53,13 +53,19 @@ public enum BlendModeFunction {
         // second underscore before a capital after one, so Src_Alpha became SRC__ALPHA and
         // the whole blend directive dropped, while SRC_ALPHA, src_alpha and srcAlpha all
         // named the same factor.
-        for (final String normalized : new String[] {toEnumSpelling(name), asciiUpper(name)}) {
-            if (!normalized.equals(name)) {
-                final BlendModeFunction resolved = canonicalName(normalized);
-                if (resolved != null) {
-                    return Optional.of(resolved);
-                }
-            }
+        // Try the camel normalisation first and build the plain
+        // upper-case one only when it does not resolve: the array
+        // form built both strings (two builders, two fresh strings
+        // and the array) up front, so a spelling the first
+        // normalisation already resolved still paid for the second.
+        // Order and ruling are unchanged.
+        final BlendModeFunction camel = canonicalName(toEnumSpelling(name));
+        if (camel != null) {
+            return Optional.of(camel);
+        }
+        final BlendModeFunction upper = canonicalName(asciiUpper(name));
+        if (upper != null) {
+            return Optional.of(upper);
         }
 
         ShaderLogger.LOGGER.warn("Invalid blend mode! " + name);
@@ -114,9 +120,26 @@ public enum BlendModeFunction {
         // Unicode case, so a long-s camelCase spelling of SRC_ALPHA
         // landed as the canonical factor instead of refusing as unknown
         // like any mistyped blend factor.
-        final StringBuilder builder = new StringBuilder(name.length() + 4);
-
+        // Scan first: a spelling with no ASCII lower-case and no
+        // capital past the first character is already its own enum
+        // spelling, so hand it back unchanged instead of building an
+        // identical copy. Only a spelling that actually changes pays
+        // for the builder, seeded with the prefix already scanned.
+        int firstChange = -1;
         for (int i = 0; i < name.length(); i++) {
+            final char c = name.charAt(i);
+            if (c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' && i > 0) {
+                firstChange = i;
+                break;
+            }
+        }
+        if (firstChange < 0) {
+            return name;
+        }
+        final StringBuilder builder = new StringBuilder(name.length() + 4);
+        builder.append(name, 0, firstChange);
+
+        for (int i = firstChange; i < name.length(); i++) {
             final char c = name.charAt(i);
 
             if (c >= 'A' && c <= 'Z' && i > 0) {
@@ -131,9 +154,22 @@ public enum BlendModeFunction {
 
     /** ASCII-only upper-casing, for the underscore spelling: see {@link #toEnumSpelling}. */
     private static String asciiUpper(String name) {
-        final StringBuilder builder = new StringBuilder(name.length());
-
+        // Same scan-first ruling: no ASCII lower-case, no copy.
+        int firstLower = -1;
         for (int i = 0; i < name.length(); i++) {
+            final char c = name.charAt(i);
+            if (c >= 'a' && c <= 'z') {
+                firstLower = i;
+                break;
+            }
+        }
+        if (firstLower < 0) {
+            return name;
+        }
+        final StringBuilder builder = new StringBuilder(name.length());
+        builder.append(name, 0, firstLower);
+
+        for (int i = firstLower; i < name.length(); i++) {
             final char c = name.charAt(i);
             builder.append(c >= 'a' && c <= 'z' ? (char) (c - ('a' - 'A')) : c);
         }
