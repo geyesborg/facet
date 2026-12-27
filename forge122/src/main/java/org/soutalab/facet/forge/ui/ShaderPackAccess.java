@@ -68,6 +68,32 @@ public final class ShaderPackAccess {
     private ShaderPackAccess() {
     }
 
+    /**
+     * Test seam: installs the static runtime/config seats and resets the sync
+     * markers so a test can drive the production syncSelection/apply paths
+     * without a Minecraft client. Package-private; production never calls it.
+     */
+    static synchronized void installForTest(ShaderPackRuntime testRuntime, FacetConfig testConfig) {
+        runtime = testRuntime;
+        config = testConfig;
+        syncedSelection = null;
+        failedSelectionFingerprint = null;
+        // Start past the one-second fingerprint throttle so the first retry check runs.
+        failedFingerprintLastCheckNanos = System.nanoTime() - 2_000_000_000L;
+        lastSaveFailure = null;
+    }
+
+    /** Restores the static runtime/config test seats; terrain supply seats are cleared by the test owning them. */
+    static synchronized void clearTestSeats() {
+        runtime = null;
+        config = null;
+        syncedSelection = null;
+        failedSelectionFingerprint = null;
+        failedFingerprintLastCheckNanos = 0L;
+        lastSaveFailure = null;
+        FacetTerrainDriver.setPackBlockSettings(null);
+    }
+
     public static synchronized FacetConfig config() {
         if (config == null) {
             try {
@@ -318,6 +344,7 @@ public final class ShaderPackAccess {
     public static synchronized boolean syncSelection() {
         FacetConfig cfg = config();
         String wanted = cfg.shaders.shaderPack == null ? "" : cfg.shaders.shaderPack;
+        boolean fileChangeRetry = false;
         if (wanted.equals(syncedSelection)) {
             // T1-5g: the synced marker used to cache a COMPILE_FAILED selection
             // forever - the user could fix or replace the pack's files and nothing
@@ -334,20 +361,28 @@ public final class ShaderPackAccess {
                 return runtime().packActive() == !wanted.isEmpty();
             }
             syncedSelection = null;
+            fileChangeRetry = true;
         }
         syncedSelection = wanted;
         ShaderPackRuntime rt = runtime();
         if (wanted.isEmpty()) {
             rt.deactivate();
+            rt.resetOptionValues(java.util.Map.of());
             // T1-2f: no pack - the face table's mc_Entity column returns to raw ids.
             // T1-2: no pack - the terrain's auxiliary columns stand down too.
             clearTerrainPackSeats();
             failedSelectionFingerprint = null;
             return true;
         }
-        rt.pendingOptionValues().clear();
-        rt.pendingOptionValues().putAll(
-                cfg.shaders.shaderPackOptionOverrides.getOrDefault(wanted, java.util.Map.of()));
+        if (!fileChangeRetry) {
+            // A fresh selection (initial load, pack switch or explicit reselect)
+            // seeds both the applied/persisted overrides automatic recompiles
+            // compile from and the pending menu overlay. The file-change retry
+            // keeps both: pending edits stay pending instead of being dropped,
+            // and the retry compiles only the applied/persisted set.
+            rt.resetOptionValues(
+                    cfg.shaders.shaderPackOptionOverrides.getOrDefault(wanted, java.util.Map.of()));
+        }
         boolean activated = rt.activate(wanted);
         if (activated && rt.compiledPack() != null) {
             // T1-2f: the terrain face table packs mc_Entity through this pack's

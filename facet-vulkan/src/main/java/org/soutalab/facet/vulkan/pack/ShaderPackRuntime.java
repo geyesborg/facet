@@ -53,7 +53,10 @@ import static org.lwjgl.vulkan.VK13.*;
  * verification summary.
  *
  * <p>Option wiring (the S5-a handover): the runtime owns the pending-values map the option
- * menu edits; applying it recompiles the pack with those values as option overrides.
+ * menu edits and the applied/persisted overrides the active pack was compiled with.
+ * Automatic recompiles (dimension change, file-change retry, reload) compile only the
+ * applied/persisted values; pending menu edits stay pending untouched until an explicit
+ * {@link #applyPendingOptions()}, which commits them as the applied set and recompiles.
  */
 public final class ShaderPackRuntime {
 
@@ -142,6 +145,13 @@ public final class ShaderPackRuntime {
 
     private final FacetPackCompiler compiler = new FacetPackCompiler();
     private final Map<String, String> pendingOptionValues = new LinkedHashMap<>();
+    /**
+     * The applied/persisted option overrides automatic recompiles compile from.
+     * Null until seeded by {@link #resetOptionValues(Map)} or by the first
+     * successful compile (a direct activation without a persisted seed uses the
+     * pending map as its baseline and snapshots the compiled result here).
+     */
+    private Map<String, String> appliedOptionOverrides;
     /** (pack, option) pairs whose dropped null override was already warned about. */
     static final java.util.Set<String> NULL_OVERRIDE_WARNED =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -399,23 +409,61 @@ public final class ShaderPackRuntime {
         return compiledPack;
     }
 
-    /** The pending option overrides the menu edits; applied on {@link #applyPendingOptions()}. */
+    /**
+     * The pending option overrides the menu edits; they are not compiled by
+     * automatic recompiles and stay pending until {@link #applyPendingOptions()}.
+     */
     public Map<String, String> pendingOptionValues() {
         return pendingOptionValues;
     }
 
     /**
-     * The overrides handed to the compiler, with null entries dropped.
+     * A snapshot of the applied/persisted option overrides automatic recompiles
+     * compile from (empty before any baseline is seeded or compiled). The pending
+     * menu edits in {@link #pendingOptionValues()} are a separate map.
+     */
+    public Map<String, String> appliedOptionOverrides() {
+        if (appliedOptionOverrides == null) {
+            return Map.of();
+        }
+        return java.util.Collections.unmodifiableMap(new LinkedHashMap<>(appliedOptionOverrides));
+    }
+
+    /**
+     * Seeds both option maps from the selected pack's persisted override entry:
+     * the applied baseline automatic recompiles compile from and the pending
+     * overlay the menu edits. Called on a fresh selection / pack switch; the
+     * file-change retry path deliberately leaves both untouched so pending menu
+     * edits neither get dropped nor compiled early.
+     */
+    public void resetOptionValues(Map<String, String> persistedOverrides) {
+        Map<String, String> copy = persistedOverrides == null
+                ? new LinkedHashMap<>() : new LinkedHashMap<>(persistedOverrides);
+        this.appliedOptionOverrides = new LinkedHashMap<>(copy);
+        this.pendingOptionValues.clear();
+        this.pendingOptionValues.putAll(copy);
+    }
+
+    /**
+     * The overrides handed to the compiler for an automatic recompile, with null
+     * entries dropped. The source is the applied/persisted set (falling back to
+     * the pending map only before any baseline was ever seeded or compiled, so a
+     * direct activation with pre-seeded overrides keeps its old meaning).
      * {@link Map#copyOf} refuses null keys and values, so a {@code "NAME": null}
-     * entry saved in facet-options.json (or otherwise written into the pending
-     * map) used to throw a bare NPE out of {@link #activate} and park the pack
-     * in COMPILE_FAILED without naming the key. A null entry now falls back to
-     * the pack's own default for that option and is named in a one-time
-     * warning, so one malformed override cannot take the whole pack down.
+     * entry saved in facet-options.json (or otherwise written into an option map)
+     * used to throw a bare NPE out of {@link #activate} and park the pack in
+     * COMPILE_FAILED without naming the key. A null entry now falls back to the
+     * pack's own default for that option and is named in a one-time warning, so
+     * one malformed override cannot take the whole pack down.
      */
     Map<String, String> optionOverridesForCompile(String packName) {
-        Map<String, String> filtered = new LinkedHashMap<>(pendingOptionValues.size());
-        for (Map.Entry<String, String> entry : pendingOptionValues.entrySet()) {
+        return optionOverridesForCompile(packName,
+                appliedOptionOverrides != null ? appliedOptionOverrides : pendingOptionValues);
+    }
+
+    private Map<String, String> optionOverridesForCompile(String packName, Map<String, String> source) {
+        Map<String, String> filtered = new LinkedHashMap<>(source.size());
+        for (Map.Entry<String, String> entry : source.entrySet()) {
             if (entry.getKey() == null || entry.getValue() == null) {
                 warnNullOverrideOnce(packName, entry.getKey());
             } else {
@@ -507,17 +555,23 @@ public final class ShaderPackRuntime {
 
     /**
      * Compiles and activates a pack by directory-manager name, for one dimension.
-     * Both pack forms the directory manager enumerates are compiled: a folder
-     * pack through its {@code shaders/} directory, and a zip pack through the
-     * {@code shaders/} directory inside the archive (R-204: the zip form used to
-     * fail activation outright because no on-disk {@code shaders/} directory
-     * exists for it). The archive filesystem is only held for the compile:
-     * {@code ShaderPack} completes all of its disk I/O inside its constructor,
-     * so nothing reads through the path once compilation returns.
+     * This is the automatic-recompile path: it compiles the applied/persisted
+     * option overrides, never the pending menu edits. Both pack forms the
+     * directory manager enumerates are compiled: a folder pack through its
+     * {@code shaders/} directory, and a zip pack through the {@code shaders/}
+     * directory inside the archive (R-204: the zip form used to fail activation
+     * outright because no on-disk {@code shaders/} directory exists for it). The
+     * archive filesystem is only held for the compile: {@code ShaderPack}
+     * completes all of its disk I/O inside its constructor, so nothing reads
+     * through the path once compilation returns.
      *
      * @return true when the pack compiled and is now active
      */
     public boolean activate(String packName, String dimensionName) {
+        return activate(packName, dimensionName, optionOverridesForCompile(packName));
+    }
+
+    private boolean activate(String packName, String dimensionName, Map<String, String> optionOverrides) {
         invalidateAvailablePacks();
         deactivate();
         String dimension = dimensionName == null ? "overworld" : dimensionName;
@@ -566,11 +620,11 @@ public final class ShaderPackRuntime {
             // for any device whose clip/cull limits or geometry support differ
             // from the defaults. Before a device exists the floor still applies.
             PackCompilerCapabilities caps = PackCompilerCapabilities.deviceOrDefault();
-            var options = optionOverridesForCompile(packName);
             var defines = FacetPackCompiler.defaultEnvironmentDefines(caps);
             CompiledShaderPack compiled = PackLoadProgress.run(progress.get(), compiler::loadStage,
-                    () -> compiler.compile(shadersRoot, options, defines, dimension, caps));
+                    () -> compiler.compile(shadersRoot, optionOverrides, defines, dimension, caps));
             this.compiledPack = compiled;
+            this.appliedOptionOverrides = new LinkedHashMap<>(optionOverrides);
             this.activePackName = packName;
             this.activePackShadersRoot = shadersRoot;
             this.activeDimensionName = dimension;
@@ -732,9 +786,10 @@ public final class ShaderPackRuntime {
      * Supplies the world's current dimension (R-203: dimension switching was
      * unwired - every pack compiled for the overworld and stayed there). When
      * the new dimension resolves to a different shader folder than the compiled
-     * one, the active pack is recompiled for it; a dimension that resolves to
-     * the same folder (or the base shaders) needs no recompile, because the
-     * compiled program set is already the one it resolves to.
+     * one, the active pack is recompiled for it with the applied/persisted
+     * option overrides (pending menu edits stay pending); a dimension that
+     * resolves to the same folder (or the base shaders) needs no recompile,
+     * because the compiled program set is already the one it resolves to.
      *
      * @return true when the pack was recompiled and the caller must re-supply
      *         the fresh compiled pack's seats (block settings, vertex
@@ -760,17 +815,19 @@ public final class ShaderPackRuntime {
     }
 
     /**
-     * Recompiles the selected pack with the pending option values as overrides. An
-     * option apply is one of the three explicit releases of FAILED / COMPILE_FAILED,
-     * so the name comes from the machine's retained selection when no compiled pack
-     * is currently held.
+     * Explicit Apply: recompiles the selected pack with the pending option values,
+     * committing them as the applied/persisted overrides only when the compile
+     * succeeds (a failed apply leaves the old applied set and the pending edits in
+     * place for retry). An option apply is one of the three explicit releases of
+     * FAILED / COMPILE_FAILED, so the name comes from the machine's retained
+     * selection when no compiled pack is currently held.
      */
     public boolean applyPendingOptions() {
         String name = activePackName != null ? activePackName : machine.selectedName();
         if (name == null) {
             return false;
         }
-        return activate(name);
+        return activate(name, activeDimensionName, optionOverridesForCompile(name, pendingOptionValues));
     }
 
     public void deactivate() {
