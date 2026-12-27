@@ -228,6 +228,19 @@ public final class GLSMRasterizer {
                 return;
             }
         }
+        // GL defines only GL_FRONT, GL_BACK and GL_FRONT_AND_BACK as faces and only
+        // GL_POINT, GL_LINE and GL_FILL as modes; anything else is GL_INVALID_ENUM
+        // and leaves both recorded modes unchanged. Without this the else branch
+        // below treated an undefined face as GL_FRONT_AND_BACK and an undefined
+        // mode was recorded, answered back by GL_POLYGON_MODE, written to the
+        // Lane 2 ledger and forwarded, while the DirectGl tracker refused it.
+        // Recorded display-list calls re-enter here on replay, so a refused call
+        // stays refused there too.
+        if ((face != GL11.GL_FRONT && face != GL11.GL_BACK && face != GL11.GL_FRONT_AND_BACK)
+                || (polygonMode != GL11.GL_POINT && polygonMode != GL11.GL_LINE
+                        && polygonMode != GL11.GL_FILL)) {
+            return;
+        }
         // Track front/back separately in cache (Mesa compat semantics), but always issue GL_FRONT_AND_BACK to the driver (core profile constraint).
         final boolean caching = isCachingEnabled();
         final boolean needsUpdate;

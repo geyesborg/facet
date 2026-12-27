@@ -416,6 +416,18 @@ public final class NativeRasterState {
     public int polygonModeBack() { return this.polygonModeBack; }
     /** Routes one {@code glPolygonMode} write by face, as the Lane 3 tracker does. */
     public void polygonMode(int face, int mode) {
+        // Same refusal as the GLSM front and the Lane 3 tracker: an undefined
+        // face or mode is GL_INVALID_ENUM and changes neither recorded mode.
+        // Callers that write this ledger directly (the glPolygonMode wrapper
+        // above, the executor, attrib restore) must not re-poison it after the
+        // front refused the call, and an undefined face must not fall through
+        // to writing both faces below.
+        if ((face != VulkanPolygonModeState.GL_FRONT && face != VulkanPolygonModeState.GL_BACK
+                && face != VulkanPolygonModeState.GL_FRONT_AND_BACK)
+                || (mode != VulkanPolygonModeState.GL_POINT && mode != VulkanPolygonModeState.GL_LINE
+                        && mode != VulkanPolygonModeState.GL_FILL)) {
+            return;
+        }
         int front = face == VulkanPolygonModeState.GL_BACK ? this.polygonModeFront : mode;
         int back = face == VulkanPolygonModeState.GL_FRONT ? this.polygonModeBack : mode;
         if (this.polygonModeFront == front && this.polygonModeBack == back) return;
