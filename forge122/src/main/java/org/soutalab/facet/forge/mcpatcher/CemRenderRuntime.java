@@ -49,14 +49,136 @@ public final class CemRenderRuntime {
     // each ModelRenderer in a WeakReference breaks the reference cycle while keeping live parts cached.
     private static final Map<ModelBase, Map<String, WeakReference<ModelRenderer>>> PART_CACHE = new WeakHashMap<>();
 
+    /** Bit per pose field written by CEM, in the order the fields are restored below. */
+    private static final int MASK_ROTATION_POINT = 0b000000111;
+    private static final int MASK_OFFSET = 0b000111000;
+    private static final int MASK_ANGLE = 0b111000000;
+    private static final int MASK_POSE = MASK_ROTATION_POINT | MASK_ANGLE;
+    private static final int MASK_ALL = MASK_POSE | MASK_OFFSET;
+
+    /**
+     * Captured pre-CEM values of the nine transform fields for every renderer CEM has written,
+     * keyed weakly so discarded models are not kept alive. The model renderers live in the
+     * persistent {@code RenderLivingBase} model tree, so the snapshot is restored on reload /
+     * invalidation and when a model's program changes, letting no CEM pose outlive its program.
+     * The mask remembers which fields the operation actually wrote (layer propagation writes
+     * only the six pose fields, not the offsets), so restoration never reverts unrelated edits
+     * to a field CEM did not touch.
+     */
+    private static final Map<ModelRenderer, Baseline> BASELINES = new WeakHashMap<>();
+
+    /** The program last applied to each model instance, for partial-coverage restoration. */
+    private static final Map<ModelBase, CemProgram> MODEL_PROGRAM = new WeakHashMap<>();
+
+    private record Baseline(
+            float rotationPointX, float rotationPointY, float rotationPointZ,
+            float offsetX, float offsetY, float offsetZ,
+            float rotateAngleX, float rotateAngleY, float rotateAngleZ,
+            int writtenMask) {
+        /**
+         * Adds {@code mask}'s newly written field groups, snapshotting their current values
+         * from {@code renderer} at the moment CEM first writes them. Groups already in the
+         * mask keep their originally captured values.
+         */
+        Baseline withWrittenFields(ModelRenderer renderer, int mask) {
+            int added = mask & ~writtenMask;
+            if (added == 0) {
+                return this;
+            }
+            boolean rotationPoint = (added & MASK_ROTATION_POINT) != 0;
+            boolean offset = (added & MASK_OFFSET) != 0;
+            boolean angle = (added & MASK_ANGLE) != 0;
+            return new Baseline(
+                    rotationPoint ? renderer.rotationPointX : rotationPointX,
+                    rotationPoint ? renderer.rotationPointY : rotationPointY,
+                    rotationPoint ? renderer.rotationPointZ : rotationPointZ,
+                    offset ? renderer.offsetX : offsetX,
+                    offset ? renderer.offsetY : offsetY,
+                    offset ? renderer.offsetZ : offsetZ,
+                    angle ? renderer.rotateAngleX : rotateAngleX,
+                    angle ? renderer.rotateAngleY : rotateAngleY,
+                    angle ? renderer.rotateAngleZ : rotateAngleZ,
+                    writtenMask | mask);
+        }
+    }
+
     private CemRenderRuntime() {}
 
     /** Drops all per-entity states and resolved part tables (resource reload hook). */
     public static synchronized void invalidateAll() {
+        for (Map.Entry<ModelRenderer, Baseline> entry : BASELINES.entrySet()) {
+            ModelRenderer renderer = entry.getKey();
+            if (renderer != null) {
+                applyBaseline(renderer, entry.getValue());
+            }
+        }
+        BASELINES.clear();
+        MODEL_PROGRAM.clear();
         STATES.clear();
         PART_CACHE.clear();
         CemAdditiveGeometry.invalidateAll();
         CemAdapterRegistry.clearSharedAdapters();
+    }
+
+    private static void snapshotBaseline(ModelRenderer renderer, int writtenMask) {
+        Baseline existing = BASELINES.get(renderer);
+        if (existing == null) {
+            BASELINES.put(renderer, new Baseline(
+                    renderer.rotationPointX, renderer.rotationPointY, renderer.rotationPointZ,
+                    renderer.offsetX, renderer.offsetY, renderer.offsetZ,
+                    renderer.rotateAngleX, renderer.rotateAngleY, renderer.rotateAngleZ,
+                    writtenMask));
+        } else if ((existing.writtenMask() & writtenMask) != writtenMask) {
+            BASELINES.put(renderer, existing.withWrittenFields(renderer, writtenMask));
+        }
+    }
+
+    /**
+     * Snapshots {@code renderer} before {@link CemLayerPropagation} writes the six copied pose
+     * quantities onto it. Synchronized on this class, the same monitor
+     * {@link #invalidateAll()} restores under.
+     */
+    static synchronized void snapshotLayerBaseline(ModelRenderer renderer) {
+        if (renderer != null) {
+            snapshotBaseline(renderer, MASK_POSE);
+        }
+    }
+
+    private static void applyBaseline(ModelRenderer renderer, Baseline baseline) {
+        int mask = baseline.writtenMask();
+        if ((mask & MASK_ROTATION_POINT) != 0) {
+            renderer.rotationPointX = baseline.rotationPointX();
+            renderer.rotationPointY = baseline.rotationPointY();
+            renderer.rotationPointZ = baseline.rotationPointZ();
+        }
+        if ((mask & MASK_OFFSET) != 0) {
+            renderer.offsetX = baseline.offsetX();
+            renderer.offsetY = baseline.offsetY();
+            renderer.offsetZ = baseline.offsetZ();
+        }
+        if ((mask & MASK_ANGLE) != 0) {
+            renderer.rotateAngleX = baseline.rotateAngleX();
+            renderer.rotateAngleY = baseline.rotateAngleY();
+            renderer.rotateAngleZ = baseline.rotateAngleZ();
+        }
+    }
+
+    private static void restoreBaseline(ModelRenderer renderer) {
+        Baseline baseline = BASELINES.remove(renderer);
+        if (baseline != null) {
+            applyBaseline(renderer, baseline);
+        }
+    }
+
+    /** Restores every part of a model whose previous program is being replaced. */
+    private static void restoreModelBaselines(
+            Map<String, WeakReference<ModelRenderer>> parts) {
+        for (WeakReference<ModelRenderer> ref : parts.values()) {
+            ModelRenderer renderer = ref.get();
+            if (renderer != null) {
+                restoreBaseline(renderer);
+            }
+        }
     }
 
     /** Pure seat decision: adapter registered AND program loaded for this entity kind. */
@@ -179,12 +301,30 @@ public final class CemRenderRuntime {
         if (!FacetCem.hasPrograms() || model == null || entity == null) {
             return;
         }
-        applyLocked(model, entity, limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch, scaleFactor);
+        applyLocked(model, entity, limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch,
+                scaleFactor, 0.0f, true);
+    }
+
+    /**
+     * Apply seat with an explicit partial-ticks value: the public {@link #apply} resolves the
+     * client timer's value once the entity kind has a program, while headless contract tests
+     * can drive the same production write and restore path without loading the LWJGL-bound
+     * {@code Minecraft} class.
+     */
+    static void apply(ModelBase model, EntityLivingBase entity,
+            float limbSwing, float limbSwingAmount, float ageInTicks,
+            float netHeadYaw, float headPitch, float scaleFactor, float partialTicks) {
+        if (!FacetCem.hasPrograms() || model == null || entity == null) {
+            return;
+        }
+        applyLocked(model, entity, limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch,
+                scaleFactor, partialTicks, false);
     }
 
     private static synchronized void applyLocked(ModelBase model, EntityLivingBase entity,
             float limbSwing, float limbSwingAmount, float ageInTicks,
-            float netHeadYaw, float headPitch, float scaleFactor) {
+            float netHeadYaw, float headPitch, float scaleFactor,
+            float suppliedPartialTicks, boolean resolvePartialTicks) {
         String modelName = resolveModelName(CemAdapterRegistry.modelNamesForEntity(entity),
                 name -> FacetCem.program(name) != null);
         if (modelName == null) {
@@ -204,8 +344,11 @@ public final class CemRenderRuntime {
         // Minecraft.getRenderPartialTicks() down the vanilla call chain, so reading it here
         // feeds the same value without changing the mixin seat signature. The same value
         // also drives swingProgress, which was previously read with a constant 0.0f.
-        Minecraft minecraft = Minecraft.getMinecraft();
-        float partialTicks = minecraft == null ? 0.0f : minecraft.getRenderPartialTicks();
+        float partialTicks = suppliedPartialTicks;
+        if (resolvePartialTicks) {
+            Minecraft minecraft = Minecraft.getMinecraft();
+            partialTicks = minecraft == null ? 0.0f : minecraft.getRenderPartialTicks();
+        }
 
         CemRenderContext ctx = CemRenderContext.builder()
                 .limbSwing(limbSwing)
@@ -260,6 +403,16 @@ public final class CemRenderRuntime {
             }
             PART_CACHE.put(model, parts);
         }
+        CemProgram previousProgram = MODEL_PROGRAM.get(model);
+        if (previousProgram != program) {
+            if (previousProgram != null) {
+                // A different program drives this model now: restore every part the old
+                // program wrote before the new (possibly smaller) covered set is applied,
+                // so parts it no longer covers keep no stale CEM transforms.
+                restoreModelBaselines(parts);
+            }
+            MODEL_PROGRAM.put(model, program);
+        }
         CemState state = entry.state();
         for (CemProgram.PartSlot slot : program.parts()) {
             if (!slot.vanilla()) {
@@ -270,6 +423,7 @@ public final class CemRenderRuntime {
             if (renderer == null) {
                 continue;
             }
+            snapshotBaseline(renderer, MASK_ALL);
             int i = slot.index();
             renderer.rotationPointX = state.get(i, CemVariableType.TX);
             renderer.rotationPointY = state.get(i, CemVariableType.TY);

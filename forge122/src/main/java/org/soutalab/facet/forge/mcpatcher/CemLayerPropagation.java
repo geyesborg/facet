@@ -24,11 +24,16 @@ public final class CemLayerPropagation {
 
     private CemLayerPropagation() {}
 
-    /** {@code ModelBase.copyModelAngles} equivalent: copies the six pose quantities. */
+    /**
+     * {@code ModelBase.copyModelAngles} equivalent: copies the six pose quantities. The
+     * target's pre-CEM pose is snapshotted before its first write so
+     * {@link CemRenderRuntime#invalidateAll()} restores it on reload or program removal.
+     */
     public static void copyModelAngles(ModelRenderer source, ModelRenderer target) {
         if (source == null || target == null) {
             return;
         }
+        CemRenderRuntime.snapshotLayerBaseline(target);
         target.rotateAngleX = source.rotateAngleX;
         target.rotateAngleY = source.rotateAngleY;
         target.rotateAngleZ = source.rotateAngleZ;
