@@ -423,17 +423,12 @@ public final class PatchLedger {
      * as the control-padded contract pins.
      */
     private static boolean isOffFileValue(String value) {
-        if (value == null) {
-            return false;
-        }
-        String lowered = asciiTrim(value).toLowerCase(Locale.ROOT);
-        return "true".equals(lowered) || "1".equals(lowered);
+        return value != null && matchesSwitchValue(value, "true", "1");
     }
 
     /** The deliberate not-off spellings: {@code false}/{@code 0}, same trim and case rules, stay silent. */
     private static boolean isOffFileFalseValue(String value) {
-        String lowered = asciiTrim(value).toLowerCase(Locale.ROOT);
-        return "false".equals(lowered) || "0".equals(lowered);
+        return matchesSwitchValue(value, "false", "0");
     }
 
     /** One bounded line per group; the raw value is not echoed, so a garbled value cannot garble the log. */
@@ -444,8 +439,7 @@ public final class PatchLedger {
 
     /** The deliberate not-off kill-switch spellings: {@code on}/{@code true}, same trim and case rules, stay silent. */
     private static boolean isOnValue(String value) {
-        String lowered = asciiTrim(value).toLowerCase(Locale.ROOT);
-        return "on".equals(lowered) || "true".equals(lowered);
+        return matchesSwitchValue(value, "on", "true");
     }
 
     /** One bounded line per group; the raw value is not echoed, so a garbled value cannot garble the log. */
@@ -456,11 +450,52 @@ public final class PatchLedger {
     }
 
     private static boolean isOffValue(String value) {
-        if (value == null) {
+        return value != null && matchesSwitchValue(value, "off", "false");
+    }
+
+    /**
+     * Whether a switch/file value reads as one of two lower-case ASCII spellings, surrounding ASCII
+     * whitespace ignored. The trimmed bounds are compared in place instead of materialising the
+     * trim substring and then a lower-cased copy of it for every group the ledger reads. A value
+     * carrying a non-ASCII character inside the bounds keeps the original
+     * {@code toLowerCase(Locale.ROOT)} ruling whole, so any Unicode fold into a spelling still
+     * resolves exactly as before; an all-ASCII value folds letter by letter, which is all
+     * {@code toLowerCase} does to it.
+     */
+    private static boolean matchesSwitchValue(String value, String first, String second) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        for (int i = start; i < end; i++) {
+            if (value.charAt(i) > 0x7f) {
+                String lowered = asciiTrim(value).toLowerCase(Locale.ROOT);
+                return first.equals(lowered) || second.equals(lowered);
+            }
+        }
+        return equalsAsciiIgnoreCase(value, start, end, first)
+                || equalsAsciiIgnoreCase(value, start, end, second);
+    }
+
+    /** Whether the bounds spell the lower-case ASCII target, ASCII case ignored. */
+    private static boolean equalsAsciiIgnoreCase(String value, int start, int end, String target) {
+        if (end - start != target.length()) {
             return false;
         }
-        String lowered = asciiTrim(value).toLowerCase(Locale.ROOT);
-        return "off".equals(lowered) || "false".equals(lowered);
+        for (int i = 0; i < target.length(); i++) {
+            char c = value.charAt(start + i);
+            if (c >= 'A' && c <= 'Z') {
+                c = (char) (c + ('a' - 'A'));
+            }
+            if (c != target.charAt(i)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Trims ASCII whitespace only: a control or Unicode pad is not switch/file whitespace. */
