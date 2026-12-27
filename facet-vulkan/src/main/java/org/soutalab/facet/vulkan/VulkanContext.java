@@ -3973,19 +3973,22 @@ public final class VulkanContext {
      * Detaches any pending deferred batch on the render thread and hands the batch submission,
      * the pre-recorded blit {@code vkQueueSubmit}, and {@code vkQueuePresentKHR} to the dedicated
      * FIFO worker thread so composed presents (e.g. under {@code FACET_BORROW_BYPASS reason=main-sampled})
-     * do not block the render thread on FIFO vsync.
+     * do not block the render thread on FIFO vsync. When {@code initVariant} is set, the worker's
+     * successful submission records an initialization confirmation verdict for the swapchain.
      */
     public void facet$enqueueAsyncComposedPresent(long swapchainHandle, long recordedCommandBuffer,
-            int imageIndex, long acquireSemaphore, long renderFinished, long acquireWaitFence) {
+            int imageIndex, long acquireSemaphore, long renderFinished, long acquireWaitFence,
+            boolean initVariant) {
         facet$detachComposedPresent(swapchainHandle, recordedCommandBuffer, imageIndex, acquireSemaphore,
-                renderFinished, acquireWaitFence);
+                renderFinished, acquireWaitFence, initVariant);
         if (!Thread.holdsLock(this)) {
             facet$runSubmittedHiZReductions();
         }
     }
 
     private synchronized void facet$detachComposedPresent(long swapchainHandle, long recordedCommandBuffer,
-            int imageIndex, long acquireSemaphore, long renderFinished, long acquireWaitFence) {
+            int imageIndex, long acquireSemaphore, long renderFinished, long acquireWaitFence,
+            boolean initVariant) {
         AsyncPresentSubmitter<SharedBatch, DeferredSubmit> submitter = ensureAsyncPresentSubmitter();
         SharedBatch batch = null;
         java.util.ArrayList<DeferredSubmit> entries = null;
@@ -4018,7 +4021,7 @@ public final class VulkanContext {
             batchTimelineValue = batch.timelineValue;
         }
         submitter.enqueueComposed(batch, entries, swapchainHandle, recordedCommandBuffer, imageIndex,
-                acquireSemaphore, renderFinished, acquireWaitFence, null);
+                acquireSemaphore, renderFinished, acquireWaitFence, initVariant, null);
         facet$queueHiZReduction(reduction, batchTimelineValue);
     }
 
