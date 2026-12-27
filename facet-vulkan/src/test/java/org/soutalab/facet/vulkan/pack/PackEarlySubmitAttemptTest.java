@@ -70,6 +70,7 @@ class PackEarlySubmitAttemptTest {
 
     @AfterEach
     void closeSeat() throws ReflectiveOperationException {
+        ShaderPackRuntime.setEarlyPassFinisher(null);
         ShaderPackRuntime.endNativeFrame(ShaderPackRuntime.SeatCloseReason.BOUNDARY);
         ShaderPackRuntime.endPackWindow();
         setCompiledPack(null);
@@ -83,6 +84,7 @@ class PackEarlySubmitAttemptTest {
 
     /** What the recorder does when something reads the picture back mid-frame. */
     private static void submitEarly() {
+        ShaderPackRuntime.finishPassBeforeEarlySubmit();
         ShaderPackRuntime.holdAttemptForEarlySubmit();
         ShaderPackRuntime.endNativeFrame(ShaderPackRuntime.SeatCloseReason.BOUNDARY);
     }
@@ -178,15 +180,83 @@ class PackEarlySubmitAttemptTest {
         assertEquals(PackActivationMachine.State.ACTIVE, machine.state());
     }
 
+    /** Counts the early finishes and settles the attempt the way a recorded pack frame does. */
+    private int[] recordingFinisher() {
+        int[] runs = {0};
+        ShaderPackRuntime.setEarlyPassFinisher(() -> {
+            runs[0]++;
+            assertTrue(ShaderPackRuntime.nativeFrameOpen(), "the pack records into the buffer that is still open");
+            machine.frameSucceeded(ShaderPackRuntime.seatFrameId());
+            runtime.closePassAfterEarlyFinish();
+        });
+        return runs;
+    }
+
+    @Test
+    void aReadbackInsideTheWorldPassFinishesThePackFrameOnceBeforeTheSubmit() throws ReflectiveOperationException {
+        int[] runs = recordingFinisher();
+        for (int frame = 1; frame <= 3; frame++) {
+            openSeat(frame);
+            runtime.beginSeatedCapture();
+            assertTrue(machine.attemptOutstanding());
+            submitEarly();
+            // The rest of the pass: a second readback, and the pass' own end on a reopened buffer.
+            openSeat(frame);
+            submitEarly();
+            openSeat(frame);
+            assertFalse(runtime.finishSeatedCapture(null, environment()), "the pack is recorded once a pass");
+            ShaderPackRuntime.endPackWindow();
+            assertEquals(frame, runs[0]);
+            assertEquals(0, sink.recordingsBegun);
+            assertUncharged("a frame finished early is a good frame");
+        }
+    }
+
+    @Test
+    void anEarlyFinishThatDoesNotRecordIsCharged() throws ReflectiveOperationException {
+        ShaderPackRuntime.setEarlyPassFinisher(() -> runtime.closePassAfterEarlyFinish());
+        openSeat(1L);
+        runtime.beginSeatedCapture();
+        submitEarly();
+        assertEquals(1, machine.frameFailures());
+        assertEquals(PackActivationMachine.State.BACKOFF, machine.state());
+    }
+
+    @Test
+    void nothingIsFinishedOutsideAPassOrFromAnotherThread() throws Exception {
+        int[] runs = recordingFinisher();
+        submitEarly();
+        openSeat(1L);
+        submitEarly();
+        openSeat(1L);
+        runtime.beginSeatedCapture();
+        Thread other = new Thread(ShaderPackRuntime::finishPassBeforeEarlySubmit);
+        other.start();
+        other.join();
+        assertEquals(0, runs[0]);
+        // A submit made while the pack frame itself is being recorded must not start it again.
+        runtime.finishSeatedCapture(null, environment());
+        ShaderPackRuntime.finishPassBeforeEarlySubmit();
+        assertEquals(0, runs[0]);
+    }
+
+    private static String source(String file) throws IOException {
+        Path path = Files.exists(Paths.get(file)) ? Paths.get(file) : Paths.get("..").resolve(file);
+        return Files.readString(path);
+    }
+
     /** The recorder needs a device, so its call order is pinned in the source. */
     @Test
     void theEarlySubmitHoldsTheAttemptBeforeItClosesTheSeat() throws IOException {
-        String file = "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java";
-        Path path = Files.exists(Paths.get(file)) ? Paths.get(file) : Paths.get("..").resolve(file);
-        String source = Files.readString(path);
+        String source = source("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java");
         int method = source.indexOf("boolean queueOpenFrameBuffer()");
         int hold = source.indexOf("ShaderPackRuntime.holdAttemptForEarlySubmit();", method);
         int close = source.indexOf("ShaderPackRuntime.endNativeFrame(", method);
         assertTrue(method >= 0 && hold > method && close > hold);
+        int passClosed = source.indexOf("facet$endOpenRendering();", method);
+        int finished = source.indexOf("ShaderPackRuntime.finishPassBeforeEarlySubmit();", method);
+        int ended = source.indexOf("this.frame.facet$finishFrameBuffer();", method);
+        assertTrue(passClosed > method && finished > passClosed && ended > finished && hold > ended,
+                "the pack finishes outside a render pass and before the buffer ends");
     }
 }

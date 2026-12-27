@@ -329,7 +329,16 @@ public final class PackActivationMachine {
         }
     }
 
-    /** Whether the running world pass lost its attempt to an early submit. */
+    /**
+     * The world pass already recorded its pack frame, ahead of a readback in the middle of the pass: no
+     * second attempt is due before the pass ends. Released like a hold.
+     */
+    public void closePass() {
+        attemptOutstanding = false;
+        attemptHeld = true;
+    }
+
+    /** Whether the running world pass has no attempt left: cut off by an early submit, or recorded early. */
     public boolean attemptHeld() {
         return attemptHeld;
     }

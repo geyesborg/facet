@@ -160,6 +160,10 @@ public final class ShaderPackRuntime {
         int seatFrameSlot = -1;
         Lane2CaptureSession seatCapture;
         Boolean seatAttemptDue;
+        /** The thread that runs the world pass; only it may finish the pack frame early. */
+        Thread passThread;
+        /** Records the running pass' pack frame now (the forge side owns the environment build). */
+        volatile Runnable earlyPassFinisher;
 
         final AtomicLong seatsOpened = new AtomicLong();
         final AtomicLong seatsOverwritten = new AtomicLong();
@@ -1182,6 +1186,46 @@ public final class ShaderPackRuntime {
         }
     }
 
+    /** Registers what records the running world pass' pack frame ahead of a mid-pass readback. */
+    public static void setEarlyPassFinisher(Runnable finisher) {
+        DEFAULT_SEAT.earlyPassFinisher = finisher;
+    }
+
+    /**
+     * Something is about to read the picture back in the middle of the world pass. The world is still
+     * held for the pack at this point, so the frame image is empty: record the pack frame now, into the
+     * buffer that is still open, and both the reader and the screen get the finished world. What the
+     * pass draws afterwards lands on top of it through the fixed path. No-op outside a pass whose
+     * attempt still waits for its end, which also keeps a submit made by the recording itself out.
+     */
+    public static void finishPassBeforeEarlySubmit() {
+        PackSeatState s = DEFAULT_SEAT;
+        Runnable finisher;
+        synchronized (s) {
+            if (!Boolean.TRUE.equals(s.seatAttemptDue) || s.passThread != Thread.currentThread()) {
+                return;
+            }
+            finisher = s.earlyPassFinisher;
+        }
+        if (finisher != null) {
+            finisher.run();
+        }
+    }
+
+    /**
+     * Ends the pack's part of the running world pass after an early finish: the recording is committed
+     * now rather than one frame later, the window closes, and the pass gets no second attempt. An
+     * attempt the early finish left unsettled is charged, as it is at the pass' own end.
+     */
+    public void closePassAfterEarlyFinish() {
+        try {
+            drainPendingPackFrame();
+        } finally {
+            endPackWindow();
+            machine.closePass();
+        }
+    }
+
     /**
      * The open frame buffer is about to be submitted early, in the middle of the frame, because
      * something reads the picture back. A pack attempt still waiting for its world pass to end is held
@@ -1318,6 +1362,7 @@ public final class ShaderPackRuntime {
         boolean attemptDue = machine.frameAttemptDue(frameId);
         synchronized (seatState) {
             seatState.seatAttemptDue = attemptDue;
+            seatState.passThread = Thread.currentThread();
         }
         if (!attemptDue) {
             return null;

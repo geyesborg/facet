@@ -475,6 +475,8 @@ public final class ShaderPackAccess {
      */
     private static boolean passFeedPending;
 
+    private static final Runnable EARLY_PASS_FINISHER = ShaderPackAccess::finishPassForReadback;
+
     /**
      * The world pass' head (Sol ruling, SOL-LANE2WINDOWS-RULING-2026-11-29): the
      * selection sync, the pack constants' refresh on the frame state, the feed's
@@ -535,6 +537,7 @@ public final class ShaderPackAccess {
                         instanceof org.soutalab.facet.vulkan.VulkanBackendAdapter backend) {
             backend.facet$beginPackFrame();
         }
+        ShaderPackRuntime.setEarlyPassFinisher(EARLY_PASS_FINISHER);
         rt.beginSeatedCapture();
     }
 
@@ -893,48 +896,75 @@ public final class ShaderPackAccess {
      */
     public static void onWorldPassEnd() {
         try {
-            Minecraft mc = Minecraft.getMinecraft();
-            ShaderPackRuntime rt;
-            synchronized (ShaderPackAccess.class) {
-                rt = runtime();
-            }
-            // One seat snapshot for the whole pass end (E-3): the open flag, the
-            // swapchain targets and the frame id below all name the same seated
-            // frame, instead of three separately locked reads that a restamp or
-            // a frame boundary could tear apart.
-            ShaderPackRuntime.SeatSnapshot seat = ShaderPackRuntime.seatSnapshot();
-            if (mc.world != null && mc.getRenderViewEntity() != null && rt.packActive()
-                    && seat.open()) {
-                org.soutalab.facet.vulkan.pack.Lane2CaptureSession session =
-                        ShaderPackRuntime.seatCaptureSession();
-                PackFrameEnvironment.Lane2Windows lane2 = session != null
-                        ? new org.soutalab.facet.vulkan.pack.PackLane2Windows(session)
-                        : PackFrameEnvironment.Lane2Windows.NONE;
-                PackFrameEnvironment env;
-                org.soutalab.facet.vulkan.FramePassTimings.begin("packEnvBuild");
-                try {
-                    env = ShaderFrameStateFeeder.buildEnvironment(
-                            mc, rt.compiledPack().frameState(), passPartialTicks,
-                            seat.swapchainTargets(), lane2);
-                } finally {
-                    org.soutalab.facet.vulkan.FramePassTimings.end("packEnvBuild");
-                }
-                FrameContext ctx = new FrameContext(seat.frameId(),
-                        mc.world.getWorldTime() > Integer.MAX_VALUE ? Integer.MAX_VALUE
-                                : (int) mc.world.getWorldTime(),
-                        passPartialTicks);
-                rt.finishSeatedCapture(ctx, env);
-            } else if (ShaderPackRuntime.seatCaptureSession() != null) {
-                // The pass cannot record (no world, no seat): the capture still
-                // settles - as failed - so its held work replays through the fixed
-                // path instead of stranding.
-                rt.finishSeatedCapture(null, null);
-            }
+            recordSeatedPackFrame();
         } finally {
             // A pass whose camera setup never ran (or whose end is reached by an
             // unusual path) must not leak its armed feed into the next pass.
             passFeedPending = false;
             ShaderPackRuntime.endPackWindow();
+        }
+    }
+
+    /** Records the seated pack frame from the live world state, at the pass' return or ahead of a readback. */
+    private static void recordSeatedPackFrame() {
+        Minecraft mc = Minecraft.getMinecraft();
+        ShaderPackRuntime rt;
+        synchronized (ShaderPackAccess.class) {
+            rt = runtime();
+        }
+        // One seat snapshot for the whole pass end (E-3): the open flag, the
+        // swapchain targets and the frame id below all name the same seated
+        // frame, instead of three separately locked reads that a restamp or
+        // a frame boundary could tear apart.
+        ShaderPackRuntime.SeatSnapshot seat = ShaderPackRuntime.seatSnapshot();
+        if (mc.world != null && mc.getRenderViewEntity() != null && rt.packActive()
+                && seat.open()) {
+            org.soutalab.facet.vulkan.pack.Lane2CaptureSession session =
+                    ShaderPackRuntime.seatCaptureSession();
+            PackFrameEnvironment.Lane2Windows lane2 = session != null
+                    ? new org.soutalab.facet.vulkan.pack.PackLane2Windows(session)
+                    : PackFrameEnvironment.Lane2Windows.NONE;
+            PackFrameEnvironment env;
+            org.soutalab.facet.vulkan.FramePassTimings.begin("packEnvBuild");
+            try {
+                env = ShaderFrameStateFeeder.buildEnvironment(
+                        mc, rt.compiledPack().frameState(), passPartialTicks,
+                        seat.swapchainTargets(), lane2);
+            } finally {
+                org.soutalab.facet.vulkan.FramePassTimings.end("packEnvBuild");
+            }
+            FrameContext ctx = new FrameContext(seat.frameId(),
+                    mc.world.getWorldTime() > Integer.MAX_VALUE ? Integer.MAX_VALUE
+                            : (int) mc.world.getWorldTime(),
+                    passPartialTicks);
+            rt.finishSeatedCapture(ctx, env);
+        } else if (ShaderPackRuntime.seatCaptureSession() != null) {
+            // The pass cannot record (no world, no seat): the capture still
+            // settles - as failed - so its held work replays through the fixed
+            // path instead of stranding.
+            rt.finishSeatedCapture(null, null);
+        }
+    }
+
+    /**
+     * A readback in the middle of the world pass (a mod's screenshot from RenderWorldLastEvent): the pack
+     * frame is recorded now, so the picture read back is the finished one. Before the camera setup the
+     * frame state is not fed yet and nothing is recorded; the pass then has no pack frame at all.
+     */
+    private static void finishPassForReadback() {
+        if (passFeedPending) {
+            return;
+        }
+        ShaderPackRuntime rt;
+        synchronized (ShaderPackAccess.class) {
+            rt = runtime();
+        }
+        try {
+            recordSeatedPackFrame();
+        } catch (Throwable failure) {
+            noteWorldPassEndFailure(failure);
+        } finally {
+            rt.closePassAfterEarlyFinish();
         }
     }
 }
