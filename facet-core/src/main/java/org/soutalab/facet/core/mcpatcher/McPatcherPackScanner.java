@@ -702,8 +702,10 @@ public final class McPatcherPackScanner {
      * honoured (#2605), because an invalid or shadowed declaration is
      * config the pack asked for that Facet did not apply. Fixed-name channel
      * colormaps are consumed as default palettes and never reported;
-     * any other {@code colormap/*.png} the pack did not declare via
-     * {@code <channel>.palette=} counts, and per-block colormap
+     * known fixed-name colormaps beyond those channels (#5683) are
+     * named individually, any other {@code colormap/*.png} the pack
+     * did not declare via {@code <channel>.palette=} counts as
+     * unreferenced, and per-block colormap
      * {@code colormap/blocks/*.properties} files (#5816) count too, so
      * they are warned about once per reload instead of silently
      * ignored.
@@ -737,8 +739,26 @@ public final class McPatcherPackScanner {
             if (seg.length >= 5 && seg[3].equalsIgnoreCase("colormap")
                     && hasPngExtension(seg[seg.length - 1])) {
                 if (!consumed.contains(path)) {
-                    counts.merge("unreferenced colormap PNGs (" + root + "/" + seg[3] + "/)",
-                            1, Integer::sum);
+                    // Known fixed-name colormaps beyond the consumed
+                    // grass/foliage/water channels (#5683) are named
+                    // individually: the pack declared a documented
+                    // feature Facet has no consumer for yet, which is
+                    // not the same as an orphan PNG nothing references.
+                    // The consumer seats (durability bar, redstone
+                    // power, stems, pine/birch/swamp palettes,
+                    // particles, fog/sky) are later slices. A file a
+                    // pack declares via <channel>.palette= is consumed
+                    // above and never reaches here; unknown stems and
+                    // nested files stay unreferenced orphans.
+                    String fixedName = seg.length == 5
+                            ? fixedNameColormapWithoutConsumer(seg[4]) : null;
+                    if (fixedName != null) {
+                        counts.merge("fixed-name colormap " + fixedName + ".png ("
+                                + root + "/" + seg[3] + "/)", 1, Integer::sum);
+                    } else {
+                        counts.merge("unreferenced colormap PNGs (" + root + "/" + seg[3] + "/)",
+                                1, Integer::sum);
+                    }
                 }
             } else if (seg.length == 4 && isStemProperties(seg[3], "natural")) {
                 counts.merge("natural textures (" + root + "/natural.properties)", 1, Integer::sum);
@@ -847,6 +867,40 @@ public final class McPatcherPackScanner {
                 && asciiEqualsIgnoreCase(fileName, 0, channel.key.length(), channel.key)
                 && fileName.charAt(channel.key.length()) == '.'
                 && hasPngExtension(fileName);
+    }
+
+    /**
+     * The documented fixed-name colormaps beyond the consumed
+     * grass/foliage/water channels (#5683), in the proposal's
+     * prevalence order. None has a consumer yet; each is named in
+     * the unsupported list until its seat lands.
+     */
+    private static final List<String> FIXED_NAME_COLORMAPS_WITHOUT_CONSUMER = List.of(
+            "durability", "redstone", "pine", "birch", "swampgrass",
+            "swampfoliage", "pumpkinstem", "melonstem", "xporb",
+            "lavadrop", "myceliumparticle", "underwater", "underlava",
+            "fog0", "sky0");
+
+    /**
+     * The canonical stem when {@code fileName} is one of the known
+     * fixed-name colormaps without a consumer, in any ASCII case
+     * with a {@code .png} extension in any case; otherwise null.
+     * ASCII-only, like the channel stems: a Unicode lookalike stem
+     * stays an unreferenced orphan instead of naming a feature the
+     * pack did not declare in a spelling Facet would ever consume.
+     */
+    private static String fixedNameColormapWithoutConsumer(String fileName) {
+        if (!hasPngExtension(fileName)) {
+            return null;
+        }
+        for (String stem : FIXED_NAME_COLORMAPS_WITHOUT_CONSUMER) {
+            if (fileName.length() == stem.length() + 4
+                    && asciiEqualsIgnoreCase(fileName, 0, stem.length(), stem)
+                    && fileName.charAt(stem.length()) == '.') {
+                return stem;
+            }
+        }
+        return null;
     }
 
     /** Colormap PNG paths the palette loader will actually read. */

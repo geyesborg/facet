@@ -64,6 +64,41 @@ class VulkanPipelineCachePrimitiveRegistryContractTest {
     }
 
     @Test
+    void lastRegisteredSlotNeverServesARemovedOrForeignDevice() {
+        long mine = device(6);
+        long other = device(7);
+        try {
+            // The slot names the last registration; the other device still
+            // answers from the table, never from the slot.
+            VulkanPipelineCache.register(mine, cache(6));
+            VulkanPipelineCache.register(other, cache(7));
+            assertEquals(cache(6), VulkanPipelineCache.cacheFor(mine));
+            assertEquals(cache(7), VulkanPipelineCache.cacheFor(other));
+            // Dropping the slotted device clears the slot: it reads no
+            // cache, and the surviving device is unaffected.
+            VulkanPipelineCache.drop(other);
+            assertEquals(0L, VulkanPipelineCache.cacheFor(other),
+                    "a dropped device is never served from the slot");
+            assertEquals(cache(6), VulkanPipelineCache.cacheFor(mine));
+            // An unregister naming a different cache removes nothing, slot
+            // included; the matching unregister removes the entry for good,
+            // so a successor reusing the address starts from no cache.
+            VulkanPipelineCache.register(mine, cache(8));
+            VulkanPipelineCache.unregister(mine, cache(6));
+            assertEquals(cache(8), VulkanPipelineCache.cacheFor(mine),
+                    "a non-matching unregister keeps the live entry");
+            VulkanPipelineCache.unregister(mine, cache(8));
+            assertEquals(0L, VulkanPipelineCache.cacheFor(mine),
+                    "a successor reusing the address is not served the dead cache");
+            VulkanPipelineCache.register(mine, cache(9));
+            assertEquals(cache(9), VulkanPipelineCache.cacheFor(mine));
+        } finally {
+            VulkanPipelineCache.drop(mine);
+            VulkanPipelineCache.drop(other);
+        }
+    }
+
+    @Test
     void conditionalUnregisterRemovesOnlyTheEntryNamingThatCache() {
         long dev = device(4);
         try {

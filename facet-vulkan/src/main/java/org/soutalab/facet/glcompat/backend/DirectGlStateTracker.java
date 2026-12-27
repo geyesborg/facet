@@ -141,6 +141,9 @@ public final class DirectGlStateTracker {
     private final int[] blendEquationScratch = new int[2];
     // Same record for the per-buffer colour masks (glColorMaski, q-1224): the RGBA
     // write bits per draw buffer beyond 0, folded into the sink form's colorWriteMask.
+    // The absent answer is -1, set as the map's default return value below:
+    // every recorded mask is the 4 RGBA write bits (0..15), so -1 can only
+    // mean "nothing recorded", and a recorded 0 stays a real record.
     final Int2IntOpenHashMap colorMaskPerBuffer = new Int2IntOpenHashMap();
     // The draw-buffer slots the per-attachment form resolves (the renderer's attachment
     // ceiling). An indexed buffer-0 write pins the unrecorded slots in this range.
@@ -165,12 +168,30 @@ public final class DirectGlStateTracker {
 
     DirectGlStateTracker(DirectGlRuntime shell) {
         this.shell = shell;
+        // fastutil 7.1 has no primitive getOrDefault override, so the merged
+        // seat's getOrDefault(buf, -1) was Map's boxed default method
+        // (containsKey + get, both boxed) - slower than the containsKey + get
+        // it replaced (all-seats audit, seat 61: 0.554x). The default return
+        // value carries the same -1 absent answer in one primitive get.
+        // clear() keeps the default, and no other reader asks this map for a
+        // default-valued get, so nothing else moves.
+        this.colorMaskPerBuffer.defaultReturnValue(-1);
     }
 
     // -- register sync (the interface-3 contract exchange) ----------------------
 
     /** Register -> converter: the excursion starts from Lane 2's truth. */
     public void syncFromRegister(LightStateRegister register) {
+        // The excursion starts from Lane 2's scalar truth: indexed enable exceptions
+        // and per-buffer blend/mask records belong to the previous excursion alone, so
+        // no stale per-buffer entry can leak into this one. The scalar enables seeded
+        // below are then broadcast to every indexed slot at the end of the seed.
+        this.enabledCapsIndexed.clear();
+        this.disabledCapsIndexed.clear();
+        this.indexedCapDefault.clear();
+        this.blendFuncPerBuffer.clear();
+        this.blendEquationPerBuffer.clear();
+        this.colorMaskPerBuffer.clear();
         // The guest's program selection enters with the register's value; only the
         // guest's own glUseProgram moves it during the excursion (see guestProgram).
         this.shell.programStore.guestProgram = register.activeProgramId();
@@ -429,6 +450,10 @@ public final class DirectGlStateTracker {
             register.currentMatrix(matrix);
             GLSMMatrices.setModelViewMatrix(facet$refillSeedMatrix(this.syncMatrix4Scratch, matrix));
         }
+        // Lane 2 carries only scalar capability state, and a scalar enable covers
+        // every indexed slot. Rebuild the broadcast from the final seeded scalars so
+        // any index without an excursion exception answers the seeded scalar state.
+        this.indexedCapDefault.addAll(this.enabledCaps);
     }
 
     /**
@@ -1356,12 +1381,12 @@ public final class DirectGlStateTracker {
      * recorded per-buffer mask, or buffer 0's where none was recorded. */
     int colorMaskForBuffer(int buf) {
         if (buf > 0) {
-            // One probe instead of containsKey plus get: every recorded mask is
-            // the 4 RGBA write bits (both writers build it from the channel
-            // booleans, directly or via the pinned buffer-0 mask), so it lies in
-            // 0..15 and -1 can only mean "nothing recorded". A recorded 0 (all
-            // channels off) stays a real record, distinct from absence.
-            int recorded = this.colorMaskPerBuffer.getOrDefault(buf, -1);
+            // One primitive probe: the map's default return value is -1 and
+            // every recorded mask lies in 0..15 (both writers build it from
+            // the channel booleans, directly or via the pinned buffer-0
+            // mask), so a negative answer is exactly "nothing recorded" and
+            // a recorded 0 (all channels off) stays a real record.
+            int recorded = this.colorMaskPerBuffer.get(buf);
             if (recorded >= 0) {
                 return recorded;
             }

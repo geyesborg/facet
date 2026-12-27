@@ -20,6 +20,7 @@ import org.soutalab.facet.shader.uniforms.ShaderFrameState;
 import org.soutalab.facet.shader.compiler.FacetPackCompiler;
 import org.soutalab.facet.shader.compiler.CompiledShaderPack;
 import org.soutalab.facet.shader.features.PackCompilerCapabilities;
+import org.soutalab.facet.shader.shaderpack.DimensionId;
 import org.soutalab.facet.shader.shaderpack.ShaderPack;
 import org.soutalab.facet.shader.texture.AtlasPbrCompanionSource;
 import org.soutalab.facet.shader.shaderpack.discovery.ShaderpackDirectoryManager;
@@ -166,6 +167,15 @@ public final class ShaderPackRuntime {
      * state, not pack-selection state, so {@link #deactivate()} keeps it.
      */
     private String activeDimensionName = "overworld";
+    /**
+     * The dimension whose recompile failed (#6881), or null when no dimension
+     * failure is pending. Set only by {@link #noteDimension(String)} and
+     * {@link #retryFailedDimension(String)}; cleared by a successful activation,
+     * {@link #deactivate()} (pack switch / packs off) and explicit option apply.
+     * When the world moves to another dimension this lets the runtime reactivate
+     * the selected pack without polling the same failing dimension.
+     */
+    private String failedDimensionName;
     private PackFrameExecutor executor;
     /** The device the live executor was built on; its destruction is retired against it. */
     private long executorDevice;
@@ -368,33 +378,19 @@ public final class ShaderPackRuntime {
                 && new ShaderpackDirectoryManager(shaderpacksRoot).isValidShaderpack(candidate);
     }
 
-    /**
-     * The on-disk entry for a configured pack name, or null when the name is not a
-     * single segment under the shaderpacks root. The config documents a pack name
-     * from that directory and the GUI only writes names {@code enumerate()} found
-     * there, so a separator, {@code .}/{@code ..}, an absolute or drive-relative
-     * form, or a NUL can only come from a hand-edited or tool-written config:
-     * resolving it anyway would activate a pack outside the managed folder, and
-     * a NUL-bearing name throws {@code InvalidPathException} out of
-     * {@link #activate} instead of landing in the compile-failed state.
-     */
     private Path resolvePackEntry(String packName) {
-        if (shaderpacksRoot == null || packName == null || packName.isEmpty()
-                || packName.equals(".") || packName.equals("..")
-                || packName.indexOf('/') >= 0 || packName.indexOf('\\') >= 0
-                || packName.indexOf('\0') >= 0) {
-            return null;
-        }
-        Path candidate;
-        try {
-            candidate = shaderpacksRoot.resolve(packName);
-        } catch (java.nio.file.InvalidPathException e) {
-            return null;
-        }
-        // Single-segment names resolve to a direct child; anything else (an
-        // absolute or drive-relative form the separator check cannot see on
-        // every platform) has a different parent and is refused the same way.
-        return shaderpacksRoot.equals(candidate.getParent()) ? candidate : null;
+        return resolvePackEntry(shaderpacksRoot, packName);
+    }
+
+    /**
+     * The on-disk entry for a configured pack name under {@code shaderpacksRoot},
+     * or null when the name is not a single segment under that root or an
+     * existing entry resolves outside the root's real path. Shared with the
+     * directory manager and the forge retry fingerprint so activation, listing
+     * and fingerprinting use the same name and symlink-containment rule.
+     */
+    public static Path resolvePackEntry(Path shaderpacksRoot, String packName) {
+        return ShaderpackDirectoryManager.resolvePackEntry(shaderpacksRoot, packName);
     }
 
     public String activePackName() {
@@ -588,15 +584,14 @@ public final class ShaderPackRuntime {
         try {
             if (Files.isDirectory(packEntry)) {
                 shadersRoot = findShadersRoot(packEntry);
-            } else if (Files.isRegularFile(packEntry)
-                    && packEntry.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".zip")) {
+            } else if (ShaderpackDirectoryManager.isZipPack(packEntry)) {
                 zipSystem = FileSystems.newFileSystem(packEntry,
                         ShaderPackRuntime.class.getClassLoader());
-                shadersRoot = findShadersRoot(zipSystem);
+                shadersRoot = ShaderpackDirectoryManager.findShadersRoot(zipSystem);
             } else {
                 shadersRoot = null;
             }
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException | java.util.zip.ZipError e) {
             closeQuietly(zipSystem);
             machine.compileFailed(packName, seatState.seatFrameId);
             ShaderLogger.LOGGER.warn("Failed to open shader pack '{}'", packName, e);
@@ -628,6 +623,7 @@ public final class ShaderPackRuntime {
             this.activePackName = packName;
             this.activePackShadersRoot = shadersRoot;
             this.activeDimensionName = dimension;
+            this.failedDimensionName = null;
             this.frameAttempts = 0L;
             this.faultInjectAt = faultInjectAtFromProperty(
                     System.getProperty("facet.vulkan.packFaultInject"));
@@ -646,125 +642,18 @@ public final class ShaderPackRuntime {
     }
 
     /**
-     * The shallowest {@code shaders} directory inside an opened pack archive, or
-     * null when the archive holds none - the same predicate the directory
-     * manager's validity check walks for.
-     */
-    private static Path findShadersRoot(FileSystem fileSystem) throws IOException {
-        Path best = null;
-        for (Path root : fileSystem.getRootDirectories()) {
-            Path candidate = findShadersRoot(root);
-            if (candidate != null
-                    && (best == null || candidate.getNameCount() < best.getNameCount())) {
-                best = candidate;
-            }
-        }
-        return best;
-    }
-
-    /**
      * The shallowest {@code shaders} directory under a folder pack (or a zip
      * archive root, which reaches this same search), or null when it holds
-     * none. A double-nested unzip ({@code MyPack/MyPack/shaders}) is listed
-     * as valid by the directory manager's walk, so activation must resolve
-     * the same nested root the zip form does; a top-level {@code shaders/}
-     * wins by depth. The pack folder itself never counts, mirroring the
-     * validity check.
+     * none. Delegates to the directory manager's shared resolution so listing,
+     * activation and the forge retry fingerprint resolve the same nested root
+     * ({@code MyPack/MyPack/shaders}, case-variant {@code SHADERS/}, deep
+     * wrapper trees within the shared directory budget) the zip form does.
      *
-     * <p>The search is bounded by the answer's depth, not the pack's size:
-     * a top-level {@code shaders/} is unbeatable, so it returns without
-     * touching any sibling folder, and otherwise directories are scanned
-     * breadth-first by increasing depth, returning the first {@code shaders}
-     * directory found - the shallowest one, with same-depth ties settled in
-     * directory-listing order as the old whole-tree walk settled them. A
-     * huge sibling tree is therefore only ever listed down to the depth of
-     * the root it sits beside, and an unreadable sibling subtree is skipped
-     * instead of failing a pack whose {@code shaders/} is fine. Only the
-     * pack entry itself failing to list still propagates, as before.
-     * Symlinked directories are not descended into, matching the old walk
-     * without {@code FOLLOW_LINKS}; a symlink named {@code shaders} pointing
-     * at a directory still counts, as it did.
+     * <p>Public so the forge retry fingerprint resolves the same root the
+     * activation compiles ({@code ShaderPackAccess.packFingerprint}).
      */
-    static Path findShadersRoot(Path packEntry) throws IOException {
-        Path direct = packEntry.resolve("shaders");
-        if (Files.isDirectory(direct)) {
-            return direct;
-        }
-        if (Files.exists(packEntry) && !Files.isDirectory(packEntry)) {
-            // The old walk yielded a non-directory entry itself and filtered
-            // it out; keep resolving that to no root instead of listing it.
-            return null;
-        }
-        java.util.ArrayDeque<Path> level = new java.util.ArrayDeque<>();
-        level.add(packEntry);
-        boolean entryLevel = true;
-        while (!level.isEmpty()) {
-            java.util.ArrayDeque<Path> nextLevel = new java.util.ArrayDeque<>();
-            // A non-canonical spelling (SHADERS) at this depth is only a
-            // fallback: an exact shaders at the same depth still wins, so
-            // the rest of the level is scanned before settling for it. A
-            // shallower fallback still beats a deeper exact root.
-            Path caseFallback = null;
-            for (Path dir : level) {
-                try (java.util.stream.Stream<Path> children = Files.list(dir)) {
-                    java.util.Iterator<Path> it = children.iterator();
-                    while (it.hasNext()) {
-                        Path child = it.next();
-                        Path fileName = child.getFileName();
-                        if (fileName != null && isShadersFolderName(fileName.toString())
-                                && Files.isDirectory(child)) {
-                            if (fileName.toString().equals("shaders")) {
-                                return child;
-                            }
-                            if (caseFallback == null) {
-                                caseFallback = child;
-                            }
-                        }
-                        if (Files.isDirectory(child,
-                                java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-                            nextLevel.add(child);
-                        }
-                    }
-                } catch (IOException | java.nio.file.DirectoryIteratorException e) {
-                    if (entryLevel) {
-                        throw e;
-                    }
-                    // An unreadable sibling subtree holds no root this search
-                    // could use; skip it rather than fail the whole pack.
-                }
-            }
-            if (caseFallback != null) {
-                return caseFallback;
-            }
-            entryLevel = false;
-            level = nextLevel;
-        }
-        return null;
-    }
-
-    /**
-     * Whether {@code name} is the {@code shaders} folder in any ASCII
-     * case: a Windows-authored pack shipping {@code SHADERS/} resolves
-     * as a fallback below an exact same-depth {@code shaders}. ASCII
-     * only: {@code equalsIgnoreCase} also folds Unicode case, so a
-     * long-s spelling of the folder resolved as the pack root (and a
-     * shallow one beat a deeper exact root) instead of staying
-     * unresolved like any other mistyped folder name.
-     */
-    private static boolean isShadersFolderName(String name) {
-        if (name.length() != "shaders".length()) {
-            return false;
-        }
-        for (int i = 0; i < name.length(); i++) {
-            if (asciiLower(name.charAt(i)) != "shaders".charAt(i)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static char asciiLower(char c) {
-        return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
+    public static Path findShadersRoot(Path packEntry) throws IOException {
+        return ShaderpackDirectoryManager.findShadersRoot(packEntry);
     }
 
     private static void closeQuietly(FileSystem fileSystem) {
@@ -782,6 +671,25 @@ public final class ShaderPackRuntime {
         return activeDimensionName;
     }
 
+    /** The dimension whose recompile last failed, or null when none is pending. */
+    public String failedDimensionName() {
+        return failedDimensionName;
+    }
+
+    /**
+     * Whether two dimension names denote the same dimension. Known vanilla
+     * spellings and aliases fold onto their canonical key ("overworld" and
+     * "minecraft:overworld"), while custom dimension names are compared as
+     * supplied; the stored dimension names keep the caller's spelling.
+     */
+    public static boolean sameDimensionName(String first, String second) {
+        if (first == null || second == null) {
+            return first == second;
+        }
+        return first.equals(second)
+                || DimensionId.canonicalize(first).equals(DimensionId.canonicalize(second));
+    }
+
     /**
      * Supplies the world's current dimension (R-203: dimension switching was
      * unwired - every pack compiled for the overworld and stayed there). When
@@ -796,8 +704,13 @@ public final class ShaderPackRuntime {
      *         requirements)
      */
     public boolean noteDimension(String dimensionName) {
-        if (compiledPack == null || activePackName == null || dimensionName == null
-                || dimensionName.equals(activeDimensionName)) {
+        if (dimensionName == null) {
+            return false;
+        }
+        if (compiledPack == null || activePackName == null) {
+            return retryFailedDimension(dimensionName);
+        }
+        if (dimensionName.equals(activeDimensionName)) {
             return false;
         }
         String compiledFolder = compiledPack.sourcePack().folderForDimension(activeDimensionName);
@@ -811,7 +724,43 @@ public final class ShaderPackRuntime {
         }
         ShaderLogger.LOGGER.info("Shader pack '{}': dimension {} -> {}, recompiling",
                 activePackName, activeDimensionName, dimensionName);
-        return activate(activePackName, dimensionName);
+        String packName = activePackName;
+        boolean activated = activate(packName, dimensionName);
+        if (!activated && machine.state() == PackActivationMachine.State.COMPILE_FAILED) {
+            failedDimensionName = dimensionName;
+        }
+        return activated;
+    }
+
+    /**
+     * Failed-dimension recovery (#6881): reactivates the selected pack for
+     * {@code dimensionName} when its last dimension recompile failed in a
+     * different dimension. A failure in the same dimension is never retried
+     * here - that stays the job of the explicit re-selection and the
+     * file-change fingerprint retry, so an unchanged failing dimension cannot
+     * poll. Alias spellings of the same vanilla dimension ("overworld" and
+     * "minecraft:overworld") count as the same dimension. The retry uses the
+     * applied/persisted option overrides exactly like every other automatic
+     * recompile, leaving pending menu edits pending.
+     *
+     * @return true when the pack recompiled and is now active for the dimension
+     */
+    public boolean retryFailedDimension(String dimensionName) {
+        if (dimensionName == null || compiledPack != null || activePackName != null
+                || failedDimensionName == null || sameDimensionName(dimensionName, failedDimensionName)
+                || machine.state() != PackActivationMachine.State.COMPILE_FAILED) {
+            return false;
+        }
+        String packName = machine.selectedName();
+        if (packName == null || packName.isEmpty()) {
+            failedDimensionName = null;
+            return false;
+        }
+        boolean activated = activate(packName, dimensionName);
+        if (!activated && machine.state() == PackActivationMachine.State.COMPILE_FAILED) {
+            failedDimensionName = dimensionName;
+        }
+        return activated;
     }
 
     /**
@@ -846,6 +795,7 @@ public final class ShaderPackRuntime {
         }
         activePackName = null;
         activePackShadersRoot = null;
+        failedDimensionName = null;
     }
 
     /**

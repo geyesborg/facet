@@ -51,11 +51,25 @@ public final class ShaderPackAccess {
     private static String syncedSelection;
     /**
      * Why the last pack selection / option apply could not be saved, shown in the pack
-     * screens' status line until the next select/apply; null when it saved. Mirrors the
-     * settings Apply failure (#2386): a change that cannot be saved is reported and put
-     * back, never thrown out of the click handler.
+     * screens' status line until the next select/apply resolves it or a retry succeeds;
+     * null when it saved. Preserved while {@link #pendingOptionPersistFailed} is still
+     * unresolved, so an Apply that fails to compile on the way to the save retry cannot
+     * drop the reason while the state line stays red. Mirrors the settings Apply failure
+     * (#2386): a change that cannot be saved is reported and put back, never thrown out
+     * of the click handler.
      */
     private static String lastSaveFailure;
+    /**
+     * Whether the last Apply recompiled the pending option values successfully
+     * but could not save them. While true the compile already ran with the
+     * pending values, so a retry persists them without requiring a
+     * pending-vs-applied diff (which is empty after the successful compile) and
+     * Apply stays enabled even when the failed compile left no active pack.
+     * The persist-only retry shortcut requires the machine to still be ACTIVE:
+     * a terminal or backing-off pack is reactivated by a fresh compile.
+     * Cleared on a successful save, a pack switch or Off.
+     */
+    private static boolean pendingOptionPersistFailed;
     /**
      * The on-disk fingerprint of the selection whose compile failed (T1-5g): while
      * the fingerprint is unchanged the synced marker keeps its meaning and no retry
@@ -81,6 +95,7 @@ public final class ShaderPackAccess {
         // Start past the one-second fingerprint throttle so the first retry check runs.
         failedFingerprintLastCheckNanos = System.nanoTime() - 2_000_000_000L;
         lastSaveFailure = null;
+        pendingOptionPersistFailed = false;
     }
 
     /** Restores the static runtime/config test seats; terrain supply seats are cleared by the test owning them. */
@@ -91,6 +106,7 @@ public final class ShaderPackAccess {
         failedSelectionFingerprint = null;
         failedFingerprintLastCheckNanos = 0L;
         lastSaveFailure = null;
+        pendingOptionPersistFailed = false;
         FacetTerrainDriver.setPackBlockSettings(null);
     }
 
@@ -168,7 +184,6 @@ public final class ShaderPackAccess {
     public static synchronized boolean selectPack(String packName) {
         FacetConfig cfg = config();
         String wanted = packName == null ? "" : packName;
-        lastSaveFailure = null;
         if (runtime != null && wanted.equals(cfg.shaders.shaderPack)
                 && isRedundantReselection(wanted, syncedSelection,
                         runtime.activePackName(), runtime.activationMachine().state())) {
@@ -177,9 +192,12 @@ public final class ShaderPackAccess {
             // option values (discarding unapplied edits) and recompile the
             // pack for no state change. Apply is the explicit recompile. The
             // check runs before any save, so the no-op cannot crash on an
-            // unsavable config either.
+            // unsavable config either, and it preserves lastSaveFailure and
+            // pendingOptionPersistFailed so a prior failed option save keeps
+            // its reason on the state line and stays retryable.
             return true;
         }
+        lastSaveFailure = null;
         if (!persistSelection(cfg, wanted)) {
             // The selection could not be saved: the previous persisted
             // selection stays in force and the runtime is not synced to a
@@ -217,6 +235,36 @@ public final class ShaderPackAccess {
     /** Why the last select/apply could not be saved, or null when it saved. */
     public static synchronized String lastSaveFailure() {
         return lastSaveFailure;
+    }
+
+    /** Whether an Apply compiled the pending options but could not save them. */
+    static synchronized boolean hasPendingOptionPersistFailure() {
+        return pendingOptionPersistFailed;
+    }
+
+    /**
+     * Whether the shader pack screen's Apply button must be enabled: a pack is
+     * selected (even when a failed recompile left no active compiled pack), and
+     * either the pending option values differ from the applied/persisted
+     * baseline or an earlier Apply compiled them and failed to save them.
+     */
+    static synchronized boolean canApplyPendingOptions() {
+        ShaderPackRuntime rt = runtime();
+        if (rt.activationMachine().selectedName() == null) {
+            return false;
+        }
+        if (pendingOptionPersistFailed) {
+            return true;
+        }
+        java.util.Map<String, String> pending = rt.pendingOptionValues();
+        if (rt.compiledPack() != null && rt.appliedOptionValues() != null) {
+            return new org.soutalab.facet.shader.shaderpack.option.values.PendingOptionValues(
+                    rt.appliedOptionValues(), pending).hasChanges();
+        }
+        // A failed compile deactivated the pack, so there is no compiled option
+        // view to diff against: the runtime's applied/persisted baseline and the
+        // pending map still tell whether an edit waits for Apply.
+        return !rt.appliedOptionOverrides().equals(pending);
     }
 
     /**
@@ -280,21 +328,54 @@ public final class ShaderPackAccess {
 
     /** Applies the runtime's pending option values: recompiles the pack and persists them. */
     public static synchronized boolean applyPendingOptions() {
-        lastSaveFailure = null;
+        if (!pendingOptionPersistFailed) {
+            // A failed option save keeps its reason on the state line until the
+            // save retries successfully (persistOptionOverrides clears it): an
+            // Apply that fails to compile on the way there must not drop it
+            // while pendingOptionPersistFailed still marks the state red.
+            lastSaveFailure = null;
+        }
         ShaderPackRuntime rt = runtime();
-        boolean applied = rt.applyPendingOptions();
-        if (applied && rt.compiledPack() != null) {
-            // The recompile produced a fresh settings instance (T1-2f seat refresh).
-            FacetTerrainDriver.setPackBlockSettings(rt.compiledPack().blockSettings());
-            FacetTerrainDriver.setPackVertexRequirements(
-                    rt.compiledPack().terrainPrograms().vertexRequirements());
+        // A previous Apply compiled these pending values and only the save
+        // failed: retry the save directly instead of recompiling the same set.
+        // Only an ACTIVE pack holds a live compile to reuse: in FAILED (or any
+        // other state) the explicit Apply is the user's reactivation route, so
+        // it must recompile instead of leaving the machine in its failure state.
+        boolean compiledAlready = pendingOptionPersistFailed
+                && rt.activationMachine().state() == PackActivationMachine.State.ACTIVE
+                && rt.compiledPack() != null
+                && rt.appliedOptionValues() != null
+                && !new org.soutalab.facet.shader.shaderpack.option.values.PendingOptionValues(
+                        rt.appliedOptionValues(), rt.pendingOptionValues()).hasChanges();
+        boolean applied = compiledAlready || rt.applyPendingOptions();
+        if (!compiledAlready) {
+            if (applied && rt.compiledPack() != null) {
+                // The recompile produced a fresh settings instance (T1-2f seat refresh).
+                FacetTerrainDriver.setPackBlockSettings(rt.compiledPack().blockSettings());
+                FacetTerrainDriver.setPackVertexRequirements(
+                        rt.compiledPack().terrainPrograms().vertexRequirements());
+            } else {
+                // BH13-1: a failed recompile deactivated the pack inside the runtime
+                // (activate() deactivates first and only installs a pack on success),
+                // so no pack is active - the terrain build contract must fall back
+                // to the no-pack form instead of keeping the dead pack's settings
+                // in force indefinitely.
+                clearTerrainPackSeats();
+            }
+        }
+        if (applied || rt.activationMachine().state() != PackActivationMachine.State.COMPILE_FAILED) {
+            failedSelectionFingerprint = null;
         } else {
-            // BH13-1: a failed recompile deactivated the pack inside the runtime
-            // (activate() deactivates first and only installs a pack on success),
-            // so no pack is active - the terrain build contract must fall back
-            // to the no-pack form instead of keeping the dead pack's settings
-            // in force indefinitely.
-            clearTerrainPackSeats();
+            // A failed explicit Apply deactivated the pack and left it
+            // COMPILE_FAILED without a failed dimension, so the world-pass head
+            // has no dimension failure to record the fingerprint on. Record the
+            // failed selection here so the T1-5g file-change retry can release
+            // the state once the pack's files are fixed on disk; the name comes
+            // from the machine's retained selection because the failed compile
+            // already cleared activePackName.
+            String failedPack = rt.activationMachine().selectedName();
+            failedSelectionFingerprint = failedPack == null || failedPack.isEmpty()
+                    ? null : packFingerprint(failedPack);
         }
         if (applied) {
             // Persist the pending values under the pack they were made for, and
@@ -313,14 +394,17 @@ public final class ShaderPackAccess {
                     ? rt.pendingOptionValues()
                     : new org.soutalab.facet.shader.shaderpack.option.values.PendingOptionValues(
                             appliedValues, rt.pendingOptionValues()).prunedOverrides();
-            if (packName != null && !packName.isEmpty()
-                    && !persistOptionOverrides(config(), packName, toPersist)) {
-                // The recompile already happened and the runtime runs the new
-                // values, but they could not be saved: the previous saved
-                // overrides stay in force, the pending values stay pending for
-                // a retry, and the failure shows in the status line instead of
-                // crashing out of the Apply click.
-                return false;
+            if (packName != null && !packName.isEmpty()) {
+                if (!persistOptionOverrides(config(), packName, toPersist)) {
+                    // The recompile already happened and the runtime runs the new
+                    // values, but they could not be saved: the previous saved
+                    // overrides stay in force, the pending values stay pending for
+                    // a retry, and the failure shows in the status line instead of
+                    // crashing out of the Apply click.
+                    pendingOptionPersistFailed = true;
+                    return false;
+                }
+                pendingOptionPersistFailed = false;
             }
         }
         return applied;
@@ -338,6 +422,33 @@ public final class ShaderPackAccess {
     private static void clearTerrainPackSeats() {
         FacetTerrainDriver.setPackBlockSettings(null);
         FacetTerrainDriver.setPackVertexRequirements(null);
+    }
+
+    /**
+     * Failed-dimension recovery (#6881), the non-polling seat of the world pass
+     * head: when the last dimension recompile left the runtime COMPILE_FAILED,
+     * the pack is reactivated for a dimension different from the one that
+     * failed. The same failing dimension returns false without compiling - the
+     * file-change fingerprint retry in {@link #syncSelection()} and explicit
+     * re-selection own that case - and an active pack is left untouched.
+     * Package-private so CPU tests can drive the production recovery seat
+     * without a Minecraft client.
+     *
+     * @return true when this call reactivated the pack for the new dimension
+     */
+    static synchronized boolean recoverFailedDimension(ShaderPackRuntime rt, String dimensionName) {
+        if (rt.packActive() || !rt.retryFailedDimension(dimensionName)) {
+            return false;
+        }
+        if (rt.compiledPack() != null) {
+            FacetTerrainDriver.setPackBlockSettings(rt.compiledPack().blockSettings());
+            FacetTerrainDriver.setPackVertexRequirements(
+                    rt.compiledPack().terrainPrograms().vertexRequirements());
+        } else {
+            clearTerrainPackSeats();
+        }
+        failedSelectionFingerprint = null;
+        return true;
     }
 
     /** Brings the runtime's activation in line with the persisted selection. */
@@ -366,6 +477,7 @@ public final class ShaderPackAccess {
         syncedSelection = wanted;
         ShaderPackRuntime rt = runtime();
         if (wanted.isEmpty()) {
+            pendingOptionPersistFailed = false;
             rt.deactivate();
             rt.resetOptionValues(java.util.Map.of());
             // T1-2f: no pack - the face table's mc_Entity column returns to raw ids.
@@ -380,6 +492,7 @@ public final class ShaderPackAccess {
             // compile from and the pending menu overlay. The file-change retry
             // keeps both: pending edits stay pending instead of being dropped,
             // and the retry compiles only the applied/persisted set.
+            pendingOptionPersistFailed = false;
             rt.resetOptionValues(
                     cfg.shaders.shaderPackOptionOverrides.getOrDefault(wanted, java.util.Map.of()));
         }
@@ -435,23 +548,40 @@ public final class ShaderPackAccess {
     /**
      * A cheap on-disk fingerprint of a pack over an explicit shaderpacks root:
      * the pack entry itself (a folder or a zip file) plus EVERY entry of its
-     * {@code shaders/} tree, walked recursively, each as name:size:mtime. The
-     * recursion is BH13-2: dimension programs live one level deeper
-     * ({@code shaders/world0/} and friends) and shared includes under lib/
-     * subdirectories, so the previous direct-children-only walk was blind to
-     * an in-place edit of exactly the files a user fixes after a compile
-     * failure - the fingerprint never moved and the T1-5g retry never fired.
+     * resolved shaders tree, walked recursively, each as name:size:mtime. The
+     * pack name goes through the same single-segment guard activation uses
+     * ({@link ShaderPackRuntime#resolvePackEntry(Path, String)}), so a malformed
+     * selection (a separator, {@code .}/{@code ..}, an absolute path, a NUL, or
+     * a symlink leaving the shaderpacks root) returns null before touching the
+     * filesystem. The tree is resolved through the same shared shallow-root
+     * search activation compiles and the directory manager validates against
+     * ({@link ShaderPackRuntime#findShadersRoot(Path)}): top-level
+     * {@code shaders/}, a case-variant {@code SHADERS/}, or a nested
+     * {@code MyPack/MyPack/shaders/} or deeper wrapper tree within the shared
+     * directory budget, so a pack without a shaders root cannot walk a deep
+     * unrelated tree on every retry check. A zip pack still contributes only
+     * the archive file itself. The recursion is BH13-2: dimension programs
+     * live one level deeper ({@code shaders/world0/} and friends) and shared
+     * includes under lib/ subdirectories, so the previous direct-children-only
+     * walk was blind to an in-place edit of exactly the files a user fixes
+     * after a compile failure - the fingerprint never moved and the T1-5g
+     * retry never fired.
      * The walk runs at most once a second and only while a selection sits in
-     * COMPILE_FAILED, so the full listing stays cheap. Null when the
-     * fingerprint cannot be read - an unreadable pack never triggers a retry.
+     * COMPILE_FAILED, so the full listing stays cheap. Null when the name is
+     * rejected or the fingerprint cannot be read - an unreadable pack never
+     * triggers a retry.
      */
     static String packFingerprint(Path root, String packName) {
         try {
-            Path pack = root.resolve(packName);
+            Path pack = ShaderPackRuntime.resolvePackEntry(root, packName);
+            if (pack == null) {
+                return null;
+            }
             StringBuilder out = new StringBuilder();
             appendFingerprint(out, pack);
-            Path shaders = pack.resolve("shaders");
-            if (Files.isDirectory(shaders)) {
+            Path shaders = Files.isDirectory(pack)
+                    ? ShaderPackRuntime.findShadersRoot(pack) : null;
+            if (shaders != null) {
                 List<Path> entries = new ArrayList<>();
                 try (java.util.stream.Stream<Path> stream = Files.walk(shaders)) {
                     stream.forEach(entries::add);
@@ -555,17 +685,25 @@ public final class ShaderPackAccess {
         synchronized (ShaderPackAccess.class) {
             syncSelection();
             rt = runtime();
-            if (!rt.packActive()) {
-                return;
-            }
-            // Dimension supply (R-203): the pack follows the world's dimension.
+            String dimensionName = ShaderFrameStateFeeder.dimensionNameOf(mc.world);
+            String failedDimensionBefore = rt.failedDimensionName();
+            // Dimension supply (R-203) and failed-dimension recovery (#6881):
+            // an active pack follows the world's dimension, and a pack left
+            // COMPILE_FAILED by a failed dimension recompile is retried when
+            // the world is in a different dimension. This runs before the
+            // !packActive return: returning to the previously working dimension
+            // must reactivate the pack instead of leaving it wedged. The
+            // runtime never retries the same failing dimension, preserving the
+            // COMPILE_FAILED/file-change-fingerprint contract for that case.
+            recoverFailedDimension(rt, dimensionName);
+            boolean dimensionRecompiled = rt.noteDimension(dimensionName);
             // A recompile swaps the compiled pack, so its terrain seats are
             // re-supplied exactly as an activation through syncSelection does.
-            if (rt.noteDimension(ShaderFrameStateFeeder.dimensionNameOf(mc.world))
-                    && rt.compiledPack() != null) {
+            if (dimensionRecompiled && rt.compiledPack() != null) {
                 FacetTerrainDriver.setPackBlockSettings(rt.compiledPack().blockSettings());
                 FacetTerrainDriver.setPackVertexRequirements(
                         rt.compiledPack().terrainPrograms().vertexRequirements());
+                failedSelectionFingerprint = null;
             }
             if (!rt.packActive()) {
                 // The dimension recompile failed: activate() deactivated the
@@ -575,11 +713,20 @@ public final class ShaderPackAccess {
                 // this was the one deactivation path that did not come through
                 // the clear), and the failure's fingerprint is recorded so the
                 // T1-5g retry can release it when the pack's files change on
-                // disk, again exactly as syncSelection records it there.
+                // disk, again exactly as syncSelection records it there. The
+                // fingerprint is recomputed only on the failure/retry frame,
+                // not on every frame of an unchanged failing dimension.
                 clearTerrainPackSeats();
-                failedSelectionFingerprint =
-                        rt.activationMachine().state() == PackActivationMachine.State.COMPILE_FAILED
-                                ? packFingerprint(syncedSelection) : null;
+                boolean dimensionFailureOrRetry =
+                        (failedDimensionBefore == null && rt.failedDimensionName() != null)
+                                || (failedDimensionBefore != null
+                                        && !ShaderPackRuntime.sameDimensionName(
+                                                failedDimensionBefore, dimensionName));
+                if (dimensionFailureOrRetry) {
+                    failedSelectionFingerprint =
+                            rt.activationMachine().state() == PackActivationMachine.State.COMPILE_FAILED
+                                    ? packFingerprint(syncedSelection) : null;
+                }
                 return;
             }
         }

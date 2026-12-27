@@ -1608,10 +1608,13 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
 
     /** The record of a raw {@code glAlphaFunc}, for the query fallback when no backend mirror exists. */
     public static void noteAlphaFunc(int func, float reference) {
+        if (Float.isNaN(reference)) {
+            return;
+        }
         DirectGlCaptureEntry entry = installed;
         if (entry != null) {
             entry.attribAlphaFunc = func;
-            entry.attribAlphaReference = reference;
+            entry.attribAlphaReference = Math.max(0.0f, Math.min(1.0f, reference));
         }
     }
 

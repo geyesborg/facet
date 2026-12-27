@@ -161,7 +161,9 @@ final class ClsScreen {
     private final List<Element> elements = new ArrayList<>();
     private final List<Factory> factories = new ArrayList<>();
     private final ArrayDeque<History> history = new ArrayDeque<>();
-    private final Map<String, ClsExpression> variables;
+    private final Map<String, ClsExpression> variables = new LinkedHashMap<>();
+    private final Map<String, ClsExpression> constants = new LinkedHashMap<>();
+    private Map<String, Object> constantValues;
     private final Map<String, Map<Integer, ClsExpression.Function>> functions = new HashMap<>();
     private final Map<String, ClsFont> fonts = new HashMap<>();
     private final List<String> tips;
@@ -206,7 +208,8 @@ final class ClsScreen {
             data.getAsJsonArray("renders").get(0).getAsJsonObject().addProperty("colour", "0xff222222");
         }
         checkIsReloading(data);
-        this.variables = expressions(data.get("variables"));
+        readDefinitions(data.get("constants"), true);
+        readDefinitions(data.get("variables"), false);
         readFunctions(data.get("functions"));
         String tipFile;
         try {
@@ -411,6 +414,56 @@ final class ClsScreen {
         return result;
     }
 
+    /**
+     * Reads a config {@code constants} or {@code variables} block. A
+     * {@code constant }, {@code const } or {@code variable } name prefix
+     * swaps the kind the block would otherwise give the entry, so the
+     * declared name is the part after the prefix. A prefixed entry whose
+     * remaining name is not an identifier the expression parser can read
+     * (its Java-identifier grammar, minus the {@code true}/{@code false}
+     * literals) is named in a warning and skipped instead of being stored
+     * under a name no expression can read.
+     */
+    private void readDefinitions(JsonElement data, boolean constantBlock) {
+        if (data == null || !data.isJsonObject()) return;
+        for (var entry : data.getAsJsonObject().entrySet()) {
+            String key = entry.getKey();
+            boolean constant = constantBlock;
+            String name = key;
+            if (key.startsWith("constant ")) {
+                constant = true;
+                name = key.substring("constant ".length());
+            } else if (key.startsWith("const ")) {
+                constant = true;
+                name = key.substring("const ".length());
+            } else if (key.startsWith("variable ")) {
+                constant = false;
+                name = key.substring("variable ".length());
+            }
+            if (!name.equals(key) && !isExpressionIdentifier(name)) {
+                warn("invalid definition name: " + key);
+                continue;
+            }
+            try {
+                (constant ? constants : variables).put(name, expression(entry.getValue()));
+            } catch (IllegalArgumentException error) {
+                warn(error);
+            }
+        }
+    }
+
+    /** The {@code ClsExpression} identifier grammar, minus its boolean literals. */
+    private static boolean isExpressionIdentifier(String name) {
+        if (name.isEmpty() || name.equals("true") || name.equals("false")
+                || !Character.isJavaIdentifierStart(name.charAt(0))) {
+            return false;
+        }
+        for (int i = 1; i < name.length(); i++) {
+            if (!Character.isJavaIdentifierPart(name.charAt(i))) return false;
+        }
+        return true;
+    }
+
     private void readElements(JsonElement data, List<Element> target) {
         if (data == null || !data.isJsonArray()) return;
         int count = 0;
@@ -467,7 +520,21 @@ final class ClsScreen {
         env.put("time", progress.seconds());
         env.put("is_reloading", false);
         bars = progress.bars();
-        evaluate(variables, env);
+        if (constantValues == null) {
+            // Constants evaluate once, on the first frame so builtins and
+            // functions resolve the same way they do for variables; a
+            // constant that fails there is warned once and not retried.
+            evaluate(constants, env);
+            constantValues = new HashMap<>();
+            for (String name : constants.keySet()) {
+                if (env.containsKey(name)) constantValues.put(name, env.get(name));
+            }
+        } else {
+            env.putAll(constantValues);
+        }
+        // A same-named variable must not move a constant, for later
+        // variables in either declaration order or for the render.
+        evaluate(variables, env, constantValues);
         Graphics2D g = frame.createGraphics();
         try {
             g.setColor(background);
@@ -570,6 +637,11 @@ final class ClsScreen {
     }
 
     private void evaluate(Map<String, ClsExpression> definitions, Map<String, Object> env) {
+        evaluate(definitions, env, Map.of());
+    }
+
+    private void evaluate(Map<String, ClsExpression> definitions, Map<String, Object> env,
+                          Map<String, Object> restore) {
         for (var entry : definitions.entrySet()) {
             try {
                 env.put(entry.getKey(), value(entry.getValue(), env));
@@ -577,6 +649,7 @@ final class ClsScreen {
                 env.remove(entry.getKey());
                 warn(error);
             }
+            env.putAll(restore);
         }
     }
 

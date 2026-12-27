@@ -329,10 +329,15 @@ public final class GLSMBuffers {
     }
 
     public static long nglMapBuffer(int target, int access) {
-        rejectExitCapture();
-            final ByteBuffer buf = EXECUTOR.mapBuffer(target, access);
-            return buf == null ? 0L : MemoryUtilities.memAddress0(buf);
-        }
+        // The native-address spelling is the same map as glMapBuffer, so it
+        // runs the same preamble: a write map records the buffer in
+        // writeMappedBuffers and invalidates FFP derived data, which is
+        // what lets glUnmapBuffer notify again when the writes land.
+        // Skipping it left ngl-mapped writes invisible to both.
+        prepareBufferMap(target, access, false);
+        final ByteBuffer buf = EXECUTOR.mapBuffer(target, access);
+        return buf == null ? 0L : MemoryUtilities.memAddress0(buf);
+    }
 
     // ---- generated-from-spec delegation surface (cleanroom q-1336) ----
     // One-line delegations re-emitted sorted by name from the GL API

@@ -976,6 +976,10 @@ public final class Lane2ImmediateState {
 
     /** The reference value of the alpha test, as the fragment shader compares against it. */
     public void alphaFuncReference(float reference) {
+        if (Float.isNaN(reference)) {
+            return;
+        }
+        reference = Math.max(0.0f, Math.min(1.0f, reference));
         if (this.table != null) {
             // The table keeps one alpha reference; BH-03's two spellings both land there.
             this.table.setAlphaFunc(this.table.alphaFunc(), reference);
@@ -1096,6 +1100,10 @@ public final class Lane2ImmediateState {
      * diverge again while the callers of the older accessor still work.
      */
     public void alphaFunc(int func, float reference) {
+        if (Float.isNaN(reference)) {
+            return;
+        }
+        reference = Math.max(0.0f, Math.min(1.0f, reference));
         if (this.table != null) {
             this.table.setAlphaFunc(func, reference);
             return;
