@@ -48,6 +48,37 @@ public final class AttribLayoutKey {
                     + locations.length + " sizes=" + sizes.length + " types=" + types.length
                     + " normalized=" + normalized.length);
         }
+        // Each row must also be a row a draw can bind. The offset walk
+        // below trusts sizes blindly: a zero size froze two attributes
+        // onto the same offset, a negative one walked the base backwards
+        // so later offsets and the stride overlapped earlier rows, and a
+        // size past the GL 1..4 component range packed bytes no
+        // glVertexAttribPointer call accepts. A negative location froze
+        // a bind target that does not exist, and a repeated location
+        // froze two rows for one attribute: IndexedDrawBatch.bind points
+        // the location at the second row, so the first row's bytes are
+        // packed and counted in the stride but never read. Refuse the
+        // row where the tables are frozen. The sole production producer
+        // (IndexedDrawCapture.bake) emits each enabled location once
+        // with the size the GL state recorded, so no real layout
+        // changes.
+        for (int i = 0; i < locations.length; i++) {
+            if (locations[i] < 0) {
+                throw new IllegalArgumentException(
+                        "attrib layout location must not be negative: row " + i + " location=" + locations[i]);
+            }
+            if (sizes[i] < 1 || sizes[i] > 4) {
+                throw new IllegalArgumentException(
+                        "attrib layout size must be 1..4: row " + i + " size=" + sizes[i]);
+            }
+            for (int j = 0; j < i; j++) {
+                if (locations[j] == locations[i]) {
+                    throw new IllegalArgumentException(
+                            "attrib layout location repeated: rows " + j + " and " + i
+                                    + " location=" + locations[i]);
+                }
+            }
+        }
         this.locations = locations;
         this.sizes = sizes;
         this.types = types;
