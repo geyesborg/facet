@@ -276,7 +276,10 @@ public final class McPatcherProperties {
                     // accept a leading sign, decoding a garbled escape to a
                     // character the pack never wrote.
                     if (i + 4 < s.length() && isHex(s, i + 1, i + 5)) {
-                        out.append((char) Integer.parseInt(s.substring(i + 1, i + 5), 16));
+                        // The four digits are already validated in place;
+                        // parse them from bounds instead of copying them
+                        // out into a substring first.
+                        out.append((char) Integer.parseInt(s, i + 1, i + 5, 16));
                         i += 4;
                     } else {
                         out.append('u');
@@ -361,25 +364,31 @@ public final class McPatcherProperties {
         if (v == null) {
             return fallback;
         }
-        String text = trimUnescapedPadding(v);
+        // Read the value from its trim bounds in place instead of
+        // materialising the trimmed copy, then a second copy dropping
+        // a leading - just to scan the digits: the bounds are exactly
+        // trimUnescapedPadding's, so escaped padding is ruled the
+        // same way.
+        int start = trimmedStart(v, 0, v.length());
+        int end = trimmedEnd(v, 0, v.length());
         // Plain integers only: Integer.parseInt alone also accepts a
         // leading + and non-ASCII digits (Arabic-Indic, fullwidth),
         // landing each as the canonical value instead of falling back
         // like other garbled values. Optional - then ASCII digits
         // only; plain forms (5, 05, -3) and overflow fallback are
         // unchanged.
-        String body = text.startsWith("-") ? text.substring(1) : text;
-        if (body.isEmpty()) {
+        int digits = start < end && v.charAt(start) == '-' ? start + 1 : start;
+        if (digits >= end) {
             return fallback;
         }
-        for (int i = 0; i < body.length(); i++) {
-            char c = body.charAt(i);
+        for (int i = digits; i < end; i++) {
+            char c = v.charAt(i);
             if (c < '0' || c > '9') {
                 return fallback;
             }
         }
         try {
-            return Integer.parseInt(text);
+            return Integer.parseInt(v, start, end, 10);
         } catch (NumberFormatException e) {
             return fallback;
         }
