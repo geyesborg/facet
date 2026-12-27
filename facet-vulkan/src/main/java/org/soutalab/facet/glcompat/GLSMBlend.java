@@ -120,8 +120,8 @@ public final class GLSMBlend {
         applyBlendEquation(modeRGB, modeAlpha, true, false);
     }
 
-    private static boolean applyBlendEquation(int modeRGB, int modeAlpha, boolean separate,
-                                              boolean bufferZeroOnly) {
+    private static void applyBlendEquation(int modeRGB, int modeAlpha, boolean separate,
+                                           boolean bufferZeroOnly) {
         rejectExitCapture();
         // The bufferZeroOnly caller (glBlendEquationSeparatei for buffer 0) runs
         // only when not recording - and since the indexed form records at its own
@@ -129,12 +129,12 @@ public final class GLSMBlend {
         // The unindexed forms record through compileOnly here.
         if (DisplayListManager.isRecording() && !bufferZeroOnly) {
             if (compileOnly(() -> DisplayListManager.recordBlendEquation(modeRGB, modeAlpha))) {
-                return true;
+                return;
             }
         }
         if (!isBlendEquation(modeRGB) || !isBlendEquation(modeAlpha)) {
             EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
-            return false;
+            return;
         }
         final boolean caching = isCachingEnabled();
         // A buffer-0-only write does not broadcast, so it neither needs nor consumes the
@@ -159,7 +159,6 @@ public final class GLSMBlend {
                 EXECUTOR.blendEquation(modeRGB);
             }
         }
-        return true;
     }
 
     public static void glBlendFuncSeparate(int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {
@@ -362,9 +361,8 @@ public final class GLSMBlend {
         if (buf == 0 && !DisplayListManager.isRecording()) {
             // As in glBlendFuncSeparatei(0, ...): cache/deferred seats via the unindexed
             // path, no broadcast over buffers above 0, unknown marking kept for them.
-            if (applyBlendEquation(modeRGB, modeAlpha, true, true)) {
-                ctx().blendState.setEquationUnknownState(ctx().attribDepth);
-            }
+            applyBlendEquation(modeRGB, modeAlpha, true, true);
+            ctx().blendState.setEquationUnknownState(ctx().attribDepth);
             return;
         }
         beforeUncapturedStateChange();
