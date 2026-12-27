@@ -38,34 +38,35 @@ public class ConstDirectiveParser {
 			// statement that is not a const statement ends the line, so a directive
 			// spelled inside a trailing comment or after other code stays hidden,
 			// exactly as it was when only the first directive per line was read.
-			String line = source.substring(start, end);
-			int pos = 0;
+			// Scan the line by bounds in the source itself: copying the
+			// line out, then a "rest" substring per statement on it,
+			// re-copied the tail of the line for every directive (and
+			// every non-directive const) on every shader source scan.
+			int pos = start;
 
 			while (true) {
-				while (pos < line.length() && isAsciiWhitespace(line.charAt(pos))) {
+				while (pos < end && isAsciiWhitespace(source.charAt(pos))) {
 					pos++;
 				}
 
-				String rest = line.substring(pos);
-
-				if (rest.startsWith(";")) {
+				if (pos < end && source.charAt(pos) == ';') {
 					pos++;
 					continue;
 				}
 
-				if (!rest.startsWith("const") || rest.length() == "const".length()
-						|| !isAsciiWhitespace(rest.charAt("const".length()))) {
+				if (!source.startsWith("const", pos) || end - pos == "const".length()
+						|| !isAsciiWhitespace(source.charAt(pos + "const".length()))) {
 					break;
 				}
 
-				int semicolon = rest.indexOf(';');
+				int semicolon = source.indexOf(';', pos);
 
-				if (semicolon < 0) {
+				if (semicolon < 0 || semicolon >= end) {
 					break;
 				}
 
-				findDirectiveInLine(rest).ifPresent(directives::add);
-				pos += semicolon + 1;
+				findDirectiveInLine(source, pos, end).ifPresent(directives::add);
+				pos = semicolon + 1;
 			}
 
 			from = end;
@@ -153,6 +154,15 @@ public class ConstDirectiveParser {
 	}
 
 	public static Optional<ConstDirective> findDirectiveInLine(String line) {
+		return findDirectiveInLine(line, 0, line.length());
+	}
+
+	// Bounds form of findDirectiveInLine: the line is scanned where
+	// it sits instead of being trim-copied, then substringed again
+	// for the const keyword, the type, the key span, the remaining
+	// tail and the value span on every directive parse. Only the
+	// key and value that mint a directive are copied out.
+	private static Optional<ConstDirective> findDirectiveInLine(String line, int from, int to) {
 		// Valid const directives contain the following elements:
 		// * Zero or more whitespace characters
 		// * A "const" literal
@@ -170,81 +180,117 @@ public class ConstDirectiveParser {
 		// Bail-out early without doing any processing if required components are not found
 		// A const directive must contain at the very least a const keyword, then an equals
 		// sign, then a semicolon.
-		if (!line.contains("const") || !line.contains("=") || !line.contains(";")) {
+		if (!contains(line, from, to, "const") || !contains(line, from, to, "=")
+				|| !contains(line, from, to, ";")) {
 			return Optional.empty();
 		}
 
-		line = trimAscii(line);
+		int start = asciiTrimStart(line, from, to);
+		int end = asciiTrimEnd(line, start, to);
 
-		if (!line.startsWith("const")) {
+		if (!line.startsWith("const", start) || start + "const".length() > end) {
 			return Optional.empty();
 		}
 
-		line = line.substring("const".length());
+		int pos = start + "const".length();
 
-		if (!startsWithWhitespace(line)) {
+		if (!startsWithWhitespace(line, pos, end)) {
 			return Optional.empty();
 		}
 
-		line = trimAscii(line);
+		pos = asciiTrimStart(line, pos, end);
 
 		Type type;
+		int typeLength;
 
-		if (line.startsWith("int")) {
+		if (startsWith(line, pos, end, "int")) {
 			type = Type.INT;
-			line = line.substring("int".length());
-		} else if (line.startsWith("float")) {
+			typeLength = "int".length();
+		} else if (startsWith(line, pos, end, "float")) {
 			type = Type.FLOAT;
-			line = line.substring("float".length());
-		} else if (line.startsWith("vec2")) {
+			typeLength = "float".length();
+		} else if (startsWith(line, pos, end, "vec2")) {
 			type = Type.VEC2;
-			line = line.substring("vec2".length());
-		} else if (line.startsWith("ivec3")) {
+			typeLength = "vec2".length();
+		} else if (startsWith(line, pos, end, "ivec3")) {
 			type = Type.IVEC3;
-			line = line.substring("ivec3".length());
-		} else if (line.startsWith("vec4")) {
+			typeLength = "ivec3".length();
+		} else if (startsWith(line, pos, end, "vec4")) {
 			type = Type.VEC4;
-			line = line.substring("vec4".length());
-		} else if (line.startsWith("bool")) {
+			typeLength = "vec4".length();
+		} else if (startsWith(line, pos, end, "bool")) {
 			type = Type.BOOL;
-			line = line.substring("bool".length());
+			typeLength = "bool".length();
 		} else {
 			return Optional.empty();
 		}
 
-		if (!startsWithWhitespace(line)) {
+		pos += typeLength;
+
+		if (!startsWithWhitespace(line, pos, end)) {
 			return Optional.empty();
 		}
 
-		int equalsIndex = line.indexOf('=');
+		int equalsIndex = indexOf(line, pos, end, '=');
 
 		if (equalsIndex == -1) {
 			return Optional.empty();
 		}
 
-		String key = trimAscii(line.substring(0, equalsIndex));
+		int keyStart = asciiTrimStart(line, pos, equalsIndex);
+		int keyEnd = asciiTrimEnd(line, keyStart, equalsIndex);
 
-		if (!isWord(key)) {
+		if (!isWord(line, keyStart, keyEnd)) {
 			return Optional.empty();
 		}
 
-		String remaining = line.substring(equalsIndex + 1);
-
-		int semicolonIndex = remaining.indexOf(';');
+		int semicolonIndex = indexOf(line, equalsIndex + 1, end, ';');
 
 		if (semicolonIndex == -1) {
 			return Optional.empty();
 		}
 
-		String value = trimAscii(remaining.substring(0, semicolonIndex));
+		int valueStart = asciiTrimStart(line, equalsIndex + 1, semicolonIndex);
+		int valueEnd = asciiTrimEnd(line, valueStart, semicolonIndex);
 
-		if (hasNonAsciiWhitespaceEdge(value)) {
+		if (hasNonAsciiWhitespaceEdge(line, valueStart, valueEnd)) {
 			return Optional.empty();
 		}
 
 		// We make no attempt to properly parse / verify the value here, that responsibility lies with whatever code
 		// is working with the directives.
-		return Optional.of(new ConstDirective(type, key, value));
+		return Optional.of(new ConstDirective(type,
+				line.substring(keyStart, keyEnd), line.substring(valueStart, valueEnd)));
+	}
+
+	private static boolean contains(String text, int from, int to, String needle) {
+		int index = text.indexOf(needle, from);
+		return index >= 0 && index + needle.length() <= to;
+	}
+
+	private static boolean startsWith(String text, int from, int to, String prefix) {
+		return from + prefix.length() <= to && text.startsWith(prefix, from);
+	}
+
+	private static int indexOf(String text, int from, int to, char needle) {
+		int index = text.indexOf(needle, from);
+		return index >= 0 && index < to ? index : -1;
+	}
+
+	private static int asciiTrimStart(String text, int from, int to) {
+		int start = from;
+		while (start < to && isAsciiWhitespace(text.charAt(start))) {
+			start++;
+		}
+		return start;
+	}
+
+	private static int asciiTrimEnd(String text, int from, int to) {
+		int end = to;
+		while (end > from && isAsciiWhitespace(text.charAt(end - 1))) {
+			end--;
+		}
+		return end;
 	}
 
 	/**
@@ -360,8 +406,8 @@ public class ConstDirectiveParser {
 		return Float.parseFloat(digits);
 	}
 
-	private static boolean startsWithWhitespace(String text) {
-		return !text.isEmpty() && isAsciiWhitespace(text.charAt(0));
+	private static boolean startsWithWhitespace(String text, int from, int to) {
+		return from < to && isAsciiWhitespace(text.charAt(from));
 	}
 
 	// ASCII whitespace only: Character.isWhitespace also accepts em,
@@ -376,11 +422,11 @@ public class ConstDirectiveParser {
 	// A value still edged by a Unicode space or FS-GS-RS-US control
 	// after the ASCII trim was separated by one; refuse it instead
 	// of minting a directive with a garbled value.
-	private static boolean hasNonAsciiWhitespaceEdge(String text) {
-		return !text.isEmpty()
-				&& (Character.isWhitespace(text.charAt(0)) && !isAsciiWhitespace(text.charAt(0))
-						|| Character.isWhitespace(text.charAt(text.length() - 1))
-								&& !isAsciiWhitespace(text.charAt(text.length() - 1)));
+	private static boolean hasNonAsciiWhitespaceEdge(String text, int from, int to) {
+		return from < to
+				&& (Character.isWhitespace(text.charAt(from)) && !isAsciiWhitespace(text.charAt(from))
+						|| Character.isWhitespace(text.charAt(to - 1))
+								&& !isAsciiWhitespace(text.charAt(to - 1)));
 	}
 
 	private static String trimAscii(String text) {
@@ -395,8 +441,8 @@ public class ConstDirectiveParser {
 		return text.substring(start, end);
 	}
 
-	private static boolean isWord(String text) {
-		if (text.isEmpty()) {
+	private static boolean isWord(String text, int from, int to) {
+		if (from >= to) {
 			return false;
 		}
 
@@ -407,7 +453,7 @@ public class ConstDirectiveParser {
 		// invalid syntax.
 		// Scan in place: toCharArray() copied the whole key on every
 		// const-directive parse just to walk it once.
-		for (int i = 0; i < text.length(); i++) {
+		for (int i = from; i < to; i++) {
 			char character = text.charAt(i);
 			boolean asciiWord = character >= '0' && character <= '9'
 					|| character >= 'a' && character <= 'z'
