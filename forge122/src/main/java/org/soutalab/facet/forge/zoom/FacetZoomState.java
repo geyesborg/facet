@@ -60,7 +60,13 @@ public final class FacetZoomState {
         }
         boolean wantZoom = keyDown && !screenOpen && windowActive;
         activelyZooming = wantZoom;
-        float clampedTarget = wantZoom ? clamp(targetFactor, MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR) : 1.0f;
+        // clampFactor, not the plain clamp: a non-finite target (a config
+        // value that reached here unsanitised) must take the same default
+        // clampFactor/scrollZoom/config load already give it. The plain
+        // min/max clamp passes NaN straight through, which poisons
+        // currentZoom (and with it the FOV and sensitivity answers) and
+        // never decays back, because every later clamp of NaN is NaN.
+        float clampedTarget = wantZoom ? clampFactor(targetFactor) : 1.0f;
         if (!smooth) {
             currentZoom = clampedTarget;
             return currentZoom;
