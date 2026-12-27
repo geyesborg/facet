@@ -193,6 +193,11 @@ public final class GLSMFramebuffer {
 
     public static void glBindFramebuffer(int target, int framebuffer) {
         rejectExitCapture();
+        if (target != GL30.GL_FRAMEBUFFER && target != GL30.GL_DRAW_FRAMEBUFFER
+                && target != GL30.GL_READ_FRAMEBUFFER) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
         if (target == GL30.GL_FRAMEBUFFER) {
             if (ctx().drawFramebuffer == framebuffer && ctx().readFramebuffer == framebuffer) return;
             if (ctx().drawFramebuffer != framebuffer) ctx().drawFramebufferGeneration++;

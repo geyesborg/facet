@@ -760,21 +760,29 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 GLSMBuffers.glBindBuffer((int) c[0], (int) c[1]);
                 return 0L;
             case SEM_BIND_TEXTURE:
-                NativeTextureBindings.current().bindTexture((int) c[0], (int) c[1]);
-                // The converter learns every bind, program or none: its binding map is the
-                // ledger its draws resolve samplers from, and a fixed-function caller (no
-                // program selected) binds exactly here. The program gate this carried since
-                // the E4-b2 port left the converter resolving against the excursion seed -
-                // and the stale seed is what syncToRegister then published back over Lane 2's
-                // newer binds (seam census C-3). SEM_BIND_BUFFER forwards unconditionally.
-                GLSMTextures.glBindTexture((int) c[0], (int) c[1]);
+                final int bindTarget = (int) c[0];
+                final int bindTexture = (int) c[1];
+                // The converter learns every accepted bind, program or none: its binding map
+                // is the ledger its draws resolve samplers from. The Lane 2 ledger follows
+                // only when GLSM accepts the bind and it executes (not GL_COMPILE), so a
+                // refused proxy/deferred bind cannot pre-write it.
+                final boolean bindAccepted = GLSMTextures.acceptsTextureBind(bindTarget, bindTexture);
+                GLSMTextures.glBindTexture(bindTarget, bindTexture);
+                if (bindAccepted
+                        && DisplayListManager.getRecordMode() != DisplayListManager.RecordMode.COMPILE) {
+                    NativeTextureBindings.current().bindTexture(bindTarget, bindTexture);
+                }
                 return 0L;
             case SEM_ACTIVE_TEXTURE:
                 // The unit index, not the raw enum: the getter adds the GL_TEXTURE0 base back, and a stored enum made
                 // every save/restore round trip add another base (measured as the 0x84C0 ladder in the game's own
                 // active-unit reads), which sent every unit-keyed binding record to a key no reader looked up.
-                NativeTextureBindings.current().activeUnit((int) c[0] - 0x84C0);
-                GLSMTextures.glActiveTexture((int) c[0]);
+                final int activeUnitEnum = (int) c[0];
+                GLSMTextures.glActiveTexture(activeUnitEnum);
+                if (GLSMTextures.isValidTextureUnit(activeUnitEnum)
+                        && DisplayListManager.getRecordMode() != DisplayListManager.RecordMode.COMPILE) {
+                    NativeTextureBindings.current().activeUnit(activeUnitEnum - 0x84C0);
+                }
                 return 0L;
             case SEM_TEXIMAGE:
                 CaptureUploadContext.current().recordExtent((int) c[0], 0, (int) c[2], (int) c[3], (int) c[4]);
@@ -842,8 +850,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 GlsmImmediateState.current().lineWidth(f(c[0]));
                 return 0L;
             case SEM_USE_PROGRAM:
-                GLSMPrograms.glUseProgram((int) c[0]);
-                Lane2StateMirror.current().register().setActiveProgramId((int) c[0]);
+                final int usedProgram = (int) c[0];
+                GLSMPrograms.glUseProgram(usedProgram);
+                if (DisplayListManager.getRecordMode() != DisplayListManager.RecordMode.COMPILE) {
+                    Lane2StateMirror.current().register().setActiveProgramId(usedProgram);
+                }
                 return 0L;
             case SEM_NEW_LIST:
                 GLSMDraws.glNewList((int) c[0], (int) c[1]);
@@ -872,8 +883,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 GLSMVertexInput.glBindVertexArray((int) c[0]);
                 return 0L;
             case SEM_BIND_FRAMEBUFFER:
-                bindFramebuffer((int) c[0], (int) c[1]);
-                GLSMFramebuffer.glBindFramebuffer((int) c[0], (int) c[1]);
+                if (isValidFramebufferTarget((int) c[0])) {
+                    bindFramebuffer((int) c[0], (int) c[1]);
+                    GLSMFramebuffer.glBindFramebuffer((int) c[0], (int) c[1]);
+                } else {
+                    DirectGlExecutor.EXECUTOR.recordError(0x0500);
+                }
                 return 0L;
             case SEM_BLIT_FRAMEBUFFER:
                 noteBlitFramebuffer((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4],
@@ -1199,8 +1214,17 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         GlsmBufferState.current().bind(target, name);
     }
 
+    /** {@return whether {@code target} names a GL framebuffer binding point}. */
+    public static boolean isValidFramebufferTarget(int target) {
+        return target == 0x8D40 || target == 0x8CA9 || target == 0x8CA8;
+    }
+
     /** The framebuffer binding record plus the raw-bind registration with the renderer. */
     private void bindFramebuffer(int target, int name) {
+        if (!isValidFramebufferTarget(target)) {
+            DirectGlExecutor.EXECUTOR.recordError(0x0500);
+            return;
+        }
         FramebufferBindings.current().bind(target, name);
         // The registration the renderer makes from a raw bind (identity, records, pair, shared-depth borrow)
         // is triggered here rather than in the hint's report: every raw bind lands in this record, including
@@ -1704,7 +1728,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         } finally {
             DirectGlDispatcher.exitLane3();
         }
-        Lane2StateMirror.current().register().setActiveProgramId(program);
+        if (DisplayListManager.getRecordMode() != DisplayListManager.RecordMode.COMPILE) {
+            Lane2StateMirror.current().register().setActiveProgramId(program);
+        }
     }
 
     // Texture-unit query census: one line per pname for the life of this JVM.
@@ -2805,6 +2831,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
 
     /** The transformer's framebuffer-binding route. */
     public static void bindFramebufferRoute(int target, int name) {
+        if (!isValidFramebufferTarget(target)) {
+            DirectGlExecutor.EXECUTOR.recordError(0x0500);
+            return;
+        }
         DirectGlCaptureEntry entry = installed;
         if (entry != null) {
             entry.bindFramebuffer(target, name);
@@ -2833,43 +2863,57 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * face runs inside a dispatcher excursion, so its outcome publishes back
      * to the register at the excursion's exit - the register being the only
      * channel the next excursion seeds from. The executor's binding map is
-     * written unconditionally beside it: the GLSM face is cache-gated, so a
-     * rebind of the very name its cache already holds executes nothing there,
-     * and without this write the map would keep the excursion's stale seed
-     * (and the exit would publish that seed back over the rebind). A bind
-     * being recorded into a display list (GL_COMPILE) executes nothing, so
-     * the map write is skipped there, exactly as the GLSM face skips
-     * execution; COMPILE_AND_EXECUTE executes, and the write stands.
+     * written beside it when GLSM accepts the bind: the GLSM face is cache-gated,
+     * so a rebind of the very name its cache already holds executes nothing
+     * there, and without this write the map would keep the excursion's stale
+     * seed (and the exit would publish that seed back over the rebind). A bind
+     * being recorded into a display list (GL_COMPILE) or refused (proxy target,
+     * rejected deferred delete) executes nothing, so the mirrors and map write
+     * are skipped there, exactly as the GLSM face skips execution;
+     * COMPILE_AND_EXECUTE executes, and the write stands.
      */
     public static void bindTextureRoute(int target, int texture) {
         if (org.soutalab.facet.vulkan.GuiTexTrace.ENABLED) {
             // The GUI texture trace's raw-route seat: before the note below files the name.
             org.soutalab.facet.vulkan.GuiTexTrace.rawBind(target, texture);
         }
-        NativeTextureBindings.current().noteBoundTexture(target, texture);
-        if (target == 0x0DE1 // GL_TEXTURE_2D
-                && org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
-            // In single-table mode the entry adoption (RenderStateTable.syncToHousehold)
-            // republishes the table's per-unit names over the Native ledger, so a raw
-            // bind the table never heard of was overwritten by the table's older name
-            // before the excursion body ran. The table is the state store every route
-            // writes in this mode - the manager route writes it in its mixin - so the
-            // raw bind lands there too, on the raw route's own active unit, the unit
-            // the note above filed the name under (the table holds 16 units; a name
-            // on a higher unit has no table slot and the adoption never covered it).
-            // The note itself stays before entry: the excursion seeds from the
-            // household registers, and a note that lands after the seeding leaves the
-            // excursion's draws keyed by the previous bind (measured: GUI icon/widget
-            // batches sampling the wrong texture).
-            int unit = NativeTextureBindings.current().activeUnit();
-            if (unit < 16) {
-                org.soutalab.facet.vulkan.lane2.RenderStateTable.current().bindTexture(unit, texture);
+        // GLSM owns the acceptance/lifetime decision (proxy target, rejected deferred
+        // delete); a refused or GL_COMPILE-recorded bind must not pre-write the Lane 2
+        // ledgers or the executor map before the GLSM face has spoken.
+        final boolean accepted = GLSMTextures.acceptsTextureBind(target, texture);
+        if (!accepted) {
+            // Still route the command and refusal through GLSM (display-list record,
+            // GL_INVALID_ENUM on proxy); no excursion means no sync may move a mirror.
+            GLSMTextures.glBindTexture(target, texture);
+            return;
+        }
+        final boolean execute = DisplayListManager.getRecordMode() != DisplayListManager.RecordMode.COMPILE;
+        if (execute) {
+            NativeTextureBindings.current().noteBoundTexture(target, texture);
+            if (target == 0x0DE1 // GL_TEXTURE_2D
+                    && org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+                // In single-table mode the entry adoption (RenderStateTable.syncToHousehold)
+                // republishes the table's per-unit names over the Native ledger, so a raw
+                // bind the table never heard of was overwritten by the table's older name
+                // before the excursion body ran. The table is the state store every route
+                // writes in this mode - the manager route writes it in its mixin - so the
+                // raw bind lands there too, on the raw route's own active unit, the unit
+                // the note above filed the name under (the table holds 16 units; a name
+                // on a higher unit has no table slot and the adoption never covered it).
+                // The note itself stays before entry: the excursion seeds from the
+                // household registers, and a note that lands after the seeding leaves the
+                // excursion's draws keyed by the previous bind (measured: GUI icon/widget
+                // batches sampling the wrong texture).
+                int unit = NativeTextureBindings.current().activeUnit();
+                if (unit < 16) {
+                    org.soutalab.facet.vulkan.lane2.RenderStateTable.current().bindTexture(unit, texture);
+                }
             }
         }
         DirectGlDispatcher.enterLane3();
         try {
             GLSMTextures.glBindTexture(target, texture);
-            if (DisplayListManager.getRecordMode() != DisplayListManager.RecordMode.COMPILE) {
+            if (execute) {
                 DirectGlExecutor.EXECUTOR.bindTexture(target, texture);
             }
         } finally {
@@ -2883,32 +2927,43 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * {@code GL11.glActiveTexture} issues. The Native ledger takes the unit
      * index (its readers add the GL_TEXTURE0 base back, the form the capture
      * dispatch's SEM_ACTIVE_TEXTURE case pins), the GLSM face takes the enum,
-     * and the executor's unit follows unconditionally inside the excursion -
-     * the GLSM face is cache-gated the same way, so reselection of the unit
-     * it already holds would otherwise leave the converter working on the
-     * seeded unit while the guest's binds land on another.
+     * and for a valid executing call the executor's unit follows inside the
+     * excursion - the GLSM face is cache-gated the same way, so reselection
+     * of the unit it already holds would otherwise leave the converter
+     * working on the seeded unit while the guest's binds land on another.
+     * An invalid unit is refused before any mirror or executor write.
      */
     public static void activeTextureRoute(int unit) {
         if (org.soutalab.facet.vulkan.GuiTexTrace.ENABLED) {
             org.soutalab.facet.vulkan.GuiTexTrace.rawUnit(unit - 0x84C0);
         }
-        NativeTextureBindings.current().activeUnit(unit - 0x84C0);
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
-            // The table's active unit is the one the entry adoption imposes on the
-            // ledger, so a raw unit selection the table never heard of left the two
-            // stores pointing at different units and the next routed bind landed on
-            // the wrong slot of one of them. The manager route keeps the table's
-            // unit current in its mixin; the raw route does the same here (the
-            // table holds 16 units; a higher selection has no table seat).
-            int index = unit - 0x84C0;
-            if (index >= 0 && index < 16) {
-                org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setActiveTextureUnit(index);
+        final boolean accepted = GLSMTextures.isValidTextureUnit(unit);
+        if (!accepted) {
+            // Still route the command and refusal through GLSM (display-list record,
+            // GL_INVALID_ENUM); no excursion means no sync may move a mirror.
+            GLSMTextures.glActiveTexture(unit);
+            return;
+        }
+        final boolean execute = DisplayListManager.getRecordMode() != DisplayListManager.RecordMode.COMPILE;
+        if (execute) {
+            NativeTextureBindings.current().activeUnit(unit - 0x84C0);
+            if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+                // The table's active unit is the one the entry adoption imposes on the
+                // ledger, so a raw unit selection the table never heard of left the two
+                // stores pointing at different units and the next routed bind landed on
+                // the wrong slot of one of them. The manager route keeps the table's
+                // unit current in its mixin; the raw route does the same here (the
+                // table holds 16 units; a higher selection has no table seat).
+                int index = unit - 0x84C0;
+                if (index >= 0 && index < 16) {
+                    org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setActiveTextureUnit(index);
+                }
             }
         }
         DirectGlDispatcher.enterLane3();
         try {
             GLSMTextures.glActiveTexture(unit);
-            if (DisplayListManager.getRecordMode() != DisplayListManager.RecordMode.COMPILE) {
+            if (execute) {
                 DirectGlExecutor.EXECUTOR.activeTexture(unit);
             }
         } finally {

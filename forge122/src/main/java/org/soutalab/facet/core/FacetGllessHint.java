@@ -2726,7 +2726,8 @@ public final class FacetGllessHint {
                 org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.popBindReportSuppression();
             }
         }
-        if (target != GL_READ_FRAMEBUFFER) {
+        if (target != GL_READ_FRAMEBUFFER
+                && org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.isValidFramebufferTarget(target)) {
             rawDrawFramebuffer = framebuffer;
         }
     }
