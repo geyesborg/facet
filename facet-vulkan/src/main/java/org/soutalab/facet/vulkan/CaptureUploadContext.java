@@ -395,6 +395,10 @@ public final class CaptureUploadContext implements TextureUploadContext {
                 vulkan.facet$rawTextureDeleted(name);
             }
         }
+        // Issue #6554: a deleted texture is no framebuffer's attachment any more - colour
+        // slots (including MRT) and depth, in both directions. The table's delete notify
+        // had no production caller, so a recycled name inherited a dead framebuffer's record.
+        FramebufferAttachmentTable.current().textureDeleted(name);
         int[] level0 = store().texLevels().get(texLevelKey(name, 0));
         if (level0 != null && level0[0] * level0[1] >= 1024 * 1024 && DELETED_LINES.getAndDecrement() > 0) {
             StringBuilder callers = new StringBuilder();
