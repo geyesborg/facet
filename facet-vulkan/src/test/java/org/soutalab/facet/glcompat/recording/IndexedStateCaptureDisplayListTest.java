@@ -48,8 +48,9 @@ class IndexedStateCaptureDisplayListTest {
     private static final int GL_BLEND_SRC_ALPHA = 0x80CB;
     private static final int GL_BLEND_DST_ALPHA = 0x80CA;
 
-    // Id no other test in this module compiles, so the shared static cache cannot collide.
+    // Ids no other test in this module compiles, so the shared static cache cannot collide.
     private static final int LIST_ID = 780220;
+    private static final int SECOND_LIST_ID = 780221;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -75,46 +76,79 @@ class IndexedStateCaptureDisplayListTest {
     @Test
     void capturedIndexedEnableIsCompiledNotExecutedAndAppliesOnCall() throws Exception {
         try {
+            // Scalar blend starts enabled so a compile-time glDisablei(GL_BLEND, 0)
+            // would visibly flip the scalar seats: #6886 broadcasts this scalar state
+            // to every unexceptional indexed slot at each excursion entry.
             resetProductionTracker();
             GLSMEnable.glDisable(GL_BLEND);
             GLSMEnable.glEnable(GL_BLEND);
             DirectGlCaptureEntry.setCapability(GL_BLEND, true);
-            DirectGlCaptureEntry.setCapabilityIndexed(GL_BLEND, 2, false);
             assertTrue(DirectGlCaptureEntry.sharedEnabledIndexed(GL_BLEND, 0), "premise: index 0 starts enabled");
-            assertFalse(DirectGlCaptureEntry.sharedEnabledIndexed(GL_BLEND, 2), "premise: index 2 starts disabled");
             assertTrue(NativeRasterState.current().blendEnabled(), "premise: scalar blend seat starts enabled");
             assertTrue(GLSMEnable.glIsEnabledi(GL_BLEND, 0), "premise: executor index 0 starts enabled");
-            assertFalse(GLSMEnable.glIsEnabledi(GL_BLEND, 2), "premise: executor index 2 starts disabled");
 
             DisplayListManager.glNewList(LIST_ID, GL_COMPILE);
             try {
                 call("glDisablei", GL_BLEND, 0);
-                call("glEnablei", GL_BLEND, 2);
             } finally {
                 DisplayListManager.glEndList();
             }
 
             assertTrue(DirectGlCaptureEntry.sharedEnabledIndexed(GL_BLEND, 0),
                     "compile must not execute captured glDisablei(GL_BLEND, 0)");
-            assertFalse(DirectGlCaptureEntry.sharedEnabledIndexed(GL_BLEND, 2),
-                    "compile must not execute captured glEnablei(GL_BLEND, 2)");
             assertTrue(NativeRasterState.current().blendEnabled(),
                     "compile must not move the scalar blend seat");
             assertTrue(GLSMEnable.glIsEnabledi(GL_BLEND, 0),
                     "compile must not execute the executor disable");
-            assertFalse(GLSMEnable.glIsEnabledi(GL_BLEND, 2),
-                    "compile must not execute the executor enable");
 
             DisplayListManager.glCallList(LIST_ID);
 
             assertFalse(DirectGlCaptureEntry.sharedEnabledIndexed(GL_BLEND, 0));
-            assertTrue(DirectGlCaptureEntry.sharedEnabledIndexed(GL_BLEND, 2));
             assertFalse(NativeRasterState.current().blendEnabled(),
                     "replay of the index-0 disable must move the scalar blend seat");
+            assertFalse(GLSMEnable.glIsEnabledi(GL_BLEND, 0));
+
+            // Scalar blend starts disabled so a compile-time glEnablei(GL_BLEND, 2)
+            // would visibly flip the broadcast index-2 slot: it must stay false at
+            // compile time, and replay must enable index 2 without moving scalar seats.
+            resetProductionTracker();
+            GLSMEnable.glDisable(GL_BLEND);
+            DirectGlCaptureEntry.setCapability(GL_BLEND, false);
+            assertFalse(DirectGlCaptureEntry.sharedEnabledIndexed(GL_BLEND, 0), "premise: index 0 starts disabled");
+            assertFalse(DirectGlCaptureEntry.sharedEnabledIndexed(GL_BLEND, 2), "premise: index 2 starts disabled");
+            assertFalse(NativeRasterState.current().blendEnabled(), "premise: scalar blend seat starts disabled");
+            assertFalse(GLSMEnable.glIsEnabledi(GL_BLEND, 0), "premise: executor index 0 starts disabled");
+            assertFalse(GLSMEnable.glIsEnabledi(GL_BLEND, 2), "premise: executor index 2 starts disabled");
+
+            DisplayListManager.glNewList(SECOND_LIST_ID, GL_COMPILE);
+            try {
+                call("glEnablei", GL_BLEND, 2);
+            } finally {
+                DisplayListManager.glEndList();
+            }
+
+            assertFalse(DirectGlCaptureEntry.sharedEnabledIndexed(GL_BLEND, 0),
+                    "compile must not move the scalar index-0 enable");
+            assertFalse(DirectGlCaptureEntry.sharedEnabledIndexed(GL_BLEND, 2),
+                    "compile must not execute captured glEnablei(GL_BLEND, 2)");
+            assertFalse(NativeRasterState.current().blendEnabled(),
+                    "compile must not move the scalar blend seat");
+            assertFalse(GLSMEnable.glIsEnabledi(GL_BLEND, 0),
+                    "compile must not move the scalar executor enable");
+            assertFalse(GLSMEnable.glIsEnabledi(GL_BLEND, 2),
+                    "compile must not execute the executor enable");
+
+            DisplayListManager.glCallList(SECOND_LIST_ID);
+
+            assertFalse(DirectGlCaptureEntry.sharedEnabledIndexed(GL_BLEND, 0));
+            assertTrue(DirectGlCaptureEntry.sharedEnabledIndexed(GL_BLEND, 2));
+            assertFalse(NativeRasterState.current().blendEnabled(),
+                    "replay of the index-2 enable must not move the scalar blend seat");
             assertFalse(GLSMEnable.glIsEnabledi(GL_BLEND, 0));
             assertTrue(GLSMEnable.glIsEnabledi(GL_BLEND, 2));
         } finally {
             DisplayListManager.glDeleteLists(LIST_ID, 1);
+            DisplayListManager.glDeleteLists(SECOND_LIST_ID, 1);
             GLSMEnable.glDisable(GL_BLEND);
             DirectGlCaptureEntry.setCapability(GL_BLEND, true);
             resetProductionTracker();
@@ -308,6 +342,8 @@ class IndexedStateCaptureDisplayListTest {
                     "the recorded indexed enable must replay");
             assertTrue(NativeRasterState.current().blendEnabled(),
                     "the recorded indexed enable must mirror on replay");
+            assertTrue(GLSMEnable.glIsEnabledi(GL_BLEND, 0),
+                    "the recorded indexed enable must replay on the executor");
         } finally {
             DisplayListManager.glDeleteLists(LIST_ID, 1);
             GLSMEnable.glDisable(GL_BLEND);
