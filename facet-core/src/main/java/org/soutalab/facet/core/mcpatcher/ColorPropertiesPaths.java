@@ -53,6 +53,18 @@ public final class ColorPropertiesPaths {
         if (third < 0 || path.indexOf('/', third + 1) >= 0) {
             return false;
         }
+        // The namespace segment must name a namespace: an empty, "." or
+        // ".." segment is not assets/<namespace>/..., and accepting it
+        // would hand the palette loader a directory outside (or with no)
+        // namespace for exact pack-source lookup.
+        int namespaceLength = second - first - 1;
+        if (namespaceLength == 0
+                || (namespaceLength == 1 && path.charAt(first + 1) == '.')
+                || (namespaceLength == 2
+                        && path.charAt(first + 1) == '.'
+                        && path.charAt(first + 2) == '.')) {
+            return false;
+        }
         return asciiEqualsIgnoreCase(path, 0, first, "assets")
                 && (asciiEqualsIgnoreCase(path, second + 1, third, "mcpatcher")
                         || asciiEqualsIgnoreCase(path, second + 1, third, "optifine"))
