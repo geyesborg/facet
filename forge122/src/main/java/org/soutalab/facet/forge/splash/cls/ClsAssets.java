@@ -26,7 +26,6 @@ final class ClsAssets {
     private static final long MAX_PIXELS = 16L * 1024 * 1024;
     static final String NAMESPACE = "customloadingscreen";
     static final String DEFAULT_FONT = "minecraft:textures/font/ascii.png";
-    private static final Pattern LINE_SEPARATOR = Pattern.compile("\\R");
     private static final Pattern ID_SEPARATOR = Pattern.compile(":");
     private static final Pattern NAMESPACE_NAME = Pattern.compile("[a-z0-9_.-]+");
 
@@ -45,23 +44,52 @@ final class ClsAssets {
         this.defaults = defaults;
         byte[] options = read(game.resolve("options.txt"), MAX_TEXT_BYTES);
         if (options == null) return;
-        for (String line : LINE_SEPARATOR.split(new String(options, StandardCharsets.UTF_8))) {
-            if (!line.startsWith("resourcePacks:")) continue;
-            try {
-                JsonArray names = ClsScreen.readJson(line.substring("resourcePacks:".length())).getAsJsonArray();
-                for (var name : names) {
-                    String fileName = name.getAsString();
-                    // Options carried from 1.13+ store file/<name>; vanilla 1.12.2 stores the bare name.
-                    if (fileName.startsWith("file/")) fileName = fileName.substring("file/".length());
-                    if (safe(fileName) && fileName.indexOf('/') < 0) packs.add(game.resolve("resourcepacks").resolve(fileName));
-                    if (packs.size() == 128) break;
-                }
-                Collections.reverse(packs); // Minecraft lists enabled packs from lowest to highest priority.
-            } catch (IOException | RuntimeException ignored) {
-                packs.clear();
+        String resourcePacks = resourcePacksJson(new String(options, StandardCharsets.UTF_8));
+        if (resourcePacks == null) return;
+        try {
+            JsonArray names = ClsScreen.readJson(resourcePacks).getAsJsonArray();
+            for (var name : names) {
+                String fileName = name.getAsString();
+                // Options carried from 1.13+ store file/<name>; vanilla 1.12.2 stores the bare name.
+                if (fileName.startsWith("file/")) fileName = fileName.substring("file/".length());
+                if (safe(fileName) && fileName.indexOf('/') < 0) packs.add(game.resolve("resourcepacks").resolve(fileName));
+                if (packs.size() == 128) break;
             }
-            break;
+            Collections.reverse(packs); // Minecraft lists enabled packs from lowest to highest priority.
+        } catch (IOException | RuntimeException ignored) {
+            packs.clear();
         }
+    }
+
+    /**
+     * The text after {@code resourcePacks:} on the first options line that
+     * starts with it, or {@code null} when no line does. Lines are scanned
+     * by bounds in the options text instead of splitting the whole file
+     * into a line array with a copy per line, when only that one line is
+     * ever read; only its remainder is copied out. Line breaks rule as
+     * the {@code \R} split did: CR, LF, CRLF as one break, VT, FF, NEL,
+     * LS and PS each end a line, and a leading space or a longer key
+     * keeps a line from matching, exactly as the starts-with check did.
+     */
+    static String resourcePacksJson(String options) {
+        String prefix = "resourcePacks:";
+        int start = 0;
+        while (true) {
+            int end = start;
+            while (end < options.length() && !isLineBreak(options.charAt(end))) end++;
+            if (end - start >= prefix.length() && options.startsWith(prefix, start)) {
+                return options.substring(start + prefix.length(), end);
+            }
+            if (end >= options.length()) return null;
+            // CRLF is one break, not a break and an empty line.
+            start = options.charAt(end) == '\r' && end + 1 < options.length()
+                    && options.charAt(end + 1) == '\n' ? end + 2 : end + 1;
+        }
+    }
+
+    private static boolean isLineBreak(char c) {
+        return c == '\n' || c == '\r' || c == '\u000b' || c == '\f'
+                || c == '\u0085' || c == '\u2028' || c == '\u2029';
     }
 
     String config(String path) throws IOException {
