@@ -1,8 +1,12 @@
 package org.soutalab.facet.vulkan.pack;
 
 import org.junit.jupiter.api.Test;
+import org.lwjgl.vulkan.VkDevice;
 import org.soutalab.facet.core.shader.DepthCompareOp;
+import org.soutalab.facet.vulkan.TestInstances;
+import org.soutalab.facet.vulkan.VulkanContext;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
@@ -66,6 +70,16 @@ class PackPipelineFactoryCloseContractTest {
         } catch (ReflectiveOperationException failure) {
             throw new AssertionError(failure);
         }
+    }
+
+    private static VulkanContext deviceContext() throws Exception {
+        Constructor<VulkanContext> constructor = VulkanContext.class.getDeclaredConstructor();
+        constructor.setAccessible(true);
+        VulkanContext context = constructor.newInstance();
+        Field device = VulkanContext.class.getDeclaredField("device");
+        device.setAccessible(true);
+        device.set(context, TestInstances.allocate(VkDevice.class));
+        return context;
     }
 
     @Test
@@ -203,5 +217,170 @@ class PackPipelineFactoryCloseContractTest {
         assertEquals(0, creationLockCount(factory));
         assertThrows(IllegalStateException.class,
                 () -> factory.shaderModule(new int[] {0x07230203, 7}));
+    }
+
+    @Test
+    void throwingDestroyersStillDestroyTheRestAndRunDrainedCallbacks() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        List<Long> attemptedPipelines = new CopyOnWriteArrayList<>();
+        List<Long> attemptedModules = new CopyOnWriteArrayList<>();
+        PackPipelineFactory factory = new PackPipelineFactory(null,
+                request -> {
+                    if (!"late".equals(request.cacheKey())) {
+                        return "first".equals(request.cacheKey()) ? 0x1001L : 0x1002L;
+                    }
+                    entered.countDown();
+                    awaitUninterruptibly(release);
+                    return 0x1003L;
+                },
+                words -> words[1] == 1 ? 0x2001L : 0x2002L,
+                handle -> {
+                    attemptedPipelines.add(handle);
+                    if (handle == 0x1001L) {
+                        throw new RuntimeException("pipeline destroy failed");
+                    }
+                },
+                handle -> {
+                    attemptedModules.add(handle);
+                    if (handle == 0x2001L) {
+                        throw new AssertionError("module destroy failed");
+                    }
+                },
+                0L);
+
+        assertEquals(0x1001L, factory.graphicsPipeline(request("first")));
+        assertEquals(0x1002L, factory.graphicsPipeline(request("second")));
+        assertEquals(0x2001L, factory.shaderModule(new int[] {0x07230203, 1}));
+        assertEquals(0x2002L, factory.shaderModule(new int[] {0x07230203, 2}));
+
+        assertTrue(factory.prewarmGraphicsPipeline(request("late")));
+        assertTrue(entered.await(5, TimeUnit.SECONDS));
+        assertFalse(factory.closeAndReportDrained());
+
+        CountDownLatch callbackRan = new CountDownLatch(1);
+        factory.whenCreationsDrained(callbackRan::countDown);
+
+        release.countDown();
+        assertTrue(callbackRan.await(5, TimeUnit.SECONDS),
+                "a throwing destroyer must not skip the drained callbacks");
+        assertEquals(3, attemptedPipelines.size(),
+                "every retired pipeline must be attempted even after one throws: " + attemptedPipelines);
+        assertTrue(attemptedPipelines.containsAll(List.of(0x1001L, 0x1002L, 0x1003L)));
+        assertEquals(2, attemptedModules.size(),
+                "every retired module must be attempted even after one throws: " + attemptedModules);
+        assertTrue(attemptedModules.containsAll(List.of(0x2001L, 0x2002L)));
+    }
+
+    @Test
+    void deferredDrainIsSerializedWithDeviceTeardown() throws Exception {
+        VulkanContext context = deviceContext();
+        CountDownLatch compileEntered = new CountDownLatch(1);
+        CountDownLatch releaseCompile = new CountDownLatch(1);
+        CountDownLatch destroyEntered = new CountDownLatch(1);
+        CountDownLatch releaseDestroy = new CountDownLatch(1);
+        CountDownLatch callbackRan = new CountDownLatch(1);
+        List<String> events = new CopyOnWriteArrayList<>();
+        PackPipelineFactory factory = new PackPipelineFactory(context,
+                request -> {
+                    if ("blocked".equals(request.cacheKey())) {
+                        compileEntered.countDown();
+                        awaitUninterruptibly(releaseCompile);
+                        return LATE_PIPELINE;
+                    }
+                    return CACHED_PIPELINE;
+                },
+                words -> MODULE_HANDLE,
+                handle -> {
+                    events.add("pipeline-destroy-enter:" + handle);
+                    destroyEntered.countDown();
+                    awaitUninterruptibly(releaseDestroy);
+                    events.add("pipeline-destroyed:" + handle);
+                },
+                handle -> events.add("module-destroyed:" + handle),
+                0L);
+
+        assertEquals(CACHED_PIPELINE, factory.graphicsPipeline(request("cached")));
+        assertTrue(factory.prewarmGraphicsPipeline(request("blocked")));
+        assertTrue(compileEntered.await(5, TimeUnit.SECONDS));
+        assertFalse(factory.closeAndReportDrained());
+        factory.whenCreationsDrained(callbackRan::countDown);
+        releaseCompile.countDown();
+        assertTrue(destroyEntered.await(5, TimeUnit.SECONDS),
+                "the deferred drain must reach the pipeline destroyer");
+
+        CountDownLatch teardownStarted = new CountDownLatch(1);
+        CountDownLatch deviceDestroyed = new CountDownLatch(1);
+        Thread deviceTeardown = new Thread(() -> {
+            teardownStarted.countDown();
+            assertTrue(context.facet$destroyDevice(device -> {
+                events.add("device-destroyed");
+                deviceDestroyed.countDown();
+            }));
+        }, "pack-device-teardown-test");
+        deviceTeardown.start();
+        assertTrue(teardownStarted.await(5, TimeUnit.SECONDS));
+        assertFalse(deviceDestroyed.await(100, TimeUnit.MILLISECONDS),
+                "device teardown must wait for an in-flight deferred destroyer");
+
+        releaseDestroy.countDown();
+        deviceTeardown.join(5_000L);
+        assertFalse(deviceTeardown.isAlive());
+        assertTrue(callbackRan.await(5, TimeUnit.SECONDS));
+        int destroyedIndex = events.indexOf("pipeline-destroyed:" + CACHED_PIPELINE);
+        int deviceIndex = events.indexOf("device-destroyed");
+        assertTrue(destroyedIndex >= 0, "the deferred drain must destroy the cached pipeline: " + events);
+        assertTrue(deviceIndex > destroyedIndex,
+                "the deferred drain must complete before device destruction: " + events);
+    }
+
+    @Test
+    void deferredTeardownIsSkippedOnceDeviceTeardownHasStarted() throws Exception {
+        VulkanContext context = deviceContext();
+        CountDownLatch compileEntered = new CountDownLatch(1);
+        CountDownLatch releaseCompile = new CountDownLatch(1);
+        List<Long> destroyed = new CopyOnWriteArrayList<>();
+        List<String> events = new CopyOnWriteArrayList<>();
+        PackPipelineFactory factory = new PackPipelineFactory(context,
+                request -> {
+                    if ("blocked".equals(request.cacheKey())) {
+                        compileEntered.countDown();
+                        awaitUninterruptibly(releaseCompile);
+                        return LATE_PIPELINE;
+                    }
+                    return CACHED_PIPELINE;
+                },
+                words -> MODULE_HANDLE,
+                destroyed::add,
+                destroyed::add,
+                0L);
+
+        assertEquals(CACHED_PIPELINE, factory.graphicsPipeline(request("cached")));
+        assertTrue(factory.prewarmGraphicsPipeline(request("blocked")));
+        assertTrue(compileEntered.await(5, TimeUnit.SECONDS));
+        assertFalse(factory.closeAndReportDrained());
+        CountDownLatch drained = new CountDownLatch(1);
+        factory.whenCreationsDrained(() -> {
+            boolean ran = context.facet$runWhileDeviceLive(() -> events.add("descriptors-closed"));
+            events.add(ran ? "descriptors-live" : "descriptors-skipped");
+            drained.countDown();
+        });
+
+        assertTrue(context.facet$destroyDevice(device -> events.add("device-destroyed")));
+        releaseCompile.countDown();
+        assertTrue(drained.await(5, TimeUnit.SECONDS));
+        assertTrue(destroyed.isEmpty(),
+                "deferred handle destruction must not run against a destroyed device: " + destroyed);
+        assertEquals(List.of("device-destroyed", "descriptors-skipped"), events);
+    }
+
+    @Test
+    void registeredTeardownDrainsRunBeforeDeviceDestructionAndGuardRejectsLateWork() throws Exception {
+        VulkanContext context = deviceContext();
+        List<String> events = new CopyOnWriteArrayList<>();
+        context.facet$registerDeviceTeardownDrain(() -> events.add("factory-drain"));
+        assertTrue(context.facet$destroyDevice(device -> events.add("device-destroyed")));
+        assertFalse(context.facet$runWhileDeviceLive(() -> events.add("late-device-use")));
+        assertEquals(List.of("factory-drain", "device-destroyed"), events);
     }
 }

@@ -197,7 +197,26 @@ public final class VulkanContext {
      * for the native path and tied the GL-less path to Linux fd semantics it never uses.
      */
     private boolean interopPath;
-    private VkDevice device;
+    private volatile VkDevice device;
+    /**
+     * Serialises deferred device-bound destruction (pack pipeline/module handles,
+     * the executor's deferred descriptor teardown) with the final vkDestroyDevice:
+     * deferred work runs under this lock only while the device is live, and
+     * {@link #delete()} takes the same lock to mark teardown started and destroy the
+     * device. Without it a worker that wakes from a prewarm compile after the bounded
+     * close wait could call vkDestroyPipeline/vkDestroyDescriptorPool against a dying
+     * or destroyed device.
+     */
+    private final Object deviceTeardownLock = new Object();
+    /** Set under {@link #deviceTeardownLock} once final device destruction has begun. */
+    private boolean deviceTeardownStarted;
+    /**
+     * Deferred-teardown owners (pack pipeline factories) whose pending destruction
+     * {@link #delete()} drains before the final vkDestroyDevice, while the device is
+     * still alive. Entries leave the list as soon as their owner has nothing deferred.
+     */
+    private final java.util.concurrent.CopyOnWriteArrayList<Runnable> deviceTeardownDrains =
+            new java.util.concurrent.CopyOnWriteArrayList<Runnable>();
     /**
      * The one shared quad index buffer every immediate quad draw addresses (Stage 5 slice S5-0).
      * Created once at the end of {@link #initialize}, before the first frame whose batches can
@@ -5577,6 +5596,89 @@ public final class VulkanContext {
     }
 
     /**
+     * Registers a deferred-teardown owner that {@link #delete()} asks to drain before the final
+     * device destruction. A factory whose prewarm compile is still active when close times out
+     * registers here so its retired handles and the executor's descriptor layouts are released
+     * (or the attempt skipped) while the device is still alive.
+     */
+    public void facet$registerDeviceTeardownDrain(Runnable drain) {
+        if (drain == null) {
+            throw new IllegalArgumentException("drain must not be null");
+        }
+        deviceTeardownDrains.addIfAbsent(drain);
+    }
+
+    /** Removes a drain registered with {@link #facet$registerDeviceTeardownDrain(Runnable)}. */
+    public void facet$unregisterDeviceTeardownDrain(Runnable drain) {
+        if (drain != null) {
+            deviceTeardownDrains.remove(drain);
+        }
+    }
+
+    /**
+     * Runs {@code action} only while the logical device is live, under the lock
+     * {@link #delete()} holds across the final vkDestroyDevice. Deferred destruction therefore
+     * either completes before the device is destroyed or is skipped once teardown has started;
+     * it can never run against a dying or destroyed device.
+     * <p>
+     * {@return true when the action ran, false when the device was already gone}
+     */
+    public boolean facet$runWhileDeviceLive(java.util.function.Consumer<VkDevice> action) {
+        if (action == null) {
+            throw new NullPointerException("action");
+        }
+        synchronized (deviceTeardownLock) {
+            if (deviceTeardownStarted || deviceLost || this.device == null) {
+                return false;
+            }
+            action.accept(this.device);
+            return true;
+        }
+    }
+
+    /** {@link #facet$runWhileDeviceLive(java.util.function.Consumer)} for actions that read {@link #device()}. */
+    public boolean facet$runWhileDeviceLive(Runnable action) {
+        if (action == null) {
+            throw new NullPointerException("action");
+        }
+        return facet$runWhileDeviceLive(ignored -> action.run());
+    }
+
+    /**
+     * Drains registered deferred-teardown owners, then destroys the logical device through
+     * {@code nativeDestroyer} while holding the device-use guard, and clears the device
+     * reference. {@link #delete()} passes the native vkDestroyDevice; public so device-free
+     * tests can drive the same ordering with a recording destroyer.
+     * <p>
+     * {@return true when a device was destroyed, false when there was none left}
+     */
+    public boolean facet$destroyDevice(java.util.function.Consumer<VkDevice> nativeDestroyer) {
+        if (nativeDestroyer == null) {
+            throw new NullPointerException("nativeDestroyer");
+        }
+        for (Runnable drain : deviceTeardownDrains) {
+            try {
+                drain.run();
+            } catch (RuntimeException | Error failure) {
+                System.err.println("[Facet] deferred device teardown drain failed: " + failure);
+            }
+        }
+        synchronized (deviceTeardownLock) {
+            deviceTeardownStarted = true;
+            VkDevice live = this.device;
+            if (live == null) {
+                return false;
+            }
+            try {
+                nativeDestroyer.accept(live);
+            } finally {
+                this.device = null;
+            }
+            return true;
+        }
+    }
+
+    /**
      * Destroys the command pool, the staging buffer, the device and the instance. Safe to call more than once, and
      * safe to call on a context whose creation failed halfway through.
      * <p>
@@ -5855,8 +5957,9 @@ public final class VulkanContext {
                 this.frameTimeline.delete();
                 this.frameTimeline = null;
             }
-            vkDestroyDevice(this.device, null);
-            this.device = null;
+            facet$destroyDevice(ignored -> {
+                vkDestroyDevice(this.device, null);
+            });
         }
         this.queue = null;
         this.physicalDevice = null;

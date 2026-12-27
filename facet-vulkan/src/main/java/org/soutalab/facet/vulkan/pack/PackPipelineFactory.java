@@ -340,7 +340,7 @@ final class PackPipelineFactory implements AutoCloseable {
     private volatile boolean closed;
     private int activeCreations;
     private boolean destroying;
-    private long closeDeviceAddress;
+    private final Runnable deviceTeardownHook;
     private final List<Long> pendingDestroyPipelines = new ArrayList<>();
     private final List<Long> pendingDestroyModules = new ArrayList<>();
     private final List<Runnable> drainedCallbacks = new ArrayList<>();
@@ -389,6 +389,12 @@ final class PackPipelineFactory implements AutoCloseable {
                 ? shaderModuleDestroyer
                 : this::destroyShaderModule;
         this.closeWaitMillis = Math.max(0L, closeWaitMillis);
+        if (context != null) {
+            this.deviceTeardownHook = this::drainBeforeDeviceTeardown;
+            context.facet$registerDeviceTeardownDrain(this.deviceTeardownHook);
+        } else {
+            this.deviceTeardownHook = null;
+        }
     }
 
     /** {@return whether {@code format} is one of the Vulkan depth/stencil formats} */
@@ -816,6 +822,7 @@ final class PackPipelineFactory implements AutoCloseable {
             List<Long> moduleBatch = null;
             List<Runnable> callbacks = null;
             boolean destroyNext = false;
+            boolean idle = false;
             synchronized (lifecycleLock) {
                 if (!closed || activeCreations > 0 || destroying) {
                     return;
@@ -832,16 +839,32 @@ final class PackPipelineFactory implements AutoCloseable {
                     drainedCallbacks.clear();
                 } else {
                     lifecycleLock.notifyAll();
-                    return;
+                    idle = true;
                 }
+            }
+            if (idle) {
+                unregisterDeviceTeardownIfIdle();
+                return;
             }
             if (destroyNext) {
                 try {
                     for (long pipeline : pipelineBatch) {
-                        pipelineDestroyer.destroy(pipeline);
+                        try {
+                            destroyRetired(pipelineDestroyer, pipeline);
+                        } catch (RuntimeException | Error failure) {
+                            // One handle failing to destroy must not forget the rest of the
+                            // batch or skip the drained callbacks that follow it.
+                            System.err.println("[Facet] retired pack pipeline could not be destroyed: "
+                                    + failure);
+                        }
                     }
                     for (long module : moduleBatch) {
-                        shaderModuleDestroyer.destroy(module);
+                        try {
+                            destroyRetired(shaderModuleDestroyer, module);
+                        } catch (RuntimeException | Error failure) {
+                            System.err.println("[Facet] retired pack shader module could not be destroyed: "
+                                    + failure);
+                        }
                     }
                 } finally {
                     synchronized (lifecycleLock) {
@@ -858,6 +881,47 @@ final class PackPipelineFactory implements AutoCloseable {
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * Destroys one retired handle through its destroyer. With a live context the
+     * call runs under the context's device-use guard, which {@link VulkanContext#delete()}
+     * also holds across the final vkDestroyDevice: the destroyer either completes
+     * before the device is destroyed or is skipped once device teardown has begun.
+     */
+    private void destroyRetired(HandleDestroyer destroyer, long handle) {
+        if (context == null) {
+            destroyer.destroy(handle);
+            return;
+        }
+        context.facet$runWhileDeviceLive(() -> destroyer.destroy(handle));
+    }
+
+    /**
+     * Runs at the head of device destruction (via the drain registered with the
+     * context): drains anything retired whose creations have already finished, so
+     * handles and the executor's descriptor layouts are released while the device
+     * is still alive. A creation still running cannot be waited for here; the
+     * context's device-use guard serialises its eventual deferred teardown with
+     * device destruction instead.
+     */
+    private void drainBeforeDeviceTeardown() {
+        drainPendingDestruction();
+    }
+
+    private void unregisterDeviceTeardownIfIdle() {
+        if (context == null || deviceTeardownHook == null) {
+            return;
+        }
+        boolean idle;
+        synchronized (lifecycleLock) {
+            idle = activeCreations == 0 && !destroying
+                    && pendingDestroyPipelines.isEmpty() && pendingDestroyModules.isEmpty()
+                    && drainedCallbacks.isEmpty();
+        }
+        if (idle) {
+            context.facet$unregisterDeviceTeardownDrain(deviceTeardownHook);
         }
     }
 
@@ -1427,8 +1491,6 @@ final class PackPipelineFactory implements AutoCloseable {
         synchronized (lifecycleLock) {
             if (!closed) {
                 closed = true;
-                VkDevice device = context == null ? null : context.device();
-                closeDeviceAddress = device == null ? 0L : device.address();
                 pendingDestroyPipelines.addAll(pipelines.values());
                 pipelines.clear();
                 pendingDestroyModules.addAll(shaderModules.values());
@@ -1446,12 +1508,14 @@ final class PackPipelineFactory implements AutoCloseable {
         long deadline = System.nanoTime()
                 + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(closeWaitMillis);
         boolean interrupted = false;
+        boolean drained = false;
         synchronized (lifecycleLock) {
             while (true) {
                 boolean idle = activeCreations == 0 && !destroying
                         && pendingDestroyPipelines.isEmpty() && pendingDestroyModules.isEmpty();
                 if (idle) {
-                    return true;
+                    drained = true;
+                    break;
                 }
                 long remaining = deadline - System.nanoTime();
                 if (remaining <= 0L) {
@@ -1468,29 +1532,21 @@ final class PackPipelineFactory implements AutoCloseable {
         if (interrupted) {
             Thread.currentThread().interrupt();
         }
-        return false;
-    }
-
-    private VkDevice liveDeviceAtClose() {
-        if (context == null || closeDeviceAddress == 0L) {
-            return null;
+        if (drained) {
+            unregisterDeviceTeardownIfIdle();
         }
-        VkDevice device = context.device();
-        if (device == null || device.address() != closeDeviceAddress) {
-            return null;
-        }
-        return device;
+        return drained;
     }
 
     private void destroyPipeline(long pipeline) {
-        VkDevice device = liveDeviceAtClose();
+        VkDevice device = context == null ? null : context.device();
         if (device != null) {
             vkDestroyPipeline(device, pipeline, null);
         }
     }
 
     private void destroyShaderModule(long module) {
-        VkDevice device = liveDeviceAtClose();
+        VkDevice device = context == null ? null : context.device();
         if (device != null) {
             vkDestroyShaderModule(device, module, null);
         }

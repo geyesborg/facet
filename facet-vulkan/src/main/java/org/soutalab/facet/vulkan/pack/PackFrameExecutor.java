@@ -8663,13 +8663,14 @@ public final class PackFrameExecutor implements AutoCloseable {
         // underneath the worker.
         boolean descriptorsSafeToClose = pipelines.closeAndReportDrained();
         if (descriptorsSafeToClose) {
-            descriptors.close();
+            context.facet$runWhileDeviceLive(descriptors::close);
         } else {
-            pipelines.whenCreationsDrained(() -> {
-                if (context.device() != null) {
-                    descriptors.close();
-                }
-            });
+            // Deferred until the prewarm compile drains, then run under the context's
+            // device-use guard: context teardown may destroy the device first, in which
+            // case the context's descriptor pools and layouts die with it and this close
+            // must be skipped rather than run against a dead device.
+            pipelines.whenCreationsDrained(() ->
+                    context.facet$runWhileDeviceLive(descriptors::close));
         }
         mainDepthSeed.close();
         bilateralUpsampler.close();
