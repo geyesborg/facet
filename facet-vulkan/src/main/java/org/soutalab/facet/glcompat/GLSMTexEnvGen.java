@@ -134,8 +134,9 @@ public final class GLSMTexEnvGen {
             if (!isCachingEnabled()) return;
             if (pname == GL11.GL_TEXTURE_GEN_MODE) {
                 final int unit = ctx().activeTextureUnit.getValue();
-                ctx().textures.getTexGenState(unit).setMode(coord, param);
-                ctx().texGenGeneration++;
+                if (ctx().textures.getTexGenState(unit).setMode(coord, param)) {
+                    ctx().texGenGeneration++;
+                }
             }
         }
 
@@ -156,8 +157,9 @@ public final class GLSMTexEnvGen {
             final int pos = params.position();
             switch (pname) {
                 case GL11.GL_TEXTURE_GEN_MODE -> {
-                    texGenState.setMode(coord, (int) params.get(pos));
-                    ctx().texGenGeneration++;
+                    if (texGenState.setMode(coord, (int) params.get(pos))) {
+                        ctx().texGenGeneration++;
+                    }
                 }
                 case GL11.GL_OBJECT_PLANE -> {
                     texGenTempPlane[0] = params.get(pos);
@@ -190,8 +192,9 @@ public final class GLSMTexEnvGen {
             final var texGenState = ctx().textures.getTexGenState(unit);
             switch (pname) {
                 case GL11.GL_TEXTURE_GEN_MODE -> {
-                    texGenState.setMode(coord, (int) params.get(pos));
-                    ctx().texGenGeneration++;
+                    if (texGenState.setMode(coord, (int) params.get(pos))) {
+                        ctx().texGenGeneration++;
+                    }
                 }
                 case GL11.GL_OBJECT_PLANE -> {
                     texGenState.setObjectPlane(coord, texGenTempPlane);
@@ -209,8 +212,9 @@ public final class GLSMTexEnvGen {
             if (!isCachingEnabled()) return;
             if (pname == GL11.GL_TEXTURE_GEN_MODE) {
                 final int unit = ctx().activeTextureUnit.getValue();
-                ctx().textures.getTexGenState(unit).setMode(coord, params.get(params.position()));
-                ctx().texGenGeneration++;
+                if (ctx().textures.getTexGenState(unit).setMode(coord, params.get(params.position()))) {
+                    ctx().texGenGeneration++;
+                }
             }
         }
 
