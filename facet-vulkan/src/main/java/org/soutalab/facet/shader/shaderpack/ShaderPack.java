@@ -61,7 +61,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.function.Function;
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -72,13 +71,41 @@ public class ShaderPack {
 	// either bound fails that texture's metadata like any other unreadable file.
 	static final int MAX_MCMETA_BYTES = 1 << 20;
 	static final int MAX_MCMETA_DEPTH = 64;
-	// Legacy dimension folders (world0, world-1, WORLD1, ...). Compiled once:
-	// the folder scan tests every directory entry in the pack root, and
-	// String.matches recompiled this constant pattern for each one.
-	static final Pattern LEGACY_WORLD_FOLDER_PATTERN = Pattern.compile("(?i)world-?\\d+");
-
+	// Legacy dimension folders (world0, world-1, WORLD1, ...). The folder
+	// scan tests every directory entry in the pack root, so the name is
+	// scanned in place instead of running a regex Matcher per entry. The
+	// ruling is exactly the old pattern (?i)world-?\\d+ whole-name:
+	// ASCII case-insensitive "world", an optional single '-', then one or
+	// more ASCII digits and nothing else.
 	static boolean isLegacyWorldFolder(String name) {
-		return LEGACY_WORLD_FOLDER_PATTERN.matcher(name).matches();
+		int length = name.length();
+		if (length < 6) {
+			return false;
+		}
+		String word = "world";
+		for (int i = 0; i < word.length(); i++) {
+			char c = name.charAt(i);
+			if (c >= 'A' && c <= 'Z') {
+				c += 'a' - 'A';
+			}
+			if (c != word.charAt(i)) {
+				return false;
+			}
+		}
+		int i = word.length();
+		if (name.charAt(i) == '-') {
+			i++;
+		}
+		if (i >= length) {
+			return false;
+		}
+		for (; i < length; i++) {
+			char c = name.charAt(i);
+			if (c < '0' || c > '9') {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	private static final Set<String> PINNED_DIMENSIONS = Set.of(

@@ -2,23 +2,16 @@ package org.soutalab.facet.shader.shaderpack;
 
 import org.junit.jupiter.api.Test;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The legacy dimension-folder scan tests every directory entry in the pack
- * root against one constant pattern, compiled once instead of per entry
- * through {@code String.matches}. The ruling is exactly the old inline
- * regex: case-insensitive {@code world}, an optional single {@code -}, then
- * one or more ASCII digits, whole name only.
+ * root by scanning the name in place. The ruling is exactly the old
+ * pattern: case-insensitive {@code world}, an optional single {@code -},
+ * then one or more ASCII digits, whole name only.
  */
 class ShaderPackLegacyWorldFolderPatternContractTest {
-
-    @Test
-    void sharedPatternKeepsTheOldRegexText() {
-        assertEquals("(?i)world-?\\d+", ShaderPack.LEGACY_WORLD_FOLDER_PATTERN.pattern());
-    }
 
     @Test
     void legacyWorldFoldersMatchInAnyCase() {
