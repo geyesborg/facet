@@ -92,6 +92,18 @@ public final class CommandBufferExecutor {
                     GLSMEnable.glDisable(memGetInt(ptr));
                     ptr += 4;
                 }
+                case GLCommand.ENABLE_I -> {
+                    final int cap = memGetInt(ptr);
+                    final int index = memGetInt(ptr + 4);
+                    ptr += 8;
+                    GLSMEnable.glEnablei(cap, index);
+                }
+                case GLCommand.DISABLE_I -> {
+                    final int cap = memGetInt(ptr);
+                    final int index = memGetInt(ptr + 4);
+                    ptr += 8;
+                    GLSMEnable.glDisablei(cap, index);
+                }
                 case GLCommand.CLEAR -> {
                     GLSMFramebuffer.glClear(memGetInt(ptr));
                     ptr += 4;
@@ -261,6 +273,15 @@ public final class CommandBufferExecutor {
                         GLSMBlend.glBlendEquationSeparate(modeRgb, modeAlpha);
                     }
                 }
+                case GLCommand.BLEND_FUNC_SEPARATE_I -> {
+                    final int buf = memGetInt(ptr);
+                    final int srcRgb = memGetInt(ptr + 4);
+                    final int dstRgb = memGetInt(ptr + 8);
+                    final int srcAlpha = memGetInt(ptr + 12);
+                    final int dstAlpha = memGetInt(ptr + 16);
+                    ptr += 20;
+                    GLSMBlend.glBlendFuncSeparatei(buf, srcRgb, dstRgb, srcAlpha, dstAlpha);
+                }
                 case GLCommand.PIXEL_STORE_I -> {
                     final int pname = memGetInt(ptr);
                     final int param = memGetInt(ptr + 4);
@@ -288,6 +309,15 @@ public final class CommandBufferExecutor {
                     final boolean a = memGetInt(ptr + 12) != 0;
                     ptr += 16;
                     GLSMBlend.glColorMask(r, g, b, a);
+                }
+                case GLCommand.COLOR_MASK_I -> {
+                    final int index = memGetInt(ptr);
+                    final boolean r = memGetInt(ptr + 4) != 0;
+                    final boolean g = memGetInt(ptr + 8) != 0;
+                    final boolean b = memGetInt(ptr + 12) != 0;
+                    final boolean a = memGetInt(ptr + 16) != 0;
+                    ptr += 20;
+                    GLSMBlend.glColorMaski(index, r, g, b, a);
                 }
                 case GLCommand.STENCIL_FUNC_SEPARATE -> {
                     final int face = memGetInt(ptr);

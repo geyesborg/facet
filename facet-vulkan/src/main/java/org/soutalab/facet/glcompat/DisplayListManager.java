@@ -290,6 +290,18 @@ public final class DisplayListManager {
         currentRecorder.recordDisable(cap);
     }
 
+    public static void recordEnablei(int cap, int index) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordEnablei(cap, index);
+    }
+
+    public static void recordDisablei(int cap, int index) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordDisablei(cap, index);
+    }
+
     // Clear commands don't affect subsequent draws, just clear buffers.
 
     public static void recordClear(int mask) {
@@ -339,6 +351,12 @@ public final class DisplayListManager {
         currentRecorder.recordColorMask(r, g, b, a);
     }
 
+    public static void recordColorMaski(int index, boolean r, boolean g, boolean b, boolean a) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordColorMaski(index, r, g, b, a);
+    }
+
     public static void recordDepthMask(boolean flag) {
         if (currentRecorder == null) return;
         drawBarrier();
@@ -361,6 +379,12 @@ public final class DisplayListManager {
         if (currentRecorder == null) return;
         drawBarrier();
         currentRecorder.recordBlendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha);
+    }
+
+    public static void recordBlendFuncSeparatei(int buf, int srcRgb, int dstRgb, int srcAlpha, int dstAlpha) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordBlendFuncSeparatei(buf, srcRgb, dstRgb, srcAlpha, dstAlpha);
     }
 
     public static void recordBlendEquation(int modeRgb, int modeAlpha) {
