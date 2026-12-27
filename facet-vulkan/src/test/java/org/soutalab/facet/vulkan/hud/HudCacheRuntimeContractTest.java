@@ -6,7 +6,11 @@ import org.junit.jupiter.api.Test;
 import org.soutalab.facet.vulkan.hal.TransientAttachmentSlab;
 
 import com.sun.management.ThreadMXBean;
+import java.io.IOException;
 import java.lang.management.ManagementFactory;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -740,6 +744,88 @@ class HudCacheRuntimeContractTest {
         return target;
     }
 
+    /** Recording slab backing: counts the segments freed when the slab closes. */
+    private static final class RecordingSlabBacking implements TransientAttachmentSlab.Backing {
+        final List<Long> frees = new ArrayList<>();
+        private long next = 0x1000L;
+
+        @Override
+        public long allocate(long bytes) {
+            long handle = this.next;
+            this.next += 0x1000L;
+            return handle;
+        }
+
+        @Override
+        public void free(long handle) {
+            this.frees.add(handle);
+        }
+    }
+
+    /** Recording image backing: tracks destroys and can hold releases retired until the GPU is done. */
+    private static final class RecordingTargetBacking implements HudCacheTarget.Backing {
+        final List<String> calls = new ArrayList<>();
+        List<Runnable> retired;
+        private long next = 1L;
+        private int lastWidth;
+        private int lastHeight;
+
+        @Override
+        public long createImage(int format, int width, int height, boolean depth) {
+            this.lastWidth = width;
+            this.lastHeight = height;
+            return this.next++;
+        }
+
+        @Override
+        public long createView(long image, int format, boolean depth) {
+            return 1000L + image;
+        }
+
+        @Override
+        public void destroyView(long view) {
+            this.calls.add("destroyView");
+        }
+
+        @Override
+        public void destroyImage(long image) {
+            this.calls.add("destroyImage");
+        }
+
+        @Override
+        public long memorySize(long image) {
+            return (long) this.lastWidth * this.lastHeight * 4L;
+        }
+
+        @Override
+        public int memoryAlignment(long image) {
+            return 256;
+        }
+
+        @Override
+        public void bindImage(long image, long memory, long offset) {
+        }
+
+        @Override
+        public void retire(Runnable release) {
+            if (this.retired == null) {
+                release.run();
+            } else {
+                this.retired.add(release);
+            }
+        }
+    }
+
+    private static HudCacheTarget recordingTarget(RecordingSlabBacking slabBacking,
+                                                   RecordingTargetBacking backing,
+                                                   TransientAttachmentSlab[] slabOut) {
+        TransientAttachmentSlab slab = new TransientAttachmentSlab(slabBacking);
+        slabOut[0] = slab;
+        HudCacheTarget target = new HudCacheTarget(backing, slab, 44, 130);
+        assertTrue(target.allocate(854, 480, 44, 130));
+        return target;
+    }
+
     private static final class RecordingCompositeSeat implements HudCacheRuntime.CompositeSeat {
         final List<Boolean> redirects = new ArrayList<>();
         final List<Integer> compositedFaces = new ArrayList<>();
@@ -1428,5 +1514,117 @@ class HudCacheRuntimeContractTest {
         }
         assertTrue(HudCacheRuntime.presentable(),
                 "the restarted cycle presents into the retained allocation");
+    }
+
+    @Test
+    void unbindReleasesTargetImagesAndClosesItsSlab() {
+        RecordingSlabBacking slabBacking = new RecordingSlabBacking();
+        RecordingTargetBacking images = new RecordingTargetBacking();
+        TransientAttachmentSlab[] slab = new TransientAttachmentSlab[1];
+        HudCacheTarget target = recordingTarget(slabBacking, images, slab);
+        HudCacheRuntime.bindForTest(new HudScheduler(1_000L, 10_000_000L, 4), target);
+        HudCacheRuntime.configure(true, 20);
+        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        HudCacheRuntime.onFrameEnd(4_000L);
+        assertTrue(HudCacheRuntime.presentable());
+        assertEquals(target, HudCacheRuntime.target());
+
+        HudCacheRuntime.unbind();
+
+        assertNull(HudCacheRuntime.target(), "unbind must drop the target reference");
+        assertFalse(HudCacheRuntime.snapshot().bound());
+        assertFalse(HudCacheRuntime.presentable());
+        assertEquals(0L, HudCacheRuntime.snapshot().allocatedBytes());
+        assertFalse(target.allocated(), "the target's images must be released");
+        assertEquals(3L, target.releasesMade());
+        assertEquals(6, images.calls.size(),
+                "both face views/images and the depth view/image are destroyed");
+        assertEquals(1, slabBacking.frees.size(), "the slab's segment must be closed");
+        assertEquals(0L, slab[0].allocatedBytes());
+        assertEquals(0, slab[0].liveAllocations());
+
+        HudCacheRuntime.unbind();
+        assertEquals(6, images.calls.size(), "a second unbind is a no-op");
+        assertEquals(1, slabBacking.frees.size(), "the slab is closed once");
+    }
+
+    @Test
+    void rebindWithNoContextReleasesThePriorTargetAndClearsSchedulerState() {
+        RecordingSlabBacking slabBacking = new RecordingSlabBacking();
+        RecordingTargetBacking images = new RecordingTargetBacking();
+        TransientAttachmentSlab[] slab = new TransientAttachmentSlab[1];
+        HudCacheTarget target = recordingTarget(slabBacking, images, slab);
+        HudCacheRuntime.bindForTest(new HudScheduler(1_000L, 10_000_000L, 4), target);
+        HudCacheRuntime.configure(true, 20);
+        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        HudCacheRuntime.onFrameEnd(4_000L);
+        assertTrue(HudCacheRuntime.snapshot().cyclesCompleted() >= 1L);
+
+        HudCacheRuntime.bind(null);
+
+        assertNull(HudCacheRuntime.target(), "binding no context releases the prior target");
+        assertFalse(HudCacheRuntime.snapshot().bound());
+        assertEquals(0L, HudCacheRuntime.snapshot().cyclesCompleted(), "scheduler state is cleared");
+        assertEquals(0L, HudCacheRuntime.snapshot().allocatedBytes());
+        assertEquals(6, images.calls.size());
+        assertEquals(1, slabBacking.frees.size());
+
+        HudCacheRuntime.bind(null);
+        assertEquals(1, slabBacking.frees.size(), "rebinding null is idempotent");
+    }
+
+    @Test
+    void targetCloseDefersSlabFreeBehindItsRetiredImages() {
+        RecordingSlabBacking slabBacking = new RecordingSlabBacking();
+        RecordingTargetBacking images = new RecordingTargetBacking();
+        images.retired = new ArrayList<>();
+        TransientAttachmentSlab[] slab = new TransientAttachmentSlab[1];
+        HudCacheTarget target = recordingTarget(slabBacking, images, slab);
+        HudCacheRuntime.bindForTest(new HudScheduler(1_000L, 10_000_000L, 4), target);
+
+        HudCacheRuntime.unbind();
+
+        assertEquals(0, images.calls.size(), "image destruction stays retired until the GPU is done");
+        assertTrue(slabBacking.frees.isEmpty(),
+                "slab memory must not be freed while its image destroys are still queued");
+        assertEquals(1, images.retired.size());
+        images.retired.forEach(Runnable::run);
+        assertEquals(6, images.calls.size());
+        assertEquals(1, slabBacking.frees.size());
+        assertEquals(0, slab[0].liveAllocations());
+    }
+
+    @Test
+    void backendDeleteSettledUnbindsHudCacheBeforeDeviceTeardown() throws IOException {
+        String source = Files.readString(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanBackendAdapter.java"));
+        int settled = source.indexOf("void facet$deleteSettled() {");
+        assertTrue(settled >= 0, "the release sequence is declared");
+        int next = source.indexOf("boolean ensureSwapchain()", settled);
+        assertTrue(next > settled, "the release sequence has an end");
+        String body = source.substring(settled, next);
+        int windowExit = body.indexOf("if (this.windowOwned) {");
+        int unbind = body.indexOf("HudCacheRuntime.unbind(this.context)");
+        int completed = body.indexOf("this.fullyDeleted = true;");
+        assertTrue(windowExit >= 0, "the window-owned exit is inside the sequence");
+        assertTrue(unbind > windowExit,
+                "the full teardown path, past the window-owned return, unbinds the HUD cache");
+        assertTrue(completed > unbind,
+                "the HUD cache is unbound before the sequence completes and the device goes away");
+        assertTrue(body.contains("HudCacheRuntime.unregisterCompositeSeat(this.funnel)"),
+                "the composite seat is still unregistered on teardown");
+    }
+
+    private static Path findRepoFile(String repoRelative) {
+        Path direct = Paths.get(repoRelative);
+        if (Files.exists(direct)) {
+            return direct;
+        }
+        Path fromModule = Paths.get("..").resolve(repoRelative);
+        if (Files.exists(fromModule)) {
+            return fromModule;
+        }
+        throw new IllegalStateException("cannot locate " + repoRelative
+                + " from " + Paths.get("").toAbsolutePath());
     }
 }
