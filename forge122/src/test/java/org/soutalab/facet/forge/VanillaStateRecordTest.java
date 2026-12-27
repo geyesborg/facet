@@ -6,6 +6,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.vulkan.ImmediateFogState;
 import org.soutalab.facet.vulkan.NativeRasterState;
+import org.soutalab.facet.vulkan.NativeTextureBindings;
+import org.soutalab.facet.vulkan.lane2.Lane2StateMirror;
 import org.soutalab.facet.vulkan.lane2.RenderStateTable;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
@@ -79,18 +81,37 @@ class VanillaStateRecordTest {
     private Snapshot tableSnapshot;
     private Snapshot fogSnapshot;
     private Snapshot rasterSnapshot;
+    private Snapshot bindingsSnapshot;
+    private Snapshot mirrorSnapshot;
+    private Snapshot registerSnapshot;
+    // FacetFontGlyphCapture keeps its current colour in static fields, written by every
+    // facet$color call in both modes; captured by name below, since the rest of that class
+    // (capture windows, buffers, counters) is not written by these hooks.
+    private float fontRed, fontGreen, fontBlue, fontAlpha;
+    private int fontPackedColor;
 
-    /** Every instance field of one process-wide singleton, captured and put back exactly. */
+    /**
+     * Every instance field of one process-wide singleton, captured and put back exactly,
+     * except named wiring fields. Listener/callback wiring is never snapshot state: in a
+     * fresh JVM the raster snapshot would capture a null cull listener, the first hook would
+     * initialize Lane2StateMirror and register its publishKey listener, and restoring the
+     * captured null would detach it for the rest of the JVM, so later cull changes would
+     * stop publishing the register key. Wiring fields are excluded by name and left as the
+     * hooks found or made them. Final reference fields are likewise left alone (their
+     * identity cannot change; a holder reached through one, such as the mirror's register,
+     * gets its own snapshot), while final arrays and maps are restored in place.
+     */
     private static final class Snapshot {
         private final Object owner;
         private final Field[] fields;
         private final Object[] values;
 
-        private Snapshot(Object owner) {
+        private Snapshot(Object owner, String... wiringFields) {
             this.owner = owner;
+            java.util.Set<String> wiring = new java.util.HashSet<>(java.util.Arrays.asList(wiringFields));
             java.util.List<Field> found = new java.util.ArrayList<>();
             for (Field field : owner.getClass().getDeclaredFields()) {
-                if (!Modifier.isStatic(field.getModifiers())) {
+                if (!Modifier.isStatic(field.getModifiers()) && !wiring.contains(field.getName())) {
                     field.setAccessible(true);
                     found.add(field);
                 }
@@ -99,34 +120,99 @@ class VanillaStateRecordTest {
             values = new Object[fields.length];
             try {
                 for (int i = 0; i < fields.length; i++) {
-                    Object value = fields[i].get(owner);
-                    if (value != null && value.getClass().isArray()) {
-                        int length = Array.getLength(value);
-                        Object copy = Array.newInstance(value.getClass().getComponentType(), length);
-                        System.arraycopy(value, 0, copy, 0, length);
-                        value = copy;
-                    }
-                    values[i] = value;
+                    values[i] = copyOf(fields[i].get(owner));
                 }
             } catch (IllegalAccessException e) {
                 throw new AssertionError("capturing " + owner.getClass().getSimpleName(), e);
             }
         }
 
+        /** Arrays are cloned deep (the mirror's projection stack is float[][]); maps by entry. */
+        private static Object copyOf(Object value) {
+            if (value == null) return null;
+            if (value.getClass().isArray()) {
+                int length = Array.getLength(value);
+                Object copy = Array.newInstance(value.getClass().getComponentType(), length);
+                for (int i = 0; i < length; i++) {
+                    Array.set(copy, i, copyOf(Array.get(value, i)));
+                }
+                return copy;
+            }
+            if (value instanceof java.util.Map) {
+                return new java.util.HashMap<>((java.util.Map<?, ?>) value);
+            }
+            return value;
+        }
+
         private void restore() {
             try {
                 for (int i = 0; i < fields.length; i++) {
                     Object value = values[i];
-                    if (value != null && value.getClass().isArray()) {
+                    Object live = fields[i].get(owner);
+                    if (value != null && value.getClass().isArray() && Modifier.isFinal(fields[i].getModifiers())) {
                         // Final arrays are restored in place, never swapped.
-                        System.arraycopy(value, 0, fields[i].get(owner), 0, Array.getLength(value));
-                    } else {
+                        copyInto(value, live);
+                    } else if (value instanceof java.util.Map && live instanceof java.util.Map) {
+                        @SuppressWarnings("unchecked")
+                        java.util.Map<Object, Object> liveMap = (java.util.Map<Object, Object>) live;
+                        liveMap.clear();
+                        liveMap.putAll((java.util.Map<?, ?>) value);
+                    } else if (!Modifier.isFinal(fields[i].getModifiers())) {
                         fields[i].set(owner, value);
                     }
+                    // A final non-array, non-map reference keeps its identity: writing the
+                    // captured reference back could never restore its contents anyway.
                 }
             } catch (IllegalAccessException e) {
                 throw new AssertionError("restoring " + owner.getClass().getSimpleName(), e);
             }
+        }
+
+        private static void copyInto(Object from, Object into) {
+            int length = Array.getLength(from);
+            for (int i = 0; i < length; i++) {
+                Object element = Array.get(from, i);
+                if (element != null && element.getClass().isArray()) {
+                    copyInto(element, Array.get(into, i));
+                } else {
+                    Array.set(into, i, element);
+                }
+            }
+        }
+    }
+
+    private static Field fontField(String name) {
+        try {
+            Field field = Class.forName("org.soutalab.facet.impl.font.FacetFontGlyphCapture")
+                    .getDeclaredField(name);
+            field.setAccessible(true);
+            return field;
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError("font capture field " + name, e);
+        }
+    }
+
+    private void captureFontColor() {
+        try {
+            fontRed = fontField("colorRed").getFloat(null);
+            fontGreen = fontField("colorGreen").getFloat(null);
+            fontBlue = fontField("colorBlue").getFloat(null);
+            fontAlpha = fontField("colorAlpha").getFloat(null);
+            fontPackedColor = fontField("currentPackedColor").getInt(null);
+        } catch (IllegalAccessException e) {
+            throw new AssertionError("capturing font colour", e);
+        }
+    }
+
+    private void restoreFontColor() {
+        try {
+            fontField("colorRed").setFloat(null, fontRed);
+            fontField("colorGreen").setFloat(null, fontGreen);
+            fontField("colorBlue").setFloat(null, fontBlue);
+            fontField("colorAlpha").setFloat(null, fontAlpha);
+            fontField("currentPackedColor").setInt(null, fontPackedColor);
+        } catch (IllegalAccessException e) {
+            throw new AssertionError("restoring font colour", e);
         }
     }
 
@@ -171,7 +257,17 @@ class VanillaStateRecordTest {
         fogEnd = GlStateManager.fogState.end;
         tableSnapshot = new Snapshot(RenderStateTable.current());
         fogSnapshot = new Snapshot(ImmediateFogState.current());
-        rasterSnapshot = new Snapshot(NativeRasterState.current());
+        // beforeChange/cullChangeListener are wiring, not state: excluding them keeps a
+        // listener registered during the test (Lane2StateMirror's publishKey) attached.
+        rasterSnapshot = new Snapshot(NativeRasterState.current(), "beforeChange", "cullChangeListener");
+        // facet$bindTexture writes the binding ledger in every mode and, through the
+        // mirror, the register's bound texture id; the mirror's own setters publish the
+        // register key. All three holders are process-wide, so all three are captured
+        // (the register separately, since the mirror only holds it by final reference).
+        bindingsSnapshot = new Snapshot(NativeTextureBindings.current());
+        mirrorSnapshot = new Snapshot(Lane2StateMirror.current());
+        registerSnapshot = new Snapshot(Lane2StateMirror.current().register());
+        captureFontColor();
         startValues();
     }
 
@@ -222,6 +318,12 @@ class VanillaStateRecordTest {
             tableSnapshot.restore();
             fogSnapshot.restore();
             rasterSnapshot.restore();
+            bindingsSnapshot.restore();
+            // Mirror before register: direct field writes publish nothing, and the
+            // register restore then puts key and bound texture id back exactly.
+            mirrorSnapshot.restore();
+            registerSnapshot.restore();
+            restoreFontColor();
         }
     }
 
