@@ -91,7 +91,7 @@ final class ClsScreen {
         final Rect position;
         final Rect uv;
         final ClsExpression condition;
-        final ClsExpression wrapperCondition;
+        final List<ClsExpression> wrapperConditions;
         final ClsExpression colour;
         final boolean explicitAlpha;
         final ClsExpression text;
@@ -99,7 +99,7 @@ final class ClsScreen {
         final BufferedImage image;
         final ClsFont font;
 
-        Element(JsonObject data, ClsExpression wrapperCondition, ClsAssets assets,
+        Element(JsonObject data, List<ClsExpression> wrapperConditions, ClsAssets assets,
                 Map<String, ClsFont> fonts) throws IOException {
             boolean isText = switch (property(data, "parent", "")) {
                 case "builtin/text" -> true;
@@ -108,7 +108,7 @@ final class ClsScreen {
             };
             positionAnchor = Anchor.valueOf(property(data, "position_type", "TOP_LEFT"));
             offsetAnchor = Anchor.valueOf(property(data, "offset_pos", positionAnchor.name()));
-            this.wrapperCondition = wrapperCondition;
+            this.wrapperConditions = wrapperConditions;
             condition = expression(data, "should_render", ALWAYS);
             colour = expression(data, "colour", WHITE);
             explicitAlpha = explicitAlpha(property(data, "colour", ""));
@@ -487,18 +487,74 @@ final class ClsScreen {
         }
     }
 
+    /**
+     * Reads one render entry: an inline Render, a RenderingPart wrapper
+     * whose {@code image} is a Render or a reference string, or a
+     * reference string itself. References resolve under the
+     * {@code image} folder (bare, namespaced and namespace/slash forms,
+     * the same route as factory references); a referenced file may hold
+     * a Render, a RenderingPart, or another reference string. The chain
+     * is capped and cycles are refused by the source file actually
+     * read, so alias spellings of one file cannot loop. Every wrapper
+     * {@code should_render} along the way applies, outermost first. A
+     * missing or invalid reference throws, naming the reference, and
+     * the caller warns and skips just that element.
+     */
     private Element element(JsonElement value) throws IOException {
+        return element(value, List.of(), new HashSet<>(), null);
+    }
+
+    private Element element(JsonElement value, List<ClsExpression> conditions,
+            Set<String> seen, String lastRef) throws IOException {
         if (value == null) throw invalid("missing render");
         if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()) {
             String ref = value.getAsString();
-            String resource = reference(assets, "image", ref);
-            if (resource == null) throw new IOException("missing render " + ref);
-            value = readJson(resource);
-            checkIsReloading(value);
+            if (seen.size() >= MAX_CONFIG_PARENTS) {
+                throw invalid("render reference cycle or chain too deep: " + ref);
+            }
+            Resolved resolved;
+            try {
+                resolved = resolveReference(assets, "image", ref);
+            } catch (IOException | RuntimeException error) {
+                throw new IOException("render reference " + ref + " ignored: " + error.getMessage(), error);
+            }
+            if (resolved == null) throw new IOException("missing render " + ref);
+            if (!seen.add(resolved.identity())) {
+                throw invalid("render reference cycle or chain too deep: " + ref);
+            }
+            JsonElement referenced;
+            try {
+                referenced = readJson(resolved.text());
+            } catch (IOException | RuntimeException error) {
+                throw new IOException("render reference " + ref + " ignored: " + error.getMessage(), error);
+            }
+            checkIsReloading(referenced);
+            try {
+                return element(referenced, conditions, seen, ref);
+            } catch (IOException | RuntimeException error) {
+                String message = error.getMessage();
+                if (message != null && (message.startsWith("render reference ")
+                        || message.startsWith("missing render "))) {
+                    throw error;
+                }
+                throw new IOException("render reference " + ref + " ignored: " + message, error);
+            }
         }
-        JsonObject wrapper = value.getAsJsonObject();
-        if (wrapper.has("parent")) return new Element(wrapper, ALWAYS, assets, fonts);
-        return new Element(object(wrapper, "image"), expression(wrapper, "should_render", ALWAYS), assets, fonts);
+        JsonObject wrapper;
+        try {
+            wrapper = value.getAsJsonObject();
+        } catch (RuntimeException error) {
+            if (lastRef == null) throw error;
+            throw new IOException("render reference " + lastRef + " ignored: " + error.getMessage(), error);
+        }
+        if (wrapper.has("parent")) return new Element(wrapper, conditions, assets, fonts);
+        List<ClsExpression> nested = new ArrayList<>(conditions);
+        nested.add(expression(wrapper, "should_render", ALWAYS));
+        JsonElement image = wrapper.get("image");
+        if (image != null && image.isJsonPrimitive() && image.getAsJsonPrimitive().isString()) {
+            return element(image, nested, seen, lastRef);
+        }
+        return new Element(object(wrapper, "image"), nested, assets, fonts);
     }
 
     /**
@@ -683,11 +739,6 @@ final class ClsScreen {
         return found == null ? null : new Resolved(found.source(), found.text());
     }
 
-    private static String reference(ClsAssets assets, String folder, String name) throws IOException {
-        Resolved resolved = resolveReference(assets, folder, name);
-        return resolved == null ? null : resolved.text();
-    }
-
     private static Resolved resolveReference(ClsAssets assets, String folder, String name) throws IOException {
         String namespace = ClsAssets.NAMESPACE;
         int colon = name.indexOf(':');
@@ -786,7 +837,10 @@ final class ClsScreen {
 
     private boolean drawElement(Graphics2D g, Element item, Map<String, Object> env, int screenW, int screenH) {
         try {
-            if (!truth(value(item.wrapperCondition, env)) || !truth(value(item.condition, env))) return true;
+            for (ClsExpression wrapperCondition : item.wrapperConditions) {
+                if (!truth(value(wrapperCondition, env))) return true;
+            }
+            if (!truth(value(item.condition, env))) return true;
             long argb = number(value(item.colour, env)).longValue();
             int color = (int) argb;
             if (!item.explicitAlpha && argb >= 0 && argb <= 0xffffff) color |= 0xff000000;
