@@ -1,5 +1,6 @@
 package org.soutalab.facet.vulkan;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
@@ -23,6 +24,7 @@ import org.lwjgl.vulkan.VK10;
 class SamplerSwapTwoThreadsTest {
 
     private static final int NAME = 987_410;
+    private static final int UNRECORDED_NAME = 987_411;
     private static final long NEAREST_SAMPLER = 11L;
     private static final long LINEAR_SAMPLER = 22L;
 
@@ -40,6 +42,12 @@ class SamplerSwapTwoThreadsTest {
         set(texture, "spareSampler", LINEAR_SAMPLER);
         set(texture, "nearestMinFilter", true);
         set(texture, "sampler", NEAREST_SAMPLER);
+        // The initial live sampler stands for the record's current (unwritten) state. Without this,
+        // a worker lookup racing the first parameters.set applies the unrecorded record, whose
+        // non-mipmap min-filter is false and restores reachHeldByMinFilter=1 -> maxLod 1, a third
+        // config that tries to build a sampler on the device-free test texture.
+        TextureParameterRecord parameters = VulkanTextureRegistry.captureStore().parameters();
+        set(texture, "confirmedParameterVersion", parameters.version(NAME));
 
         AtomicBoolean running = new AtomicBoolean(true);
         AtomicReference<Throwable> failure = new AtomicReference<>();
@@ -54,7 +62,6 @@ class SamplerSwapTwoThreadsTest {
         }, "sampler-swap-worker");
         worker.start();
         try {
-            TextureParameterRecord parameters = VulkanTextureRegistry.captureStore().parameters();
             for (int flip = 0; flip < 300_000 && failure.get() == null; flip++) {
                 parameters.set(NAME, GL11.GL_TEXTURE_MIN_FILTER,
                         (flip & 1) == 0 ? GL11.GL_LINEAR : GL11.GL_NEAREST, "SamplerSwapTwoThreadsTest");
@@ -70,6 +77,22 @@ class SamplerSwapTwoThreadsTest {
         long spare = (long) get(texture, "spareSampler");
         assertEquals(Set.of(NEAREST_SAMPLER, LINEAR_SAMPLER), new java.util.HashSet<>(
                 java.util.List.of(texture.sampler(), spare)), "each sampler is held in exactly one place");
+    }
+
+    @Test
+    void initialLookupBeforeAnyRecordedParameterConfirmsAsIs() throws Exception {
+        VulkanGlTexture texture = VulkanGlTexture.uncreatedForTest();
+        set(texture, "addressModeU", VK10.VK_SAMPLER_ADDRESS_MODE_REPEAT);
+        set(texture, "addressModeV", VK10.VK_SAMPLER_ADDRESS_MODE_REPEAT);
+        set(texture, "samplerMaxLod", 0);
+        set(texture, "reachHeldByMinFilter", 1);
+        set(texture, "nearestMinFilter", true);
+        set(texture, "sampler", NEAREST_SAMPLER);
+        TextureParameterRecord parameters = VulkanTextureRegistry.captureStore().parameters();
+        set(texture, "confirmedParameterVersion", parameters.version(UNRECORDED_NAME));
+
+        assertDoesNotThrow(() -> texture.confirmSamplerStateFromRecord(UNRECORDED_NAME));
+        assertEquals(NEAREST_SAMPLER, texture.sampler());
     }
 
     private static void set(Object target, String name, Object value) throws Exception {
