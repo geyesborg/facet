@@ -319,7 +319,7 @@ public final class GLSMRasterizer {
         org.soutalab.facet.vulkan.NativeRasterState.current().polygonMode(face, polygonMode);
         if (needsUpdate) {
             beforeUncapturedStateChange();
-            EXECUTOR.polygonMode(GL11.GL_FRONT_AND_BACK, polygonMode);
+            EXECUTOR.polygonMode(face, polygonMode);
         }
     }
 

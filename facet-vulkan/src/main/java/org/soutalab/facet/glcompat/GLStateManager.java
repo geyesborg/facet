@@ -933,7 +933,7 @@ public class GLStateManager {
      * backend rejects them; legacy mods (e.g. OreLib OpenGlState, issue #41) query caps this
      * way, so the glGet* variants answer from tracked state instead of forwarding.
      */
-    static boolean isEnableCap(int pname) {
+    public static boolean isEnableCap(int pname) {
         if (ClipPlaneBooleanState.isClipPlane(pname)) return true;
         return switch (pname) {
             case GL11.GL_ALPHA_TEST, GL11.GL_AUTO_NORMAL, GL11.GL_BLEND, GL11.GL_COLOR_MATERIAL,
