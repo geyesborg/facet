@@ -5,7 +5,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
+import it.unimi.dsi.fastutil.ints.Int2ByteOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.function.IntUnaryOperator;
@@ -476,36 +478,247 @@ final class TerrainCtm {
         return resolve(rules, snapshot, data, i, dir, original, null);
     }
 
+    // Shared by every mesh thread; each thread owns one scratch, and the outer
+    // terrain instance is attached only for the duration of one resolve call.
+    private static final ThreadLocal<FaceScratch> FACE_SCRATCH =
+            ThreadLocal.withInitial(FaceScratch::new);
+
+    /** Package-private test seam: this thread's reusable resolve scratch. */
+    FaceScratch resolveScratch() {
+        return FACE_SCRATCH.get();
+    }
+
+    /**
+     * The mutable per-thread face query, rule probe and property lookup used by
+     * {@link #resolve}. Nothing in it is shared between threads, and reference fields are
+     * cleared after each call so an idle mesh thread retains no snapshot or terrain.
+     */
+    static final class FaceScratch implements CtmResolver.FaceQueryView, CtmResolver.RuleProbe,
+            Function<String, String> {
+        final int[] pattern = new int[2];
+        final int[] patternOpposite = new int[2];
+        final int[] linked = new int[3];
+        final CtmResolver.Resolution resolution = new CtmResolver.Resolution();
+        final BlockFaceData.ModelQuadView quad = new BlockFaceData.ModelQuadView();
+
+        private TerrainCtm owner;
+        private WorldSectionSnapshot snapshot;
+        private BlockFaceData data;
+        private int index;
+        private int dir;
+        private int state;
+        private int original;
+        private ModCtmTexture.Joins joins;
+        private int metadata;
+
+        private String tileName;
+        private String blockName;
+        private String faceName;
+        private String biome;
+        private int blockY;
+        private int neighbourMask;
+        private int x;
+        private int y;
+        private int z;
+        private int faceOrdinal;
+        private long seed;
+        private int patternU;
+        private int patternV;
+        private int linkedX;
+        private int linkedY;
+        private int linkedZ;
+        private int patternUOpposite;
+        private int patternVOpposite;
+
+        boolean inUse() {
+            return owner != null;
+        }
+
+        void clear() {
+            owner = null;
+            snapshot = null;
+            data = null;
+            joins = null;
+            tileName = null;
+            blockName = null;
+            faceName = null;
+            biome = null;
+            resolution.clear();
+        }
+
+        @Override
+        public int neighbourhood(ScannedCtmRule rule) {
+            return owner.neighbours(snapshot, data, rule, index, dir, state, original, joins, quad);
+        }
+
+        @Override
+        public boolean eligible(ScannedCtmRule rule) {
+            return rule.metadataMatches(metadata)
+                    && rule.blockPropertiesMatch(blockName, this);
+        }
+
+        @Override
+        public boolean available(TileRef ref) {
+            return ref.kind() == TileRef.Kind.DEFAULT || owner.tileFor(ref) != null;
+        }
+
+        @Override
+        public String apply(String property) {
+            return owner.properties.value(state, property);
+        }
+
+        @Override
+        public String tileName() {
+            return tileName;
+        }
+
+        @Override
+        public String blockName() {
+            return blockName;
+        }
+
+        @Override
+        public String faceName() {
+            return faceName;
+        }
+
+        @Override
+        public String biome() {
+            return biome;
+        }
+
+        @Override
+        public int blockY() {
+            return blockY;
+        }
+
+        @Override
+        public int neighbourMask() {
+            return neighbourMask;
+        }
+
+        @Override
+        public int x() {
+            return x;
+        }
+
+        @Override
+        public int y() {
+            return y;
+        }
+
+        @Override
+        public int z() {
+            return z;
+        }
+
+        @Override
+        public int faceOrdinal() {
+            return faceOrdinal;
+        }
+
+        @Override
+        public long seed() {
+            return seed;
+        }
+
+        @Override
+        public int patternU() {
+            return patternU;
+        }
+
+        @Override
+        public int patternV() {
+            return patternV;
+        }
+
+        @Override
+        public int linkedX() {
+            return linkedX;
+        }
+
+        @Override
+        public int linkedY() {
+            return linkedY;
+        }
+
+        @Override
+        public int linkedZ() {
+            return linkedZ;
+        }
+
+        @Override
+        public int patternUOpposite() {
+            return patternUOpposite;
+        }
+
+        @Override
+        public int patternVOpposite() {
+            return patternVOpposite;
+        }
+    }
+
     /** {@code joins} is the CTM mod texture's join test, or null for a resource-pack rule's own. */
     private Tile resolve(CtmResolver rules, WorldSectionSnapshot snapshot, BlockFaceData data,
                          int i, int dir, int original, ModCtmTexture.Joins joins) {
         if (dir < 0 || dir >= TerrainDirs.COUNT) {
             return null;
         }
-        int state = snapshot.stateAt(i);
-        int size = WorldSectionSnapshot.SIZE;
-        int x = snapshot.sectionX() * 16 + i % size - 1;
-        int y = snapshot.sectionY() * 16 + i / (size * size) - 1;
-        int z = snapshot.sectionZ() * 16 + i / size % size - 1;
-        int[] pattern = patternCoords(dir, x, y, z);
-        int[] patternOpposite = patternCoords(dir & ~1, x, y, z);
-        int[] linked = linkedCoords(snapshot, data, i, state, x, y, z);
-        var query = new CtmResolver.FaceQuery(spriteNames.apply(original), blockNames.apply(state),
-                faceName(dir), snapshot.ctmBiome(i), y, 0, x, y, z, dir, 0,
-                pattern[0], pattern[1], linked[0], linked[1], linked[2],
-                patternOpposite[0], patternOpposite[1]);
-        return rules.resolve(query, rule -> neighbours(snapshot, data, rule, i, dir, state, original, joins),
-                        rule -> (rule.metadata().isEmpty()
-                                || rule.metadata().contains(blockMetadata.applyAsInt(state)))
-                                && rule.blockPropertiesMatch(blockNames.apply(state),
-                                        property -> properties.value(state, property)),
-                        ref -> ref.kind() == TileRef.Kind.DEFAULT || tileFor(ref) != null)
-                .map(result -> result.useDefaultTexture() ? DEFAULT_TILE : tileFor(result.tile()))
-                .orElse(null);
+        FaceScratch scratch = FACE_SCRATCH.get();
+        if (scratch.inUse()) {
+            scratch = new FaceScratch();
+        }
+        scratch.owner = this;
+        try {
+            int state = snapshot.stateAt(i);
+            int size = WorldSectionSnapshot.SIZE;
+            int x = snapshot.sectionX() * 16 + i % size - 1;
+            int y = snapshot.sectionY() * 16 + i / (size * size) - 1;
+            int z = snapshot.sectionZ() * 16 + i / size % size - 1;
+            String blockName = blockNames.apply(state);
+            int metadata = blockMetadata.applyAsInt(state);
+            patternCoords(dir, x, y, z, scratch.pattern);
+            patternCoords(dir & ~1, x, y, z, scratch.patternOpposite);
+            fillLinkedCoords(snapshot, data, i, state, blockName, metadata, x, y, z,
+                    scratch.quad, scratch.linked);
+            scratch.snapshot = snapshot;
+            scratch.data = data;
+            scratch.index = i;
+            scratch.dir = dir;
+            scratch.state = state;
+            scratch.original = original;
+            scratch.joins = joins;
+            scratch.metadata = metadata;
+            scratch.tileName = spriteNames.apply(original);
+            scratch.blockName = blockName;
+            scratch.faceName = faceName(dir);
+            scratch.biome = snapshot.ctmBiome(i);
+            scratch.blockY = y;
+            scratch.neighbourMask = 0;
+            scratch.x = x;
+            scratch.y = y;
+            scratch.z = z;
+            scratch.faceOrdinal = dir;
+            scratch.seed = 0L;
+            scratch.patternU = scratch.pattern[0];
+            scratch.patternV = scratch.pattern[1];
+            scratch.linkedX = scratch.linked[0];
+            scratch.linkedY = scratch.linked[1];
+            scratch.linkedZ = scratch.linked[2];
+            scratch.patternUOpposite = scratch.patternOpposite[0];
+            scratch.patternVOpposite = scratch.patternOpposite[1];
+            CtmResolver.Resolution resolution = scratch.resolution;
+            if (!rules.resolve(scratch, scratch, resolution)) {
+                return null;
+            }
+            return resolution.useDefaultTexture() ? DEFAULT_TILE : tileFor(resolution.tile());
+        } finally {
+            scratch.clear();
+        }
     }
 
     /** Face-plane pattern coordinates of one face direction (the repeat method's grid axes). */
-    private static int[] patternCoords(int dir, int x, int y, int z) {
+    private static void patternCoords(int dir, int x, int y, int z, int[] out) {
         int u = switch (dir) {
             case TerrainDirs.NORTH -> -x - 1;
             case TerrainDirs.WEST -> z;
@@ -517,7 +730,8 @@ final class TerrainCtm {
             case TerrainDirs.UP -> z;
             default -> -y;
         };
-        return new int[]{u, v};
+        out[0] = u;
+        out[1] = v;
     }
 
     /**
@@ -535,52 +749,146 @@ final class TerrainCtm {
      */
     int[] linkedCoords(WorldSectionSnapshot snapshot, BlockFaceData data, int i,
                        int state, int x, int y, int z) {
-        String name = blockNames.apply(state);
-        int meta = blockMetadata.applyAsInt(state);
+        int[] out = new int[3];
+        fillLinkedCoords(snapshot, data, i, state, blockNames.apply(state),
+                blockMetadata.applyAsInt(state), x, y, z,
+                new BlockFaceData.ModelQuadView(), out);
+        return out;
+    }
+
+    /** Writes the linked representative coordinate into {@code out}; no per-face allocation. */
+    private void fillLinkedCoords(WorldSectionSnapshot snapshot, BlockFaceData data, int i,
+                                  int state, String name, int meta, int x, int y, int z,
+                                  BlockFaceData.ModelQuadView quad, int[] out) {
         if ("minecraft:double_plant".equals(name) && (meta & 8) != 0) {
-            return new int[]{x, y - 1, z};
+            out[0] = x;
+            out[1] = y - 1;
+            out[2] = z;
+            return;
         }
         // A door's upper half carries metadata bit 8 (BlockDoor's layout, which
         // mod doors follow); it reads the lower half's position.
         if (name != null && name.endsWith("_door") && (meta & 8) != 0) {
-            return new int[]{x, y - 1, z};
+            out[0] = x;
+            out[1] = y - 1;
+            out[2] = z;
+            return;
         }
-        if (isCrossedSquares(snapshot, data, i, state)) {
-            int base = columnBase(snapshot, i,
-                    below -> !data.isAir(below) && sameBlock(state, below));
+        if (isCrossedSquares(snapshot, data, i, state, quad)) {
+            int plane = WorldSectionSnapshot.SIZE * WorldSectionSnapshot.SIZE;
+            int base = i;
+            while (base >= plane * 2) {
+                int below = snapshot.stateAt(base - plane);
+                if (data.isAir(below) || !sameBlock(state, name, meta, below)) {
+                    break;
+                }
+                base -= plane;
+            }
             int size = WorldSectionSnapshot.SIZE;
-            return new int[]{x, y - (i - base) / (size * size), z};
+            out[0] = x;
+            out[1] = y - (i - base) / (size * size);
+            out[2] = z;
+            return;
         }
         if ("minecraft:bed".equals(name)) {
             if ((meta & 8) != 0) {
-                return new int[]{x, y, z};
+                out[0] = x;
+                out[1] = y;
+                out[2] = z;
+                return;
             }
             // Foot block: the head lies one step along the bed's facing
             // (horizontal index 0=south, 1=west, 2=north, 3=east).
-            return switch (meta & 3) {
-                case 0 -> new int[]{x, y, z + 1};
-                case 1 -> new int[]{x - 1, y, z};
-                case 2 -> new int[]{x, y, z - 1};
-                default -> new int[]{x + 1, y, z};
-            };
+            switch (meta & 3) {
+                case 0 -> {
+                    out[0] = x;
+                    out[1] = y;
+                    out[2] = z + 1;
+                }
+                case 1 -> {
+                    out[0] = x - 1;
+                    out[1] = y;
+                    out[2] = z;
+                }
+                case 2 -> {
+                    out[0] = x;
+                    out[1] = y;
+                    out[2] = z - 1;
+                }
+                default -> {
+                    out[0] = x + 1;
+                    out[1] = y;
+                    out[2] = z;
+                }
+            }
+            return;
         }
-        return new int[]{x, y, z};
+        out[0] = x;
+        out[1] = y;
+        out[2] = z;
     }
 
     // Mesher threads fill this cache concurrently, like the sibling caches above.
     // Only static models are cached: a dynamic model's shape is captured per cell,
-    // so the state id alone cannot select its answer.
-    private final java.util.concurrent.ConcurrentHashMap<Integer, Boolean> crossedSquaresByState =
-            new java.util.concurrent.ConcurrentHashMap<>();
+    // so the state id alone cannot select its answer. The table is a primitive
+    // int->byte map, split into independently locked immutable snapshots so readers
+    // are allocation-free and box no Integer key.
+    private final CrossedSquaresByState crossedSquaresByState = new CrossedSquaresByState();
+
+    private static final class CrossedSquaresByState {
+        private static final int STRIPES = 16;
+        private final AtomicReferenceArray<Int2ByteOpenHashMap> tables =
+                new AtomicReferenceArray<>(STRIPES);
+        private final Object[] locks = new Object[STRIPES];
+
+        CrossedSquaresByState() {
+            for (int i = 0; i < STRIPES; i++) {
+                tables.set(i, new Int2ByteOpenHashMap());
+                locks[i] = new Object();
+            }
+        }
+
+        private static int stripe(int state) {
+            return (state * 0x9E3779B9) >>> 28;
+        }
+
+        /** 0 unknown, 1 false, 2 true. */
+        byte get(int state) {
+            return tables.get(stripe(state)).get(state);
+        }
+
+        /** Stores {@code value} if absent and answers the cached value (first writer wins). */
+        boolean putIfAbsent(int state, boolean value) {
+            int stripe = stripe(state);
+            byte existing = tables.get(stripe).get(state);
+            if (existing != 0) {
+                return existing == 2;
+            }
+            synchronized (locks[stripe]) {
+                Int2ByteOpenHashMap current = tables.get(stripe);
+                existing = current.get(state);
+                if (existing != 0) {
+                    return existing == 2;
+                }
+                Int2ByteOpenHashMap copy = new Int2ByteOpenHashMap(current.size() + 1);
+                for (var entry : current.int2ByteEntrySet()) {
+                    copy.put(entry.getIntKey(), entry.getByteValue());
+                }
+                copy.put(state, value ? (byte) 2 : (byte) 1);
+                tables.set(stripe, copy);
+                return value;
+            }
+        }
+    }
 
     /** Whether the state's baked model (or the cell's captured dynamic model) is crossed squares. */
-    private boolean isCrossedSquares(WorldSectionSnapshot snapshot, BlockFaceData data, int i, int state) {
+    private boolean isCrossedSquares(WorldSectionSnapshot snapshot, BlockFaceData data, int i,
+                                     int state, BlockFaceData.ModelQuadView quad) {
         if (data.isDynamicModel(state)) {
             int count = snapshot.dynamicQuadCount(i);
             if (count == 0) {
                 return false;
             }
-            var quad = new BlockFaceData.ModelQuadView();
             for (int q = 0; q < count; q++) {
                 snapshot.readDynamicQuad(i, q, quad);
                 if (quad.cullFace < 0 && isCrossedSquaresQuad(quad.positions)) {
@@ -589,19 +897,17 @@ final class TerrainCtm {
             }
             return false;
         }
-        Boolean cached = crossedSquaresByState.get(state);
-        if (cached != null) {
-            return cached;
+        byte cached = crossedSquaresByState.get(state);
+        if (cached != 0) {
+            return cached == 2;
         }
         int count = data.generalQuadCount(state);
         boolean crossed = false;
-        var quad = new BlockFaceData.ModelQuadView();
         for (int q = 0; q < count && !crossed; q++) {
             data.readGeneralQuad(state, q, quad);
             crossed = quad.cullFace < 0 && isCrossedSquaresQuad(quad.positions);
         }
-        crossedSquaresByState.put(state, crossed);
-        return crossed;
+        return crossedSquaresByState.putIfAbsent(state, crossed);
     }
 
     /**
@@ -641,7 +947,8 @@ final class TerrainCtm {
     }
 
     private int neighbours(WorldSectionSnapshot snapshot, BlockFaceData data, ScannedCtmRule scanned,
-                           int i, int dir, int state, int original, ModCtmTexture.Joins joins) {
+                           int i, int dir, int state, int original, ModCtmTexture.Joins joins,
+                           BlockFaceData.ModelQuadView quad) {
         switch (scanned.rule().method()) {
             case FIXED, REPEAT, RANDOM, OVERLAY_RANDOM, OVERLAY_REPEAT, OVERLAY_FIXED, ALL, SIDES -> { return 0; }
             default -> { }
@@ -652,9 +959,10 @@ final class TerrainCtm {
         int mask = 0;
         for (int bit = 0; bit < HORIZONTAL.length; bit++) {
             int nearby = i + HORIZONTAL[bit] * right + VERTICAL[bit] * up;
-            if (connects(snapshot, data, scanned, nearby, dir, state, original, joins)
+            if (connects(snapshot, data, scanned, nearby, dir, state, original, joins, quad)
                     && (!scanned.rule().innerSeams()
-                        || !connects(snapshot, data, scanned, nearby + front, dir, state, original, joins))) {
+                        || !connects(snapshot, data, scanned, nearby + front, dir, state, original, joins,
+                                quad))) {
                 mask |= 1 << bit;
             }
         }
@@ -662,7 +970,8 @@ final class TerrainCtm {
     }
 
     private boolean connects(WorldSectionSnapshot snapshot, BlockFaceData data, ScannedCtmRule scanned,
-                             int i, int dir, int state, int original, ModCtmTexture.Joins joins) {
+                             int i, int dir, int state, int original, ModCtmTexture.Joins joins,
+                             BlockFaceData.ModelQuadView quad) {
         int other = snapshot.stateAt(i);
         if (data.isAir(other)) {
             return false;
@@ -680,7 +989,7 @@ final class TerrainCtm {
             case MATERIAL -> materials.apply(state) == materials.apply(other);
             case BLOCK_OR_MATERIAL -> sameBlockName(state, other)
                     || materials.apply(state) == materials.apply(other);
-            case TILE -> faceHasTexture(snapshot, data, i, other, dir, original);
+            case TILE -> faceHasTexture(snapshot, data, i, other, dir, original, quad);
         };
     }
 
@@ -743,13 +1052,14 @@ final class TerrainCtm {
     }
 
     /** Same block and metadata: the crossed-squares column trace, not a connect test. */
-    private boolean sameBlock(int state, int other) {
-        return state == other || (blockNames.apply(state).equals(blockNames.apply(other))
-                && blockMetadata.applyAsInt(state) == blockMetadata.applyAsInt(other));
+    private boolean sameBlock(int state, String stateName, int stateMeta, int other) {
+        return state == other || (stateName.equals(blockNames.apply(other))
+                && blockMetadata.applyAsInt(other) == stateMeta);
     }
 
     private static boolean faceHasTexture(WorldSectionSnapshot snapshot, BlockFaceData data,
-                                          int i, int state, int dir, int original) {
+                                          int i, int state, int dir, int original,
+                                          BlockFaceData.ModelQuadView quad) {
         if (data.isFullCube(state) && !data.faceEscapesToGeneral(state, dir)) {
             int size = WorldSectionSnapshot.SIZE;
             BlockFaceData.FaceLook look = SectionMesher.faceLook(snapshot, data, state, dir,
@@ -762,7 +1072,6 @@ final class TerrainCtm {
         if (count == 0) {
             return false;
         }
-        var quad = new BlockFaceData.ModelQuadView();
         for (int q = 0; q < count; q++) {
             if (dynamic) {
                 snapshot.readDynamicQuad(i, q, quad);
