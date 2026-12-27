@@ -47,6 +47,12 @@ public final class HostSlabSpace implements SlabSpace, AutoCloseable {
         return segment.asSlice(offset, length);
     }
 
+    /** Host-backed bytes are directly readable; serve the stored range with no allocation. */
+    @Override
+    public MemorySegment readSegment(long offset, long length) {
+        return segment(offset, length);
+    }
+
     @Override
     public long bufferHandle() {
         return 0L;

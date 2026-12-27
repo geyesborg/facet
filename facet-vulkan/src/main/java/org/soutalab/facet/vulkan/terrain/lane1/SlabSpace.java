@@ -22,6 +22,19 @@ public interface SlabSpace {
      */
     MemorySegment segment(long offset, long length);
 
+    /**
+     * A read-only view of the bytes already stored in {@code [offset, offset + length)}, for
+     * inspection seats such as the watched-section presented census, or {@code null} when this
+     * space cannot provide them without side effects. Unlike {@link #segment(long, long)}, a
+     * read must never allocate, stage or file fresh memory: the default refuses, and a space
+     * overrides only when its bytes are directly readable (host-backed spaces delegate to
+     * {@code segment}; a transient device-local space has no CPU copy after {@code flushRange}
+     * drops its staging chunk and keeps refusing).
+     */
+    default MemorySegment readSegment(long offset, long length) {
+        return null;
+    }
+
     /** The {@code VkBuffer} to bind for this space, or 0 when the space has no device side yet. */
     long bufferHandle();
 

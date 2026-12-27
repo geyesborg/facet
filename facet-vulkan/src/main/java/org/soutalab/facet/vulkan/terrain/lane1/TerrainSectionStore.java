@@ -363,7 +363,9 @@ public final class TerrainSectionStore {
      * slab as written; this one describes the slab as it stands at presentation time, so a
      * bucket that appears here but not there proves an overwrite after upload, and
      * agreement clears the slab at the moment the draw samples it. Called from the census'
-     * print seat through the frontend; returns false when the section is not resident.
+     * print seat through the frontend; returns false when the section is not resident, or when
+     * the slab space cannot provide its stored bytes for read-back (a transient device-local
+     * space has no CPU copy after flush).
      */
     public synchronized boolean capturePresentedSlab(int sectionX, int sectionY, int sectionZ) {
         Resident resident = sections.get(sectionKey(sectionX, sectionY, sectionZ));
@@ -373,8 +375,13 @@ public final class TerrainSectionStore {
         int axisCount = resident.desc.axisQuadCount();
         java.util.Map<Long, Integer> aggregation = new java.util.HashMap<>();
         if (axisCount > 0) {
-            MemorySegment segment = axisSpace.segment(resident.desc.axisSlabOffset(),
+            MemorySegment segment = axisSpace.readSegment(resident.desc.axisSlabOffset(),
                     (long) axisCount * PackedAxisQuad.BYTE_SIZE);
+            if (segment == null) {
+                // The space has no stored CPU bytes (transient device-local staging was
+                // dropped at flush): refuse rather than stage uninitialized memory.
+                return false;
+            }
             for (int i = 0; i < axisCount; i++) {
                 PackedAxisQuad quad = PackedAxisQuad.readFrom(segment,
                         (long) i * PackedAxisQuad.BYTE_SIZE);
@@ -402,7 +409,7 @@ public final class TerrainSectionStore {
      * reading, the path counts and the generation correspondence the census prints
      * beside them. Called from the census' print seat through the frontend, and only
      * while the sampling instrument is armed; returns false when the section is not
-     * resident.
+     * resident, or when the slab space cannot provide its stored bytes for read-back.
      */
     public synchronized boolean capturePresentedGeneralSlab(int sectionX, int sectionY, int sectionZ,
                                                             float[] rectSnapshot, float atlasCellsU, float atlasCellsV) {
@@ -413,8 +420,11 @@ public final class TerrainSectionStore {
         int generalCount = resident.desc.generalQuadCount();
         java.util.Map<Long, Integer> aggregation = new java.util.HashMap<>();
         if (generalCount > 0) {
-            MemorySegment segment = generalSpace.segment(resident.desc.generalSlabOffset(),
+            MemorySegment segment = generalSpace.readSegment(resident.desc.generalSlabOffset(),
                     (long) generalCount * GeneralQuad.BYTE_SIZE);
+            if (segment == null) {
+                return false;
+            }
             int rectCount = rectSnapshot == null ? 0 : rectSnapshot.length / 4;
             for (int i = 0; i < generalCount; i++) {
                 // The textureIndex word sits at byte offset 48 of the 84-byte record
