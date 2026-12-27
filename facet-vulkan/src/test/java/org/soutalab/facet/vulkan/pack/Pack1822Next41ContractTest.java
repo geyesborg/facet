@@ -86,8 +86,18 @@ class Pack1822Next41ContractTest {
     @Test
     void rawUploadAdoptsItsFreshColumnsAndOtherPathsStillClone() throws IOException {
         String src = read(STORE);
-        assertTrue(src.contains("}), timelineValue, true);"),
-                "uploadRaw hands its fresh concatenations over for adoption");
+        int rawStart = src.indexOf("public synchronized SectionDesc uploadRaw(");
+        assertTrue(rawStart >= 0, "uploadRaw must be present");
+        int rawCall = src.indexOf("return doUpload(", rawStart);
+        assertTrue(rawCall > rawStart, "uploadRaw must call the shared doUpload seat");
+        int rawCallEnd = src.indexOf(";", rawCall);
+        String rawCallText = src.substring(rawCall, rawCallEnd);
+        assertTrue(rawCallText.contains("legacyUploadIO"),
+                "uploadRaw must use the store's reusable legacy upload seat");
+        assertTrue(rawCallText.contains("raw.preparedFaceCounts()"),
+                "uploadRaw passes the carrier's prepared face counts");
+        assertTrue(rawCallText.endsWith("timelineValue, true)"),
+                "uploadRaw still passes the caller's timeline with columnsAdopted=true");
         assertTrue(src.contains("columnsAdopted ? mcEntityIds : mcEntityIds.clone()"),
                 "the aux column is adopted only on the raw path");
         assertTrue(src.contains("columnsAdopted ? midTexCoords : midTexCoords.clone()"),
