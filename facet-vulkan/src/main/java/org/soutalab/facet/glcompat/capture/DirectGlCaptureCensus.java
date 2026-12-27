@@ -217,6 +217,20 @@ public static String dispatchFailureSummary() {
         return extensions;
     }
 
+    /** The whitelist in stable sorted order, sorted once: it never changes. */
+    private static final java.util.List<String> ADVERTISED_EXTENSIONS_SORTED =
+            sortedAdvertisedExtensions();
+
+    /** {@link #ADVERTISED_EXTENSIONS_SORTED} space-joined, joined once. */
+    private static final String ADVERTISED_EXTENSIONS_STRING =
+            String.join(" ", ADVERTISED_EXTENSIONS_SORTED);
+
+    private static java.util.List<String> sortedAdvertisedExtensions() {
+        java.util.List<String> names = new java.util.ArrayList<>(SUPPORTED_EXTENSIONS);
+        java.util.Collections.sort(names);
+        return java.util.Collections.unmodifiableList(names);
+    }
+
     /**
      * {@return the whitelisted extension names in a stable order, for the
      * {@code GL_EXTENSIONS} string, {@code GL_NUM_EXTENSIONS} and
@@ -229,14 +243,14 @@ public static String dispatchFailureSummary() {
      * claimed it. The string answers and the capability flags are one story now.
      */
     public static java.util.List<String> advertisedExtensions() {
-        java.util.List<String> names = new java.util.ArrayList<>(SUPPORTED_EXTENSIONS);
-        java.util.Collections.sort(names);
-        return names;
+        // A fresh copy, as before: a caller mutating its list must not
+        // shrink the whitelist the next answer reads.
+        return new java.util.ArrayList<>(ADVERTISED_EXTENSIONS_SORTED);
     }
 
     /** {@return {@link #advertisedExtensions()} as the space-separated GL_EXTENSIONS string}. */
     public static String advertisedExtensionsString() {
-        return String.join(" ", advertisedExtensions());
+        return ADVERTISED_EXTENSIONS_STRING;
     }
 
     // ---- the drawing-entry predicate ------------------------------------------------
