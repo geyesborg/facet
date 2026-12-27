@@ -1,6 +1,7 @@
 package org.soutalab.facet.forge.mixin.core;
 
 import net.minecraft.client.renderer.GlStateManager;
+import org.soutalab.facet.forge.VanillaStateRecord;
 import org.soutalab.facet.impl.font.FacetFontGlyphCapture;
 import org.soutalab.facet.vulkan.FacetBackend;
 import org.soutalab.facet.vulkan.FacetBackends;
@@ -164,6 +165,7 @@ public abstract class GlStateManagerMixin {
     private static void facet$enableBlend(CallbackInfo info) {
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             facet$table().setBlendEnabled(true);
+            VanillaStateRecord.blend(true);
             info.cancel();
             return;
         }
@@ -181,6 +183,7 @@ public abstract class GlStateManagerMixin {
     private static void facet$disableBlend(CallbackInfo info) {
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             facet$table().setBlendEnabled(false);
+            VanillaStateRecord.blend(false);
             info.cancel();
             return;
         }
@@ -198,6 +201,7 @@ public abstract class GlStateManagerMixin {
     private static void facet$depthMask(boolean mask, CallbackInfo info) {
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             facet$table().setDepthWriteEnabled(mask);
+            VanillaStateRecord.depthMask(mask);
             info.cancel();
             return;
         }
@@ -219,6 +223,7 @@ public abstract class GlStateManagerMixin {
     private static void facet$enableCull(CallbackInfo info) {
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             facet$table().setCullEnabled(true);
+            VanillaStateRecord.cull(true);
             info.cancel();
             return;
         }
@@ -229,6 +234,7 @@ public abstract class GlStateManagerMixin {
     private static void facet$disableCull(CallbackInfo info) {
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             facet$table().setCullEnabled(false);
+            VanillaStateRecord.cull(false);
             info.cancel();
             return;
         }
@@ -239,6 +245,7 @@ public abstract class GlStateManagerMixin {
     private static void facet$cullFace(int face, CallbackInfo info) {
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             facet$table().setCullFace(face);
+            VanillaStateRecord.cullFace(face);
             info.cancel();
             return;
         }
@@ -249,6 +256,7 @@ public abstract class GlStateManagerMixin {
     private static void facet$disableDepth(CallbackInfo info) {
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             facet$table().setDepthTestEnabled(false);
+            VanillaStateRecord.depthTest(false);
             info.cancel();
             return;
         }
@@ -266,6 +274,7 @@ public abstract class GlStateManagerMixin {
     private static void facet$enableDepth(CallbackInfo info) {
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             facet$table().setDepthTestEnabled(true);
+            VanillaStateRecord.depthTest(true);
             info.cancel();
             return;
         }
@@ -283,6 +292,7 @@ public abstract class GlStateManagerMixin {
     private static void facet$alphaFunc(int glFunc, float reference, CallbackInfo info) {
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             facet$table().setAlphaFunc(glFunc, reference);
+            VanillaStateRecord.alphaFunc(glFunc, reference);
             info.cancel();
             return;
         }
@@ -300,6 +310,7 @@ public abstract class GlStateManagerMixin {
     private static void facet$enableTexture2d(CallbackInfo info) {
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             facet$table().setTexture2dEnabled(true);
+            VanillaStateRecord.texture2d(true);
             info.cancel();
             return;
         }
@@ -317,6 +328,7 @@ public abstract class GlStateManagerMixin {
     private static void facet$disableTexture2d(CallbackInfo info) {
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             facet$table().setTexture2dEnabled(false);
+            VanillaStateRecord.texture2d(false);
             info.cancel();
             return;
         }
@@ -361,6 +373,7 @@ public abstract class GlStateManagerMixin {
             // reads it, which is the 5c9808523 stale-seed contract's ground.
             facet$lane2().bindTexture(glTextureId);
             facet$table().bindTexture(glTextureId);
+            VanillaStateRecord.textureName(glTextureId);
             info.cancel();
             return;
         }
@@ -371,6 +384,7 @@ public abstract class GlStateManagerMixin {
     private static void facet$color(float red, float green, float blue, float alpha, CallbackInfo info) {
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             facet$table().setColor(red, green, blue, alpha);
+            VanillaStateRecord.color(red, green, blue, alpha);
             // The font capture's current colour is a consumer of this call, not a state mirror:
             // it is written in every mode, or deferred glyphs would flush in the wrong colour.
             FacetFontGlyphCapture.currentColor(red, green, blue, alpha);
@@ -393,6 +407,7 @@ public abstract class GlStateManagerMixin {
     private static void facet$depthFunc(int func, CallbackInfo info) {
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             facet$table().setDepthFunc(func);
+            VanillaStateRecord.depthFunc(func);
             info.cancel();
             return;
         }
@@ -475,6 +490,7 @@ public abstract class GlStateManagerMixin {
         int dstAlpha = facet$glFactor(DEST_FACTORS, destAlpha);
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             facet$table().setBlendFuncSeparate(src, dst, srcAlpha, dstAlpha);
+            VanillaStateRecord.blendFuncSeparate(src, dst, srcAlpha, dstAlpha);
             info.cancel();
             return;
         }
@@ -617,6 +633,7 @@ public abstract class GlStateManagerMixin {
             } catch (Throwable ignored) {
                 // A unit outside 0..15 is not one the table can hold either.
             }
+            VanillaStateRecord.activeTextureUnit(texture - org.lwjgl.opengl.GL13.GL_TEXTURE0);
             info.cancel();
             return;
         }
@@ -667,6 +684,7 @@ public abstract class GlStateManagerMixin {
     private static void facet$blendFunc(int sourceFactor, int destinationFactor, CallbackInfo info) {
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             facet$table().setBlendFunc(sourceFactor, destinationFactor);
+            VanillaStateRecord.blendFunc(sourceFactor, destinationFactor);
             info.cancel();
             return;
         }
@@ -685,6 +703,7 @@ public abstract class GlStateManagerMixin {
                                                         CallbackInfo info) {
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             facet$table().setBlendFuncSeparate(sourceRgb, destRgb, sourceAlpha, destAlpha);
+            VanillaStateRecord.blendFuncSeparate(sourceRgb, destRgb, sourceAlpha, destAlpha);
             info.cancel();
             return;
         }
@@ -718,6 +737,7 @@ public abstract class GlStateManagerMixin {
     private static void facet$colorMask(boolean red, boolean green, boolean blue, boolean alpha, CallbackInfo info) {
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             facet$table().setColorMask(red, green, blue, alpha);
+            VanillaStateRecord.colorMask(red, green, blue, alpha);
             info.cancel();
             return;
         }
@@ -826,6 +846,7 @@ public abstract class GlStateManagerMixin {
     private static void facet$enableAlpha(CallbackInfo info) {
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             facet$table().setAlphaTestEnabled(true);
+            VanillaStateRecord.alphaTest(true);
             info.cancel();
             return;
         }
@@ -842,6 +863,7 @@ public abstract class GlStateManagerMixin {
     private static void facet$disableAlpha(CallbackInfo info) {
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             facet$table().setAlphaTestEnabled(false);
+            VanillaStateRecord.alphaTest(false);
             info.cancel();
             return;
         }
@@ -858,6 +880,7 @@ public abstract class GlStateManagerMixin {
     private static void facet$enableLighting(CallbackInfo info) {
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             facet$table().setLightingEnabled(true);
+            VanillaStateRecord.lighting(true);
             info.cancel();
             return;
         }
@@ -874,6 +897,7 @@ public abstract class GlStateManagerMixin {
     private static void facet$disableLighting(CallbackInfo info) {
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             facet$table().setLightingEnabled(false);
+            VanillaStateRecord.lighting(false);
             info.cancel();
             return;
         }
@@ -890,6 +914,7 @@ public abstract class GlStateManagerMixin {
     private static void facet$enableLight(int index, CallbackInfo info) {
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             facet$table().setLightEnabled(index, true);
+            VanillaStateRecord.light(index, true);
             info.cancel();
             return;
         }
@@ -906,6 +931,7 @@ public abstract class GlStateManagerMixin {
     private static void facet$disableLight(int index, CallbackInfo info) {
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             facet$table().setLightEnabled(index, false);
+            VanillaStateRecord.light(index, false);
             info.cancel();
             return;
         }
@@ -980,6 +1006,7 @@ public abstract class GlStateManagerMixin {
     private static void facet$shadeModel(int mode, CallbackInfo info) {
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             facet$table().setShadeModel(mode);
+            VanillaStateRecord.shadeModel(mode);
             info.cancel();
             return;
         }

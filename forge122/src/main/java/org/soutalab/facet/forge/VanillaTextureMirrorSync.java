@@ -14,8 +14,8 @@ import org.soutalab.facet.glcompat.hooks.GLSMHooks;
  * trackers of the CodeChickenLib shape) picked up the stale name - initially 0, which
  * unbinds unit 0 and leaves display-list replays untextured.
  * <p>
- * Vanilla's own {@code GlStateManager.bindTexture} route needs no help: the mixin there
- * observes the call and the vanilla body still writes its own mirror. This registration
+ * Vanilla's own {@code GlStateManager.bindTexture} route does not pass through here: the mixin
+ * there cancels the body and writes the name through {@link VanillaStateRecord}. This registration
  * covers only the converted route, and writes exactly what vanilla's body would have
  * written for the same bind: the bound name, into the active unit's slot.
  */
