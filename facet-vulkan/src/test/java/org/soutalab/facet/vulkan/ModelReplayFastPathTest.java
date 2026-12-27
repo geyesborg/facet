@@ -617,6 +617,96 @@ class ModelReplayFastPathTest {
         assertEquals(0, state[10]);
     }
 
+    @Test void supportedBlendEquationsMapExactlyThroughProductionStateConversion() {
+        int[] glEquations = {0x8006, 0x8007, 0x8008, 0x800A, 0x800B};
+        int[] vkOps = {
+                org.lwjgl.vulkan.VK10.VK_BLEND_OP_ADD,
+                org.lwjgl.vulkan.VK10.VK_BLEND_OP_MIN,
+                org.lwjgl.vulkan.VK10.VK_BLEND_OP_MAX,
+                org.lwjgl.vulkan.VK10.VK_BLEND_OP_SUBTRACT,
+                org.lwjgl.vulkan.VK10.VK_BLEND_OP_REVERSE_SUBTRACT};
+        int[] signatureSlots = {
+                Lane2ImmediateRecorder.SIGNATURE_EQ_RGB,
+                Lane2ImmediateRecorder.SIGNATURE_EQ_ALPHA};
+        int[] stateSlots = {12, 13};
+        for (int i = 0; i < glEquations.length; i++) {
+            for (int slot = 0; slot < signatureSlots.length; slot++) {
+                int[] signature = blendSignature();
+                signature[signatureSlots[slot]] = glEquations[i];
+                int[] state = new int[18];
+                assertTrue(Lane2ImmediateRecorder.facet$stateFromSignature(signature, state),
+                        "supported GL equation 0x" + Integer.toHexString(glEquations[i]) + " must map");
+                assertEquals(vkOps[i], state[stateSlots[slot]],
+                        "equation 0x" + Integer.toHexString(glEquations[i]) + " in slot " + signatureSlots[slot]);
+            }
+        }
+    }
+
+    @Test void unknownBlendEquationsAreRefusedWithoutSubstitution() {
+        int[] unsupported = {0, 0x8009, 0x8016, 0x12345};
+        int[] signatureSlots = {
+                Lane2ImmediateRecorder.SIGNATURE_EQ_RGB,
+                Lane2ImmediateRecorder.SIGNATURE_EQ_ALPHA};
+        for (int slot : signatureSlots) {
+            for (int glEquation : unsupported) {
+                int[] signature = blendSignature();
+                signature[slot] = glEquation;
+                assertFalse(Lane2ImmediateRecorder.facet$blendSignatureSupported(signature),
+                        "0x" + Integer.toHexString(glEquation) + " is not one of GL's five defined equations");
+                int[] state = new int[18];
+                java.util.Arrays.fill(state, 0x5A5A5A5A);
+                assertFalse(Lane2ImmediateRecorder.facet$stateFromSignature(signature, state),
+                        "slot " + slot + " with 0x" + Integer.toHexString(glEquation) + " must be refused");
+                for (int value : state) {
+                    assertEquals(0x5A5A5A5A, value,
+                            "a refused mapping must leave state untouched, never substitute ADD");
+                }
+                String reason = Lane2ImmediateRecorder.facet$unsupportedBlendReason(signature);
+                assertNotNull(reason);
+                assertTrue(reason.contains("unsupported GL blend equation"), reason);
+                assertTrue(reason.contains("0x" + Integer.toHexString(glEquation)), reason);
+            }
+        }
+        // A disabled blend reads no equations, exactly as GL ignores them.
+        int[] disabled = blendSignature();
+        disabled[Lane2ImmediateRecorder.SIGNATURE_BLEND] = 0;
+        disabled[Lane2ImmediateRecorder.SIGNATURE_EQ_RGB] = 0x12345;
+        int[] state = new int[18];
+        assertTrue(Lane2ImmediateRecorder.facet$blendSignatureSupported(disabled),
+                "an equation blending does not read cannot refuse the batch");
+        assertTrue(Lane2ImmediateRecorder.facet$stateFromSignature(disabled, state),
+                "an equation blending does not read cannot refuse the batch");
+        assertEquals(0, state[0]);
+        assertEquals(0, state[12]);
+        assertEquals(0, state[13]);
+    }
+
+    @Test void unknownBlendEquationIsNotServedThroughTheLowNibblePacking() {
+        // PipelineStateKey stores only an equation's low nibble. An unknown equation is refused before the key is
+        // consulted, so a value colliding with a defined equation's low nibble can never match a cached tuple.
+        ModelReplayFastPath fastAdd = new ModelReplayFastPath();
+        note(fastAdd);
+        ModelReplayFastPath.Probe collidingAdd = refilled();
+        collidingAdd.signature[Lane2ImmediateRecorder.SIGNATURE_EQ_RGB] = 0x8016; // low nibble 6, like GL_FUNC_ADD
+        assertFalse(matches(fastAdd, collidingAdd),
+                "an unknown equation colliding with ADD's low nibble must not serve the cached tuple");
+
+        ModelReplayFastPath fastSubtract = new ModelReplayFastPath();
+        ModelReplayFastPath.Probe supportedSubtract = filled();
+        supportedSubtract.signature[Lane2ImmediateRecorder.SIGNATURE_EQ_RGB] = 0x800A;
+        note(fastSubtract, supportedSubtract);
+        ModelReplayFastPath.Probe collidingSubtract = refilled();
+        collidingSubtract.signature[Lane2ImmediateRecorder.SIGNATURE_EQ_RGB] = 0x801A; // low nibble A, like GL_FUNC_SUBTRACT
+        assertFalse(matches(fastSubtract, collidingSubtract),
+                "an unknown equation colliding with SUBTRACT's low nibble must not serve the cached tuple");
+
+        ModelReplayFastPath disarmed = new ModelReplayFastPath();
+        ModelReplayFastPath.Probe unknown = filled();
+        unknown.signature[Lane2ImmediateRecorder.SIGNATURE_EQ_ALPHA] = 0x8016;
+        note(disarmed, unknown);
+        assertFalse(disarmed.armed(), "a signature with an unsupported equation must not arm a tuple");
+    }
+
     @Test void unknownBlendFactorIsRefusedByCaptureAndOfferKeyWithoutCaching() throws Exception {
         Lane2ImmediateRecorder b = TestInstances.allocate(Lane2ImmediateRecorder.class);
         Lane2ImmediateState state = new Lane2ImmediateState();
@@ -641,12 +731,15 @@ class ModelReplayFastPathTest {
 
         state.blendEnabled(true);
         state.blendFunc(770, 771, 1, 0);
+        assertTrue(b.facet$liveBlendStateSupported());
         assertNotNull(b.facet$captureState(), "a supported blend state still captures");
         assertNotNull(b.facet$offerStateKey(2));
         assertNull(b.facet$offerStateRefusal);
         int[] acceptedScratch = scratch.clone();
 
         state.blendFunc(0x88F9, 771, 1, 0);
+        assertFalse(b.facet$liveBlendStateSupported(),
+                "an unsupported factor keeps the batch off the vanilla fast path");
         assertNull(b.facet$captureState(),
                 "a dual-source factor must refuse capture rather than substitute SRC_ALPHA");
         assertArrayEquals(acceptedScratch, scratch,
@@ -662,6 +755,18 @@ class ModelReplayFastPathTest {
         assertFalse(b.facet$materializeOfferState());
         assertArrayEquals(acceptedScratch, scratch);
 
+        int[] disabled = b.facet$captureStateWithBlendDisabled();
+        assertNotNull(disabled, "an opaque capture ignores the unsupported live blend factors");
+        assertEquals(0, disabled[0], "the forced-disabled capture leaves blending disabled");
+        assertEquals(0, disabled[1]);
+        assertEquals(0, disabled[2]);
+        assertEquals(0, disabled[9]);
+        assertEquals(0, disabled[10]);
+        assertEquals(org.lwjgl.vulkan.VK10.VK_BLEND_OP_ADD, disabled[12]);
+        assertEquals(org.lwjgl.vulkan.VK10.VK_BLEND_OP_ADD, disabled[13]);
+        assertTrue(b.facet$stateRefusalReason().contains("0x88f9"),
+                "the live signature is restored so the refusal reason still names the factor");
+
         state.blendFunc(0x12345, 0, 1, 1);
         assertNull(b.facet$captureState());
         assertTrue(b.facet$stateRefusalReason().contains("0x12345"), b.facet$stateRefusalReason());
@@ -669,6 +774,16 @@ class ModelReplayFastPathTest {
         assertNotNull(b.facet$offerStateRefusal);
 
         state.blendFunc(770, 771, 1, 0);
+        assertNotNull(b.facet$captureState());
+        state.blendEquation(0x8009, 0x8006);
+        assertFalse(b.facet$liveBlendStateSupported(),
+                "an unsupported equation keeps the batch off the vanilla fast path");
+        assertNull(b.facet$captureState(),
+                "an unknown equation must refuse capture rather than substitute ADD");
+        assertTrue(b.facet$stateRefusalReason().contains("0x8009"), b.facet$stateRefusalReason());
+        assertEquals(0L, b.facet$offerStateKey(2));
+        assertTrue(b.facet$offerStateRefusal.contains("0x8009"), b.facet$offerStateRefusal);
+        state.blendEquation(Lane2ImmediateState.BLEND_FUNC_ADD, Lane2ImmediateState.BLEND_FUNC_ADD);
         assertNotNull(b.facet$offerStateKey(2));
         assertNull(b.facet$offerStateRefusal, "a supported state clears the refusal");
     }

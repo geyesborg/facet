@@ -16688,9 +16688,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * here because it is part of what a batch is told, not of the state the game asked for.
      * <p>
      * A blend factor outside {@link #glBlendFactorToVk}'s domain (including GL's dual-source factors, which the
-     * immediate pipeline cannot express) returns {@code false} and leaves {@code state} untouched. Callers refuse the
-     * batch or draw rather than silently substitute a different factor; the fallbacks this method used to write are
-     * gone. The factors are ignored while blending is disabled, as GL ignores them.
+     * immediate pipeline cannot express) or a blend equation outside {@link #glBlendEquationToVk}'s domain returns
+     * {@code false} and leaves {@code state} untouched. Callers refuse the batch or draw rather than silently
+     * substitute a different input; the fallbacks this method used to write are gone. The factors and equations are
+     * ignored while blending is disabled, as GL ignores them.
      */
     static boolean facet$stateFromSignature(int[] signature, int[] state) {
         boolean blend = signature[SIGNATURE_BLEND] != 0;
@@ -16791,8 +16792,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * {@return whether every enabled blend input of a signature maps to a Vulkan value}.
      * <p>
      * The guard the model replay path asks before it arms a tuple and the checker behind
-     * {@link #facet$unsupportedBlendReason}; it shares {@link #glBlendFactorToVk}'s domain so a change to the
-     * translator is seen here too. A disabled blend reads no factors, as in the state conversion.
+     * {@link #facet$unsupportedBlendReason}; it shares the domains of {@link #glBlendFactorToVk} and
+     * {@link #glBlendEquationToVk} so a change to either translator is seen here too. A disabled blend reads no
+     * factors or equations, as in the state conversion.
      */
     static boolean facet$blendSignatureSupported(int[] signature) {
         return signature[SIGNATURE_BLEND] == 0
@@ -16805,9 +16807,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
     /**
-     * {@return the unsupported blend factors of a signature for a refusal line, or null when supported}.
+     * {@return the unsupported blend factors or equations of a signature for a refusal line, or null when supported}.
      * <p>
-     * Cold path only: a refusal logs which GL enums the game asked for, so a mod's dual-source or bogus factor can
+     * Cold path only: a refusal logs which GL enums the game asked for, so a mod's dual-source or bogus input can
      * be named instead of reading as an unexplained skipped draw.
      */
     static String facet$unsupportedBlendReason(int[] signature) {
@@ -16837,7 +16839,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         reason.append(name).append("=0x").append(Integer.toHexString(glFactor));
     }
 
-    /** {@return whether the live mirror's enabled blend factors are expressible}. */
+    /** {@return whether the live mirror's enabled blend factors and equations are expressible}. */
     boolean facet$liveBlendStateSupported() {
         if (!this.immediateState.blendEnabled()) {
             return true;
@@ -16919,16 +16921,42 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * ({@link #facet$stateKey}), which is what makes a batch that differs only in its alpha factors, its write mask
      * or its alpha comparison a different pipeline <em>and</em> a different group.
      * <p>
-     * Returns {@code null} when the enabled blend state carries a factor this renderer cannot express. A caller that
-     * gets {@code null} must refuse its draw; {@link #facet$stateRefusalReason()} names the factor.
+     * Returns {@code null} when the enabled blend state carries a factor or equation this renderer cannot express.
+     * A caller that gets {@code null} must refuse its draw; {@link #facet$stateRefusalReason()} names the input.
      */
     int[] facet$captureState() {
+        return facet$captureState(false);
+    }
+
+    /**
+     * Captures the state with blending forced off, for a call that draws blend-disabled regardless of the live GL
+     * state (the opaque framebuffer composite).
+     * <p>
+     * The live blend factors and equations are masked out of the signature, exactly as GL ignores them while
+     * blending is off, so an unexpressible live blend cannot refuse a draw that will never read it. The rest of the
+     * state is captured as {@link #facet$captureState()} does; the signature scratch is restored before returning, so
+     * {@link #facet$stateRefusalReason()} still names the live state's input.
+     */
+    int[] facet$captureStateWithBlendDisabled() {
+        return facet$captureState(true);
+    }
+
+    private int[] facet$captureState(boolean blendDisabled) {
         // Final-form Step 2's parity seat: this capture is the per-draw state read, so it is where the
         // single table and the legacy household are hash-compared. A no-op unless the parity probe is on.
         int[] signature = this.facet$stateSignature;
         facet$stateSignature(signature);
+        int liveBlend = 0;
+        if (blendDisabled) {
+            liveBlend = signature[SIGNATURE_BLEND];
+            signature[SIGNATURE_BLEND] = 0;
+        }
         int[] state = this.facet$stateScratch;
-        if (!facet$stateFromSignature(signature, state)) {
+        boolean mapped = facet$stateFromSignature(signature, state);
+        if (blendDisabled) {
+            signature[SIGNATURE_BLEND] = liveBlend;
+        }
+        if (!mapped) {
             return null;
         }
         facet$applyMenuGuiProbe(state);
@@ -16968,9 +16996,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * here from the capture: it counts groups, and its counters are named {@code *Groups}, so counting it once per
      * group rather than once per offer is what makes the names true.
      * <p>
-     * Returns {@code 0} and records {@link #facet$offerStateRefusal} when the enabled blend state has a factor this
-     * renderer cannot express; the caller refuses the batch before appending anything, and the refused state is never
-     * written to the key or packed caches.
+     * Returns {@code 0} and records {@link #facet$offerStateRefusal} when the enabled blend state has a factor or
+     * equation this renderer cannot express; the caller refuses the batch before appending anything, and the refused
+     * state is never written to the key or packed caches.
      */
     long facet$offerStateKey(int formatId) {
         this.facet$offerStateRefusal = null;
@@ -17302,9 +17330,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
 
     /**
-     * The Vulkan blend op for one OpenGL blend equation. GL's constants are not Vulkan's and not ordinals of each
-     * other, so this is a translation and not a cast; an equation this renderer does not know falls back to ADD, which
-     * is GL's initial state and the one every caller in the fixture actually sets.
+     * The Vulkan blend op for one OpenGL blend equation, or -1 when it is not one of GL's five defined equations.
+     * GL's constants are not Vulkan's and not ordinals of each other, so this is a translation and not a cast.
+     * An unknown equation has no Vulkan operation the renderer can honestly bake: returning -1 lets the state
+     * conversion and the fast-path gate refuse the batch or draw instead of silently substituting ADD.
      */
     static int glBlendEquationToVk(int glEquation) {
         switch (glEquation) {
@@ -17313,8 +17342,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 return org.lwjgl.vulkan.VK10.VK_BLEND_OP_REVERSE_SUBTRACT;
             case Lane2ImmediateState.BLEND_MIN: return org.lwjgl.vulkan.VK10.VK_BLEND_OP_MIN;
             case Lane2ImmediateState.BLEND_MAX: return org.lwjgl.vulkan.VK10.VK_BLEND_OP_MAX;
-            case Lane2ImmediateState.BLEND_FUNC_ADD:
-            default: return org.lwjgl.vulkan.VK10.VK_BLEND_OP_ADD;
+            case Lane2ImmediateState.BLEND_FUNC_ADD: return org.lwjgl.vulkan.VK10.VK_BLEND_OP_ADD;
+            default: return -1;
         }
     }
 

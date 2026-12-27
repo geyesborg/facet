@@ -82,10 +82,10 @@ final class ModelReplayFastPath {
      * <p>
      * What the packing identifies, beyond the fields it stores exactly: blend factors outside the defined domain
      * share the escape code ({@code glBlendFactorToVk} answers -1 for all of them), and blend equations outside the
-     * defined family share a low nibble only when the state maps them to the same operation (the default ADD).
-     * The shared factor escape never identifies an accepted state: state conversion refuses such a factor, and
-     * {@link #matchesValues} and {@link #note} refuse a signature that carries one, so a tuple can only be recorded
-     * and served from a state the unchanged path would also resolve.
+     * five defined values are refused ({@code glBlendEquationToVk} answers -1) rather than mapped to ADD. Neither
+     * an unsupported factor nor an unsupported equation ever identifies an accepted state: state conversion refuses
+     * such inputs, and {@link #matchesValues} and {@link #note} refuse a signature that carries them, so a tuple can
+     * only be recorded and served from a state the unchanged path would also resolve.
      */
     static long pipelineKeyOf(int[] signature) {
         return PipelineStateKey.pack(0,
@@ -390,8 +390,8 @@ final class ModelReplayFastPath {
         if (last == null || last.listId != now.listId) {
             return false;
         }
-        // A blend factor the state conversion refuses has no accepted state; never let it match a cached tuple,
-        // even through a shared key escape or a version proof taken from a different state.
+        // A blend factor or equation the state conversion refuses has no accepted state; never let it match a
+        // cached tuple, even through a shared key escape or a version proof taken from a different state.
         if (!Lane2ImmediateRecorder.facet$blendSignatureSupported(now.signature)) {
             return false;
         }
@@ -450,8 +450,8 @@ final class ModelReplayFastPath {
             return;
         }
         int slot = now.listId & SLOT_MASK;
-        // An unsupported blend factor has no state the unchanged path would resolve, so it must never be armed
-        // for a hit even if a caller reaches this seat with one.
+        // An unsupported blend factor or equation has no state the unchanged path would resolve, so it must never
+        // be armed for a hit even if a caller reaches this seat with one.
         if (!Lane2ImmediateRecorder.facet$blendSignatureSupported(now.signature)) {
             this.armed[slot] = false;
             return;

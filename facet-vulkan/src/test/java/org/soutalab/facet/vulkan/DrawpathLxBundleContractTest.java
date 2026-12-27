@@ -112,10 +112,10 @@ class DrawpathLxBundleContractTest {
     // DP-34: the compositor's refusals and the framebuffer hints are counted.
 
     @Test
-    void bothCompositorRefusalSeatsCount() throws IOException {
+    void everyCompositorRefusalSeatCounts() throws IOException {
         String compositor = read(COMPOSITOR);
-        assertEquals(2, count(compositor, "this.compositeRefusals++"),
-                "the no-source throw and the no-material throw both count");
+        assertEquals(3, count(compositor, "this.compositeRefusals++"),
+                "the no-source throw, the no-material throw and the unsupported-blend refusal all count");
         assertTrue(compositor.contains("\" nativeCompositeRefusals=\" + this.compositeRefusals"),
                 "describe() carries the count into the verify line");
     }

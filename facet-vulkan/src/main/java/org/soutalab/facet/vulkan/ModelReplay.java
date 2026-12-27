@@ -273,10 +273,7 @@ final class ModelReplay {
             if (state == null) {
                 // The live blend state cannot be expressed by the immediate pipeline; refuse this draw instead of
                 // replaying it with a substituted factor.
-                b.modelDrawRefusals++;
-                b.modelLastRefusal = "unsupported GL blend state for list " + listId + " ("
-                        + b.facet$stateRefusalReason() + ")";
-                return false;
+                return facet$refuseUnsupportedBlendState(listId);
             }
             long key = b.facet$stateKey(VulkanImmediateFormats.ITEM, state);
             // The guard may have proved the versions and skipped the state, the colour and the affine: the tuple this
@@ -363,6 +360,22 @@ final class ModelReplay {
             // attacking, or whether its drawn packet is all the frame pays for.
             if (b.BATCH_TIMINGS) b.modelStats.noteEnqueue(System.nanoTime() - modelEnqueueStart);
         }
+    }
+
+    /**
+     * Counts and names one model replay refused because its live blend state cannot be expressed.
+     * <p>
+     * Package-private so the refusal's counter and message can be exercised without a device; the capture that
+     * returned {@code null} has already left {@link Lane2ImmediateRecorder#facet$stateRefusalReason()} naming the
+     * unsupported input.
+     *
+     * @return always false, so the caller can return the refusal directly
+     */
+    boolean facet$refuseUnsupportedBlendState(int listId) {
+        b.modelDrawRefusals++;
+        b.modelLastRefusal = "unsupported GL blend state for list " + listId + " ("
+                + b.facet$stateRefusalReason() + ")";
+        return false;
     }
 
     /**
