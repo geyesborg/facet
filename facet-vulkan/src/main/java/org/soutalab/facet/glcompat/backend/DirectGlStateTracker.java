@@ -26,6 +26,8 @@ import org.soutalab.facet.core.state.LightStateRegister;
 import org.soutalab.facet.core.state.RenderStateKey;
 import org.soutalab.facet.glcompat.GLSMMatrices;
 import org.soutalab.facet.glcompat.GLStateManager;
+import org.soutalab.facet.glcompat.stacks.AlphaStateStack;
+import org.soutalab.facet.glcompat.stacks.BooleanStateStack;
 import org.soutalab.facet.glcompat.stacks.FogStateStack;
 import org.soutalab.facet.glcompat.stacks.TextureBindingStack;
 import org.soutalab.facet.glcompat.states.FogState;
@@ -408,6 +410,7 @@ public final class DirectGlStateTracker {
             // aircraft glow parts stay lit instead of unlit.
             syncLightingFromImmediate(immediate);
             syncFog(ImmediateFogState.current());
+            syncAlphaTest(immediate);
             GLStateManager.seedCurrentColor(
                     immediate.colorRed(), immediate.colorGreen(),
                     immediate.colorBlue(), immediate.colorAlpha());
@@ -501,6 +504,34 @@ public final class DirectGlStateTracker {
         fog.getFogColor().set(color[0], color[1], color[2]);
         fog.getFogColorBuffer().put(0, color[0]).put(1, color[1]).put(2, color[2]).put(3, game.colorAlpha());
         GLStateManager.ctx().fragmentGeneration++;
+    }
+
+    /**
+     * Seeds the GLSM alpha test from Lane 2's table at excursion entry: the GlStateManager and
+     * raw alpha routes write the table, while FragmentKey and CompatUniformManager read GLSM's
+     * alphaState and alphaTest. Value-guarded like the lighting and fog seeds, without
+     * recording display-list traffic or forwarding executor traffic.
+     */
+    private static void syncAlphaTest(Lane2ImmediateState game) {
+        boolean changed = false;
+        BooleanStateStack alphaTest = GLStateManager.getAlphaTest();
+        final boolean enabled = game.alphaTestEnabled();
+        if (alphaTest.isEnabled() != enabled) {
+            alphaTest.setEnabled(enabled);
+            changed = true;
+        }
+        final int function = game.alphaFunc();
+        final float reference = game.alphaFuncReference();
+        AlphaStateStack alphaState = GLStateManager.getAlphaState();
+        if (alphaState.getFunction() != function || Float.compare(alphaState.getReference(), reference) != 0) {
+            alphaState.beforeModify();
+            alphaState.setFunction(function);
+            alphaState.setReference(reference);
+            changed = true;
+        }
+        if (changed) {
+            GLStateManager.ctx().fragmentGeneration++;
+        }
     }
 
     /** Converter -> register: Lane 2 re-reads the state the excursion leaves behind. */

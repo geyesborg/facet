@@ -211,6 +211,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * has finished so no row lands outside the built name-to-id index.
      */
     public static GlFn fn(String name, byte ret, int semantics, byte... args) {
+        if ("glAlphaFunc".equals(name)) {
+            // The no-op block registers its rows with an all-pointer signature, which cannot carry the float
+            // reference (it stays in an SSE register). Declare the real (func, reference) shape in place so
+            // the row keeps its id and the direct route receives the reference bits.
+            args = new byte[] {GlFunctionTable.A_INT, GlFunctionTable.A_FLOAT};
+        }
         return DirectGlCaptureFunctionTable.register(name, ret, semantics, args);
     }
 
@@ -1315,6 +1321,17 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case 0x0BC0: { // GL_ALPHA_TEST
                 org.soutalab.facet.vulkan.FacetBackend backend = FacetBackends.current();
                 if (backend != null) backend.setAlphaTestEnabled(enabled);
+                if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+                    // Raw toggles must survive enterLane3's adoption and the alpha seed reads this table.
+                    org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setAlphaTestEnabled(enabled);
+                }
+                // GLSM owns the enable bit FragmentKey.packFromState and CompatUniformManager read;
+                // use the same door as GLSMEnable so display-list recording and deferral are preserved.
+                if (enabled) {
+                    GLSMDepthStencilAlpha.enableAlphaTest();
+                } else {
+                    GLSMDepthStencilAlpha.disableAlphaTest();
+                }
                 break;
             }
             case 0x0B50: { // GL_LIGHTING
