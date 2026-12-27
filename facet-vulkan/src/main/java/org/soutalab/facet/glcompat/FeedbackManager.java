@@ -67,6 +67,16 @@ public class FeedbackManager {
             GLStateManager.LOGGER.error("glFeedbackBuffer called while already in feedback mode");
             return;
         }
+        // Only the five feedback types are defined; anything else is
+        // GL_INVALID_ENUM and must leave the installed buffer, its size and
+        // the vertex mask untouched. computeMask's default answered an
+        // undefined type with the GL_2D mask while the call still replaced
+        // the buffer, so feedback silently landed in the refused buffer
+        // with the wrong per-vertex shape.
+        if (type != GL11.GL_2D && type != GL11.GL_3D && type != GL11.GL_3D_COLOR
+                && type != GL11.GL_3D_COLOR_TEXTURE && type != GL11.GL_4D_COLOR_TEXTURE) {
+            return;
+        }
         feedbackBuffer = buffer;
         feedbackBufferSize = buffer.remaining();
         feedbackMask = computeMask(type);
