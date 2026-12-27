@@ -1,6 +1,7 @@
 package org.soutalab.facet.vulkan.pack;
 
 import org.junit.jupiter.api.Test;
+import org.lwjgl.vulkan.KHRDriverProperties;
 import org.lwjgl.vulkan.VK13;
 import org.soutalab.facet.vulkan.shader.ModShaderCompiler;
 
@@ -63,9 +64,19 @@ class PackMipSpdTest {
 
     @Test
     void integratedGpuDisablesComputeSpdToPreserveCcsCompression() {
-        assertFalse(PackAttachments.shouldUseComputeSpdMip(VK13.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU),
+        assertFalse(PackAttachments.shouldUseComputeSpdMip(
+                        VK13.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, -1),
                 "iGPU must not attach VK_IMAGE_USAGE_STORAGE_BIT for Compute SPD (disables Intel Gen9.5 CCS_E)");
-        assertTrue(PackAttachments.shouldUseComputeSpdMip(VK13.VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU),
-                "dGPU keeps Compute SPD mipmap generation enabled");
+        assertFalse(PackAttachments.shouldUseComputeSpdMip(
+                        VK13.VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU,
+                        KHRDriverProperties.VK_DRIVER_ID_MESA_RADV_KHR),
+                "Mesa RADV dGPU takes the blit path by default (DCC loss)");
+        assertTrue(PackAttachments.shouldUseComputeSpdMip(
+                        VK13.VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU,
+                        KHRDriverProperties.VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA_KHR),
+                "other dGPU drivers keep Compute SPD mipmap generation enabled");
+        assertTrue(PackAttachments.shouldUseComputeSpdMip(
+                        VK13.VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, -1),
+                "unqueried driver id (-1) keeps Compute SPD mipmap generation enabled");
     }
 }

@@ -1238,6 +1238,10 @@ final class PackAttachments implements AutoCloseable {
      * keep CCS_E enabled and fall back to {@code vkCmdBlitImage} for mip chains.
      */
     static boolean shouldUseComputeSpdMip(int deviceType) {
+        return shouldUseComputeSpdMip(deviceType, org.soutalab.facet.vulkan.VulkanContext.driverId());
+    }
+
+    static boolean shouldUseComputeSpdMip(int deviceType, int driverId) {
         if (deviceType == org.lwjgl.vulkan.VK10.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
             return false;
         }
@@ -1255,9 +1259,8 @@ final class PackAttachments implements AutoCloseable {
         // and gbuffers (-12.8%). Mesa RADV therefore takes the blit path by
         // default, like integrated GPUs. Other discrete drivers keep SPD:
         // the tax is unmeasured there. An unqueried driver id (-1) also keeps
-        // the historical behaviour (and the PackMipSpdTest pin).
-        return org.soutalab.facet.vulkan.VulkanContext.driverId()
-                != org.lwjgl.vulkan.KHRDriverProperties.VK_DRIVER_ID_MESA_RADV_KHR;
+        // the historical behaviour.
+        return driverId != org.lwjgl.vulkan.KHRDriverProperties.VK_DRIVER_ID_MESA_RADV_KHR;
     }
 
     /** The full mip chain length of an extent: floor(log2(max(w, h))) + 1. */
