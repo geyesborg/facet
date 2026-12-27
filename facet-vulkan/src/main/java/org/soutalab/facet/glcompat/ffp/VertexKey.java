@@ -91,16 +91,30 @@ public final class VertexKey {
     public long pack() { return packed; }
 
     public boolean lightingEnabled()       { return bit(BIT_LIGHTING); }
-    public boolean lightEnabled(int light)     { return bit(BIT_LIGHT_BASE + light); }
-    public boolean lightDirectional(int light) { return bit(BIT_LIGHT_DIR_BASE + light); }
+    // The indexed readers answer only for the seats the key actually packs
+    // (lights [0, FFP_LIGHT_COUNT), units [0, MAX_UNITS)), as
+    // hasUnitVertexTexCoord already does: an index outside its field would
+    // otherwise read the neighbouring field's bit (light 2 is directional
+    // light 0, unit 4 is hasVertexColor), reporting a state the key never
+    // captured instead of the absent seat it is.
+    public boolean lightEnabled(int light) {
+        return light >= 0 && light < FFP_LIGHT_COUNT && bit(BIT_LIGHT_BASE + light);
+    }
+    public boolean lightDirectional(int light) {
+        return light >= 0 && light < FFP_LIGHT_COUNT && bit(BIT_LIGHT_DIR_BASE + light);
+    }
     public boolean colorMaterialEnabled()  { return bit(BIT_COLOR_MATERIAL); }
     public boolean separateSpecular()      { return bit(BIT_SEPARATE_SPECULAR); }
     public boolean fogEnabled()            { return bit(BIT_FOG); }
     public int fogDistanceMode()           { return (int)((packed >> BIT_FOG_DIST_MODE) & 0x3); }
     public boolean normalizeEnabled()      { return bit(BIT_NORMALIZE); }
     public boolean rescaleNormalsEnabled() { return bit(BIT_RESCALE_NORMAL); }
-    public boolean unitTexCoordEnabled(int unit) { return bit(BIT_UNIT_TEX_BASE + unit); }
-    public boolean unitTexMatEnabled(int unit)   { return bit(BIT_UNIT_TEXMAT_BASE + unit); }
+    public boolean unitTexCoordEnabled(int unit) {
+        return unit >= 0 && unit < MAX_UNITS && bit(BIT_UNIT_TEX_BASE + unit);
+    }
+    public boolean unitTexMatEnabled(int unit) {
+        return unit >= 0 && unit < MAX_UNITS && bit(BIT_UNIT_TEXMAT_BASE + unit);
+    }
     public boolean lightmapEnabled()       { return unitTexCoordEnabled(1); }
     public boolean hasVertexColor()        { return bit(BIT_HAS_VERTEX_COLOR); }
     public boolean hasVertexNormal()       { return bit(BIT_HAS_VERTEX_NORMAL); }
