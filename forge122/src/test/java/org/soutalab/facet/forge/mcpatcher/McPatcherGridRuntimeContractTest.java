@@ -109,7 +109,10 @@ class McPatcherGridRuntimeContractTest {
     }
 
     private static Biome idLessBiome() {
-        Biome biome = new Biome(new Biome.BiomeProperties("modded"));
+        // Biome is abstract in 1.12.2; an anonymous subclass is
+        // the concrete unregistered instance this leg needs.
+        Biome biome = new Biome(new Biome.BiomeProperties("modded")) {
+        };
         biome.setRegistryName(new ResourceLocation("example", "modded"));
         return biome;
     }
