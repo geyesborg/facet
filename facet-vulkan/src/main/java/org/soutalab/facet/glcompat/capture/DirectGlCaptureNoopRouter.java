@@ -17,8 +17,11 @@ import org.soutalab.facet.glcompat.GLSMRasterizer;
 import org.soutalab.facet.glcompat.GLSMTextures;
 import org.soutalab.facet.glcompat.GLSMVertexInput;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
+import org.soutalab.facet.vulkan.FacetBackend;
+import org.soutalab.facet.vulkan.FacetBackends;
 import org.soutalab.facet.vulkan.GlsmClientArrayState;
 import org.soutalab.facet.vulkan.NativeGeometryBuffer;
+import org.soutalab.facet.vulkan.lane2.RenderStateTable;
 
 /**
  * The {@code SEM_NOOP} name router split out of {@link DirectGlCaptureEntry} (issue #449).
@@ -42,12 +45,29 @@ final class DirectGlCaptureNoopRouter {
     // slots), so this router sends exactly the integer/pointer/no-argument names to their
     // converter destinations - draws, program lifecycle, attrib pointers, FBO composition, the
     // attrib stack, sampler and buffer bindings - and leaves the float-carrying names as counted
-    // arrivals, which is the answer the old stub gave them too. Transformed callers are not
-    // affected either way: they reach the same GLSM* destinations through the hint doors with
-    // exact values.
+    // arrivals, which is the answer the old stub gave them too. The exception is a row that
+    // declares its real float signature (glAlphaFunc, like glPointSize's real row); its route
+    // reads the reference bits. Transformed callers are not affected either way: they reach the
+    // same GLSM* destinations through the hint doors with exact values.
 
-    static final java.util.Map<String, java.util.function.Consumer<long[]>> DIRECT_ROUTES =
-            DirectGlCaptureDirectRoutes.ROUTES;
+    static final java.util.Map<String, java.util.function.Consumer<long[]>> DIRECT_ROUTES = buildDirectRoutes();
+
+    private static java.util.Map<String, java.util.function.Consumer<long[]>> buildDirectRoutes() {
+        java.util.Map<String, java.util.function.Consumer<long[]>> routes =
+                new java.util.HashMap<>(DirectGlCaptureDirectRoutes.ROUTES);
+        routes.put("glAlphaFunc", c -> routeAlphaFunc((int) c[0], DirectGlCaptureEntry.f(c[1])));
+        return java.util.Collections.unmodifiableMap(routes);
+    }
+
+    private static void routeAlphaFunc(int func, float reference) {
+        GLSMDepthStencilAlpha.glAlphaFunc(func, reference);
+        FacetBackend backend = FacetBackends.current();
+        if (backend != null) backend.setAlphaFunc(func, reference);
+        if (RenderStateTable.SINGLE_TABLE) {
+            RenderStateTable.current().setAlphaFunc(func, reference);
+        }
+        DirectGlCaptureEntry.noteAlphaFunc(func, reference);
+    }
 
     /** {@return whether {@code name} carries a direct route in this router}. */
     static boolean hasDirectRoute(String name) {

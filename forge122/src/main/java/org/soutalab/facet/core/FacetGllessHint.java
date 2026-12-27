@@ -3900,9 +3900,15 @@ public final class FacetGllessHint {
     public static void glAlphaFunc(int func, float reference) {
         var backend = org.soutalab.facet.vulkan.FacetBackends.current();
         if (backend != null) backend.setAlphaFunc(func, reference);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setAlphaFunc(func, reference);
+        }
         // Same reason as glDepthFunc: glPushAttrib(GL_COLOR_BUFFER_BIT) saves the comparison, and the stack that puts
         // it back is the stub's.
         org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.noteAlphaFunc(func, reference);
+        // GLSM owns the alpha comparison and enable the FFP fragment keys and CompatUniformManager read; the
+        // backend mirror above is the Lane 2 draw seat and does not move it.
+        org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glAlphaFunc(func, reference);
     }
 
         /** Releases a sync id, as {@code glDeleteSync} does; the transformer used to answer this with a zero. */
