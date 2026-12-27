@@ -14,6 +14,8 @@ import org.soutalab.facet.glcompat.GLSMBlend;
 import org.soutalab.facet.glcompat.GLSMEnable;
 import org.soutalab.facet.glcompat.GLStateManager;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
+import org.soutalab.facet.vulkan.NativeRasterState;
+import org.soutalab.facet.vulkan.lane2.RenderStateTable;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -240,8 +242,46 @@ class IndexedStateDisplayListTest {
             assertEquals(0b1111, trackerColorMask(1),
                     "buffer 1 must stay pinned to the buffer-0 mask held before the indexed write");
             assertEquals(0b0001, trackerColorMask(2), "replay must apply buffer 2's indexed mask");
+            assertEquals(0b1010, NativeRasterState.current().colorMask(),
+                    "replay must mirror buffer 0's mask into the raster ledger the capture queries read");
+            assertEquals(0b1010, RenderStateTable.current().colorWriteMask(),
+                    "replay must mirror buffer 0's mask into the single table");
         } finally {
             GLSMBlend.glColorMask(true, true, true, true);
+        }
+    }
+
+    @Test
+    void indexedColorMaskAboveZeroDoesNotBroadcastIntoRasterLedgerOnReplay() throws Exception {
+        resetProductionTracker();
+        GLSMBlend.glColorMask(true, true, true, true);
+        NativeRasterState raster = NativeRasterState.current();
+        RenderStateTable table = RenderStateTable.current();
+        try {
+            DisplayListManager.glNewList(LIST_ID, GL_COMPILE);
+            try {
+                assertDoesNotThrow(() -> GLSMBlend.glColorMaski(2, true, false, true, false),
+                        "recording an indexed colour mask above 0 must not throw");
+            } finally {
+                DisplayListManager.glEndList();
+            }
+
+            assertEquals(0b1111, raster.colorMask(), "compile must not move the raster mask");
+            assertEquals(0b1111, table.colorWriteMask(), "compile must not move the single table");
+
+            DisplayListManager.glCallList(LIST_ID);
+
+            assertEquals(0b1111, raster.colorMask(),
+                    "replay of a non-zero indexed mask must not broadcast over buffer 0");
+            assertEquals(0b1111, table.colorWriteMask(),
+                    "replay of a non-zero indexed mask must not broadcast over the single table");
+            assertEquals(0b1111, trackerColorMask(0), "buffer 0 must retain its mask");
+            assertEquals(0b0101, trackerColorMask(2), "buffer 2 must record its index-only mask");
+        } finally {
+            resetProductionTracker();
+            GLSMBlend.glColorMask(true, true, true, true);
+            raster.colorMask(0b1111);
+            table.setColorMask(true, true, true, true);
         }
     }
 
