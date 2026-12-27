@@ -204,7 +204,7 @@ class VanillaHiZWorldEndBoundaryTest {
         String recorder = read("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java");
         int start = recorder.indexOf("public void recordPreHandWorldHiZ()");
         assertTrue(start >= 0, "Lane2ImmediateRecorder.recordPreHandWorldHiZ() must exist");
-        String window = recorder.substring(start, Math.min(recorder.length(), start + 1400));
+        String window = recorder.substring(start, recorder.indexOf("public void endWorldPass()", start));
         int flushIdx = window.indexOf("this.flushPendingBeforeGlDraw();");
         int closeL3Idx = window.indexOf("DirectGlFrameBridge.closeConverterRendering(");
         int hiZIdx = window.indexOf("this.frame.facet$recordWorldPassHiZBuild();");

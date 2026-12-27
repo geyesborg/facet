@@ -12120,9 +12120,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (this.frame != null) {
             this.frame.preHandHiZCalls++;
         }
-        if (!this.worldPassActive || this.frame == null
-                || this.frame.vanillaHiZBuiltThisFrame
-                || this.frame.isPackExecutorFrame()) {
+        if (!this.worldPassActive || this.frame == null || this.frame.isPackExecutorFrame()) {
+            return;
+        }
+        // The flag belongs to the recording that is open. While this frame is only being queued, that is the
+        // previous frame's, so it says nothing here: the worker asks again when it replays the operation.
+        boolean queued = this.frame.deferredFrameActive && this.frame.activeDeferredPacket != null;
+        if (!queued && this.frame.vanillaHiZBuiltThisFrame) {
             return;
         }
         if (this.fontBatch.facet$hasPendingWork()) {
