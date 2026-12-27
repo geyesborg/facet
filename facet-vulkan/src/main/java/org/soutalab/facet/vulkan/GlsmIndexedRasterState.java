@@ -31,7 +31,12 @@ public final class GlsmIndexedRasterState {
     }
 
     public void viewportIndexed(int index, float x, float y, float width, float height) {
-        if (index < 0) return;
+        // GL refuses a negative width/height (GL_INVALID_VALUE) and leaves the
+        // record untouched; a non-finite component is not a viewport either.
+        // Recording one would poison every later per-index query answer.
+        if (index < 0 || !Float.isFinite(x) || !Float.isFinite(y)
+                || !Float.isFinite(width) || !Float.isFinite(height)
+                || width < 0.0F || height < 0.0F) return;
         this.viewports.put(index, new float[]{x, y, width, height});
         this.version++;
     }
@@ -43,7 +48,8 @@ public final class GlsmIndexedRasterState {
     }
 
     public void scissorIndexed(int index, int x, int y, int width, int height) {
-        if (index < 0) return;
+        // GL refuses a negative width/height (GL_INVALID_VALUE), record untouched.
+        if (index < 0 || width < 0 || height < 0) return;
         this.scissors.put(index, new int[]{x, y, width, height});
         this.version++;
     }
@@ -55,7 +61,9 @@ public final class GlsmIndexedRasterState {
     }
 
     public void depthRangeIndexed(int index, double near, double far) {
-        if (index < 0) return;
+        // The [0,1] clamp below passes NaN straight through (Math.min/max with
+        // NaN answer NaN), so a non-finite end would be recorded as-is.
+        if (index < 0 || !Double.isFinite(near) || !Double.isFinite(far)) return;
         this.depthRanges.put(index, new double[]{
                 Math.max(0.0D, Math.min(1.0D, near)), Math.max(0.0D, Math.min(1.0D, far))});
         this.version++;
@@ -79,6 +87,8 @@ public final class GlsmIndexedRasterState {
     }
 
     public void minSampleShading(float value) {
+        // Same NaN-through-the-clamp shape as the depth range above.
+        if (!Float.isFinite(value)) return;
         this.minSampleShading = Math.max(0.0F, Math.min(1.0F, value));
         this.version++;
     }
