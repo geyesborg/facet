@@ -46,6 +46,16 @@ public record ScannedCtmRule(
             throw new IllegalArgumentException(
                     "ScannedCtmRule repeatHeight must not be negative: " + repeatHeight);
         }
+        // The pair is one pattern extent or none: the scanner clamps both
+        // dimensions to at least 1 and ModCtmTexture passes 0 for both on
+        // the joined/pillar forms. Exactly one zero froze a half-pattern
+        // no producer builds, and a repeat selector reading it divides by
+        // the zero dimension in floorMod instead of refusing the entry.
+        if ((repeatWidth == 0) != (repeatHeight == 0)) {
+            throw new IllegalArgumentException(
+                    "ScannedCtmRule repeat dimensions must both be zero or both positive: "
+                            + repeatWidth + "x" + repeatHeight);
+        }
         // File frozen snapshots, not the caller's tables: the scanner
         // hands in the mutable lists TileRef.expand/TileRange.expand
         // built, and ModCtmTexture.rule hands in a subList view of the
