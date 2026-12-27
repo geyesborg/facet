@@ -39,7 +39,7 @@ final class StateSetFrozenMembersContractTest {
     @Test
     void cachedMaskSetKeepsItsTableAndNullMembersAreRefused() {
         StateSet depth = StateSet.forMask(GL11.GL_DEPTH_BUFFER_BIT);
-        long[] snapshot = depth.members();
+        long[] snapshot = depth.members().clone();
         Arrays.fill(depth.members(), 0L);
         assertArrayEquals(snapshot, depth.members());
         assertThrows(NullPointerException.class,
