@@ -231,6 +231,17 @@ public final class GLSMBlend {
         // back to COPY. Dropping it before recording also keeps a compiling
         // display list from replaying it.
         if (opcode < GL11.GL_CLEAR || opcode > GL11.GL_SET) {
+            // The refusal still records GL_INVALID_ENUM (except while
+            // merely compiling a display list, where the call is dropped
+            // unrecorded and never executes): returning silently would
+            // make glGetError report GL_NO_ERROR for an undefined opcode,
+            // where the executor this front forwards to records 0x0500
+            // for the same call. The guard sits before display-list
+            // recording, the cache and the executor, so no state moves in
+            // either cache mode and replay cannot install the opcode.
+            if (DisplayListManager.getRecordMode() != RecordMode.COMPILE) {
+                EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            }
             return;
         }
         if (compileOnly(() -> DisplayListManager.recordLogicOp(opcode))) {
