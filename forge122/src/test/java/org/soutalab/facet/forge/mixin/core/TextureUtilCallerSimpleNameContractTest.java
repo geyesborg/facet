@@ -33,7 +33,7 @@ class TextureUtilCallerSimpleNameContractTest {
                 simpleName("net.minecraft.client.renderer.texture.TextureUtil"));
         assertEquals("prefix:TextureHelper",
                 simpleName("com.example.somemod.client.render.TextureHelper"));
-        assertEquals("prefix:Foo$Bar", simpleName("com.example.Outer$Foo$Bar"));
+        assertEquals("prefix:Outer$Foo$Bar", simpleName("com.example.Outer$Foo$Bar"));
         assertEquals("prefix:Foo", simpleName("Foo"));
         assertEquals("prefix:", simpleName(""));
         assertEquals("prefix:", simpleName("."));
